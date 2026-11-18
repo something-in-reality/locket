@@ -25,6 +25,9 @@ const SHA256: &str = "sha256-";
 /// assert_eq!(hash.to_string(), "sha256-xGE8dfzjbWHHBekBW4Vol8kArlK65oTCSG/bVNcyYDc=");
 /// # Ok::<(), nix::Error>(())
 /// ```
+///
+/// Public as the type of [`PathInfo::nar_hash`](crate::PathInfo::nar_hash) and
+/// [`Tree::nar_hash`](crate::Tree::nar_hash), which callers hold by inference.
 #[derive(
     Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, SerializeDisplay, DeserializeFromStr,
 )]

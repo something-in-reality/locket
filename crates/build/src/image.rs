@@ -35,29 +35,29 @@ struct Partition {
 /// A composed system's disk image, built: `system.build.image` in the store, with its ESP's
 /// bounds, read from systemd-repart's description when the image is built.
 ///
-/// [`Cluster::image`](crate::Cluster::image) and
-/// [`Cluster::base_image`](crate::Cluster::base_image) evaluate one, and
+/// [`Cluster::boot_image`](crate::Cluster::boot_image) evaluates one, the host's own or the
+/// base image of its platform, and
 /// [`Derivation::build`](nix::Derivation::build) builds it. [`Image::stamp`] copies it with a
 /// host's credential.
 ///
 /// # Examples
 ///
-/// A new machine's disk: the base image, stamped with the host's credential.
+/// A new machine's disk: the image the host boots, stamped with its credential.
 ///
 /// ```no_run
 /// use std::path::Path;
 ///
 /// use build::Cluster;
-/// use nix::Platform;
 ///
 /// # async fn disk(
 /// #     cluster: &Cluster<'_>,
+/// #     host: &lock::Host,
 /// #     credential: identity::Credential,
 /// #     dir: &Path,
 /// #     daemon: &mut nix::Daemon,
 /// # ) -> Result<(), Box<dyn std::error::Error>> {
 /// let image = cluster
-///     .base_image(Platform::X86_64Linux)
+///     .boot_image(host)
 ///     .await?
 ///     .build(daemon, &dir.join("base"))
 ///     .await?;
@@ -66,6 +66,9 @@ struct Partition {
 /// # Ok(())
 /// # }
 /// ```
+///
+/// Public as the output of [`Cluster::boot_image`](crate::Cluster::boot_image)'s derivation,
+/// which callers hold by inference.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Image {
     store_path: StorePath,

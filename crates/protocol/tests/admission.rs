@@ -1,7 +1,7 @@
 //! Admission in process: a host's endpoint with its [`Admission`] hook and protocol, and clients
 //! on other endpoints, every endpoint on loopback with relays disabled.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::time::Duration;
 
@@ -154,20 +154,18 @@ fn clusters() -> (Seed<Cluster>, Seed<Cluster>) {
 /// Returns the newest declaration, naming `server` (the log, object host and builder) and `dev`.
 fn declaration(server: Id<Host>, dev: Id<Host>) -> Record<Declaration> {
     let name = |text: &str| text.parse().expect("a name");
-    let roles = Roles {
-        log: name("server"),
-        object: BTreeSet::from([name("server")]),
-        builder: vec![name("server")],
-    };
+    let roles =
+        Roles::new(name("server"), vec![name("server")], vec![name("server")]).expect("the roles");
     let hosts = BTreeMap::from([(name("server"), server), (name("dev"), dev)]);
     Record {
         offset: Offset::from(3),
         time: "2026-11-18T09:00:00Z".parse().expect("a time"),
         author: SecretKey::from_bytes(&[9; 32]).public(),
-        payload: Declaration {
-            topology: Topology::new(hosts, roles).expect("a topology"),
-            builds: BTreeMap::new(),
-        },
+        payload: Declaration::new(
+            Topology::new(hosts, roles).expect("a topology"),
+            BTreeMap::new(),
+        )
+        .expect("a declaration"),
     }
 }
 

@@ -119,7 +119,7 @@ impl Declaration {
         &self.name
     }
 
-    /// Returns the cluster's id.
+    /// Returns the cluster's id. Public for `tests/lock.rs`, which holds it to the root seed.
     #[must_use]
     pub fn id(&self) -> Id<identity::Cluster> {
         self.id
@@ -287,7 +287,7 @@ impl Manifest {
             };
             pins.insert(key, pin);
         }
-        let declared = &self.document.roles.log;
+        let declared = self.document.roles.log();
         let log = cluster.child(declared).id();
         if let Some(locked) = &locked
             && locked.log != log

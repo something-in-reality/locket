@@ -141,9 +141,9 @@ macro_rules! operation {
 
 /// A connection to nix's daemon, which holds the store, after the worker protocol's handshake.
 ///
-/// [`Daemon::connect`] dials the daemon's socket, [`Daemon::spawn`] starts a daemon over a store
-/// of its own, and [`Daemon::handshake`] speaks the protocol over any stream. Each operation holds the connection while
-/// it runs. An operation the daemon completes or refuses, or whose NAR fails to read, leaves the
+/// [`Daemon::connect`] dials the daemon's socket and [`Daemon::spawn`] starts a daemon over a
+/// store of its own, each through the protocol's handshake. Each operation holds the connection
+/// while it runs. An operation the daemon completes or refuses, or whose NAR fails to read, leaves the
 /// connection ready for the next; any other failure, or dropping the operation, closes it, and
 /// every later operation fails with [`Error::Daemon`].
 ///
@@ -177,7 +177,7 @@ impl Daemon {
     /// # Errors
     ///
     /// [`Error::Daemon`] when the socket refuses the connection, and whatever
-    /// [`Daemon::handshake`] refuses.
+    /// `Daemon::handshake` refuses.
     pub async fn connect() -> Result<Daemon> {
         let stream = UnixStream::connect(SOCKET).await.map_err(Error::Daemon)?;
         Daemon::handshake(stream).await
@@ -189,7 +189,7 @@ impl Daemon {
     ///
     /// # Errors
     ///
-    /// [`Error::Daemon`] when `nix` fails to start, and whatever [`Daemon::handshake`] refuses.
+    /// [`Error::Daemon`] when `nix` fails to start, and whatever `Daemon::handshake` refuses.
     pub async fn spawn(store: impl AsRef<Path>) -> Result<Daemon> {
         #[expect(
             clippy::disallowed_methods,
@@ -221,7 +221,7 @@ impl Daemon {
     ///
     /// [`Error::Daemon`] when the stream fails to transfer, and [`Error::Protocol`] when the
     /// daemon answers outside the worker protocol or speaks a protocol older than 1.38.
-    pub async fn handshake(
+    pub(crate) async fn handshake(
         stream: impl AsyncRead + AsyncWrite + Send + Unpin + 'static,
     ) -> Result<Daemon> {
         let connection: Box<dyn Connection> = Box::new(stream);

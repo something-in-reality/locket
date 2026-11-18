@@ -48,6 +48,8 @@ serde_with = "3"
 # A string-valued enum's spellings, stated once on its variants.
 strum = { version = "0.28", features = ["derive"] }
 toml = "1.2.1"
+# Compile-fail tests: programs the types refuse, with the compiler's message recorded.
+trybuild = "1"
 anyhow = "1"
 # ANSI styling stripped from text, without the terminal detection behind its defaults.
 anstream = { version = "1", default-features = false }

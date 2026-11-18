@@ -185,8 +185,8 @@ async fn serve(config: &Path, secrets: &Path, sessions: PathBuf) -> Result<()> {
         None
     };
     let log = server.as_ref().map_or_else(
-        || Log::new(endpoint.clone(), credential.log().into()),
-        |server| server.client(endpoint.id()),
+        || Log::new(endpoint.clone(), credential.log()),
+        |server| server.client(&endpoint),
     );
 
     let store = if process.roles.contains(&Role::Object) || process.roles.contains(&Role::Builder) {
@@ -359,7 +359,10 @@ mod tests {
 
         let lookup = MemoryLookup::new();
         let host = endpoint(1, &lookup).await;
-        let log = Log::new(endpoint(2, &lookup).await, host.id());
+        let log = Log::new(
+            endpoint(2, &lookup).await,
+            host.id().to_string().parse().expect("an id"),
+        );
         let mut folding = std::pin::pin!(fold(&log, Vec::<Record<Note>>::push));
         let waited = tokio::time::timeout(Duration::from_secs(35), &mut folding).await;
         assert!(waited.is_err(), "the fold waits for the log past its bound");
@@ -368,7 +371,7 @@ mod tests {
         let state = tempfile::tempdir().expect("a directory");
         let server = Server::open(state.path(), |_: &EndpointId, _: &str| true).expect("a log");
         let note = Note("held".into());
-        let mut writer = server.client(host.id()).writer();
+        let mut writer = server.client(&host).writer();
         writer.append(&note).await.expect("an append");
         lookup.add_endpoint_info(host.addr());
         let router = Router::builder(host).accept(log::ALPN, server).spawn();

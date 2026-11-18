@@ -59,7 +59,8 @@ const UNSIGNED: usize = 256;
 type Connections = Arc<Mutex<BTreeMap<EndpointId, usize>>>;
 
 /// The topics a `belmont` process the cluster's key signed writes: `declaration`, and
-/// `provision`, the provider changes `belmont apply` makes.
+/// `provision`, the provider changes `belmont apply` makes. Public for `tests/admission.rs`,
+/// which holds each to its writer.
 pub const SIGNED: [&str; 2] = [Declaration::TOPIC, "provision"];
 
 /// A host's admission: the cluster's id, the newest `Declaration` once the fold of its topic is
@@ -67,7 +68,7 @@ pub const SIGNED: [&str; 2] = [Declaration::TOPIC, "provision"];
 /// connections, and the admission connections that have presented no signature.
 ///
 /// It answers every question of who may do what on the host: the endpoint's hook admits an
-/// endpoint ([`Admission::admits`]), the log's service asks whether an author writes a topic
+/// endpoint (`Admission::admits`), the log's service asks whether an author writes a topic
 /// ([`Admission::writes`]), and exec whether a caller is a signed process
 /// ([`Admission::is_signed`]). It is the endpoint's [`EndpointHooks`] and the
 /// [`ProtocolHandler`] of [`ALPN`]. Clones share one state.
@@ -140,7 +141,7 @@ impl Admission {
     /// Returns whether the host admits `endpoint`: a host of the newest `Declaration`'s topology,
     /// or a signed process.
     #[must_use]
-    pub fn admits(&self, endpoint: &EndpointId) -> bool {
+    pub(crate) fn admits(&self, endpoint: &EndpointId) -> bool {
         self.is_signed(endpoint) || self.topology(|topology| topology.name(endpoint).is_some())
     }
 
@@ -169,14 +170,14 @@ impl Admission {
             declarations
                 .borrow()
                 .as_ref()
-                .is_some_and(|declaration| f(&declaration.payload.topology))
+                .is_some_and(|declaration| f(declaration.payload.topology()))
         })
     }
 }
 
 impl EndpointHooks for Admission {
     /// Accepts a connection this endpoint opens, a connection on [`ALPN`], and a connection from
-    /// an endpoint [`Admission::admits`]; closes every other.
+    /// an endpoint `Admission::admits`; closes every other.
     async fn after_handshake(&self, connection: &Connection) -> AfterHandshakeOutcome {
         let remote = connection.remote_id();
         if connection.side() == Side::Client || connection.alpn() == ALPN || self.admits(&remote) {

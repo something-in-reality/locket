@@ -62,23 +62,32 @@ once, where it is written.
 - Seeds form one hierarchy, `Seed<Root>` → `Seed<Cluster>` → `Seed<Host>`, each a BLAKE3
   derivation of its parent by name. Every seed has one id, `Id<L>`: the public half of its ed25519
   endpoint key, typed by level. `Seed::child` is the only derivation; no key is derived from a
-  string.
+  string. Each key derives under a context of its seed's level, so equal bytes read at another
+  level hold other keys: a host's seed read as a root opens nothing sealed to the host.
 - A seed's bytes leave `identity` only inside a credential or a newly created root seed file.
   A host holds its own seed. The root seed stays with whoever runs `belmont`.
 - A host has one endpoint, iroh's standard: its process binds it under the key its seed derives
-  and serves every protocol on it.
+  and serves every protocol on it. A host's id is the one id that converts into an endpoint id,
+  and `log::Log::new` takes the log's host's `Id<Host>`; the cluster's id verifies signatures
+  and dials nothing.
 - Sealing is `Seed::seal` and `Seed::open`: AES-256-SIV (RFC 5297) under a key the seed derives.
   Equal inputs seal to equal bytes. Associated data is a list of parts, which binds a sealed file
   to its source and destination.
 - The credential holds the host seed, the cluster and host names, the cluster's id, the id of
   the log's host, and the cluster's relay when it declares one. It is everything a host knows
-  before it reads the log. Minting one takes the root seed.
+  before it reads the log. Minting one takes the root seed, because only the root derives a
+  host's seed. A credential is trusted as read, as an SSH host key is: whoever can write a
+  host's ESP holds that host.
 - A credential is written once, when `belmont build` stamps its host's image, and no host
   rewrites it: it stays at the version of the belmont that imaged the host, which the next
   version's belmont reads as the version before. A belmont two versions of the credential on
   refuses it, so its `belmont.service` fails to start when the host tries that system, the
   switch goes back, and the host stays on the system it ran and reports the failed switch
-  until it is imaged again. A change of the credential's format therefore strands no host.
+  until it is imaged again. A change of the credential's format therefore strands no host,
+  with one exception: version 4 has version 3's shape and reads no version before it. Each
+  level's keys now derive under contexts of their own, so every cluster's and host's id
+  changed, and a version 3 credential names a cluster and a log that no seed derives: a host
+  imaged before version 4 is imaged again.
 - The credential is a plain file at the root of the host's ESP, `/boot/belmont`, which the host's
   unit loads with `LoadCredential=`. The ESP mounts with `umask=0077`, and the credential never
   enters the nix store.
@@ -98,7 +107,8 @@ once, where it is written.
   it, so each admits exactly what the others do.
 - A `belmont` process admits the hosts its declaration names, so a blob store can fetch from it.
 - Authorship is the authenticated connection. The log stamps each record's author from it, and a
-  topic admits only its writers. Records carry no signatures.
+  topic admits only its writers. Records carry no signatures. The log's host reaches its own log
+  in process, `log::server::Server::client(&endpoint)`, and its endpoint's id is the author.
 - Every endpoint of a cluster, a host's and a `belmont` process's, is bound with one iroh preset,
   `protocol::Relay`. A cluster that declares no relay runs on n0's relays and lookup. A cluster
   that declares one, `[cluster] relay`, gives every endpoint that relay alone: each endpoint's
@@ -162,7 +172,11 @@ users        = ["dyl"]
 
 - A role held by one host is a string, and a role held by several is a list, so the file states
   each role's cardinality and the types hold it: `log` names one host, `object` names a set, and
-  `builder` names an ordered list.
+  `builder` names an ordered list, each naming a host once. `protocol::Roles::new`,
+  `Topology::new` and `Declaration::new` are the one constructor of each, which serde reads
+  through: a role names a host of the topology, and a build is of a host of the topology by a
+  builder its roles name. That a darwin host holds no role is `lock`'s to hold, since the
+  topology knows no class: `Manifest::lock` refuses a role naming a darwin host.
 - `[cluster] nixpkgs` is the flake reference of the nixpkgs every host builds from, and
   `[cluster] nix-darwin` that of the nix-darwin that composes the darwin hosts, pinned alike. A
   declaration with a darwin host names nix-darwin, and its release follows nixpkgs', which
@@ -364,7 +378,7 @@ pub trait Payload: Format + Send + 'static {
 }
 
 impl Log {
-    pub fn new(endpoint: Endpoint, log: EndpointId) -> Log;
+    pub fn new(endpoint: Endpoint, log: Id<Host>) -> Log;
     pub fn after(&self, offset: Offset) -> Log;
     pub fn writer<T: Payload>(&self) -> Writer<T>;
     pub async fn fold<T: Payload, S: Default + Send + Sync + 'static>(
@@ -398,6 +412,7 @@ pub struct Record<T> {
   history, and keeps the state current while a receiver is held; when the log is found
   empty again it folds from `S::default()`. Every reader is a fold: each decision, `belmont` and
   `belmont read` alike.
+- Who may write a topic is decided when an append arrives, by the log's `Admission`.
 - Every wait for the log's answer has one bound, `log::ANSWER`, 30 s: the time after which iroh
   gives up a relayed path that carries no traffic, so past it the transport itself counts the
   log's host lost. An append the log answers nothing to within it ends with an error, as does a
@@ -823,7 +838,15 @@ tests/cluster/       the cluster test's infra directory and its hosts' configura
   used as they are. Standard traits (`FromStr`, `Display`, `From`, `TryFrom`, `Stream`) over
   bespoke methods. Modules export a few deep types, with types only where they carry a guarantee.
 - **Interfaces.** One way to do each thing. An exported item has more than one caller or a
-  stated reason; a concept has one type and one name.
+  stated reason; a concept has one type and one name. `nix flake check` holds both checks of
+  the types: each crate's `tests/ui` holds the illegal states its types refuse, a program each
+  that `trybuild` compiles and that fails with the compiler's message in the `.stderr` beside it,
+  so a change that makes one compile fails the gate; and `exports`, which walks rustdoc's JSON of
+  each library crate and fails on an export whose name appears in no other crate's live code,
+  unless `nix/exports.allowed` lists it with the reason its rustdoc states. It matches names as
+  text, so an export with a common name passes whether or not another crate calls it. The `.stderr` files are the
+  pinned toolchain's messages: a toolchain bump rewrites them with `TRYBUILD=overwrite` and each
+  diff is read, as a golden test's.
 - **Dependencies.** belmont mirrors its dependencies' primitives: the log's service, the blob
   store, admission and exec are iroh protocol handlers, and the daemon client names nix's own
   operations.

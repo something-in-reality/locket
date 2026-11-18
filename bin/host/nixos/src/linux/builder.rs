@@ -341,7 +341,7 @@ mod tests {
     use iroh::protocol::Router;
     use iroh::{Endpoint, RelayMode};
     use log::server::Server;
-    use log::{Offset, Payload as _, Record};
+    use log::{Log, Offset, Payload as _, Record};
     use nix::{Derivation, StorePath};
     use protocol::{Roles, Topology};
     use tokio::process::Command;
@@ -462,11 +462,12 @@ mod tests {
                 .into_iter()
                 .map(|(text, id)| (name(text), id))
                 .collect(),
-            Roles {
-                log: name("builder"),
-                object: BTreeSet::new(),
-                builder: vec![name("builder"), name("other")],
-            },
+            Roles::new(
+                name("builder"),
+                Vec::new(),
+                vec![name("builder"), name("other")],
+            )
+            .expect("the roles"),
         )
         .expect("a topology");
         let build = |host: &str, builder: &str| {
@@ -481,17 +482,19 @@ mod tests {
             };
             (name(host), build)
         };
-        let declaration = Declaration {
+        let declaration = Declaration::new(
             topology,
-            builds: BTreeMap::from([build("kept", "builder"), build("moved", "other")]),
-        };
+            BTreeMap::from([build("kept", "builder"), build("moved", "other")]),
+        )
+        .expect("a declaration");
 
         let state = tempfile::tempdir().expect("a directory");
         let server =
             Server::open(state.path().join("log"), |_: &EndpointId, _: &str| true).expect("a log");
-        let log = server.client(builder.into());
+        let builder_endpoint = endpoint(1, &MemoryLookup::new()).await;
+        let log = server.client(&builder_endpoint);
         let (_, forwarded) = watch::channel(Timestamp::MAX);
-        let store = Store::memory(&endpoint(1, &MemoryLookup::new()).await);
+        let store = Store::memory(&builder_endpoint);
         let task = Builder::new(builder, state.path(), store, &log, forwarded).expect("a builder");
         let systems = state.path().join("builder/systems");
         let linked = || -> BTreeSet<String> {
@@ -522,11 +525,7 @@ mod tests {
                 .into_iter()
                 .map(|(text, id)| (name(text), id))
                 .collect(),
-            Roles {
-                log: name("builder"),
-                object: BTreeSet::new(),
-                builder: vec![name("builder")],
-            },
+            Roles::new(name("builder"), Vec::new(), vec![name("builder")]).expect("the roles"),
         )
         .expect("a topology");
         let path = |suffix: &str| -> StorePath {
@@ -538,10 +537,8 @@ mod tests {
             closure: Closure::from(iroh_blobs::Hash::new(b"built")),
             builder: Some(name("builder")),
         };
-        let payload = Declaration {
-            topology,
-            builds: BTreeMap::from([(name("built"), build)]),
-        };
+        let payload = Declaration::new(topology, BTreeMap::from([(name("built"), build)]))
+            .expect("a declaration");
 
         let state = tempfile::tempdir().expect("a directory");
         let taken = Arc::new(AtomicBool::new(false));
@@ -552,8 +549,13 @@ mod tests {
             }
         };
         let server = Server::open(state.path().join("log"), writes).expect("a log");
-        let log = server.client(builder.into());
-        let appended = log.writer().append(&payload).await;
+        let builder_endpoint = endpoint(1, &MemoryLookup::new()).await;
+        let log = server.client(&builder_endpoint);
+        let appended = server
+            .client(&builder_endpoint)
+            .writer()
+            .append(&payload)
+            .await;
         let declaration = Record {
             offset: appended.expect("the declaration"),
             time: "2026-11-01T09:00:00Z".parse().expect("a time"),
@@ -561,7 +563,7 @@ mod tests {
             payload,
         };
         let (_, forwarded) = watch::channel(Timestamp::MAX);
-        let store = Store::memory(&endpoint(1, &MemoryLookup::new()).await);
+        let store = Store::memory(&builder_endpoint);
         let mut task =
             Builder::new(builder, state.path(), store, &log, forwarded).expect("a builder");
         let mut deploys = log.fold(Deploys::insert).await.expect("the fold");
@@ -610,11 +612,7 @@ mod tests {
                 .into_iter()
                 .map(|(text, id)| (name(text), id))
                 .collect(),
-            Roles {
-                log: name("builder"),
-                object: BTreeSet::new(),
-                builder: vec![name("builder")],
-            },
+            Roles::new(name("builder"), Vec::new(), vec![name("builder")]).expect("the roles"),
         )
         .expect("a topology");
         let build = Build {
@@ -626,10 +624,7 @@ mod tests {
             offset: Offset::from(offset),
             time: "2026-11-01T09:00:00Z".parse().expect("a time"),
             author: key(9).public(),
-            payload: Declaration {
-                topology: topology.clone(),
-                builds,
-            },
+            payload: Declaration::new(topology.clone(), builds).expect("a declaration"),
         };
         let first = declaration(0, BTreeMap::from([(name("slow"), build)]));
         let (declared, declarations) = watch::channel(Some(first));
@@ -637,9 +632,9 @@ mod tests {
         let state = tempfile::tempdir().expect("a directory");
         let server =
             Server::open(state.path().join("log"), |_: &EndpointId, _: &str| true).expect("a log");
-        let log = server.client(builder.into());
         let lookup = MemoryLookup::new();
         let builder_endpoint = endpoint(1, &lookup).await;
+        let log = server.client(&builder_endpoint);
         let store = Store::memory(&builder_endpoint);
         let installer = Installer::new(builder_endpoint, Some(store.clone()));
         let (_, forwarded) = watch::channel(Timestamp::MAX);
@@ -725,11 +720,7 @@ mod tests {
             .into_iter()
             .map(|(text, id)| (name(text), id))
             .collect(),
-            Roles {
-                log: name("builder"),
-                object: BTreeSet::new(),
-                builder: vec![name("builder")],
-            },
+            Roles::new(name("builder"), Vec::new(), vec![name("builder")]).expect("the roles"),
         )
         .expect("a topology");
         let assigned = |derivation: &Derivation<System>, closure: Closure| Build {
@@ -741,9 +732,9 @@ mod tests {
             offset: Offset::default(),
             time: "2026-11-01T09:00:00Z".parse().expect("a time"),
             author: process_endpoint.id(),
-            payload: Declaration {
+            payload: Declaration::new(
                 topology,
-                builds: BTreeMap::from([
+                BTreeMap::from([
                     (
                         name("built"),
                         assigned(&succeeds, Closure::from(succeeds_tag.hash())),
@@ -761,7 +752,8 @@ mod tests {
                         assigned(&lacking, Closure::from(iroh_blobs::Hash::new(b"unserved"))),
                     ),
                 ]),
-            },
+            )
+            .expect("a declaration"),
         };
         // The log authorizes the builder only after the builder is made, as a `Declaration`
         // naming it does on a host's first boot.
@@ -778,16 +770,18 @@ mod tests {
             }
         };
         let server = Server::open(state.path().join("log"), writes).expect("a log");
-        declaration.offset = server
-            .client(declaration.author)
+        let builder_endpoint = endpoint(1, &lookup).await;
+        let _log_router = Router::builder(builder_endpoint.clone())
+            .accept(log::ALPN, server.clone())
+            .spawn();
+        declaration.offset = Log::new(process_endpoint.clone(), builder)
             .writer()
             .append(&declaration.payload)
             .await
             .expect("the declaration");
         let declared = declaration.offset;
         let (_declared, declarations) = watch::channel(Some(declaration));
-        let log = server.client(builder.into());
-        let builder_endpoint = endpoint(1, &lookup).await;
+        let log = server.client(&builder_endpoint);
         let store = Store::memory(&builder_endpoint);
         let installer = Installer::new(builder_endpoint, Some(store.clone()));
         let (_, forwarded) = watch::channel(Timestamp::MAX);

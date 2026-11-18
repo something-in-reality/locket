@@ -21,7 +21,7 @@ path = "/etc/reader"
 mode = "0755"
 
 [process.files.secret]
-sealed = "ABaVznmLnanfqk66+R7R7KTrLq8e+y6N"
+sealed = "ABYmNXBlzYlsQ1LTIk+xEpIlfIC3TSIk"
 associated-data = ["settings/reader/root/etc/reader/greeting.secret", "/etc/reader/greeting"]
 
 [[process.files]]
@@ -31,5 +31,5 @@ group = "users"
 directories = []
 
 [process.files.secret]
-sealed = "ACJzg1C53pSBrERptPaovro9gMZGqVG47uPwtCTBoSXxg3Xs"
+sealed = "ACJDRLUlG3GZ9ldyYxb/RcK3N1HkNI8p0gl1DUnVuw7ICMpz"
 associated-data = ["users/tester/home/.token.secret", "~/.token"]

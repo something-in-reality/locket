@@ -18,5 +18,5 @@ group = "users"
 directories = []
 
 [process.files.secret]
-sealed = "ACKGpPUgyTn1qtWCGy3HXH7BB4eXLQ/yC6q6Hsxw/khx7hqU"
+sealed = "ACLWSEsDgwjsXAU92bLM0ShJDHM35/Cqhy+PLLAUhHoC7idK"
 associated-data = ["users/tester/home/.token.secret", "~/.token"]

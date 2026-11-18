@@ -68,7 +68,7 @@ async fn print<T: Payload + Display>(
                 return;
             }
             let declaration = declarations.borrow();
-            let topology = declaration.as_ref().map(|newest| &newest.payload.topology);
+            let topology = declaration.as_ref().map(|newest| newest.payload.topology());
             let line = line(&shown(record), topology);
             if let Err(error) = writeln!(io::stdout().lock(), "{line}") {
                 *failed = Some(error.kind());
@@ -115,7 +115,7 @@ fn line<T: Display>(record: &Record<T>, topology: Option<&Topology>) -> String {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::{BTreeMap, BTreeSet};
+    use std::collections::BTreeMap;
 
     use identity::Name;
     use log::Offset;
@@ -124,7 +124,7 @@ mod tests {
 
     use super::*;
 
-    const DEV_3: &str = "fade3997b67c26dd261cd77d56be7d1dd9e3482dcf9cd8bcf968b3a51bd3c7eb";
+    const DEV_3: &str = "493b2d3b6138015f623f49d18125ff29d7c4bf9a16ed8ddf1277e75ef7a28716";
     const PROCESS: &str = "d252a4666ac7d8850a67a5c03e803fc0686e0feafdc3456fbc6633c39f117ee7";
     const SYSTEM: &str = "/nix/store/zcc3z2y8968rngbmsmwl6lbcpbwhplmg-nixos-system-dev-3-26.11";
 
@@ -133,11 +133,7 @@ mod tests {
     }
 
     fn topology() -> Topology {
-        let roles = Roles {
-            log: name("dev-3"),
-            object: BTreeSet::new(),
-            builder: Vec::new(),
-        };
+        let roles = Roles::new(name("dev-3"), Vec::new(), Vec::new()).expect("the roles");
         Topology::new(
             BTreeMap::from([(name("dev-3"), DEV_3.parse().expect("an id"))]),
             roles,

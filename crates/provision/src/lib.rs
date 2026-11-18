@@ -53,7 +53,7 @@ mod record;
 
 use std::fmt;
 
-use identity::{EndpointId, Id};
+use identity::Id;
 
 pub use declaration::{Declaration, Declared, Instance, Source};
 pub use error::{Error, Result};
@@ -72,10 +72,9 @@ impl Mark {
 
     /// Returns the mark of the cluster `id`.
     pub(crate) fn new(id: Id<identity::Cluster>) -> Mark {
-        let bytes = EndpointId::from(id);
         Mark(
             data_encoding::BASE32_NOPAD
-                .encode(bytes.as_bytes())
+                .encode(id.as_bytes())
                 .to_lowercase(),
         )
     }

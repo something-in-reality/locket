@@ -32,12 +32,17 @@ pub(crate) async fn run(settings: &Settings) -> Result<()> {
             let declaration = declarations.borrow();
             let (deploys, statuses) = (deploys.borrow(), statuses.borrow());
             let rows = declaration.iter().flat_map(|newest| {
-                let builds = &newest.payload.builds;
-                newest.payload.topology.hosts().iter().map(|(name, &host)| {
-                    let system = builds.get(name).map(protocol::Build::system);
-                    let deploy = deploys.get(newest, host);
-                    row(name, host, system, newest.offset, deploy, &statuses)
-                })
+                let builds = newest.payload.builds();
+                newest
+                    .payload
+                    .topology()
+                    .hosts()
+                    .iter()
+                    .map(|(name, &host)| {
+                        let system = builds.get(name).map(protocol::Build::system);
+                        let deploy = deploys.get(newest, host);
+                        row(name, host, system, newest.offset, deploy, &statuses)
+                    })
             });
             std::io::stdout().lock().write_all(table(rows).as_bytes())?;
             Ok(())
@@ -96,9 +101,9 @@ mod tests {
 
     use super::*;
 
-    const DEV_3: &str = "fade3997b67c26dd261cd77d56be7d1dd9e3482dcf9cd8bcf968b3a51bd3c7eb";
-    const DEV_5: &str = "be19de7fbecb4e75f845f191815f72e63df7e4d89afcccb8f1e426d20ec20942";
-    const SERVER: &str = "ebaa9f5f7f2559d8cc403adfaecdf7385e66f00746721c8201f4548b3167aa98";
+    const DEV_3: &str = "493b2d3b6138015f623f49d18125ff29d7c4bf9a16ed8ddf1277e75ef7a28716";
+    const DEV_5: &str = "330e4b32bb0bed5b85fc62cf0ab5ef03b0d9c8b5ca02510d1913a248d0cca3fa";
+    const SERVER: &str = "6a35dfdf21c63fe1292e01d2ac3ddc9174b6f7a456bead63d2c4f848189c6d4b";
     const ONE: &str = "/nix/store/zcc3z2y8968rngbmsmwl6lbcpbwhplmg-nixos-system-dev-3-26.11";
     const TWO: &str = "/nix/store/4r28akpkqkj54s6zh5vpbpz57z09h2ii-nixos-system-dev-3-26.11";
     const DEV_5_SYSTEM: &str =

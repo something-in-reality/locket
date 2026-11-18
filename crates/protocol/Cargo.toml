@@ -42,4 +42,5 @@ iroh = { workspace = true, features = ["test-utils"] }
 iroh-blobs.workspace = true
 # The root seed file the admission test loads.
 tempfile.workspace = true
+trybuild.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }

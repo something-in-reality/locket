@@ -84,7 +84,7 @@ pub(crate) fn builder(
     platform: Platform,
     platform_of: impl Fn(&Name) -> Platform,
 ) -> Option<&Name> {
-    let builders = &roles.builder;
+    let builders = roles.builder();
     builders
         .iter()
         .find(|builder| platform_of(builder) == platform)
@@ -342,12 +342,28 @@ mod tests {
         }
     }
 
+    // A role naming a darwin host is refused: the topology holds NixOS hosts alone.
+    #[test]
+    fn role_naming_a_darwin_host_is_refused() {
+        let text = with("log = \"laptop\"").replacen(
+            "state-version",
+            "nix-darwin = \"github:nix-darwin/nix-darwin\"\n            state-version",
+            1,
+        ) + "[darwin.hosts.laptop]\narchitecture = \"aarch64\"\n";
+        let refusal = chain(&parse(&text).expect_err("a darwin host holding the log"));
+        assert!(
+            refusal
+                .contains("role `log` names host `laptop`, which [nixos.hosts] does not declare"),
+            "{refusal}"
+        );
+    }
+
     // A host's name may begin with a digit, as a table's key and as a role's host.
     #[test]
     fn host_name_may_begin_with_a_digit() {
         let text = with("log = \"012\"").replacen("[nixos.hosts.a]", "[nixos.hosts.012]", 1);
         let document = parse(&text).expect("the declaration");
-        assert_eq!(document.roles.log, name("012"));
+        assert_eq!(*document.roles.log(), name("012"));
         assert_eq!(document.platform(&name("012")), Platform::Aarch64Linux);
     }
 

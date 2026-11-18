@@ -16,7 +16,7 @@ use std::marker::PhantomData;
 use std::time::Duration;
 
 use backon::{BackoffBuilder as _, ExponentialBackoff, ExponentialBuilder};
-use identity::EndpointId;
+use identity::{EndpointId, Host, Id};
 use iroh::Endpoint;
 use irpc::channel::mpsc;
 use tokio::sync::watch;
@@ -52,7 +52,7 @@ const BACKOFF: ExponentialBuilder = ExponentialBuilder::new()
 /// A builder appends a record, and a host keeps the topic folded:
 ///
 /// ```no_run
-/// use identity::{EndpointId, Format};
+/// use identity::{Format, Host, Id};
 /// use iroh::Endpoint;
 /// use log::{Log, Payload, Record};
 /// use serde::{Deserialize, Serialize};
@@ -68,7 +68,7 @@ const BACKOFF: ExponentialBuilder = ExponentialBuilder::new()
 ///     const TOPIC: &'static str = "note";
 /// }
 ///
-/// # async fn run(endpoint: Endpoint, id: EndpointId) -> log::Result<()> {
+/// # async fn run(endpoint: Endpoint, id: Id<Host>) -> log::Result<()> {
 /// let log = Log::new(endpoint, id);
 /// let offset = log.writer::<Note>().append(&Note("hello".into())).await?;
 /// let mut notes = log.fold(Vec::<Record<Note>>::push).await?;
@@ -84,11 +84,11 @@ pub struct Log {
 }
 
 impl Log {
-    /// Returns the client of the log service at `log`, dialled with `endpoint`.
+    /// Returns the client of the log service on the host `log`, dialled with `endpoint`.
     #[must_use]
-    pub fn new(endpoint: Endpoint, log: EndpointId) -> Log {
+    pub fn new(endpoint: Endpoint, log: Id<Host>) -> Log {
         Log {
-            client: irpc::Client::iroh(endpoint, log, ALPN),
+            client: irpc::Client::iroh(endpoint, EndpointId::from(log), ALPN),
             from: Offset::default(),
         }
     }

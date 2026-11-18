@@ -32,8 +32,8 @@ pub enum Role {
 /// The hosts of each role, by name, as `cluster.toml`'s `[roles]` declares them: one host holds
 /// the log, the object hosts are a set and the builders an ordered list, each host named once.
 ///
-/// serde reads `log` as a string and each other role as a list, and refuses a list that names a
-/// host twice.
+/// [`Roles::new`] holds each list to naming each host once, and serde reads `log` as a string and
+/// each other role as a list through it.
 ///
 /// # Examples
 ///
@@ -41,19 +41,16 @@ pub enum Role {
 /// use protocol::Roles;
 ///
 /// let roles: Roles = toml::from_str("log = \"a\"\nbuilder = [\"b\", \"a\"]")?;
-/// assert_eq!(roles.builder.len(), 2);
+/// assert_eq!(roles.builder().len(), 2);
 /// assert!(toml::from_str::<Roles>("log = \"a\"\nbuilder = [\"b\", \"b\"]").is_err());
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "Declared")]
 pub struct Roles {
-    /// The host that holds the log.
-    pub log: Name,
-    /// The object hosts.
-    pub object: BTreeSet<Name>,
-    /// The builders, in declared order.
-    pub builder: Vec<Name>,
+    log: Name,
+    object: BTreeSet<Name>,
+    builder: Vec<Name>,
 }
 
 /// `[roles]` as written, before each list is held to naming each host once.
@@ -71,10 +68,19 @@ impl TryFrom<Declared> for Roles {
     type Error = Error;
 
     fn try_from(declared: Declared) -> Result<Self> {
-        for (role, hosts) in [
-            (Role::Object, &declared.object),
-            (Role::Builder, &declared.builder),
-        ] {
+        Roles::new(declared.log, declared.object, declared.builder)
+    }
+}
+
+impl Roles {
+    /// Returns the roles of `log`, the host that holds the log, `object`, the object hosts, and
+    /// `builder`, the builders in order.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Twice`] when `object` or `builder` names a host twice.
+    pub fn new(log: Name, object: Vec<Name>, builder: Vec<Name>) -> Result<Self> {
+        for (role, hosts) in [(Role::Object, &object), (Role::Builder, &builder)] {
             let mut seen = BTreeSet::new();
             if let Some(twice) = hosts.iter().find(|host| !seen.insert(*host)) {
                 return Err(Error::Twice {
@@ -84,14 +90,30 @@ impl TryFrom<Declared> for Roles {
             }
         }
         Ok(Roles {
-            log: declared.log,
-            object: declared.object.into_iter().collect(),
-            builder: declared.builder,
+            log,
+            object: object.into_iter().collect(),
+            builder,
         })
     }
-}
 
-impl Roles {
+    /// Returns the host that holds the log.
+    #[must_use]
+    pub fn log(&self) -> &Name {
+        &self.log
+    }
+
+    /// Returns the object hosts.
+    #[must_use]
+    pub fn object(&self) -> &BTreeSet<Name> {
+        &self.object
+    }
+
+    /// Returns the builders, in declared order.
+    #[must_use]
+    pub fn builder(&self) -> &[Name] {
+        &self.builder
+    }
+
     /// Returns each role with each host that holds it: the log, then the object hosts, then the
     /// builders.
     pub fn iter(&self) -> impl Iterator<Item = (Role, &Name)> {
@@ -123,12 +145,8 @@ impl Roles {
 /// use log::Payload as _;
 /// use protocol::{Deploy, Roles, Topology};
 ///
-/// let server = "ebaa9f5f7f2559d8cc403adfaecdf7385e66f00746721c8201f4548b3167aa98".parse()?;
-/// let roles = Roles {
-///     log: "server".parse()?,
-///     object: BTreeSet::from(["server".parse()?]),
-///     builder: vec!["server".parse()?],
-/// };
+/// let server = "6a35dfdf21c63fe1292e01d2ac3ddc9174b6f7a456bead63d2c4f848189c6d4b".parse()?;
+/// let roles = Roles::new("server".parse()?, vec!["server".parse()?], vec!["server".parse()?])?;
 /// let hosts = BTreeMap::from([("server".parse()?, server)]);
 /// let topology = Topology::new(hosts, roles)?;
 ///
@@ -208,7 +226,8 @@ impl Topology {
     }
 
     /// Returns whether `endpoint` writes `topic` as one of the topology's hosts: `deploy` written
-    /// by the builders, and `status` and `diagnostic` by every host.
+    /// by the builders, and `status` and `diagnostic` by every host. Public for `tests/replay.rs`,
+    /// which holds each decision to its recorded answer.
     #[must_use]
     pub fn writes(&self, endpoint: &EndpointId, topic: &str) -> bool {
         let Some(name) = self.name(endpoint) else {
@@ -234,18 +253,10 @@ impl Topology {
 mod tests {
     use super::*;
 
-    const SERVER: &str = "ebaa9f5f7f2559d8cc403adfaecdf7385e66f00746721c8201f4548b3167aa98";
+    const SERVER: &str = "6a35dfdf21c63fe1292e01d2ac3ddc9174b6f7a456bead63d2c4f848189c6d4b";
 
     fn name(text: &str) -> Name {
         text.parse().expect("a name")
-    }
-
-    fn roles() -> Roles {
-        Roles {
-            log: name("server"),
-            object: BTreeSet::from([name("server")]),
-            builder: vec![name("server")],
-        }
     }
 
     // A role naming a host outside the topology's hosts is refused, as built and as read through
@@ -253,19 +264,14 @@ mod tests {
     #[test]
     fn role_naming_an_unknown_host_is_refused() {
         let hosts = BTreeMap::from([(name("server"), SERVER.parse().expect("an id"))]);
-        let builder = Roles {
-            builder: vec![name("server"), name("dev")],
-            ..roles()
-        };
+        let builder = Roles::new(name("server"), vec![], vec![name("server"), name("dev")])
+            .expect("the roles");
         let refusal = Topology::new(hosts.clone(), builder).expect_err("an unknown builder");
         assert!(
             matches!(&refusal, Error::Host { role: Role::Builder, found } if found.as_str() == "dev"),
             "{refusal}"
         );
-        let object = Roles {
-            object: BTreeSet::from([name("dev")]),
-            ..roles()
-        };
+        let object = Roles::new(name("server"), vec![name("dev")], vec![]).expect("the roles");
         let refusal = Topology::new(hosts, object).expect_err("an unknown object host");
         assert_eq!(
             refusal.to_string(),
@@ -278,6 +284,21 @@ mod tests {
         );
         let refusal = toml::from_str::<Topology>(&text).expect_err("an unknown log host");
         assert!(refusal.to_string().contains("role `log`"), "{refusal}");
+    }
+
+    // `Roles::new` refuses a list that names a host twice, as serde does.
+    #[test]
+    fn roles_name_each_host_once() {
+        for (object, builder, role) in [
+            (vec![name("a"), name("a")], vec![], Role::Object),
+            (vec![], vec![name("a"), name("b"), name("a")], Role::Builder),
+        ] {
+            let refusal = Roles::new(name("a"), object, builder).expect_err("a host named twice");
+            assert!(
+                matches!(&refusal, Error::Twice { role: refused, found } if *refused == role && found.as_str() == "a"),
+                "{refusal}"
+            );
+        }
     }
 
     // `[roles]` reads `log` as a string and the others as lists, each naming a host once.

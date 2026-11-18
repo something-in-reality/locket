@@ -104,7 +104,7 @@ impl<'a> Cluster<'a> {
     /// # Errors
     ///
     /// [`Error::Nix`](crate::Error::Nix) when the evaluation fails.
-    pub async fn image(&self, host: &Host) -> Result<Derivation<Image>> {
+    pub(crate) async fn image(&self, host: &Host) -> Result<Derivation<Image>> {
         self.compose(&Configuration::host(self.declaration, host), IMAGE)
             .await
     }
@@ -115,7 +115,7 @@ impl<'a> Cluster<'a> {
     /// # Errors
     ///
     /// [`Error::Nix`](crate::Error::Nix) when the evaluation fails.
-    pub async fn base_image(&self, platform: Platform) -> Result<Derivation<Image>> {
+    pub(crate) async fn base_image(&self, platform: Platform) -> Result<Derivation<Image>> {
         self.compose(&Configuration::base(self.declaration, platform), IMAGE)
             .await
     }

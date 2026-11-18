@@ -854,12 +854,12 @@ async fn topology_is_the_known_answer() {
         ]
     );
     let roles = topology.roles();
-    assert_eq!(roles.log, name("local-server"));
+    assert_eq!(*roles.log(), name("local-server"));
     assert_eq!(
-        roles.object,
+        *roles.object(),
         BTreeSet::from([name("dev-3"), name("local-server")])
     );
-    assert_eq!(roles.builder, [name("local-server"), name("dev-3")]);
+    assert_eq!(roles.builder(), [name("local-server"), name("dev-3")]);
 }
 
 // A secret that an ignore file excludes is no part of the declaration: it is never rekeyed, and

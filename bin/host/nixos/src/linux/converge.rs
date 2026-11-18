@@ -232,7 +232,7 @@ impl Converge {
         let Some(declaration) = declarations.borrow().clone() else {
             return Ok(());
         };
-        let topology = &declaration.payload.topology;
+        let topology = declaration.payload.topology();
         if topology.name(&EndpointId::from(self.host)).is_none() {
             return Ok(());
         }
@@ -506,7 +506,7 @@ async fn start(systemd_run: &Path, system: &System) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::{BTreeMap, BTreeSet};
+    use std::collections::BTreeMap;
     use std::os::unix::fs::{PermissionsExt as _, symlink};
 
     use identity::{Name, SecretKey};
@@ -624,12 +624,27 @@ mod tests {
         dir: tempfile::TempDir,
         server: Server,
         host: Id<Host>,
+        endpoint: Endpoint,
+        process: Endpoint,
+    }
+
+    /// Binds an endpoint under the key of `seed` on loopback alone, with relays disabled.
+    async fn bound(seed: u8) -> Endpoint {
+        Endpoint::builder(presets::Minimal)
+            .secret_key(SecretKey::from_bytes(&[seed; 32]))
+            .relay_mode(RelayMode::Disabled)
+            .clear_ip_transports()
+            .bind_addr("127.0.0.1:0")
+            .expect("a loopback address")
+            .bind()
+            .await
+            .expect("an endpoint")
     }
 
     impl Fixture {
         /// Returns a host that runs `running`, and booted and has committed `old`, on which no
         /// switch's unit runs.
-        fn new(running: &Path, old: &Path) -> Fixture {
+        async fn new(running: &Path, old: &Path) -> Fixture {
             let dir = tempfile::tempdir().expect("a directory");
             for name in ["state", "log"] {
                 fs_err::create_dir(dir.path().join(name)).expect("a directory");
@@ -646,11 +661,13 @@ mod tests {
                 fs_err::set_permissions(&program, mode).expect("an executable");
             }
             let server = Server::open(dir.path().join("log"), |_: &EndpointId, _: &str| true);
-            let key = SecretKey::from_bytes(&[1; 32]).public();
+            let endpoint = bound(1).await;
             Fixture {
                 dir,
                 server: server.expect("a log"),
-                host: key.to_string().parse().expect("an id"),
+                host: endpoint.id().to_string().parse().expect("an id"),
+                endpoint,
+                process: bound(9).await,
             }
         }
 
@@ -659,7 +676,7 @@ mod tests {
         }
 
         fn log(&self) -> Log {
-            self.server.client(self.host.into())
+            self.server.client(&self.endpoint)
         }
 
         /// Points the link `name` at `target`.
@@ -696,11 +713,8 @@ mod tests {
         /// log's first, as on a cluster.
         async fn declaration(&self, target: &System) -> Record<Declaration> {
             let name: Name = "host".parse().expect("a name");
-            let roles = Roles {
-                log: name.clone(),
-                object: BTreeSet::new(),
-                builder: vec![name.clone()],
-            };
+            let roles =
+                Roles::new(name.clone(), Vec::new(), vec![name.clone()]).expect("the roles");
             let drv_path = format!("{}.drv", target.store_path());
             let build = Build {
                 derivation: Derivation::new(
@@ -711,12 +725,18 @@ mod tests {
                 builder: Some(name.clone()),
             };
             let hosts = BTreeMap::from([(name.clone(), self.host)]);
-            let payload = Declaration {
-                topology: Topology::new(hosts, roles).expect("a topology"),
-                builds: BTreeMap::from([(name, build)]),
-            };
-            let author = SecretKey::from_bytes(&[9; 32]).public();
-            let appended = self.server.client(author).writer().append(&payload).await;
+            let payload = Declaration::new(
+                Topology::new(hosts, roles).expect("a topology"),
+                BTreeMap::from([(name, build)]),
+            )
+            .expect("a declaration");
+            let author = self.process.id();
+            let appended = self
+                .server
+                .client(&self.process)
+                .writer()
+                .append(&payload)
+                .await;
             let record = Record {
                 offset: appended.expect("the declaration"),
                 time: "2026-11-18T09:00:00Z".parse().expect("a time"),
@@ -768,7 +788,7 @@ mod tests {
     #[tokio::test]
     async fn confirmed_trial_whose_switch_ended_uncommitted_is_switched_to_again() {
         let (old, new) = systems();
-        let host = Fixture::new(&new, &old);
+        let host = Fixture::new(&new, &old).await;
         let running = system(&new).expect("a system");
         let unconfirmed = Trial::new(running.clone(), false);
         trial::record(&host.state(), &unconfirmed).expect("a trial");
@@ -809,7 +829,7 @@ mod tests {
     #[tokio::test]
     async fn committed_trial_is_removed_and_its_system_reported() {
         let (old, new) = systems();
-        let host = Fixture::new(&new, &old);
+        let host = Fixture::new(&new, &old).await;
         let running = system(&new).expect("a system");
         let confirmed = Trial::new(running.clone(), false).with(Phase::Confirmed);
         trial::record(&host.state(), &confirmed).expect("a trial");
@@ -833,7 +853,7 @@ mod tests {
     #[tokio::test]
     async fn trial_of_the_version_before_is_confirmed_by_its_removal() {
         let (old, new) = systems();
-        let host = Fixture::new(&new, &old);
+        let host = Fixture::new(&new, &old).await;
         let running = system(&new).expect("a system");
         trial::record(&host.state(), &Trial::new(running.clone(), true)).expect("a trial");
         let recorded = trial::read(&host.state())
@@ -863,7 +883,7 @@ mod tests {
     #[tokio::test]
     async fn trial_that_fails_to_decode_is_a_failed_status() {
         let (old, _) = systems();
-        let host = Fixture::new(&old, &old);
+        let host = Fixture::new(&old, &old).await;
         let running = system(&old).expect("a system");
         fs_err::write(host.state().join("trial"), [0xff; 8]).expect("a file");
         let mut converge = host.converge().await;
@@ -888,7 +908,7 @@ mod tests {
     #[tokio::test]
     async fn trial_that_fails_to_record_is_a_failed_status() {
         let (old, new) = systems();
-        let host = Fixture::new(&old, &old);
+        let host = Fixture::new(&old, &old).await;
         let target = system(&new).expect("a system");
         let mut converge = host.converge().await;
         let declaration = host.declaration(&target).await;

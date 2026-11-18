@@ -19,8 +19,9 @@ pub struct PathInfo {
     pub store_path: StorePath,
     /// The SHA-256 hash of its NAR.
     pub nar_hash: NarHash,
-    /// The length of its NAR, in bytes.
+    /// The length of its NAR, in bytes. Public for `tests/daemon.rs`.
     pub nar_size: u64,
-    /// The paths it refers to, itself among them when it refers to itself.
+    /// The paths it refers to, itself among them when it refers to itself. Public for
+    /// `tests/daemon.rs`.
     pub references: BTreeSet<StorePath>,
 }

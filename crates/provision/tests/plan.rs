@@ -23,7 +23,7 @@ fn name(text: &str) -> Name {
 
 /// The mark every resource the cluster creates bears.
 fn mark() -> String {
-    let id = identity::EndpointId::from(cluster());
+    let id = cluster();
     format!(
         "belmont {}",
         data_encoding::BASE32_NOPAD

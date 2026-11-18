@@ -1,6 +1,6 @@
 //! [`Seed`]: 32 secret bytes at one level of the hierarchy, and every key derived from them. A
 //! seed derives its children by name, one ed25519 endpoint key and one AES-256-SIV sealing key,
-//! each under its own BLAKE3 `derive_key` context.
+//! each under a BLAKE3 `derive_key` context of its level.
 
 use std::fmt;
 use std::io::Write as _;
@@ -17,18 +17,13 @@ use crate::level::{Cluster, Level, Parent, Root};
 use crate::name::Name;
 use crate::sealed::Sealed;
 
-/// The BLAKE3 `derive_key` context of a seed's ed25519 endpoint key.
-const ENDPOINT_KEY: &str = "belmont 2026-10-01 endpoint key";
-
-/// The BLAKE3 `derive_key` context of a seed's 64-byte AES-256-SIV sealing key.
-const SEALING_KEY: &str = "belmont 2026-10-01 sealing key";
-
 /// 32 secret bytes at level `L` of the hierarchy, zeroized on drop.
 ///
 /// Every persistent key in a cluster derives from one `Seed<Root>` through BLAKE3's
 /// `derive_key`. A seed derives the seeds of the next level by [`Name`] ([`Seed::child`]), one
 /// ed25519 endpoint key ([`Seed::endpoint_key`]) and its public half ([`Seed::id`]), and one
-/// AES-256-SIV key, which [`Seed::seal`] and [`Seed::open`] use. The cluster seed's endpoint key
+/// AES-256-SIV key, which [`Seed::seal`] and [`Seed::open`] use. Each key derives under a context
+/// of the seed's level, so equal bytes at two levels hold distinct keys. The cluster seed's endpoint key
 /// signs the endpoint id of each `belmont` process ([`Seed::sign`]). Derivation runs one way:
 /// computing a seed from its children or its keys is infeasible.
 ///
@@ -92,7 +87,7 @@ impl<L: Level> Seed<L> {
     /// ```
     #[must_use]
     pub fn endpoint_key(&self) -> SecretKey {
-        SecretKey::from_bytes(&derive(ENDPOINT_KEY, &[self.bytes.as_slice()]))
+        SecretKey::from_bytes(&derive(L::ENDPOINT_KEY, &[self.bytes.as_slice()]))
     }
 
     /// Returns this seed's id: the public half of [`Seed::endpoint_key`].
@@ -173,7 +168,7 @@ impl<L: Level> Seed<L> {
 
     /// Returns this seed's 64-byte AES-256-SIV key.
     fn sealing_key(&self) -> Zeroizing<[u8; 64]> {
-        derive(SEALING_KEY, &[self.bytes.as_slice()])
+        derive(L::SEALING_KEY, &[self.bytes.as_slice()])
     }
 }
 
@@ -366,6 +361,7 @@ mod tests {
     use std::io;
     use std::os::unix::fs::PermissionsExt as _;
 
+    use iroh_base::PublicKey;
     use proptest::prelude::*;
 
     use super::*;
@@ -377,18 +373,19 @@ mod tests {
     }
 
     // The vector is computed with independent BLAKE3 and Ed25519 implementations (Python's
-    // `blake3` and `cryptography`). It pins the two level contexts and the endpoint key context.
+    // `blake3` and `cryptography`). It pins the two child contexts and the cluster's and host's
+    // endpoint key contexts.
     #[test]
     fn derivation_matches_the_known_answer() {
         let cluster = fixture::known_root().child(&name("dev"));
         let host = cluster.child(&name("dev-3"));
         assert_eq!(
             cluster.id().to_string(),
-            "5f2d4837badfea62cebd55a4acdf3707868e8f20c058dbcf44707a0d3366c3ae"
+            "208de09e6948c8f7d7bfe39eec074c41ccb4e248aead2e7b68c5a4923bb4d80b"
         );
         assert_eq!(
             host.id().to_string(),
-            "fade3997b67c26dd261cd77d56be7d1dd9e3482dcf9cd8bcf968b3a51bd3c7eb"
+            "493b2d3b6138015f623f49d18125ff29d7c4bf9a16ed8ddf1277e75ef7a28716"
         );
     }
 
@@ -445,6 +442,27 @@ mod tests {
         );
     }
 
+    // A host's seed bytes read as a root seed hold the root's keys: they open nothing sealed to
+    // the host, and bind another endpoint.
+    #[test]
+    fn host_seed_read_as_a_root_opens_nothing_of_the_hosts() {
+        let host = fixture::known_root()
+            .child(&name("dev"))
+            .child(&name("dev-3"));
+        let aad: &[&[u8]] = &[b"users/dyl/.netrc.secret", b"/home/dyl/.netrc"];
+        let sealed = host.seal(aad, b"hunter2");
+
+        let dir = tempfile::tempdir().expect("a temporary directory");
+        let path = dir.path().join("root.seed");
+        std::fs::write(&path, hex::encode(host.as_bytes())).expect("writing the seed file");
+        let as_root = Seed::<Root>::load(&path).expect("32 bytes in hex");
+        assert!(matches!(as_root.open(aad, &sealed), Err(Error::Open)));
+        assert_ne!(
+            as_root.endpoint_key().public(),
+            host.endpoint_key().public()
+        );
+    }
+
     #[test]
     fn debug_names_the_level_alone() {
         let root = fixture::known_root();
@@ -464,13 +482,13 @@ mod tests {
             prop_assume!(a != b);
             let root = fixture::seed::<Root>(root);
             let (cluster_a, cluster_b) = (root.child(&a), root.child(&b));
-            let ids: [EndpointId; 6] = [
-                root.id().into(),
-                cluster_a.id().into(),
-                cluster_b.id().into(),
-                cluster_a.child(&a).id().into(),
-                cluster_a.child(&b).id().into(),
-                cluster_b.child(&a).id().into(),
+            let ids: [PublicKey; 6] = [
+                root.endpoint_key().public(),
+                cluster_a.endpoint_key().public(),
+                cluster_b.endpoint_key().public(),
+                cluster_a.child(&a).endpoint_key().public(),
+                cluster_a.child(&b).endpoint_key().public(),
+                cluster_b.child(&a).endpoint_key().public(),
             ];
             prop_assert_eq!(ids.iter().collect::<BTreeSet<_>>().len(), ids.len());
         }
@@ -514,9 +532,9 @@ mod tests {
         // context is the only input that differs.
         #[test]
         fn derivation_separates_levels(parent in any::<[u8; 32]>(), name in fixture::name()) {
-            let ids: [EndpointId; 2] = [
-                fixture::seed::<Root>(parent).child(&name).id().into(),
-                fixture::seed::<Cluster>(parent).child(&name).id().into(),
+            let ids: [PublicKey; 2] = [
+                fixture::seed::<Root>(parent).child(&name).endpoint_key().public(),
+                fixture::seed::<Cluster>(parent).child(&name).endpoint_key().public(),
             ];
             prop_assert_eq!(ids.iter().collect::<BTreeSet<_>>().len(), ids.len());
         }

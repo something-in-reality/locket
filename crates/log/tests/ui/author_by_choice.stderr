@@ -1,0 +1,13 @@
+error[E0308]: mismatched types
+ --> tests/ui/author_by_choice.rs:4:19
+  |
+4 |     server.client(builder)
+  |            ------ ^^^^^^^ expected `&Endpoint`, found `PublicKey`
+  |            |
+  |            arguments to this method are incorrect
+  |
+note: method defined here
+ --> src/server/mod.rs
+  |
+  |     pub fn client(&self, endpoint: &Endpoint) -> Log {
+  |            ^^^^^^

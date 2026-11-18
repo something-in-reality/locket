@@ -1,7 +1,7 @@
 //! The records are known answers: each one's bytes are the version, then postcard's encoding of
 //! its fields, framed by hand below.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use closure::Closure;
 use identity::{Format, Name};
@@ -19,7 +19,7 @@ const SYSTEM: &str = "/nix/store/zcc3z2y8968rngbmsmwl6lbcpbwhplmg-nixos-system-d
 const DRV: &str = "/nix/store/0lr3b4cs3qb5mq3xd3gk7mhvffkf8p7a-nixos-system-dev-3-26.11pre-git.drv";
 
 /// The id of host `server`.
-const SERVER: &str = "ebaa9f5f7f2559d8cc403adfaecdf7385e66f00746721c8201f4548b3167aa98";
+const SERVER: &str = "6a35dfdf21c63fe1292e01d2ac3ddc9174b6f7a456bead63d2c4f848189c6d4b";
 
 /// Returns `text` as postcard writes a string: its length, then its bytes.
 fn string(text: &str) -> String {
@@ -47,11 +47,8 @@ fn known<T: Format + PartialEq + std::fmt::Debug>(record: &T, known: &str) {
 #[test]
 fn declaration_is_the_known_answer() {
     let server = name("server");
-    let roles = Roles {
-        log: server.clone(),
-        object: BTreeSet::from([server.clone()]),
-        builder: vec![server.clone()],
-    };
+    let roles =
+        Roles::new(server.clone(), vec![server.clone()], vec![server.clone()]).expect("the roles");
     let topology = Topology::new(
         BTreeMap::from([(server.clone(), SERVER.parse().expect("an id"))]),
         roles,
@@ -65,10 +62,8 @@ fn declaration_is_the_known_answer() {
         closure: Closure::from(iroh_blobs::Hash::from_bytes([0x0e; 32])),
         builder: Some(server.clone()),
     };
-    let declaration = Declaration {
-        topology,
-        builds: BTreeMap::from([(server, build)]),
-    };
+    let declaration =
+        Declaration::new(topology, BTreeMap::from([(server, build)])).expect("a declaration");
     let server = string("server");
     known(
         &declaration,
@@ -84,11 +79,73 @@ fn declaration_is_the_known_answer() {
     );
 }
 
+// A declaration's bytes whose build is of a host the topology lacks, or names a builder its roles
+// lack, fail to decode: serde reads a declaration through `Declaration::new`, which refuses both.
+#[test]
+fn declaration_naming_another_host_fails_to_decode() {
+    let server = name("server");
+    let topology = Topology::new(
+        BTreeMap::from([(server.clone(), SERVER.parse().expect("an id"))]),
+        Roles::new(server.clone(), vec![], vec![server.clone()]).expect("the roles"),
+    )
+    .expect("a topology");
+    let build = |builder: &str| Build {
+        derivation: Derivation::new(
+            DRV.parse().expect("a store path"),
+            SYSTEM.parse().expect("a store path"),
+        ),
+        closure: Closure::from(iroh_blobs::Hash::from_bytes([0x0e; 32])),
+        builder: Some(name(builder)),
+    };
+    let refusal = Declaration::new(
+        topology.clone(),
+        BTreeMap::from([(name("ghost"), build("server"))]),
+    )
+    .expect_err("a build of a host outside the topology");
+    assert_eq!(
+        refusal.to_string(),
+        "expected the build of a host of the topology, found a build of `ghost`"
+    );
+    let refusal = Declaration::new(
+        topology.clone(),
+        BTreeMap::from([(server.clone(), build("nobody"))]),
+    )
+    .expect_err("a builder outside the roles");
+    assert_eq!(
+        refusal.to_string(),
+        "expected the build of `server` to name a builder of the topology, found `nobody`"
+    );
+
+    let bytes = Declaration::new(topology, BTreeMap::from([(server, build("server"))]))
+        .expect("a declaration")
+        .encode();
+    let renamed = |occurrence: usize| {
+        let mut bytes = bytes.clone();
+        let at = bytes
+            .windows(b"server".len())
+            .enumerate()
+            .filter(|(_, window)| *window == b"server")
+            .nth(occurrence)
+            .expect("the name")
+            .0;
+        bytes[at..at + b"server".len()].copy_from_slice(b"sorver");
+        bytes
+    };
+    // The names in order: the host, the log, the builder, the build's host, the build's builder.
+    for occurrence in [3, 4] {
+        let refusal = Declaration::decode(&renamed(occurrence)).expect_err("a broken relation");
+        assert!(
+            matches!(refusal, identity::Error::Decode { .. }),
+            "{refusal}"
+        );
+    }
+}
+
 // Version 2, the host's id, the declaration's offset, then the result: `Ok` and the closure's 32
 // bytes, or `Err` and its reason.
 #[test]
 fn deploy_is_the_known_answer() {
-    let host = "fade3997b67c26dd261cd77d56be7d1dd9e3482dcf9cd8bcf968b3a51bd3c7eb";
+    let host = "493b2d3b6138015f623f49d18125ff29d7c4bf9a16ed8ddf1277e75ef7a28716";
     let built = Deploy {
         host: host.parse().expect("an id"),
         declaration: Offset::from(300),

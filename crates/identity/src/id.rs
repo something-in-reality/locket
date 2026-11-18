@@ -9,7 +9,7 @@ use iroh_base::{EndpointId, Signature};
 use serde::{Deserialize, Serialize};
 
 use crate::error::{Error, Result};
-use crate::level::{Cluster, Level};
+use crate::level::{Cluster, Host, Level};
 
 /// The context of every admission signature: the bytes a signed message begins with, so the
 /// cluster key's signature over an endpoint id signs nothing else.
@@ -24,17 +24,21 @@ pub(crate) fn admission(endpoint: &EndpointId) -> Vec<u8> {
 /// The public half of a [`Seed<L>`](crate::Seed): its endpoint id, typed by level.
 ///
 /// [`Seed::id`](crate::Seed::id) derives it. `Display` and `FromStr` use iroh's text form, and
-/// serde writes the bare endpoint id, so an `Id<L>` and an [`EndpointId`] encode alike.
+/// serde writes the bare endpoint id, so an `Id<L>` and an [`EndpointId`] encode alike. A host's
+/// id converts into the [`EndpointId`] its endpoint binds; the cluster's and the root's bind no
+/// endpoint and convert into none.
 ///
 /// # Examples
 ///
 /// ```
-/// use identity::{Cluster, EndpointId, Id, Root, Seed};
+/// use identity::{Cluster, EndpointId, Host, Id, Root, Seed};
 ///
 /// let cluster = Seed::<Root>::generate().child(&"dev".parse()?);
 /// let id: Id<Cluster> = cluster.id();
 /// assert_eq!(id.to_string().parse::<Id<Cluster>>()?, id);
-/// assert_eq!(EndpointId::from(id), cluster.endpoint_key().public());
+/// let host = cluster.child(&"dev-3".parse()?);
+/// let id: Id<Host> = host.id();
+/// assert_eq!(EndpointId::from(id), host.endpoint_key().public());
 /// # Ok::<(), identity::Error>(())
 /// ```
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -53,6 +57,12 @@ impl<L: Level> Id<L> {
             level: PhantomData,
         }
     }
+
+    /// Returns the 32 bytes of the ed25519 public key.
+    #[must_use]
+    pub fn as_bytes(&self) -> &[u8; 32] {
+        self.endpoint_id.as_bytes()
+    }
 }
 
 impl Id<Cluster> {
@@ -70,9 +80,10 @@ impl Id<Cluster> {
     }
 }
 
-/// Returns the endpoint id: the ed25519 public key the network dials and authenticates.
-impl<L: Level> From<Id<L>> for EndpointId {
-    fn from(id: Id<L>) -> Self {
+/// Returns the endpoint id: the ed25519 public key the network dials and authenticates. A host is
+/// the one level with an endpoint, so a cluster's or a root's id converts to none.
+impl From<Id<Host>> for EndpointId {
+    fn from(id: Id<Host>) -> Self {
         id.endpoint_id
     }
 }
@@ -113,7 +124,7 @@ mod tests {
 
     use super::*;
     use crate::fixture;
-    use crate::level::{Cluster, Host};
+    use crate::level::Cluster;
 
     #[test]
     fn text_other_than_an_endpoint_id_is_refused() {

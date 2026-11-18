@@ -23,10 +23,10 @@ author = "d252a4666ac7d8850a67a5c03e803fc0686e0feafdc3456fbc6633c39f117ee7"
 roles = { log = "server", object = ["server"], builder = ["server"] }
 
 [declaration.topology.hosts]
-server = "ebaa9f5f7f2559d8cc403adfaecdf7385e66f00746721c8201f4548b3167aa98"
-dev-1 = "ea89a47ef73552e5389fee4424ca365eea48300a302ce1234beaa2c29a9e7596"
-dev-2 = "0e8eebffd90a9ee9ebf78cd93be7b3ddefb372be0a918f416636dde9e5ff165c"
-dev-3 = "fade3997b67c26dd261cd77d56be7d1dd9e3482dcf9cd8bcf968b3a51bd3c7eb"
+server = "6a35dfdf21c63fe1292e01d2ac3ddc9174b6f7a456bead63d2c4f848189c6d4b"
+dev-1 = "9f0d2e549fc723b164b3c05c01a596407725b4ba9090fed7e96c1650be296f93"
+dev-2 = "0d3ae704a272ab5782b9914b939446127192872801fa551fdd2e60581a2cc410"
+dev-3 = "493b2d3b6138015f623f49d18125ff29d7c4bf9a16ed8ddf1277e75ef7a28716"
 
 [declaration.builds.dev-1]
 derivation = { drv_path = "/nix/store/dddddddddddddddddddddddddddddddz-nixos-system-dev-1-26.11.drv", out_path = "/nix/store/dddddddddddddddddddddddddddddddd-nixos-system-dev-1-26.11" }
@@ -51,57 +51,57 @@ builder = "server"
 [[deploy]]
 offset = 1
 time = "2026-11-01T09:10:00Z"
-author = "ebaa9f5f7f2559d8cc403adfaecdf7385e66f00746721c8201f4548b3167aa98"
-host = "0e8eebffd90a9ee9ebf78cd93be7b3ddefb372be0a918f416636dde9e5ff165c"
+author = "6a35dfdf21c63fe1292e01d2ac3ddc9174b6f7a456bead63d2c4f848189c6d4b"
+host = "0d3ae704a272ab5782b9914b939446127192872801fa551fdd2e60581a2cc410"
 declaration = 0
 closure = "0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c"
 
 [[deploy]]
 offset = 2
 time = "2026-11-01T09:10:01Z"
-author = "ebaa9f5f7f2559d8cc403adfaecdf7385e66f00746721c8201f4548b3167aa98"
-host = "fade3997b67c26dd261cd77d56be7d1dd9e3482dcf9cd8bcf968b3a51bd3c7eb"
+author = "6a35dfdf21c63fe1292e01d2ac3ddc9174b6f7a456bead63d2c4f848189c6d4b"
+host = "493b2d3b6138015f623f49d18125ff29d7c4bf9a16ed8ddf1277e75ef7a28716"
 declaration = 0
 closure = "0101010101010101010101010101010101010101010101010101010101010101"
 
 [[deploy]]
 offset = 3
 time = "2026-11-01T09:10:02Z"
-author = "ebaa9f5f7f2559d8cc403adfaecdf7385e66f00746721c8201f4548b3167aa98"
-host = "ebaa9f5f7f2559d8cc403adfaecdf7385e66f00746721c8201f4548b3167aa98"
+author = "6a35dfdf21c63fe1292e01d2ac3ddc9174b6f7a456bead63d2c4f848189c6d4b"
+host = "6a35dfdf21c63fe1292e01d2ac3ddc9174b6f7a456bead63d2c4f848189c6d4b"
 declaration = 0
 closure = "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a"
 
 [[deploy]]
 offset = 4
 time = "2026-11-01T09:10:03Z"
-author = "ebaa9f5f7f2559d8cc403adfaecdf7385e66f00746721c8201f4548b3167aa98"
-host = "ea89a47ef73552e5389fee4424ca365eea48300a302ce1234beaa2c29a9e7596"
+author = "6a35dfdf21c63fe1292e01d2ac3ddc9174b6f7a456bead63d2c4f848189c6d4b"
+host = "9f0d2e549fc723b164b3c05c01a596407725b4ba9090fed7e96c1650be296f93"
 declaration = 0
 closure = "0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d"
 
 [[status]]
 offset = 6
 time = "2026-11-01T09:14:00Z"
-author = "0e8eebffd90a9ee9ebf78cd93be7b3ddefb372be0a918f416636dde9e5ff165c"
+author = "0d3ae704a272ab5782b9914b939446127192872801fa551fdd2e60581a2cc410"
 system = "/nix/store/cccccccccccccccccccccccccccccccc-nixos-system-dev-2-26.11"
 
 [[status]]
 offset = 7
 time = "2026-11-01T09:15:00Z"
-author = "fade3997b67c26dd261cd77d56be7d1dd9e3482dcf9cd8bcf968b3a51bd3c7eb"
+author = "493b2d3b6138015f623f49d18125ff29d7c4bf9a16ed8ddf1277e75ef7a28716"
 system = "/nix/store/11111111111111111111111111111111-nixos-system-dev-3-26.11"
 
 [[status]]
 offset = 8
 time = "2026-11-01T09:16:00Z"
-author = "ebaa9f5f7f2559d8cc403adfaecdf7385e66f00746721c8201f4548b3167aa98"
+author = "6a35dfdf21c63fe1292e01d2ac3ddc9174b6f7a456bead63d2c4f848189c6d4b"
 system = "/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-nixos-system-server-26.11"
 
 [[status]]
 offset = 9
 time = "2026-11-01T09:17:00Z"
-author = "ea89a47ef73552e5389fee4424ca365eea48300a302ce1234beaa2c29a9e7596"
+author = "9f0d2e549fc723b164b3c05c01a596407725b4ba9090fed7e96c1650be296f93"
 system = "/nix/store/dddddddddddddddddddddddddddddddd-nixos-system-dev-1-26.11"
 
 [[declaration]]
@@ -113,9 +113,9 @@ author = "d252a4666ac7d8850a67a5c03e803fc0686e0feafdc3456fbc6633c39f117ee7"
 roles = { log = "server", object = ["server"], builder = ["server", "dev-1"] }
 
 [declaration.topology.hosts]
-server = "ebaa9f5f7f2559d8cc403adfaecdf7385e66f00746721c8201f4548b3167aa98"
-dev-1 = "ea89a47ef73552e5389fee4424ca365eea48300a302ce1234beaa2c29a9e7596"
-dev-3 = "fade3997b67c26dd261cd77d56be7d1dd9e3482dcf9cd8bcf968b3a51bd3c7eb"
+server = "6a35dfdf21c63fe1292e01d2ac3ddc9174b6f7a456bead63d2c4f848189c6d4b"
+dev-1 = "9f0d2e549fc723b164b3c05c01a596407725b4ba9090fed7e96c1650be296f93"
+dev-3 = "493b2d3b6138015f623f49d18125ff29d7c4bf9a16ed8ddf1277e75ef7a28716"
 
 [declaration.builds.dev-1]
 derivation = { drv_path = "/nix/store/gggggggggggggggggggggggggggggggz-nixos-system-dev-1-26.11.drv", out_path = "/nix/store/gggggggggggggggggggggggggggggggg-nixos-system-dev-1-26.11" }
@@ -135,16 +135,16 @@ builder = "server"
 [[deploy]]
 offset = 5
 time = "2026-11-01T09:10:04Z"
-author = "ebaa9f5f7f2559d8cc403adfaecdf7385e66f00746721c8201f4548b3167aa98"
-host = "fade3997b67c26dd261cd77d56be7d1dd9e3482dcf9cd8bcf968b3a51bd3c7eb"
+author = "6a35dfdf21c63fe1292e01d2ac3ddc9174b6f7a456bead63d2c4f848189c6d4b"
+host = "493b2d3b6138015f623f49d18125ff29d7c4bf9a16ed8ddf1277e75ef7a28716"
 declaration = 1000
 closure = "0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f"
 
 [[deploy]]
 offset = 12
 time = "2026-11-02T10:10:00Z"
-author = "ebaa9f5f7f2559d8cc403adfaecdf7385e66f00746721c8201f4548b3167aa98"
-host = "fade3997b67c26dd261cd77d56be7d1dd9e3482dcf9cd8bcf968b3a51bd3c7eb"
+author = "6a35dfdf21c63fe1292e01d2ac3ddc9174b6f7a456bead63d2c4f848189c6d4b"
+host = "493b2d3b6138015f623f49d18125ff29d7c4bf9a16ed8ddf1277e75ef7a28716"
 declaration = 11
 closure = "0202020202020202020202020202020202020202020202020202020202020202"
 
@@ -152,23 +152,23 @@ closure = "0202020202020202020202020202020202020202020202020202020202020202"
 [[deploy]]
 offset = 13
 time = "2026-11-02T10:12:00Z"
-author = "ea89a47ef73552e5389fee4424ca365eea48300a302ce1234beaa2c29a9e7596"
-host = "ea89a47ef73552e5389fee4424ca365eea48300a302ce1234beaa2c29a9e7596"
+author = "9f0d2e549fc723b164b3c05c01a596407725b4ba9090fed7e96c1650be296f93"
+host = "9f0d2e549fc723b164b3c05c01a596407725b4ba9090fed7e96c1650be296f93"
 declaration = 11
 error = "builder for nixos-system-dev-1-26.11 failed with exit code 1"
 
 [[status]]
 offset = 14
 time = "2026-11-02T10:15:00Z"
-author = "fade3997b67c26dd261cd77d56be7d1dd9e3482dcf9cd8bcf968b3a51bd3c7eb"
+author = "493b2d3b6138015f623f49d18125ff29d7c4bf9a16ed8ddf1277e75ef7a28716"
 system = "/nix/store/22222222222222222222222222222222-nixos-system-dev-3-26.11"
 error = "activation failed"
 
 [[deploy]]
 offset = 15
 time = "2026-11-02T10:16:00Z"
-author = "ebaa9f5f7f2559d8cc403adfaecdf7385e66f00746721c8201f4548b3167aa98"
-host = "ebaa9f5f7f2559d8cc403adfaecdf7385e66f00746721c8201f4548b3167aa98"
+author = "6a35dfdf21c63fe1292e01d2ac3ddc9174b6f7a456bead63d2c4f848189c6d4b"
+host = "6a35dfdf21c63fe1292e01d2ac3ddc9174b6f7a456bead63d2c4f848189c6d4b"
 declaration = 11
 closure = "0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b"
 
@@ -176,8 +176,8 @@ closure = "0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b"
 [[deploy]]
 offset = 16
 time = "2026-11-02T10:17:00Z"
-author = "ebaa9f5f7f2559d8cc403adfaecdf7385e66f00746721c8201f4548b3167aa98"
-host = "fade3997b67c26dd261cd77d56be7d1dd9e3482dcf9cd8bcf968b3a51bd3c7eb"
+author = "6a35dfdf21c63fe1292e01d2ac3ddc9174b6f7a456bead63d2c4f848189c6d4b"
+host = "493b2d3b6138015f623f49d18125ff29d7c4bf9a16ed8ddf1277e75ef7a28716"
 declaration = 0
 closure = "0505050505050505050505050505050505050505050505050505050505050505"
 
@@ -186,15 +186,15 @@ closure = "0505050505050505050505050505050505050505050505050505050505050505"
 [[deploy]]
 offset = 17
 time = "2026-11-02T10:17:30Z"
-author = "ea89a47ef73552e5389fee4424ca365eea48300a302ce1234beaa2c29a9e7596"
-host = "ebaa9f5f7f2559d8cc403adfaecdf7385e66f00746721c8201f4548b3167aa98"
+author = "9f0d2e549fc723b164b3c05c01a596407725b4ba9090fed7e96c1650be296f93"
+host = "6a35dfdf21c63fe1292e01d2ac3ddc9174b6f7a456bead63d2c4f848189c6d4b"
 declaration = 11
 closure = "0707070707070707070707070707070707070707070707070707070707070707"
 
 [[status]]
 offset = 18
 time = "2026-11-02T10:30:00Z"
-author = "0e8eebffd90a9ee9ebf78cd93be7b3ddefb372be0a918f416636dde9e5ff165c"
+author = "0d3ae704a272ab5782b9914b939446127192872801fa551fdd2e60581a2cc410"
 system = "/nix/store/cccccccccccccccccccccccccccccccc-nixos-system-dev-2-26.11"
 
 [[declaration]]
@@ -206,9 +206,9 @@ author = "d252a4666ac7d8850a67a5c03e803fc0686e0feafdc3456fbc6633c39f117ee7"
 roles = { log = "server", object = ["server"], builder = ["server", "dev-1"] }
 
 [declaration.topology.hosts]
-server = "ebaa9f5f7f2559d8cc403adfaecdf7385e66f00746721c8201f4548b3167aa98"
-dev-1 = "ea89a47ef73552e5389fee4424ca365eea48300a302ce1234beaa2c29a9e7596"
-dev-3 = "fade3997b67c26dd261cd77d56be7d1dd9e3482dcf9cd8bcf968b3a51bd3c7eb"
+server = "6a35dfdf21c63fe1292e01d2ac3ddc9174b6f7a456bead63d2c4f848189c6d4b"
+dev-1 = "9f0d2e549fc723b164b3c05c01a596407725b4ba9090fed7e96c1650be296f93"
+dev-3 = "493b2d3b6138015f623f49d18125ff29d7c4bf9a16ed8ddf1277e75ef7a28716"
 
 [declaration.builds.dev-1]
 derivation = { drv_path = "/nix/store/gggggggggggggggggggggggggggggggz-nixos-system-dev-1-26.11.drv", out_path = "/nix/store/gggggggggggggggggggggggggggggggg-nixos-system-dev-1-26.11" }
@@ -228,15 +228,15 @@ builder = "server"
 [[deploy]]
 offset = 20
 time = "2026-11-03T08:10:00Z"
-author = "ebaa9f5f7f2559d8cc403adfaecdf7385e66f00746721c8201f4548b3167aa98"
-host = "fade3997b67c26dd261cd77d56be7d1dd9e3482dcf9cd8bcf968b3a51bd3c7eb"
+author = "6a35dfdf21c63fe1292e01d2ac3ddc9174b6f7a456bead63d2c4f848189c6d4b"
+host = "493b2d3b6138015f623f49d18125ff29d7c4bf9a16ed8ddf1277e75ef7a28716"
 declaration = 19
 closure = "0202020202020202020202020202020202020202020202020202020202020202"
 
 [[status]]
 offset = 21
 time = "2026-11-03T08:15:00Z"
-author = "fade3997b67c26dd261cd77d56be7d1dd9e3482dcf9cd8bcf968b3a51bd3c7eb"
+author = "493b2d3b6138015f623f49d18125ff29d7c4bf9a16ed8ddf1277e75ef7a28716"
 system = "/nix/store/22222222222222222222222222222222-nixos-system-dev-3-26.11"
 error = "activation failed"
 
@@ -250,25 +250,25 @@ at = 18
 # switches to its target, with the closure of its assigned builder's Deploy; dev-1 stays on
 # whatever it runs, since the build of its target failed.
 [[decisions.switch]]
-host = "fade3997b67c26dd261cd77d56be7d1dd9e3482dcf9cd8bcf968b3a51bd3c7eb"
+host = "493b2d3b6138015f623f49d18125ff29d7c4bf9a16ed8ddf1277e75ef7a28716"
 running = "/nix/store/11111111111111111111111111111111-nixos-system-dev-3-26.11"
 
 [[decisions.switch]]
-host = "ebaa9f5f7f2559d8cc403adfaecdf7385e66f00746721c8201f4548b3167aa98"
+host = "6a35dfdf21c63fe1292e01d2ac3ddc9174b6f7a456bead63d2c4f848189c6d4b"
 running = "/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-nixos-system-server-26.11"
 system = "/nix/store/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb-nixos-system-server-26.11"
 closure = "0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b"
 
 [[decisions.switch]]
-host = "ebaa9f5f7f2559d8cc403adfaecdf7385e66f00746721c8201f4548b3167aa98"
+host = "6a35dfdf21c63fe1292e01d2ac3ddc9174b6f7a456bead63d2c4f848189c6d4b"
 running = "/nix/store/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb-nixos-system-server-26.11"
 
 [[decisions.switch]]
-host = "ea89a47ef73552e5389fee4424ca365eea48300a302ce1234beaa2c29a9e7596"
+host = "9f0d2e549fc723b164b3c05c01a596407725b4ba9090fed7e96c1650be296f93"
 running = "/nix/store/dddddddddddddddddddddddddddddddd-nixos-system-dev-1-26.11"
 
 [[decisions.switch]]
-host = "ea89a47ef73552e5389fee4424ca365eea48300a302ce1234beaa2c29a9e7596"
+host = "9f0d2e549fc723b164b3c05c01a596407725b4ba9090fed7e96c1650be296f93"
 running = "/nix/store/ffffffffffffffffffffffffffffffff-nixos-system-dev-1-26.11"
 
 # Converge: which statuses the log is missing. A failed switch the log holds after the Deploy it
@@ -276,29 +276,29 @@ running = "/nix/store/ffffffffffffffffffffffffffffffff-nixos-system-dev-1-26.11"
 # whatever its error. dev-3's Deploy for the second declaration is at offset 12, and its failed
 # switch at 14.
 [[decisions.missing]]
-host = "fade3997b67c26dd261cd77d56be7d1dd9e3482dcf9cd8bcf968b3a51bd3c7eb"
+host = "493b2d3b6138015f623f49d18125ff29d7c4bf9a16ed8ddf1277e75ef7a28716"
 system = "/nix/store/11111111111111111111111111111111-nixos-system-dev-3-26.11"
 missing = false
 
 [[decisions.missing]]
-host = "fade3997b67c26dd261cd77d56be7d1dd9e3482dcf9cd8bcf968b3a51bd3c7eb"
+host = "493b2d3b6138015f623f49d18125ff29d7c4bf9a16ed8ddf1277e75ef7a28716"
 system = "/nix/store/22222222222222222222222222222222-nixos-system-dev-3-26.11"
 error = "the new process did not confirm"
 missing = false
 
 [[decisions.missing]]
-host = "fade3997b67c26dd261cd77d56be7d1dd9e3482dcf9cd8bcf968b3a51bd3c7eb"
+host = "493b2d3b6138015f623f49d18125ff29d7c4bf9a16ed8ddf1277e75ef7a28716"
 system = "/nix/store/33333333333333333333333333333333-nixos-system-dev-3-26.11"
 error = "activation failed"
 missing = true
 
 [[decisions.missing]]
-host = "ebaa9f5f7f2559d8cc403adfaecdf7385e66f00746721c8201f4548b3167aa98"
+host = "6a35dfdf21c63fe1292e01d2ac3ddc9174b6f7a456bead63d2c4f848189c6d4b"
 system = "/nix/store/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb-nixos-system-server-26.11"
 missing = true
 
 [[decisions.missing]]
-host = "ebaa9f5f7f2559d8cc403adfaecdf7385e66f00746721c8201f4548b3167aa98"
+host = "6a35dfdf21c63fe1292e01d2ac3ddc9174b6f7a456bead63d2c4f848189c6d4b"
 system = "/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-nixos-system-server-26.11"
 missing = false
 
@@ -327,7 +327,7 @@ named = false
 # build, which the second declaration assigns it; its Deploy for that build failed, and its report
 # on server counts for no host. dev-3 tags nothing.
 [[decisions.tags]]
-host = "ebaa9f5f7f2559d8cc403adfaecdf7385e66f00746721c8201f4548b3167aa98"
+host = "6a35dfdf21c63fe1292e01d2ac3ddc9174b6f7a456bead63d2c4f848189c6d4b"
 closures = [
   "0202020202020202020202020202020202020202020202020202020202020202",
   "0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b",
@@ -337,13 +337,13 @@ closures = [
 ]
 
 [[decisions.tags]]
-host = "ea89a47ef73552e5389fee4424ca365eea48300a302ce1234beaa2c29a9e7596"
+host = "9f0d2e549fc723b164b3c05c01a596407725b4ba9090fed7e96c1650be296f93"
 closures = [
   "d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1",
 ]
 
 [[decisions.tags]]
-host = "fade3997b67c26dd261cd77d56be7d1dd9e3482dcf9cd8bcf968b3a51bd3c7eb"
+host = "493b2d3b6138015f623f49d18125ff29d7c4bf9a16ed8ddf1277e75ef7a28716"
 closures = []
 
 # Each host the newest declaration names, by the offsets of its Deploy for that declaration, its
@@ -373,37 +373,37 @@ progress = "built"
 # host writes no declaration.
 [decisions.topology]
 hosts = [
-  "ea89a47ef73552e5389fee4424ca365eea48300a302ce1234beaa2c29a9e7596",
-  "ebaa9f5f7f2559d8cc403adfaecdf7385e66f00746721c8201f4548b3167aa98",
-  "fade3997b67c26dd261cd77d56be7d1dd9e3482dcf9cd8bcf968b3a51bd3c7eb",
+  "9f0d2e549fc723b164b3c05c01a596407725b4ba9090fed7e96c1650be296f93",
+  "6a35dfdf21c63fe1292e01d2ac3ddc9174b6f7a456bead63d2c4f848189c6d4b",
+  "493b2d3b6138015f623f49d18125ff29d7c4bf9a16ed8ddf1277e75ef7a28716",
 ]
 providers = [
-  "ea89a47ef73552e5389fee4424ca365eea48300a302ce1234beaa2c29a9e7596",
-  "ebaa9f5f7f2559d8cc403adfaecdf7385e66f00746721c8201f4548b3167aa98",
+  "9f0d2e549fc723b164b3c05c01a596407725b4ba9090fed7e96c1650be296f93",
+  "6a35dfdf21c63fe1292e01d2ac3ddc9174b6f7a456bead63d2c4f848189c6d4b",
 ]
 
 [[decisions.topology.writes]]
-endpoint = "ebaa9f5f7f2559d8cc403adfaecdf7385e66f00746721c8201f4548b3167aa98"
+endpoint = "6a35dfdf21c63fe1292e01d2ac3ddc9174b6f7a456bead63d2c4f848189c6d4b"
 topic = "declaration"
 writes = false
 
 [[decisions.topology.writes]]
-endpoint = "ea89a47ef73552e5389fee4424ca365eea48300a302ce1234beaa2c29a9e7596"
+endpoint = "9f0d2e549fc723b164b3c05c01a596407725b4ba9090fed7e96c1650be296f93"
 topic = "deploy"
 writes = true
 
 [[decisions.topology.writes]]
-endpoint = "fade3997b67c26dd261cd77d56be7d1dd9e3482dcf9cd8bcf968b3a51bd3c7eb"
+endpoint = "493b2d3b6138015f623f49d18125ff29d7c4bf9a16ed8ddf1277e75ef7a28716"
 topic = "deploy"
 writes = false
 
 [[decisions.topology.writes]]
-endpoint = "fade3997b67c26dd261cd77d56be7d1dd9e3482dcf9cd8bcf968b3a51bd3c7eb"
+endpoint = "493b2d3b6138015f623f49d18125ff29d7c4bf9a16ed8ddf1277e75ef7a28716"
 topic = "status"
 writes = true
 
 [[decisions.topology.writes]]
-endpoint = "0e8eebffd90a9ee9ebf78cd93be7b3ddefb372be0a918f416636dde9e5ff165c"
+endpoint = "0d3ae704a272ab5782b9914b939446127192872801fa551fdd2e60581a2cc410"
 topic = "status"
 writes = false
 
@@ -418,13 +418,13 @@ writes = false
 at = 20
 
 [[retry.switch]]
-host = "fade3997b67c26dd261cd77d56be7d1dd9e3482dcf9cd8bcf968b3a51bd3c7eb"
+host = "493b2d3b6138015f623f49d18125ff29d7c4bf9a16ed8ddf1277e75ef7a28716"
 running = "/nix/store/11111111111111111111111111111111-nixos-system-dev-3-26.11"
 system = "/nix/store/22222222222222222222222222222222-nixos-system-dev-3-26.11"
 closure = "0202020202020202020202020202020202020202020202020202020202020202"
 
 [[retry.missing]]
-host = "fade3997b67c26dd261cd77d56be7d1dd9e3482dcf9cd8bcf968b3a51bd3c7eb"
+host = "493b2d3b6138015f623f49d18125ff29d7c4bf9a16ed8ddf1277e75ef7a28716"
 system = "/nix/store/22222222222222222222222222222222-nixos-system-dev-3-26.11"
 error = "activation failed"
 missing = true
@@ -434,11 +434,11 @@ missing = true
 at = 21
 
 [[retry.switch]]
-host = "fade3997b67c26dd261cd77d56be7d1dd9e3482dcf9cd8bcf968b3a51bd3c7eb"
+host = "493b2d3b6138015f623f49d18125ff29d7c4bf9a16ed8ddf1277e75ef7a28716"
 running = "/nix/store/11111111111111111111111111111111-nixos-system-dev-3-26.11"
 
 [[retry.missing]]
-host = "fade3997b67c26dd261cd77d56be7d1dd9e3482dcf9cd8bcf968b3a51bd3c7eb"
+host = "493b2d3b6138015f623f49d18125ff29d7c4bf9a16ed8ddf1277e75ef7a28716"
 system = "/nix/store/22222222222222222222222222222222-nixos-system-dev-3-26.11"
 error = "activation failed"
 missing = false
@@ -450,51 +450,51 @@ missing = false
 # Deploys name the first, and dev-1 its own system. dev-1, assigned to dev-1, is never server's.
 [[unbuilt]]
 at = 11
-builder = "ebaa9f5f7f2559d8cc403adfaecdf7385e66f00746721c8201f4548b3167aa98"
-hosts = ["fade3997b67c26dd261cd77d56be7d1dd9e3482dcf9cd8bcf968b3a51bd3c7eb", "ebaa9f5f7f2559d8cc403adfaecdf7385e66f00746721c8201f4548b3167aa98"]
+builder = "6a35dfdf21c63fe1292e01d2ac3ddc9174b6f7a456bead63d2c4f848189c6d4b"
+hosts = ["493b2d3b6138015f623f49d18125ff29d7c4bf9a16ed8ddf1277e75ef7a28716", "6a35dfdf21c63fe1292e01d2ac3ddc9174b6f7a456bead63d2c4f848189c6d4b"]
 
 [[unbuilt]]
 at = 11
-builder = "ea89a47ef73552e5389fee4424ca365eea48300a302ce1234beaa2c29a9e7596"
-hosts = ["ea89a47ef73552e5389fee4424ca365eea48300a302ce1234beaa2c29a9e7596"]
+builder = "9f0d2e549fc723b164b3c05c01a596407725b4ba9090fed7e96c1650be296f93"
+hosts = ["9f0d2e549fc723b164b3c05c01a596407725b4ba9090fed7e96c1650be296f93"]
 
 # dev-3's successful Deploy for the second declaration leaves server's build of it done.
 [[unbuilt]]
 at = 12
-builder = "ebaa9f5f7f2559d8cc403adfaecdf7385e66f00746721c8201f4548b3167aa98"
-hosts = ["ebaa9f5f7f2559d8cc403adfaecdf7385e66f00746721c8201f4548b3167aa98"]
+builder = "6a35dfdf21c63fe1292e01d2ac3ddc9174b6f7a456bead63d2c4f848189c6d4b"
+hosts = ["6a35dfdf21c63fe1292e01d2ac3ddc9174b6f7a456bead63d2c4f848189c6d4b"]
 
 # dev-1's failed Deploy for the second declaration leaves its build done too: the next
 # declaration builds it again.
 [[unbuilt]]
 at = 13
-builder = "ea89a47ef73552e5389fee4424ca365eea48300a302ce1234beaa2c29a9e7596"
+builder = "9f0d2e549fc723b164b3c05c01a596407725b4ba9090fed7e96c1650be296f93"
 hosts = []
 
 # The stale Deploy for the first declaration changes nothing, and a host that builds nothing has
 # nothing to build.
 [[unbuilt]]
 at = 18
-builder = "ebaa9f5f7f2559d8cc403adfaecdf7385e66f00746721c8201f4548b3167aa98"
+builder = "6a35dfdf21c63fe1292e01d2ac3ddc9174b6f7a456bead63d2c4f848189c6d4b"
 hosts = []
 
 [[unbuilt]]
 at = 18
-builder = "fade3997b67c26dd261cd77d56be7d1dd9e3482dcf9cd8bcf968b3a51bd3c7eb"
+builder = "493b2d3b6138015f623f49d18125ff29d7c4bf9a16ed8ddf1277e75ef7a28716"
 hosts = []
 
 # The third declaration, with the same builds, is built again.
 [[unbuilt]]
 at = 19
-builder = "ebaa9f5f7f2559d8cc403adfaecdf7385e66f00746721c8201f4548b3167aa98"
-hosts = ["fade3997b67c26dd261cd77d56be7d1dd9e3482dcf9cd8bcf968b3a51bd3c7eb", "ebaa9f5f7f2559d8cc403adfaecdf7385e66f00746721c8201f4548b3167aa98"]
+builder = "6a35dfdf21c63fe1292e01d2ac3ddc9174b6f7a456bead63d2c4f848189c6d4b"
+hosts = ["493b2d3b6138015f623f49d18125ff29d7c4bf9a16ed8ddf1277e75ef7a28716", "6a35dfdf21c63fe1292e01d2ac3ddc9174b6f7a456bead63d2c4f848189c6d4b"]
 
 [[unbuilt]]
 at = 19
-builder = "ea89a47ef73552e5389fee4424ca365eea48300a302ce1234beaa2c29a9e7596"
-hosts = ["ea89a47ef73552e5389fee4424ca365eea48300a302ce1234beaa2c29a9e7596"]
+builder = "9f0d2e549fc723b164b3c05c01a596407725b4ba9090fed7e96c1650be296f93"
+hosts = ["9f0d2e549fc723b164b3c05c01a596407725b4ba9090fed7e96c1650be296f93"]
 
 [[unbuilt]]
 at = 20
-builder = "ebaa9f5f7f2559d8cc403adfaecdf7385e66f00746721c8201f4548b3167aa98"
-hosts = ["ebaa9f5f7f2559d8cc403adfaecdf7385e66f00746721c8201f4548b3167aa98"]
+builder = "6a35dfdf21c63fe1292e01d2ac3ddc9174b6f7a456bead63d2c4f848189c6d4b"
+hosts = ["6a35dfdf21c63fe1292e01d2ac3ddc9174b6f7a456bead63d2c4f848189c6d4b"]

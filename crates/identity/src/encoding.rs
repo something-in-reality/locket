@@ -78,7 +78,7 @@ pub trait Format: Serialize + DeserializeOwned {
     /// # Errors
     ///
     /// [`Error::Version`] from a format that keeps no version before, and what the version
-    /// before's own [`Format::decode`] refuses.
+    /// before's own [`Format::decode`] refuses. Public as a trait member a format overrides.
     fn decode_previous(bytes: &[u8]) -> Result<Self> {
         let _ = bytes;
         Err(Error::Version {

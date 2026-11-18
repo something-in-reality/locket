@@ -62,6 +62,6 @@ impl Installer {
 /// Returns the endpoints of the providers of blobs `declaration`'s topology names. A closure's
 /// providers are these, then the author of the record that names it when that is another.
 pub(crate) fn providers(declaration: &Record<Declaration>) -> impl Iterator<Item = EndpointId> {
-    let providers = declaration.payload.topology.providers();
+    let providers = declaration.payload.topology().providers();
     providers.into_iter().map(EndpointId::from)
 }
