@@ -751,7 +751,14 @@ tests/cluster/       the cluster test's infra directory and its hosts' configura
   used as they are. Standard traits (`FromStr`, `Display`, `From`, `TryFrom`, `Stream`) over
   bespoke methods. Modules export a few deep types, with types only where they carry a guarantee.
 - **Interfaces.** One way to do each thing. An exported item has more than one caller or a
-  stated reason; a concept has one type and one name.
+  stated reason; a concept has one type and one name. `nix flake check` holds both checks of
+  the types: each crate's `tests/ui` holds the illegal states its types refuse, a program each
+  that `trybuild` compiles and that fails with the compiler's message in the `.stderr` beside it,
+  so a change that makes one compile fails the gate; and `exports`, which walks rustdoc's JSON of
+  each library crate and fails on an export no other crate's live code names, unless
+  `nix/exports.allowed` lists it with the reason its rustdoc states. The `.stderr` files are the
+  pinned toolchain's messages: a toolchain bump rewrites them with `TRYBUILD=overwrite` and each
+  diff is read, as a golden test's.
 - **Dependencies.** belmont mirrors its dependencies' primitives: the log's service, the blob
   store, admission and exec are iroh protocol handlers, and the daemon client names nix's own
   operations.
