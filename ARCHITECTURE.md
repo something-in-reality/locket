@@ -1,7 +1,7 @@
 # Architecture
 
 belmont runs clusters of NixOS hosts from one declared directory. You declare machines,
-`belmont lock` makes them so, and `belmont exec` reaches them. A builder turns each declaration
+`belmont apply` makes them so, and `belmont exec` reaches them. A builder turns each declaration
 into systems, a blob store holds what they are made of, a log records what every host should run
 and does run, and each host moves itself to the system the log names. Hosts reach each other over
 iroh, by name.
@@ -13,18 +13,20 @@ This document is the design. Crates are built to it.
 1. The infra directory declares a cluster: its hosts, the modules each imports, its managed
    files, its secrets and its roles.
 2. One root seed derives every key: the cluster's and each host's.
-3. `belmont lock` resolves the pins, derives every id, seals each secret to the hosts that read
-   it, evaluates every host to its derivation, appends a `Declaration` naming the cluster's
-   topology and each host's derivation, and provides each derivation's closure until an object
-   host holds it.
+3. `belmont apply` resolves the pins, derives every id, seals each secret to the hosts that read
+   it, evaluates every host to its derivation, and prints which hosts change. It appends a
+   `Declaration` naming the cluster's topology and each host's derivation, provides each
+   derivation's closure until an object host holds it, and then reports each build and each
+   switch as its record arrives.
 4. Each builder follows the `declaration` topic, installs the derivation of each host it builds
    for, builds it, adds the system's closure to its blob store, and appends one `Deploy` per
    host.
 5. Object hosts are the durable blob stores: they keep the closures of derivations and systems.
 6. The log is one totally ordered store of records on one host, reached over iroh.
 7. Every host runs one belmont process on one endpoint. It boots an image carrying its
-   credential, follows the `deploy` topic for its own `Deploy`, installs the closure, switches to
-   it, and appends `Status`.
+   credential. When the system the newest `Declaration` names for it is built and is not the one
+   it runs, it installs the closure, tries the system, keeps it once it is confirmed, and
+   appends `Status`.
 8. `belmont exec` runs a command or opens a session on any host. Sessions outlive their
    connection.
 
@@ -70,7 +72,7 @@ where it is written.
 ## The declaration
 
 - `cluster.toml` is the declaration; `cluster.lock` holds resolutions only: each pin, each id,
-  and the id of the log's host, which the first `lock` pins.
+  and the id of the log's host, which the first resolution pins.
   `lock::Declaration::open(dir)` reads both and returns one typed value, as Cargo reads
   `Cargo.toml` and `Cargo.lock`. Rust reads the declaration and walks the tree; nix parses
   neither.
@@ -96,33 +98,45 @@ users        = ["dyl"]
 - A role held by one host is a string, and a role held by several is a list, so the file states
   each role's cardinality and the types hold it: `log` names one host, `object` names a set, and
   `builder` names an ordered list.
-- A pin is a flake reference the lock resolves to a revision and a NAR hash. `belmont lock` keeps
-  every pin it holds; `belmont lock --update` resolves them all again, and
-  `belmont lock --update <name>` only the `[cluster]` keys it names. Two locks of an unchanged
-  directory by one belmont give the same systems.
-- The belmont pin is separate: it is the commit of the `belmont` that ran `lock`, fetched from
-  where `[cluster] belmont` names, and `--update` leaves it alone. The `belmont-nixos`
+- A pin is a flake reference resolved to a revision and a NAR hash. Every verb that reads the
+  declaration resolves what `cluster.lock` lacks and writes it, as Cargo writes `Cargo.lock`,
+  and keeps every pin the file holds. `belmont apply --update` resolves them all again, and
+  `belmont apply --update <name>` only the `[cluster]` keys it names. Two evaluations of an
+  unchanged directory by one belmont give the same systems.
+- The belmont pin is separate: `apply` sets it to the commit of the `belmont` that runs, fetched
+  from where `[cluster] belmont` names, and `--update` leaves it alone. The `belmont-nixos`
   every system carries is therefore built from the belmont that parsed, resolved and evaluated
-  its declaration, and a cluster moves to a newer belmont when a newer `belmont` locks it. A
+  its declaration, and a cluster moves to a newer belmont when a newer `belmont` applies it. A
   `belmont` built from a tree without a commit pins its source's store path. `belmont build`
   refuses when its own pin is not the lock's.
 - A host's system is built by the first builder whose own platform is the host's, and by the
   first builder under emulation when there is none. The assignment is a function of the
-  declaration, which `lock` computes and the `Declaration` names.
+  declaration, which `apply` computes and the `Declaration` names.
 - Secrets are sealed at rest. `belmont secret` seals plaintext under the root seed with its source
-  path as associated data. `belmont lock` opens each secret and seals one copy per receiving host
-  under that host's seed, at `clusters/<name>/secrets/<host>/<source>`. The host's process opens
-  its copies into `/run/belmont`, a tmpfs, each owned by its user and readable by no one else,
-  and each destination is a link to its opened copy.
+  path as associated data. As `belmont apply` or `belmont build` evaluates a host, it opens each
+  secret the host reads and seals a copy under that host's seed. The copy is part of the host's
+  system and is kept nowhere else; equal inputs seal to equal bytes, so an unchanged secret
+  leaves the system unchanged. The host's process opens its copies into a new directory on a
+  tmpfs, each owned by its user and readable by no one else, and swaps one link to that
+  directory, so a secret stays readable across a switch. Each destination is a link to its
+  opened copy.
 - A managed file that is not a secret is a link to its copy in the nix store.
-- `belmont lock` reads the directory as it stands, leaving out what its ignore files exclude, and
-  refuses a declaration that fails to parse, lacks a secret's copy or an id, names a host that
-  fails to evaluate, or names another host for the log than `cluster.lock` pins. It writes
-  `cluster.lock` and the sealed copies first. When the log's host or every object host is
-  unreachable it stops there with an error and appends nothing; a later `lock` publishes. Every
-  `lock` that publishes appends a `Declaration`, changed or not, and the newest supersedes the
-  ones before it.
-- Derivations are all that leaves the machine that locks. The directory, its history and its
+- `belmont apply` reads the directory as it stands, leaving out what its ignore files exclude,
+  and refuses a declaration that fails to parse, names a host that fails to evaluate, or names
+  another host for the log than `cluster.lock` pins. It prints the plan, one line for each
+  host: unchanged, changes, new, or removed, against what the log holds. `--dry-run` stops
+  there.
+- When the log's host or every object host is unreachable, `apply` stops with an error and
+  appends nothing. Otherwise it appends a `Declaration`, changed or not, and the newest
+  supersedes the ones before it. The append names the `Declaration` the plan was computed
+  against, and the log refuses it when a newer one exists, so of two `apply` runs at once the
+  second is told and neither change is lost.
+- `apply` then stays attached and prints, for each host, its build's result and its switch as
+  the records arrive. It ends when every host that changed runs its declared system or has
+  failed, or when nothing has been heard for a bound, naming the hosts it still waits for. It
+  exits non-zero when a build or a switch failed. A `Declaration` stands whatever its builds
+  do: who is in the cluster never waits on a build.
+- Derivations are all that leaves the machine that applies. The directory, its history and its
   backup are its owner's, and belmont uses no git.
 - belmont's behaviour is defaults in code. A tunable, once one is needed, is declared in
   `cluster.toml`. infra configures NixOS.
@@ -133,19 +147,19 @@ users        = ["dyl"]
 - The chain is typed: `lock::Declaration` → `Cluster` → `Derivation<T>` → `System` or `Image` →
   `Disk`, each value made only by the step before it.
   - `build::Cluster::open` adds the infra directory to the nix store, opens the declaration of a
-    cluster in it, and names belmont by its pin. `belmont lock` and `belmont build` evaluate
+    cluster in it, and names belmont by its pin. `belmont apply` and `belmont build` evaluate
     through it alike.
   - `Cluster` evaluates `system(host)`, `image(host)` and `base_image(platform)` into a
     `nix::Derivation<T>`, whose `out_path` identifies the output before it is built.
   - `Derivation::build` realises the `T` through the daemon, building it unless the store holds
     it, and roots it at its out-link.
   - `Image::stamp` writes a `Disk`, the image holding the host's credential.
-- A declaration is evaluated once, by the `belmont` that locks it: `belmont lock` evaluates each
+- A declaration is evaluated once, by the `belmont` that applies it: `belmont apply` evaluates each
   host's system to its derivation, which writes the derivation and every derivation and source
   it is built from into the local nix store. A builder evaluates nothing: it installs a host's
   derivation from its closure and builds it, as `nixos-rebuild --build-host` does. The
-  `Declaration` record is the one contract between the belmont that locks and the belmonts that
-  run.
+  `Declaration` record is the one contract between the belmont that applies and the belmonts
+  that run.
 - The flake exports the composition as `lib.compose host infra`. Every evaluation goes through
   one constant expression. It reads infra one file at a time, so a change outside what a host
   imports leaves the host's store path unchanged. Evaluation is pure and refuses
@@ -155,14 +169,15 @@ users        = ["dyl"]
   pins and state version, its modules, packages, users and managed files, and the roles it
   holds. Nix derives nothing. The base system is the composition of a configuration without a
   host.
-- The configuration is rendered into the host's closure as `services.belmont`'s, and the host's
-  process reads it back as the same type. It holds what this host is, and nothing about the rest
-  of the cluster: the topology reaches a host through the log, so adding a host rebuilds no
-  other.
+- The host's process reads from its closure only what it acts on: the host's name, the roles it
+  holds, the users exec runs as and the secrets it opens. A change to a host's modules
+  therefore leaves the process running. Nothing in a closure names the rest of the cluster: the
+  topology reaches a host through the log, so adding a host rebuilds no other.
 - Hosts boot as NixOS machines: systemd-boot with boot counting keeps the newest generations on
-  the ESP, and `belmont.service` is required by `boot-complete.target`, so a boot whose belmont
-  process fails returns to the generation before. `nix.gc` collects old generations, so the ESP
-  and `/nix` stay bounded.
+  the ESP, and `belmont.service` is required by `boot-complete.target`. A host whose belmont
+  process cannot start after boot reboots itself, and systemd-boot returns to the generation
+  before. A host that cannot reach the log stays up and retries. `nix.gc` collects old
+  generations, so the ESP and `/nix` stay bounded.
 - An image is a composed system's own `system.build.image`, from nixpkgs `image.repart`: an ESP
   holding systemd-boot and the system's generation, and one ext4 pool holding the closure and its
   nix database. Rust copies an image and writes only the credential into its ESP.
@@ -189,9 +204,9 @@ users        = ["dyl"]
   system from. A system is published as the closure of its toplevel. Equal closures add
   as equal hash sequences, and closures that share a path share its blob.
 - Blobs are pulled, never pushed: the store refuses a push request. A record's author provides
-  each closure the record names until an object host holds it: `belmont lock` returns once one
+  each closure the record names until an object host holds it: `belmont apply` waits until one
   does, and a builder keeps what it built. A `Declaration` whose closure no store holds is
-  superseded by the next `lock`.
+  superseded by the next `apply`.
 - A store tags a closure before it fetches it, and fetches from the cluster's other stores and
   from the author of the record that names it. BLAKE3 verifies every blob as it streams.
 - The closures a store tags are one pure function of the folds and the topology, with no clock.
@@ -243,13 +258,16 @@ pub struct Record<T> {
 | Record | Topic | Writers | Holds |
 |---|---|---|---|
 | `Declaration` | `declaration` | a `belmont` process the cluster's key signed | `topology`, and per host its `Build`: `derivation` (its `.drv` and the system it builds), `closure`, `builder` |
-| `Deploy` | `deploy` | the builders | `host`, `declaration`, `result`: `system` and `closure`, or the error |
+| `Deploy` | `deploy` | the builders | `host`, `declaration`, `result`: the system's `closure`, or the error |
 | `Status` | `status` | every host | `system`, `result` |
 | `Diagnostic` | `diagnostic` | every host | a journal entry: its unit, priority, time and message |
 
 - A `Declaration` names the topology (each host's name and id, and the hosts of each role) and,
   for each host, its derivation, the system that derivation builds, the derivation's closure,
-  and the builder that builds it. A `Deploy` names its declaration by its offset.
+  and the builder that builds it. A `Deploy` is a builder's report of one build: it names its
+  declaration by its offset and the host, and holds the closure of the system that
+  `Declaration` names for the host, or the error. A `Deploy` counts only from the builder its
+  `Declaration` assigns the host.
 - The newest `Declaration` is the cluster's declaration: the log's order is the only order, and
   its topology is the one source of who may do what. Each host watches that one topology and
   derives from it what it needs: the hosts it admits, the stores that provide blobs, and on the
@@ -279,14 +297,23 @@ pub struct Record<T> {
   an iroh `ProtocolHandler`, a future, or both; belmont adds no trait of its own.
 - Every host serves admission and exec, converges, and forwards its journal. A host serves the
   log and the blob store, and runs a builder, when its configuration gives it that role.
-- Converge is level-triggered and pure in its decision. When the system the host runs differs
-  from the one its newest successful `Deploy` names, and the log holds no failed `Status` for
-  that system newer than that `Deploy`, it installs the closure and starts the switch as a
-  transient systemd unit. The unit sets the system profile, switches, and waits a bound for the
-  new process to report ready; a switch that fails or goes unconfirmed switches back to the
-  generation before. Once the newest `Declaration` names the host, the process appends `Status`
-  when the system it runs, or a failed switch, is one the log does not yet hold. A new `Deploy` of the same system, which a repeated
-  `belmont lock` brings, is how a failed switch is tried again.
+- Converge is level-triggered and pure in its decision. A host's target is the system the
+  newest `Declaration` names for it. When the host runs another system, a successful `Deploy`
+  for that host and declaration exists, and the log holds no failed `Status` for the target
+  newer than that `Deploy`, it installs the closure and starts the switch as a transient
+  systemd unit.
+- A switch tries, then commits. The unit activates the target without recording it, as
+  `switch-to-configuration test` does, and waits a bound for confirmation: the host's process,
+  restarted or not, has read the log since the activation. Confirmed, the unit sets the system
+  profile and the boot entry. Unconfirmed or failed, it activates the system that was running,
+  by its store path. The profile and the boot menu therefore hold only systems that were
+  confirmed, and a reboot during a trial boots the system from before it.
+- Before a trial the host records its target where a reboot keeps it. A process that starts
+  with that record and another system running appends the failed `Status`, so a target that
+  takes the machine down is tried once.
+- Once the newest `Declaration` names the host, the process appends `Status` when the system it
+  runs, or a failed switch, is one the log does not yet hold. A new `Deploy` for the host,
+  which a repeated `belmont apply` brings, is how a failed switch is tried again.
 - A builder reconciles on each change of the newest `Declaration` or the `Deploy` fold. For each
   host the declaration assigns it that has no `Deploy` for this declaration, it installs the
   derivation's closure unless its store already holds the system, builds the derivation, adds
@@ -310,16 +337,16 @@ pub struct Record<T> {
 - A session runs as a unix user the host declares, or root: the client's own user name unless it
   names another, as `user@host`.
 - shpool holds the sessions, as each user's own systemd service, so a terminal keeps its own
-  scrollback and keys, and a session survives a restart of the host process, as at every
-  switch. The client's connection ends with the old process and the client exits; the next
-  `belmont exec <host>` attaches the session again. The client does not reconnect by itself.
+  scrollback and keys, and a session survives a restart of the host process. When a session's
+  connection ends and the session has not, as when its host's process restarts, a laptop
+  sleeps or a network changes, the client connects and attaches the session again.
 
 ## CLI
 
 ```
-belmont                    each host: deployed, running
-belmont lock [--update [<name>...]]
-                           check, resolve, seal, publish
+belmont                    each host: declared, built, running
+belmont apply [--update [<name>...]] [--dry-run]
+                           plan, publish, and report each build and switch
 belmont build <host>       the image for a new machine
 belmont exec [[<user>@]<host> [-- <command>]]
 belmont read <topic> [--follow]
@@ -347,6 +374,8 @@ Each returns as its own designed addition, in this order of intent. Its research
 - Provider accounts reconciled from the declaration, managing what the cluster owns.
 - darwin hosts, declared and composed from the same modules, without a belmont process.
 - Moving the log to another host; replication of the log; self-hosted relays.
+- A cluster that moves across a change of a record's format without being re-imaged.
+- Whether built systems rest in the blob store or in nix stores alone, decided with apps.
 
 ## Code map
 
