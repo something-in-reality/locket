@@ -15,12 +15,16 @@
 //! Confirmed, the unit sets the system profile with `nix-env --set`, installs the boot entry with
 //! `switch-to-configuration boot`, as `nixos-rebuild switch` does, and reloads the host process,
 //! which then reports the system. Failed, unconfirmed, or confirmed and then failing to commit, it
-//! activates the system that was running by its store path, records the failure in place of the
-//! trial, with the failure of that activation when it fails too, and reloads `belmont.service`,
-//! whose process appends the failure. A reboot during a trial boots the system profile, which still
-//! names the system that was running, and that process appends the failure as well. The process
-//! also reads the trial once the unit has ended, so a switch that ends at any step without its
-//! reload is settled as what it left.
+//! records the failure in place of the trial, activates the system that was running by its store
+//! path, and reloads `belmont.service`, whose process appends the failure. A reboot during a
+//! trial boots the system profile, which still names the system that was running, and that
+//! process appends the failure as well. The process also reads the trial once the unit has
+//! ended, so a switch that ends at any step without its reload is settled as what it left.
+//!
+//! The failure is recorded once, before the way back, whose activation may start the process
+//! that reads it: one try yields one failed `Status`. A way back that fails too is logged, and
+//! reaches the log as the unit's diagnostics. A failure that cannot be recorded, as on a full
+//! disk, joins the switch's error while the way back runs all the same.
 
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -68,8 +72,8 @@ pub(crate) struct Switch {
 
 impl Switch {
     /// Tries the system once it reads the trial converge recorded for it, and commits it once
-    /// the trial is confirmed; when either fails, activates the system that was running, records
-    /// the failure in `$STATE_DIRECTORY` and reloads the host process.
+    /// the trial is confirmed; when either fails, records the failure in `$STATE_DIRECTORY`,
+    /// activates the system that was running and reloads the host process.
     ///
     /// # Errors
     ///
@@ -108,18 +112,17 @@ impl Switch {
                 .context("reloading the host process to report the committed system");
         };
         warn!(%system, error = format!("{error:#}"), "switching back");
+        let failed = trial.with(Phase::Failed(format!("{error:#}")));
+        if let Err(unrecorded) = trial::record(&state, &failed) {
+            error = error.context(format!("recording the failure failed: {unrecorded:#}"));
+        }
         if let Err(back) = activate(&running, "test").await {
+            let back = format!("{back:#}");
+            warn!(running = %running.display(), error = back, "switching back failed");
             error = error.context(format!(
                 "switching back to {} failed: {back:#}",
                 running.display()
             ));
-        }
-        let failed = trial.with(Phase::Failed(format!("{error:#}")));
-        if let Err(unrecorded) = trial::record(&state, &failed) {
-            warn!(
-                error = format!("{unrecorded:#}"),
-                "recording the failed switch"
-            );
         }
         if let Err(reload) = reload().await {
             warn!(error = format!("{reload:#}"), "reloading the host process");

@@ -5,7 +5,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
-use identity::{Credential, Id, Name, Names, Root, Seed};
+use identity::{Credential, Id, Name, Names, RelayUrl, Root, Seed};
 use nix::{FileSystemObject, FlakeRef};
 use protocol::process::{File, RekeyedSecret};
 use protocol::{Role, Topology};
@@ -56,6 +56,7 @@ pub struct Declaration {
     nixpkgs: Pin,
     belmont: Pin,
     state_version: String,
+    relay: Option<RelayUrl>,
     topology: Topology,
     hosts: BTreeMap<Name, Host>,
     darwin: BTreeMap<Name, darwin::Host>,
@@ -98,6 +99,7 @@ impl Declaration {
             nixpkgs: lock.pins[&document.cluster.nixpkgs.to_string()].clone(),
             belmont: lock.pins[&document.cluster.belmont.to_string()].clone(),
             state_version: document.cluster.state_version.clone(),
+            relay: lock.relay,
             topology: Topology::new(ids, document.roles.clone())?,
             name: manifest.name,
             id: lock.cluster,
@@ -136,6 +138,13 @@ impl Declaration {
     #[must_use]
     pub fn state_version(&self) -> &str {
         &self.state_version
+    }
+
+    /// Returns the relay the cluster's endpoints use, as `cluster.lock` pins it, or `None` for
+    /// n0's relays and lookup.
+    #[must_use]
+    pub fn relay(&self) -> Option<&RelayUrl> {
+        self.relay.as_ref()
     }
 
     /// Returns every NixOS host, the hosts the topology names, in the order of their names.
@@ -197,8 +206,8 @@ impl Declaration {
         &self.directory
     }
 
-    /// Mints the credential `host` boots with, under `root`, naming the log's host
-    /// `cluster.lock` pins.
+    /// Mints the credential `host` boots with, under `root`, naming the log's host and the
+    /// relay `cluster.lock` pins.
     ///
     /// # Errors
     ///
@@ -215,7 +224,7 @@ impl Declaration {
             cluster: self.name.clone(),
             host: host.name.clone(),
         };
-        Ok(Credential::new(root, names, self.log))
+        Ok(Credential::new(root, names, self.log, self.relay.clone()))
     }
 }
 
@@ -226,14 +235,15 @@ impl Manifest {
     ///
     /// Every id derives from `root`. Each pin `cluster.lock` holds is kept, unless `update` names
     /// it; a pin `update` names or `cluster.lock` lacks is resolved with `resolve`. The log's host
-    /// is the one the first resolution pins. Each secret a host reads is opened under `root` and
-    /// sealed under the host's seed as the host resolves; sealing is deterministic, so an
-    /// unchanged secret seals to unchanged bytes.
+    /// and the relay are the ones the first resolution pins. Each secret a host reads is opened
+    /// under `root` and sealed under the host's seed as the host resolves; sealing is
+    /// deterministic, so an unchanged secret seals to unchanged bytes.
     ///
     /// # Errors
     ///
     /// [`Error::Root`] when `cluster.lock` records the cluster under another root,
     /// [`Error::LogMoved`] when `[roles] log` names another host than `cluster.lock` pins,
+    /// [`Error::RelayMoved`] when `[cluster] relay` names another relay than `cluster.lock` pins,
     /// [`Error::Declared`] when an import fails to walk, a host fails to compose or a secret
     /// fails to open under `root`, [`Error::Io`] when a file fails to read or write, whatever
     /// `resolve` refuses, and [`Error::Version`] and [`Error::Toml`] when `cluster.lock` fails to
@@ -283,9 +293,20 @@ impl Manifest {
             }
             .into());
         }
+        let relay = self.document.cluster.relay.clone();
+        if let Some(locked) = &locked
+            && locked.relay != relay
+        {
+            return Err(Error::RelayMoved {
+                pinned: locked.relay.clone(),
+                declared: relay,
+            }
+            .into());
+        }
         let lock = Lock {
             cluster: cluster.id(),
             log,
+            relay,
             pins,
         };
         let mut manifest = self;

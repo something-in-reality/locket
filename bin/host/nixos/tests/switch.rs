@@ -13,7 +13,7 @@ use identity::Format as _;
 use nix::{StorePath, System};
 use protocol::Status;
 
-/// The error of an unconfirmed trial of the version before, as a belmont up to 0.55 records it.
+/// The error of an unconfirmed trial of the version before, as a belmont up to 0.56 records it.
 const INCOMPLETE: &str = "the switch did not complete";
 
 /// A trial's phases, as its format writes them.
@@ -116,8 +116,8 @@ impl Host {
     }
 
     /// Adds a system named `name` to the store, whose `switch-to-configuration` records its call,
-    /// whether a trial was recorded, and ends with the shell commands `exit`, and returns its
-    /// store path.
+    /// whether a trial was recorded, and the trial as it stood, and ends with the shell commands
+    /// `exit`, and returns its store path.
     fn system_exiting(&self, name: &str, exit: &str) -> PathBuf {
         let system = self.path(&format!("systems/{name}"));
         fs_err::create_dir_all(system.join("bin")).expect("a directory");
@@ -125,8 +125,9 @@ impl Host {
         script(
             &system.join("bin/switch-to-configuration"),
             &format!(
-                "trial=$(test -e \"$STATE_DIRECTORY/trial\" && echo trial)\n\
+                "trial=$(cp \"$STATE_DIRECTORY/trial\" {} 2> /dev/null && echo trial)\n\
                  echo \"{name} $* $NIXOS_INSTALL_BOOTLOADER $trial\" >> {}\n{exit}",
+                self.path(&format!("read-by-{name}")).display(),
                 self.path("calls").display()
             ),
         );
@@ -208,9 +209,7 @@ impl Host {
 
     /// Returns the bytes of the trial the switch left, if any.
     fn trial(&self) -> Option<Vec<u8>> {
-        let path = self.path("state/trial");
-        path.exists()
-            .then(|| fs_err::read(path).expect("the trial"))
+        held(&self.path("state/trial"))
     }
 
     /// Returns the failed trial the switch left of the system at `system`, as text: its bytes
@@ -224,6 +223,17 @@ impl Host {
         );
         String::from_utf8_lossy(&left[failed.len()..]).into_owned()
     }
+
+    /// Returns the trial's bytes as the system `name`'s last `switch-to-configuration` read
+    /// them, if any.
+    fn read_by(&self, name: &str) -> Option<Vec<u8>> {
+        held(&self.path(&format!("read-by-{name}")))
+    }
+}
+
+/// Returns the bytes the file at `path` holds, if it exists.
+fn held(path: &Path) -> Option<Vec<u8>> {
+    path.exists().then(|| fs_err::read(path).expect("the file"))
 }
 
 /// Writes an executable shell script of `body` at `path`.
@@ -257,7 +267,7 @@ fn confirmed_switch_commits_the_new_system() {
 }
 
 // A trial removed while the switch waits for its confirmation commits nothing: the switch reads
-// no confirmation, returns to the system that was running, and records the failure.
+// no confirmation, records the failure, and returns to the system that was running.
 #[test]
 #[ignore = "needs this machine's nix daemon to set a profile"]
 fn removed_trial_commits_nothing() {
@@ -270,12 +280,13 @@ fn removed_trial_commits_nothing() {
     let reason = host.failure(&new);
     assert!(reason.contains("did not reach the log"), "{reason}");
     assert!(reason.contains("expected the trial of"), "{reason}");
+    assert_eq!(host.read_by("old"), host.trial());
     assert_eq!(
         host.calls(),
         [
             "new test 0 trial",
             "systemctl reload-or-restart belmont.service",
-            "old test 0 ",
+            "old test 0 trial",
             "systemctl reload-or-restart belmont.service"
         ]
     );
@@ -356,7 +367,8 @@ fn switch_without_its_trial_activates_nothing() {
 }
 
 // A switch whose activation fails activates the system that was running, leaves the profile
-// alone, and records the failure for the restarted host process to report.
+// alone, and records the failure for the restarted host process to report. The failure is
+// recorded by the time the way back's activation runs, which starts the process that reads it.
 #[test]
 #[ignore = "needs this machine's nix daemon to set a profile"]
 fn failed_switch_returns_to_the_running_system() {
@@ -368,6 +380,7 @@ fn failed_switch_returns_to_the_running_system() {
     assert_eq!(host.generations(), 1);
     let reason = host.failure(&new);
     assert!(reason.contains("switch-to-configuration"), "{reason}");
+    assert_eq!(host.read_by("old"), host.trial());
     assert_eq!(
         host.calls(),
         [
@@ -376,6 +389,34 @@ fn failed_switch_returns_to_the_running_system() {
             "systemctl reload-or-restart belmont.service"
         ]
     );
+}
+
+// A failed switch whose failure cannot be recorded, as on a full disk, still activates the
+// system that was running and reloads the host process, and says what it could not record. The
+// trial stays as converge recorded it, unconfirmed.
+#[test]
+#[ignore = "needs this machine's nix daemon to set a profile"]
+fn unrecorded_failure_still_returns_to_the_running_system() {
+    let (host, old) = Host::new(Restart::Starts);
+    let state = host.path("state");
+    let new = host.system_exiting("new", &format!("chmod a-w {}\nexit 1", state.display()));
+    let output = host.switch(&new);
+    let writable = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+    fs_err::set_permissions(&state, writable).expect("a writable state directory");
+    assert!(!output.status.success(), "{output:?}");
+    assert_eq!(host.profiled(), old);
+    assert_eq!(
+        host.calls(),
+        [
+            "new test 0 trial",
+            "old test 0 trial",
+            "systemctl reload-or-restart belmont.service"
+        ]
+    );
+    assert_eq!(host.trial(), Some(trial(&new, UNCONFIRMED)));
+    let said = String::from_utf8_lossy(&output.stderr);
+    assert!(said.contains("recording the failure"), "{said}");
+    assert!(said.contains("-new/bin/switch-to-configuration"), "{said}");
 }
 
 // A switch the host process never confirms returns to the system that was running and records
@@ -390,6 +431,7 @@ fn unconfirmed_switch_returns_to_the_running_system() {
     assert_eq!(host.profiled(), old);
     let reason = host.failure(&new);
     assert!(reason.contains("did not reach the log"), "{reason}");
+    assert_eq!(host.read_by("old"), host.trial());
     assert_eq!(
         host.calls(),
         [
@@ -443,6 +485,7 @@ fn failed_commit_returns_to_the_running_system() {
         reason.contains("committing the confirmed system"),
         "{reason}"
     );
+    assert_eq!(host.read_by("old"), host.trial());
     assert_eq!(
         host.calls(),
         [
@@ -455,10 +498,11 @@ fn failed_commit_returns_to_the_running_system() {
     );
 }
 
-// A failed switch whose way back fails too records both failures.
+// A failed switch whose way back fails too leaves the one record of the switch's failure, as
+// the way back's activation read it, and says that the way back failed.
 #[test]
 #[ignore = "needs this machine's nix daemon to set a profile"]
-fn failed_switch_back_is_recorded() {
+fn failed_switch_back_leaves_the_one_record() {
     let (host, _) = Host::new(Restart::Starts);
     let stuck = host.system("stuck", 1);
     fs_err::remove_file(host.path("current-system")).expect("the link");
@@ -467,9 +511,11 @@ fn failed_switch_back_is_recorded() {
     let output = host.switch(&new);
     assert!(!output.status.success(), "{output:?}");
     let reason = host.failure(&new);
-    assert!(reason.contains("switching back to"), "{reason}");
     assert!(
-        reason.contains("-new/bin/switch-to-configuration"),
+        reason.ends_with("-new/bin/switch-to-configuration\" \"test\" exited with exit status: 1"),
         "{reason}"
     );
+    assert_eq!(host.read_by("stuck"), host.trial());
+    let said = String::from_utf8_lossy(&output.stderr);
+    assert!(said.contains("switching back to"), "{said}");
 }

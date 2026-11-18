@@ -8,10 +8,9 @@ use std::future::Future;
 use anyhow::{Context as _, Result, anyhow};
 use identity::{EndpointId, Name, Root, Seed};
 use iroh::Endpoint;
-use iroh::endpoint::presets;
 use log::{ANSWER, Log, Offset, Record, Undecoded};
-use protocol::Declaration;
 use protocol::admission::Client;
+use protocol::{Declaration, Relay};
 
 use crate::settings::Settings;
 
@@ -32,13 +31,13 @@ impl Cluster {
         Cluster::new(declaration, &root).await
     }
 
-    /// Binds an endpoint under a fresh key, with n0's relays and lookup, which
+    /// Binds an endpoint under a fresh key, on the relay the declaration states or n0's, which
     /// presents the signature of the cluster's key `root` derives to each host before connecting
     /// to it, and admits the hosts the declaration names.
     pub(crate) async fn new(declaration: lock::Declaration, root: &Seed<Root>) -> Result<Cluster> {
         let cluster = root.child(declaration.name());
         let hosts = declaration.topology().hosts().values().copied();
-        let builder = Endpoint::builder(presets::N0);
+        let builder = Endpoint::builder(Relay::from(declaration.relay().cloned()));
         let client = Client::bind(builder, &cluster, hosts.map(EndpointId::from))
             .await
             .context("binding this process's endpoint")?;
@@ -46,6 +45,15 @@ impl Cluster {
             declaration,
             client,
         })
+    }
+
+    /// Awaits `verb`, then closes this process's endpoint whatever `verb` returned, so each host
+    /// sees its connections close as the process ends. A host holds a connection its peer left
+    /// open until it times out, and takes it for a failed one.
+    pub(crate) async fn close_after<T>(&self, verb: impl Future<Output = T>) -> T {
+        let output = verb.await;
+        self.endpoint().close().await;
+        output
     }
 
     /// Returns this process's endpoint.

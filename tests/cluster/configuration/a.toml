@@ -1,0 +1,22 @@
+name = "a"
+platform = "x86_64-linux"
+nixpkgs = "github:NixOS/nixpkgs/nixos-unstable"
+state-version = "26.11"
+modules = ["features/vm/hardware.nix", "settings/substituter", "users/tester"]
+packages = []
+emulated-systems = []
+files = []
+
+[process]
+users = ["tester"]
+roles = ["log", "object", "builder"]
+
+[[process.files]]
+destination = "/home/tester/.token"
+owner = "tester"
+group = "users"
+directories = []
+
+[process.files.secret]
+sealed = "ACKGpPUgyTn1qtWCGy3HXH7BB4eXLQ/yC6q6Hsxw/khx7hqU"
+associated-data = ["users/tester/home/.token.secret", "~/.token"]

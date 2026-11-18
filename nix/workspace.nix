@@ -25,6 +25,7 @@
           ../crates/nix/tests
           ../crates/build/tests
           ../crates/lock/tests
+          ../tests/cluster
         ];
       };
       commonArgs = {
@@ -56,6 +57,23 @@
         inherit (inputs.${name}) rev narHash;
       };
 
+      # belmont's own pin without a revision: its source's store path and NAR hash.
+      source = {
+        BELMONT_SOURCE = self.outPath;
+        BELMONT_NAR_HASH = self.narHash;
+      };
+
+      # The package's NixOS tests, in `passthru.tests` as nixpkgs holds a package's: outside the
+      # checks, each built by name. The cluster test's `belmont` pins its source's store path,
+      # which nix reads with no network, where the package built from a clean tree pins its
+      # revision: the test's `belmont` is this source, and its pin is the other kind.
+      tests = lib.optionalAttrs (system == "x86_64-linux") {
+        cluster = import ./tests/cluster.nix {
+          inherit self inputs pkgs;
+          belmont = binary "belmont" source;
+        };
+      };
+
       # The programs the tests run: nix, and on Linux the session daemon.
       tools = [ pkgs.nix ] ++ lib.optional pkgs.stdenv.hostPlatform.isLinux config.packages.shpool;
     in
@@ -65,11 +83,11 @@
         # The `belmont` command, carrying its own pin: the source's store path and NAR hash, and
         # the revision when the tree is clean.
         belmont = binary "belmont" (
-          {
-            BELMONT_SOURCE = self.outPath;
-            BELMONT_NAR_HASH = self.narHash;
-          }
+          source
           // lib.optionalAttrs (self ? rev) { BELMONT_REVISION = self.rev; }
+          // {
+            passthru = { inherit tests; };
+          }
         );
         belmont-nixos = binary "belmont-nixos" { };
       }
@@ -123,7 +141,7 @@
         # configuration build renders of it, with this flake's nixpkgs as its pin.
         base =
           (self.lib.compose (
-            lib.importTOML ../crates/build/tests/configuration/base.toml
+            lib.importTOML ../tests/cluster/configuration/base.toml
             // {
               platform = system;
               nixpkgs = pin "NixOS" "nixpkgs";

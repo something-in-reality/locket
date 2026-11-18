@@ -614,7 +614,7 @@ mod tests {
         assert!(reads_previous(toplevel.path()).expect("the toplevel"));
         let stated = toplevel.path().join(VERSION);
         fs_err::create_dir_all(stated.parent().expect("a directory")).expect("a directory");
-        fs_err::write(stated, "0.56.0").expect("a file");
+        fs_err::write(stated, "0.57.0").expect("a file");
         assert!(!reads_previous(toplevel.path()).expect("the toplevel"));
     }
 
