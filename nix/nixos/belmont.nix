@@ -66,6 +66,12 @@ in
         StartLimitAction = "reboot";
       };
       serviceConfig = {
+        # The blob store keeps a file open per blob it writes, and the log's store and the daemon's
+        # connections add their own. systemd leaves the soft limit at 1024 for programs that use
+        # select(), which this one does not, and recommends a service that needs more raise it;
+        # this is systemd's own hard limit, and the process exceeds the soft one installing a
+        # closure of a few thousand paths.
+        LimitNOFILE = 524288;
         Type = "notify";
         ExecStart = "${pkgs.belmont-nixos}/bin/belmont-nixos serve --config ${process}";
         ExecReload = "${pkgs.coreutils}/bin/kill -HUP $MAINPID";
