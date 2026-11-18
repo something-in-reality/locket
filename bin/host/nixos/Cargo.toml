@@ -11,8 +11,6 @@ workspace = true
 anyhow.workspace = true
 # The waits after a failed reconcile.
 backon.workspace = true
-# The host input.
-build.workspace = true
 clap.workspace = true
 # exec's service, on the router.
 exec = { workspace = true, features = ["server"] }
@@ -29,8 +27,11 @@ nix.workspace = true
 object = { workspace = true, features = ["server"] }
 protocol.workspace = true
 sd-notify.workspace = true
+# The process's configuration.
+serde.workspace = true
 # The opened secrets, each written whole before it replaces its path.
 tempfile.workspace = true
+toml.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "signal", "time", "process", "net"] }
 tracing.workspace = true
 tracing-journald.workspace = true

@@ -1,15 +1,16 @@
 //! [`Switch`]: `belmont-nixos switch <system>`, the switch converge starts as a transient systemd
-//! unit, so it outlives the restart of the process it causes.
+//! unit, so it outlives the restart of the process the activation may cause.
 //!
 //! A switch tries, then commits. It records the trial in the state directory, as a failed
 //! `Status` of the system, and syncs it to disk. It activates the system with
-//! `switch-to-configuration test`, which leaves the system profile and the boot entries alone,
-//! restarts `belmont.service`, and waits a bound for the trial's record to be removed: the host
-//! process removes it once the log holds its `Status` of the system it runs, which is the
-//! confirmation. Confirmed, it sets the system profile with `nix-env --set` and installs the boot
-//! entry with `switch-to-configuration boot`, as `nixos-rebuild switch` does. Failed or
-//! unconfirmed, it records the failure in place of the trial, activates the system that was
-//! running by its store path, and restarts `belmont.service`, whose new process appends the
+//! `switch-to-configuration test`, which leaves the system profile and the boot entries alone and
+//! restarts `belmont.service` when the system changes its unit. It then reloads the unit, or
+//! starts it when it is stopped, and waits a bound for the trial's record to be removed: the host
+//! process, restarted or not, removes it once the log holds its `Status` of the system it runs,
+//! which is the confirmation. Confirmed, it sets the system profile with `nix-env --set` and
+//! installs the boot entry with `switch-to-configuration boot`, as `nixos-rebuild switch` does.
+//! Failed or unconfirmed, it records the failure in place of the trial, activates the system that
+//! was running by its store path, and reloads `belmont.service`, whose process appends the
 //! failure. A reboot during a trial boots the system profile, which still names the system that
 //! was running, and that process appends the failure as well.
 
@@ -37,7 +38,7 @@ const PROFILE: Duration = Duration::from_mins(2);
 /// The longest `switch-to-configuration` takes.
 const ACTIVATE: Duration = Duration::from_mins(10);
 
-/// The longest the restart of the host process takes.
+/// The longest the reload or start of the host process takes.
 const RESTART: Duration = Duration::from_secs(90);
 
 /// How often the switch looks for the confirmation.
@@ -64,7 +65,7 @@ pub(crate) struct Switch {
 
 impl Switch {
     /// Tries the system, and commits it once confirmed; otherwise records the failure in
-    /// `$STATE_DIRECTORY`, activates the system that was running and restarts the host process.
+    /// `$STATE_DIRECTORY`, activates the system that was running and reloads the host process.
     ///
     /// # Errors
     ///
@@ -88,20 +89,17 @@ impl Switch {
         if let Err(back) = activate(&running, "test").await {
             warn!(error = format!("{back:#}"), "switching back");
         }
-        if let Err(restart) = restart().await {
-            warn!(
-                error = format!("{restart:#}"),
-                "restarting the host process"
-            );
+        if let Err(reload) = reload().await {
+            warn!(error = format!("{reload:#}"), "reloading the host process");
         }
         Err(error)
     }
 
-    /// Activates the system, restarts the host process, and waits for the trial's record to be
+    /// Activates the system, reloads the host process, and waits for the trial's record to be
     /// removed.
     async fn try_system(&self, trial: &Path) -> Result<()> {
         activate(&PathBuf::from(&self.system), "test").await?;
-        restart().await.context("the host process did not start")?;
+        reload().await.context("the host process did not serve")?;
         let confirmed = async {
             while trial.try_exists()? {
                 tokio::time::sleep(POLL).await;
@@ -153,15 +151,20 @@ async fn activate(system: &Path, action: &str) -> Result<()> {
     run(&mut activate, ACTIVATE).await
 }
 
-/// Restarts the host process, and waits for it to serve. The unit's start limit counts boots that
-/// fail, so the restart first resets the starts a trial counted.
-async fn restart() -> Result<()> {
+/// Reloads the host process, which observes the host again, or starts it when it is stopped, and
+/// waits for it to serve. The unit's start limit counts boots that fail, so this first resets the
+/// starts a trial counted.
+async fn reload() -> Result<()> {
     run(
         Command::new("systemctl").args(["reset-failed", UNIT]),
         RESTART,
     )
     .await?;
-    run(Command::new("systemctl").args(["restart", UNIT]), RESTART).await
+    run(
+        Command::new("systemctl").args(["reload-or-restart", UNIT]),
+        RESTART,
+    )
+    .await
 }
 
 /// Runs `command` to its exit within `deadline`, its output the unit's.

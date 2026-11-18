@@ -1,14 +1,17 @@
 # services.belmont: the host's one belmont process, on every system.
 #
 # Its options are read-only, and compose alone sets them: `enable`; `input`, the host input build
-# renders, which the module renders as TOML for `serve --config`. The process binds the host's one endpoint
-# under the key its credential's seed derives, from /boot/belmont, which systemd hands it as the
-# credential `belmont`. It keeps its state in the unit's state directory, /var/lib/belmont, and
-# opens the host's secrets below /run/belmont-secrets.d, outside the unit's lifetime. The
-# unit is of `Type=notify`: the process notifies systemd once it serves. boot-complete.target
-# requires the unit, so a boot whose process fails to serve is not blessed. A process that fails
-# five times in five minutes reboots the host, and after an entry's three boots systemd-boot boots
-# the generation before. exec.nix holds the sessions of the users the input declares.
+# renders. The process's `--config` is the part of the input it reads, as TOML: the users exec runs
+# as, the files whose sealed copies it opens, and the roles; a change to anything else of the host
+# leaves the unit unchanged, and a switch reloads the process, which sends it SIGHUP. The process
+# binds the host's one endpoint under the key its credential's seed derives, from /boot/belmont,
+# which systemd hands it as the credential `belmont`. It keeps its state in the unit's state
+# directory, /var/lib/belmont, and opens the host's secrets below /run/belmont-secrets.d, outside
+# the unit's lifetime. The unit is of `Type=notify`: the process notifies systemd once it serves.
+# boot-complete.target requires the unit, so a boot whose process fails to serve is not blessed. A
+# process that fails five times in five minutes reboots the host, and after an entry's three
+# boots systemd-boot boots the generation before. exec.nix holds the sessions of the users the
+# input declares.
 {
   config,
   lib,
@@ -18,6 +21,11 @@
 let
   cfg = config.services.belmont;
   toml = pkgs.formats.toml { };
+  process = toml.generate "belmont.toml" {
+    inherit (cfg.input) users;
+    files = builtins.filter (file: file ? copy) cfg.input.files;
+    roles = cfg.input.roles or { };
+  };
 in
 {
   imports = [ ./exec.nix ];
@@ -58,7 +66,8 @@ in
       };
       serviceConfig = {
         Type = "notify";
-        ExecStart = "${pkgs.belmont-nixos}/bin/belmont-nixos serve --config ${toml.generate "belmont.toml" cfg.input}";
+        ExecStart = "${pkgs.belmont-nixos}/bin/belmont-nixos serve --config ${process}";
+        ExecReload = "${pkgs.coreutils}/bin/kill -HUP $MAINPID";
         StateDirectory = "belmont";
         LoadCredential = "belmont:/boot/belmont";
         Restart = "on-failure";

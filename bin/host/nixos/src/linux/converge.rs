@@ -1,9 +1,10 @@
 //! [`Converge`]: every host moves itself to the system the newest `Declaration` names for it, and
 //! reports the system it runs.
 //!
-//! The process reads at its start what its boot and the last switch left: a trial of another
-//! system than the one it runs is that switch's failure, and a boot of another system than the
-//! system profile names is the boot loader falling back from the profile's system. Each reconcile
+//! The process observes at its start, and on each reload of its unit, what the host's boot and its
+//! last switch left: a trial of another system than the one it runs is that switch's failure, and
+//! a boot of another system than the system profile names is the boot loader falling back from
+//! the profile's system. Each reconcile
 //! runs once the newest `Declaration` names this host, whose log then takes its `Status`. It
 //! appends each failure the log is missing and the `Status` of the system the host runs, and once
 //! the log holds that `Status` it removes the trial of that system, which confirms the switch. It
@@ -21,6 +22,7 @@ use log::{Log, Offset, Record, Writer};
 use nix::{Daemon, StorePath, System};
 use protocol::{Declaration, Deploys, Status, Statuses};
 use tokio::process::Command;
+use tokio::signal::unix::Signal;
 use tokio::sync::watch;
 use tracing::info;
 
@@ -67,27 +69,14 @@ impl Converge {
     ///
     /// # Errors
     ///
-    /// The running, booted or profile system unreadable, and the trial unreadable.
+    /// What [`observe`] returns.
     pub(crate) fn new(
         host: Id<Host>,
         log: &Log,
         installer: Installer,
         state: PathBuf,
     ) -> Result<Self> {
-        let running = system(CURRENT_SYSTEM)?;
-        let mut failures = Vec::new();
-        let trial = switch::trial(&state)?;
-        let tried = trial.as_ref().is_some_and(|trial| trial.system == running);
-        failures.extend(trial.filter(|trial| trial.system != running));
-        let (booted, profile) = (system(BOOTED_SYSTEM)?, system(PROFILE)?);
-        if booted == running && profile != booted {
-            failures.push(Status {
-                system: profile,
-                result: Err(format!(
-                    "the boot loader fell back from it to {booted}: its boots did not complete"
-                )),
-            });
-        }
+        let (running, failures, trial) = observe(&state)?;
         Ok(Converge {
             host,
             running,
@@ -95,33 +84,46 @@ impl Converge {
             installer,
             state,
             failures,
-            trial: tried,
+            trial,
         })
     }
 
-    /// Reconciles on each change of the folds.
+    /// Reconciles on each change of the folds, and observes the host again on each of `hangups`,
+    /// which a reload of the unit sends after a switch activates a system.
     ///
     /// # Errors
     ///
-    /// A fold ending.
+    /// A fold ending, and what [`observe`] returns.
     pub(crate) async fn run(
         mut self,
         mut declarations: Declarations,
         mut deploys: watch::Receiver<Deploys>,
         mut statuses: watch::Receiver<Statuses>,
+        mut hangups: Signal,
     ) -> Result<Infallible> {
         let mut backoff = Backoff::default();
         loop {
             let reconciled = self.reconcile(&declarations, &deploys, &mut statuses).await;
+            let mut hungup = false;
             let changed = async {
                 tokio::select! {
-                    changed = declarations.changed() => changed,
-                    changed = deploys.changed() => changed,
-                    changed = statuses.changed() => changed,
+                    changed = declarations.changed() => changed.context("a fold ended"),
+                    changed = deploys.changed() => changed.context("a fold ended"),
+                    changed = statuses.changed() => changed.context("a fold ended"),
+                    _ = hangups.recv() => {
+                        hungup = true;
+                        Ok(())
+                    }
                 }
-                .context("a fold ended")
             };
             backoff.next("converge", reconciled, changed).await?;
+            if hungup {
+                let (running, failures, trial) = observe(&self.state)?;
+                info!(%running, "observed the host again");
+                self.running = running;
+                self.failures.extend(failures);
+                self.trial |= trial;
+            }
         }
     }
 
@@ -206,6 +208,36 @@ impl Converge {
         }
         Ok(())
     }
+}
+
+/// Returns what the host's boot and its last switch left: the system it runs, the failures to
+/// report, and whether the trial of the running system awaits its confirmation.
+///
+/// A trial of another system than the one the host runs is that switch's failure. A boot of the
+/// system the host runs, when the system profile names another, is the boot loader falling back
+/// from the profile's system.
+///
+/// # Errors
+///
+/// The running, booted or profile system unreadable, and the trial unreadable.
+fn observe(state: &Path) -> Result<(System, Vec<Status>, bool)> {
+    let running = system(CURRENT_SYSTEM)?;
+    let trial = switch::trial(state)?;
+    let tried = trial.as_ref().is_some_and(|trial| trial.system == running);
+    let mut failures: Vec<Status> = trial
+        .into_iter()
+        .filter(|trial| trial.system != running)
+        .collect();
+    let (booted, profile) = (system(BOOTED_SYSTEM)?, system(PROFILE)?);
+    if booted == running && profile != booted {
+        failures.push(Status {
+            system: profile,
+            result: Err(format!(
+                "the boot loader fell back from it to {booted}: its boots did not complete"
+            )),
+        });
+    }
+    Ok((running, failures, tried))
 }
 
 /// Returns the system the link at `path` names.

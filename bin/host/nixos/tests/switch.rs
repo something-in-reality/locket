@@ -17,7 +17,7 @@ struct Host {
     dir: tempfile::TempDir,
 }
 
-/// What the fake `systemctl restart` does: confirm, by removing the trial as the host process
+/// What the fake `systemctl reload-or-restart` does: confirm, by removing the trial as the host process
 /// does once the log holds its `Status`, or leave the trial in place.
 #[derive(Clone, Copy)]
 enum Restart {
@@ -36,7 +36,10 @@ impl Host {
             fs_err::create_dir_all(host.path(dir)).expect("a directory");
         }
         let confirm = match restart {
-            Restart::Confirms => format!("rm -f {}", host.path("state/trial").display()),
+            Restart::Confirms => format!(
+                "if [ \"$1\" = reload-or-restart ]; then rm -f {}; fi",
+                host.path("state/trial").display()
+            ),
             Restart::Starts => String::new(),
         };
         script(
@@ -165,7 +168,7 @@ fn confirmed_switch_commits_the_new_system() {
         [
             "new test 0 trial",
             "systemctl reset-failed belmont.service",
-            "systemctl restart belmont.service",
+            "systemctl reload-or-restart belmont.service",
             "new boot 0 "
         ]
     );
@@ -192,7 +195,7 @@ fn failed_switch_returns_to_the_running_system() {
             "new test 0 trial",
             "old test 0 trial",
             "systemctl reset-failed belmont.service",
-            "systemctl restart belmont.service"
+            "systemctl reload-or-restart belmont.service"
         ]
     );
 }
@@ -218,10 +221,10 @@ fn unconfirmed_switch_returns_to_the_running_system() {
         [
             "new test 0 trial",
             "systemctl reset-failed belmont.service",
-            "systemctl restart belmont.service",
+            "systemctl reload-or-restart belmont.service",
             "old test 0 trial",
             "systemctl reset-failed belmont.service",
-            "systemctl restart belmont.service"
+            "systemctl reload-or-restart belmont.service"
         ]
     );
 }
@@ -247,11 +250,11 @@ fn two_failed_switches_return_to_the_first_system() {
             "one test 0 trial",
             "old test 0 trial",
             "systemctl reset-failed belmont.service",
-            "systemctl restart belmont.service",
+            "systemctl reload-or-restart belmont.service",
             "two test 0 trial",
             "old test 0 trial",
             "systemctl reset-failed belmont.service",
-            "systemctl restart belmont.service"
+            "systemctl reload-or-restart belmont.service"
         ]
     );
 }

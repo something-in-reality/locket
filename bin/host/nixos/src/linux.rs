@@ -14,18 +14,21 @@ use std::env;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result, bail};
-use build::Input;
 use clap::{Parser, Subcommand};
 use identity::Credential;
 use iroh::Endpoint;
 use iroh::endpoint::presets;
 use iroh::protocol::Router;
 use iroh_mdns_address_lookup::MdnsAddressLookup;
+use lock::UserName;
+use lock::placement::File;
+use lock::role::Roles;
 use log::server::Server;
 use log::{Log, Record};
 use object::server::Store;
 use protocol::admission::{self, Admission};
 use protocol::{Declaration, Deploys, Statuses};
+use serde::Deserialize;
 use tokio::signal::unix::{SignalKind, signal};
 use tokio::task::JoinSet;
 use tracing::info;
@@ -43,6 +46,18 @@ const SECRETS: &str = "/run/belmont-secrets";
 /// The directory exec finds each user's shpool socket in, as exec's NixOS module places it.
 const SHPOOL: &str = "/run/shpool";
 
+/// What the process reads of its host: the users exec runs as, the files whose sealed copies it
+/// opens, and the roles the host holds. `services.belmont` renders it from the host's input, so a
+/// change to anything else of the host leaves the process's unit unchanged.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Config {
+    users: Vec<UserName>,
+    files: Vec<File>,
+    #[serde(default)]
+    roles: Roles,
+}
+
 /// The command line.
 #[derive(Debug, Parser)]
 #[command(version, about = "Runs a NixOS host's part of its belmont cluster")]
@@ -56,7 +71,7 @@ struct Arguments {
 enum Command {
     /// Serves the host: its protocols on its endpoint, and its tasks.
     Serve {
-        /// The host input, as TOML.
+        /// The process's configuration, as TOML.
         #[arg(long)]
         config: PathBuf,
     },
@@ -94,9 +109,12 @@ async fn serve(config: &Path) -> Result<()> {
         .with(tracing_journald::layer().context("connecting to the journal")?)
         .with(filter)
         .init();
-    let input: Input = fs_err::read_to_string(config)?
-        .parse()
-        .with_context(|| format!("reading {} as the host input", config.display()))?;
+    let input: Config = toml::from_str(&fs_err::read_to_string(config)?).with_context(|| {
+        format!(
+            "reading {} as the process's configuration",
+            config.display()
+        )
+    })?;
     let credential = Credential::from_boot().context("reading the host's credential")?;
     let state = PathBuf::from(
         env::var_os("STATE_DIRECTORY")
@@ -151,6 +169,7 @@ async fn serve(config: &Path) -> Result<()> {
     let router = router.spawn();
     info!(id = %endpoint.id(), roles = ?input.roles, "serving");
     secrets::open(&input.files, credential.seed(), SECRETS.as_ref())?;
+    let hangups = signal(SignalKind::hangup()).context("handling SIGHUP")?;
     sd_notify::notify(&[sd_notify::NotifyState::Ready]).context("notifying systemd")?;
 
     let declarations = log
@@ -169,7 +188,12 @@ async fn serve(config: &Path) -> Result<()> {
         });
     }
     let converge = converge::Converge::new(host, &log, installer.clone(), state.clone())?;
-    tasks.spawn(converge.run(declarations.clone(), deploys.clone(), statuses.clone()));
+    tasks.spawn(converge.run(
+        declarations.clone(),
+        deploys.clone(),
+        statuses.clone(),
+        hangups,
+    ));
     if let Some(store) = &store {
         let keep = blobs::Keep {
             store: store.clone(),
