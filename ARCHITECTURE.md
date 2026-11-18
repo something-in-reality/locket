@@ -402,8 +402,10 @@ pub struct Record<T> {
   after its saved cursor, as Vector's journald source does, appends one `Diagnostic` per entry, the
   entries the journal has yielded together in one burst that the log commits as a group, and saves
   the cursor of the last entry stored when the log answers, so a restarted process resumes after the
-  last entry the log holds. A cursor that fails to save, as on a full disk, stops the forwarding,
-  which the host logs, and the next burst is appended once that cursor is saved: an entry is
+  last entry the log holds. The forwarder appends only where a cursor can be saved, as
+  `systemd-journal-upload` checks its state file before it uploads and ends when a save fails: it
+  writes beside the cursor's file before its first append, and a cursor that fails to save, as on
+  a full disk, stops the forwarding, which the host logs, until it saves. An entry is therefore
   appended once however long the disk stays full, and a process killed between an append and its
   cursor's save appends that one burst again. An entry longer than 1 MiB, under the 16 MiB one message of the log's
   protocol carries, is skipped, and the host logs that it was. `belmont read diagnostic --follow` is
@@ -620,7 +622,7 @@ nix/                 the workspace's flake module, lib.compose, the NixOS module
     `fold_of_a_log_that_does_not_answer_times_out` and
     `live_fold_outlasts_its_log_and_says_so_once`; and the host's
     `fold_outlasts_a_log_that_does_not_answer_and_says_so_once`,
-    `cursor_that_fails_to_save_stops_the_forwarding_until_it_saves`,
+    `forwarding_stops_while_the_cursor_fails_to_save`,
     `trial_that_fails_to_record_is_a_failed_status` and
     `confirmed_trial_the_switch_never_commits_is_a_failed_status`, all in `nix flake check`.
     Against this machine's nix daemon, the switch's `removed_trial_commits_nothing`,
