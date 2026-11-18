@@ -61,19 +61,32 @@ async fn endpoint(key: SecretKey, lookup: &MemoryLookup) -> Endpoint {
 }
 
 /// Serves `admission` and [`Echo`] on an endpoint under `key` bound at `bind`, its hook
-/// `admission`.
+/// `admission`. An address a closed endpoint held is bound once its socket is released, within
+/// [`WAIT`].
 async fn host(
     key: SecretKey,
     admission: &Admission,
     lookup: &MemoryLookup,
     bind: SocketAddr,
 ) -> Router {
-    let endpoint = builder(lookup, bind)
-        .secret_key(key)
-        .hooks(admission.clone())
-        .bind()
-        .await
-        .expect("the host's endpoint");
+    let deadline = tokio::time::Instant::now() + WAIT;
+    let endpoint = loop {
+        let bound = builder(lookup, bind)
+            .secret_key(key.clone())
+            .hooks(admission.clone())
+            .bind()
+            .await;
+        match bound {
+            Ok(endpoint) => break endpoint,
+            Err(error) => {
+                assert!(
+                    tokio::time::Instant::now() < deadline,
+                    "the host's endpoint: {error}"
+                );
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        }
+    };
     lookup.add_endpoint_info(endpoint.addr());
     Router::builder(endpoint)
         .accept(admission::ALPN, admission.clone())
