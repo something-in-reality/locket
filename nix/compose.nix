@@ -1,15 +1,23 @@
-# lib.compose: a host's NixOS system from its configuration and infra's tree.
+# lib.compose: a host's system from its configuration and infra's tree.
 #
-# The configuration is build's, read with builtins.fromTOML. Its name is the hostname, absent for
-# the base system; its platform is nixpkgs.hostPlatform; its nixpkgs pin is the package set the
-# system builds from; its state-version is system.stateVersion; its modules are imported from
-# infra; its packages are installed; its users become normal users; its managed files become
-# tmpfiles rules; a builder's emulated systems run under binfmt; and the whole configuration is
-# services.belmont's, the host's process. belmont's own packages are this flake's, so every
-# closure holds the belmont-nixos of the belmont that evaluated it. TOML has no null, so an
-# omitted field reads as `host.<field> or <default>`.
-# Infra is read one file at a time, so the system changes only with the files its configuration
-# names.
+# The configuration is build's, read with builtins.fromTOML. Its platform is nixpkgs.hostPlatform
+# and decides the host's class, the module system's name for the modules a system evaluates: a
+# Linux platform composes a NixOS system through nixpkgs' eval-config.nix, and a Darwin platform a
+# darwin system through nix-darwin's. For both classes its name is the hostname; its nixpkgs pin
+# is the package set the system builds from; its modules are imported from infra; and its packages
+# are installed. belmont's own packages are this flake's.
+#
+# A NixOS host's name is absent for the base system; its state-version is system.stateVersion; its
+# users become normal users; its managed files become tmpfiles rules; a builder's emulated systems
+# run under binfmt; and the whole configuration is services.belmont's, the host's process, so
+# every closure holds the belmont-nixos of the belmont that evaluated it.
+#
+# A darwin host's nix-darwin pin is the nix-darwin that evaluates it, as nix-darwin's flake calls
+# its eval-config.nix; its users are accounts of the Mac with their homes below /Users; and its
+# managed files are placed by nix-darwin's activation. Its system.stateVersion is infra's.
+#
+# TOML has no null, so an omitted field reads as `host.<field> or <default>`. Infra is read one
+# file at a time, so the system changes only with the files its configuration names.
 { self }:
 host: infra:
 let
@@ -17,6 +25,7 @@ let
   lib = import "${nixpkgs}/lib";
   name = host.name or null;
   roles = host.roles or { };
+  class = if (lib.systems.elaborate host.platform).isDarwin then "darwin" else "nixos";
 
   # One file or directory of infra, alone in the store. The name is constant, since a store name
   # refuses the leading period a managed file's name may carry.
@@ -27,24 +36,38 @@ let
       name = "source";
     };
 
-  # The module at `path` of infra. A fragment holds two modules, `system` for every OS and `nixos`
-  # for NixOS hosts, and both are imported; any other key is refused by name.
+  # The module at `path` of infra. A fragment holds three modules: `system` for every class,
+  # `nixos` for NixOS hosts and `darwin` for darwin hosts. The host's class imports `system` and
+  # its own; any other key is refused by name.
   module =
     path:
     let
       fragment = import (source path);
-      others = lib.subtractLists [ "system" "nixos" ] (lib.attrNames fragment);
+      others = lib.subtractLists [ "system" "nixos" "darwin" ] (lib.attrNames fragment);
     in
     if others != [ ] then
-      throw "infra's `${path}` states ${lib.concatStringsSep ", " others} beside its modules `system` and `nixos`"
+      throw "infra's `${path}` states ${lib.concatStringsSep ", " others} beside its modules `system`, `nixos` and `darwin`"
     else
       {
         _file = path;
         imports = [
           (fragment.system or { })
-          (fragment.nixos or { })
+          (fragment.${class} or { })
         ];
       };
+
+  # The configuration's fields that are the same options in both classes.
+  options =
+    { pkgs, ... }:
+    {
+      nixpkgs.hostPlatform = host.platform;
+      nixpkgs.overlays = [ self.overlays.default ];
+      networking.hostName = lib.mkIf (name != null) name;
+      environment.systemPackages = map (
+        package:
+        pkgs.${package} or (throw "infra names the package `${package}`, which nixpkgs does not define")
+      ) host.packages;
+    };
 
   # A managed file's tmpfiles rules: a `d` rule for each directory on the way to it, owned as the
   # file is, and an `L+` rule linking it to its store copy, or for a secret, to the secret the
@@ -71,41 +94,69 @@ let
       ${file.destination}."L+".argument = "/run/belmont-secrets${file.destination}";
     };
 
-  # The configuration's fields as NixOS options.
-  options =
-    { pkgs, ... }:
-    {
-      nixpkgs.hostPlatform = host.platform;
-      nixpkgs.overlays = [ self.overlays.default ];
-      networking.hostName = lib.mkIf (name != null) name;
-      # The kernel takes the name from systemd-sysctl, which a switch restarts when its
-      # configuration changes, so a host converged from the base system runs under its name.
-      boot.kernel.sysctl."kernel.hostname" = lib.mkIf (name != null) name;
-      system.stateVersion = host.state-version;
-      system.extraDependencies = [ self.outPath ];
-      users.users = lib.listToAttrs (
-        map (user: lib.nameValuePair user { isNormalUser = true; }) host.users
-      );
-      environment.systemPackages = map (
-        package:
-        pkgs.${package} or (throw "infra names the package `${package}`, which nixpkgs does not define")
-      ) host.packages;
-      systemd.tmpfiles.settings.belmont = lib.mkMerge (map rules host.files);
-      boot.binfmt.emulatedSystems = roles.builder.emulated-systems or [ ];
-      services.belmont = {
-        enable = true;
-        configuration = host;
-      };
+  # A managed file's activation commands on darwin, where tmpfiles rules have no reader: each
+  # directory on the way to it, owned as the file is, then a link to its store copy in place of
+  # whatever file the destination held.
+  commands =
+    file:
+    lib.concatMapStrings (directory: ''
+      install -d -m ${directory.mode} -o ${file.owner} -g ${file.group} ${lib.escapeShellArg directory.path}
+    '') file.directories
+    + ''
+      ln -sfnT ${source file.source} ${lib.escapeShellArg file.destination}
+    '';
+
+  classes = {
+    nixos = import "${nixpkgs}/nixos/lib/eval-config.nix" {
+      system = null;
+      modules = [
+        ./nixos/boot.nix
+        ./nixos/filesystem.nix
+        ./nixos/image.nix
+        ./nixos/belmont.nix
+        options
+        {
+          # The kernel takes the name from systemd-sysctl, which a switch restarts when its
+          # configuration changes, so a host converged from the base system runs under its name.
+          boot.kernel.sysctl."kernel.hostname" = lib.mkIf (name != null) name;
+          system.stateVersion = host.state-version;
+          system.extraDependencies = [ self.outPath ];
+          users.users = lib.genAttrs host.users (_: {
+            isNormalUser = true;
+          });
+          systemd.tmpfiles.settings.belmont = lib.mkMerge (map rules host.files);
+          boot.binfmt.emulatedSystems = roles.builder.emulated-systems or [ ];
+          services.belmont = {
+            enable = true;
+            configuration = host;
+          };
+        }
+      ]
+      ++ map module host.modules;
     };
+
+    darwin =
+      let
+        nix-darwin = builtins.fetchTree host.nix-darwin;
+      in
+      import "${nix-darwin}/eval-config.nix" {
+        inherit lib;
+        modules = [
+          options
+          {
+            # What nix-darwin's flake states of a system it evaluates from pinned sources.
+            nixpkgs.source = nixpkgs;
+            nixpkgs.flake.source = lib.mkDefault nixpkgs.outPath;
+            system.checks.verifyNixPath = lib.mkDefault false;
+            system.darwinRevision = lib.mkIf (nix-darwin ? rev) nix-darwin.rev;
+            users.users = lib.genAttrs host.users (user: {
+              home = "/Users/${user}";
+            });
+            system.activationScripts.postActivation.text = lib.concatMapStrings commands host.files;
+          }
+        ]
+        ++ map module host.modules;
+      };
+  };
 in
-import "${nixpkgs}/nixos/lib/eval-config.nix" {
-  system = null;
-  modules = [
-    ./nixos/boot.nix
-    ./nixos/filesystem.nix
-    ./nixos/image.nix
-    ./nixos/belmont.nix
-    options
-  ]
-  ++ map module host.modules;
-}
+classes.${class}

@@ -59,14 +59,14 @@ enum Command {
     /// plan, publish, and report each build and switch
     #[command(override_usage = "belmont apply [--update [<name>...]] [--dry-run]")]
     Apply {
-        /// Resolve the named pins of [cluster] again: `nixpkgs`; alone, every pin
+        /// Resolve the named pins of [cluster] again, `nixpkgs` or `nix-darwin`; alone, every pin
         #[arg(long, value_name = "name", num_args = 0.., value_parser = updated)]
         update: Option<Vec<PinName>>,
         /// Print the plan, and append nothing
         #[arg(long)]
         dry_run: bool,
     },
-    /// the image for a new machine
+    /// the image for a new machine, or a darwin host's system
     Build {
         /// The host the machine becomes
         #[arg(value_name = "host")]
@@ -214,6 +214,10 @@ mod tests {
             apply(&["apply", "--update", "nixpkgs", "--dry-run"]),
             (Some(vec![PinName::Nixpkgs]), true)
         );
+        assert_eq!(
+            apply(&["apply", "--update", "nixpkgs", "nix-darwin"]),
+            (Some(vec![PinName::Nixpkgs, PinName::NixDarwin]), false)
+        );
         let refused = parse(&["apply", "--update", "nixpkgs", "belmont"]).expect_err("belmont");
         assert!(
             refused.to_string().contains("the `belmont` that runs"),
@@ -221,7 +225,9 @@ mod tests {
         );
         let refused = parse(&["apply", "--update", "state-version"]).expect_err("no pin");
         assert!(
-            refused.to_string().contains("`nixpkgs` or `belmont`"),
+            refused
+                .to_string()
+                .contains("`nixpkgs`, `nix-darwin` or `belmont`"),
             "{refused}"
         );
         assert!(parse(&["apply", "dev"]).is_err());

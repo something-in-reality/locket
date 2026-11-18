@@ -11,6 +11,9 @@ locked = "github:012-dev/belmont/8d70653a2305f76bba65abd233e9fd2c9d0a5519?narHas
 [pins."github:NixOS/nixpkgs/nixos-unstable"]
 locked = "github:NixOS/nixpkgs/3ec636362e1816bc2f0888fa0fa2c69f1bc9e504?narHash=sha256-rZLrzrC6i%2BjnTAlvPZHogKDulY7WWDEv9hJeHieO7Zw%3D"
 
+[pins."github:nix-darwin/nix-darwin"]
+locked = "github:nix-darwin/nix-darwin/ff0e21a414d4547183396da1b44a66f2577b65e9?narHash=sha256-%2BRpTlcdh9KqZ%2BZiLkNSTvibQWm935EcIdBzRPCTFsrQ%3D"
+
 [hosts]
 dev-3 = "fade3997b67c26dd261cd77d56be7d1dd9e3482dcf9cd8bcf968b3a51bd3c7eb"
 dev-5 = "be19de7fbecb4e75f845f191815f72e63df7e4d89afcccb8f1e426d20ec20942"

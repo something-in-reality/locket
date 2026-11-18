@@ -48,6 +48,14 @@
           }
         );
 
+      # The flake input `name`, as a pin a host's configuration holds.
+      pin = owner: name: {
+        type = "github";
+        inherit owner;
+        repo = name;
+        inherit (inputs.${name}) rev narHash;
+      };
+
       # The programs the tests run: nix, and on Linux the session daemon.
       tools = [ pkgs.nix ] ++ lib.optional pkgs.stdenv.hostPlatform.isLinux config.packages.shpool;
     in
@@ -96,18 +104,26 @@
         base =
           (self.lib.compose {
             platform = system;
-            nixpkgs = {
-              type = "github";
-              owner = "NixOS";
-              repo = "nixpkgs";
-              inherit (inputs.nixpkgs) rev narHash;
-            };
+            nixpkgs = pin "NixOS" "nixpkgs";
             state-version = "26.11";
             modules = [ ];
             packages = [ ];
             users = [ ];
             files = [ ];
           } ../tests/cluster/infra).config.system.build.toplevel;
+      }
+      // lib.optionalAttrs pkgs.stdenv.hostPlatform.isDarwin {
+        # The darwin host of lock's fixture cluster on this platform, composed from the
+        # configuration build renders of it, with this flake's inputs as its pins.
+        darwin =
+          (self.lib.compose (
+            lib.importTOML ../crates/build/tests/configuration/laptop.toml
+            // {
+              platform = system;
+              nixpkgs = pin "NixOS" "nixpkgs";
+              nix-darwin = pin "nix-darwin" "nix-darwin";
+            }
+          ) ../crates/lock/tests/fixture).config.system.build.toplevel;
       };
 
       treefmt = {

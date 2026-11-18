@@ -15,8 +15,8 @@ pub type Result<T, E = Error> = std::result::Result<T, E>;
 pub enum Error {
     /// The text breaks the DNS label grammar.
     #[error(
-        "expected a DNS label of a lowercase letter, then lowercase letters, digits and dashes, \
-         ending on a letter or a digit, at most {MAX_LEN} characters, found `{found}`"
+        "expected a DNS label of lowercase letters, digits and dashes, beginning and ending on a \
+         letter or a digit, at most {MAX_LEN} characters, found `{found}`"
     )]
     Name {
         /// The text offered as a name.
