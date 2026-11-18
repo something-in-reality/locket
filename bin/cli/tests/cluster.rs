@@ -3,10 +3,11 @@
 //! in order, failing at the first that does not hold.
 //!
 //! It needs Linux, KVM and nix with flakes, and the network: the guests fetch nixpkgs, substitute
-//! from the public cache and reach each other through n0's relays. It is ignored by default:
+//! from the public cache and reach each other through n0's relays. It is ignored, and runs with
+//! the other ignored tests:
 //!
 //! ```text
-//! cargo test -p belmont --test cluster -- --ignored --nocapture
+//! cargo nextest run --workspace --run-ignored only
 //! ```
 //!
 //! Everything it makes is under `$CARGO_TARGET_TMPDIR/cluster`, emptied at the start: the infra
@@ -132,13 +133,15 @@ fn first_host(cluster: &mut Cluster) -> Result<()> {
     Ok(())
 }
 
-/// Checkpoint 3: `lock` publishes; `a`'s builder appends a `Deploy` for each host; the overview
-/// shows both deployed and `a` running what is deployed; `read` prints each topic's records, `a`
-/// named as the author of its `Status`.
+/// Checkpoint 3: `lock` publishes; `a`'s builder appends a `Deploy` for each host without
+/// evaluating; the overview shows both deployed and `a` running what is deployed; an unchanged
+/// `lock` publishes again; `read` prints each topic's records, `a` named as the author of its
+/// `Status`.
 fn publish(cluster: &mut Cluster) -> Result<()> {
+    let sampler = cluster.sample("a")?;
     let published = cluster.belmont(&["lock"])?.success()?;
     ensure!(
-        published.contains("object host `a` holds it"),
+        published.contains("object host `a` holds them"),
         "expected `lock` to publish to `a`, found {published}"
     );
     cluster.eventually("a `Deploy` for each host", CONVERGE, |cluster| {
@@ -148,6 +151,14 @@ fn publish(cluster: &mut Cluster) -> Result<()> {
                 .then_some(()),
         )
     })?;
+    sampler.evaluated_nothing()?;
+    let start = Instant::now();
+    let again = cluster.belmont(&["lock"])?.success()?;
+    ensure!(
+        again.contains("object host `a` holds them"),
+        "expected an unchanged `lock` to publish to `a`, found {again}"
+    );
+    eprintln!("an unchanged `lock` publishes in {:.1?}", start.elapsed());
     for topic in ["declaration", "deploy", "status"] {
         let records = cluster.belmont(&["read", topic])?.success()?;
         ensure!(
@@ -220,15 +231,16 @@ fn exec(cluster: &mut Cluster) -> Result<()> {
     Ok(())
 }
 
-/// Checkpoint 6: A package added to `b`: `b` converges while a client holds its session, the
-/// session survives the switch and is attached again by a client the restarted process admits,
-/// and `a` keeps its system.
+/// Checkpoint 6: A package added to `b`: `b` converges while a client holds its session, `a`
+/// builds it without evaluating, the session survives the switch and is attached again, and `a`
+/// keeps its system.
 fn change(cluster: &mut Cluster) -> Result<()> {
     let before = cluster.overview()?;
     let held = cluster.terminal(&format!("{USER}@b"))?;
     fs_err::create_dir_all(cluster.infra_root().join("features/hello"))?;
     fs_err::write(cluster.infra_root().join("features/hello/default.nix"), "")?;
     cluster.declare("b", "features", "[\"vm\"]", "[\"vm\", \"hello\"]")?;
+    let sampler = cluster.sample("a")?;
     cluster.belmont(&["lock"])?.success()?;
     cluster.eventually("b's new system", CONVERGE, |cluster| {
         let overview = cluster.overview()?;
@@ -236,6 +248,7 @@ fn change(cluster: &mut Cluster) -> Result<()> {
         Ok((b.agree && b.running != before["b"].running).then_some(()))
     })?;
     held.finish(cluster, "")?;
+    sampler.evaluated_nothing()?;
     let hello = cluster.exec(&format!("{USER}@b"), &["hello"])?.success()?;
     ensure!(
         hello.contains("Hello, world!"),
@@ -535,6 +548,29 @@ impl Cluster {
         self.belmont_with(arguments, "", deadline, &[])
     }
 
+    /// Starts listing each `nix` process on `guest` once a second, as root, into
+    /// `<guest>/nix.log`, until the returned [`Sampler`] reads it. The host's daemon runs as
+    /// `nix-daemon` and its switch's profile as `nix-env`, so the list holds an evaluation alone.
+    fn sample(&mut self, guest: &str) -> Result<Sampler> {
+        let path = self.dir.join(guest).join("nix.log");
+        let script =
+            "command -v pgrep > /dev/null || exit 3; while :; do pgrep -a -x nix; sleep 1; done";
+        let mut command = Command::new(&self.belmont);
+        command
+            .args(["exec", &format!("root@{guest}"), "--", "sh", "-c", script])
+            .current_dir(&self.dir)
+            .env("BELMONT_INFRA", self.infra_root())
+            .env("BELMONT_SEED", self.dir.join("seed"))
+            .env("USER", USER)
+            .stdin(Stdio::null())
+            .stdout(File::create(&path)?)
+            .stderr(Stdio::null());
+        Ok(Sampler {
+            child: command.spawn()?,
+            path,
+        })
+    }
+
     /// Runs `belmont exec <target> -- <command>` within [`COMMAND`].
     fn exec(&mut self, target: &str, command: &[&str]) -> Result<Output> {
         let arguments: Vec<&str> = ["exec", target, "--"]
@@ -735,6 +771,32 @@ impl Cluster {
             }
             sleep(Duration::from_secs(15));
         }
+    }
+}
+
+/// A `belmont exec` listing each `nix` process on a guest once a second into a file.
+struct Sampler {
+    child: Child,
+    path: PathBuf,
+}
+
+impl Sampler {
+    /// Stops the sampling, and refuses when it saw a `nix` process or ended early.
+    fn evaluated_nothing(mut self) -> Result<()> {
+        let ended = self.child.try_wait()?;
+        self.child.kill().ok();
+        self.child.wait()?;
+        ensure!(
+            ended.is_none(),
+            "expected the sampling of `nix` processes to last the checkpoint, found it ending with \
+             {ended:?}"
+        );
+        let seen = fs_err::read_to_string(&self.path)?;
+        ensure!(
+            seen.is_empty(),
+            "expected no `nix` process on the builder, found {seen}"
+        );
+        Ok(())
     }
 }
 

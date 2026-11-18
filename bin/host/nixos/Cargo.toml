@@ -11,7 +11,7 @@ workspace = true
 anyhow.workspace = true
 # The waits after a failed reconcile.
 backon.workspace = true
-# The pinned evaluator's calling half, its evaluating half for `evaluate`, and the host input.
+# The host input.
 build.workspace = true
 clap.workspace = true
 # exec's service, on the router.

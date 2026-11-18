@@ -6,9 +6,9 @@ use std::collections::BTreeSet;
 use identity::{EndpointId, Host, Id, Name};
 use jiff::Timestamp;
 use log::{Offset, Record};
-use nix::{FlakeRef, StorePath, System};
+use nix::{StorePath, System};
 use object::Closure;
-use protocol::{Declaration, Deploy, Deploys, Status, Statuses, Topology};
+use protocol::{Declaration, Deploy, Deploys, Status, Statuses};
 use serde::Deserialize;
 
 /// The recorded log.
@@ -18,11 +18,12 @@ const RECORDED: &str = include_str!("replay/log.toml");
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Replay {
-    declaration: Vec<Recorded<RecordedDeclaration>>,
+    declaration: Vec<Recorded<Declaration>>,
     deploy: Vec<Recorded<RecordedDeploy>>,
     status: Vec<Recorded<RecordedStatus>>,
     decisions: Decisions,
     retry: Vec<Retry>,
+    unbuilt: Vec<Unbuilt>,
 }
 
 /// A record: the log's fields beside its payload's.
@@ -45,14 +46,6 @@ impl<T> Recorded<T> {
             payload: payload(&self.payload),
         }
     }
-}
-
-#[derive(Debug, Deserialize)]
-struct RecordedDeclaration {
-    source: StorePath,
-    closure: Closure,
-    belmont: FlakeRef,
-    topology: Topology,
 }
 
 /// A `Deploy`'s payload: a system and its closure, or the build's error.
@@ -79,7 +72,6 @@ struct Decisions {
     at: u64,
     switch: Vec<Switch>,
     missing: Vec<Missing>,
-    built: Vec<Built>,
     keep: Vec<Keep>,
     host: Vec<HostAnswers>,
     topology: TopologyAnswers,
@@ -114,14 +106,13 @@ struct Missing {
     missing: bool,
 }
 
-/// Whether `host`'s system at `out_path` for the declaration at `declaration` is built.
+/// The hosts `builder` has yet to build after the record at `at`, in order.
 #[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields, rename_all = "kebab-case")]
-struct Built {
-    host: Id<Host>,
-    declaration: u64,
-    out_path: StorePath,
-    built: bool,
+#[serde(deny_unknown_fields)]
+struct Unbuilt {
+    at: u64,
+    builder: Id<Host>,
+    hosts: Vec<Id<Host>>,
 }
 
 /// The closures `holder` keeps.
@@ -181,14 +172,10 @@ impl Replay {
     /// Returns each topic folded up to the record at `at`, every record delivered twice: once in
     /// the log's order, then again, as a reconnecting subscription redelivers it.
     fn folds(&self, at: u64) -> Folds {
-        let declarations = self.declaration.iter().map(|recorded| {
-            recorded.record(|payload| Declaration {
-                source: payload.source.clone(),
-                closure: payload.closure,
-                belmont: payload.belmont.clone(),
-                topology: payload.topology.clone(),
-            })
-        });
+        let declarations = self
+            .declaration
+            .iter()
+            .map(|recorded| recorded.record(Declaration::clone));
         let deploys = self.deploy.iter().map(|recorded| {
             recorded.record(|payload| Deploy {
                 host: payload.host,
@@ -273,14 +260,22 @@ fn failed_switch_retries_after_a_new_deploy() {
     }
 }
 
+// A host with no Deploy for the newest declaration is built by the builder it is assigned to; one
+// with a Deploy for it, successful or failed, is built by none.
 #[test]
 fn builder_replays_to_the_known_answer() {
     let replay = Replay::read();
-    let folds = replay.folds(replay.decisions.at);
-    for case in &replay.decisions.built {
-        let declaration = Offset::from(case.declaration);
-        let built = folds.deploys.built(case.host, declaration, &case.out_path);
-        assert_eq!(built, case.built, "{case:?}");
+    assert!(!replay.unbuilt.is_empty());
+    for case in &replay.unbuilt {
+        let folds = replay.folds(case.at);
+        let declaration = folds.declaration.as_ref().expect("a declaration");
+        let unbuilt: Vec<Id<Host>> = folds
+            .deploys
+            .unbuilt(declaration, case.builder)
+            .into_iter()
+            .map(|(host, _)| host)
+            .collect();
+        assert_eq!(unbuilt, case.hosts, "{case:?}");
     }
 }
 

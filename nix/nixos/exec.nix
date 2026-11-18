@@ -1,12 +1,13 @@
-# services.belmont.exec: the sessions exec attaches to, one shpool daemon per user.
+# The sessions exec attaches to, one shpool daemon per user, on every host that runs belmont.
 #
 # Each user the host declares, and root, gets `shpool@<user>.socket`, listening at
 # /run/shpool/<user>/shpool.socket, which starts `shpool@<user>.service` as that user on the first
 # request. Every shpool command names that socket with `--socket`. The daemon's environment is
 # systemd's for a service of `User=<user>`, and its settings are /etc/shpool/config.toml; the
-# shells it starts get the environment shpool derives from the user's passwd entry and settings. The daemon's unit is
-# left running across a switch, so a deploy and a restart of belmont leave sessions alone. The
-# unit serving exec, belmont.service, gets `shpool` and util-linux's `runuser` on its PATH.
+# shells it starts get the environment shpool derives from the user's passwd entry and settings.
+# The daemon's unit keeps running across a switch, so a deploy and a restart of belmont leave
+# sessions running. belmont.service, which serves exec, gets `shpool` and util-linux's `runuser`
+# on its PATH.
 {
   config,
   lib,
@@ -14,23 +15,14 @@
   ...
 }:
 let
-  cfg = config.services.belmont.exec;
+  cfg = config.services.belmont;
   shpool = pkgs.callPackage ./shpool.nix { };
   toml = pkgs.formats.toml { };
-  users = lib.unique (cfg.users ++ [ "root" ]);
+  users = lib.unique ((cfg.input.users or [ ]) ++ [ "root" ]);
   directory = user: "/run/shpool/${user}";
   socket = user: "${directory user}/shpool.socket";
 in
 {
-  options.services.belmont.exec = {
-    enable = lib.mkEnableOption "the shpool daemons and programs exec runs";
-    users = lib.mkOption {
-      type = lib.types.listOf lib.types.str;
-      default = [ ];
-      description = "The unix users the host declares, whose sessions exec holds; root's are held too.";
-    };
-  };
-
   config = lib.mkIf cfg.enable {
     environment.etc."shpool/config.toml".source = toml.generate "shpool.toml" {
       # The terminal shows the shell as it draws itself.

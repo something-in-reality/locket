@@ -7,8 +7,7 @@
 //! builder. Each task decides from the log's folds through `protocol`'s pure decisions. The
 //! process runs until systemd stops it or a task fails, when it exits and systemd restarts it.
 //!
-//! The hidden subcommands are `switch`, the transient unit converge starts, and `evaluate`, the
-//! evaluating half of `build`'s contract.
+//! The hidden subcommand is `switch`, the transient unit converge starts.
 //!
 //! The process runs on Linux, as a NixOS host does; built for another platform, the binary
 //! reports where it runs and exits.

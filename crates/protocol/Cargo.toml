@@ -12,7 +12,7 @@ identity.workspace = true
 iroh.workspace = true
 # `Record`, `Offset` and `Payload`: the log's vocabulary.
 log.workspace = true
-# `StorePath`, `System` and `FlakeRef`, which records carry.
+# `Derivation`, `StorePath` and `System`, which records carry.
 nix.workspace = true
 # `Closure`, which records name.
 object.workspace = true

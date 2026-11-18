@@ -1,22 +1,20 @@
 # A recorded log of the fixture cluster and the decisions it replays to.
 #
 # The first declaration names server (the log, the object host and the builder), dev-1, dev-2 and
-# dev-3. Every host deploys and switches. The second declaration removes dev-2 and makes dev-1 a
-# builder of its own system. dev-3's new system deploys and fails to switch, and is not retried.
-# dev-1's build fails. A late pass over the first declaration deploys a stale system for dev-3,
+# dev-3, each with the build of its system, all assigned to server. Every host deploys and
+# switches. The second declaration removes dev-2 and makes dev-1 a builder of its own system.
+# dev-3's new system deploys and fails to switch, and is not retried. dev-1's build fails. A late pass over the first declaration deploys a stale system for dev-3,
 # which changes nothing. dev-2, removed, still reports; nothing reads it. The offsets these
 # records skip belong to other topics.
 #
-# A belmont process then locks again: a third declaration, the same topology, and the builder deploys
-# dev-3's failed system once more. dev-3 retries the switch, and it fails a second time.
+# A belmont process then locks again: a third declaration, the same topology and builds, and the
+# builder deploys dev-3's failed system once more. dev-3 retries the switch, and it fails a second
+# time.
 
 [[declaration]]
 offset = 0
 time = "2026-11-01T09:00:00Z"
 author = "d252a4666ac7d8850a67a5c03e803fc0686e0feafdc3456fbc6633c39f117ee7"
-source = "/nix/store/00000000000000000000000000000000-source"
-closure = "0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e"
-belmont = "github:012-dev/belmont/1111111111111111111111111111111111111111"
 
 [declaration.topology]
 roles = { log = "server", object = ["server"], builder = ["server"] }
@@ -26,6 +24,26 @@ server = "ebaa9f5f7f2559d8cc403adfaecdf7385e66f00746721c8201f4548b3167aa98"
 dev-1 = "ea89a47ef73552e5389fee4424ca365eea48300a302ce1234beaa2c29a9e7596"
 dev-2 = "0e8eebffd90a9ee9ebf78cd93be7b3ddefb372be0a918f416636dde9e5ff165c"
 dev-3 = "fade3997b67c26dd261cd77d56be7d1dd9e3482dcf9cd8bcf968b3a51bd3c7eb"
+
+[declaration.builds.dev-1]
+derivation = { drv_path = "/nix/store/dddddddddddddddddddddddddddddddz-nixos-system-dev-1-26.11.drv", out_path = "/nix/store/dddddddddddddddddddddddddddddddd-nixos-system-dev-1-26.11" }
+closure = "d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0"
+builder = "server"
+
+[declaration.builds.dev-2]
+derivation = { drv_path = "/nix/store/cccccccccccccccccccccccccccccccz-nixos-system-dev-2-26.11.drv", out_path = "/nix/store/cccccccccccccccccccccccccccccccc-nixos-system-dev-2-26.11" }
+closure = "c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0"
+builder = "server"
+
+[declaration.builds.dev-3]
+derivation = { drv_path = "/nix/store/1111111111111111111111111111111z-nixos-system-dev-3-26.11.drv", out_path = "/nix/store/11111111111111111111111111111111-nixos-system-dev-3-26.11" }
+closure = "1010101010101010101010101010101010101010101010101010101010101010"
+builder = "server"
+
+[declaration.builds.server]
+derivation = { drv_path = "/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaz-nixos-system-server-26.11.drv", out_path = "/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-nixos-system-server-26.11" }
+closure = "a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0"
+builder = "server"
 
 [[deploy]]
 offset = 1
@@ -91,9 +109,6 @@ system = "/nix/store/dddddddddddddddddddddddddddddddd-nixos-system-dev-1-26.11"
 offset = 11
 time = "2026-11-02T10:00:00Z"
 author = "d252a4666ac7d8850a67a5c03e803fc0686e0feafdc3456fbc6633c39f117ee7"
-source = "/nix/store/99999999999999999999999999999999-source"
-closure = "0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f"
-belmont = "github:012-dev/belmont/2222222222222222222222222222222222222222"
 
 [declaration.topology]
 roles = { log = "server", object = ["server"], builder = ["server", "dev-1"] }
@@ -102,6 +117,21 @@ roles = { log = "server", object = ["server"], builder = ["server", "dev-1"] }
 server = "ebaa9f5f7f2559d8cc403adfaecdf7385e66f00746721c8201f4548b3167aa98"
 dev-1 = "ea89a47ef73552e5389fee4424ca365eea48300a302ce1234beaa2c29a9e7596"
 dev-3 = "fade3997b67c26dd261cd77d56be7d1dd9e3482dcf9cd8bcf968b3a51bd3c7eb"
+
+[declaration.builds.dev-1]
+derivation = { drv_path = "/nix/store/gggggggggggggggggggggggggggggggz-nixos-system-dev-1-26.11.drv", out_path = "/nix/store/gggggggggggggggggggggggggggggggg-nixos-system-dev-1-26.11" }
+closure = "d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1"
+builder = "dev-1"
+
+[declaration.builds.dev-3]
+derivation = { drv_path = "/nix/store/2222222222222222222222222222222z-nixos-system-dev-3-26.11.drv", out_path = "/nix/store/22222222222222222222222222222222-nixos-system-dev-3-26.11" }
+closure = "2121212121212121212121212121212121212121212121212121212121212121"
+builder = "server"
+
+[declaration.builds.server]
+derivation = { drv_path = "/nix/store/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbz-nixos-system-server-26.11.drv", out_path = "/nix/store/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb-nixos-system-server-26.11" }
+closure = "b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1"
+builder = "server"
 
 [[deploy]]
 offset = 12
@@ -157,9 +187,6 @@ system = "/nix/store/cccccccccccccccccccccccccccccccc-nixos-system-dev-2-26.11"
 offset = 19
 time = "2026-11-03T08:00:00Z"
 author = "d252a4666ac7d8850a67a5c03e803fc0686e0feafdc3456fbc6633c39f117ee7"
-source = "/nix/store/88888888888888888888888888888888-source"
-closure = "1010101010101010101010101010101010101010101010101010101010101010"
-belmont = "github:012-dev/belmont/2222222222222222222222222222222222222222"
 
 [declaration.topology]
 roles = { log = "server", object = ["server"], builder = ["server", "dev-1"] }
@@ -168,6 +195,21 @@ roles = { log = "server", object = ["server"], builder = ["server", "dev-1"] }
 server = "ebaa9f5f7f2559d8cc403adfaecdf7385e66f00746721c8201f4548b3167aa98"
 dev-1 = "ea89a47ef73552e5389fee4424ca365eea48300a302ce1234beaa2c29a9e7596"
 dev-3 = "fade3997b67c26dd261cd77d56be7d1dd9e3482dcf9cd8bcf968b3a51bd3c7eb"
+
+[declaration.builds.dev-1]
+derivation = { drv_path = "/nix/store/gggggggggggggggggggggggggggggggz-nixos-system-dev-1-26.11.drv", out_path = "/nix/store/gggggggggggggggggggggggggggggggg-nixos-system-dev-1-26.11" }
+closure = "d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1"
+builder = "dev-1"
+
+[declaration.builds.dev-3]
+derivation = { drv_path = "/nix/store/2222222222222222222222222222222z-nixos-system-dev-3-26.11.drv", out_path = "/nix/store/22222222222222222222222222222222-nixos-system-dev-3-26.11" }
+closure = "2121212121212121212121212121212121212121212121212121212121212121"
+builder = "server"
+
+[declaration.builds.server]
+derivation = { drv_path = "/nix/store/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbz-nixos-system-server-26.11.drv", out_path = "/nix/store/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb-nixos-system-server-26.11" }
+closure = "b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1"
+builder = "server"
 
 [[deploy]]
 offset = 20
@@ -246,50 +288,13 @@ host = "ebaa9f5f7f2559d8cc403adfaecdf7385e66f00746721c8201f4548b3167aa98"
 system = "/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-nixos-system-server-26.11"
 missing = false
 
-# The builder: a host's system for the second declaration is built when its Deploy for it
-# succeeded with that path. The stale Deploy, dev-1's failed build, and a Deploy for the first
-# declaration build nothing.
-[[decisions.built]]
-host = "fade3997b67c26dd261cd77d56be7d1dd9e3482dcf9cd8bcf968b3a51bd3c7eb"
-declaration = 11
-out-path = "/nix/store/22222222222222222222222222222222-nixos-system-dev-3-26.11"
-built = true
-
-[[decisions.built]]
-host = "fade3997b67c26dd261cd77d56be7d1dd9e3482dcf9cd8bcf968b3a51bd3c7eb"
-declaration = 11
-out-path = "/nix/store/55555555555555555555555555555555-nixos-system-dev-3-26.11"
-built = false
-
-[[decisions.built]]
-host = "fade3997b67c26dd261cd77d56be7d1dd9e3482dcf9cd8bcf968b3a51bd3c7eb"
-declaration = 0
-out-path = "/nix/store/11111111111111111111111111111111-nixos-system-dev-3-26.11"
-built = false
-
-[[decisions.built]]
-host = "ebaa9f5f7f2559d8cc403adfaecdf7385e66f00746721c8201f4548b3167aa98"
-declaration = 11
-out-path = "/nix/store/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb-nixos-system-server-26.11"
-built = true
-
-[[decisions.built]]
-host = "ebaa9f5f7f2559d8cc403adfaecdf7385e66f00746721c8201f4548b3167aa98"
-declaration = 11
-out-path = "/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-nixos-system-server-26.11"
-built = false
-
-[[decisions.built]]
-host = "ea89a47ef73552e5389fee4424ca365eea48300a302ce1234beaa2c29a9e7596"
-declaration = 11
-out-path = "/nix/store/dddddddddddddddddddddddddddddddd-nixos-system-dev-1-26.11"
-built = false
-
-# The keep sets. server, the object host, keeps the second declaration's closure and, for each
-# host the second declaration names, its newest successful deploy's closure and the closure of
-# the system it runs: server's second and first, dev-1's first, dev-3's second and first. The
-# first declaration, removed dev-2's closure and the stale closure are kept by none. dev-1, a
-# builder, keeps the same for dev-1, whose newest Deploy it authored. dev-3 holds nothing.
+# The keep sets. server, the object host, keeps the closure of each build of the second
+# declaration and, for each host the second declaration names, its newest successful deploy's
+# closure and the closure of the system it runs: server's second and first, dev-1's first, dev-3's
+# second and first. The first declaration's builds, removed dev-2's closure and the stale closure
+# are kept by none. dev-1, a builder, keeps the closure of its own build, which the second
+# declaration assigns it, and the same systems for dev-1, whose newest Deploy it authored. dev-3
+# holds nothing.
 [[decisions.keep]]
 holder = "ebaa9f5f7f2559d8cc403adfaecdf7385e66f00746721c8201f4548b3167aa98"
 closures = [
@@ -298,12 +303,17 @@ closures = [
   "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a",
   "0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b",
   "0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d",
-  "0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f",
+  "2121212121212121212121212121212121212121212121212121212121212121",
+  "b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1",
+  "d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1",
 ]
 
 [[decisions.keep]]
 holder = "ea89a47ef73552e5389fee4424ca365eea48300a302ce1234beaa2c29a9e7596"
-closures = ["0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d"]
+closures = [
+  "0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d",
+  "d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1",
+]
 
 [[decisions.keep]]
 holder = "fade3997b67c26dd261cd77d56be7d1dd9e3482dcf9cd8bcf968b3a51bd3c7eb"
@@ -402,3 +412,59 @@ host = "fade3997b67c26dd261cd77d56be7d1dd9e3482dcf9cd8bcf968b3a51bd3c7eb"
 system = "/nix/store/22222222222222222222222222222222-nixos-system-dev-3-26.11"
 error = "activation failed"
 missing = false
+
+# What each builder has yet to build, after the record at `at`: the hosts the newest declaration
+# assigns it that have no Deploy for that declaration, in the order of the hosts' names.
+
+# Once the second declaration is appended, server has yet to build dev-3 and server, whose
+# Deploys name the first, and dev-1 its own system. dev-1, assigned to dev-1, is never server's.
+[[unbuilt]]
+at = 11
+builder = "ebaa9f5f7f2559d8cc403adfaecdf7385e66f00746721c8201f4548b3167aa98"
+hosts = ["fade3997b67c26dd261cd77d56be7d1dd9e3482dcf9cd8bcf968b3a51bd3c7eb", "ebaa9f5f7f2559d8cc403adfaecdf7385e66f00746721c8201f4548b3167aa98"]
+
+[[unbuilt]]
+at = 11
+builder = "ea89a47ef73552e5389fee4424ca365eea48300a302ce1234beaa2c29a9e7596"
+hosts = ["ea89a47ef73552e5389fee4424ca365eea48300a302ce1234beaa2c29a9e7596"]
+
+# dev-3's successful Deploy for the second declaration leaves server's build of it done.
+[[unbuilt]]
+at = 12
+builder = "ebaa9f5f7f2559d8cc403adfaecdf7385e66f00746721c8201f4548b3167aa98"
+hosts = ["ebaa9f5f7f2559d8cc403adfaecdf7385e66f00746721c8201f4548b3167aa98"]
+
+# dev-1's failed Deploy for the second declaration leaves its build done too: the next
+# declaration builds it again.
+[[unbuilt]]
+at = 13
+builder = "ea89a47ef73552e5389fee4424ca365eea48300a302ce1234beaa2c29a9e7596"
+hosts = []
+
+# The stale Deploy for the first declaration changes nothing, and a host that builds nothing has
+# nothing to build.
+[[unbuilt]]
+at = 18
+builder = "ebaa9f5f7f2559d8cc403adfaecdf7385e66f00746721c8201f4548b3167aa98"
+hosts = []
+
+[[unbuilt]]
+at = 18
+builder = "fade3997b67c26dd261cd77d56be7d1dd9e3482dcf9cd8bcf968b3a51bd3c7eb"
+hosts = []
+
+# The third declaration, with the same builds, is built again.
+[[unbuilt]]
+at = 19
+builder = "ebaa9f5f7f2559d8cc403adfaecdf7385e66f00746721c8201f4548b3167aa98"
+hosts = ["fade3997b67c26dd261cd77d56be7d1dd9e3482dcf9cd8bcf968b3a51bd3c7eb", "ebaa9f5f7f2559d8cc403adfaecdf7385e66f00746721c8201f4548b3167aa98"]
+
+[[unbuilt]]
+at = 19
+builder = "ea89a47ef73552e5389fee4424ca365eea48300a302ce1234beaa2c29a9e7596"
+hosts = ["ea89a47ef73552e5389fee4424ca365eea48300a302ce1234beaa2c29a9e7596"]
+
+[[unbuilt]]
+at = 20
+builder = "ebaa9f5f7f2559d8cc403adfaecdf7385e66f00746721c8201f4548b3167aa98"
+hosts = ["ebaa9f5f7f2559d8cc403adfaecdf7385e66f00746721c8201f4548b3167aa98"]

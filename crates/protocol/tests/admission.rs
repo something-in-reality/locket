@@ -143,12 +143,8 @@ fn declaration(server: Id<Host>, dev: Id<Host>) -> Record<Declaration> {
         time: "2026-11-18T09:00:00Z".parse().expect("a time"),
         author: SecretKey::from_bytes(&[9; 32]).public(),
         payload: Declaration {
-            source: "/nix/store/7dcp118s2w5k5h55n3a8w8vyxyj1yyli-source"
-                .parse()
-                .expect("a store path"),
-            closure: iroh_blobs::Hash::new(b"declaration").into(),
-            belmont: String::from("github:012-dev/belmont/0123abc").into(),
             topology: Topology::new(hosts, roles).expect("a topology"),
+            builds: BTreeMap::new(),
         },
     }
 }

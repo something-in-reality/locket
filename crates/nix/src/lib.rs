@@ -7,10 +7,10 @@
 //!
 //! - [`Expression::evaluate`] evaluates an attribute of an expression to the [`Derivation`] it
 //!   names, typed by its [`Output`], with the store path its output builds.
-//! - [`Derivation::build`] realises that output, linked so the garbage collector keeps it, and
-//!   returns it as its `Output`: a NixOS [`System`], or a type of the caller's.
-//! - [`Tree::add`] adds a [`FileSystemObject`] to the store, pinned by its NAR hash, and
-//!   [`Tree::query`] returns a tree the store already holds.
+//! - [`Derivation::build`] realises that output in any store that holds the derivation's
+//!   closure, linked so the garbage collector keeps it, and returns it as its `Output`: a NixOS
+//!   [`System`], or a type of the caller's.
+//! - [`Tree::add`] adds a [`FileSystemObject`] to the store, pinned by its NAR hash.
 //! - [`StorePath::closure`] returns the [`PathInfo`] of every store path a path refers to, each
 //!   after the paths it refers to.
 //! - [`Daemon::nar_from_path`] and [`Daemon::add_to_store_nar`] carry a path between stores as its

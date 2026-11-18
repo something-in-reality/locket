@@ -111,27 +111,6 @@ async fn tree_adds_as_nix_adds_it() {
     assert!(path_info.references.is_empty());
 }
 
-// A tree the store holds reads back as the tree that added it, and a path the store lacks is
-// refused as absent.
-#[tokio::test]
-async fn tree_the_store_holds_is_queried() {
-    let mut store = Store::new().await;
-    let added = Tree::add(&mut store.daemon, &tree())
-        .await
-        .expect("the tree");
-    let queried = Tree::query(&mut store.daemon, added.store_path())
-        .await
-        .expect("the held tree");
-    assert_eq!(queried, added);
-    let absent: StorePath = "/nix/store/00000000000000000000000000000000-source"
-        .parse()
-        .expect("a store path");
-    let refusal = Tree::query(&mut store.daemon, &absent)
-        .await
-        .expect_err("an absent path");
-    assert!(matches!(refusal, nix::Error::Absent { .. }), "{refusal}");
-}
-
 // A path and a path referring to it carry to another store as their NARs, the referred path
 // first, and the store records of each what the first store did.
 #[tokio::test]
@@ -237,6 +216,7 @@ async fn evaluate(name: &str, script: &str) -> Derivation<System> {
 // A derivation builds through this machine's daemon, its out-link points at its output, and a
 // builder that fails is refused with its status.
 #[tokio::test]
+#[ignore = "needs this machine's nix daemon to build"]
 async fn derivation_builds_through_the_daemon() {
     let derivation = evaluate("belmont-daemon-build", "echo built > $out").await;
     let dir = tempfile::tempdir().expect("a directory");

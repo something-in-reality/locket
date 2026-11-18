@@ -7,8 +7,8 @@
 # opens the host's secrets into its runtime directory, /run/belmont, kept across a restart. The
 # unit is of `Type=notify`: the process notifies systemd once it serves, which is the confirmation
 # a switch waits for. boot-complete.target requires the unit, so a boot whose process fails to
-# serve is not blessed and systemd-boot returns to the generation before. exec's module serves the
-# users the input declares.
+# serve is not blessed and systemd-boot returns to the generation before. exec.nix holds the
+# sessions of the users the input declares.
 {
   config,
   lib,
@@ -20,6 +20,8 @@ let
   toml = pkgs.formats.toml { };
 in
 {
+  imports = [ ./exec.nix ];
+
   options.services.belmont = {
     enable = lib.mkOption {
       type = lib.types.bool;
@@ -34,11 +36,6 @@ in
   };
 
   config = lib.mkIf cfg.enable {
-    services.belmont.exec = {
-      enable = true;
-      users = cfg.input.users or [ ];
-    };
-
     systemd.services.belmont = {
       description = "belmont";
       wantedBy = [ "multi-user.target" ];
@@ -46,11 +43,10 @@ in
       before = [ "boot-complete.target" ];
       wants = [ "network-online.target" ];
       after = [ "network-online.target" ];
-      # nix for the store and evaluation, git for the git inputs nix fetches as it evaluates, and
-      # systemd for the switch's transient unit.
+      # nix-env for the switch's system profile, and systemd for its transient unit. The process
+      # reaches the store through the daemon's socket alone.
       path = [
         config.nix.package
-        pkgs.git
         config.systemd.package
       ];
       # A task that fails ends the process, which systemd restarts without a limit.

@@ -48,8 +48,8 @@ pub trait Parent: Level {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Root {}
 
-/// The cluster level: the cluster's seed, which derives its hosts. Its endpoint is the
-/// operator's endpoint in the cluster.
+/// The cluster level: the cluster's seed, which derives its hosts. Its endpoint key signs the
+/// endpoint id of each `belmont` process the cluster's hosts admit.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Cluster {}
 

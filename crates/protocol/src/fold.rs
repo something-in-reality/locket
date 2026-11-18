@@ -7,10 +7,10 @@ use std::collections::BTreeMap;
 
 use identity::{EndpointId, Host, Id};
 use log::{Offset, Record};
-use nix::{StorePath, System};
+use nix::System;
 use object::Closure;
 
-use crate::record::{Deploy, Status};
+use crate::record::{Build, Declaration, Deploy, Status};
 
 /// The `deploy` topic folded per host: the host's newest `Deploy`, its newest successful one, and
 /// for each system a successful one named, the offset and closure of the newest that did.
@@ -79,18 +79,24 @@ impl Deploys {
         (system != running && statuses.failure(self, host, system).is_none()).then_some(target)
     }
 
-    /// Returns whether `host`'s system for the declaration at `declaration` is built: its newest
-    /// `Deploy` names that declaration and succeeded with the system at `out_path`.
+    /// Returns what `builder` has yet to build of `declaration`, the newest `Declaration`: each
+    /// host the declaration assigns it that has no `Deploy` for that declaration, successful or
+    /// failed, with the host's build, in the order of the hosts' names.
     #[must_use]
-    pub fn built(&self, host: Id<Host>, declaration: Offset, out_path: &StorePath) -> bool {
-        self.get(host).is_some_and(|deploy| {
-            deploy.payload.declaration == declaration
-                && deploy
-                    .payload
-                    .result
-                    .as_ref()
-                    .is_ok_and(|(system, _)| system.store_path() == out_path)
-        })
+    pub fn unbuilt<'a>(
+        &self,
+        declaration: &'a Record<Declaration>,
+        builder: Id<Host>,
+    ) -> Vec<(Id<Host>, &'a Build)> {
+        let deployed = |host: Id<Host>| {
+            self.get(host)
+                .is_some_and(|deploy| deploy.payload.declaration >= declaration.offset)
+        };
+        declaration
+            .payload
+            .assigned(builder)
+            .filter(|(host, _)| !deployed(*host))
+            .collect()
     }
 
     /// Returns `host`'s newest successful `Deploy`.

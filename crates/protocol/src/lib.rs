@@ -2,8 +2,8 @@
 //! else of a declaration, so the records carry everything a role's authority rests on.
 //!
 //! - The records: a `belmont` process the cluster's key signed appends a [`Declaration`] naming
-//!   the published directory, the belmont it pins and the cluster's [`Topology`]; a builder
-//!   appends a [`Deploy`] per host; each host appends a [`Status`]. Each is a `log::Payload` on
+//!   the cluster's [`Topology`] and the [`Build`] of each host's system; a builder appends a
+//!   [`Deploy`] per host; each host appends a [`Status`]. Each is a `log::Payload` on
 //!   its own topic, encoded through `identity`'s `Format`.
 //! - The topology: the hosts and the [`Roles`] they hold, and what the roles decide: the hosts of
 //!   the cluster, the providers of blobs, and the writers of each host's topic.
@@ -41,5 +41,5 @@ mod topology;
 
 pub use error::{Error, Result};
 pub use fold::{Deploys, Statuses};
-pub use record::{Declaration, Deploy, Status};
+pub use record::{Build, Declaration, Deploy, Status};
 pub use topology::{Role, Roles, Topology};

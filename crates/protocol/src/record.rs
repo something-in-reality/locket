@@ -1,12 +1,12 @@
-//! The records: [`Declaration`], [`Deploy`] and [`Status`], each a `Format` on its own topic,
-//! and each `Display` as one line.
+//! The records: [`Declaration`], with each host's [`Build`], [`Deploy`] and [`Status`], each a
+//! `Format` on its own topic, and each `Display` as one line.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
-use identity::{EndpointId, Format, Host, Id};
+use identity::{EndpointId, Format, Host, Id, Name};
 use log::{Offset, Payload};
-use nix::{FlakeRef, StorePath, System};
+use nix::{Derivation, System};
 use object::Closure;
 use serde::{Deserialize, Serialize};
 
@@ -14,19 +14,35 @@ use crate::fold::{Deploys, Statuses};
 use crate::topology::{Role, Topology};
 
 /// The record of a published declaration, which a `belmont` process the cluster's key signed
-/// appends: the store path of the published directory, its closure in the blob store, the
-/// belmont it pins, and the cluster's topology. The newest `Declaration` is the cluster's
-/// declaration.
+/// appends: the cluster's topology, and the build of each host's system. The newest
+/// `Declaration` is the cluster's declaration.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Declaration {
-    /// The store path of the published directory.
-    pub source: StorePath,
-    /// The closure of `source`.
-    pub closure: Closure,
-    /// The belmont that resolved the declaration, which evaluates it.
-    pub belmont: FlakeRef,
     /// The hosts and their roles.
     pub topology: Topology,
+    /// The build of each host's system, by the host's name.
+    pub builds: BTreeMap<Name, Build>,
+}
+
+/// One host's system as `belmont lock` evaluated it: the derivation, whose output is the system,
+/// the derivation's closure in the object store, and the builder that builds it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Build {
+    /// The system's derivation: its `.drv` file and the toplevel it builds.
+    pub derivation: Derivation<System>,
+    /// The closure of the derivation's `.drv` file: every derivation and source the system is
+    /// built from.
+    pub closure: Closure,
+    /// The builder that builds the system, or none when the cluster declares no builder.
+    pub builder: Option<Name>,
+}
+
+impl Build {
+    /// Returns the system the derivation builds.
+    #[must_use]
+    pub fn system(&self) -> System {
+        System::from(self.derivation.out_path().clone())
+    }
 }
 
 impl Format for Declaration {
@@ -35,12 +51,29 @@ impl Format for Declaration {
 }
 
 impl Declaration {
+    /// Returns each host whose build this declaration assigns to `builder`, with its build, in the
+    /// order of the hosts' names. A build naming a host or a builder the topology lacks is
+    /// assigned to none.
+    pub(crate) fn assigned(&self, builder: Id<Host>) -> impl Iterator<Item = (Id<Host>, &Build)> {
+        let hosts = self.topology.hosts();
+        self.builds
+            .iter()
+            .filter(move |(_, build)| {
+                build
+                    .builder
+                    .as_ref()
+                    .and_then(|name| hosts.get(name))
+                    .is_some_and(|id| *id == builder)
+            })
+            .filter_map(|(name, build)| Some((*hosts.get(name)?, build)))
+    }
+
     /// Returns the closures `holder` tags in its blob store, the newest declaration being `self`.
     ///
-    /// An object host tags the declaration's closure, and for each host the topology names, the
+    /// An object host tags the closure of every build, and for each host the topology names, the
     /// closure of its newest successful `Deploy` and of the system its newest successful `Status`
-    /// names. A builder tags the same for each host whose newest `Deploy` it authored. Any other
-    /// host tags nothing.
+    /// names. A builder tags the closure of each build assigned to it, and the closures of the
+    /// systems of each host whose newest `Deploy` it authored. Any other host tags nothing.
     #[must_use]
     pub fn keep(
         &self,
@@ -55,6 +88,12 @@ impl Declaration {
                 .is_some_and(|name| topology.holds(role, name))
         };
         let (object, builder) = (holds(Role::Object), holds(Role::Builder));
+        let derivations: Vec<Closure> = if object {
+            self.builds.values().map(|build| build.closure).collect()
+        } else {
+            let assigned = self.assigned(holder);
+            assigned.map(|(_, build)| build.closure).collect()
+        };
         let authored = |host: Id<Host>| {
             builder
                 && deploys
@@ -78,11 +117,7 @@ impl Declaration {
                 });
                 deployed.into_iter().chain(running)
             });
-        object
-            .then_some(self.closure)
-            .into_iter()
-            .chain(systems)
-            .collect()
+        derivations.into_iter().chain(systems).collect()
     }
 }
 
@@ -129,15 +164,17 @@ impl Payload for Status {
 }
 
 impl fmt::Display for Declaration {
-    /// Writes `<source> as <closure>, belmont <belmont>, hosts <name> <name>...`.
+    /// Writes `hosts <name>: <system> by <builder>, ...`, each build in the order of the hosts'
+    /// names, `by none` for a build without a builder.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            f,
-            "{} as {}, belmont {}, hosts",
-            self.source, self.closure, self.belmont
-        )?;
-        for name in self.topology.hosts().keys() {
-            write!(f, " {name}")?;
+        write!(f, "hosts")?;
+        for (index, (name, build)) in self.builds.iter().enumerate() {
+            let separator = if index == 0 { " " } else { ", " };
+            write!(f, "{separator}{name}: {} by ", build.derivation.out_path())?;
+            match &build.builder {
+                Some(builder) => write!(f, "{builder}")?,
+                None => write!(f, "none")?,
+            }
         }
         Ok(())
     }

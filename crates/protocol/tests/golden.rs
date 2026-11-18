@@ -5,15 +5,15 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use identity::{Format, Name};
 use log::Offset;
-use nix::{StorePath, System};
+use nix::{Derivation, StorePath, System};
 use object::Closure;
-use protocol::{Declaration, Deploy, Roles, Status, Topology};
+use protocol::{Build, Declaration, Deploy, Roles, Status, Topology};
 
 /// The toplevel of lock's fixture host `dev-3`, as this cycle's evaluation gave it.
 const SYSTEM: &str = "/nix/store/zcc3z2y8968rngbmsmwl6lbcpbwhplmg-nixos-system-dev-3-26.11pre-git";
 
-/// The published directory of a declaration.
-const SOURCE: &str = "/nix/store/7dcp118s2w5k5h55n3a8w8vyxyj1yyli-source";
+/// The derivation of [`SYSTEM`].
+const DRV: &str = "/nix/store/0lr3b4cs3qb5mq3xd3gk7mhvffkf8p7a-nixos-system-dev-3-26.11pre-git.drv";
 
 /// The id of host `server`.
 const SERVER: &str = "ebaa9f5f7f2559d8cc403adfaecdf7385e66f00746721c8201f4548b3167aa98";
@@ -38,8 +38,9 @@ fn known<T: Format + PartialEq + std::fmt::Debug>(record: &T, known: &str) {
     assert_eq!(&T::decode(&bytes).expect("the vector decodes"), record);
 }
 
-// Version 2, the source, the closure's 32 bytes, the belmont pin, then the topology: one host and
-// its id; the log, one object host and one builder.
+// Version 2, then the topology: one host and its id; the log, one object host and one builder.
+// Then the builds: one, by its host's name: the derivation's `.drv` and output paths, the
+// closure's 32 bytes, and the builder as a present option.
 #[test]
 fn declaration_is_the_known_answer() {
     let server = name("server");
@@ -49,29 +50,33 @@ fn declaration_is_the_known_answer() {
         builder: vec![server.clone()],
     };
     let topology = Topology::new(
-        BTreeMap::from([(server, SERVER.parse().expect("an id"))]),
+        BTreeMap::from([(server.clone(), SERVER.parse().expect("an id"))]),
         roles,
     )
     .expect("a topology");
-    let declaration = Declaration {
-        source: SOURCE.parse().expect("a store path"),
+    let build = Build {
+        derivation: Derivation::new(
+            DRV.parse().expect("a store path"),
+            SYSTEM.parse().expect("a store path"),
+        ),
         closure: Closure::from(iroh_blobs::Hash::from_bytes([0x0e; 32])),
-        belmont: String::from("github:012-dev/belmont/0123abc").into(),
+        builder: Some(server.clone()),
+    };
+    let declaration = Declaration {
         topology,
+        builds: BTreeMap::from([(server, build)]),
     };
     let server = string("server");
     known(
         &declaration,
         &format!(
             "01\
-             {source}\
-             {closure}\
-             {belmont}\
              01{server}{SERVER}\
-             {server}01{server}01{server}",
-            source = string(SOURCE),
+             {server}01{server}01{server}\
+             01{server}{drv}{system}{closure}01{server}",
+            drv = string(DRV),
+            system = string(SYSTEM),
             closure = "0e".repeat(32),
-            belmont = string("github:012-dev/belmont/0123abc"),
         ),
     );
 }

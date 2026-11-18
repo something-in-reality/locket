@@ -111,6 +111,7 @@ async fn run(client: &Client, user: &str, argv: &[&str], stdin: &[u8]) -> exec::
 // arguments arrive unparsed and a large output arrives whole; an undeclared user is refused; an
 // endpoint exec does not answer is refused until its function answers it.
 #[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs the user's login shell"]
 async fn commands_run_as_the_user() {
     let user = own_user();
     let sockets = tempfile::tempdir().expect("a directory");
@@ -344,6 +345,7 @@ async fn shpool(user: &str, sockets: &Path) -> tokio::process::Child {
 // resize reaches the remote terminal; the shell's exit is the client's status,
 // and the terminal leaves raw mode.
 #[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs the user's login shell and home directory"]
 async fn sessions_outlive_their_clients() {
     let user = own_user();
     let sockets = tempfile::tempdir().expect("a directory");
