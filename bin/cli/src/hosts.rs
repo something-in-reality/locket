@@ -83,10 +83,10 @@ fn row(
 
 #[cfg(test)]
 mod tests {
+    use closure::Closure;
     use identity::EndpointId;
     use log::{Offset, Record};
     use nix::System;
-    use object::Closure;
     use protocol::{Deploy, Status};
 
     use super::*;

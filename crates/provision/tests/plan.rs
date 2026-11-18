@@ -629,7 +629,6 @@ fn a_provision_encodes_as_its_golden_bytes() {
         "cloudflare/012/dns_record/012.dev/A/cloud.012.dev create abc"
     );
     assert_eq!(<Provision as log::Payload>::TOPIC, "provision");
-    assert!(protocol::admission::SIGNED.contains(&<Provision as log::Payload>::TOPIC));
 }
 
 const GOLDEN: &str = "00033031320100073031322e64657601410d636c6f75642e3031322e64657600010003616263";

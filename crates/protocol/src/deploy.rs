@@ -3,9 +3,9 @@
 
 use std::fmt;
 
+use closure::Closure;
 use identity::{Format, Host, Id};
 use log::{Offset, Payload};
-use object::Closure;
 use serde::{Deserialize, Serialize};
 
 /// A builder's report of one build: the host, the offset of the `Declaration` whose build of the

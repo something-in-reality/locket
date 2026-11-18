@@ -48,7 +48,6 @@ strum.workspace = true
 [dev-dependencies]
 # A provider's API served on loopback, each exchange stated as the provider documents it.
 wiremock = "0.6.5"
-protocol.workspace = true
 # A fake token provider for Google's client.
 async-trait = "0.1"
 tempfile.workspace = true

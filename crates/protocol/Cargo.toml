@@ -16,7 +16,7 @@ log.workspace = true
 # `Derivation`, `StorePath` and `System`, which records carry.
 nix.workspace = true
 # `Closure`, which records name.
-object.workspace = true
+closure.workspace = true
 # A diagnostic's time, the journal's.
 jiff.workspace = true
 # The belmont a `Status` reports.

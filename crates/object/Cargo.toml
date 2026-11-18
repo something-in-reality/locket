@@ -7,36 +7,22 @@ edition.workspace = true
 [lints]
 workspace = true
 
-[features]
-# The blob store, on disk or in memory: adding a store path's closure, keeping the closures the log
-# references, fetching the ones it lacks, observing a peer, installing from itself, and serving.
-server = ["dep:rustix", "iroh-blobs/fs-store"]
-
 [dependencies]
-bao-tree.workspace = true
-bytes.workspace = true
 futures-util.workspace = true
-# The metadata blob's Format.
-identity.workspace = true
 iroh.workspace = true
-iroh-blobs.workspace = true
+# The store, on disk and in memory, and the protocol that serves it.
+iroh-blobs = { workspace = true, features = ["fs-store"] }
 # The error iroh-blobs' tag requests answer with.
 irpc.workspace = true
-# The store a closure is read from and installed into, through its daemon.
-nix.workspace = true
-rustix = { workspace = true, optional = true }
-serde.workspace = true
+# The free space of the disk a fetch writes onto.
+rustix.workspace = true
 thiserror.workspace = true
-tokio = { workspace = true, features = ["io-util"] }
-# A NAR as the stream iroh-blobs takes, and a verified blob as the reader the daemon takes.
-tokio-util.workspace = true
-tracing.workspace = true
 
 [dev-dependencies]
-hex.workspace = true
-# The integration tests add closures to stores, serve, fetch, observe and install them.
-object = { path = ".", features = ["server"] }
+# The file the integration test publishes, generated and compared by its hash.
+blake3.workspace = true
 tempfile.workspace = true
-tokio = { workspace = true, features = ["macros", "process", "rt-multi-thread"] }
+tokio = { workspace = true, features = ["fs", "macros", "rt-multi-thread", "sync", "time"] }
+tracing.workspace = true
 # The events a store emits as it opens, collected.
 tracing-subscriber.workspace = true

@@ -29,6 +29,7 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use anyhow::{Context as _, Result, anyhow, bail};
+use closure::Closure;
 use futures_util::future::{join_all, select_ok, try_join_all};
 use identity::{EndpointId, Format as _, Host, Id, Name, Root, Seed};
 use iroh::protocol::Router;
@@ -36,8 +37,7 @@ use iroh_blobs::api::TempTag;
 use lock::PinName;
 use log::{Offset, Record};
 use nix::{Daemon, Derivation, StorePath, System};
-use object::Closure;
-use object::server::Store;
+use object::Store;
 use protocol::{
     Build, Declaration, Declarations, Deploy, Deploys, Diagnostic, Failure, Progress, Statuses,
 };
@@ -45,6 +45,7 @@ use provision::{Accounts, Answers, Entry, Event, Provision, Provisions, Removal,
 use tokio::sync::watch;
 use tokio::time::{Instant, sleep_until};
 
+use crate::build::secrets_left_out;
 use crate::cluster::{ANSWER, Cluster, answer};
 use crate::columns::Columns;
 use crate::settings::Settings;
@@ -101,7 +102,7 @@ pub(crate) async fn run(settings: &Settings, options: Options) -> Result<ExitCod
     let composition = build::Cluster::new(&mut daemon, declaration)
         .await
         .context("adding the infra directory to the nix store")?;
-    let store = Store::memory();
+    let store = Store::memory(cluster.endpoint());
     let mut builds = BTreeMap::new();
     let mut held = Vec::new();
     for host in declaration.hosts() {
@@ -148,6 +149,7 @@ pub(crate) async fn run(settings: &Settings, options: Options) -> Result<ExitCod
         Err(_) => None,
     };
     let providers = declaration.providers();
+    #[expect(clippy::disallowed_methods, reason = "apply reads the accounts")]
     let accounts = providers.open(&root);
     let resources = match &declarations {
         Ok((.., provisions)) => {
@@ -198,6 +200,11 @@ pub(crate) async fn run(settings: &Settings, options: Options) -> Result<ExitCod
             "`{host}` is a darwin host, outside the plan on this machine: build it with \
              `belmont build {host}` on `{host}`"
         );
+    }
+    for host in declaration.darwin_hosts() {
+        if let Some(left_out) = secrets_left_out(host.name(), host.secrets().len()) {
+            eprintln!("{left_out}");
+        }
     }
     let mut stdout = io::stdout().lock();
     for (host, change, system) in &planned {
@@ -310,7 +317,7 @@ pub(crate) async fn run(settings: &Settings, options: Options) -> Result<ExitCod
             })?;
     eprintln!("appended declaration {appended}");
 
-    let object_host = hold(&store, &cluster, &object_hosts, &closures)
+    let object_host = hold(&store, &object_hosts, &closures)
         .await
         .with_context(|| format!("declaration {appended} stands"))?;
     eprintln!(
@@ -866,8 +873,7 @@ async fn add(
     builder: Option<Name>,
     daemon: &mut Daemon,
 ) -> Result<(Build, TempTag)> {
-    let tag = store
-        .add(derivation.drv_path(), daemon)
+    let tag = Closure::add(store, derivation.drv_path(), daemon)
         .await
         .with_context(|| format!("adding the closure of {}", derivation.drv_path()))?;
     let build = Build {
@@ -882,16 +888,14 @@ async fn add(
 /// provides on this process's endpoint, within [`HOLD`].
 async fn hold(
     store: &Store,
-    cluster: &Cluster,
     object_hosts: &[(Name, EndpointId)],
     closures: &BTreeSet<Closure>,
 ) -> Result<Name> {
-    let endpoint = cluster.endpoint();
     let observed = object_hosts.iter().map(|(name, id)| {
         Box::pin(async move {
             let held = closures
                 .iter()
-                .map(|closure| store.observe(*closure, endpoint, *id));
+                .map(|closure| store.await_completion(*closure, *id));
             try_join_all(held)
                 .await
                 .with_context(|| format!("object host `{name}`"))?;
@@ -965,13 +969,13 @@ mod tests {
 
         /// Runs `nix-store` on this store with `arguments`, and returns the store paths it prints.
         async fn query(&self, arguments: &[&str]) -> BTreeSet<StorePath> {
-            lines(
-                Command::new("nix-store")
-                    .arg("--store")
-                    .arg(&self.root)
-                    .args(arguments),
-            )
-            .await
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "the test prepares its fixture with nix's own tools"
+            )]
+            let mut query = Command::new("nix-store");
+            query.arg("--store").arg(&self.root).args(arguments);
+            lines(&mut query).await
         }
     }
 
@@ -1014,6 +1018,10 @@ mod tests {
     async fn published_closure_is_the_derivations_requisites() {
         let mut evaluated = TestStore::new().await;
         let instantiate = |attribute: &str| {
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "the test prepares its fixture with nix's own tools"
+            )]
             let mut command = Command::new("nix-instantiate");
             command
                 .arg("--store")
@@ -1034,7 +1042,12 @@ mod tests {
             .await
             .pop_first()
             .expect("an output");
-        let store = Store::memory();
+        let endpoint = iroh::Endpoint::builder(iroh::endpoint::presets::Minimal)
+            .relay_mode(iroh::RelayMode::Disabled)
+            .bind()
+            .await
+            .expect("an endpoint");
+        let store = Store::memory(&endpoint);
         let (build, _tag) = add(
             &store,
             Derivation::new(drv_path.clone(), out_path),
@@ -1045,18 +1058,18 @@ mod tests {
         .expect("the closure");
 
         let mut installed = TestStore::new().await;
-        let endpoint = iroh::Endpoint::builder(iroh::endpoint::presets::Minimal)
-            .relay_mode(iroh::RelayMode::Disabled)
-            .bind()
-            .await
-            .expect("an endpoint");
-        store
-            .install(build.closure, &endpoint, [], &mut installed.daemon)
+        build
+            .closure
+            .install(Some(&store), &endpoint, [], &mut installed.daemon)
             .await
             .expect("the installation");
         let requisites = evaluated
             .query(&["--query", "--requisites", &drv_path.to_string()])
             .await;
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "the test lists a store's paths with nix's own tools"
+        )]
         let held = lines(
             Command::new("nix")
                 .args(["--extra-experimental-features", "nix-command"])

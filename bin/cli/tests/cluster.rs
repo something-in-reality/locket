@@ -653,6 +653,10 @@ impl Cluster {
         copy(&repository.join("tests/cluster/infra"), &dir.join("infra"))?;
         let flake = format!("path:{}", repository.display());
         let build = |installable: &str, extra: &[&str]| -> Result<PathBuf> {
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "the test builds its tools from the repository's flake with nix"
+            )]
             let output = Command::new("nix")
                 .args(["build", "--no-link", "--print-out-paths"])
                 .args(extra)
@@ -750,6 +754,10 @@ impl Cluster {
              exec /run/current-system/sw/bin/ip address add {SHARED}.{byte}/24 dev $${{link##*/}}; \
              fi; done; exit 1'\n"
         );
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "the test boots its guests with QEMU"
+        )]
         let child = Command::new(&self.qemu)
             .args([
                 "-enable-kvm",
@@ -839,6 +847,10 @@ impl Cluster {
         let path = self.dir.join(guest).join("nix.log");
         let script =
             "command -v pgrep > /dev/null || exit 3; while :; do pgrep -a -x nix; sleep 1; done";
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "the test drives the program as the cluster's operator does"
+        )]
         let mut command = Command::new(&self.belmont);
         command
             .args(["exec", &format!("root@{guest}"), "--", "sh", "-c", script])
@@ -873,6 +885,10 @@ impl Cluster {
         deadline: Duration,
         environment: &[(&str, &str)],
     ) -> Result<Output> {
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "the test drives the program as the cluster's operator does"
+        )]
         let mut command = Command::new(&self.belmont);
         command.args(arguments);
         let output = self.run(command, input, deadline, environment)?;
@@ -954,6 +970,10 @@ impl Cluster {
     /// returns it running, its terminal's output in a file of its own.
     fn terminal(&mut self, target: &str) -> Result<Terminal> {
         let line = format!("{} exec {target}", self.belmont.display());
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "the test gives belmont exec a terminal with script"
+        )]
         let mut command = Command::new("script");
         command.args(["--quiet", "--flush", "--command", &line, "/dev/null"]);
         let index = self.terminals;
@@ -985,6 +1005,10 @@ impl Cluster {
     fn background(&self, arguments: &[&str], name: &str) -> Result<Background> {
         let output = self.dir.join(format!("{name}.out"));
         let errors = self.dir.join(format!("{name}.err"));
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "the test drives the program as the cluster's operator does"
+        )]
         let child = Command::new(&self.belmont)
             .args(arguments)
             .current_dir(&self.dir)
@@ -1207,6 +1231,10 @@ impl Background {
     /// returns its status and what it printed, logged to `cluster`'s log.
     fn interrupt(mut self, cluster: &mut Cluster) -> Result<(ExitStatus, String, String)> {
         let pid = self.child.id().to_string();
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "the test interrupts belmont with kill"
+        )]
         let sent = Command::new("kill").args(["-INT", &pid]).status()?;
         ensure!(sent.success(), "expected kill -INT {pid} to succeed");
         let status = wait(&mut self.child, COMMAND)?;

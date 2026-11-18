@@ -12,6 +12,8 @@ anyhow.workspace = true
 # The image a new machine boots, and the systems `apply` evaluates.
 build.workspace = true
 clap.workspace = true
+# The closure of each host's derivation, which `apply` adds to its store and a record names.
+closure.workspace = true
 # Commands and sessions on a host.
 exec.workspace = true
 fs-err.workspace = true
@@ -26,7 +28,7 @@ lock.workspace = true
 log.workspace = true
 nix.workspace = true
 # The store `apply` serves each host's derivation closure from, in memory.
-object = { workspace = true, features = ["server"] }
+object.workspace = true
 protocol.workspace = true
 # The provider changes `apply` makes, and the `provision` topic `read` prints.
 provision.workspace = true
