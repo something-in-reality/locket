@@ -371,12 +371,13 @@ users        = ["dyl"]
 ```rust
 pub trait Payload: Format + Send + 'static {
     const TOPIC: &'static str;
+    type Author: Level;
 }
 
-impl Log {
-    pub fn new(endpoint: Endpoint, log: EndpointId) -> Log;
-    pub fn after(&self, offset: Offset) -> Log;
-    pub fn writer<T: Payload>(&self) -> Writer<T>;
+impl<A: Level> Log<A> {
+    pub fn new(endpoint: Endpoint, log: Id<Host>) -> Log<A>;
+    pub fn after(&self, offset: Offset) -> Log<A>;
+    pub fn writer<T: Payload<Author = A>>(&self) -> Writer<T>;
     pub async fn fold<T: Payload, S: Default + Send + Sync + 'static>(
         &self,
         f: impl FnMut(&mut S, Record<T>) + Send + 'static,
@@ -408,6 +409,10 @@ pub struct Record<T> {
   history, and keeps the state current while a receiver is held; when the log is found
   empty again it folds from `S::default()`. Every reader is a fold: each decision, `belmont` and
   `belmont read` alike.
+- A topic's payload names the level whose endpoints write it: `Declaration` is written by a
+  `belmont` process the cluster's key admits, `Cluster`, and every other record by a host,
+  `Host`. A host's process holds a `Log<Host>` and `belmont` a `Log<Cluster>`, so neither makes a
+  writer of the other's topics; the log's `Admission` still decides each append by role.
 - An append is authorized when it arrives: the log's service asks the host's `Admission` whether
   the author writes the topic. Appends are at least once, so the function of a fold that
   decides is idempotent under redelivery. `belmont read` is the one fold that is not: it prints

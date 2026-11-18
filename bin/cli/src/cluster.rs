@@ -66,7 +66,7 @@ impl Cluster {
     }
 
     /// Returns the cluster's log, and the name of the host that holds it.
-    pub(crate) fn log(&self) -> (Log, Name) {
+    pub(crate) fn log(&self) -> (Log<identity::Cluster>, Name) {
         let topology = self.declaration.topology();
         let name = topology.roles().log.clone();
         let id = topology.hosts()[&name];

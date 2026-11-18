@@ -63,7 +63,7 @@ impl Builder {
         host: Id<Host>,
         state: &Path,
         store: Store,
-        log: &Log,
+        log: &Log<Host>,
         forwarded: watch::Receiver<Timestamp>,
     ) -> Result<Builder> {
         let dir = state.join("builder");
@@ -263,13 +263,13 @@ mod tests {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
 
-    use identity::{Name, SecretKey};
+    use identity::{Cluster, Name, SecretKey};
     use iroh::address_lookup::memory::MemoryLookup;
     use iroh::endpoint::presets;
     use iroh::protocol::Router;
     use iroh::{Endpoint, RelayMode};
     use log::server::Server;
-    use log::{Offset, Payload as _, Record};
+    use log::{Log, Offset, Payload as _, Record};
     use nix::{Derivation, StorePath};
     use protocol::{Declaration, Roles, Topology};
     use tokio::process::Command;
@@ -556,15 +556,17 @@ mod tests {
             }
         };
         let server = Server::open(state.path().join("log"), writes).expect("a log");
-        declaration.offset = server
-            .client(&process_endpoint)
+        let builder_endpoint = endpoint(1, &lookup).await;
+        let _log_router = Router::builder(builder_endpoint.clone())
+            .accept(log::ALPN, server.clone())
+            .spawn();
+        declaration.offset = Log::<Cluster>::new(process_endpoint.clone(), builder)
             .writer()
             .append(&declaration.payload)
             .await
             .expect("the declaration");
         let declared = declaration.offset;
         let (_declared, declarations) = watch::channel(Some(declaration));
-        let builder_endpoint = endpoint(1, &lookup).await;
         let log = server.client(&builder_endpoint);
         let store = Store::memory(&builder_endpoint);
         let installer = Installer::new(builder_endpoint, Some(store.clone()));

@@ -51,7 +51,7 @@ pub(crate) async fn run(settings: &Settings, topic: Topic, follow: bool) -> Resu
 /// stored twice is two records and two lines, and a log found empty again is printed from its
 /// first record.
 async fn print<T: Payload + Display>(
-    log: &Log,
+    log: &Log<identity::Cluster>,
     host: &str,
     declarations: Declarations,
     follow: bool,

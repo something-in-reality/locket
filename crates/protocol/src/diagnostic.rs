@@ -29,6 +29,7 @@ impl Format for Diagnostic {
 
 impl Payload for Diagnostic {
     const TOPIC: &'static str = "diagnostic";
+    type Author = identity::Host;
 }
 
 /// A syslog priority, as journald records an entry's `PRIORITY`, from 0, the most severe, to 7,

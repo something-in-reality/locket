@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 
 use closure::Closure;
-use identity::{EndpointId, Format, Host, Id, Name};
+use identity::{Cluster, EndpointId, Format, Host, Id, Name};
 use log::{Payload, Record};
 use nix::{Derivation, System};
 use serde::{Deserialize, Serialize};
@@ -95,6 +95,7 @@ impl Declaration {
 
 impl Payload for Declaration {
     const TOPIC: &'static str = "declaration";
+    type Author = Cluster;
 }
 
 impl fmt::Display for Declaration {

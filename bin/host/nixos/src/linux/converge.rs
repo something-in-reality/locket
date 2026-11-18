@@ -47,7 +47,7 @@ pub(crate) struct Converge {
     state: PathBuf,
     failures: Vec<Status>,
     trial: Option<Status>,
-    log: Log,
+    log: Log<Host>,
 }
 
 impl Converge {
@@ -59,7 +59,7 @@ impl Converge {
     /// What [`observe`] returns.
     pub(crate) fn new(
         host: Id<Host>,
-        log: &Log,
+        log: &Log<Host>,
         installer: Installer,
         state: PathBuf,
     ) -> Result<Self> {

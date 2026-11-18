@@ -24,6 +24,7 @@ impl Format for Note {
 
 impl Payload for Note {
     const TOPIC: &'static str = "note";
+    type Author = Host;
 }
 
 /// A note of the format version after [`Note`]'s, on [`Note`]'s topic: a text and a count,
@@ -46,6 +47,7 @@ impl Format for Newer {
 
 impl Payload for Newer {
     const TOPIC: &'static str = Note::TOPIC;
+    type Author = Host;
 }
 
 /// A payload of a topic nobody writes until the test authorizes it.
@@ -58,6 +60,7 @@ impl Format for Unwritten {
 
 impl Payload for Unwritten {
     const TOPIC: &'static str = "unwritten";
+    type Author = Host;
 }
 
 /// Returns the key of `seed`.
@@ -134,7 +137,7 @@ async fn fold_resolves_after_the_history_and_follows_appends() {
     let two = notes.append(&Note("two".into())).await.expect("an append");
     assert!(one < two, "{one} then {two}");
 
-    let reading = Log::new(endpoint(reader, &lookup).await, log_host(1));
+    let reading = Log::<Host>::new(endpoint(reader, &lookup).await, log_host(1));
     let mut folded = reading
         .fold(Vec::<Record<Note>>::push)
         .await
@@ -436,7 +439,7 @@ async fn host_on_the_version_before_follows_a_newer_writer_through_its_upgrade()
     let lookup = MemoryLookup::new();
     let store = tempfile::tempdir().expect("a directory");
     let (router, _server) = serve(key(1), &lookup, store.path(), |_, _| true).await;
-    let host = Log::new(endpoint(key(2), &lookup).await, log_host(1));
+    let host = Log::<Host>::new(endpoint(key(2), &lookup).await, log_host(1));
     let process = Log::new(endpoint(key(3), &lookup).await, log_host(1));
 
     let mut before = host

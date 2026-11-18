@@ -4,11 +4,12 @@
 mod store;
 
 use std::fmt;
+use std::marker::PhantomData;
 use std::path::Path;
 use std::sync::Arc;
 
 use futures_util::future::{self, Either};
-use identity::EndpointId;
+use identity::{EndpointId, Host};
 use iroh::Endpoint;
 use iroh::endpoint::Connection;
 use iroh::protocol::{AcceptError, ProtocolHandler};
@@ -105,7 +106,7 @@ impl Server {
     ///
     /// Panics outside a tokio runtime, which runs the requests.
     #[must_use]
-    pub fn client(&self, endpoint: &Endpoint) -> Log {
+    pub fn client(&self, endpoint: &Endpoint) -> Log<Host> {
         let author = endpoint.id();
         let (requests, mut received) = mpsc::channel(QUEUE);
         let server = self.clone();
@@ -117,6 +118,7 @@ impl Server {
         Log {
             client: irpc::Client::local(requests),
             from: Offset::default(),
+            author: PhantomData,
         }
     }
 
@@ -303,6 +305,7 @@ mod tests {
 
     impl crate::Payload for Note {
         const TOPIC: &'static str = "note";
+        type Author = Host;
     }
 
     // The payloads a writer appends together are stored in their order, and committed in groups:
