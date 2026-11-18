@@ -131,11 +131,13 @@ users        = ["dyl"]
 - A host's system is identified by its toplevel's store path. belmont computes no build hash.
 - The chain is typed: `lock::Declaration` → `Cluster` → `Derivation<T>` → `System` or `Image` →
   `Disk`, each value made only by the step before it.
-  - `build::Cluster::new` opens the declaration of a cluster in a directory of the nix store and
-    names belmont by its pin.
+  - `build::Cluster::open` adds the infra directory to the nix store, opens the declaration of a
+    cluster in it, and names belmont by its pin. `belmont lock` and `belmont build` evaluate
+    through it alike.
   - `Cluster` evaluates `system(host)`, `image(host)` and `base_image(platform)` into a
     `nix::Derivation<T>`, whose `out_path` identifies the output before it is built.
-  - `Derivation::build` realises the `T` through the daemon and roots it at its out-link.
+  - `Derivation::build` realises the `T` through the daemon, building it unless the store holds
+    it, and roots it at its out-link.
   - `Image::stamp` writes a `Disk`, the image holding the host's credential.
 - A declaration is evaluated once, by the `belmont` that locks it: `belmont lock` evaluates each
   host's system to its derivation, which writes the derivation and every derivation and source
@@ -173,7 +175,8 @@ users        = ["dyl"]
   daemon and its remote builders.
 - `nix` speaks to nix in two ways. `nix::Daemon` speaks nix's worker protocol to the daemon that
   holds the store, and every store operation goes through it. The `nix` command runs evaluation
-  and resolves pins, in `belmont` alone; a host speaks only to its daemon.
+  and resolves pins, in `belmont` alone. A host speaks only to its daemon, and its switch sets the
+  system profile with `nix-env`, as `nixos-rebuild` does.
 
 ## Closures and the blob store
 
@@ -193,7 +196,8 @@ users        = ["dyl"]
 - The closures a store tags are one pure function of the folds and the topology, with no clock.
   An object host tags the newest declaration's closures, and for each host the topology names,
   the closure of its newest successful `Deploy` and of the system it runs. A builder tags the
-  same for the hosts it builds for. iroh-blobs' collector takes every blob no tag names.
+  closures of the derivations the newest declaration assigns it, and the systems' closures of the
+  hosts whose newest `Deploy` it appended. iroh-blobs' collector takes every blob no tag names.
 - A host installs a closure only when its nix store lacks the closure's root. A host whose blob
   store holds the closure installs from it; any other host streams each NAR from a provider into
   the daemon, each path a temporary root first. No host dials its own endpoint.
@@ -237,7 +241,7 @@ pub struct Record<T> {
 
 | Record | Topic | Writers | Holds |
 |---|---|---|---|
-| `Declaration` | `declaration` | a `belmont` process the cluster's key signed | `topology`, and per host: `derivation`, `system`, `closure`, `builder` |
+| `Declaration` | `declaration` | a `belmont` process the cluster's key signed | `topology`, and per host its `Build`: `derivation` (its `.drv` and the system it builds), `closure`, `builder` |
 | `Deploy` | `deploy` | the builders | `host`, `declaration`, `result`: `system` and `closure`, or the error |
 | `Status` | `status` | every host | `system`, `result` |
 | `Diagnostic` | `diagnostic` | every host | a journal entry: its unit, priority, time and message |
@@ -255,8 +259,8 @@ pub struct Record<T> {
   system each host should run, the closures a store tags, and what a builder has yet to build.
   A host's `Deploy` from the newest declaration is the one that counts, so a builder that
   finishes an older one late changes nothing.
-- A record's format changes readers first. A fold logs and skips a record whose version is newer
-  than it reads.
+- A record's format changes readers first. A fold logs and skips a record whose version is other
+  than the one it reads.
 - Every decision is a function of folds and reads time only from records, so a recorded log
   replays to the same decisions. Golden tests replay a recorded log through each decision.
 - Diagnostics are records. Every belmont process logs to journald, and each host forwards the
@@ -376,7 +380,8 @@ nix/                 the workspace's flake module, lib.compose, the NixOS module
   of one name are told apart by their paths: `lock::Declaration` is an opened directory, and
   `protocol::Declaration` the record naming a published one.
 - **Formats.** TOML for configuration. Postcard on the wire and at rest. JSON only where nix
-  speaks it. Every persisted value is a `Format`, which refuses a version newer than it reads.
+  speaks it. Every persisted value is a `Format`, which reads its own version and refuses every
+  other by number.
 - **Errors.** One `thiserror` enum per library crate: what was found, what was expected. An
   error a record carries is its message, as text.
 - **Lints.** `clippy::all` is denied; `unsafe_code` is forbidden.

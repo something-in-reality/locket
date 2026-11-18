@@ -1,27 +1,30 @@
 //! `belmont lock`: check, resolve, seal, publish.
 //!
-//! It locks the declaration and writes its resolutions, adds the infra directory to the local
-//! store and evaluates every host's system, then publishes: it serves the directory's closure from
-//! memory, appends a `Declaration` naming it, and waits until an object host holds it.
+//! It locks the declaration and writes its resolutions, then evaluates every host's system to its
+//! derivation and adds the derivation's closure to a store in memory, then publishes: it serves
+//! those closures, appends a `Declaration` naming each host's build, and waits until an object
+//! host holds every closure the record names.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use anyhow::{Context as _, Result, anyhow, bail};
-use futures_util::future::{join_all, select_ok};
+use futures_util::future::{join_all, select_ok, try_join_all};
 use identity::Name;
 use iroh::protocol::Router;
+use iroh_blobs::api::TempTag;
 use lock::{Manifest, Pin};
 use log::Writer;
-use nix::{Daemon, FlakeRef, Tree};
+use nix::{Daemon, Derivation, System};
 use object::Closure;
 use object::server::Store;
-use protocol::Declaration;
+use protocol::{Build, Declaration};
 
 use crate::operator::{Operator, answer};
 use crate::pin;
 use crate::settings::Settings;
 
-/// How long an object host has to take the declaration's closure.
+/// How long an object host has to take the closures a `Declaration` names.
 const HOLD: Duration = Duration::from_secs(300);
 
 /// Locks, checks and publishes the declaration `settings` names.
@@ -39,52 +42,62 @@ pub(crate) async fn run(settings: &Settings) -> Result<()> {
     let mut daemon = Daemon::connect()
         .await
         .context("connecting to the local nix daemon")?;
-    let directory = lock::directory(&settings.infra)
-        .with_context(|| format!("reading {}", settings.infra.display()))?;
-    let tree = Tree::add(&mut daemon, &directory)
+    let cluster = build::Cluster::open(&mut daemon, &settings.infra, declaration.name())
         .await
-        .context("adding the infra directory to the nix store")?;
-    let cluster = build::Cluster::new(tree.clone(), declaration.name())?;
+        .with_context(|| format!("adding {} to the nix store", settings.infra.display()))?;
+    let store = Store::memory();
+    let mut builds = BTreeMap::new();
+    let mut held = Vec::new();
     for host in cluster.declaration().hosts() {
-        let system = cluster.system(host).await.with_context(|| {
+        let unpublished = || {
             format!(
                 "evaluating host `{}`; the lock files are written, and nothing was published",
                 host.name()
             )
-        })?;
-        println!("evaluated {} {}", host.name(), system.out_path());
+        };
+        let derivation = cluster.system(host).await.with_context(unpublished)?;
+        let builder = cluster
+            .declaration()
+            .builder(host)
+            .map(|builder| builder.name().clone());
+        let (build, tag) = add(&store, derivation, builder, &mut daemon)
+            .await
+            .with_context(unpublished)?;
+        println!(
+            "evaluated {} {} as {}",
+            host.name(),
+            build.derivation.out_path(),
+            build.closure
+        );
+        builds.insert(host.name().clone(), build);
+        held.push(tag);
     }
 
     let operator = Operator::new(declaration, &root).await?;
     let unpublished = "the lock files are written, and nothing was published; run `belmont lock` \
                        again once the cluster answers";
     let (mut writer, log) = writer(&operator).await.context(unpublished)?;
-    let store = Store::memory();
     let router = Router::builder(operator.endpoint.clone())
         .accept(object::ALPN, store.clone())
         .spawn();
-    let held = store
-        .add(tree.store_path(), &mut daemon)
-        .await
-        .context("adding the directory's closure to the object store")?;
-    let closure = Closure::from(held.hash());
     let holders = reachable(&operator).await.context(unpublished)?;
+    let closures: BTreeSet<Closure> = builds.values().map(|build| build.closure).collect();
     let record = Declaration {
-        source: tree.store_path().clone(),
-        closure,
-        belmont: FlakeRef::from(operator.declaration.belmont()),
         topology: operator.declaration.topology()?,
+        builds,
     };
     let offset = answer(format!("the log's host `{log}`"), writer.append(&record))
         .await?
         .context("appending the declaration")?;
     println!("appended {record} at offset {offset}");
 
-    let (store, endpoint) = (&store, &operator.endpoint);
+    let (store, endpoint, closures) = (&store, &operator.endpoint, &closures);
     let observed = holders.iter().map(|(name, id)| {
         Box::pin(async move {
-            store
-                .observe(closure, endpoint, *id)
+            let held = closures
+                .iter()
+                .map(|closure| store.observe(*closure, endpoint, *id));
+            try_join_all(held)
                 .await
                 .with_context(|| format!("object host `{name}`"))?;
             Ok::<_, anyhow::Error>(name)
@@ -92,12 +105,41 @@ pub(crate) async fn run(settings: &Settings) -> Result<()> {
     });
     let held_by = tokio::time::timeout(HOLD, select_ok(observed))
         .await
-        .map_err(|_| anyhow!("no object host took it within {} s", HOLD.as_secs()))
+        .map_err(|_| anyhow!("no object host took them within {} s", HOLD.as_secs()))
         .and_then(|held| held.map(|(name, _)| name))
-        .with_context(|| format!("the declaration at offset {offset} names closure {closure}"))?;
-    println!("published {closure}; object host `{held_by}` holds it");
+        .with_context(|| {
+            format!(
+                "the declaration at offset {offset} names {} closures",
+                closures.len()
+            )
+        })?;
+    println!(
+        "published {} closures; object host `{held_by}` holds them",
+        closures.len()
+    );
+    drop(held);
     router.shutdown().await.ok();
     Ok(())
+}
+
+/// Adds the closure of `derivation`'s `.drv` file to `store` from the store `daemon` holds, and
+/// returns the host's build, built by `builder`, with the temporary tag that holds the closure.
+async fn add(
+    store: &Store,
+    derivation: Derivation<System>,
+    builder: Option<Name>,
+    daemon: &mut Daemon,
+) -> Result<(Build, TempTag)> {
+    let tag = store
+        .add(derivation.drv_path(), daemon)
+        .await
+        .with_context(|| format!("adding the closure of {}", derivation.drv_path()))?;
+    let build = Build {
+        derivation,
+        closure: Closure::from(tag.hash()),
+        builder,
+    };
+    Ok((build, tag))
 }
 
 /// Opens a writer of the `declaration` topic on the cluster's log, within [`answer`]'s bound, and
@@ -138,10 +180,151 @@ async fn reachable(operator: &Operator) -> Result<Vec<(Name, identity::EndpointI
 #[cfg(test)]
 mod tests {
     use std::path::{Path, PathBuf};
+    use std::process::Stdio;
 
     use identity::{Root, Seed};
+    use nix::StorePath;
+    use tokio::process::{Child, Command};
 
     use super::*;
+
+    /// A store in a temporary directory, the daemon serving it over its standard streams, and its
+    /// root.
+    struct TestStore {
+        daemon: Daemon,
+        root: PathBuf,
+        _process: Child,
+        _dir: tempfile::TempDir,
+    }
+
+    impl TestStore {
+        async fn new() -> TestStore {
+            let dir = tempfile::tempdir().expect("a directory");
+            let root = dir.path().canonicalize().expect("the directory's path");
+            let mut process = Command::new("nix")
+                .args(["--extra-experimental-features", "nix-command"])
+                .args(["daemon", "--stdio", "--store"])
+                .arg(&root)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .kill_on_drop(true)
+                .spawn()
+                .expect("nix runs");
+            let stream = tokio::io::join(
+                process.stdout.take().expect("standard output is piped"),
+                process.stdin.take().expect("standard input is piped"),
+            );
+            TestStore {
+                daemon: Daemon::handshake(stream).await.expect("the handshake"),
+                root,
+                _process: process,
+                _dir: dir,
+            }
+        }
+
+        /// Runs `nix-store` on this store with `arguments`, and returns the store paths it prints.
+        async fn query(&self, arguments: &[&str]) -> BTreeSet<StorePath> {
+            lines(
+                Command::new("nix-store")
+                    .arg("--store")
+                    .arg(&self.root)
+                    .args(arguments),
+            )
+            .await
+        }
+    }
+
+    /// Runs `command` and returns the store paths it prints, one per line.
+    async fn lines(command: &mut Command) -> BTreeSet<StorePath> {
+        let output = command
+            .stderr(Stdio::inherit())
+            .output()
+            .await
+            .expect("runs");
+        assert!(output.status.success(), "{command:?}: {}", output.status);
+        String::from_utf8(output.stdout)
+            .expect("utf-8")
+            .lines()
+            .map(|line| line.parse().expect("a store path"))
+            .collect()
+    }
+
+    /// Two hosts' systems on two platforms, each built from a dependency of its own platform and
+    /// one shared source.
+    const SYSTEMS: &str = r#"
+      let
+        shared = builtins.toFile "shared" "shared";
+        dependency = system: derivation {
+          name = "dependency-${system}"; inherit system shared;
+          builder = "/bin/sh"; args = [ "-c" "echo > $out" ];
+        };
+        host = system: derivation {
+          name = "system-${system}"; inherit system;
+          dependency = dependency system;
+          builder = "/bin/sh"; args = [ "-c" "echo > $out" ];
+        };
+      in { x86_64 = host "x86_64-linux"; aarch64 = host "aarch64-linux"; }
+    "#;
+
+    // The closure lock publishes for a host, installed into an empty store, is exactly the
+    // requisites of the host's derivation, and holds no path of the other host's platform.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn published_closure_is_the_derivations_requisites() {
+        let mut evaluated = TestStore::new().await;
+        let instantiate = |attribute: &str| {
+            let mut command = Command::new("nix-instantiate");
+            command
+                .arg("--store")
+                .arg(&evaluated.root)
+                .args(["--expr", SYSTEMS, "--attr", attribute]);
+            command
+        };
+        let drv_path = lines(&mut instantiate("x86_64"))
+            .await
+            .pop_first()
+            .expect("a .drv");
+        let other = lines(&mut instantiate("aarch64"))
+            .await
+            .pop_first()
+            .expect("a .drv");
+        let out_path = evaluated
+            .query(&["--query", "--outputs", &drv_path.to_string()])
+            .await
+            .pop_first()
+            .expect("an output");
+        let store = Store::memory();
+        let (build, _tag) = add(
+            &store,
+            Derivation::new(drv_path.clone(), out_path),
+            Some("server".parse().expect("a name")),
+            &mut evaluated.daemon,
+        )
+        .await
+        .expect("the closure");
+
+        let mut installed = TestStore::new().await;
+        store
+            .install(build.closure, &mut installed.daemon)
+            .await
+            .expect("the installation");
+        let requisites = evaluated
+            .query(&["--query", "--requisites", &drv_path.to_string()])
+            .await;
+        let held = lines(
+            Command::new("nix")
+                .args(["--extra-experimental-features", "nix-command"])
+                .args(["path-info", "--all", "--store"])
+                .arg(&installed.root),
+        )
+        .await;
+        assert_eq!(held, requisites);
+        let foreign = evaluated
+            .query(&["--query", "--requisites", &other.to_string()])
+            .await;
+        let shared: Vec<_> = held.intersection(&foreign).collect();
+        assert_eq!(shared.len(), 1, "only the shared source: {shared:?}");
+        assert!(shared[0].to_string().ends_with("-shared"), "{shared:?}");
+    }
 
     /// lock's fixture infra directory.
     fn fixture() -> PathBuf {

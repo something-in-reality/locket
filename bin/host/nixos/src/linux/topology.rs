@@ -116,8 +116,6 @@ pub(crate) async fn serve_log(
 mod tests {
     use identity::{Host, Id, SecretKey};
     use log::{Offset, Payload as _, Record};
-    use nix::FlakeRef;
-    use object::Closure;
     use protocol::{Deploy, Roles, Status, Topology};
 
     use super::*;
@@ -147,12 +145,8 @@ mod tests {
             time: "2026-11-01T09:00:00Z".parse().expect("a time"),
             author: operator,
             payload: Declaration {
-                source: "/nix/store/7dcp118s2w5k5h55n3a8w8vyxyj1yyli-source"
-                    .parse()
-                    .expect("a store path"),
-                closure: Closure::from(iroh_blobs::Hash::new(b"declaration")),
-                belmont: FlakeRef::from("github:012-dev/belmont".to_owned()),
                 topology,
+                builds: std::collections::BTreeMap::new(),
             },
         }
     }

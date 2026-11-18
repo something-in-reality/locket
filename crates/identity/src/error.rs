@@ -48,14 +48,14 @@ pub enum Error {
         "expected bytes sealed to this seed with this associated data, found bytes that do not open"
     )]
     Open,
-    /// The bytes are a version of a persisted format newer than this crate reads.
-    #[error("expected {format} of version {latest} or older, found version {found}")]
+    /// The bytes are a version of a persisted format other than the one its type reads.
+    #[error("expected {format} of version {latest}, found version {found}")]
     Version {
         /// The format the bytes were read as.
         format: &'static str,
         /// The version the bytes declare.
         found: u32,
-        /// The latest version this crate reads.
+        /// The version the format's type reads.
         latest: u32,
     },
     /// The bytes fail to decode as a persisted format.

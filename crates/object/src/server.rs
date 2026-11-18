@@ -90,8 +90,8 @@ const SEQUENCE: u64 = 32 << 20;
 /// # }
 /// ```
 ///
-/// The operator serves the closure of the declaration's directory from memory until an object
-/// host holds it:
+/// The operator serves the closure of a system's derivation from memory until an object host
+/// holds it:
 ///
 /// ```no_run
 /// use identity::EndpointId;
@@ -101,10 +101,10 @@ const SEQUENCE: u64 = 32 << 20;
 /// use object::Closure;
 /// use object::server::Store;
 ///
-/// # async fn publish(endpoint: Endpoint, directory: StorePath, object: EndpointId) -> object::Result<Closure> {
+/// # async fn publish(endpoint: Endpoint, drv_path: StorePath, object: EndpointId) -> object::Result<Closure> {
 /// let store = Store::memory();
 /// let router = Router::builder(endpoint.clone()).accept(object::ALPN, store.clone()).spawn();
-/// let held = store.add(&directory, &mut Daemon::connect().await?).await?;
+/// let held = store.add(&drv_path, &mut Daemon::connect().await?).await?;
 /// let closure = Closure::from(held.hash());
 /// // Append the record that names `closure`, then:
 /// store.observe(closure, &endpoint, object).await?;

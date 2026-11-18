@@ -219,7 +219,7 @@ impl TryFrom<&[u8]> for Credential {
     ///
     /// # Errors
     ///
-    /// [`Error::Version`] when the bytes declare a version newer than this crate reads, and
+    /// [`Error::Version`] when the bytes declare a version other than the type reads, and
     /// [`Error::Decode`] when they carry a name that breaks the DNS label grammar or an endpoint
     /// id off the ed25519 curve, or differ from the encoding of the credential they decode to.
     fn try_from(bytes: &[u8]) -> Result<Self> {

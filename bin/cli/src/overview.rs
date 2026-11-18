@@ -195,12 +195,8 @@ mod tests {
         )
         .expect("a topology");
         let declaration = Declaration {
-            source: "/nix/store/7dcp118s2w5k5h55n3a8w8vyxyj1yyli-source"
-                .parse()
-                .expect("a store path"),
-            closure: Closure::from(iroh_blobs::Hash::from_bytes([0x0e; 32])),
-            belmont: String::from("github:012-dev/belmont/0123abc").into(),
             topology,
+            builds: BTreeMap::new(),
         };
         let mut declarations = Newest::default();
         declarations.extend([record(0, 0, OPERATOR, declaration)]);

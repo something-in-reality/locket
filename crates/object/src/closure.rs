@@ -33,8 +33,8 @@ impl Format for Metadata {
 /// The closure of a store path in the object store: the hash of the iroh-blobs hash sequence that
 /// holds it, its metadata first and one NAR per path after, in the metadata's order.
 ///
-/// A system's closure is one, and so is the closure of the declaration's directory, a store path
-/// with no references. `server::Store::add` adds one from nix's store, and a record names one.
+/// A system's closure is one, and so is the closure of a system's derivation, its `.drv` file.
+/// `server::Store::add` adds one from nix's store, and a record names one.
 /// `Display` writes the hash's hex, and serde writes the hash.
 ///
 /// # Examples

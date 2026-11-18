@@ -9,7 +9,7 @@ workspace = true
 # The process runs on Linux alone; elsewhere the binary reports where it runs.
 [target.'cfg(target_os = "linux")'.dependencies]
 anyhow.workspace = true
-# The pinned evaluator's calling half, its evaluating half for `evaluate`, and the host input.
+# The host input.
 build.workspace = true
 clap.workspace = true
 # exec's service, on the router.

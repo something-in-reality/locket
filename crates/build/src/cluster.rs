@@ -1,15 +1,14 @@
 //! [`Cluster`]: the cluster a declaration in the store declares, ready to evaluate each host's
 //! system and image with the belmont the declaration pins.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
-use identity::{Id, Name};
+use identity::Name;
 use lock::role::Role;
 use lock::{CLUSTERS, Declaration, Host};
-use nix::{Derivation, Expression, FlakeRef, Output, Platform, System, Tree};
+use nix::{Daemon, Derivation, Expression, FlakeRef, Output, Platform, System, Tree};
 
 use crate::error::Result;
-use crate::evaluation::Evaluation;
 use crate::image::Image;
 use crate::input::Input;
 
@@ -34,18 +33,19 @@ const IMAGE: &str = "config.system.build.image";
 ///
 /// # Examples
 ///
-/// `belmont-nixos evaluate`: each system a builder builds, one line each.
+/// `belmont lock`: each host's system, evaluated to its derivation.
 ///
 /// ```no_run
 /// use build::Cluster;
-/// use identity::{Host, Id, Name};
-/// use nix::{Daemon, StorePath, Tree};
+/// use identity::Name;
+/// use nix::Daemon;
 ///
-/// # async fn evaluate(declaration: StorePath, cluster: Name, builder: Id<Host>) -> build::Result<()> {
+/// # async fn evaluate(cluster: Name) -> build::Result<()> {
 /// let mut daemon = Daemon::connect().await?;
-/// let infra = Tree::query(&mut daemon, &declaration).await?;
-/// for evaluation in Cluster::new(infra, &cluster)?.evaluate(builder).await? {
-///     println!("{evaluation}");
+/// let cluster = Cluster::open(&mut daemon, "infra".as_ref(), &cluster).await?;
+/// for host in cluster.declaration().hosts() {
+///     let derivation = cluster.system(host).await?;
+///     println!("{} {}", host.name(), derivation.drv_path());
 /// }
 /// # Ok(())
 /// # }
@@ -57,13 +57,16 @@ pub struct Cluster {
 }
 
 impl Cluster {
-    /// Opens the declaration of the cluster `name` in `infra`, a declaration's directory in the
-    /// store.
+    /// Adds the infra directory `infra` to the store through `daemon`, as [`lock::directory`]
+    /// reads it, and opens the declaration of the cluster `name` in the store's copy.
     ///
     /// # Errors
     ///
-    /// [`Error::Lock`](crate::Error::Lock) when the declaration fails to open.
-    pub fn new(infra: Tree, name: &Name) -> Result<Cluster> {
+    /// [`Error::Lock`](crate::Error::Lock) when the directory fails to read or the declaration
+    /// fails to open, and [`Error::Nix`](crate::Error::Nix) when the daemon refuses the directory.
+    pub async fn open(daemon: &mut Daemon, infra: &Path, name: &Name) -> Result<Cluster> {
+        let directory = lock::directory(infra)?;
+        let infra = Tree::add(daemon, &directory).await?;
         let declaration = Declaration::open(
             PathBuf::from(infra.store_path())
                 .join(CLUSTERS)
@@ -124,24 +127,6 @@ impl Cluster {
         } else {
             self.generic_image(host.platform()).await
         }
-    }
-
-    /// Evaluates the system of each host `builder` builds for, in the order of the hosts' names.
-    ///
-    /// # Errors
-    ///
-    /// [`Error::Nix`](crate::Error::Nix) when an evaluation fails.
-    pub async fn evaluate(&self, builder: Id<identity::Host>) -> Result<Vec<Evaluation>> {
-        let mut evaluations = Vec::new();
-        for host in self.declaration.hosts() {
-            if self.declaration.builder(host).map(Host::id) == Some(builder) {
-                evaluations.push(Evaluation {
-                    host: host.id(),
-                    derivation: self.system(host).await?,
-                });
-            }
-        }
-        Ok(evaluations)
     }
 
     /// Evaluates `attribute` of the system `input` composes.

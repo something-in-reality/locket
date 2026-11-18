@@ -21,8 +21,7 @@
 //! 11. The builder, on a builder.
 //!
 //! The process runs until systemd stops it or a part fails, when it exits and systemd restarts
-//! it. The hidden subcommands are `switch`, the transient unit converge starts, and `evaluate`,
-//! the evaluating half of `build`'s contract.
+//! it. The hidden subcommand is `switch`, the transient unit converge starts.
 //!
 //! The process runs on Linux, as a NixOS host does; built for another platform, the binary
 //! reports where it runs and exits.

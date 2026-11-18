@@ -79,7 +79,7 @@ impl TryFrom<&[u8]> for Sealed {
     ///
     /// # Errors
     ///
-    /// [`Error::Version`] when the bytes declare a version newer than this crate reads, and
+    /// [`Error::Version`] when the bytes declare a version other than the type reads, and
     /// [`Error::Decode`] when they fail to decode or differ from the encoding of the value they
     /// decode to.
     fn try_from(bytes: &[u8]) -> Result<Self> {

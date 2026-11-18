@@ -1,9 +1,9 @@
 //! build: a declaration in the store becomes each host's system, and a system becomes a disk.
 //!
 //! The chain runs [`lock::Declaration`] → [`Cluster`] → [`nix::Derivation`] → [`nix::System`] or
-//! [`Image`] → [`Disk`], each value made only by the step before it. [`Cluster::new`] opens the
-//! declaration of a cluster in a directory of the store, a [`nix::Tree`], and names belmont by the
-//! declaration's pin.
+//! [`Image`] → [`Disk`], each value made only by the step before it. [`Cluster::open`] adds the
+//! infra directory to the store, a [`nix::Tree`], opens the declaration of a cluster in it, and
+//! names belmont by the declaration's pin.
 //!
 //! nix reads the tree, the pinned belmont, and the host's [`Input`], which Rust resolves and
 //! passes as TOML on standard input. One constant expression applies belmont's `lib.compose` to
@@ -15,10 +15,8 @@
 //! its ESP sits, [`Image::stamp`] copies it with a host's credential into a [`Disk`], and
 //! [`Disk::pack`] writes the disk as GCE imports one.
 //!
-//! The belmont a declaration pins evaluates it. [`Cluster::evaluate`] is that belmont's half: the
-//! [`Evaluation`] of each system a builder builds. [`Evaluator`] is the builder's half: the
-//! pinned `belmont-nixos`, built and run, its lines read back. The `evaluation` contract between
-//! the two is fixed across versions.
+//! `belmont lock` and `belmont build` evaluate through one [`Cluster`], so a system's derivation
+//! is the same whichever of them evaluates it.
 //!
 //! # Examples
 //!
@@ -49,12 +47,10 @@
 
 mod cluster;
 mod error;
-mod evaluation;
 mod image;
 mod input;
 
 pub use cluster::Cluster;
 pub use error::{Error, Result};
-pub use evaluation::{Evaluation, Evaluator};
 pub use image::{Disk, Image};
 pub use input::{Input, Roles};

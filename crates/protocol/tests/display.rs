@@ -4,12 +4,12 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use identity::Name;
 use log::Offset;
-use nix::{StorePath, System};
+use nix::{Derivation, StorePath, System};
 use object::Closure;
-use protocol::{Declaration, Deploy, Roles, Status, Topology};
+use protocol::{Build, Declaration, Deploy, Roles, Status, Topology};
 
 const SYSTEM: &str = "/nix/store/zcc3z2y8968rngbmsmwl6lbcpbwhplmg-nixos-system-dev-3-26.11pre-git";
-const SOURCE: &str = "/nix/store/7dcp118s2w5k5h55n3a8w8vyxyj1yyli-source";
+const DRV: &str = "/nix/store/0lr3b4cs3qb5mq3xd3gk7mhvffkf8p7a-nixos-system-dev-3-26.11pre-git.drv";
 const DEV_3: &str = "fade3997b67c26dd261cd77d56be7d1dd9e3482dcf9cd8bcf968b3a51bd3c7eb";
 const SERVER: &str = "ebaa9f5f7f2559d8cc403adfaecdf7385e66f00746721c8201f4548b3167aa98";
 
@@ -26,7 +26,7 @@ fn name(text: &str) -> Name {
 }
 
 #[test]
-fn declaration_names_its_source_closure_belmont_and_hosts() {
+fn declaration_names_each_hosts_system_and_builder() {
     let roles = Roles {
         log: name("server"),
         object: BTreeSet::from([name("server")]),
@@ -41,18 +41,24 @@ fn declaration_names_its_source_closure_belmont_and_hosts() {
         BTreeSet::new(),
     )
     .expect("a topology");
-    let declaration = Declaration {
-        source: SOURCE.parse().expect("a store path"),
+    let build = |builder: Option<&str>| Build {
+        derivation: Derivation::new(
+            DRV.parse().expect("a store path"),
+            SYSTEM.parse().expect("a store path"),
+        ),
         closure: closure(0x0e),
-        belmont: String::from("github:012-dev/belmont/0123abc").into(),
+        builder: builder.map(name),
+    };
+    let declaration = Declaration {
         topology,
+        builds: BTreeMap::from([
+            (name("server"), build(None)),
+            (name("dev-3"), build(Some("server"))),
+        ]),
     };
     assert_eq!(
         declaration.to_string(),
-        format!(
-            "{SOURCE} as {}, belmont github:012-dev/belmont/0123abc, hosts dev-3 server",
-            "0e".repeat(32)
-        )
+        format!("hosts dev-3: {SYSTEM} by server, server: {SYSTEM} by none")
     );
 }
 

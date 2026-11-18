@@ -4,7 +4,7 @@ use std::path::PathBuf;
 
 use anyhow::{Context as _, Result, bail};
 use identity::Name;
-use nix::{Daemon, Tree};
+use nix::Daemon;
 
 use crate::settings::Settings;
 
@@ -19,13 +19,10 @@ pub(crate) async fn run(settings: &Settings, host: &Name) -> Result<()> {
     let mut daemon = Daemon::connect()
         .await
         .context("connecting to the local nix daemon")?;
-    let directory = lock::directory(&settings.infra)
-        .with_context(|| format!("reading {}", settings.infra.display()))?;
-    let tree = Tree::add(&mut daemon, &directory)
-        .await
-        .context("adding the infra directory to the nix store")?;
     let (name, _) = settings.cluster()?;
-    let cluster = build::Cluster::new(tree, &name).context("run `belmont lock` first")?;
+    let cluster = build::Cluster::open(&mut daemon, &settings.infra, &name)
+        .await
+        .context("run `belmont lock` first")?;
     let declared = cluster.declaration().host(host)?;
     let image = cluster
         .boot_image(declared)
