@@ -75,7 +75,7 @@ impl Configuration {
             process: Process {
                 users: host.users().to_vec(),
                 files: secrets,
-                roles: host.roles().clone(),
+                roles: declaration.topology().roles().held(host.name()).collect(),
             },
             ..Configuration::base(declaration, host.platform())
         }

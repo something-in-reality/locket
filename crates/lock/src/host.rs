@@ -6,7 +6,6 @@ use std::collections::BTreeSet;
 
 use identity::{Id, Name, UserName};
 use nix::Platform;
-use protocol::Role;
 use protocol::process::File;
 use serde::Deserialize;
 
@@ -122,8 +121,8 @@ fn carried<'a>(
     })
 }
 
-/// A NixOS host of the cluster, resolved: its name and id, what it builds for, the roles it holds,
-/// what it builds for under emulation, what its imports compose, and its users.
+/// A NixOS host of the cluster, resolved: its name and id, what it builds for, and under
+/// emulation, what its imports compose, and its users. The roles it holds are the topology's.
 ///
 /// [`Declaration::hosts`](crate::Declaration::hosts) returns every NixOS host.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -131,7 +130,6 @@ pub struct Host {
     pub(crate) name: Name,
     pub(crate) id: Id<identity::Host>,
     pub(crate) platform: Platform,
-    pub(crate) roles: BTreeSet<Role>,
     pub(crate) emulated_systems: BTreeSet<Platform>,
     pub(crate) modules: Vec<String>,
     pub(crate) packages: BTreeSet<String>,
@@ -156,12 +154,6 @@ impl Host {
     #[must_use]
     pub fn platform(&self) -> Platform {
         self.platform
-    }
-
-    /// Returns the roles the host holds.
-    #[must_use]
-    pub fn roles(&self) -> &BTreeSet<Role> {
-        &self.roles
     }
 
     /// Returns the platforms the host builds for under emulation, as a builder: those of the

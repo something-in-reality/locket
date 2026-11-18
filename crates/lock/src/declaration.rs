@@ -313,7 +313,6 @@ impl Manifest {
                 name: name.clone(),
                 id: id(name),
                 platform: declared.architecture.platform(),
-                roles: self.document.roles(name),
                 emulated_systems: self.document.emulated_systems(name),
                 modules,
                 packages,

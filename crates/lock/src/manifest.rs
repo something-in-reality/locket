@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use identity::Name;
 use nix::{FileSystemObject, FlakeRef, Platform};
-use protocol::{Role, Roles};
+use protocol::Roles;
 use serde::Deserialize;
 
 use crate::error::{Error, Result};
@@ -122,12 +122,6 @@ impl Document {
     /// Panics when the declaration holds no such NixOS host.
     pub(crate) fn platform(&self, name: &Name) -> Platform {
         self.nixos.hosts[name].architecture.platform()
-    }
-
-    /// Returns the roles `host` holds.
-    pub(crate) fn roles(&self, host: &Name) -> BTreeSet<Role> {
-        let held = self.roles.iter().filter(|(_, name)| *name == host);
-        held.map(|(role, _)| role).collect()
     }
 
     /// Returns the platforms the builder `builder` builds for under emulation: those of the hosts
@@ -263,6 +257,8 @@ impl Manifest {
 
 #[cfg(test)]
 mod tests {
+    use protocol::Role;
+
     use super::*;
 
     fn parse(text: &str) -> Result<Document> {
@@ -309,14 +305,9 @@ mod tests {
                builder = ["b"]"#,
         ))
         .expect("the declaration");
-        assert_eq!(
-            document.roles(&name("a")),
-            BTreeSet::from([Role::Log, Role::Object])
-        );
-        assert_eq!(
-            document.roles(&name("b")),
-            BTreeSet::from([Role::Object, Role::Builder])
-        );
+        let held = |host| document.roles.held(&name(host)).collect::<Vec<_>>();
+        assert_eq!(held("a"), [Role::Log, Role::Object]);
+        assert_eq!(held("b"), [Role::Object, Role::Builder]);
         for (roles, named) in [
             (
                 r#"log = ["a", "b"]"#,
@@ -347,7 +338,7 @@ mod tests {
     fn host_name_may_begin_with_a_digit() {
         let text = with("log = \"012\"").replacen("[nixos.hosts.a]", "[nixos.hosts.012]", 1);
         let document = parse(&text).expect("the declaration");
-        assert!(document.roles(&name("012")).contains(&Role::Log));
+        assert_eq!(document.roles.log, name("012"));
         assert_eq!(document.platform(&name("012")), Platform::Aarch64Linux);
     }
 

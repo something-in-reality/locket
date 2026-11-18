@@ -599,11 +599,10 @@ async fn hosts_resolve_their_roles_users_and_files() {
     let declaration = open(&fixture()).await.expect("the fixture");
     let server = declaration.host(&name("local-server")).expect("the host");
     let dev = declaration.host(&name("dev-3")).expect("the host");
-    assert_eq!(
-        server.roles(),
-        &BTreeSet::from([Role::Log, Role::Object, Role::Builder])
-    );
-    assert_eq!(dev.roles(), &BTreeSet::from([Role::Object, Role::Builder]));
+    let roles = declaration.topology().roles();
+    let held = |host: &lock::Host| roles.held(host.name()).collect::<Vec<_>>();
+    assert_eq!(held(server), [Role::Log, Role::Object, Role::Builder]);
+    assert_eq!(held(dev), [Role::Object, Role::Builder]);
     for host in [server, dev] {
         assert_eq!(declaration.builder(host), Some(host));
         assert_eq!(host.emulated_systems(), &BTreeSet::new());

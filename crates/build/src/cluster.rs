@@ -163,9 +163,8 @@ impl<'a> Cluster<'a> {
 /// Returns whether `host` boots its own image: whether no running host could build or serve its
 /// first closure.
 fn boots_own_image(declaration: &Declaration, host: &Host) -> bool {
-    let roles = host.roles();
-    roles.contains(&Role::Log)
-        || roles.contains(&Role::Object)
+    let mut held = declaration.topology().roles().held(host.name());
+    held.any(|role| matches!(role, Role::Log | Role::Object))
         || declaration
             .builder(host)
             .is_none_or(|builder| builder.name() == host.name())

@@ -100,6 +100,12 @@ impl Roles {
         let builder = self.builder.iter().map(|host| (Role::Builder, host));
         log.chain(object).chain(builder)
     }
+
+    /// Returns each role `host` holds.
+    pub fn held<'a>(&'a self, host: &'a Name) -> impl Iterator<Item = Role> + 'a {
+        let held = self.iter().filter(move |(_, name)| *name == host);
+        held.map(|(role, _)| role)
+    }
 }
 
 /// The cluster's topology: each host's name and id, and the hosts of each role. Every host a role
@@ -209,17 +215,10 @@ impl Topology {
             return false;
         };
         match topic {
-            Deploy::TOPIC => self.holds(Role::Builder, name),
+            Deploy::TOPIC => self.roles.held(name).any(|role| role == Role::Builder),
             Status::TOPIC | Diagnostic::TOPIC => true,
             _ => false,
         }
-    }
-
-    /// Returns whether the host `name` holds `role`.
-    pub(crate) fn holds(&self, role: Role, name: &Name) -> bool {
-        self.roles
-            .iter()
-            .any(|(held, host)| held == role && host == name)
     }
 
     /// Returns the id of each host that holds `role`.
