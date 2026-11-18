@@ -45,13 +45,14 @@ fn declaration_names_each_hosts_system_and_builder() {
         closure: closure(0x0e),
         builder: builder.map(name),
     };
-    let declaration = Declaration {
+    let declaration = Declaration::new(
         topology,
-        builds: BTreeMap::from([
+        BTreeMap::from([
             (name("server"), build(None)),
             (name("dev-3"), build(Some("server"))),
         ]),
-    };
+    )
+    .expect("a declaration");
     assert_eq!(
         declaration.to_string(),
         format!("hosts dev-3: {SYSTEM} by server, server: {SYSTEM} by none")

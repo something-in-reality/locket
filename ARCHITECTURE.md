@@ -173,7 +173,11 @@ users        = ["dyl"]
 
 - A role held by one host is a string, and a role held by several is a list, so the file states
   each role's cardinality and the types hold it: `log` names one host, `object` names a set, and
-  `builder` names an ordered list.
+  `builder` names an ordered list, each naming a host once. `protocol::Roles::new`,
+  `Topology::new` and `Declaration::new` are the one constructor of each, which serde reads
+  through: a role names a host of the topology, and a build is of a host of the topology by a
+  builder its roles name. That a darwin host holds no role is `lock`'s to hold, since the
+  topology knows no class: `Manifest::lock` refuses a role naming a darwin host.
 - `[cluster] nixpkgs` is the flake reference of the nixpkgs every host builds from, and
   `[cluster] nix-darwin` that of the nix-darwin that composes the darwin hosts, pinned alike. A
   declaration with a darwin host names nix-darwin, and its release follows nixpkgs', which

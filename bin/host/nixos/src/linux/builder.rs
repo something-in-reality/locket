@@ -136,7 +136,7 @@ impl Builder {
             let built = self.build(host, build, installer, &providers, daemon);
             let mut newest = declarations.clone();
             let undeclared = newest.wait_for(|newest| {
-                let builds = newest.as_ref().map(|newest| &newest.payload.builds);
+                let builds = newest.as_ref().map(|newest| newest.payload.builds());
                 !builds.is_some_and(|builds| {
                     let mut declared = builds.values().map(|declared| &declared.derivation);
                     declared.any(|declared| *declared == build.derivation)
@@ -399,10 +399,7 @@ mod tests {
             offset: Offset::from(offset),
             time: "2026-11-01T09:00:00Z".parse().expect("a time"),
             author: key(9).public(),
-            payload: Declaration {
-                topology: topology.clone(),
-                builds,
-            },
+            payload: Declaration::new(topology.clone(), builds).expect("a declaration"),
         };
         let first = declaration(0, BTreeMap::from([(name("slow"), build)]));
         let (declared, declarations) = watch::channel(Some(first));
@@ -510,9 +507,9 @@ mod tests {
             offset: Offset::default(),
             time: "2026-11-01T09:00:00Z".parse().expect("a time"),
             author: process_endpoint.id(),
-            payload: Declaration {
+            payload: Declaration::new(
                 topology,
-                builds: BTreeMap::from([
+                BTreeMap::from([
                     (
                         name("built"),
                         assigned(&succeeds, Closure::from(succeeds_tag.hash())),
@@ -530,7 +527,8 @@ mod tests {
                         assigned(&lacking, Closure::from(iroh_blobs::Hash::new(b"unserved"))),
                     ),
                 ]),
-            },
+            )
+            .expect("a declaration"),
         };
         // The log authorizes the builder only after the builder is made, as a `Declaration`
         // naming it does on a host's first boot.

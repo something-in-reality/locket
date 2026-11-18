@@ -165,7 +165,7 @@ impl Admission {
             declarations
                 .borrow()
                 .as_ref()
-                .is_some_and(|declaration| f(&declaration.payload.topology))
+                .is_some_and(|declaration| f(declaration.payload.topology()))
         })
     }
 }

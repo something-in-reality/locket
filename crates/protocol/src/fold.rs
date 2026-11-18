@@ -120,12 +120,12 @@ impl Deploys {
     /// host tags nothing.
     #[must_use]
     pub fn tags(&self, declaration: &Record<Declaration>, host: Id<Host>) -> BTreeSet<Closure> {
-        let topology = &declaration.payload.topology;
+        let topology = declaration.payload.topology();
         let name = topology.name(&host.into());
         let held: Vec<Role> =
             name.map_or_else(Vec::new, |name| topology.roles().held(name).collect());
         let (object, builder) = (held.contains(&Role::Object), held.contains(&Role::Builder));
-        let builds = &declaration.payload.builds;
+        let builds = declaration.payload.builds();
         let derivations: Vec<Closure> = if object {
             builds.values().map(|build| build.closure).collect()
         } else {

@@ -31,12 +31,17 @@ pub(crate) async fn run(settings: &Settings) -> Result<()> {
             let declaration = declarations.borrow();
             let (deploys, statuses) = (deploys.borrow(), statuses.borrow());
             let rows = declaration.iter().flat_map(|newest| {
-                let builds = &newest.payload.builds;
-                newest.payload.topology.hosts().iter().map(|(name, &host)| {
-                    let system = builds.get(name).map(protocol::Build::system);
-                    let deploy = deploys.get(newest, host);
-                    row(name, host, system, newest.offset, deploy, &statuses)
-                })
+                let builds = newest.payload.builds();
+                newest
+                    .payload
+                    .topology()
+                    .hosts()
+                    .iter()
+                    .map(|(name, &host)| {
+                        let system = builds.get(name).map(protocol::Build::system);
+                        let deploy = deploys.get(newest, host);
+                        row(name, host, system, newest.offset, deploy, &statuses)
+                    })
             });
             std::io::stdout().lock().write_all(table(rows).as_bytes())?;
             Ok(())

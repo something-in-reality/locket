@@ -62,10 +62,8 @@ fn declaration_is_the_known_answer() {
         closure: Closure::from(iroh_blobs::Hash::from_bytes([0x0e; 32])),
         builder: Some(server.clone()),
     };
-    let declaration = Declaration {
-        topology,
-        builds: BTreeMap::from([(server, build)]),
-    };
+    let declaration =
+        Declaration::new(topology, BTreeMap::from([(server, build)])).expect("a declaration");
     let server = string("server");
     known(
         &declaration,
@@ -79,6 +77,68 @@ fn declaration_is_the_known_answer() {
             closure = "0e".repeat(32),
         ),
     );
+}
+
+// A declaration's bytes whose build is of a host the topology lacks, or names a builder its roles
+// lack, fail to decode: serde reads a declaration through `Declaration::new`, which refuses both.
+#[test]
+fn declaration_naming_another_host_fails_to_decode() {
+    let server = name("server");
+    let topology = Topology::new(
+        BTreeMap::from([(server.clone(), SERVER.parse().expect("an id"))]),
+        Roles::new(server.clone(), vec![], vec![server.clone()]).expect("the roles"),
+    )
+    .expect("a topology");
+    let build = |builder: &str| Build {
+        derivation: Derivation::new(
+            DRV.parse().expect("a store path"),
+            SYSTEM.parse().expect("a store path"),
+        ),
+        closure: Closure::from(iroh_blobs::Hash::from_bytes([0x0e; 32])),
+        builder: Some(name(builder)),
+    };
+    let refusal = Declaration::new(
+        topology.clone(),
+        BTreeMap::from([(name("ghost"), build("server"))]),
+    )
+    .expect_err("a build of a host outside the topology");
+    assert_eq!(
+        refusal.to_string(),
+        "expected the build of a host of the topology, found a build of `ghost`"
+    );
+    let refusal = Declaration::new(
+        topology.clone(),
+        BTreeMap::from([(server.clone(), build("nobody"))]),
+    )
+    .expect_err("a builder outside the roles");
+    assert_eq!(
+        refusal.to_string(),
+        "expected the build of `server` to name a builder of the topology, found `nobody`"
+    );
+
+    let bytes = Declaration::new(topology, BTreeMap::from([(server, build("server"))]))
+        .expect("a declaration")
+        .encode();
+    let renamed = |occurrence: usize| {
+        let mut bytes = bytes.clone();
+        let at = bytes
+            .windows(b"server".len())
+            .enumerate()
+            .filter(|(_, window)| *window == b"server")
+            .nth(occurrence)
+            .expect("the name")
+            .0;
+        bytes[at..at + b"server".len()].copy_from_slice(b"sorver");
+        bytes
+    };
+    // The names in order: the host, the log, the builder, the build's host, the build's builder.
+    for occurrence in [3, 4] {
+        let refusal = Declaration::decode(&renamed(occurrence)).expect_err("a broken relation");
+        assert!(
+            matches!(refusal, identity::Error::Decode { .. }),
+            "{refusal}"
+        );
+    }
 }
 
 // Version 2, the host's id, the declaration's offset, then the result: `Ok` and the closure's 32

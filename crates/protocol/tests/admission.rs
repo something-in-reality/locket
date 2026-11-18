@@ -162,10 +162,11 @@ fn declaration(server: Id<Host>, dev: Id<Host>) -> Record<Declaration> {
         offset: Offset::from(3),
         time: "2026-11-18T09:00:00Z".parse().expect("a time"),
         author: SecretKey::from_bytes(&[9; 32]).public(),
-        payload: Declaration {
-            topology: Topology::new(hosts, roles).expect("a topology"),
-            builds: BTreeMap::new(),
-        },
+        payload: Declaration::new(
+            Topology::new(hosts, roles).expect("a topology"),
+            BTreeMap::new(),
+        )
+        .expect("a declaration"),
     }
 }
 

@@ -62,7 +62,7 @@ async fn print<T: Payload + Display>(
                 return;
             }
             let declaration = declarations.borrow();
-            let topology = declaration.as_ref().map(|newest| &newest.payload.topology);
+            let topology = declaration.as_ref().map(|newest| newest.payload.topology());
             let line = line(&record, topology);
             if let Err(error) = writeln!(io::stdout().lock(), "{line}") {
                 *failed = Some(error.kind());

@@ -1,4 +1,4 @@
-//! The crate's error: roles and a managed file's path that fail to parse.
+//! The crate's error: roles, a declaration's builds and a managed file's path that fail to parse.
 
 use identity::Name;
 
@@ -33,6 +33,20 @@ pub enum Error {
         /// The role.
         role: Role,
         /// The name it gives twice.
+        found: Name,
+    },
+    /// A declaration names the build of a host its topology lacks.
+    #[error("expected the build of a host of the topology, found a build of `{found}`")]
+    Build {
+        /// The host the build is for.
+        found: Name,
+    },
+    /// A declaration's build names a builder its topology's roles lack.
+    #[error("expected the build of `{host}` to name a builder of the topology, found `{found}`")]
+    Builder {
+        /// The host the build is for.
+        host: Name,
+        /// The builder it names.
         found: Name,
     },
 }

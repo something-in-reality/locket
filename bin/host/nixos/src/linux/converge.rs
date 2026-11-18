@@ -146,7 +146,7 @@ impl Converge {
         let Some(declaration) = declarations.borrow().clone() else {
             return Ok(());
         };
-        let topology = &declaration.payload.topology;
+        let topology = declaration.payload.topology();
         if topology.name(&EndpointId::from(self.host)).is_none() {
             return Ok(());
         }

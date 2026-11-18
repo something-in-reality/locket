@@ -214,10 +214,7 @@ pub(crate) async fn run(
         .spawn();
     let object_hosts = reachable(&cluster).await.context("nothing was appended")?;
     let closures: BTreeSet<Closure> = builds.values().map(|build| build.closure).collect();
-    let record = Declaration {
-        topology: declaration.topology().clone(),
-        builds,
-    };
+    let record = Declaration::new(declaration.topology().clone(), builds)?;
     let planned = newest.as_ref().map(|newest| newest.offset);
     let mut writer = log.writer().after(planned);
     let belmont = protocol::version();
@@ -310,7 +307,7 @@ fn plan(
 ) -> Vec<(Name, Change, System)> {
     let held = |host: &Name| {
         newest
-            .and_then(|newest| newest.builds.get(host))
+            .and_then(|newest| newest.builds().get(host))
             .map(Build::system)
     };
     let mut plan: Vec<_> = declared
@@ -326,7 +323,7 @@ fn plan(
         .collect();
     let removed = newest
         .into_iter()
-        .flat_map(|newest| &newest.builds)
+        .flat_map(|newest| newest.builds())
         .filter(|(host, _)| !declared.contains_key(*host))
         .map(|(host, build)| (host.clone(), Change::Removed, build.system()));
     plan.extend(removed);
@@ -820,6 +817,7 @@ mod tests {
 
     const A: &str = "493b2d3b6138015f623f49d18125ff29d7c4bf9a16ed8ddf1277e75ef7a28716";
     const B: &str = "330e4b32bb0bed5b85fc62cf0ab5ef03b0d9c8b5ca02510d1913a248d0cca3fa";
+    const OLD: &str = "6a35dfdf21c63fe1292e01d2ac3ddc9174b6f7a456bead63d2c4f848189c6d4b";
     const PROCESS: &str = "6a35dfdf21c63fe1292e01d2ac3ddc9174b6f7a456bead63d2c4f848189c6d4b";
 
     fn name(text: &str) -> Name {
@@ -859,11 +857,15 @@ mod tests {
             })
             .collect();
         let topology = protocol::Topology::new(
-            BTreeMap::from([(name("a"), id(A)), (name("b"), id(B))]),
+            BTreeMap::from([
+                (name("a"), id(A)),
+                (name("b"), id(B)),
+                (name("old"), id(OLD)),
+            ]),
             protocol::Roles::new(name("a"), vec![name("a")], vec![name("a")]).expect("the roles"),
         )
         .expect("a topology");
-        Declaration { topology, builds }
+        Declaration::new(topology, builds).expect("a declaration")
     }
 
     /// Returns the plan of `declared` against `newest` as `apply` prints it.

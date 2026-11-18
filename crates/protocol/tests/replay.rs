@@ -306,7 +306,7 @@ fn hosts_replay_to_the_known_answer() {
     let offset = |record: Option<&Record<_>>| record.map(|record| u64::from(record.offset));
     let hosts: Vec<_> = declaration
         .payload
-        .topology
+        .topology()
         .hosts()
         .iter()
         .map(|(name, &host)| {
@@ -358,7 +358,7 @@ fn topology_replays_to_the_known_answer() {
     let answers = &replay.decisions.topology;
     let declaration = folds.declaration.as_ref().expect("a declaration");
     assert_eq!(u64::from(declaration.offset), 11);
-    let topology = &declaration.payload.topology;
+    let topology = declaration.payload.topology();
     let hosts: BTreeSet<EndpointId> = topology.hosts().values().copied().map(Into::into).collect();
     assert_eq!(hosts, answers.hosts);
     for host in &hosts {
