@@ -19,7 +19,7 @@ const SYSTEM: &str = "/nix/store/zcc3z2y8968rngbmsmwl6lbcpbwhplmg-nixos-system-d
 const DRV: &str = "/nix/store/0lr3b4cs3qb5mq3xd3gk7mhvffkf8p7a-nixos-system-dev-3-26.11pre-git.drv";
 
 /// The id of host `server`.
-const SERVER: &str = "ebaa9f5f7f2559d8cc403adfaecdf7385e66f00746721c8201f4548b3167aa98";
+const SERVER: &str = "6a35dfdf21c63fe1292e01d2ac3ddc9174b6f7a456bead63d2c4f848189c6d4b";
 
 /// Returns `text` as postcard writes a string: its length, then its bytes.
 fn string(text: &str) -> String {
@@ -88,7 +88,7 @@ fn declaration_is_the_known_answer() {
 // bytes, or `Err` and its reason.
 #[test]
 fn deploy_is_the_known_answer() {
-    let host = "fade3997b67c26dd261cd77d56be7d1dd9e3482dcf9cd8bcf968b3a51bd3c7eb";
+    let host = "493b2d3b6138015f623f49d18125ff29d7c4bf9a16ed8ddf1277e75ef7a28716";
     let built = Deploy {
         host: host.parse().expect("an id"),
         declaration: Offset::from(300),

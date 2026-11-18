@@ -123,7 +123,7 @@ impl Roles {
 /// use log::Payload as _;
 /// use protocol::{Deploy, Roles, Topology};
 ///
-/// let server = "ebaa9f5f7f2559d8cc403adfaecdf7385e66f00746721c8201f4548b3167aa98".parse()?;
+/// let server = "6a35dfdf21c63fe1292e01d2ac3ddc9174b6f7a456bead63d2c4f848189c6d4b".parse()?;
 /// let roles = Roles {
 ///     log: "server".parse()?,
 ///     object: BTreeSet::from(["server".parse()?]),
@@ -234,7 +234,7 @@ impl Topology {
 mod tests {
     use super::*;
 
-    const SERVER: &str = "ebaa9f5f7f2559d8cc403adfaecdf7385e66f00746721c8201f4548b3167aa98";
+    const SERVER: &str = "6a35dfdf21c63fe1292e01d2ac3ddc9174b6f7a456bead63d2c4f848189c6d4b";
 
     fn name(text: &str) -> Name {
         text.parse().expect("a name")

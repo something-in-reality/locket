@@ -80,11 +80,30 @@ impl Parent for Cluster {
     const CONTEXT: &'static str = "belmont 2026-10-01 host seed";
 }
 
-mod private {
-    /// The supertrait that restricts [`Level`](super::Level) to this crate's three levels.
-    pub trait Sealed {}
+/// The supertrait that restricts [`Level`] to this crate's three levels, and names the BLAKE3
+/// `derive_key` contexts of each level's keys, so the keys of a seed are a function of its level
+/// and its bytes.
+pub(crate) mod private {
+    /// The sealed supertrait of [`Level`](super::Level), with each level's key contexts.
+    pub trait Sealed {
+        /// The context of a seed's ed25519 endpoint key.
+        const ENDPOINT_KEY: &'static str;
+        /// The context of a seed's 64-byte AES-256-SIV sealing key.
+        const SEALING_KEY: &'static str;
+    }
 
-    impl Sealed for super::Root {}
-    impl Sealed for super::Cluster {}
-    impl Sealed for super::Host {}
+    impl Sealed for super::Root {
+        const ENDPOINT_KEY: &'static str = "belmont 2026-10-01 endpoint key";
+        const SEALING_KEY: &'static str = "belmont 2026-10-01 sealing key";
+    }
+
+    impl Sealed for super::Cluster {
+        const ENDPOINT_KEY: &'static str = "belmont 2026-11-19 cluster endpoint key";
+        const SEALING_KEY: &'static str = "belmont 2026-11-19 cluster sealing key";
+    }
+
+    impl Sealed for super::Host {
+        const ENDPOINT_KEY: &'static str = "belmont 2026-11-19 host endpoint key";
+        const SEALING_KEY: &'static str = "belmont 2026-11-19 host sealing key";
+    }
 }

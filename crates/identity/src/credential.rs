@@ -285,8 +285,8 @@ mod tests {
         017ff809cce0b0cfcb2ebd5f94d649e73813d45917df89ca7d3d394cc407d4a0\
         03646576\
         056465762d33\
-        5f2d4837badfea62cebd55a4acdf3707868e8f20c058dbcf44707a0d3366c3ae\
-        ea89a47ef73552e5389fee4424ca365eea48300a302ce1234beaa2c29a9e7596";
+        208de09e6948c8f7d7bfe39eec074c41ccb4e248aead2e7b68c5a4923bb4d80b\
+        9f0d2e549fc723b164b3c05c01a596407725b4ba9090fed7e96c1650be296f93";
 
     // The relay `https://relay.example.org/` as version 3 ends with it: present, its length, its
     // text.

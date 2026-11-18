@@ -62,7 +62,8 @@ once, where it is written.
 - Seeds form one hierarchy, `Seed<Root>` → `Seed<Cluster>` → `Seed<Host>`, each a BLAKE3
   derivation of its parent by name. Every seed has one id, `Id<L>`: the public half of its ed25519
   endpoint key, typed by level. `Seed::child` is the only derivation; no key is derived from a
-  string.
+  string. Each key derives under a context of its seed's level, so equal bytes read at another
+  level hold other keys: a host's seed read as a root opens nothing sealed to the host.
 - A seed's bytes leave `identity` only inside a credential or a newly created root seed file.
   A host holds its own seed. The root seed stays with whoever runs `belmont`.
 - A host has one endpoint, iroh's standard: its process binds it under the key its seed derives

@@ -1,6 +1,6 @@
 //! [`Seed`]: 32 secret bytes at one level of the hierarchy, and every key derived from them. A
 //! seed derives its children by name, one ed25519 endpoint key and one AES-256-SIV sealing key,
-//! each under its own BLAKE3 `derive_key` context.
+//! each under a BLAKE3 `derive_key` context of its level.
 
 use std::fmt;
 use std::io::Write as _;
@@ -17,18 +17,13 @@ use crate::level::{Cluster, Level, Parent, Root};
 use crate::name::Name;
 use crate::sealed::Sealed;
 
-/// The BLAKE3 `derive_key` context of a seed's ed25519 endpoint key.
-const ENDPOINT_KEY: &str = "belmont 2026-10-01 endpoint key";
-
-/// The BLAKE3 `derive_key` context of a seed's 64-byte AES-256-SIV sealing key.
-const SEALING_KEY: &str = "belmont 2026-10-01 sealing key";
-
 /// 32 secret bytes at level `L` of the hierarchy, zeroized on drop.
 ///
 /// Every persistent key in a cluster derives from one `Seed<Root>` through BLAKE3's
 /// `derive_key`. A seed derives the seeds of the next level by [`Name`] ([`Seed::child`]), one
 /// ed25519 endpoint key ([`Seed::endpoint_key`]) and its public half ([`Seed::id`]), and one
-/// AES-256-SIV key, which [`Seed::seal`] and [`Seed::open`] use. The cluster seed's endpoint key
+/// AES-256-SIV key, which [`Seed::seal`] and [`Seed::open`] use. Each key derives under a context
+/// of the seed's level, so equal bytes at two levels hold distinct keys. The cluster seed's endpoint key
 /// signs the endpoint id of each `belmont` process ([`Seed::sign`]). Derivation runs one way:
 /// computing a seed from its children or its keys is infeasible.
 ///
@@ -92,7 +87,7 @@ impl<L: Level> Seed<L> {
     /// ```
     #[must_use]
     pub fn endpoint_key(&self) -> SecretKey {
-        SecretKey::from_bytes(&derive(ENDPOINT_KEY, &[self.bytes.as_slice()]))
+        SecretKey::from_bytes(&derive(L::ENDPOINT_KEY, &[self.bytes.as_slice()]))
     }
 
     /// Returns this seed's id: the public half of [`Seed::endpoint_key`].
@@ -173,7 +168,7 @@ impl<L: Level> Seed<L> {
 
     /// Returns this seed's 64-byte AES-256-SIV key.
     fn sealing_key(&self) -> Zeroizing<[u8; 64]> {
-        derive(SEALING_KEY, &[self.bytes.as_slice()])
+        derive(L::SEALING_KEY, &[self.bytes.as_slice()])
     }
 }
 
@@ -377,18 +372,19 @@ mod tests {
     }
 
     // The vector is computed with independent BLAKE3 and Ed25519 implementations (Python's
-    // `blake3` and `cryptography`). It pins the two level contexts and the endpoint key context.
+    // `blake3` and `cryptography`). It pins the two child contexts and the cluster's and host's
+    // endpoint key contexts.
     #[test]
     fn derivation_matches_the_known_answer() {
         let cluster = fixture::known_root().child(&name("dev"));
         let host = cluster.child(&name("dev-3"));
         assert_eq!(
             cluster.id().to_string(),
-            "5f2d4837badfea62cebd55a4acdf3707868e8f20c058dbcf44707a0d3366c3ae"
+            "208de09e6948c8f7d7bfe39eec074c41ccb4e248aead2e7b68c5a4923bb4d80b"
         );
         assert_eq!(
             host.id().to_string(),
-            "fade3997b67c26dd261cd77d56be7d1dd9e3482dcf9cd8bcf968b3a51bd3c7eb"
+            "493b2d3b6138015f623f49d18125ff29d7c4bf9a16ed8ddf1277e75ef7a28716"
         );
     }
 
@@ -443,6 +439,24 @@ mod tests {
             Seed::<Root>::load(&path).expect("the seed").id(),
             created.id()
         );
+    }
+
+    // A host's seed bytes read as a root seed hold the root's keys: they open nothing sealed to
+    // the host, and bind another endpoint.
+    #[test]
+    fn host_seed_read_as_a_root_opens_nothing_of_the_hosts() {
+        let host = fixture::known_root()
+            .child(&name("dev"))
+            .child(&name("dev-3"));
+        let aad: &[&[u8]] = &[b"users/dyl/.netrc.secret", b"/home/dyl/.netrc"];
+        let sealed = host.seal(aad, b"hunter2");
+
+        let dir = tempfile::tempdir().expect("a temporary directory");
+        let path = dir.path().join("root.seed");
+        std::fs::write(&path, hex::encode(host.as_bytes())).expect("writing the seed file");
+        let as_root = Seed::<Root>::load(&path).expect("32 bytes in hex");
+        assert!(matches!(as_root.open(aad, &sealed), Err(Error::Open)));
+        assert_ne!(EndpointId::from(as_root.id()), EndpointId::from(host.id()));
     }
 
     #[test]
