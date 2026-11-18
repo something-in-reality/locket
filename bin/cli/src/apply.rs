@@ -692,6 +692,10 @@ mod tests {
         }
 
         /// Runs `nix-store` on this store with `arguments`, and returns the store paths it prints.
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "the test queries its own store with nix's tools"
+        )]
         async fn query(&self, arguments: &[&str]) -> BTreeSet<StorePath> {
             lines(
                 Command::new("nix-store")
@@ -739,6 +743,10 @@ mod tests {
     // requisites of the host's derivation, and holds no path of the other host's platform.
     #[tokio::test(flavor = "multi_thread")]
     #[ignore = "needs this machine's nix daemon to build"]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the test instantiates and lists paths in its own stores with nix's tools"
+    )]
     async fn published_closure_is_the_derivations_requisites() {
         let mut evaluated = TestStore::new().await;
         let instantiate = |attribute: &str| {

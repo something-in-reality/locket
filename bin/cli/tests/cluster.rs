@@ -15,6 +15,11 @@
 //! `<guest>/disk.raw` and `<guest>/serial.log`. Each guest's serial console is also a socket,
 //! `<guest>/serial.sock`, with a root shell (the test's `console` setting).
 
+#![expect(
+    clippy::disallowed_methods,
+    reason = "the test drives belmont, nix and QEMU as the cluster's operator does"
+)]
+
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::fs::{File, Permissions};

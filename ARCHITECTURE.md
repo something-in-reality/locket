@@ -253,7 +253,8 @@ users        = ["dyl"]
 - `nix` speaks to nix in two ways. `nix::Daemon` speaks nix's worker protocol to the daemon that
   holds the store, and every store operation goes through it. The `nix` command runs evaluation
   and resolves pins, in `belmont` alone. A host speaks only to its daemon, and its switch sets the
-  system profile with `nix-env`, as `nixos-rebuild` does.
+  system profile through `nix::Profile::set`, which runs `nix-env`, as `nixos-rebuild` does: of
+  nix's programs a host needs `nix-env` and no other.
 
 ## Closures and the blob store
 
@@ -537,8 +538,10 @@ nix/                 the workspace's flake module, lib.compose, the NixOS module
   crate of the workspace, so `object` knows no nix and `nix` knows no iroh; `closure` is where
   the two meet, below `protocol`, whose records name a closure, and outside `build`, which
   `belmont-nixos` leaves out. `exec` and `belmont-nixos` depend on neither `lock` nor `build`.
-- A boundary to an external tool lives inside its only consumer: nix's daemon and command inside
-  `nix`, sealing inside `identity`.
+- An external tool has one owner. Only `nix` spawns a program of nix's or opens its daemon's
+  socket. Only `identity` touches a seed and seals. Only `belmont-nixos` speaks to systemd: its
+  credentials directory and state directory, `sd_notify`, `systemctl`, `systemd-run` and
+  `journalctl`. `exec` spawns the programs a request runs.
 - The flake has one module, which builds the workspace with crane: the packages `belmont` and
   `belmont-nixos`, the checks, the dev shell and the formatter. No crate holds nix.
 

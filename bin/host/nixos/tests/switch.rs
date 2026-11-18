@@ -4,6 +4,10 @@
 //! link to a fake system.
 
 #![cfg(target_os = "linux")]
+#![expect(
+    clippy::disallowed_methods,
+    reason = "the test runs belmont-nixos, and prepares its profile and systems with nix's tools"
+)]
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};

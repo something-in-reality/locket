@@ -295,6 +295,10 @@ mod tests {
         }
 
         /// Instantiates a derivation named `name` whose builder runs `script`.
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "the test instantiates a derivation in its own store with nix's tools"
+        )]
         async fn derivation(&self, name: &str, script: &str) -> Derivation<System> {
             let expression = format!(
                 r#"derivation {{ name = "{name}"; system = "{}-linux"; builder = "/bin/sh"; args = [ "-c" "{script}" ]; }}"#,

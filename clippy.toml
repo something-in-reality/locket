@@ -1,0 +1,17 @@
+# One owner per external tool: a process is spawned only at the sites listed here. Each carries
+# `#[expect(clippy::disallowed_methods)]` with its reason, and a spawn anywhere else fails
+# `cargo clippy`, which `nix flake check` runs with warnings denied.
+#
+#   crates/nix                           `nix` (command), `nix daemon --stdio` (Daemon::spawn),
+#                                        `nix-env` (Profile::set): every process of nix's
+#   crates/exec/src/server/user.rs       `runuser`, and the program a request runs as its user
+#   bin/host/nixos/src/linux/switch.rs   `sync`, `switch-to-configuration`, `systemctl`
+#   bin/host/nixos/src/linux/converge.rs `systemd-run`
+#   bin/host/nixos/src/linux/journal.rs  `journalctl`
+#
+# A test spawns the program it drives or prepares a fixture with: `belmont`, `belmont-nixos`,
+# `shpool`, `systemd-cat`, QEMU, and nix's own tools on a test store.
+disallowed-methods = [
+  { path = "std::process::Command::new", reason = "a process is spawned by the one owner of its tool, listed in clippy.toml" },
+  { path = "tokio::process::Command::new", reason = "a process is spawned by the one owner of its tool, listed in clippy.toml" },
+]

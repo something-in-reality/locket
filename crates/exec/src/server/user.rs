@@ -29,6 +29,10 @@ const PASSWD_VARIABLES: [&str; 3] = ["HOME", "USER", "LOGNAME"];
 ///
 /// [`Error::Program`] when `runuser` is absent from the server's PATH, and [`Error::Switch`] when
 /// the server runs as another user than root and `user`.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "exec runs a request's program as its user, itself or through runuser"
+)]
 pub(crate) fn as_user(user: &str, program: &Path) -> Result<Command> {
     if rustix::process::geteuid().is_root() {
         let runuser = which::which("runuser").map_err(|source| Error::Program {

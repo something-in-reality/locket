@@ -74,6 +74,10 @@ impl Journal {
     /// `journalctl` failing to start or ending, an entry it writes failing to parse, an append
     /// failing other than by a refusal, the declaration fold ending, and the cursor failing to
     /// save.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the host binary alone speaks to systemd, and the forwarder follows journalctl"
+    )]
     pub(crate) async fn run(mut self, mut declarations: Declarations) -> Result<Infallible> {
         let mut command = Command::new("journalctl");
         command
@@ -316,6 +320,10 @@ mod tests {
     }
 
     /// Writes `messages` to the journal under the identifier `identifier`.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the test writes journal entries with systemd-cat"
+    )]
     async fn write(identifier: &str, messages: &[&str]) {
         let mut cat = Command::new("systemd-cat")
             .args(["--identifier", identifier])
