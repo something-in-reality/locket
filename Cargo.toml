@@ -9,6 +9,7 @@ members = [
 [workspace.package]
 edition = "2024"
 version = "0.48.0"
+license = "MIT OR Apache-2.0"
 
 # The name crane gives the virtual workspace's builds, the dependency-only build among them.
 [workspace.metadata.crane]
