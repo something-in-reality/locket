@@ -78,8 +78,8 @@ impl Host {
     }
 
     /// Adds a system named `name` to the store, whose `switch-to-configuration` records its call,
-    /// whether a trial was recorded, and ends with the shell commands `exit`, and returns its
-    /// store path.
+    /// whether a trial was recorded, and the trial as it stood, and ends with the shell commands
+    /// `exit`, and returns its store path.
     fn system_exiting(&self, name: &str, exit: &str) -> PathBuf {
         let system = self.path(&format!("systems/{name}"));
         fs_err::create_dir_all(system.join("bin")).expect("a directory");
@@ -87,8 +87,9 @@ impl Host {
         script(
             &system.join("bin/switch-to-configuration"),
             &format!(
-                "trial=$(test -e \"$STATE_DIRECTORY/trial\" && echo trial)\n\
+                "trial=$(cp \"$STATE_DIRECTORY/trial\" {} 2> /dev/null && echo trial)\n\
                  echo \"{name} $* $NIXOS_INSTALL_BOOTLOADER $trial\" >> {}\n{exit}",
+                self.path(&format!("read-by-{name}")).display(),
                 self.path("calls").display()
             ),
         );
@@ -147,10 +148,19 @@ impl Host {
 
     /// Returns the `Status` the trial left, if any.
     fn trial(&self) -> Option<Status> {
-        let path = self.path("state/trial");
-        path.exists()
-            .then(|| Status::decode(&fs_err::read(path).expect("the status")).expect("a status"))
+        status(&self.path("state/trial"))
     }
+
+    /// Returns the trial as the system `name`'s last `switch-to-configuration` read it, if any.
+    fn read_by(&self, name: &str) -> Option<Status> {
+        status(&self.path(&format!("read-by-{name}")))
+    }
+}
+
+/// Returns the `Status` the file at `path` holds, if it exists.
+fn status(path: &Path) -> Option<Status> {
+    path.exists()
+        .then(|| Status::decode(&fs_err::read(path).expect("the status")).expect("a status"))
 }
 
 /// Writes an executable shell script of `body` at `path`.
@@ -182,7 +192,8 @@ fn confirmed_switch_commits_the_new_system() {
 }
 
 // A switch whose activation fails activates the system that was running, leaves the profile
-// alone, and records the failure for the restarted host process to report.
+// alone, and records the failure for the restarted host process to report. The failure is
+// recorded by the time the way back's activation runs, which starts the process that reads it.
 #[test]
 #[ignore = "needs this machine's nix daemon to set a profile"]
 fn failed_switch_returns_to_the_running_system() {
@@ -194,8 +205,9 @@ fn failed_switch_returns_to_the_running_system() {
     assert_eq!(host.generations(), 1);
     let failure = host.trial().expect("a failure");
     assert_eq!(failure.system.to_string(), new.display().to_string());
-    let reason = failure.result.expect_err("a failed switch");
+    let reason = failure.result.clone().expect_err("a failed switch");
     assert!(reason.contains("switch-to-configuration"), "{reason}");
+    assert_eq!(host.read_by("old"), Some(failure));
     assert_eq!(
         host.calls(),
         [
@@ -284,7 +296,7 @@ fn failed_commit_returns_to_the_running_system() {
             "new test 0 trial",
             "systemctl reload-or-restart belmont.service",
             "new boot 0 ",
-            "old test 0 ",
+            "old test 0 trial",
             "systemctl reload-or-restart belmont.service"
         ]
     );

@@ -10,9 +10,10 @@
 //! while it runs the system, which is the confirmation. Confirmed, it sets the system profile with
 //! `nix-env --set` and installs the boot entry with `switch-to-configuration boot`, as
 //! `nixos-rebuild switch` does. Failed, unconfirmed, or confirmed and then failing to commit, it
-//! activates the system that was running by its store path, records the failure in place of the
-//! trial, with the failure of that activation when it fails too, and reloads `belmont.service`,
-//! whose process appends the failure. A reboot during a trial boots the system profile, which still
+//! records the failure in place of the trial, activates the system that was running by its store
+//! path, records the failure of that activation too when it fails, and reloads `belmont.service`,
+//! whose process appends the failure. The failure is recorded before the way back, whose
+//! activation may start the process that reads it. A reboot during a trial boots the system profile, which still
 //! names the system that was running, and that process appends the failure as well.
 
 use std::io::Write as _;
@@ -64,8 +65,8 @@ pub(crate) struct Switch {
 }
 
 impl Switch {
-    /// Tries the system, and commits it once confirmed; when either fails, activates the system
-    /// that was running, records the failure in `$STATE_DIRECTORY` and reloads the host process.
+    /// Tries the system, and commits it once confirmed; when either fails, records the failure
+    /// in `$STATE_DIRECTORY`, activates the system that was running and reloads the host process.
     ///
     /// # Errors
     ///
@@ -94,13 +95,14 @@ impl Switch {
             return Ok(());
         };
         warn!(%system, error = format!("{error:#}"), "switching back");
+        record(&trial, &failed(&system, &format!("{error:#}")))?;
         if let Err(back) = activate(&running, "test").await {
             error = error.context(format!(
                 "switching back to {} failed: {back:#}",
                 running.display()
             ));
+            record(&trial, &failed(&system, &format!("{error:#}")))?;
         }
-        record(&trial, &failed(&system, &format!("{error:#}")))?;
         if let Err(reload) = reload().await {
             warn!(error = format!("{reload:#}"), "reloading the host process");
         }
