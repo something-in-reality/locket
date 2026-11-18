@@ -36,9 +36,9 @@ use install::Installer;
 /// The fold of the `declaration` topic to its newest record.
 type Declarations = tokio::sync::watch::Receiver<Option<Record<Declaration>>>;
 
-/// The directory the host's secrets are opened into, which `lib.compose` links each destination
-/// into.
-const SECRETS: &str = "/run/belmont/secrets";
+/// The link to the directory the host's secrets are opened into, which `lib.compose` links each
+/// destination through.
+const SECRETS: &str = "/run/belmont-secrets";
 
 /// The directory exec finds each user's shpool socket in, as exec's NixOS module places it.
 const SHPOOL: &str = "/run/shpool";

@@ -4,7 +4,7 @@
 # renders, which the module renders as TOML for `serve --config`. The process binds the host's one endpoint
 # under the key its credential's seed derives, from /boot/belmont, which systemd hands it as the
 # credential `belmont`. It keeps its state in the unit's state directory, /var/lib/belmont, and
-# opens the host's secrets into its runtime directory, /run/belmont, kept across a restart. The
+# opens the host's secrets below /run/belmont-secrets.d, outside the unit's lifetime. The
 # unit is of `Type=notify`: the process notifies systemd once it serves. boot-complete.target
 # requires the unit, so a boot whose process fails to serve is not blessed. A process that fails
 # five times in five minutes reboots the host, and after an entry's three boots systemd-boot boots
@@ -60,8 +60,6 @@ in
         Type = "notify";
         ExecStart = "${pkgs.belmont-nixos}/bin/belmont-nixos serve --config ${toml.generate "belmont.toml" cfg.input}";
         StateDirectory = "belmont";
-        RuntimeDirectory = "belmont";
-        RuntimeDirectoryPreserve = "restart";
         LoadCredential = "belmont:/boot/belmont";
         Restart = "on-failure";
         RestartSec = "5s";

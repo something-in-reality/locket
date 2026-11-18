@@ -47,8 +47,8 @@ let
 
   # A placed file's tmpfiles rules: a `d` rule for each directory on the way to it, owned as the
   # file is, and an `L+` rule linking it to its store copy, or for a sealed copy, to the copy the
-  # host's process opens at the destination below /run/belmont/secrets. One directory stated by
-  # two files must state one mode and owner.
+  # host's process opens at the destination below the link /run/belmont-secrets. One directory
+  # stated by two files must state one mode and owner.
   rules =
     file:
     lib.listToAttrs (
@@ -67,7 +67,7 @@ let
       ${file.destination}."L+".argument = "${source file.source}";
     }
     // lib.optionalAttrs (file ? copy) {
-      ${file.destination}."L+".argument = "/run/belmont/secrets${file.destination}";
+      ${file.destination}."L+".argument = "/run/belmont-secrets${file.destination}";
     };
 
   # The input's fields as NixOS options.

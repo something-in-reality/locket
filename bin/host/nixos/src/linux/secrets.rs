@@ -1,7 +1,8 @@
 //! The host's secrets: each sealed copy the host input places, opened with the host's seed into a
-//! directory on a tmpfs. Each opened copy sits at its destination below the directory, owned by
-//! the file's owner and group and readable by its owner alone; `lib.compose` links the destination
-//! to it.
+//! new directory on a tmpfs, which one link then names, as agenix and sops-nix swap theirs. Each
+//! opened copy sits at its destination below the directory, owned by the file's owner and group
+//! and readable by its owner alone; `lib.compose` links the destination to it through the link,
+//! so every destination names an opened copy while the process restarts and opens them again.
 
 use std::fs::Permissions;
 use std::io::Write as _;
@@ -15,17 +16,21 @@ use lock::placement::{Content, File};
 /// The mode of an opened copy: read by its owner.
 const MODE: u32 = 0o400;
 
-/// Opens each sealed copy among `files` with `seed` into `directory`, which is emptied first.
+/// Opens each sealed copy among `files` with `seed` into a new directory below `<link>.d`, points
+/// `link` at it, and removes every other directory there.
 ///
 /// # Errors
 ///
-/// A copy that fails to open, an owner or group the host lacks, and the directory failing to
-/// write.
-pub(crate) fn open(files: &[File], seed: &Seed<Host>, directory: &Path) -> Result<()> {
-    if directory.exists() {
-        fs_err::remove_dir_all(directory)?;
-    }
-    fs_err::create_dir_all(directory)?;
+/// A copy that fails to open, an owner or group the host lacks, and the directories or the link
+/// failing to write.
+pub(crate) fn open(files: &[File], seed: &Seed<Host>, link: &Path) -> Result<()> {
+    let generations = link.with_extension("d");
+    fs_err::create_dir_all(&generations)?;
+    let directory = tempfile::Builder::new()
+        .permissions(Permissions::from_mode(0o755))
+        .tempdir_in(&generations)?
+        .keep();
+    let directory = directory.as_path();
     for file in files {
         let Content::Copy(copy) = &file.content else {
             continue;
@@ -51,6 +56,18 @@ pub(crate) fn open(files: &[File], seed: &Seed<Host>, directory: &Path) -> Resul
         opened
             .persist(&path)
             .with_context(|| format!("writing {}", path.display()))?;
+    }
+    let swapped = generations.join(".link");
+    if swapped.exists() {
+        fs_err::remove_file(&swapped)?;
+    }
+    fs_err::os::unix::fs::symlink(directory, &swapped)?;
+    fs_err::rename(&swapped, link)?;
+    for entry in fs_err::read_dir(&generations)? {
+        let entry = entry?;
+        if entry.path() != directory {
+            fs_err::remove_dir_all(entry.path())?;
+        }
     }
     Ok(())
 }
