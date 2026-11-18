@@ -199,7 +199,7 @@ impl ProtocolHandler for Server {
             connection.close(1u32.into(), reason.as_bytes());
             return Ok(());
         }
-        while let Some(message) = irpc_iroh::read_request::<Protocol>(&connection).await? {
+        while let Some(message) = irpc::rpc::read_request::<Protocol>(&connection).await? {
             tokio::spawn(self.clone().handle(message));
         }
         Ok(())

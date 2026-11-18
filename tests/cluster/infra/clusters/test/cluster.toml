@@ -13,5 +13,5 @@ object  = ["a"]
 builder = ["a"]
 
 [nixos.hosts]
-a = { location = "metal", architecture = "x86_64", features = ["vm", "curl"], settings = ["console"], users = ["tester"] }
-b = { location = "metal", architecture = "x86_64", features = ["vm", "curl"], settings = ["console"], users = ["tester"] }
+a = { location = "metal", architecture = "x86_64", features = ["vm"], settings = ["console"], users = ["tester"] }
+b = { location = "metal", architecture = "x86_64", features = ["vm"], settings = ["console"], users = ["tester"] }

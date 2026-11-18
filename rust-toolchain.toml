@@ -1,8 +1,6 @@
 # The workspace's one toolchain spelling: rustup reads it directly, and
 # toolchain.nix builds the nix toolchain from it (`fromRustupToolchainFile`),
-# so a shell user and a nix build compile with the same rustc. The pin is
-# exact: a version bump is its own deliberate change. `wasm32-wasip3` is the
-# target apps compile to.
+# so a shell user and a nix build compile with the same rustc.
 [toolchain]
 channel = "1.100.0"
 profile = "minimal"
@@ -11,4 +9,3 @@ components = [
   "clippy",
   "rust-analyzer",
 ]
-targets = ["wasm32-wasip3"]

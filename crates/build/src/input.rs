@@ -7,16 +7,16 @@ use std::str::FromStr;
 
 use identity::Name;
 use lock::placement::File;
-use lock::role::{Builder, Inputs, Provisioner};
-use lock::{App, Declaration, Host, User};
+use lock::role::{Builder, Inputs};
+use lock::{Declaration, Host, UserName};
 use nix::{FlakeRef, Platform};
 use serde::{Deserialize, Serialize};
 
 use crate::error::{Error, Result};
 
 /// What `lib.compose` and the host's process read of one host: its name, platform and nixpkgs
-/// pin, the release its state follows, its modules, packages, users and files, the apps it runs,
-/// and the roles it holds with their inputs.
+/// pin, the release its state follows, its modules, packages, users and files, and the roles it
+/// holds with their inputs.
 ///
 /// The input holds what this host is and nothing of the rest of the cluster. TOML has no null, so
 /// an input omits what it lacks, and `lib.compose` reads each such field as `host.<field> or
@@ -49,12 +49,10 @@ pub struct Input {
     pub modules: Vec<String>,
     /// The packages the host's selections name.
     pub packages: BTreeSet<String>,
-    /// The users the host carries, each with its home document's key sealed to the host.
-    pub users: Vec<User>,
+    /// The users the host carries.
+    pub users: Vec<UserName>,
     /// The files the host places.
     pub files: Vec<File>,
-    /// The apps the host runs.
-    pub apps: Vec<App>,
     /// The roles the host holds.
     #[serde(default)]
     pub roles: Roles,
@@ -70,9 +68,6 @@ pub struct Roles {
     /// Whether the host is an object host.
     #[serde(default, skip_serializing_if = "is_false")]
     pub object: bool,
-    /// The provisioner's inputs, on the provisioner's host.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub provisioner: Option<Provisioner>,
     /// The builder's inputs, on a builder's host.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub builder: Option<Builder>,
@@ -85,7 +80,7 @@ fn is_false(value: &bool) -> bool {
 
 impl Input {
     /// Returns the input of `host`, a host of `declaration`: the generic system's input on the
-    /// host's platform, with the host's name, what its selections compose, its apps and its roles.
+    /// host's platform, with the host's name, what its selections compose and its roles.
     pub(crate) fn host(declaration: &Declaration, host: &Host) -> Self {
         Input {
             name: Some(host.name().clone()),
@@ -93,7 +88,6 @@ impl Input {
             packages: host.packages().clone(),
             users: host.users().to_vec(),
             files: host.files().to_vec(),
-            apps: host.apps().to_vec(),
             roles: host.roles().values().cloned().collect(),
             ..Input::generic(declaration, host.platform())
         }
@@ -111,7 +105,6 @@ impl Input {
             packages: BTreeSet::new(),
             users: Vec::new(),
             files: Vec::new(),
-            apps: Vec::new(),
             roles: Roles::default(),
         }
     }
@@ -126,10 +119,6 @@ impl FromIterator<Inputs> for Roles {
                 Inputs::Log => Roles { log: true, ..roles },
                 Inputs::Object => Roles {
                     object: true,
-                    ..roles
-                },
-                Inputs::Provisioner(provisioner) => Roles {
-                    provisioner: Some(*provisioner),
                     ..roles
                 },
                 Inputs::Builder(builder) => Roles {

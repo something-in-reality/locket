@@ -7,12 +7,12 @@ use anyhow::Result;
 use futures_util::StreamExt as _;
 use identity::{EndpointId, Format};
 use log::{Offset, Payload, Record};
-use protocol::{Declaration, Deploy, Newest, Provision, Status, Topology};
+use protocol::{Declaration, Deploy, Newest, Status, Topology};
 
 use crate::operator::{Operator, answer};
 use crate::settings::Settings;
 
-/// How many of an app payload's bytes a line shows.
+/// How many bytes of a payload outside the system records a line shows.
 const SHOWN: usize = 16;
 
 /// Prints `topic`'s records to its end, and with `follow`, each record the log stores after.
@@ -77,7 +77,6 @@ fn payload(topic: &str, bytes: &[u8]) -> String {
         Declaration::TOPIC => decoded::<Declaration>(bytes),
         Deploy::TOPIC => decoded::<Deploy>(bytes),
         Status::TOPIC => decoded::<Status>(bytes),
-        Provision::TOPIC => decoded::<Provision>(bytes),
         _ => {
             let shown = &bytes[..bytes.len().min(SHOWN)];
             let elided = if bytes.len() > SHOWN { "..." } else { "" };
@@ -116,14 +115,12 @@ mod tests {
     fn topology() -> Topology {
         let roles = Roles {
             log: name("dev-3"),
-            provisioner: None,
             object: BTreeSet::new(),
             builder: Vec::new(),
         };
         Topology::new(
             BTreeMap::from([(name("dev-3"), DEV_3.parse().expect("an id"))]),
             roles,
-            BTreeMap::new(),
             BTreeSet::from([OPERATOR.parse().expect("an endpoint id")]),
         )
         .expect("a topology")
@@ -162,15 +159,15 @@ mod tests {
     }
 
     #[test]
-    fn an_app_record_reads_as_its_length_and_its_first_bytes() {
+    fn another_record_reads_as_its_length_and_its_first_bytes() {
         let short = record(DEV_3, b"hello".to_vec());
         assert_eq!(
-            line("app/notes/edits", &short, Some(&topology())),
+            line("events", &short, Some(&topology())),
             "42 2026-11-18T09:30:00Z dev-3 5 bytes 68656c6c6f"
         );
         let long = record(OPERATOR, (0u8..40).collect());
         assert_eq!(
-            line("app/notes/edits", &long, Some(&topology())),
+            line("events", &long, Some(&topology())),
             "42 2026-11-18T09:30:00Z operator 40 bytes 000102030405060708090a0b0c0d0e0f..."
         );
     }

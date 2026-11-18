@@ -16,7 +16,6 @@ bytes.workspace = true
 futures-util.workspace = true
 iroh.workspace = true
 irpc.workspace = true
-irpc-iroh.workspace = true
 # The client's raw mode and window size; the server's hangup of a command's process group.
 rustix = { workspace = true, features = ["termios", "process"] }
 serde.workspace = true

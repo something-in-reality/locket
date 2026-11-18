@@ -34,9 +34,8 @@ pub enum Error {
         /// The text that was offered.
         found: String,
     },
-    /// The declaration or its tree states what the grammar's relations forbid: a role or an app
-    /// naming an undeclared host, a selection no root holds, a destination two sources claim, a
-    /// provider without its token.
+    /// The declaration or its tree states what the grammar's relations forbid: a role naming an
+    /// undeclared host, a selection no root holds, a destination two sources claim.
     #[error("{0}")]
     Declared(String),
     /// The cluster declares no host of this name.
@@ -98,7 +97,7 @@ pub enum Error {
     /// A key or a seal failed in `identity`.
     #[error(transparent)]
     Identity(#[from] identity::Error),
-    /// The topology refused the hosts its roles or apps name.
+    /// The topology refused the hosts its roles name.
     #[error(transparent)]
     Topology(#[from] protocol::Error),
     /// nix failed to resolve a pin.

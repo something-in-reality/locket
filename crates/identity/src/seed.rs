@@ -31,7 +31,8 @@ const PURPOSE_KEY: &str = "belmont 2026-11-18 purpose key";
 /// Every key in a cluster derives from one `Seed<Root>` through BLAKE3's `derive_key`. A seed
 /// derives the seeds of the next level by [`Name`] ([`Seed::child`]), one ed25519 endpoint key
 /// ([`Seed::endpoint_key`]) and its public half ([`Seed::id`]), one AES-256-SIV key, which
-/// [`Seed::seal`] and [`Seed::open`] use, and one 32-byte key per purpose ([`Seed::derive_key`]).
+/// [`Seed::seal`] and [`Seed::open`] use, and the operator's endpoint keys
+/// ([`Seed::operator_keys`]).
 /// Derivation runs one way: computing a seed from its children or its keys is infeasible.
 ///
 /// A seed has one owner, and moves or is borrowed. Its bytes leave the crate only inside a
@@ -124,22 +125,7 @@ impl<L: Level> Seed<L> {
     /// pair one distinct input, and the context separates every purpose key from the seed's
     /// endpoint key, its sealing key and its children. A key reveals neither the seed nor the key
     /// of another purpose.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use identity::{Root, Seed};
-    ///
-    /// let root = Seed::<Root>::generate();
-    /// let cluster = root.child(&"dev".parse()?);
-    /// let tunnel = cluster.derive_key("tunnel");
-    /// assert_eq!(tunnel, root.child(&"dev".parse()?).derive_key("tunnel"));
-    /// assert_ne!(tunnel, cluster.derive_key("home"));
-    /// assert_ne!(tunnel, root.child(&"prod".parse()?).derive_key("tunnel"));
-    /// # Ok::<(), identity::Error>(())
-    /// ```
-    #[must_use]
-    pub fn derive_key(&self, purpose: &str) -> Zeroizing<[u8; 32]> {
+    fn derive_key(&self, purpose: &str) -> Zeroizing<[u8; 32]> {
         derive(PURPOSE_KEY, &[self.bytes.as_slice(), purpose.as_bytes()])
     }
 
@@ -434,12 +420,12 @@ mod tests {
     fn derive_key_matches_the_known_answer() {
         let root = fixture::known_root();
         assert_eq!(
-            hex::encode(*root.derive_key("tunnel")),
-            "2cf5a6a4292db9db0bf7b286698ed515fdafbd10a5aedafb1634c03413db8c6c"
+            hex::encode(*root.derive_key("operator/0")),
+            "1b7b486f9d2cdfd03ee0d88a207627979b98c776f930926a07c1a3daa671dde3"
         );
         assert_eq!(
-            hex::encode(*root.derive_key("home")),
-            "2a02602fa1242a1c629442feed1d04d1bc063c3dd0a107bcb69a4cf7316f973f"
+            hex::encode(*root.derive_key("operator/15")),
+            "3b6ba1c30f37fd16d56bc5b65e30eb7bccd9fb1fa8f167bb65effa9b54a49976"
         );
     }
 

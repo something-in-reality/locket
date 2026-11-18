@@ -208,8 +208,8 @@ mod tests {
         }
     }
 
-    const OBJECT: &str = r#"object      = ["local-server", "dev-3"]"#;
-    const BUILDER: &str = r#"builder     = ["local-server", "dev-3"]"#;
+    const OBJECT: &str = r#"object  = ["local-server", "dev-3"]"#;
+    const BUILDER: &str = r#"builder = ["local-server", "dev-3"]"#;
 
     // The log's host, an object host and a builder of its own system boot their own images; a
     // host built by another builder boots the generic image.
@@ -232,18 +232,18 @@ mod tests {
         assert!(!own_image("dev-5", OBJECT, OBJECT));
         assert!(own_image(
             "dev-5",
-            r#"log         = "local-server""#,
-            r#"log         = "dev-5""#
+            r#"log     = "local-server""#,
+            r#"log     = "dev-5""#
         ));
         assert!(own_image(
             "dev-5",
             OBJECT,
-            r#"object      = ["local-server", "dev-3", "dev-5"]"#
+            r#"object  = ["local-server", "dev-3", "dev-5"]"#
         ));
         assert!(own_image(
             "dev-5",
             BUILDER,
-            r#"builder     = ["local-server", "dev-5", "dev-3"]"#
+            r#"builder = ["local-server", "dev-5", "dev-3"]"#
         ));
     }
 }

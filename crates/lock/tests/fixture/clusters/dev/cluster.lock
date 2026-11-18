@@ -5,15 +5,8 @@ version = 1
 id = "5f2d4837badfea62cebd55a4acdf3707868e8f20c058dbcf44707a0d3366c3ae"
 operators = ["d252a4666ac7d8850a67a5c03e803fc0686e0feafdc3456fbc6633c39f117ee7", "2ce6e3fd73a61de108a16fc07a6f419d9df2df6c41dc6a37877e84dc0edea5e6", "0dfb047ae4a003be610ca0b93e38893eea0b19db6cdea8a7baafbcab216a8fb8", "de738b5f98d083688cc45bddaa8f753b6acedff75e91303b0431962ae4c92e32", "b7eafe433e6ccf07bd1adb2d53f88ec11fd999a1e00a2084c802e46b29299bd4", "aeec6c3e0521753203ab41f0b962da89163c584fae5d33d1f16de5d3babfb4c8", "afedbd299db7d2fdf1a6d3c1538f15e378b67b40b2aef5ae63eeba57def3eb5a", "2d749714bdc37a03e6a778159f169582e6a7439840c34c6589c419d73b19fdc0", "de1fcea2027dfe1bbaff25f2548ee2d969027d757f655287f6405e0f7dd37f41", "288a68e2d3932d8346a92c71b2e5f9f97198abf7fd888cacf9b129f9ca7447c9", "5e2b64548cacf354551d359f6780b9cfcfbfda671030b5e7879730c692d40433", "1a486428f024c818bbadade3db92b7366291f843994f6ecba23c5b59313fba06", "9f76b90a788a487433651d787ea929c5bd46236f9b73e18c80822ff53a8db102", "bbea6d4e1aba81005d808f106eda3149db25289cdb032e426096ab48fc448101", "648b32bacd3b01354cc3e70ff81e8742ef93a59b271ffd24182774e90bc7c03b", "330d8ad16ab6a0cc98b5968c529f16c81627e54673e5fc599c89913c0672625d"]
 
-[home]
-user = "dyl"
-path = "infra"
-
 [pins."github:012-dev/belmont"]
 locked = "github:012-dev/belmont/8d70653a2305f76bba65abd233e9fd2c9d0a5519?narHash=sha256-xGE8dfzjbWHHBekBW4Vol8kArlK65oTCSG/bVNcyYDc%3D"
-
-[pins."github:012-dev/notes"]
-locked = "github:012-dev/notes/da67096a3b9bf56a91d16901293e51ba5b49a27e?narHash=sha256-Vy1rq5AaRuLzOxct8nz4T6wlgyUR7zLU309k9mBC768%3D"
 
 [pins."github:NixOS/nixpkgs/nixos-unstable"]
 locked = "github:NixOS/nixpkgs/3ec636362e1816bc2f0888fa0fa2c69f1bc9e504?narHash=sha256-rZLrzrC6i%2BjnTAlvPZHogKDulY7WWDEv9hJeHieO7Zw%3D"

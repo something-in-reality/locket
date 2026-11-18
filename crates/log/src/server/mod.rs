@@ -224,7 +224,7 @@ impl ProtocolHandler for Server {
     async fn accept(&self, connection: Connection) -> Result<(), AcceptError> {
         let author = connection.remote_id();
         debug!(%author, "accepted a connection");
-        while let Some(message) = irpc_iroh::read_request::<Protocol>(&connection).await? {
+        while let Some(message) = irpc::rpc::read_request::<Protocol>(&connection).await? {
             tokio::spawn(self.clone().handle(author, message));
         }
         Ok(())

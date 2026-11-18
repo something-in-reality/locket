@@ -73,7 +73,7 @@ enum Command {
     /// print a topic's records, one per line
     #[command(override_usage = "belmont read <topic> [--follow]")]
     Read {
-        /// The topic: `declaration`, `deploy`, `status`, `provision` or an app's `app/<name>/...`
+        /// The topic: `declaration`, `deploy`, `status`, or any other the log holds
         #[arg(value_name = "topic")]
         topic: String,
         /// Keep printing records as the log stores them
@@ -235,12 +235,10 @@ mod tests {
             panic!("expected read");
         };
         assert_eq!((topic.as_str(), follow), ("status", false));
-        let Some(Command::Read { topic, follow }) =
-            command(&["read", "app/notes/edits", "--follow"])
-        else {
+        let Some(Command::Read { topic, follow }) = command(&["read", "events", "--follow"]) else {
             panic!("expected read");
         };
-        assert_eq!((topic.as_str(), follow), ("app/notes/edits", true));
+        assert_eq!((topic.as_str(), follow), ("events", true));
         assert!(parse(&["read"]).is_err());
     }
 

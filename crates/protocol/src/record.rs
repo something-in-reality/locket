@@ -1,4 +1,4 @@
-//! The system records: [`Declaration`], [`Deploy`], [`Status`] and [`Provision`], each a
+//! The system records: [`Declaration`], [`Deploy`] and [`Status`], each a
 //! `Format` on its own topic, and each `Display` as one line.
 
 use std::fmt;
@@ -22,7 +22,7 @@ pub struct Declaration {
     pub closure: Closure,
     /// The belmont that resolved the declaration, which evaluates it.
     pub belmont: FlakeRef,
-    /// The hosts, their roles, the apps and the operator's endpoints.
+    /// The hosts, their roles and the operator's endpoints.
     pub topology: Topology,
 }
 
@@ -72,24 +72,6 @@ impl Payload for Status {
     const TOPIC: &'static str = "status";
 }
 
-/// The provisioner's record of a reconciliation: the offset of the `Declaration` it reconciled the
-/// provider accounts to, and whether it succeeded.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Provision {
-    /// The offset of the `Declaration` reconciled.
-    pub declaration: Offset,
-    /// Whether the reconciliation succeeded, or why it failed.
-    pub result: Result<(), String>,
-}
-
-impl Format for Provision {
-    const NAME: &'static str = "a provision";
-}
-
-impl Payload for Provision {
-    const TOPIC: &'static str = "provision";
-}
-
 impl fmt::Display for Declaration {
     /// Writes `<source> as <closure>, belmont <belmont>, hosts <name> <name>...`.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -126,22 +108,6 @@ impl fmt::Display for Status {
                 f,
                 "failed to switch to {}: {}",
                 self.system,
-                error.escape_debug()
-            ),
-        }
-    }
-}
-
-impl fmt::Display for Provision {
-    /// Writes `provisioned declaration <offset>`, or
-    /// `failed to provision declaration <offset>: <error>`.
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match &self.result {
-            Ok(()) => write!(f, "provisioned declaration {}", self.declaration),
-            Err(error) => write!(
-                f,
-                "failed to provision declaration {}: {}",
-                self.declaration,
                 error.escape_debug()
             ),
         }

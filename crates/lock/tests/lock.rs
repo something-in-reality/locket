@@ -10,15 +10,15 @@ use std::path::{Path, PathBuf};
 
 use identity::{Name, Root, Seed};
 use lock::placement::{Content, SealedCopy};
-use lock::role::{Inputs, Role, TUNNEL};
-use lock::{Declaration, Error, Home, Intake, Manifest, Pin, User};
+use lock::role::{Inputs, Role};
+use lock::{Declaration, Error, Intake, Manifest, Pin};
 use nix::{FileSystemObject, FlakeRef};
 
 /// The known-answer root: the bytes 0 to 31, as identity's vectors use it.
 const ROOT: &str = "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f";
 
 /// The fixture's intakes and their plaintexts.
-const INTAKES: [(&str, &[u8]); 3] = [
+const INTAKES: [(&str, &[u8]); 2] = [
     (
         "settings/tuning/root/var/lib/secrets/token.secret",
         b"a token for every host\n",
@@ -27,14 +27,10 @@ const INTAKES: [(&str, &[u8]); 3] = [
         "users/dyl/home/.config/git/credentials.secret",
         b"https://dyl:hunter2@github.com\n",
     ),
-    (
-        "clusters/dev/providers/cloudflare/token.secret",
-        b"a cloudflare token\n",
-    ),
 ];
 
 /// The locked reference of each reference the fixture names, as the stubbed resolution answers it.
-const RESOLUTIONS: [(&str, &str); 3] = [
+const RESOLUTIONS: [(&str, &str); 2] = [
     (
         "github:012-dev/belmont",
         "github:012-dev/belmont/8d70653a2305f76bba65abd233e9fd2c9d0a5519?narHash=sha256-xGE8dfzjbWHHBekBW4Vol8kArlK65oTCSG/bVNcyYDc%3D",
@@ -43,14 +39,9 @@ const RESOLUTIONS: [(&str, &str); 3] = [
         "github:NixOS/nixpkgs/nixos-unstable",
         "github:NixOS/nixpkgs/3ec636362e1816bc2f0888fa0fa2c69f1bc9e504?narHash=sha256-rZLrzrC6i%2BjnTAlvPZHogKDulY7WWDEv9hJeHieO7Zw%3D",
     ),
-    (
-        "github:012-dev/notes",
-        "github:012-dev/notes/da67096a3b9bf56a91d16901293e51ba5b49a27e?narHash=sha256-Vy1rq5AaRuLzOxct8nz4T6wlgyUR7zLU309k9mBC768%3D",
-    ),
 ];
 
 const NIXPKGS: &str = "github:NixOS/nixpkgs/nixos-unstable";
-const NOTES: &str = "github:012-dev/notes";
 
 fn tests() -> PathBuf {
     [env!("CARGO_MANIFEST_DIR"), "tests"].iter().collect()
@@ -81,11 +72,6 @@ fn pinned(reference: &str) -> Pin {
         reference: FlakeRef::from(reference.to_owned()),
         locked: FlakeRef::from((*locked).to_owned()),
     }
-}
-
-/// The home the fixture is locked from: `infra` in dyl's home.
-fn home() -> Home {
-    Home::new("dyl".to_owned().try_into().expect("a user"), "infra").expect("a home")
 }
 
 // A refusal and its causes, as `tracing` renders one.
@@ -152,14 +138,13 @@ fn fixture_copy() -> tempfile::TempDir {
     dir
 }
 
-/// Locks the cluster in `dir` under the known-answer root, from dyl's home, recording each
+/// Locks the cluster in `dir` under the known-answer root, recording each
 /// reference the stubbed resolution resolves in `calls`.
 async fn relock(dir: &Path, calls: &RefCell<Vec<String>>) -> lock::Result<Declaration> {
     Manifest::open(dir.join("clusters/dev"))?
         .lock(
             &known_root(),
             pinned("github:012-dev/belmont"),
-            Some(home()),
             async |reference: &FlakeRef| {
                 calls.borrow_mut().push(reference.to_string());
                 Ok(pinned(&reference.to_string()))
@@ -184,7 +169,7 @@ async fn committed_fixture_is_what_authoring_writes() {
     }
     let calls = RefCell::default();
     relock(dir.path(), &calls).await.expect("the lock");
-    assert_eq!(calls.into_inner(), [NIXPKGS, NOTES]);
+    assert_eq!(calls.into_inner(), [NIXPKGS]);
     if std::env::var_os("BLESS").is_some() {
         for (relative, _) in authored_files(&fixture()) {
             fs::remove_file(fixture().join(relative)).expect("a stale authored file");
@@ -232,10 +217,10 @@ async fn relock_keeps_pins_and_writes_nothing_new() {
 async fn removed_pin_resolves_again_alone() {
     let dir = fixture_copy();
     let before = authored_files(dir.path());
-    rewrite(dir.path(), LOCKFILE, |text| without_pin(&text, NOTES));
+    rewrite(dir.path(), LOCKFILE, |text| without_pin(&text, NIXPKGS));
     let calls = RefCell::default();
     relock(dir.path(), &calls).await.expect("the lock");
-    assert_eq!(calls.into_inner(), [NOTES]);
+    assert_eq!(calls.into_inner(), [NIXPKGS]);
     assert_eq!(authored_files(dir.path()), before);
 }
 
@@ -384,36 +369,21 @@ fn cases() -> Vec<Case> {
             "secrets/dev-3/users/dyl/home/.config/git/credentials.secret, found none; run \
              `belmont lock`",
         ),
-        removed(
-            "a sealed copy of a home's key",
-            "clusters/dev/secrets/dev-3/home/dyl",
-            missing_copy,
-            "secrets/dev-3/home/dyl, found none",
-        ),
-        removed(
-            "a sealed copy of the tunnel's secret",
-            "clusters/dev/secrets/local-server/provision/tunnel",
-            missing_copy,
-            "secrets/local-server/provision/tunnel, found none",
-        ),
-        removed(
-            "a sealed copy of a provider's token",
-            "clusters/dev/secrets/local-server/clusters/dev/providers/cloudflare/token.secret",
-            missing_copy,
-            "providers/cloudflare/token.secret, found none",
-        ),
         (
             "a sealed copy that is no sealed bytes",
             Box::new(|dir| {
                 // Version 1, then a length past the bytes that follow it.
                 fs::write(
-                    dir.join("clusters/dev/secrets/local-server/provision/tunnel"),
+                    dir.join(
+                        "clusters/dev/secrets/local-server/settings/tuning/root/var/lib/secrets/\
+                         token.secret",
+                    ),
                     b"\x00plaintext",
                 )
                 .expect("the copy");
             }),
             |error| matches!(error, Error::Sealed { .. }),
-            "secrets/local-server/provision/tunnel: expected sealed bytes",
+            "settings/tuning/root/var/lib/secrets/token.secret: expected sealed bytes",
         ),
         removed(
             "the lock",
@@ -421,36 +391,21 @@ fn cases() -> Vec<Case> {
             |error| matches!(error, Error::NoLock { .. }),
             "clusters/dev/cluster.lock, found none; run `belmont lock`",
         ),
-        removed(
-            "a provider's token",
-            "clusters/dev/providers/cloudflare/token.secret",
-            declared,
-            "expected the token of provider `cloudflare` at \
-             clusters/dev/providers/cloudflare/token.secret, found none",
-        ),
         edited(
             "a role naming an undeclared host",
             MANIFEST,
-            "object      = [\"local-server\", \"dev-3\"]",
-            "object      = [\"local-server\", \"dev-4\"]",
+            "object  = [\"local-server\", \"dev-3\"]",
+            "object  = [\"local-server\", \"dev-4\"]",
             declared,
             "role `object` names host `dev-4`, which [nixos.hosts] does not declare",
         ),
         edited(
             "two hosts for the log",
             MANIFEST,
-            "log         = \"local-server\"",
-            "log         = [\"local-server\", \"dev-3\"]",
+            "log     = \"local-server\"",
+            "log     = [\"local-server\", \"dev-3\"]",
             toml,
             "invalid type: sequence, expected a string",
-        ),
-        edited(
-            "an app naming an undeclared host",
-            MANIFEST,
-            "hosts  = [\"dev-3\", \"local-server\"]",
-            "hosts  = [\"dev-3\", \"dev-4\"]",
-            declared,
-            "app `notes` names host `dev-4`, which [nixos.hosts] does not declare",
         ),
     ]
 }
@@ -476,27 +431,8 @@ fn declaration_refuses_each_uncovered_resolution_and_broken_relation() {
     );
 }
 
-// Authoring refuses a provider without its token before it writes anything.
-#[tokio::test]
-async fn lock_refuses_a_provider_without_its_token() {
-    let dir = fixture_copy();
-    let token = Path::new("clusters/dev/providers/cloudflare/token.secret");
-    let before = authored_files(dir.path());
-    fs::remove_file(dir.path().join(token)).expect("the token");
-    let refusal = relock(dir.path(), &RefCell::default())
-        .await
-        .expect_err("a provider without its token");
-    assert!(matches!(refusal, Error::Declared(_)), "{refusal}");
-    let after: Vec<_> = before
-        .into_iter()
-        .filter(|(path, _)| path != token)
-        .collect();
-    assert_eq!(authored_files(dir.path()), after);
-}
-
 /// Every sealed copy the fixture's hosts receive, with the host and the plaintext it seals.
 fn copies(declaration: &Declaration) -> Vec<(Name, SealedCopy, Vec<u8>)> {
-    let cluster = known_root().child(&name("dev"));
     let intake = |source: &str| {
         INTAKES
             .iter()
@@ -504,25 +440,13 @@ fn copies(declaration: &Declaration) -> Vec<(Name, SealedCopy, Vec<u8>)> {
             .map(|(_, plaintext)| plaintext.to_vec())
             .expect("a known intake")
     };
-    let key = |purpose: &str| cluster.derive_key(purpose).to_vec();
     let mut copies = Vec::new();
     for host in declaration.hosts() {
-        let mut push = |copy: &SealedCopy, plaintext| {
-            copies.push((host.name().clone(), copy.clone(), plaintext));
-        };
         for file in host.files() {
             if let Content::Copy(copy) = &file.content {
-                push(copy, intake(&copy.associated_data[0]));
+                let plaintext = intake(&copy.associated_data[0]);
+                copies.push((host.name().clone(), copy.clone(), plaintext));
             }
-        }
-        for user in host.users() {
-            push(&user.home, key(&User::purpose(&user.name)));
-        }
-        if let Some(Inputs::Provisioner(provisioner)) = host.roles().get(&Role::Provisioner) {
-            for token in provisioner.tokens.values() {
-                push(token, intake(&token.associated_data[0]));
-            }
-            push(&provisioner.tunnel, key(TUNNEL));
         }
     }
     copies
@@ -535,7 +459,7 @@ fn copy_opens_at_its_host_and_associated_data_alone() {
     let declaration = Declaration::open(fixture().join("clusters/dev")).expect("the fixture");
     let cluster = known_root().child(&name("dev"));
     let copies = copies(&declaration);
-    assert_eq!(copies.len(), 8, "{copies:?}");
+    assert_eq!(copies.len(), 4, "{copies:?}");
     for (host, copy, plaintext) in &copies {
         let [source, destination] = &copy.associated_data;
         let associated_data = [source.as_bytes(), destination.as_bytes()];
@@ -557,18 +481,15 @@ fn copy_opens_at_its_host_and_associated_data_alone() {
     }
 }
 
-// Each host holds its roles, its builder, its apps with their pins, and its users; a plain file in
-// dyl's home links into the locked directory, and every other file is its store copy.
+// Each host holds its roles, its builder and its users; a plain file is its store copy, and a
+// sealed file is its host's copy.
 #[test]
-fn hosts_resolve_their_roles_apps_and_links() {
+fn hosts_resolve_their_roles_users_and_files() {
     let declaration = Declaration::open(fixture().join("clusters/dev")).expect("the fixture");
     let server = declaration.host(&name("local-server")).expect("the host");
     let dev = declaration.host(&name("dev-3")).expect("the host");
     let roles = |host: &lock::Host| host.roles().keys().copied().collect::<Vec<_>>();
-    assert_eq!(
-        roles(server),
-        [Role::Log, Role::Provisioner, Role::Object, Role::Builder]
-    );
+    assert_eq!(roles(server), [Role::Log, Role::Object, Role::Builder]);
     assert_eq!(roles(dev), [Role::Object, Role::Builder]);
     for host in [server, dev] {
         assert_eq!(declaration.builder(host), Some(host));
@@ -577,40 +498,10 @@ fn hosts_resolve_their_roles_apps_and_links() {
         };
         assert_eq!(builder.emulated_systems, BTreeSet::new());
     }
-    let Some(Inputs::Provisioner(provisioner)) = server.roles().get(&Role::Provisioner) else {
-        panic!("the server provisions");
-    };
-    assert_eq!(
-        provisioner.tokens.keys().collect::<Vec<_>>(),
-        [&name("cloudflare")]
-    );
-
     assert_eq!(declaration.nixpkgs(), &pinned(NIXPKGS));
     assert_eq!(declaration.belmont(), &pinned("github:012-dev/belmont"));
-    let apps = |host: &lock::Host| {
-        host.apps()
-            .iter()
-            .map(|app| {
-                (
-                    app.name.to_string(),
-                    app.source.clone(),
-                    app.attribute.clone(),
-                    app.domain.clone(),
-                )
-            })
-            .collect::<Vec<_>>()
-    };
-    let notes = ("notes".to_owned(), pinned(NOTES), None, None);
-    let status = (
-        "status".to_owned(),
-        declaration.belmont().clone(),
-        Some("status".to_owned()),
-        Some("status.example.dev".to_owned()),
-    );
-    assert_eq!(apps(server), [notes.clone(), status]);
-    assert_eq!(apps(dev), [notes]);
     for host in [server, dev] {
-        let users: Vec<_> = host.users().iter().map(|user| user.name.as_str()).collect();
+        let users: Vec<_> = host.users().iter().map(lock::UserName::as_str).collect();
         assert_eq!(users, ["dyl"]);
     }
 
@@ -623,11 +514,11 @@ fn hosts_resolve_their_roles_apps_and_links() {
     };
     assert_eq!(
         content(dev, "/home/dyl/.config/git/config"),
-        Content::Link("/home/dyl/infra/users/dyl/home/.config/git/config".into())
+        Content::Source("users/dyl/home/.config/git/config".into())
     );
     assert_eq!(
         content(dev, "/home/dyl/.zshrc"),
-        Content::Link("/home/dyl/infra/features/shell/zsh/home/.zshrc".into())
+        Content::Source("features/shell/zsh/home/.zshrc".into())
     );
     assert_eq!(
         content(server, "/etc/issue"),
@@ -706,7 +597,7 @@ fn operators() -> Vec<identity::EndpointId> {
 }
 
 // The fixture's topology is its committed rendering, which reads back as itself, and names each
-// role's hosts, each app's hosts and domain, and the operator's endpoints. `BLESS=1` rewrites it.
+// role's hosts and the operator's endpoints. `BLESS=1` rewrites it.
 #[test]
 fn topology_is_the_known_answer() {
     let declaration = Declaration::open(fixture().join("clusters/dev")).expect("the fixture");
@@ -737,24 +628,11 @@ fn topology_is_the_known_answer() {
     );
     let roles = topology.roles();
     assert_eq!(roles.log, name("local-server"));
-    assert_eq!(roles.provisioner, Some(name("local-server")));
     assert_eq!(
         roles.object,
         BTreeSet::from([name("dev-3"), name("local-server")])
     );
     assert_eq!(roles.builder, [name("local-server"), name("dev-3")]);
-    let apps: Vec<_> = topology
-        .apps()
-        .iter()
-        .map(|(name, app)| (name.as_str(), app.hosts.len(), app.domain.as_deref()))
-        .collect();
-    assert_eq!(
-        apps,
-        [
-            ("notes", 2, None),
-            ("status", 1, Some("status.example.dev"))
-        ]
-    );
     assert_eq!(
         topology.operators(),
         &operators().into_iter().collect::<BTreeSet<_>>()

@@ -1,8 +1,0 @@
-package belmont:app@0.1.0;
-
-/// What an app imports from belmont: the system topics, typed, and the log's topics as bytes. An
-/// app exports `wasi:http/handler@0.3`.
-world imports {
-    import belmont:cluster/cluster@0.1.0;
-    import belmont:log/log@0.1.0;
-}

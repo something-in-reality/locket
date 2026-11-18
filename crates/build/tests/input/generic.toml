@@ -5,6 +5,5 @@ modules = []
 packages = []
 users = []
 files = []
-apps = []
 
 [roles]

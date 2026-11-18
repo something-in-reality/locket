@@ -2,14 +2,11 @@
 //! hosts that hold it. A host holding a role carries it out on its own endpoint, with the
 //! [`Inputs`] lock resolves for it. strum derives `Role` from `Inputs`, one variant for each.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
-use identity::Name;
 use nix::Platform;
 use serde::{Deserialize, Serialize};
 use strum::{Display, EnumDiscriminants, IntoStaticStr};
-
-use crate::placement::SealedCopy;
 
 /// The inputs lock resolves for a role on a host that holds it, one variant per role. Its variant
 /// is the [`Role`].
@@ -24,30 +21,11 @@ use crate::placement::SealedCopy;
 pub enum Inputs {
     /// The log, the one totally ordered store of records. One host holds it.
     Log,
-    /// The provisioner, which reconciles the provider accounts the declaration names. At most one
-    /// host holds it.
-    Provisioner(Box<Provisioner>),
     /// The object store, the durable store of closures.
     Object,
     /// The builder, which builds the systems the declaration assigns it.
     Builder(Builder),
 }
-
-/// The provisioner's inputs: each provider's token and the tunnel's secret, each sealed to its
-/// host.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Provisioner {
-    /// Each provider's token, by the provider's name, sealed with its intake's source as both
-    /// parts of its associated data.
-    pub tokens: BTreeMap<Name, SealedCopy>,
-    /// The tunnel's secret, the cluster seed's purpose key [`TUNNEL`], sealed with the purpose as
-    /// both parts of its associated data.
-    pub tunnel: SealedCopy,
-}
-
-/// The purpose under which the cluster seed derives the tunnel's secret.
-pub const TUNNEL: &str = "provision/tunnel";
 
 /// The builder's inputs.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -67,7 +45,6 @@ mod tests {
     fn role_is_named_as_the_grammar_spells_it() {
         for (role, spelled) in [
             (Role::Log, "log"),
-            (Role::Provisioner, "provisioner"),
             (Role::Object, "object"),
             (Role::Builder, "builder"),
         ] {

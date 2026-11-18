@@ -7,13 +7,5 @@ local-server = "ebaa9f5f7f2559d8cc403adfaecdf7385e66f00746721c8201f4548b3167aa98
 
 [roles]
 log = "local-server"
-provisioner = "local-server"
 object = ["dev-3", "local-server"]
 builder = ["local-server", "dev-3"]
-
-[apps.notes]
-hosts = ["dev-3", "local-server"]
-
-[apps.status]
-hosts = ["local-server"]
-domain = "status.example.dev"

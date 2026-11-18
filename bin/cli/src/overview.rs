@@ -181,7 +181,6 @@ mod tests {
     fn overview_prints_each_host_declared_and_running() {
         let roles = Roles {
             log: name("server"),
-            provisioner: None,
             object: BTreeSet::from([name("server")]),
             builder: vec![name("server")],
         };
@@ -192,7 +191,6 @@ mod tests {
                 (name("server"), id(SERVER)),
             ]),
             roles,
-            BTreeMap::new(),
             BTreeSet::from([OPERATOR.parse().expect("an endpoint id")]),
         )
         .expect("a topology");

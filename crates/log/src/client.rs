@@ -76,7 +76,7 @@ impl Log {
     #[must_use]
     pub fn new(endpoint: Endpoint, log: EndpointId) -> Log {
         Log {
-            client: irpc_iroh::client(endpoint, log, ALPN),
+            client: irpc::Client::iroh(endpoint, log, ALPN),
         }
     }
 

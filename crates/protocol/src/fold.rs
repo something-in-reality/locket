@@ -1,4 +1,4 @@
-//! The folds, one per topic: [`Newest`] for `declaration` and `provision`, [`Deploys`] and
+//! The folds, one per topic: [`Newest`] for `declaration`, [`Deploys`] and
 //! [`Statuses`]. Each extends idempotently: a record delivered twice folds as once.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -17,14 +17,17 @@ use crate::topology::Ids;
 ///
 /// ```
 /// use log::{Offset, Record};
-/// use protocol::{Newest, Provision};
+/// use protocol::{Newest, Status};
 ///
 /// let author = "ebaa9f5f7f2559d8cc403adfaecdf7385e66f00746721c8201f4548b3167aa98".parse()?;
+/// let system: nix::System = "/nix/store/7dcp118s2w5k5h55n3a8w8vyxyj1yyli-nixos-system-dev-3-26.11"
+///     .parse::<nix::StorePath>()?
+///     .into();
 /// let record = |offset: u64| Record {
 ///     offset: Offset::from(offset),
 ///     time: "2026-11-01T09:00:00Z".parse().unwrap(),
 ///     author,
-///     payload: Provision { declaration: Offset::from(0), result: Ok(()) },
+///     payload: Status { system: system.clone(), result: Ok(()) },
 /// };
 /// let mut newest = Newest::default();
 /// newest.extend([record(4), record(9), record(4)]);
@@ -85,7 +88,7 @@ impl Newest<Declaration> {
     }
 
     /// Returns the ids of the newest declaration's topology, or of `bootstrap`.
-    fn ids<'a>(&'a self, bootstrap: &Bootstrap) -> Ids<'a> {
+    fn ids(&self, bootstrap: &Bootstrap) -> Ids {
         self.get().map_or_else(
             || Ids::from(bootstrap),
             |declaration| Ids::from(&declaration.payload.topology),

@@ -8,32 +8,21 @@ use log::{Access, Payload as _};
 use serde::{Deserialize, Serialize};
 
 use crate::error::{Error, Result};
-use crate::record::{Declaration, Deploy, Provision, Status};
+use crate::record::{Declaration, Deploy, Status};
 
 /// The hosts of each role, by name, as `cluster.toml`'s `[roles]` declares them.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Roles {
     /// The host that holds the log.
     pub log: Name,
-    /// The host that runs the provisioner, if any.
-    pub provisioner: Option<Name>,
     /// The hosts that hold objects.
     pub object: BTreeSet<Name>,
     /// The builders, in declared order.
     pub builder: Vec<Name>,
 }
 
-/// An app's placement: the hosts that run it, and its public domain, if any.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct App {
-    /// The hosts that run the app.
-    pub hosts: BTreeSet<Name>,
-    /// The domain the app is public at.
-    pub domain: Option<String>,
-}
-
-/// The cluster's topology: each host's name and id, the hosts of each role, each app's hosts and
-/// domain, and the operator's endpoints. Every host a role or an app names is one of its hosts.
+/// The cluster's topology: each host's name and id, the hosts of each role, and the operator's
+/// endpoints. Every host a role names is one of its hosts.
 ///
 /// `Topology::new` and serde parse it; the fields are read through its accessors. What the roles
 /// decide is [`Access::from`], [`Topology::admitted`] and [`Topology::holders`].
@@ -50,12 +39,11 @@ pub struct App {
 /// let operator = "d252a4666ac7d8850a67a5c03e803fc0686e0feafdc3456fbc6633c39f117ee7".parse()?;
 /// let roles = Roles {
 ///     log: "server".parse()?,
-///     provisioner: None,
 ///     object: BTreeSet::from(["server".parse()?]),
 ///     builder: vec!["server".parse()?],
 /// };
 /// let hosts = BTreeMap::from([("server".parse()?, server)]);
-/// let topology = Topology::new(hosts, roles, BTreeMap::new(), BTreeSet::from([operator]))?;
+/// let topology = Topology::new(hosts, roles, BTreeSet::from([operator]))?;
 ///
 /// let access = Access::from(&topology);
 /// assert!(access.writes(operator, "declaration"));
@@ -69,7 +57,6 @@ pub struct App {
 pub struct Topology {
     hosts: BTreeMap<Name, Id<Host>>,
     roles: Roles,
-    apps: BTreeMap<Name, App>,
     operators: BTreeSet<EndpointId>,
 }
 
@@ -78,7 +65,6 @@ pub struct Topology {
 struct Parts {
     hosts: BTreeMap<Name, Id<Host>>,
     roles: Roles,
-    apps: BTreeMap<Name, App>,
     operators: BTreeSet<EndpointId>,
 }
 
@@ -89,57 +75,37 @@ impl TryFrom<Parts> for Topology {
         let Parts {
             hosts,
             roles,
-            apps,
             operators,
         } = parts;
-        Topology::new(hosts, roles, apps, operators)
+        Topology::new(hosts, roles, operators)
     }
 }
 
 impl Topology {
-    /// Returns the topology of `hosts`, `roles`, `apps` and `operators`.
+    /// Returns the topology of `hosts`, `roles` and `operators`.
     ///
     /// # Errors
     ///
-    /// [`Error::Host`] when a role or an app names a host outside `hosts`.
+    /// [`Error::Host`] when a role names a host outside `hosts`.
     pub fn new(
         hosts: BTreeMap<Name, Id<Host>>,
         roles: Roles,
-        apps: BTreeMap<Name, App>,
         operators: BTreeSet<EndpointId>,
     ) -> Result<Self> {
-        let roles_named = [("the log", &roles.log)]
+        let unknown = [("the log", &roles.log)]
             .into_iter()
-            .chain(
-                roles
-                    .provisioner
-                    .iter()
-                    .map(|name| ("the provisioner", name)),
-            )
             .chain(roles.object.iter().map(|name| ("object", name)))
             .chain(roles.builder.iter().map(|name| ("builder", name)))
-            .map(|(holder, name)| (holder.to_owned(), name));
-        let apps_named = apps.iter().flat_map(|(app, placement)| {
-            let holder = format!("app `{app}`");
-            placement
-                .hosts
-                .iter()
-                .map(move |name| (holder.clone(), name))
-        });
-        let unknown = roles_named
-            .chain(apps_named)
-            .find(|(_, name)| !hosts.contains_key(*name))
-            .map(|(holder, found)| Error::Host {
+            .find(|(_, name)| !hosts.contains_key(*name));
+        if let Some((holder, found)) = unknown {
+            return Err(Error::Host {
                 holder,
                 found: found.clone(),
             });
-        if let Some(error) = unknown {
-            return Err(error);
         }
         Ok(Topology {
             hosts,
             roles,
-            apps,
             operators,
         })
     }
@@ -154,12 +120,6 @@ impl Topology {
     #[must_use]
     pub fn roles(&self) -> &Roles {
         &self.roles
-    }
-
-    /// Returns each app's placement, by name.
-    #[must_use]
-    pub fn apps(&self) -> &BTreeMap<Name, App> {
-        &self.apps
     }
 
     /// Returns the operator's endpoints.
@@ -180,7 +140,7 @@ impl Topology {
         Ids::from(self).holders()
     }
 
-    /// Returns the id of the host `name`, which a role or an app of this topology names.
+    /// Returns the id of the host `name`, which a role of this topology names.
     pub(crate) fn id(&self, name: &Name) -> Id<Host> {
         self.hosts[name]
     }
@@ -188,8 +148,7 @@ impl Topology {
 
 impl From<&Topology> for Access {
     /// Returns the log's access table: `declaration` written by the operator's endpoints,
-    /// `deploy` by the builders, `status` by every host, `provision` by the provisioner, and
-    /// `app/<name>/` by the hosts that run the app.
+    /// `deploy` by the builders, and `status` by every host.
     fn from(topology: &Topology) -> Self {
         Ids::from(topology).access()
     }
@@ -197,23 +156,19 @@ impl From<&Topology> for Access {
 
 /// The ids each role names, from a topology or from a credential's bootstrap topology: the one
 /// place the log's access table, the admitted endpoints and the holders derive from.
-pub(crate) struct Ids<'a> {
+pub(crate) struct Ids {
     /// Every host.
     hosts: BTreeSet<Id<Host>>,
     /// The object hosts.
     object: BTreeSet<Id<Host>>,
     /// The builders.
     builders: BTreeSet<Id<Host>>,
-    /// The provisioner's host.
-    provisioner: Option<Id<Host>>,
-    /// Each app's name and hosts.
-    apps: Vec<(&'a Name, BTreeSet<Id<Host>>)>,
     /// The operator's endpoints.
     operators: BTreeSet<EndpointId>,
 }
 
-impl<'a> From<&'a Topology> for Ids<'a> {
-    fn from(topology: &'a Topology) -> Self {
+impl From<&Topology> for Ids {
+    fn from(topology: &Topology) -> Self {
         let ids = |names: &mut dyn Iterator<Item = &Name>| -> BTreeSet<Id<Host>> {
             names.map(|name| topology.id(name)).collect()
         };
@@ -221,38 +176,26 @@ impl<'a> From<&'a Topology> for Ids<'a> {
             hosts: topology.hosts.values().copied().collect(),
             object: ids(&mut topology.roles.object.iter()),
             builders: ids(&mut topology.roles.builder.iter()),
-            provisioner: topology
-                .roles
-                .provisioner
-                .as_ref()
-                .map(|name| topology.id(name)),
-            apps: topology
-                .apps
-                .iter()
-                .map(|(name, app)| (name, ids(&mut app.hosts.iter())))
-                .collect(),
             operators: topology.operators.clone(),
         }
     }
 }
 
-impl From<&Bootstrap> for Ids<'_> {
+impl From<&Bootstrap> for Ids {
     /// Returns the ids of the bootstrap topology: the log's host and the object hosts are its
-    /// hosts, and it names no builder, provisioner or app.
+    /// hosts, and it names no builder.
     fn from(bootstrap: &Bootstrap) -> Self {
         let object: BTreeSet<_> = bootstrap.object.iter().copied().collect();
         Ids {
             hosts: object.iter().copied().chain([bootstrap.log]).collect(),
             object,
             builders: BTreeSet::new(),
-            provisioner: None,
-            apps: Vec::new(),
             operators: bootstrap.operators.iter().copied().collect(),
         }
     }
 }
 
-impl Ids<'_> {
+impl Ids {
     /// Returns the log's access table.
     pub(crate) fn access(&self) -> Access {
         let endpoints = |ids: &BTreeSet<Id<Host>>| {
@@ -261,10 +204,6 @@ impl Ids<'_> {
                 .map(EndpointId::from)
                 .collect::<Vec<_>>()
         };
-        let apps = self
-            .apps
-            .iter()
-            .map(|(name, hosts)| (format!("app/{name}/"), endpoints(hosts)));
         [
             (
                 Declaration::TOPIC.to_owned(),
@@ -272,13 +211,8 @@ impl Ids<'_> {
             ),
             (Deploy::TOPIC.to_owned(), endpoints(&self.builders)),
             (Status::TOPIC.to_owned(), endpoints(&self.hosts)),
-            (
-                Provision::TOPIC.to_owned(),
-                self.provisioner.into_iter().map(EndpointId::from).collect(),
-            ),
         ]
         .into_iter()
-        .chain(apps)
         .collect()
     }
 
@@ -324,13 +258,12 @@ mod tests {
     fn roles() -> Roles {
         Roles {
             log: name("server"),
-            provisioner: None,
             object: BTreeSet::from([name("server")]),
             builder: vec![name("server")],
         }
     }
 
-    // A role or an app naming a host outside the topology's hosts is refused, as built and as
+    // A role naming a host outside the topology's hosts is refused, as built and as
     // read through serde.
     #[test]
     fn role_naming_an_unknown_host_is_refused() {
@@ -339,28 +272,26 @@ mod tests {
             builder: vec![name("server"), name("dev")],
             ..roles()
         };
-        let refusal = Topology::new(hosts.clone(), builder, BTreeMap::new(), BTreeSet::new())
-            .expect_err("an unknown builder");
+        let refusal =
+            Topology::new(hosts.clone(), builder, BTreeSet::new()).expect_err("an unknown builder");
         assert!(
-            matches!(&refusal, Error::Host { holder, found } if holder == "builder" && found.as_str() == "dev"),
+            matches!(&refusal, Error::Host { holder, found } if *holder == "builder" && found.as_str() == "dev"),
             "{refusal}"
         );
-        let app = App {
-            hosts: BTreeSet::from([name("dev")]),
-            domain: None,
+        let object = Roles {
+            object: BTreeSet::from([name("dev")]),
+            ..roles()
         };
-        let apps = BTreeMap::from([(name("status"), app)]);
         let refusal =
-            Topology::new(hosts, roles(), apps, BTreeSet::new()).expect_err("an unknown app host");
+            Topology::new(hosts, object, BTreeSet::new()).expect_err("an unknown object host");
         assert_eq!(
             refusal.to_string(),
-            "expected app `status` to name a host of the topology, found `dev`"
+            "expected object to name a host of the topology, found `dev`"
         );
 
         let text = format!(
             "hosts = {{ server = \"{SERVER}\" }}\n\
              operators = []\n\
-             apps = {{}}\n\
              roles = {{ log = \"dev\", object = [], builder = [] }}\n"
         );
         let refusal = toml::from_str::<Topology>(&text).expect_err("an unknown log host");

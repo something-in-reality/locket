@@ -3,24 +3,22 @@
 //! resolutions it opens.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::ffi::OsStr;
 use std::io;
 use std::path::{Path, PathBuf};
 
 use identity::{Bootstrap, Credential, EndpointId, Id, Name, Names, Root, Sealed, Seed};
-use nix::{FileSystemObject, FlakeRef};
+use nix::FlakeRef;
 use protocol::Topology;
 use zeroize::Zeroizing;
 
-use crate::app::App;
 use crate::error::{Error, Result};
-use crate::host::{Host, User};
-use crate::intake::{Intake, PROVIDERS, TOKEN};
-use crate::manifest::{CLUSTERS, Manifest, Roles};
-use crate::placement::{self, Plaintext, SealedCopy};
-use crate::resolution::{Home, LOCK, Lock, Pin, Pins};
-use crate::role::{Builder, Inputs, Provisioner, Role, TUNNEL};
-use crate::tree::{Selections, within};
+use crate::host::Host;
+use crate::intake::Intake;
+use crate::manifest::{Manifest, Roles};
+use crate::placement::{self, SealedCopy};
+use crate::resolution::{LOCK, Lock, Pin, Pins};
+use crate::role::{Builder, Inputs, Role};
+use crate::tree::Selections;
 
 /// The directory below a cluster's directory that holds its sealed copies, one directory per host.
 const SECRETS: &str = "secrets";
@@ -63,8 +61,8 @@ impl Declaration {
     /// # Errors
     ///
     /// Whatever [`Manifest::open`] and [`Lock::read`] refuse, [`Error::NoLock`] when the cluster has
-    /// no `cluster.lock`, [`Error::Declared`] when a selection fails to walk, a host's placements
-    /// fail to compose or a provider lacks its token, and [`Error::MissingId`],
+    /// no `cluster.lock`, [`Error::Declared`] when a selection fails to walk or a host's placements
+    /// fail to compose, and [`Error::MissingId`],
     /// [`Error::MissingCopy`], [`Error::Sealed`] and [`Error::Coverage`] when the resolutions fail
     /// to cover the declaration.
     pub fn open(dir: impl AsRef<Path>) -> Result<Self> {
@@ -74,16 +72,14 @@ impl Declaration {
         })?;
         let secrets = manifest.dir.join(SECRETS);
         let hosts = manifest.hosts(
-            &lock.pins,
-            lock.home.as_ref(),
             |name| {
                 lock.hosts
                     .remove(name)
                     .ok_or_else(|| Error::MissingId { host: name.clone() })
             },
-            |host, plaintext, associated_data| {
+            |host, source, associated_data| {
                 Ok(SealedCopy {
-                    sealed: read_copy(&copy_path(&secrets, host, plaintext.source()))?,
+                    sealed: read_copy(&copy_path(&secrets, host, source))?,
                     associated_data: associated_data.map(str::to_owned),
                 })
             },
@@ -164,12 +160,12 @@ impl Declaration {
             .map(|name| &self.hosts[name])
     }
 
-    /// Returns the cluster's topology: each host's name and id, the hosts of each role, each app's
-    /// hosts and domain, and the operator's endpoints.
+    /// Returns the cluster's topology: each host's name and id, the hosts of each role, and the
+    /// operator's endpoints.
     ///
     /// # Errors
     ///
-    /// [`Error::Topology`] when a role or an app names a host the declaration lacks, which
+    /// [`Error::Topology`] when a role names a host the declaration lacks, which
     /// [`Declaration::open`] refuses first.
     pub fn topology(&self) -> Result<Topology> {
         let hosts = self
@@ -179,30 +175,16 @@ impl Declaration {
             .collect();
         let Roles {
             log,
-            provisioner,
             object,
             builder,
         } = self.roles.clone();
         let roles = protocol::Roles {
             log,
-            provisioner,
             object,
             builder: builder.0,
         };
-        let mut apps: BTreeMap<Name, protocol::App> = BTreeMap::new();
-        for host in self.hosts.values() {
-            for app in &host.apps {
-                apps.entry(app.name.clone())
-                    .or_insert_with(|| protocol::App {
-                        hosts: BTreeSet::new(),
-                        domain: app.domain.clone(),
-                    })
-                    .hosts
-                    .insert(host.name.clone());
-            }
-        }
         let operators = self.operators.iter().copied().collect();
-        Ok(Topology::new(hosts, roles, apps, operators)?)
+        Ok(Topology::new(hosts, roles, operators)?)
     }
 
     /// Mints the credential `host` boots with, under `root`.
@@ -236,8 +218,7 @@ impl Declaration {
 
 impl Manifest {
     /// Resolves the declaration under `root` and writes its resolutions: every id, every pin, a
-    /// sealed copy of every secret for each host that receives it, and `home`, the directory's
-    /// place in a user's home, when given. Returns the cluster as [`Declaration::open`] reads it
+    /// sealed copy of every secret for each host that receives it. Returns the cluster as [`Declaration::open`] reads it
     /// back.
     ///
     /// `belmont` is the pin of the belmont that locks, a pin of [`Manifest::belmont`]. Every other
@@ -247,8 +228,7 @@ impl Manifest {
     ///
     /// Each intake is opened under the root with its source as associated data, and each copy is
     /// sealed under its host's seed at `clusters/<name>/secrets/<host>/<source>`: a placed file's
-    /// with `[source, destination]`, a provider's token with its source twice, and a purpose key
-    /// with its purpose twice. The copies are a function of the root, the intakes and the
+    /// with `[source, destination]`. The copies are a function of the root, the intakes and the
     /// declaration: sealing is deterministic, so an unchanged secret writes unchanged bytes. Every
     /// copy is sealed before anything is written, so a refusal leaves the cluster's files as they
     /// were.
@@ -257,14 +237,13 @@ impl Manifest {
     ///
     /// [`Error::Root`] when `cluster.lock` records the cluster under another root,
     /// [`Error::Declared`] when `belmont` pins another reference, a selection fails to walk, a host
-    /// fails to compose, a provider lacks its token or an intake fails to open under `root` at its
+    /// fails to compose or an intake fails to open under `root` at its
     /// path, [`Error::Io`] when a file fails to read or write, and whatever `resolve`,
     /// [`Lock::read`] and [`Declaration::open`] refuse.
     pub async fn lock(
         self,
         root: &Seed<Root>,
         belmont: Pin,
-        home: Option<Home>,
         resolve: impl AsyncFn(&FlakeRef) -> Result<Pin>,
     ) -> Result<Declaration> {
         if &belmont.reference != self.belmont() {
@@ -303,11 +282,10 @@ impl Manifest {
             .keys()
             .map(|host| (host.clone(), cluster.child(host)))
             .collect();
-        let copies = self.seal(root, &cluster, &seeds, &pins, home.as_ref())?;
+        let copies = self.seal(root, &seeds)?;
         let lock = Lock {
             cluster: cluster.id(),
             operators: cluster.operator_keys().map(|key| key.public()).to_vec(),
-            home,
             pins,
             hosts: seeds
                 .iter()
@@ -324,29 +302,16 @@ impl Manifest {
     fn seal(
         &self,
         root: &Seed<Root>,
-        cluster: &Seed<identity::Cluster>,
         seeds: &BTreeMap<Name, Seed<identity::Host>>,
-        pins: &Pins,
-        home: Option<&Home>,
     ) -> Result<Vec<(PathBuf, Sealed)>> {
         let secrets = self.dir.join(SECRETS);
         let mut plaintexts: BTreeMap<String, Zeroizing<Vec<u8>>> = BTreeMap::new();
         let mut sealed = Vec::new();
         self.hosts(
-            pins,
-            home,
             |host| Ok(seeds[host].id()),
-            |host, plaintext, associated_data| {
-                let source = plaintext.source();
+            |host, source, associated_data| {
                 if !plaintexts.contains_key(source) {
-                    let opened = match plaintext {
-                        Plaintext::Intake(source) => {
-                            source.parse::<Intake>()?.open(root, &self.directory)?
-                        }
-                        Plaintext::Key(purpose) => {
-                            Zeroizing::new(cluster.derive_key(purpose).to_vec())
-                        }
-                    };
+                    let opened = source.parse::<Intake>()?.open(root, &self.directory)?;
                     plaintexts.insert(source.to_owned(), opened);
                 }
                 let copy =
@@ -378,14 +343,12 @@ impl Manifest {
     }
 
     /// Resolves every host the declaration holds: its id is the one `id` returns, and each copy it
-    /// receives is the one `copy` returns for the host, what the copy seals, and the associated
+    /// receives is the one `copy` returns for the host, the intake's source, and the associated
     /// data it is sealed with. Opening a declaration reads each copy, and authoring seals it.
     fn hosts(
         &self,
-        pins: &Pins,
-        home: Option<&Home>,
         mut id: impl FnMut(&Name) -> Result<Id<identity::Host>>,
-        mut copy: impl FnMut(&Name, Plaintext<'_>, [&str; 2]) -> Result<SealedCopy>,
+        mut copy: impl FnMut(&Name, &str, [&str; 2]) -> Result<SealedCopy>,
     ) -> Result<BTreeMap<Name, Host>> {
         let selections = self.walk()?;
         self.document
@@ -394,57 +357,30 @@ impl Manifest {
             .keys()
             .map(|name| {
                 let id = id(name)?;
-                let mut copy = |plaintext: Plaintext<'_>, associated_data: [&str; 2]| {
-                    copy(name, plaintext, associated_data)
-                };
-                let host = self.host(&selections, pins, home, name, id, &mut copy)?;
+                let mut copy =
+                    |source: &str, associated_data: [&str; 2]| copy(name, source, associated_data);
+                let host = self.host(&selections, name, id, &mut copy)?;
                 Ok((name.clone(), host))
             })
             .collect()
     }
 
     /// Resolves the host `name`, with its id `id`, from the walked `selections`: its roles with
-    /// their inputs, what its selections compose, its users, and the apps it runs.
+    /// their inputs, what its selections compose, and its users.
     fn host(
         &self,
         selections: &Selections,
-        pins: &Pins,
-        home: Option<&Home>,
         name: &Name,
         id: Id<identity::Host>,
-        copy: &mut impl FnMut(Plaintext<'_>, [&str; 2]) -> Result<SealedCopy>,
+        copy: &mut impl FnMut(&str, [&str; 2]) -> Result<SealedCopy>,
     ) -> Result<Host> {
         let document = &self.document;
         let declared = &document.nixos.hosts[name];
-        let files = placement::files(name, declared, selections, home, copy)?;
+        let files = placement::files(name, declared, selections, copy)?;
         let roles = document
             .held(name)
-            .map(|role| Ok((role, self.inputs(role, name, copy)?)))
-            .collect::<Result<_>>()?;
-        let users = declared
-            .users
-            .iter()
-            .map(|user| {
-                let purpose = User::purpose(user);
-                Ok(User {
-                    name: user.clone(),
-                    home: copy(Plaintext::Key(&purpose), [&purpose, &purpose])?,
-                })
-            })
-            .collect::<Result<_>>()?;
-        let apps = document
-            .apps
-            .iter()
-            .filter(|(_, app)| app.hosts.0.contains(name))
-            .map(|(app, declared)| {
-                Ok(App {
-                    name: app.clone(),
-                    source: pin(pins, &declared.source.reference)?,
-                    attribute: declared.source.attribute.clone(),
-                    domain: declared.domain.clone(),
-                })
-            })
-            .collect::<Result<_>>()?;
+            .map(|role| (role, self.inputs(role, name)))
+            .collect();
         let (mut modules, mut packages) = (Vec::new(), BTreeSet::new());
         for selected in declared.selected() {
             let selection = &selections[(selected.root, selected.name)];
@@ -459,76 +395,20 @@ impl Manifest {
             roles,
             modules,
             packages,
-            users,
+            users: declared.users.clone(),
             files,
-            apps,
         })
     }
 
     /// Returns the inputs of `role` on `host`.
-    fn inputs(
-        &self,
-        role: Role,
-        host: &Name,
-        copy: &mut impl FnMut(Plaintext<'_>, [&str; 2]) -> Result<SealedCopy>,
-    ) -> Result<Inputs> {
-        Ok(match role {
+    fn inputs(&self, role: Role, host: &Name) -> Inputs {
+        match role {
             Role::Log => Inputs::Log,
             Role::Object => Inputs::Object,
             Role::Builder => Inputs::Builder(Builder {
                 emulated_systems: self.document.emulated_systems(host),
             }),
-            Role::Provisioner => {
-                let tokens = self
-                    .providers()?
-                    .into_iter()
-                    .map(|(provider, source)| {
-                        let token = copy(Plaintext::Intake(&source), [&source, &source])?;
-                        Ok((provider, token))
-                    })
-                    .collect::<Result<_>>()?;
-                Inputs::Provisioner(Box::new(Provisioner {
-                    tokens,
-                    tunnel: copy(Plaintext::Key(TUNNEL), [TUNNEL, TUNNEL])?,
-                }))
-            }
-        })
-    }
-
-    /// Returns each provider the cluster declares, a directory of `clusters/<name>/providers/`,
-    /// with the source of its token's intake.
-    fn providers(&self) -> Result<Vec<(Name, String)>> {
-        let dir = Path::new(CLUSTERS).join(self.name.as_str()).join(PROVIDERS);
-        let Some(FileSystemObject::Directory(entries)) = within(&self.directory, &dir) else {
-            return Ok(Vec::new());
-        };
-        entries
-            .iter()
-            .filter_map(|(provider, object)| match object {
-                FileSystemObject::Directory(files) => Some((provider, files)),
-                _ => None,
-            })
-            .map(|(provider, files)| {
-                let source = dir
-                    .join(provider)
-                    .join(TOKEN)
-                    .to_string_lossy()
-                    .into_owned();
-                let provider: Name = provider.to_string_lossy().parse().map_err(|error| {
-                    Error::declared(format!("the provider at {}: {error}", dir.display()))
-                })?;
-                if !matches!(
-                    files.get(OsStr::new(TOKEN)),
-                    Some(FileSystemObject::Regular { .. })
-                ) {
-                    return Err(Error::declared(format!(
-                        "expected the token of provider `{provider}` at {source}, found none; \
-                         seal it with `belmont secret`"
-                    )));
-                }
-                Ok((provider, source))
-            })
-            .collect()
+        }
     }
 }
 

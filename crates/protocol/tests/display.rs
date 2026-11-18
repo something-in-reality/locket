@@ -6,7 +6,7 @@ use identity::Name;
 use log::Offset;
 use nix::{StorePath, System};
 use object::Closure;
-use protocol::{Declaration, Deploy, Provision, Roles, Status, Topology};
+use protocol::{Declaration, Deploy, Roles, Status, Topology};
 
 const SYSTEM: &str = "/nix/store/zcc3z2y8968rngbmsmwl6lbcpbwhplmg-nixos-system-dev-3-26.11pre-git";
 const SOURCE: &str = "/nix/store/7dcp118s2w5k5h55n3a8w8vyxyj1yyli-source";
@@ -29,7 +29,6 @@ fn name(text: &str) -> Name {
 fn declaration_names_its_source_closure_belmont_and_hosts() {
     let roles = Roles {
         log: name("server"),
-        provisioner: None,
         object: BTreeSet::from([name("server")]),
         builder: vec![name("server")],
     };
@@ -39,7 +38,6 @@ fn declaration_names_its_source_closure_belmont_and_hosts() {
             (name("dev-3"), DEV_3.parse().expect("an id")),
         ]),
         roles,
-        BTreeMap::new(),
         BTreeSet::new(),
     )
     .expect("a topology");
@@ -96,22 +94,5 @@ fn status_names_its_system_or_failed_switch() {
     assert_eq!(
         failed.to_string(),
         format!("failed to switch to {SYSTEM}: activation failed\\n")
-    );
-}
-
-#[test]
-fn provision_names_its_declaration_and_result() {
-    let provisioned = Provision {
-        declaration: Offset::from(19),
-        result: Ok(()),
-    };
-    assert_eq!(provisioned.to_string(), "provisioned declaration 19");
-    let failed = Provision {
-        declaration: Offset::from(19),
-        result: Err("zone \"example.dev\" missing".into()),
-    };
-    assert_eq!(
-        failed.to_string(),
-        "failed to provision declaration 19: zone \\\"example.dev\\\" missing"
     );
 }
