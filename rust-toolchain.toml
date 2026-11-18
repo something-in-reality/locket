@@ -1,6 +1,5 @@
-# The workspace's one toolchain spelling: rustup reads it directly, and
-# toolchain.nix builds the nix toolchain from it (`fromRustupToolchainFile`),
-# so a shell user and a nix build compile with the same rustc.
+# The workspace's toolchain: rustup reads it, and nix/workspace.nix builds the
+# nix toolchain from it with rust-overlay's `fromRustupToolchainFile`.
 [toolchain]
 channel = "1.100.0"
 profile = "minimal"

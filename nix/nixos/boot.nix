@@ -19,15 +19,14 @@
     options = "--delete-older-than 7d";
   };
 
-  # The consoles the targets present: GCE's serial port, and Apple Virtualization's virtio console.
-  # The last console present is /dev/console.
+  # The kernel's consoles: the first serial port and the virtio console. The last one present is
+  # /dev/console.
   boot.kernelParams = [
     "console=ttyS0,115200"
     "console=hvc0"
   ];
 
-  # The drivers of the targets' disks and console: virtio for Apple Virtualization, and virtio SCSI
-  # for GCE.
+  # The initrd's drivers for virtio disks, virtio SCSI disks and the virtio console.
   boot.initrd.availableKernelModules = [
     "virtio_pci"
     "virtio_blk"
