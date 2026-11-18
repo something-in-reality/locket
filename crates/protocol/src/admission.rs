@@ -86,13 +86,13 @@ pub const SIGNED: [&str; 2] = [Declaration::TOPIC, "provision"];
 /// ```no_run
 /// use identity::{Cluster, Id};
 /// use iroh::Endpoint;
-/// use iroh::endpoint::presets;
 /// use iroh::protocol::Router;
+/// use protocol::Relay;
 /// use protocol::admission::{self, Admission};
 ///
 /// # async fn serve(cluster: Id<Cluster>) -> Result<Router, Box<dyn std::error::Error>> {
 /// let admission = Admission::new(cluster);
-/// let endpoint = Endpoint::builder(presets::N0)
+/// let endpoint = Endpoint::builder(Relay::default())
 ///     .hooks(admission.clone())
 ///     .bind()
 ///     .await?;
@@ -299,12 +299,12 @@ impl Drop for Guard {
 ///
 /// use identity::{Cluster, EndpointId, Seed};
 /// use iroh::Endpoint;
-/// use iroh::endpoint::presets;
+/// use protocol::Relay;
 /// use protocol::admission::Client;
 ///
 /// # async fn reach(cluster: &Seed<Cluster>, hosts: BTreeSet<EndpointId>, host: EndpointId)
 /// # -> Result<(), Box<dyn std::error::Error>> {
-/// let client = Client::bind(Endpoint::builder(presets::N0), cluster, hosts).await?;
+/// let client = Client::bind(Endpoint::builder(Relay::default()), cluster, hosts).await?;
 /// let connection = client.endpoint().connect(host, log::ALPN).await?;
 /// # Ok(())
 /// # }

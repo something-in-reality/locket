@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-use identity::Name;
+use identity::{Name, RelayUrl};
 use nix::{FileSystemObject, FlakeRef, Platform};
 use protocol::Roles;
 use serde::Deserialize;
@@ -24,8 +24,9 @@ pub const CLUSTERS: &str = "clusters";
 /// sits in as [`directory`](crate::directory) reads it.
 ///
 /// It names the nixpkgs branch the hosts build from, the nix-darwin its darwin hosts compose
-/// with, where belmont is fetched from, the NixOS release the NixOS hosts' state follows, each
-/// role with the hosts that hold it, and each NixOS host and each darwin host with its imports.
+/// with, where belmont is fetched from, the NixOS release the NixOS hosts' state follows, the
+/// relay its endpoints use when it runs one, each role with the hosts that hold it, and each
+/// NixOS host and each darwin host with its imports.
 /// [`Manifest::lock`] resolves it into a [`Declaration`](crate::Declaration).
 ///
 /// # Examples
@@ -72,6 +73,8 @@ pub(crate) struct Cluster {
     pub(crate) belmont: FlakeRef,
     /// The NixOS release the NixOS hosts' state follows, their `system.stateVersion`.
     pub(crate) state_version: String,
+    /// The URL of the relay the cluster's endpoints use; n0's relays without it.
+    pub(crate) relay: Option<RelayUrl>,
 }
 
 /// Returns the builder of a host on `platform` among `roles`' builders: the first builder whose
@@ -398,10 +401,30 @@ mod tests {
                 "expected each name once in features, found `shell` twice",
             ),
             ("[roles]", "[apps.status]\n[roles]", "unknown field `apps`"),
+            (
+                "state-version",
+                "relay = \"relay.example.org\"\nstate-version",
+                "relative URL without a base",
+            ),
         ] {
             let text = base.replacen(from, to, 1);
             let refusal = chain(&parse(&text).expect_err(to));
             assert!(refusal.contains(named), "{to}: {refusal}");
         }
+    }
+
+    // `[cluster] relay` is a URL, and a declaration without the key declares no relay.
+    #[test]
+    fn relay_is_an_optional_url() {
+        let base = with("log = \"a\"");
+        assert_eq!(parse(&base).expect("the declaration").cluster.relay, None);
+        let text = base.replacen(
+            "state-version",
+            "relay = \"https://relay.example.org\"\nstate-version",
+            1,
+        );
+        let relay = parse(&text).expect("the declaration").cluster.relay;
+        let relay = relay.as_ref().map(|relay| relay.as_str());
+        assert_eq!(relay, Some("https://relay.example.org/"));
     }
 }

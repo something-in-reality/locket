@@ -10,10 +10,15 @@
 //! while it runs the system, which is the confirmation. Confirmed, it sets the system profile with
 //! `nix-env --set` and installs the boot entry with `switch-to-configuration boot`, as
 //! `nixos-rebuild switch` does. Failed, unconfirmed, or confirmed and then failing to commit, it
-//! activates the system that was running by its store path, records the failure in place of the
-//! trial, with the failure of that activation when it fails too, and reloads `belmont.service`,
-//! whose process appends the failure. A reboot during a trial boots the system profile, which still
-//! names the system that was running, and that process appends the failure as well.
+//! records the failure in place of the trial, activates the system that was running by its store
+//! path, and reloads `belmont.service`, whose process appends the failure. A reboot during a
+//! trial boots the system profile, which still names the system that was running, and that
+//! process appends the failure as well.
+//!
+//! The failure is recorded once, before the way back, whose activation may start the process
+//! that reads it: one try yields one failed `Status`. A way back that fails too is logged, and
+//! reaches the log as the unit's diagnostics. A failure that cannot be recorded, as on a full
+//! disk, joins the switch's error while the way back runs all the same.
 
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
@@ -64,8 +69,8 @@ pub(crate) struct Switch {
 }
 
 impl Switch {
-    /// Tries the system, and commits it once confirmed; when either fails, activates the system
-    /// that was running, records the failure in `$STATE_DIRECTORY` and reloads the host process.
+    /// Tries the system, and commits it once confirmed; when either fails, records the failure
+    /// in `$STATE_DIRECTORY`, activates the system that was running and reloads the host process.
     ///
     /// # Errors
     ///
@@ -99,13 +104,17 @@ impl Switch {
             return Ok(());
         };
         warn!(%system, error = format!("{error:#}"), "switching back");
+        if let Err(unrecorded) = record(&trial, &failed(&system, &format!("{error:#}"))) {
+            error = error.context(format!("recording the failure failed: {unrecorded:#}"));
+        }
         if let Err(back) = activate(&running, "test").await {
+            let back = format!("{back:#}");
+            warn!(running = %running.display(), error = back, "switching back failed");
             error = error.context(format!(
                 "switching back to {} failed: {back:#}",
                 running.display()
             ));
         }
-        record(&trial, &failed(&system, &format!("{error:#}")))?;
         if let Err(reload) = reload().await {
             warn!(error = format!("{reload:#}"), "reloading the host process");
         }

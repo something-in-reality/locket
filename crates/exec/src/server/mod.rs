@@ -17,7 +17,7 @@ use irpc::channel::mpsc;
 use rustix::process::{Pid, Signal};
 use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::sync::Mutex;
-use tracing::{debug, info};
+use tracing::{debug, info, warn};
 
 use crate::error::{Error, Result};
 use crate::protocol::{
@@ -207,7 +207,10 @@ impl Server {
 
 impl ProtocolHandler for Server {
     /// Answers each request on `connection` on a task of its own when the service answers the
-    /// endpoint at its other end, and closes it with the reason otherwise.
+    /// endpoint at its other end, until the connection ends, and closes it with the reason
+    /// otherwise. A connection its peer left without closing, as when the peer's process is
+    /// killed or its machine sleeps, ends as a closed one does; a request that fails to read on
+    /// an open connection is logged and ends it.
     async fn accept(&self, connection: Connection) -> Result<(), AcceptError> {
         let remote = connection.remote_id();
         if !(self.answers)(&remote) {
@@ -216,10 +219,20 @@ impl ProtocolHandler for Server {
             connection.close(1u32.into(), reason.as_bytes());
             return Ok(());
         }
-        while let Some(message) = irpc::rpc::read_request::<Protocol>(&connection).await? {
-            tokio::spawn(self.clone().handle(message));
+        loop {
+            match irpc::rpc::read_request::<Protocol>(&connection).await {
+                Ok(Some(message)) => drop(tokio::spawn(self.clone().handle(message))),
+                Ok(None) => return Ok(()),
+                Err(error) if connection.close_reason().is_some() => {
+                    debug!(%remote, %error, "the connection ended");
+                    return Ok(());
+                }
+                Err(error) => {
+                    warn!(%remote, %error, "reading a request");
+                    return Err(error.into());
+                }
+            }
         }
-        Ok(())
     }
 }
 

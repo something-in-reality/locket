@@ -98,6 +98,8 @@ pub(crate) async fn run(settings: &Settings, options: Options) -> Result<ExitCod
         .await
         .context("connecting to the local nix daemon")?;
     let cluster = Cluster::new(declaration, &root).await?;
+    cluster
+        .close_after(async {
     let declaration = &cluster.declaration;
     let composition = build::Cluster::new(&mut daemon, declaration)
         .await
@@ -413,6 +415,8 @@ pub(crate) async fn run(settings: &Settings, options: Options) -> Result<ExitCod
         _ if failed => ExitCode::FAILURE,
         _ => outcome.into(),
     })
+        })
+        .await
 }
 
 /// How many of an instance's last serial lines `apply` prints when its host never appeared.

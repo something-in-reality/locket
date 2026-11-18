@@ -28,17 +28,23 @@ pub(crate) enum Topic {
 /// Prints `topic`'s records to its end, and with `follow`, each record the log stores after.
 pub(crate) async fn run(settings: &Settings, topic: Topic, follow: bool) -> Result<()> {
     let cluster = Cluster::open(settings).await?;
-    let (log, name) = cluster.log();
-    let host = format!("the log's host `{name}`");
-    let declarations = log.fold(Declaration::newest);
-    let declarations = answer(&host, declarations).await??;
-    match topic {
-        Topic::Declaration => print::<Declaration>(&log, &host, declarations, follow).await,
-        Topic::Deploy => print::<Deploy>(&log, &host, declarations, follow).await,
-        Topic::Status => print::<Status>(&log, &host, declarations, follow).await,
-        Topic::Diagnostic => print::<Diagnostic>(&log, &host, declarations, follow).await,
-        Topic::Provision => print::<provision::Provision>(&log, &host, declarations, follow).await,
-    }
+    cluster
+        .close_after(async {
+            let (log, name) = cluster.log();
+            let host = format!("the log's host `{name}`");
+            let declarations = log.fold(Declaration::newest);
+            let declarations = answer(&host, declarations).await??;
+            match topic {
+                Topic::Declaration => print::<Declaration>(&log, &host, declarations, follow).await,
+                Topic::Deploy => print::<Deploy>(&log, &host, declarations, follow).await,
+                Topic::Status => print::<Status>(&log, &host, declarations, follow).await,
+                Topic::Diagnostic => print::<Diagnostic>(&log, &host, declarations, follow).await,
+                Topic::Provision => {
+                    print::<provision::Provision>(&log, &host, declarations, follow).await
+                }
+            }
+        })
+        .await
 }
 
 /// Folds `T`'s topic by printing each record as a line, with its author named by the newest

@@ -3,7 +3,7 @@
 
 use std::path::PathBuf;
 
-use identity::{Cluster, Id, Name};
+use identity::{Cluster, Id, Name, RelayUrl};
 
 /// The result of a `lock` operation.
 pub type Result<T, E = Error> = std::result::Result<T, E>;
@@ -80,6 +80,20 @@ pub enum Error {
         /// The host `[roles] log` names.
         declared: Name,
     },
+    /// `[cluster] relay` names another relay than the one `cluster.lock` pins, or one where it
+    /// pins none, or none where it pins one.
+    #[error(
+        "expected [cluster] relay to be {}, as cluster.lock pins it and each imaged host's \
+         credential holds it, found {}; moving the relay is not built",
+        stated(.pinned, "absent"),
+        stated(.declared, "none")
+    )]
+    RelayMoved {
+        /// The relay `cluster.lock` pins.
+        pinned: Option<RelayUrl>,
+        /// The relay `[cluster] relay` names.
+        declared: Option<RelayUrl>,
+    },
     /// The root given derives another cluster id than `cluster.lock` records: the file was
     /// written under another root.
     #[error(
@@ -100,6 +114,13 @@ pub enum Error {
     /// nix failed to resolve a pin.
     #[error(transparent)]
     Nix(#[from] nix::Error),
+}
+
+/// Returns `relay` as a refusal states it: the URL, or `absent` when there is none.
+fn stated(relay: &Option<RelayUrl>, absent: &str) -> String {
+    relay
+        .as_ref()
+        .map_or_else(|| absent.to_owned(), |relay| format!("`{relay}`"))
 }
 
 impl Error {
