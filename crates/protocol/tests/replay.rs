@@ -308,10 +308,7 @@ fn hosts_replay_to_the_known_answer() {
         .iter()
         .map(|(name, &host)| {
             let deployed = folds.deploys.get(declaration, host);
-            let target = declaration
-                .payload
-                .build(host)
-                .map(|(build, _)| build.system());
+            let target = declaration.payload.build(host).map(protocol::Build::system);
             let failure = deployed
                 .zip(target)
                 .and_then(|(deploy, system)| folds.statuses.failure(host, &system, deploy.offset));

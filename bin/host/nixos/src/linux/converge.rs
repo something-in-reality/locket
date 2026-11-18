@@ -147,7 +147,7 @@ impl Converge {
         let Some((system, closure)) = target else {
             return Ok(());
         };
-        let providers = install::providers(Some(&declaration), None);
+        let providers = install::providers(&declaration).collect();
         let mut daemon = Daemon::connect().await?;
         let install = self
             .installer
@@ -157,7 +157,7 @@ impl Converge {
             let build = newest
                 .as_ref()
                 .and_then(|newest| newest.payload.build(self.host));
-            build.is_none_or(|(build, _)| build.system() != system)
+            build.is_none_or(|build| build.system() != system)
         });
         tokio::select! {
             installed = install => installed?,
@@ -228,7 +228,7 @@ impl Converge {
                 declaration
                     .payload
                     .build(self.host)
-                    .is_some_and(|(build, _)| build.system() == status.system)
+                    .is_some_and(|build| build.system() == status.system)
             })
             .map_or(Offset::default(), |deploy| deploy.offset);
         if !statuses.borrow().missing(self.host, status, since) {

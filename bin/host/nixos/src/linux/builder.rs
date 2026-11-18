@@ -128,7 +128,9 @@ impl Builder {
             return Ok(());
         };
         let unbuilt = deploys.borrow().unbuilt(&declaration, self.host);
-        let providers = install::providers(Some(&declaration), Some(declaration.author));
+        let providers: Vec<EndpointId> = install::providers(&declaration)
+            .chain([declaration.author])
+            .collect();
         let mut deploys = deploys.clone();
         for (host, build) in unbuilt {
             let built = self.build(host, build, installer, &providers, daemon);

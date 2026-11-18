@@ -68,10 +68,10 @@ impl Deploys {
         declaration: &Record<Declaration>,
         host: Id<Host>,
     ) -> Option<&Record<Deploy>> {
-        let (_, builder) = declaration.payload.build(host)?;
+        let builder = declaration.payload.builder(host)?;
         let deploys = self.0.get(&EndpointId::from(host))?;
         (deploys.declaration == declaration.offset)
-            .then(|| deploys.authors.get(&EndpointId::from(builder?)))
+            .then(|| deploys.authors.get(&EndpointId::from(builder)))
             .flatten()
     }
 
@@ -88,8 +88,7 @@ impl Deploys {
         host: Id<Host>,
         running: &System,
     ) -> Option<(System, Closure)> {
-        let (build, _) = declaration.payload.build(host)?;
-        let system = build.system();
+        let system = declaration.payload.build(host)?.system();
         let deploy = self.get(declaration, host)?;
         let closure = *deploy.payload.result.as_ref().ok()?;
         let failed = statuses.failure(host, &system, deploy.offset).is_some();

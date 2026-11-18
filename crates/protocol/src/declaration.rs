@@ -60,19 +60,19 @@ impl Declaration {
         *newest = Some(record);
     }
 
-    /// Returns the build this declaration names for `host`, and the id of its builder, when the
-    /// topology names both.
+    /// Returns the build this declaration names for `host`, a host of its topology.
     #[must_use]
-    pub fn build(&self, host: Id<Host>) -> Option<(&Build, Option<Id<Host>>)> {
-        let hosts = self.topology.hosts();
+    pub fn build(&self, host: Id<Host>) -> Option<&Build> {
         let name = self.topology.name(&EndpointId::from(host))?;
-        let build = self.builds.get(name)?;
-        let builder = build
-            .builder
-            .as_ref()
-            .and_then(|name| hosts.get(name))
-            .copied();
-        Some((build, builder))
+        self.builds.get(name)
+    }
+
+    /// Returns the id of the builder this declaration assigns `host`'s build, a host of its
+    /// topology.
+    #[must_use]
+    pub fn builder(&self, host: Id<Host>) -> Option<Id<Host>> {
+        let builder = self.build(host)?.builder.as_ref()?;
+        self.topology.hosts().get(builder).copied()
     }
 
     /// Returns each host whose build this declaration assigns to `builder`, with its build, in the
