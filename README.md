@@ -144,8 +144,9 @@ boot; a plan, publish and deploy, interrupted while a host is pending; a secret 
 second host converging from the base image over a direct path; commands and sessions as a user
 and as root; a planned change converging while a session survives; a secret's change; two
 broken systems reported failed, switched back and not retried, each in the diagnostics; reboots;
-a crash during a switch; and the boot loader falling back from a system that fails at boot. Not
-yet exercised: aarch64, several builders, physical machines, and a pin by revision.
+a host's state directory emptied; a crash during a switch; and the boot loader falling back from
+a system that fails at boot. Not yet exercised: aarch64, several builders, physical machines, and
+a pin by revision.
 
 ## Develop
 
