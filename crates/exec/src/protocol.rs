@@ -130,14 +130,6 @@ pub enum Status {
     Signal(i32),
 }
 
-impl Status {
-    /// Returns whether the command exited with code 0.
-    #[must_use]
-    pub fn success(self) -> bool {
-        self == Status::Code(0)
-    }
-}
-
 impl From<ExitStatus> for Status {
     /// Returns the status's code, else its signal.
     fn from(status: ExitStatus) -> Self {
@@ -161,7 +153,8 @@ impl From<Status> for ExitCode {
     }
 }
 
-/// One of a user's sessions on a host.
+/// One of a user's sessions on a host. Public as the item of `Client::list`'s answer, which
+/// callers hold by inference.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Session {
     /// Its name, unique among the user's sessions.
@@ -274,7 +267,5 @@ mod tests {
             code(Status::Code(300)),
             format!("{:?}", ExitCode::from(255))
         );
-        assert!(Status::Code(0).success());
-        assert!(!Status::Signal(9).success());
     }
 }
