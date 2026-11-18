@@ -9,6 +9,7 @@ use std::sync::Arc;
 
 use futures_util::future::{self, Either};
 use identity::EndpointId;
+use iroh::Endpoint;
 use iroh::endpoint::Connection;
 use iroh::protocol::{AcceptError, ProtocolHandler};
 use irpc::WithChannels;
@@ -96,14 +97,16 @@ impl Server {
         self.store.closed().await;
     }
 
-    /// Returns a client of this log in process, whose records `author` writes: the endpoint of the
-    /// log's own host, which reaches its log without a connection.
+    /// Returns a client of this log in process for `endpoint`, the endpoint of the log's own host,
+    /// which reaches its log without a connection. The endpoint's id is the author of its records,
+    /// as a connection's remote id is.
     ///
     /// # Panics
     ///
     /// Panics outside a tokio runtime, which runs the requests.
     #[must_use]
-    pub fn client(&self, author: EndpointId) -> Log {
+    pub fn client(&self, endpoint: &Endpoint) -> Log {
+        let author = endpoint.id();
         let (requests, mut received) = mpsc::channel(QUEUE);
         let server = self.clone();
         tokio::spawn(async move {
@@ -308,7 +311,11 @@ mod tests {
     async fn payloads_appended_together_commit_in_groups() {
         const COUNT: u32 = 512;
         let dir = tempfile::tempdir().expect("a directory");
-        let author = identity::SecretKey::from_bytes(&[2; 32]).public();
+        let endpoint = Endpoint::builder(iroh::endpoint::presets::Minimal)
+            .relay_mode(iroh::RelayMode::Disabled)
+            .bind()
+            .await
+            .expect("an endpoint");
         let server = Server::open(dir.path(), |_, _| true).expect("the store");
         let mut end = server.store.end();
         let commits = tokio::spawn(async move {
@@ -322,7 +329,7 @@ mod tests {
             commits
         });
         let notes: Vec<Note> = (0..COUNT).map(Note).collect();
-        let mut writer = server.client(author).writer::<Note>();
+        let mut writer = server.client(&endpoint).writer::<Note>();
         let appended = writer.append_all(&notes).await;
         let offsets: Vec<u64> = appended
             .into_iter()

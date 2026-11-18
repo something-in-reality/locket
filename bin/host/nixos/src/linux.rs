@@ -172,7 +172,7 @@ async fn serve(config: &Path, secrets: &Path, sessions: PathBuf) -> Result<()> {
     };
     let log = server.as_ref().map_or_else(
         || Log::new(endpoint.clone(), credential.log()),
-        |server| server.client(endpoint.id()),
+        |server| server.client(&endpoint),
     );
 
     let store = if process.roles.contains(&Role::Object) || process.roles.contains(&Role::Builder) {

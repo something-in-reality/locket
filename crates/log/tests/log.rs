@@ -180,7 +180,7 @@ async fn fold_resolves_after_the_history_and_follows_appends() {
     assert_eq!(later.borrow().first().map(|note| note.offset), Some(three));
 
     let local = server
-        .client(host_id)
+        .client(router.endpoint())
         .writer::<Note>()
         .append(&Note("local".into()))
         .await
@@ -522,10 +522,9 @@ async fn appends_emit_no_event_the_journal_receives() {
 
     let lookup = MemoryLookup::new();
     let store = tempfile::tempdir().expect("a directory");
-    let host_id = key(1).public();
     let (router, server) = serve(key(1), &lookup, store.path(), |_, _| true).await;
     let remote = Log::new(endpoint(key(2), &lookup).await, log_host(1));
-    let own = server.client(host_id);
+    let own = server.client(router.endpoint());
     let mut writers = [remote.writer::<Note>(), own.writer::<Note>()];
     let mut notes = remote
         .fold(Vec::<Record<Note>>::push)

@@ -108,7 +108,8 @@ once, where it is written.
   it, so each admits exactly what the others do.
 - A `belmont` process admits the hosts its declaration names, so a blob store can fetch from it.
 - Authorship is the authenticated connection. The log stamps each record's author from it, and a
-  topic admits only its writers. Records carry no signatures.
+  topic admits only its writers. Records carry no signatures. The log's host reaches its own log
+  in process, `log::server::Server::client(&endpoint)`, and its endpoint's id is the author.
 - Every endpoint of a cluster, a host's and a `belmont` process's, is bound with one iroh preset,
   `protocol::Relay`. A cluster that declares no relay runs on n0's relays and lookup. A cluster
   that declares one, `[cluster] relay`, gives every endpoint that relay alone: each endpoint's

@@ -415,9 +415,9 @@ mod tests {
         let state = tempfile::tempdir().expect("a directory");
         let server =
             Server::open(state.path().join("log"), |_: &EndpointId, _: &str| true).expect("a log");
-        let log = server.client(builder.into());
         let lookup = MemoryLookup::new();
         let builder_endpoint = endpoint(1, &lookup).await;
+        let log = server.client(&builder_endpoint);
         let store = Store::memory(&builder_endpoint);
         let installer = Installer::new(builder_endpoint, Some(store.clone()));
         let (_, forwarded) = watch::channel(Timestamp::MAX);
@@ -557,15 +557,15 @@ mod tests {
         };
         let server = Server::open(state.path().join("log"), writes).expect("a log");
         declaration.offset = server
-            .client(declaration.author)
+            .client(&process_endpoint)
             .writer()
             .append(&declaration.payload)
             .await
             .expect("the declaration");
         let declared = declaration.offset;
         let (_declared, declarations) = watch::channel(Some(declaration));
-        let log = server.client(builder.into());
         let builder_endpoint = endpoint(1, &lookup).await;
+        let log = server.client(&builder_endpoint);
         let store = Store::memory(&builder_endpoint);
         let installer = Installer::new(builder_endpoint, Some(store.clone()));
         let (_, forwarded) = watch::channel(Timestamp::MAX);

@@ -271,13 +271,27 @@ mod tests {
         ) + "\n"
     }
 
+    /// Binds an endpoint on loopback alone, with relays disabled: the author of a log's records in
+    /// process.
+    async fn endpoint() -> iroh::Endpoint {
+        iroh::Endpoint::builder(iroh::endpoint::presets::Minimal)
+            .secret_key(SecretKey::from_bytes(&[7; 32]))
+            .relay_mode(iroh::RelayMode::Disabled)
+            .clear_ip_transports()
+            .bind_addr("127.0.0.1:0")
+            .expect("a loopback address")
+            .bind()
+            .await
+            .expect("an endpoint")
+    }
+
     /// Forwards `journal` to a new log that authorizes every append, and returns each
     /// diagnostic's message and the saved cursor.
     async fn forwarded(journal: String) -> (Vec<String>, String) {
         let state = tempfile::tempdir().expect("a directory");
         let server =
             Server::open(state.path().join("log"), |_: &EndpointId, _: &str| true).expect("a log");
-        let log = server.client(SecretKey::from_bytes(&[7; 32]).public());
+        let log = server.client(&endpoint().await);
         let cursor = state.path().join("cursor");
         let (mut forwarder, _) = Journal::new(["unused"], cursor.clone(), &log);
         let (_declared, mut declarations) = watch::channel(None);
@@ -373,7 +387,7 @@ mod tests {
         let state = tempfile::tempdir().expect("a directory");
         let server =
             Server::open(state.path().join("log"), |_: &EndpointId, _: &str| true).expect("a log");
-        let log = server.client(SecretKey::from_bytes(&[7; 32]).public());
+        let log = server.client(&endpoint().await);
         let identifier = format!("belmont-test-{}", Timestamp::now().as_nanosecond());
         let cursor = state.path().join("cursor");
 
@@ -398,7 +412,7 @@ mod tests {
             move |_: &EndpointId, _: &str| authorized.load(Ordering::SeqCst)
         };
         let server = Server::open(state.path().join("log"), writes).expect("a log");
-        let log = server.client(SecretKey::from_bytes(&[7; 32]).public());
+        let log = server.client(&endpoint().await);
         let identifier = format!("belmont-test-{}", Timestamp::now().as_nanosecond());
         write(&identifier, &["refused"]).await;
 
