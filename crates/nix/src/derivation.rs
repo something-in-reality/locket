@@ -3,6 +3,8 @@
 use std::marker::PhantomData;
 use std::path::Path;
 
+use serde::{Deserialize, Serialize};
+
 use crate::daemon::Daemon;
 use crate::error::{Error, Result};
 use crate::store_path::StorePath;
@@ -31,11 +33,15 @@ pub trait Output: Sized {
 /// `out` output builds, which identifies the output before it is built.
 ///
 /// [`Expression::evaluate`](crate::Expression::evaluate) returns one, and [`Derivation::build`]
-/// realises it into a `T`. [`Derivation::new`] names one an evaluation in another process wrote.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+/// realises it into a `T` in any store that holds the `.drv` file's closure. serde writes the two
+/// store paths, so a record carries a derivation from the store that evaluated it to the stores
+/// that build it.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(bound = "")]
 pub struct Derivation<T> {
     drv_path: StorePath,
     out_path: StorePath,
+    #[serde(skip)]
     output: PhantomData<fn() -> T>,
 }
 
@@ -62,10 +68,12 @@ impl<T: Output> Derivation<T> {
         &self.out_path
     }
 
-    /// Builds the `out` output through `daemon`, links it at `out_link` as a garbage collector
+    /// Realises the `out` output through `daemon`, links it at `out_link` as a garbage collector
     /// root, and returns it as a `T`.
     ///
-    /// The link replaces whatever `out_link` held, at once.
+    /// The output is a temporary root of `daemon`'s connection first; a store that holds it
+    /// already links it as it is, and any other builds it from the `.drv` file's closure, which
+    /// the store holds. The link replaces whatever `out_link` held, at once.
     ///
     /// # Errors
     ///
@@ -73,8 +81,10 @@ impl<T: Output> Derivation<T> {
     /// daemon fails to answer, [`Error::OutLink`] when the link fails to write, and whatever
     /// [`Output::from_out_path`] refuses.
     pub async fn build(&self, daemon: &mut Daemon, out_link: &Path) -> Result<T, T::Error> {
-        daemon.build_paths_with_results(&self.drv_path, OUT).await?;
         daemon.add_temp_root(&self.out_path).await?;
+        if daemon.query_path_info(&self.out_path).await?.is_none() {
+            daemon.build_paths_with_results(&self.drv_path, OUT).await?;
+        }
         let out_link = link(out_link, &self.out_path).map_err(|source| Error::OutLink {
             path: out_link.to_owned(),
             source,

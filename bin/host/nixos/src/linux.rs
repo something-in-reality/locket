@@ -1,4 +1,4 @@
-//! The host process, on Linux: its command line, its parts, and the hidden subcommands.
+//! The host process, on Linux: its command line, its parts, and the hidden subcommand.
 
 mod admission;
 mod blobs;
@@ -17,14 +17,13 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context as _, Result};
 use build::Input;
 use clap::{Parser, Subcommand};
-use identity::{Credential, Host, Id, Name};
+use identity::Credential;
 use iroh::Endpoint;
 use iroh::endpoint::presets;
 use iroh::protocol::Router;
 use iroh_mdns_address_lookup::MdnsAddressLookup;
 use log::Log;
 use log::server::Server;
-use nix::{Daemon, StorePath};
 use object::server::Store;
 use protocol::{Declaration, Deploy, Deploys, Newest, Status, Statuses};
 use tokio::signal::unix::{SignalKind, signal};
@@ -58,22 +57,12 @@ struct Arguments {
     config: Option<PathBuf>,
 }
 
-/// The hidden subcommands.
+/// The hidden subcommand.
 #[derive(Debug, Subcommand)]
 enum Command {
     /// Switches the host to `system`, confirms the new process, and switches back on failure.
     #[command(hide = true)]
     Switch(switch::Switch),
-    /// Prints the system of each host `builder` builds for, one line each.
-    #[command(hide = true)]
-    Evaluate {
-        /// The store path of the declaration's directory.
-        declaration: StorePath,
-        /// The cluster's name.
-        cluster: Name,
-        /// The builder's host id.
-        builder: Id<Host>,
-    },
 }
 
 #[tokio::main]
@@ -86,11 +75,6 @@ pub(crate) async fn main() -> Result<()> {
                 .init();
             switch.run().await
         }
-        Some(Command::Evaluate {
-            declaration,
-            cluster,
-            builder,
-        }) => evaluate(&declaration, &cluster, builder).await,
         None => {
             let Some(config) = arguments.config else {
                 unreachable!("clap requires --config without a subcommand");
@@ -98,20 +82,6 @@ pub(crate) async fn main() -> Result<()> {
             serve(&config).await
         }
     }
-}
-
-/// Prints the system of each host `builder` builds for in the cluster `cluster` of the
-/// declaration at `declaration`, one `build::Evaluation` line each.
-async fn evaluate(declaration: &StorePath, cluster: &Name, builder: Id<Host>) -> Result<()> {
-    let mut daemon = Daemon::connect().await?;
-    let infra = nix::Tree::query(&mut daemon, declaration).await?;
-    for evaluation in build::Cluster::new(infra, cluster)?
-        .evaluate(builder)
-        .await?
-    {
-        println!("{evaluation}");
-    }
-    Ok(())
 }
 
 /// Runs the host's parts until systemd stops the process or a part fails.
@@ -220,14 +190,7 @@ async fn serve(config: &Path) -> Result<()> {
 
     // 11. The builder.
     if let (Some(_), Some(store)) = (&input.roles.builder, &store) {
-        let builder = builder::Builder::new(
-            host,
-            input.platform,
-            credential.names().cluster.clone(),
-            &state,
-            store.clone(),
-            log.clone(),
-        )?;
+        let builder = builder::Builder::new(host, &state, store.clone(), log.clone())?;
         tasks.spawn(builder.run(installer.clone(), declarations.clone(), deploys.clone()));
     }
 

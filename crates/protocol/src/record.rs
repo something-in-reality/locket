@@ -1,33 +1,51 @@
 //! The system records: [`Declaration`], [`Deploy`] and [`Status`], each a
 //! `Format` on its own topic, and each `Display` as one line.
 
+use std::collections::BTreeMap;
 use std::fmt;
 
-use identity::{Format, Host, Id};
+use identity::{Format, Host, Id, Name};
 use log::{Offset, Payload};
-use nix::{FlakeRef, StorePath, System};
+use nix::{Derivation, System};
 use object::Closure;
 use serde::{Deserialize, Serialize};
 
 use crate::topology::Topology;
 
-/// The operator's record of a published declaration: the store path of the published directory,
-/// its closure in the object store, the belmont it pins, and the cluster's topology. The newest
-/// `Declaration` is the cluster's declaration.
+/// The operator's record of a published declaration: the cluster's topology, and the build of
+/// each host's system. The newest `Declaration` is the cluster's declaration.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Declaration {
-    /// The store path of the published directory.
-    pub source: StorePath,
-    /// The closure of `source`.
-    pub closure: Closure,
-    /// The belmont that resolved the declaration, which evaluates it.
-    pub belmont: FlakeRef,
     /// The hosts, their roles and the operator's endpoints.
     pub topology: Topology,
+    /// The build of each host's system, by the host's name.
+    pub builds: BTreeMap<Name, Build>,
+}
+
+/// One host's system as `belmont lock` evaluated it: the derivation, whose output is the system,
+/// the derivation's closure in the object store, and the builder that builds it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Build {
+    /// The system's derivation: its `.drv` file and the toplevel it builds.
+    pub derivation: Derivation<System>,
+    /// The closure of the derivation's `.drv` file: every derivation and source the system is
+    /// built from.
+    pub closure: Closure,
+    /// The builder that builds the system, or none when the cluster declares no builder.
+    pub builder: Option<Name>,
+}
+
+impl Build {
+    /// Returns the system the derivation builds.
+    #[must_use]
+    pub fn system(&self) -> System {
+        System::from(self.derivation.out_path().clone())
+    }
 }
 
 impl Format for Declaration {
     const NAME: &'static str = "a declaration";
+    const VERSION: u32 = 2;
 }
 
 impl Payload for Declaration {
@@ -73,15 +91,17 @@ impl Payload for Status {
 }
 
 impl fmt::Display for Declaration {
-    /// Writes `<source> as <closure>, belmont <belmont>, hosts <name> <name>...`.
+    /// Writes `hosts <name>: <system> by <builder>, ...`, each build in the order of the hosts'
+    /// names, `by none` for a build without a builder.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            f,
-            "{} as {}, belmont {}, hosts",
-            self.source, self.closure, self.belmont
-        )?;
-        for name in self.topology.hosts().keys() {
-            write!(f, " {name}")?;
+        write!(f, "hosts")?;
+        for (index, (name, build)) in self.builds.iter().enumerate() {
+            let separator = if index == 0 { " " } else { ", " };
+            write!(f, "{separator}{name}: {} by ", build.derivation.out_path())?;
+            match &build.builder {
+                Some(builder) => write!(f, "{builder}")?,
+                None => write!(f, "none")?,
+            }
         }
         Ok(())
     }

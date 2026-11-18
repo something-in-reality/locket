@@ -18,12 +18,14 @@ futures-util.workspace = true
 hex.workspace = true
 identity.workspace = true
 iroh.workspace = true
+# The temporary tag that holds each closure `lock` adds while it publishes.
+iroh-blobs.workspace = true
 iroh-mdns-address-lookup.workspace = true
 jiff.workspace = true
 lock.workspace = true
 log.workspace = true
 nix.workspace = true
-# The store `lock` serves the declaration's closure from, in memory.
+# The store `lock` serves each host's derivation closure from, in memory.
 object = { workspace = true, features = ["server"] }
 protocol.workspace = true
 # The out-link that roots an image while `build` stamps it.
@@ -33,8 +35,8 @@ tracing-subscriber.workspace = true
 zeroize.workspace = true
 
 [dev-dependencies]
-# The hash a closure is, in the tests' records.
-iroh-blobs.workspace = true
+# The daemon of a test store, served over a child's standard streams.
+tokio = { workspace = true, features = ["process"] }
 
 [[bin]]
 name = "belmont"

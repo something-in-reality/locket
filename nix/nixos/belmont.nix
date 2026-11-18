@@ -43,11 +43,10 @@ in
       before = [ "boot-complete.target" ];
       wants = [ "network-online.target" ];
       after = [ "network-online.target" ];
-      # nix for the store and evaluation, git for the git inputs nix fetches as it evaluates, and
-      # systemd for the switch's transient unit.
+      # nix-env for the switch's system profile, and systemd for its transient unit. The process
+      # reaches the store through the daemon's socket alone.
       path = [
         config.nix.package
-        pkgs.git
         config.systemd.package
       ];
       # A part that fails ends the process, which systemd restarts without a limit.

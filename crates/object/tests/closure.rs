@@ -2,8 +2,8 @@
 //! in a temporary directory, and each host an iroh endpoint on loopback with relays disabled.
 //!
 //! A system's closure moves from a builder to an object host and installs on a host without a
-//! blob store. The closure of a path with no references, as the declaration's directory is,
-//! moves by pull from an operator's store in memory to a holder, which installs it from itself.
+//! blob store. The closure of a path with no references, as a source is, moves by pull from an
+//! operator's store in memory to a holder, which installs it from itself.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
