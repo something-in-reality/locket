@@ -20,7 +20,8 @@ use flate2::Compression;
 use flate2::write::GzEncoder;
 use gcp_auth::TokenProvider;
 use identity::Name;
-use reqwest::Method;
+use reqwest::header::{CONTENT_LENGTH, CONTENT_TYPE};
+use reqwest::{Method, RequestBuilder};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value as Json, json};
@@ -54,6 +55,9 @@ const INGRESS_ALL: &str = "all; the host's firewall decides";
 
 /// How long one operation has to finish: an image from a few GiB takes minutes.
 const OPERATION: Duration = Duration::from_mins(15);
+
+/// How long one `operations.wait` has to answer: it answers within two minutes.
+const WAIT: Duration = Duration::from_secs(150);
 
 /// How long an upload of a packed image has to finish.
 const UPLOAD: Duration = Duration::from_mins(30);
@@ -336,38 +340,29 @@ impl Client {
         format!("{}projects/{}/{path}", self.compute, self.project)
     }
 
-    /// Sends `method` to `url` with `body`, bounded by `timeout` when given, and reads the answer
-    /// as `T`.
+    /// Sends `method` to `url` with `query`, the request as `build` completes it, and reads
+    /// the answer as `T`.
     async fn call<T: DeserializeOwned>(
         &self,
         method: Method,
         url: &str,
         query: &[(&str, &str)],
-        body: Option<reqwest::Body>,
-        timeout: Option<Duration>,
+        build: impl FnOnce(RequestBuilder) -> RequestBuilder,
     ) -> Call<T> {
         let token = self.token.token(&[SCOPE]).await.map_err(|error| {
             Failure::Unknown(format!("exchanging the key for a token: {error}"))
         })?;
-        let mut request = self
+        let request = self
             .http
             .request(method, url)
             .query(query)
             .bearer_auth(token.as_str());
-        if let Some(body) = body {
-            request = request
-                .header("content-type", "application/json")
-                .body(body);
-        }
-        if let Some(timeout) = timeout {
-            request = request.timeout(timeout);
-        }
-        http::read(request.send().await, message).await
+        http::read(build(request).send().await, message).await
     }
 
     /// Gets `url` as `T`.
     async fn get<T: DeserializeOwned>(&self, url: &str, query: &[(&str, &str)]) -> Call<T> {
-        self.call(Method::GET, url, query, None, None).await
+        self.call(Method::GET, url, query, |request| request).await
     }
 
     /// Posts `body` to `url` and reads the answer as `T`.
@@ -377,19 +372,14 @@ impl Client {
         query: &[(&str, &str)],
         body: &Json,
     ) -> Call<T> {
-        self.call(
-            Method::POST,
-            url,
-            query,
-            Some(body.to_string().into()),
-            None,
-        )
-        .await
+        self.call(Method::POST, url, query, |request| request.json(body))
+            .await
     }
 
     /// Deletes `url` and reads the answer as `T`.
     async fn delete<T: DeserializeOwned>(&self, url: &str, query: &[(&str, &str)]) -> Call<T> {
-        self.call(Method::DELETE, url, query, None, None).await
+        self.call(Method::DELETE, url, query, |request| request)
+            .await
     }
 
     /// Waits for `operation` within [`OPERATION`], and returns the id of its target, or the
@@ -410,7 +400,9 @@ impl Client {
                 (None, None) => String::from("global"),
             };
             let url = self.compute(&format!("{scope}/operations/{}/wait", operation.name));
-            operation = self.post(&url, &[], &json!({})).await?;
+            operation = self
+                .call(Method::POST, &url, &[], |request| request.timeout(WAIT))
+                .await?;
         }
         if let Some(error) = operation.error {
             let errors: Vec<String> = error
@@ -432,8 +424,12 @@ impl Client {
         body: Option<&Json>,
     ) -> Call<String> {
         let query: Vec<(&str, &str)> = request_id.map(|id| ("requestId", id)).into_iter().collect();
-        let body = body.map(|body| reqwest::Body::from(body.to_string()));
-        let operation: Operation = self.call(method, url, &query, body, None).await?;
+        let operation: Operation = self
+            .call(method, url, &query, |request| match body {
+                Some(body) => request.json(body),
+                None => request,
+            })
+            .await?;
         self.wait(operation).await
     }
 
@@ -655,16 +651,21 @@ impl Client {
         let file = tokio::fs::File::open(packed)
             .await
             .map_err(|error| Failure::Unknown(format!("opening the packed image: {error}")))?;
+        let length = file
+            .metadata()
+            .await
+            .map_err(|error| Failure::Unknown(format!("reading the packed image: {error}")))?
+            .len();
         let url = format!("{}upload/storage/v1/b/{bucket}/o", self.storage);
         let query = [("uploadType", "media"), ("name", OBJECT)];
         let _: Json = self
-            .call(
-                Method::POST,
-                &url,
-                &query,
-                Some(reqwest::Body::from(file)),
-                Some(UPLOAD),
-            )
+            .call(Method::POST, &url, &query, |request| {
+                request
+                    .header(CONTENT_TYPE, "application/gzip")
+                    .header(CONTENT_LENGTH, length)
+                    .body(reqwest::Body::from(file))
+                    .timeout(UPLOAD)
+            })
             .await?;
         let body = json!({
             "name": image,

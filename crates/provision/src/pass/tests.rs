@@ -155,6 +155,7 @@ async fn staging(server: &MockServer, mark: &str) {
         ))
         .and(query_param("uploadType", "media"))
         .and(query_param("name", "disk.tar.gz"))
+        .and(header("content-type", "application/gzip"))
         .and(header(
             "authorization",
             format!("Bearer {GOOGLE_TOKEN}").as_str(),
