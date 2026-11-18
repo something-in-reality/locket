@@ -8,7 +8,8 @@
 //! `Declaration` conditional on the one the plan read, waits until an object host holds every
 //! closure the record names, and follows the `deploy` and `status` topics, printing each change of
 //! a host's [`Progress`] until every host it waits for runs its system or has failed, or until
-//! nothing has been heard for [`QUIET`].
+//! nothing has been heard for [`QUIET`]. It waits for each host the plan names changed or new, and
+//! each unchanged host that runs another system than its own as the plan is read.
 //!
 //! Standard output holds one line per host and event, `<host> <word> <detail>` in columns, so a
 //! program reads it with `awk`; standard error holds what the run does between them.
@@ -86,11 +87,13 @@ pub(crate) async fn run(
     let declarations = log.fold(|newest: &mut Option<Record<Declaration>>, record| {
         *newest = Some(record);
     });
-    let declarations = answer(&log_host, declarations)
+    let statuses = log.fold(Statuses::insert);
+    let folded = async { Ok::<_, log::Error>((declarations.await?, statuses.await?)) };
+    let declarations = answer(&log_host, folded)
         .await
         .and_then(|folded| folded.map_err(anyhow::Error::from));
     let newest = match &declarations {
-        Ok(declarations) => declarations.borrow().clone(),
+        Ok((declarations, _)) => declarations.borrow().clone(),
         Err(_) => None,
     };
     let declared: BTreeMap<Name, System> = builds
@@ -120,7 +123,20 @@ pub(crate) async fn run(
         eprintln!("dry run: nothing appended");
         return Ok(ExitCode::SUCCESS);
     }
-    let declarations = declarations.context("nothing was appended")?;
+    let (declarations, statuses) = declarations.context("nothing was appended")?;
+    let hosts = operator.declaration.topology().hosts();
+    let waiting: Vec<_> = plan
+        .iter()
+        .filter(|(host, change, system)| match change {
+            Change::Removed => false,
+            Change::Unchanged => statuses
+                .borrow()
+                .running(hosts[host])
+                .is_none_or(|status| status.payload.system != *system),
+            Change::Changes | Change::New => true,
+        })
+        .map(|(host, _, system)| (host.clone(), hosts[host], system.clone()))
+        .collect();
 
     let router = Router::builder(operator.endpoint().clone())
         .accept(object::ALPN, store.clone())
@@ -152,20 +168,8 @@ pub(crate) async fn run(
         closures.len()
     );
 
-    let hosts = operator.declaration.topology().hosts();
-    let deploys = log.fold(Deploys::insert);
-    let statuses = log.fold(Statuses::insert);
-    let deploys = answer(&log_host, deploys).await??;
-    let statuses = answer(&log_host, statuses).await??;
-    let waiting = declared.into_iter().filter_map(|(host, system)| {
-        let id = hosts[&host];
-        let running = statuses
-            .borrow()
-            .running(id)
-            .map(|status| status.payload.system.clone());
-        (running.as_ref() != Some(&system)).then_some((host, id, system))
-    });
-    let mut report = Report::new(appended, waiting);
+    let deploys = answer(&log_host, log.fold(Deploys::insert)).await??;
+    let mut report = Report::new(appended, waiting.into_iter());
     let outcome = follow(&mut report, &lines, declarations, deploys, statuses).await?;
     drop(held);
     router.shutdown().await.ok();
