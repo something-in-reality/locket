@@ -1,96 +1,89 @@
-//! `belmont read <topic> [--follow]`: a topic's records, one per line.
+//! `belmont read <topic> [--follow]`: a topic's records, one per line, each as a fold prints it.
 
-use std::io::Write as _;
-use std::pin::pin;
+use std::fmt::Display;
+use std::io::{self, Write as _};
 
-use anyhow::Result;
-use futures_util::StreamExt as _;
-use identity::{EndpointId, Format};
-use log::{Offset, Payload, Record};
-use protocol::{Declaration, Deploy, Newest, Status, Topology};
+use anyhow::{Context as _, Result};
+use log::{Log, Payload, Record};
+use protocol::{Declaration, Deploy, Status, Topology};
+use tokio::sync::watch;
 
 use crate::operator::{Operator, answer};
 use crate::settings::Settings;
 
-/// How many bytes of a payload outside the system records a line shows.
-const SHOWN: usize = 16;
+/// A topic `belmont read` prints: the topic of one of the records.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+pub(crate) enum Topic {
+    /// The `Declaration` records.
+    Declaration,
+    /// The `Deploy` records.
+    Deploy,
+    /// The `Status` records.
+    Status,
+}
+
+/// The fold of the `declaration` topic to its newest record, which names each record's author.
+type Declarations = watch::Receiver<Option<Record<Declaration>>>;
 
 /// Prints `topic`'s records to its end, and with `follow`, each record the log stores after.
-pub(crate) async fn run(settings: &Settings, topic: &str, follow: bool) -> Result<()> {
+pub(crate) async fn run(settings: &Settings, topic: Topic, follow: bool) -> Result<()> {
     let operator = Operator::open(settings).await?;
-    let (log, name) = operator.log()?;
+    let (log, name) = operator.log();
     let host = format!("the log's host `{name}`");
-    let declarations = answer(&host, log.fold::<Declaration, Newest<Declaration>>()).await??;
-    let print = |record: &Record<Vec<u8>>| {
-        let declarations = declarations.borrow();
-        let topology = declarations.get().map(|record| &record.payload.topology);
-        writeln!(
-            std::io::stdout().lock(),
-            "{}",
-            line(topic, record, topology)
-        )
-    };
-    if follow {
-        let mut records = pin!(log.follow(topic, Offset::default()));
-        while let Some(record) = records.next().await {
-            print(&record?)?;
-        }
-    } else {
-        for record in answer(&host, log.history(topic, Offset::default())).await?? {
-            print(&record)?;
-        }
-    }
-    Ok(())
-}
-
-/// Returns `record` of `topic` as one line: its offset, time, author and payload.
-fn line(topic: &str, record: &Record<Vec<u8>>, topology: Option<&Topology>) -> String {
-    format!(
-        "{} {:.0} {} {}",
-        record.offset,
-        record.time,
-        author(record.author, topology),
-        payload(topic, &record.payload)
-    )
-}
-
-/// Returns the name of `author` in `topology`: a host's name, `operator`, or the id when the
-/// topology names neither.
-fn author(author: EndpointId, topology: Option<&Topology>) -> String {
-    let Some(topology) = topology else {
-        return author.to_string();
-    };
-    if topology.operators().contains(&author) {
-        return String::from("operator");
-    }
-    topology
-        .hosts()
-        .iter()
-        .find(|(_, id)| EndpointId::from(**id) == author)
-        .map_or_else(|| author.to_string(), |(name, _)| name.to_string())
-}
-
-/// Returns `bytes` as a record of `topic` displays: a system record as its `Display`, and any
-/// other payload as its length and its first bytes in hex.
-fn payload(topic: &str, bytes: &[u8]) -> String {
+    let declarations = log.fold(|newest: &mut Option<Record<Declaration>>, record| {
+        *newest = Some(record);
+    });
+    let declarations = answer(&host, declarations).await??;
     match topic {
-        Declaration::TOPIC => decoded::<Declaration>(bytes),
-        Deploy::TOPIC => decoded::<Deploy>(bytes),
-        Status::TOPIC => decoded::<Status>(bytes),
-        _ => {
-            let shown = &bytes[..bytes.len().min(SHOWN)];
-            let elided = if bytes.len() > SHOWN { "..." } else { "" };
-            format!("{} bytes {}{elided}", bytes.len(), hex::encode(shown))
-        }
+        Topic::Declaration => print::<Declaration>(&log, &host, declarations, follow).await,
+        Topic::Deploy => print::<Deploy>(&log, &host, declarations, follow).await,
+        Topic::Status => print::<Status>(&log, &host, declarations, follow).await,
     }
 }
 
-/// Returns `bytes` decoded as `T` and displayed, or why they fail to decode.
-fn decoded<T: Format + std::fmt::Display>(bytes: &[u8]) -> String {
-    match T::decode(bytes) {
-        Ok(payload) => payload.to_string(),
-        Err(error) => format!("unreadable: {error}"),
+/// Folds `T`'s topic by printing each record as a line, with its author named by the newest
+/// declaration's topology, and with `follow` holds the fold until the log ends it. A line that
+/// fails to write stops the printing and returns its error.
+async fn print<T: Payload + Display>(
+    log: &Log,
+    host: &str,
+    declarations: Declarations,
+    follow: bool,
+) -> Result<()> {
+    let printing = log.fold(
+        move |failed: &mut Option<io::ErrorKind>, record: Record<T>| {
+            if failed.is_some() {
+                return;
+            }
+            let declaration = declarations.borrow();
+            let topology = declaration.as_ref().map(|newest| &newest.payload.topology);
+            let line = line(&record, topology);
+            if let Err(error) = writeln!(io::stdout().lock(), "{line}") {
+                *failed = Some(error.kind());
+            }
+        },
+    );
+    let mut printed = answer(host, printing).await??;
+    loop {
+        if let Some(kind) = *printed.borrow_and_update() {
+            return Err(io::Error::from(kind).into());
+        }
+        if !follow {
+            return Ok(());
+        }
+        printed.changed().await.context("the log ended the fold")?;
     }
+}
+
+/// Returns `record` as one line: its offset, time, author and payload. The author is the name of
+/// the host `topology` gives its endpoint, or the endpoint's id.
+fn line<T: Display>(record: &Record<T>, topology: Option<&Topology>) -> String {
+    let name = topology.and_then(|topology| topology.name(&record.author));
+    let author = name.map_or_else(|| record.author.to_string(), ToString::to_string);
+    format!(
+        "{} {:.0} {author} {}",
+        record.offset, record.time, record.payload
+    )
 }
 
 #[cfg(test)]
@@ -98,14 +91,14 @@ mod tests {
     use std::collections::{BTreeMap, BTreeSet};
 
     use identity::Name;
+    use log::Offset;
     use nix::System;
     use protocol::Roles;
 
     use super::*;
 
     const DEV_3: &str = "fade3997b67c26dd261cd77d56be7d1dd9e3482dcf9cd8bcf968b3a51bd3c7eb";
-    const OPERATOR: &str = "d252a4666ac7d8850a67a5c03e803fc0686e0feafdc3456fbc6633c39f117ee7";
-    const STRANGER: &str = "ebaa9f5f7f2559d8cc403adfaecdf7385e66f00746721c8201f4548b3167aa98";
+    const PROCESS: &str = "d252a4666ac7d8850a67a5c03e803fc0686e0feafdc3456fbc6633c39f117ee7";
     const SYSTEM: &str = "/nix/store/zcc3z2y8968rngbmsmwl6lbcpbwhplmg-nixos-system-dev-3-26.11";
 
     fn name(text: &str) -> Name {
@@ -121,63 +114,37 @@ mod tests {
         Topology::new(
             BTreeMap::from([(name("dev-3"), DEV_3.parse().expect("an id"))]),
             roles,
-            BTreeSet::from([OPERATOR.parse().expect("an endpoint id")]),
         )
         .expect("a topology")
     }
 
-    fn record(author: &str, payload: Vec<u8>) -> Record<Vec<u8>> {
+    fn record(author: &str) -> Record<Status> {
         Record {
             offset: Offset::from(42),
             time: "2026-11-18T09:30:00.123Z".parse().expect("a time"),
             author: author.parse().expect("an endpoint id"),
-            payload,
+            payload: Status {
+                system: System::from(SYSTEM.parse::<nix::StorePath>().expect("a store path")),
+                result: Ok(()),
+            },
         }
     }
 
+    // A record reads as its offset, its time to the second, its author and its payload's
+    // `Display`; a host's author is its name, and any other its id.
     #[test]
-    fn a_system_record_reads_as_its_display_with_its_author_named() {
-        let status = Status {
-            system: System::from(SYSTEM.parse::<nix::StorePath>().expect("a store path")),
-            result: Ok(()),
-        };
-        let line = line("status", &record(DEV_3, status.encode()), Some(&topology()));
+    fn a_record_reads_with_its_author_named_or_its_id() {
         assert_eq!(
-            line,
+            line(&record(DEV_3), Some(&topology())),
             format!("42 2026-11-18T09:30:00Z dev-3 running {SYSTEM}")
         );
-    }
-
-    #[test]
-    fn an_author_is_a_host_the_operator_or_its_id() {
-        let topology = topology();
-        let id = |text: &str| text.parse().expect("an endpoint id");
-        assert_eq!(author(id(DEV_3), Some(&topology)), "dev-3");
-        assert_eq!(author(id(OPERATOR), Some(&topology)), "operator");
-        assert_eq!(author(id(STRANGER), Some(&topology)), STRANGER);
-        assert_eq!(author(id(DEV_3), None), DEV_3);
-    }
-
-    #[test]
-    fn another_record_reads_as_its_length_and_its_first_bytes() {
-        let short = record(DEV_3, b"hello".to_vec());
         assert_eq!(
-            line("events", &short, Some(&topology())),
-            "42 2026-11-18T09:30:00Z dev-3 5 bytes 68656c6c6f"
+            line(&record(PROCESS), Some(&topology())),
+            format!("42 2026-11-18T09:30:00Z {PROCESS} running {SYSTEM}")
         );
-        let long = record(OPERATOR, (0u8..40).collect());
         assert_eq!(
-            line("events", &long, Some(&topology())),
-            "42 2026-11-18T09:30:00Z operator 40 bytes 000102030405060708090a0b0c0d0e0f..."
-        );
-    }
-
-    #[test]
-    fn an_unreadable_system_record_says_so() {
-        let line = line("deploy", &record(DEV_3, vec![0xff]), None);
-        assert!(
-            line.starts_with(&format!("42 2026-11-18T09:30:00Z {DEV_3} unreadable: ")),
-            "{line}"
+            line(&record(DEV_3), None),
+            format!("42 2026-11-18T09:30:00Z {DEV_3} running {SYSTEM}")
         );
     }
 }

@@ -1,10 +1,13 @@
-//! The cluster's root of trust: the seed hierarchy, purpose keys, sealing, the boot credential,
-//! and the workspace's one persisted encoding. One root [`Seed`] derives every key, level by level
-//! ([`Root`], [`Cluster`], [`Host`]), each child by [`Name`]. Every seed has one ed25519 endpoint
-//! key, whose public half is its [`Id`], and one AES-256-SIV sealing key. Sealing is symmetric: a seed opens what was sealed to it, so
-//! whoever derives a seed opens what it opens, and authority flows down the hierarchy. A
-//! [`Credential`] carries a host's seed and the ids it boots with. Every persisted value is a
-//! [`Format`]: postcard after a version.
+//! The cluster's root of trust: the seed hierarchy, the cluster key's admission signature,
+//! sealing, the boot credential, and the workspace's one persisted encoding.
+//!
+//! One root [`Seed`] derives every persistent key, level by level ([`Root`], [`Cluster`],
+//! [`Host`]), each child by [`Name`]. Every seed has one ed25519 endpoint key, whose public half is
+//! its [`Id`], and one AES-256-SIV sealing key. Sealing is symmetric: a seed opens what was sealed
+//! to it, so whoever derives a seed opens what it opens, and authority flows down the hierarchy.
+//! The cluster seed signs the endpoint id of each `belmont` process ([`Seed::sign`]), and the
+//! cluster's id verifies the signature ([`Id::verify`]). A [`Credential`] carries a host's seed
+//! and the ids it boots with. Every persisted value is a [`Format`]: postcard after a version.
 //!
 //! # Examples
 //!
@@ -12,7 +15,7 @@
 //! credential carries:
 //!
 //! ```
-//! use identity::{Bootstrap, Credential, Names, Root, Seed};
+//! use identity::{Credential, Names, Root, Seed};
 //!
 //! let root = Seed::<Root>::generate();
 //! let cluster = root.child(&"dev".parse()?);
@@ -21,8 +24,7 @@
 //!
 //! let log = cluster.child(&"dev-1".parse()?).id();
 //! let names = Names { cluster: "dev".parse()?, host };
-//! let bootstrap = Bootstrap { log, object: vec![], operators: vec![] };
-//! let credential = Credential::new(&root, names, bootstrap);
+//! let credential = Credential::new(&root, names, log);
 //! assert_eq!(*credential.seed().open(&[b"token"], &sealed)?, b"hunter2");
 //! # Ok::<(), identity::Error>(())
 //! ```
@@ -38,11 +40,11 @@ mod name;
 mod sealed;
 mod seed;
 
-pub use credential::{Bootstrap, Credential, Names};
+pub use credential::{Credential, Names};
 pub use encoding::Format;
 pub use error::{Error, Result};
 pub use id::Id;
-pub use iroh_base::{EndpointId, SecretKey};
+pub use iroh_base::{EndpointId, SecretKey, Signature};
 pub use level::{Cluster, Host, Level, Parent, Root};
 pub use name::Name;
 pub use sealed::Sealed;

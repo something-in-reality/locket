@@ -1,17 +1,20 @@
-//! protocol: what the log means. A running host understands records and nothing else of a
-//! declaration, so the records carry everything a role's authority rests on.
+//! protocol: what the log means. A running host understands records and derivations, and nothing
+//! else of a declaration, so the records carry everything a role's authority rests on.
 //!
-//! - The records: the operator appends a [`Declaration`] naming the cluster's [`Topology`] and
-//!   the [`Build`] of each host's system; a builder appends a [`Deploy`] per host; each host
-//!   appends a [`Status`]. Each is a `log::Payload` on its own topic, encoded through `identity`'s
-//!   `Format`.
-//! - The topology decides who writes each topic ([`log::Access`]), which endpoints a host admits,
-//!   and which hosts hold blobs. A credential's bootstrap topology answers the same before the log
-//!   holds a `Declaration`.
-//! - The folds, one per topic: [`Newest`], [`Deploys`] and [`Statuses`], each
-//!   `Default + Extend<Record<T>>` and idempotent under redelivery.
-//! - The decisions: pure functions of the folds that read time only from records, so a recorded
-//!   log replays to the same decisions.
+//! - The records: a `belmont` process the cluster's key signed appends a [`Declaration`] naming
+//!   the cluster's [`Topology`] and the [`Build`] of each host's system; a builder appends a
+//!   [`Deploy`] per host; each host appends a [`Status`]. Each is a `log::Payload` on
+//!   its own topic, encoded through `identity`'s `Format`.
+//! - The topology: the hosts and the [`Roles`] they hold, and what the roles decide: the hosts of
+//!   the cluster, the providers of blobs, and the writers of each host's topic.
+//! - Admission: one [`admission::Admission`] per host answers who reaches its endpoint and who
+//!   may do what there, from the newest `Declaration`'s topology and the processes whose
+//!   signature it holds; [`admission::Client`] is a `belmont` process's half.
+//! - The folds, [`Deploys`] and [`Statuses`], each folded record by record with `insert`, and
+//!   idempotent under redelivery. The newest `Declaration` is a fold whose state is
+//!   `Option<Record<Declaration>>`.
+//! - The decisions: methods of the folds and of the newest `Declaration`, which read time only
+//!   from records, so a recorded log replays to the same decisions.
 //!
 //! # Examples
 //!
@@ -30,14 +33,13 @@
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 
-mod decision;
+pub mod admission;
 mod error;
 mod fold;
 mod record;
 mod topology;
 
-pub use decision::{Overview, keep, missing, overview, switch, unbuilt};
 pub use error::{Error, Result};
-pub use fold::{Deploys, Newest, Statuses};
+pub use fold::{Deploys, Statuses};
 pub use record::{Build, Declaration, Deploy, Status};
-pub use topology::{Roles, Topology};
+pub use topology::{Role, Roles, Topology};

@@ -54,11 +54,12 @@ where it is written.
 - A host admits two kinds of endpoint, and closes every other connection. It admits a host the
   newest `Declaration` names. And it admits a `belmont` process that holds the cluster's key:
   the process binds a fresh endpoint key, and on the admission protocol, which a host accepts
-  from any endpoint, sends its endpoint id signed by the cluster's key under belmont's context.
-  The host verifies the signature against the cluster id its credential holds, and the endpoint
-  is admitted while that connection stays open. A process whose connection closes presents its
-  signature again.
-- Each host holds one `protocol::Admission`: the newest `Declaration`'s topology and the
+  from any endpoint, sends the cluster key's signature over belmont's context and its endpoint
+  id. The host verifies the signature against the cluster id its credential holds and the
+  connection's endpoint id, and the endpoint is admitted while that connection stays open. A
+  process presents its signature to a host before its first connection to it, and again before
+  a connection once that admission connection has closed.
+- Each host holds one `protocol::admission::Admission`: the newest `Declaration`'s topology and the
   processes whose signature it holds. The endpoint's hook, the log's service and exec all ask
   it, so each admits exactly what the others do.
 - A `belmont` process admits the hosts its declaration names, so a blob store can fetch from it.
@@ -211,10 +212,10 @@ pub trait Payload: Format + Send + 'static {
 
 impl Log {
     pub fn new(endpoint: Endpoint, log: EndpointId) -> Log;
-    pub async fn writer<T: Payload>(&self) -> Result<Writer<T>>;
-    pub async fn fold<T: Payload, S: Default>(
+    pub fn writer<T: Payload>(&self) -> Writer<T>;
+    pub async fn fold<T: Payload, S: Default + Send + Sync + 'static>(
         &self,
-        f: impl FnMut(&mut S, Record<T>),
+        f: impl FnMut(&mut S, Record<T>) + Send + 'static,
     ) -> Result<watch::Receiver<S>>;
 }
 
@@ -259,8 +260,9 @@ pub struct Record<T> {
   system each host should run, the closures a store tags, and what a builder has yet to build.
   A host's `Deploy` from the newest declaration is the one that counts, so a builder that
   finishes an older one late changes nothing.
-- A record's format changes readers first. A fold logs and skips a record whose version is other
-  than the one it reads.
+- A record's `Format` reads its own version alone, and a fold logs and skips a record of any
+  other version. A change to a record's format therefore strands a running cluster, whose hosts
+  skip the records the newer belmont appends, until its hosts are re-imaged.
 - Every decision is a function of folds and reads time only from records, so a recorded log
   replays to the same decisions. Golden tests replay a recorded log through each decision.
 - Diagnostics are records. Every belmont process logs to journald, and each host forwards the
@@ -271,10 +273,10 @@ pub struct Record<T> {
 
 ## The host process
 
-- `belmont-nixos` is each NixOS host's one process. It reads its configuration from `--config`
-  and its credential from systemd, binds the host's endpoint, serves its protocols on one
-  `iroh::protocol::Router`, and runs its tasks in one set. Each is an iroh `ProtocolHandler`, a
-  future, or both; belmont adds no trait of its own.
+- `belmont-nixos` is each NixOS host's one process. `belmont-nixos serve` reads its
+  configuration from `--config` and its credential from systemd, binds the host's endpoint,
+  serves its protocols on one `iroh::protocol::Router`, and runs its tasks in one set. Each is
+  an iroh `ProtocolHandler`, a future, or both; belmont adds no trait of its own.
 - Every host serves admission and exec, converges, and forwards its journal. A host serves the
   log and the blob store, and runs a builder, when its configuration gives it that role.
 - Converge is level-triggered and pure in its decision. When the system the host runs differs
@@ -282,15 +284,15 @@ pub struct Record<T> {
   that system newer than that `Deploy`, it installs the closure and starts the switch as a
   transient systemd unit. The unit sets the system profile, switches, and waits a bound for the
   new process to report ready; a switch that fails or goes unconfirmed switches back to the
-  generation before. The process appends `Status` when the system it runs, or a failed switch,
-  is one the log does not yet hold. A new `Deploy` of the same system, which a repeated
+  generation before. Once the newest `Declaration` names the host, the process appends `Status`
+  when the system it runs, or a failed switch, is one the log does not yet hold. A new `Deploy` of the same system, which a repeated
   `belmont lock` brings, is how a failed switch is tried again.
 - A builder reconciles on each change of the newest `Declaration` or the `Deploy` fold. For each
   host the declaration assigns it that has no `Deploy` for this declaration, it installs the
   derivation's closure unless its store already holds the system, builds the derivation, adds
   the system's closure, and appends `Deploy`. A failed build appends a `Deploy` that holds the
-  error. A reconcile that fails for
-  another reason retries on a doubling backoff and records nothing.
+  error. A reconcile that fails for another reason retries on a doubling backoff and records
+  nothing.
 - State lives in the unit's `StateDirectory=`. The process exits when a task fails, and systemd
   restarts it.
 
@@ -308,12 +310,14 @@ pub struct Record<T> {
 - A session runs as a unix user the host declares, or root: the client's own user name unless it
   names another, as `user@host`.
 - shpool holds the sessions, as each user's own systemd service, so a terminal keeps its own
-  scrollback and keys, and a session survives a restart of the host process.
+  scrollback and keys, and a session survives a restart of the host process, as at every
+  switch. The client's connection ends with the old process and the client exits; the next
+  `belmont exec <host>` attaches the session again. The client does not reconnect by itself.
 
 ## CLI
 
 ```
-belmont                    each host: declared, deployed, running
+belmont                    each host: deployed, running
 belmont lock [--update [<name>...]]
                            check, resolve, seal, publish
 belmont build <host>       the image for a new machine
@@ -326,7 +330,9 @@ belmont seed new           create the root seed
 - The declaration is the current directory, or where `BELMONT_INFRA` names. The root seed's path
   is `--seed`, or `BELMONT_SEED`; `belmont seed new` writes there and refuses to overwrite. With
   one cluster declared no cluster is named.
-- A `belmont` process appends `Declaration` and nothing else.
+- A `belmont` process appends `Declaration` and nothing else. `belmont read` names a topic of the
+  records and prints each record as one line, its author named by the newest `Declaration`'s
+  topology, or by its endpoint id.
 
 ## Later
 
@@ -380,7 +386,7 @@ nix/                 the workspace's flake module, lib.compose, the NixOS module
   of one name are told apart by their paths: `lock::Declaration` is an opened directory, and
   `protocol::Declaration` the record naming a published one.
 - **Formats.** TOML for configuration. Postcard on the wire and at rest. JSON only where nix
-  speaks it. Every persisted value is a `Format`, which reads its own version and refuses every
+  speaks it. Every persisted value is a `Format`, which states its version and refuses every
   other by number.
 - **Errors.** One `thiserror` enum per library crate: what was found, what was expected. An
   error a record carries is its message, as text.

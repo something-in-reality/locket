@@ -1,22 +1,24 @@
-//! The system records: [`Declaration`], [`Deploy`] and [`Status`], each a
+//! The records: [`Declaration`], with each host's [`Build`], [`Deploy`] and [`Status`], each a
 //! `Format` on its own topic, and each `Display` as one line.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
-use identity::{Format, Host, Id, Name};
+use identity::{EndpointId, Format, Host, Id, Name};
 use log::{Offset, Payload};
 use nix::{Derivation, System};
 use object::Closure;
 use serde::{Deserialize, Serialize};
 
-use crate::topology::Topology;
+use crate::fold::{Deploys, Statuses};
+use crate::topology::{Role, Topology};
 
-/// The operator's record of a published declaration: the cluster's topology, and the build of
-/// each host's system. The newest `Declaration` is the cluster's declaration.
+/// The record of a published declaration, which a `belmont` process the cluster's key signed
+/// appends: the cluster's topology, and the build of each host's system. The newest
+/// `Declaration` is the cluster's declaration.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Declaration {
-    /// The hosts, their roles and the operator's endpoints.
+    /// The hosts and their roles.
     pub topology: Topology,
     /// The build of each host's system, by the host's name.
     pub builds: BTreeMap<Name, Build>,
@@ -46,6 +48,77 @@ impl Build {
 impl Format for Declaration {
     const NAME: &'static str = "a declaration";
     const VERSION: u32 = 2;
+}
+
+impl Declaration {
+    /// Returns each host whose build this declaration assigns to `builder`, with its build, in the
+    /// order of the hosts' names. A build naming a host or a builder the topology lacks is
+    /// assigned to none.
+    pub(crate) fn assigned(&self, builder: Id<Host>) -> impl Iterator<Item = (Id<Host>, &Build)> {
+        let hosts = self.topology.hosts();
+        self.builds
+            .iter()
+            .filter(move |(_, build)| {
+                build
+                    .builder
+                    .as_ref()
+                    .and_then(|name| hosts.get(name))
+                    .is_some_and(|id| *id == builder)
+            })
+            .filter_map(|(name, build)| Some((*hosts.get(name)?, build)))
+    }
+
+    /// Returns the closures `holder` tags in its blob store, the newest declaration being `self`.
+    ///
+    /// An object host tags the closure of every build, and for each host the topology names, the
+    /// closure of its newest successful `Deploy` and of the system its newest successful `Status`
+    /// names. A builder tags the closure of each build assigned to it, and the closures of the
+    /// systems of each host whose newest `Deploy` it authored. Any other host tags nothing.
+    #[must_use]
+    pub fn keep(
+        &self,
+        deploys: &Deploys,
+        statuses: &Statuses,
+        holder: Id<Host>,
+    ) -> BTreeSet<Closure> {
+        let topology = &self.topology;
+        let holds = |role| {
+            topology
+                .name(&holder.into())
+                .is_some_and(|name| topology.holds(role, name))
+        };
+        let (object, builder) = (holds(Role::Object), holds(Role::Builder));
+        let derivations: Vec<Closure> = if object {
+            self.builds.values().map(|build| build.closure).collect()
+        } else {
+            let assigned = self.assigned(holder);
+            assigned.map(|(_, build)| build.closure).collect()
+        };
+        let authored = |host: Id<Host>| {
+            builder
+                && deploys
+                    .get(host)
+                    .is_some_and(|deploy| deploy.author == EndpointId::from(holder))
+        };
+        let systems = topology
+            .hosts()
+            .values()
+            .copied()
+            .filter(|host| object || authored(*host))
+            .flat_map(|host| {
+                let deployed = deploys
+                    .succeeded(host)
+                    .and_then(|deploy| deploy.payload.result.as_ref().ok())
+                    .map(|(_, closure)| *closure);
+                let running = statuses.running(host).and_then(|status| {
+                    deploys
+                        .deployed(host, &status.payload.system)
+                        .map(|(_, closure)| closure)
+                });
+                deployed.into_iter().chain(running)
+            });
+        derivations.into_iter().chain(systems).collect()
+    }
 }
 
 impl Payload for Declaration {

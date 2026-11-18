@@ -38,7 +38,6 @@ fn declaration_names_each_hosts_system_and_builder() {
             (name("dev-3"), DEV_3.parse().expect("an id")),
         ]),
         roles,
-        BTreeSet::new(),
     )
     .expect("a topology");
     let build = |builder: Option<&str>| Build {

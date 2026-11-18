@@ -115,7 +115,7 @@ fn build(cluster: &mut Cluster) -> Result<()> {
 }
 
 /// Checkpoint 2: `a` boots its own image to multi-user, with `belmont.service` active, and its log
-/// serves.
+/// serves this signed process, empty: a host appends its `Status` once a declaration names it.
 fn first_host(cluster: &mut Cluster) -> Result<()> {
     cluster.boot("a")?;
     let active = cluster.eventually("a's belmont.service active", BOOT, |cluster| {
@@ -127,15 +127,16 @@ fn first_host(cluster: &mut Cluster) -> Result<()> {
     target.success()?;
     let status = cluster.belmont(&["read", "status"])?.success()?;
     ensure!(
-        status.contains(" running "),
-        "expected a's `Status` of the system it runs, found {status}"
+        status.is_empty(),
+        "expected no `Status` before a declaration names a, found {status}"
     );
     Ok(())
 }
 
 /// Checkpoint 3: `lock` publishes; `a`'s builder appends a `Deploy` for each host without
-/// evaluating; the overview shows both declared and `a` running what is declared; an unchanged
-/// `lock` publishes again; `read` prints each topic's records.
+/// evaluating; the overview shows both deployed and `a` running what is deployed; an unchanged
+/// `lock` publishes again; `read` prints each topic's records, `a` named as the author of its
+/// `Status`.
 fn publish(cluster: &mut Cluster) -> Result<()> {
     let sampler = cluster.sample("a")?;
     let published = cluster.belmont(&["lock"])?.success()?;
@@ -146,7 +147,7 @@ fn publish(cluster: &mut Cluster) -> Result<()> {
     cluster.eventually("a `Deploy` for each host", CONVERGE, |cluster| {
         let overview = cluster.overview()?;
         Ok(
-            (overview["a"].agree && overview["b"].declared.starts_with("/nix/store/"))
+            (overview["a"].agree && overview["b"].deployed.starts_with("/nix/store/"))
                 .then_some(()),
         )
     })?;
@@ -165,6 +166,11 @@ fn publish(cluster: &mut Cluster) -> Result<()> {
             "expected records in `{topic}`, found none"
         );
     }
+    let statuses = cluster.records("status", "a")?;
+    ensure!(
+        statuses.iter().any(|status| status.contains(" running ")),
+        "expected a's `Status` of the system it runs, found {statuses:?}"
+    );
     Ok(())
 }
 
@@ -185,7 +191,8 @@ fn second_host(cluster: &mut Cluster) -> Result<()> {
 
 /// Checkpoint 5: `exec`: a command with its streams and exit status, as the user and as root; a
 /// session in a terminal, detached by killing the client, listed, and attached again with its
-/// state.
+/// state; then two `belmont` processes holding root's sessions on `b` at once, each under its own
+/// endpoint.
 fn exec(cluster: &mut Cluster) -> Result<()> {
     let script = "read line; echo \"out:$line\"; echo err >&2; exit 7";
     let ran = cluster.belmont_with(
@@ -210,13 +217,26 @@ fn exec(cluster: &mut Cluster) -> Result<()> {
         cluster.session(&target, &["export E2E_STATE=kept-$((6 * 7))"])?;
         cluster.attached(&target)?;
     }
+    let target = String::from("root@b");
+    let (one, two) = (cluster.terminal(&target)?, cluster.terminal(&target)?);
+    sleep(Duration::from_secs(10));
+    let (one, two) = (
+        one.finish(cluster, "echo one-$((1 + 1))\n")?,
+        two.finish(cluster, "echo two-$((2 + 2))\n")?,
+    );
+    ensure!(
+        one.contains("one-2") && two.contains("two-4"),
+        "expected each of two sessions held at once to answer, found {one:?} and {two:?}"
+    );
     Ok(())
 }
 
-/// Checkpoint 6: A package added to `b`: `b` converges while its session survives, `a` builds it
-/// without evaluating, and `a` keeps its system.
+/// Checkpoint 6: A package added to `b`: `b` converges while a client holds its session, `a`
+/// builds it without evaluating, the session survives the switch and is attached again, and `a`
+/// keeps its system.
 fn change(cluster: &mut Cluster) -> Result<()> {
     let before = cluster.overview()?;
+    let held = cluster.terminal(&format!("{USER}@b"))?;
     fs_err::create_dir_all(cluster.infra_root().join("features/hello"))?;
     fs_err::write(cluster.infra_root().join("features/hello/default.nix"), "")?;
     cluster.declare("b", "features", "[\"vm\"]", "[\"vm\", \"hello\"]")?;
@@ -227,6 +247,7 @@ fn change(cluster: &mut Cluster) -> Result<()> {
         let b = &overview["b"];
         Ok((b.agree && b.running != before["b"].running).then_some(()))
     })?;
+    held.finish(cluster, "")?;
     sampler.evaluated_nothing()?;
     let hello = cluster.exec(&format!("{USER}@b"), &["hello"])?.success()?;
     ensure!(
@@ -300,12 +321,15 @@ fn bad_change(cluster: &mut Cluster) -> Result<()> {
 }
 
 /// Checkpoint 8: Each guest reboots into the system it ran, and `a`'s log still holds every record.
+/// A `belmont read --follow` that runs across the reboots is admitted again by `a`'s new process
+/// and prints the declaration a `lock` appends after them.
 fn reboot(cluster: &mut Cluster) -> Result<()> {
     let topics = ["declaration", "deploy", "status"];
     let mut records = BTreeMap::new();
     for topic in topics {
         records.insert(topic, cluster.belmont(&["read", topic])?.success()?);
     }
+    let following = cluster.background(&["read", "declaration", "--follow"], "follow")?;
     for (guest, ..) in GUESTS {
         let target = format!("root@{guest}");
         let boot_id = |cluster: &mut Cluster| -> Result<String> {
@@ -338,6 +362,12 @@ fn reboot(cluster: &mut Cluster) -> Result<()> {
             "expected the log to hold every `{topic}` record it held before the reboots"
         );
     }
+    let declared = records["declaration"].lines().count();
+    cluster.belmont(&["lock"])?.success()?;
+    cluster.eventually("the follower printing the new declaration", COMMAND, |_| {
+        let printed = fs_err::read_to_string(&following.output)?;
+        Ok((printed.lines().count() > declared).then_some(()))
+    })?;
     Ok(())
 }
 
@@ -350,6 +380,7 @@ struct Cluster {
     firmware: PathBuf,
     log: File,
     guests: BTreeMap<&'static str, Child>,
+    terminals: usize,
 }
 
 impl Cluster {
@@ -389,6 +420,7 @@ impl Cluster {
             firmware,
             log,
             guests: BTreeMap::new(),
+            terminals: 0,
         })
     }
 
@@ -603,7 +635,9 @@ impl Cluster {
         for line in lines {
             writeln!(input, "{line}")?;
         }
-        self.terminal(target, &input)
+        let terminal = self.terminal(target)?;
+        sleep(Duration::from_secs(10));
+        terminal.finish(self, &input)
     }
 
     /// Waits until `belmont exec` lists `target`'s session as detached, attaches to it, and
@@ -624,7 +658,7 @@ impl Cluster {
                     .then_some(()))
             },
         )?;
-        let shown = self.terminal(target, "echo state=$E2E_STATE\n")?;
+        let shown = self.session(target, &["echo state=$E2E_STATE"])?;
         ensure!(
             shown.contains("state=kept-42"),
             "expected the attached session to hold E2E_STATE, found {shown}"
@@ -632,13 +666,15 @@ impl Cluster {
         Ok(())
     }
 
-    /// Runs `belmont exec <target>` under `script`, which gives it a pseudo-terminal, types
-    /// `input`, waits for the terminal to settle, and kills the client.
-    fn terminal(&mut self, target: &str, input: &str) -> Result<String> {
+    /// Starts `belmont exec <target>` under `script`, which gives it a pseudo-terminal, and
+    /// returns it running, its terminal's output in a file of its own.
+    fn terminal(&mut self, target: &str) -> Result<Terminal> {
         let line = format!("{} exec {target}", self.belmont.display());
         let mut command = Command::new("script");
         command.args(["--quiet", "--flush", "--command", &line, "/dev/null"]);
-        let (stdout, stderr) = (self.dir.join(".terminal"), self.dir.join(".terminal.err"));
+        let index = self.terminals;
+        self.terminals += 1;
+        let output = self.dir.join(format!(".terminal-{index}"));
         command
             .current_dir(&self.dir)
             .env("BELMONT_INFRA", self.infra_root())
@@ -646,22 +682,36 @@ impl Cluster {
             .env("USER", USER)
             .env("TERM", "xterm")
             .stdin(Stdio::piped())
-            .stdout(File::create(&stdout)?)
-            .stderr(File::create(&stderr)?);
+            .stdout(File::create(&output)?)
+            .stderr(File::create(
+                self.dir.join(format!(".terminal-{index}.err")),
+            )?);
         let mut child = command.spawn().context("running script")?;
-        let mut stdin = child.stdin.take().context("standard input")?;
-        sleep(Duration::from_secs(10));
-        stdin.write_all(input.as_bytes())?;
-        sleep(Duration::from_secs(10));
-        child.kill()?;
-        child.wait()?;
-        drop(stdin);
-        let shown = fs_err::read_to_string(&stdout)?;
-        writeln!(
-            self.log,
-            "$ script belmont exec {target}\n<<< {input}>>> {shown}"
-        )?;
-        Ok(shown)
+        let stdin = child.stdin.take().context("standard input")?;
+        Ok(Terminal {
+            target: target.to_owned(),
+            child,
+            stdin,
+            output,
+        })
+    }
+
+    /// Starts `belmont` with `arguments` in the background, its standard output in the scratch
+    /// directory's `<name>.out`, and returns it running.
+    fn background(&self, arguments: &[&str], name: &str) -> Result<Background> {
+        let output = self.dir.join(format!("{name}.out"));
+        let child = Command::new(&self.belmont)
+            .args(arguments)
+            .current_dir(&self.dir)
+            .env("BELMONT_INFRA", self.infra_root())
+            .env("BELMONT_SEED", self.dir.join("seed"))
+            .env("USER", USER)
+            .stdin(Stdio::null())
+            .stdout(File::create(&output)?)
+            .stderr(File::create(self.dir.join(format!("{name}.err")))?)
+            .spawn()
+            .with_context(|| format!("running belmont {}", arguments.join(" ")))?;
+        Ok(Background { child, output })
     }
 
     /// Returns `topic`'s records authored by `host`, as `belmont read` prints them once a
@@ -759,11 +809,52 @@ impl Drop for Cluster {
     }
 }
 
+/// A `belmont exec` session running in a pseudo-terminal: its target, the `script` process, its
+/// input, and the file its terminal's output reaches.
+struct Terminal {
+    target: String,
+    child: Child,
+    stdin: std::process::ChildStdin,
+    output: PathBuf,
+}
+
+impl Terminal {
+    /// Types `input`, waits for the terminal to settle, and kills the client, which detaches the
+    /// session. Returns what the terminal showed, and logs it to `cluster`'s log.
+    fn finish(mut self, cluster: &mut Cluster, input: &str) -> Result<String> {
+        self.stdin.write_all(input.as_bytes())?;
+        sleep(Duration::from_secs(10));
+        self.child.kill()?;
+        self.child.wait()?;
+        let shown = fs_err::read_to_string(&self.output)?;
+        writeln!(
+            cluster.log,
+            "$ script belmont exec {}\n<<< {input}>>> {shown}",
+            self.target
+        )?;
+        Ok(shown)
+    }
+}
+
+/// A `belmont` command running in the background, killed on drop, and the file its standard
+/// output reaches.
+struct Background {
+    child: Child,
+    output: PathBuf,
+}
+
+impl Drop for Background {
+    fn drop(&mut self) {
+        self.child.kill().ok();
+        self.child.wait().ok();
+    }
+}
+
 /// One host's row of the overview.
 #[derive(Debug, Clone)]
 struct Row {
     host: String,
-    declared: String,
+    deployed: String,
     running: String,
     running_at: String,
     agree: bool,
@@ -771,7 +862,7 @@ struct Row {
 }
 
 impl Row {
-    /// Reads a row of the overview: `HOST DECLARED AT RUNNING AT AGREE`, where an error's cell
+    /// Reads a row of the overview: `HOST DEPLOYED AT RUNNING AT AGREE`, where an error's cell
     /// holds single spaces.
     fn from_line(line: &str) -> Result<(String, Row)> {
         let cells: Vec<&str> = line
@@ -779,12 +870,12 @@ impl Row {
             .map(str::trim)
             .filter(|cell| !cell.is_empty())
             .collect();
-        let [host, declared, _, running, running_at, agree] = cells[..] else {
+        let [host, deployed, _, running, running_at, agree] = cells[..] else {
             bail!("expected six cells in the overview's row, found `{line}`");
         };
         let row = Row {
             host: host.to_owned(),
-            declared: declared.to_owned(),
+            deployed: deployed.to_owned(),
             running: running.to_owned(),
             running_at: running_at.to_owned(),
             agree: agree == "yes",

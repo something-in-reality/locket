@@ -4,7 +4,6 @@
 use std::path::{Path, PathBuf};
 
 use identity::Name;
-use lock::role::Role;
 use lock::{CLUSTERS, Declaration, Host};
 use nix::{Daemon, Derivation, Expression, FlakeRef, Output, Platform, System, Tree};
 
@@ -143,8 +142,8 @@ impl Cluster {
 /// first closure.
 fn boots_own_image(declaration: &Declaration, host: &Host) -> bool {
     let roles = host.roles();
-    roles.contains_key(&Role::Log)
-        || roles.contains_key(&Role::Object)
+    roles.log
+        || roles.object
         || declaration
             .builder(host)
             .is_none_or(|builder| builder.name() == host.name())

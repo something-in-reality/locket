@@ -1,8 +1,9 @@
-//! The log's service: [`Server`], the protocol handler that enforces the access table over the
-//! store, routed on [`ALPN`](crate::ALPN), and reached in process by its own host.
+//! The log's service: [`Server`], the protocol handler that authorizes each append as it arrives
+//! and serves the store, routed on [`ALPN`](crate::ALPN), and reached in process by its own host.
 
 mod store;
 
+use std::fmt;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -10,70 +11,79 @@ use identity::EndpointId;
 use iroh::endpoint::Connection;
 use iroh::protocol::{AcceptError, ProtocolHandler};
 use irpc::WithChannels;
-use tokio::sync::{mpsc, watch};
+use tokio::sync::mpsc;
 use tracing::{debug, warn};
 
-use crate::access::Access;
 use crate::client::Log;
 use crate::error::Result;
 use crate::offset::Offset;
-use crate::protocol::{Answer, Item, Message, Open, Protocol, Subscribe};
+use crate::protocol::{Answer, Append, Item, Message, Protocol, Subscribe};
 use store::{MAX_TOPIC, READ, Store};
 
 /// How many requests wait for the service from a client in process.
 const QUEUE: usize = 64;
 
-/// The log's service: the access table it enforces, and the store it serves.
+/// Whether an author writes a topic: the function the log asks for each append.
+type Writes = dyn Fn(&EndpointId, &str) -> bool + Send + Sync;
+
+/// The log's service: the function that authorizes each append, and the store it serves.
 ///
 /// Every endpoint its host admits reads every topic, and a topic nobody has written reads as
-/// empty. A writer opens when the access table names its endpoint as the topic's writer, and stays
-/// authorized until it closes, across a replacement of the table. The author of every record is
-/// the endpoint of the connection its writer opened on, and its time is the log's clock, which
-/// holds or advances from each offset to the next. The service holds every record.
+/// empty. An append is stored when the function answers that its author writes its topic, asked
+/// as the append arrives. The author of every record is the endpoint of the connection it arrived
+/// on, and its time is the log's clock, which holds or advances from each offset to the next. The
+/// service holds every record.
 ///
 /// # Examples
 ///
-/// The log's host, serving the log on its endpoint until its store stops writing:
+/// The log's host, serving the log on its endpoint until its store stops writing, with one
+/// writer of every topic:
 ///
 /// ```no_run
 /// use iroh::Endpoint;
 /// use iroh::protocol::Router;
-/// use log::Access;
 /// use log::server::Server;
 ///
-/// # async fn serve(endpoint: Endpoint, access: Access) -> log::Result<()> {
-/// let server = Server::open("/var/lib/belmont/log", access)?;
+/// # async fn serve(endpoint: Endpoint) -> log::Result<()> {
+/// let writer = endpoint.id();
+/// let server = Server::open("/var/lib/belmont/log", move |author, _| *author == writer)?;
 /// let router = Router::builder(endpoint).accept(log::ALPN, server.clone()).spawn();
 /// server.closed().await;
 /// router.shutdown().await.ok();
 /// # Ok(())
 /// # }
 /// ```
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct Server {
-    access: Arc<watch::Sender<Access>>,
+    writes: Arc<Writes>,
     store: Store,
 }
 
+impl fmt::Debug for Server {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Server")
+            .field("store", &self.store)
+            .finish_non_exhaustive()
+    }
+}
+
 impl Server {
-    /// Opens the store in `dir`, creating it when absent, to serve under `access`.
+    /// Opens the store in `dir`, creating it when absent, to store each append whose author
+    /// `writes` its topic, asked as the append arrives.
     ///
     /// # Errors
     ///
     /// [`Error::Store`](crate::Error::Store) when the store fails to open, and
     /// [`Error::Layout`](crate::Error::Layout) and [`Error::Entry`](crate::Error::Entry) when it
     /// departs from the layout it writes.
-    pub fn open(dir: impl AsRef<Path>, access: Access) -> Result<Server> {
+    pub fn open(
+        dir: impl AsRef<Path>,
+        writes: impl Fn(&EndpointId, &str) -> bool + Send + Sync + 'static,
+    ) -> Result<Server> {
         Ok(Server {
-            access: Arc::new(watch::Sender::new(access)),
+            writes: Arc::new(writes),
             store: Store::open(dir.as_ref())?,
         })
-    }
-
-    /// Replaces the access table. Each writer opened after the call is authorized under `access`;
-    /// a writer already open keeps its authorization until it closes.
-    pub fn set_access(&self, access: Access) {
-        self.access.send_replace(access);
     }
 
     /// Completes once the store stops writing: a commit failed, and fjall refuses every write
@@ -105,48 +115,53 @@ impl Server {
     /// Answers one request of `author`'s.
     async fn handle(self, author: EndpointId, message: Message) {
         match message {
-            Message::Open(open) => self.write(author, open).await,
+            Message::Append(append) => self.append(author, append).await,
             Message::Subscribe(subscribe) => self.subscribe(author, subscribe).await,
         }
     }
 
-    /// Opens a writer of the topic for `author`, when it writes the topic, and stores each payload
-    /// it sends. A store failure ends the stream unanswered, and the writer reopens and sends the
-    /// payload again.
-    async fn write(&self, author: EndpointId, open: WithChannels<Open, Protocol>) {
+    /// Answers each payload `author` sends on the stream: stores it when `author` writes the
+    /// topic as it arrives, and refuses it otherwise. The topic's keyspace opens at the first
+    /// stored payload. A store failure ends the stream unanswered, and the writer sends the
+    /// payload again on another.
+    async fn append(&self, author: EndpointId, append: WithChannels<Append, Protocol>) {
         let WithChannels {
-            inner: Open { topic },
+            inner: Append { topic },
             tx,
             mut rx,
             ..
-        } = open;
-        let refusal = refusal(&topic).or_else(|| {
-            let writes = self.access.borrow().writes(author, &topic);
-            (!writes).then(|| format!("expected a writer of `{topic}`, found {author}"))
-        });
-        if let Some(reason) = refusal {
-            tx.send(Answer::Refused(reason)).await.ok();
-            return;
-        }
-        let keyspace = match self.store.keyspace(&topic) {
-            Ok(keyspace) => keyspace,
-            Err(error) => {
-                warn!(%author, topic, %error, "opening the topic's keyspace");
-                return;
-            }
-        };
-        if tx.send(Answer::Opened).await.is_err() {
-            return;
-        }
+        } = append;
+        let mut keyspace = None;
         while let Ok(Some(payload)) = rx.recv().await {
-            let offset = match self.store.append(&keyspace, author, payload).await {
-                Ok(offset) => offset,
-                Err(error) => {
-                    warn!(%author, topic, %error, "storing an append");
-                    return;
+            let refusal = refusal(&topic).or_else(|| {
+                let writes = (self.writes)(&author, &topic);
+                (!writes).then(|| format!("expected a writer of `{topic}`, found {author}"))
+            });
+            let answer = match refusal {
+                Some(reason) => Answer::Refused(reason),
+                None => {
+                    let opened = match keyspace.take() {
+                        Some(opened) => Ok(opened),
+                        None => self.store.keyspace(&topic),
+                    };
+                    let stored = match opened {
+                        Ok(opened) => {
+                            let stored = self.store.append(&opened, author, payload).await;
+                            keyspace = Some(opened);
+                            stored
+                        }
+                        Err(error) => Err(error),
+                    };
+                    match stored {
+                        Ok(offset) => Answer::Appended(offset),
+                        Err(error) => {
+                            warn!(%author, topic, %error, "storing an append");
+                            return;
+                        }
+                    }
                 }
             };
-            if tx.send(Answer::Appended(offset)).await.is_err() {
+            if tx.send(answer).await.is_err() {
                 return;
             }
         }
@@ -244,8 +259,8 @@ mod tests {
     async fn catch_up_follows_the_records_stored_as_the_subscription_opens() {
         let dir = tempfile::tempdir().expect("a directory");
         let author = identity::SecretKey::from_bytes(&[2; 32]).public();
-        let access = Access::from_iter([("note", [author])]);
-        let server = Server::open(dir.path(), access).expect("the store");
+        let server =
+            Server::open(dir.path(), move |writer, _| *writer == author).expect("the store");
         let keyspace = server.store.keyspace("note").expect("the topic's keyspace");
         let append = || server.store.append(&keyspace, author, Vec::new());
         let mut history = future::try_join_all((0..=READ).map(|_| append()))

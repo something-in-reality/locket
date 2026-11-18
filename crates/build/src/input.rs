@@ -7,7 +7,7 @@ use std::str::FromStr;
 
 use identity::Name;
 use lock::placement::File;
-use lock::role::{Builder, Inputs};
+use lock::role::Roles;
 use lock::{Declaration, Host, UserName};
 use nix::{FlakeRef, Platform};
 use serde::{Deserialize, Serialize};
@@ -16,7 +16,7 @@ use crate::error::{Error, Result};
 
 /// What `lib.compose` and the host's process read of one host: its name, platform and nixpkgs
 /// pin, the release its state follows, its modules, packages, users and files, and the roles it
-/// holds with their inputs.
+/// holds.
 ///
 /// The input holds what this host is and nothing of the rest of the cluster. TOML has no null, so
 /// an input omits what it lacks, and `lib.compose` reads each such field as `host.<field> or
@@ -58,26 +58,6 @@ pub struct Input {
     pub roles: Roles,
 }
 
-/// The roles a host holds, each with the inputs lock resolves for it.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Roles {
-    /// Whether the host holds the log.
-    #[serde(default, skip_serializing_if = "is_false")]
-    pub log: bool,
-    /// Whether the host is an object host.
-    #[serde(default, skip_serializing_if = "is_false")]
-    pub object: bool,
-    /// The builder's inputs, on a builder's host.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub builder: Option<Builder>,
-}
-
-/// Returns whether `value` is false, which TOML omits.
-fn is_false(value: &bool) -> bool {
-    !value
-}
-
 impl Input {
     /// Returns the input of `host`, a host of `declaration`: the generic system's input on the
     /// host's platform, with the host's name, what its selections compose and its roles.
@@ -88,7 +68,7 @@ impl Input {
             packages: host.packages().clone(),
             users: host.users().to_vec(),
             files: host.files().to_vec(),
-            roles: host.roles().values().cloned().collect(),
+            roles: host.roles().clone(),
             ..Input::generic(declaration, host.platform())
         }
     }
@@ -107,25 +87,6 @@ impl Input {
             files: Vec::new(),
             roles: Roles::default(),
         }
-    }
-}
-
-impl FromIterator<Inputs> for Roles {
-    /// Returns the roles whose inputs `inputs` holds.
-    fn from_iter<I: IntoIterator<Item = Inputs>>(inputs: I) -> Self {
-        inputs
-            .into_iter()
-            .fold(Roles::default(), |roles, inputs| match inputs {
-                Inputs::Log => Roles { log: true, ..roles },
-                Inputs::Object => Roles {
-                    object: true,
-                    ..roles
-                },
-                Inputs::Builder(builder) => Roles {
-                    builder: Some(builder),
-                    ..roles
-                },
-            })
     }
 }
 

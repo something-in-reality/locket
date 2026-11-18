@@ -1,0 +1,290 @@
+//! Admission in process: a host's endpoint with its [`Admission`] hook and protocol, and clients
+//! on other endpoints, every endpoint on loopback with relays disabled.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::time::Duration;
+
+use identity::{Cluster, EndpointId, Host, Id, Root, SecretKey, Seed, Signature};
+use iroh::address_lookup::memory::MemoryLookup;
+use iroh::endpoint::{Builder, Connection, presets};
+use iroh::protocol::{AcceptError, ProtocolHandler, Router};
+use iroh::{Endpoint, RelayMode};
+use log::{Offset, Payload as _, Record};
+use protocol::admission::{self, Admission, Client};
+use protocol::{Declaration, Deploy, Roles, Status, Topology};
+use tokio::sync::watch;
+
+/// The ALPN of the test's protocol, which every admitted endpoint reaches.
+const ECHO: &[u8] = b"belmont-test/echo/0";
+
+/// How long a check waits for what it expects.
+const WAIT: Duration = Duration::from_secs(10);
+
+/// A protocol that sends one byte to each connection it accepts, then holds it until it closes.
+#[derive(Debug, Clone)]
+struct Echo;
+
+impl ProtocolHandler for Echo {
+    async fn accept(&self, connection: Connection) -> Result<(), AcceptError> {
+        let mut send = connection.open_uni().await?;
+        send.write_all(b"x").await.map_err(AcceptError::from_err)?;
+        send.finish()?;
+        connection.closed().await;
+        Ok(())
+    }
+}
+
+/// Returns a builder of an endpoint on loopback alone, with relays disabled, finding others
+/// through `lookup`.
+fn builder(lookup: &MemoryLookup) -> Builder {
+    Endpoint::builder(presets::Minimal)
+        .relay_mode(RelayMode::Disabled)
+        .clear_ip_transports()
+        .bind_addr("127.0.0.1:0")
+        .expect("a loopback address")
+        .address_lookup(lookup.clone())
+}
+
+/// Binds a plain endpoint under `key`, which `lookup` finds.
+async fn endpoint(key: SecretKey, lookup: &MemoryLookup) -> Endpoint {
+    let endpoint = builder(lookup)
+        .secret_key(key)
+        .bind()
+        .await
+        .expect("an endpoint");
+    lookup.add_endpoint_info(endpoint.addr());
+    endpoint
+}
+
+/// Serves `admission` and [`Echo`] on an endpoint under `key`, its hook `admission`.
+async fn host(key: SecretKey, admission: &Admission, lookup: &MemoryLookup) -> Router {
+    let endpoint = builder(lookup)
+        .secret_key(key)
+        .hooks(admission.clone())
+        .bind()
+        .await
+        .expect("the host's endpoint");
+    lookup.add_endpoint_info(endpoint.addr());
+    Router::builder(endpoint)
+        .accept(admission::ALPN, admission.clone())
+        .accept(ECHO, Echo)
+        .spawn()
+}
+
+/// Returns whether `endpoint` reaches [`Echo`] at `host`: the connection opens and stays open long
+/// enough to receive its byte.
+async fn reaches(endpoint: &Endpoint, host: EndpointId) -> bool {
+    let reached = async {
+        let connection = endpoint.connect(host, ECHO).await.ok()?;
+        let mut recv = connection.accept_uni().await.ok()?;
+        let byte = recv.read_to_end(1).await.ok()?;
+        connection.close(0u32.into(), b"");
+        (byte == b"x").then_some(())
+    };
+    tokio::time::timeout(WAIT, reached)
+        .await
+        .ok()
+        .flatten()
+        .is_some()
+}
+
+/// Waits until `check` holds, for [`WAIT`].
+async fn eventually(what: &str, mut check: impl AsyncFnMut() -> bool) {
+    let deadline = tokio::time::Instant::now() + WAIT;
+    while !check().await {
+        assert!(tokio::time::Instant::now() < deadline, "expected {what}");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+/// Presents `signature` from `endpoint` to `host` by hand, and returns whether the host answered
+/// that it admits the endpoint.
+async fn present(endpoint: &Endpoint, host: EndpointId, signature: &Signature) -> bool {
+    let presented = async {
+        let connection = endpoint.connect(host, admission::ALPN).await.ok()?;
+        let (mut send, mut recv) = connection.open_bi().await.ok()?;
+        send.write_all(&signature.to_bytes()).await.ok()?;
+        send.finish().ok()?;
+        recv.read_to_end(1)
+            .await
+            .ok()
+            .filter(|answer| !answer.is_empty())
+    };
+    tokio::time::timeout(WAIT, presented)
+        .await
+        .ok()
+        .flatten()
+        .is_some()
+}
+
+/// Returns the cluster `dev`'s seed under a fixed root, and the seed of another cluster.
+fn clusters() -> (Seed<Cluster>, Seed<Cluster>) {
+    let dir = tempfile::tempdir().expect("a directory");
+    let path = dir.path().join("root.seed");
+    std::fs::write(&path, "07".repeat(32)).expect("the root seed");
+    let root = Seed::<Root>::load(&path).expect("the root");
+    (
+        root.child(&"dev".parse().expect("a name")),
+        root.child(&"prod".parse().expect("a name")),
+    )
+}
+
+/// Returns the newest declaration, naming `server` (the log, object host and builder) and `dev`.
+fn declaration(server: Id<Host>, dev: Id<Host>) -> Record<Declaration> {
+    let name = |text: &str| text.parse().expect("a name");
+    let roles = Roles {
+        log: name("server"),
+        object: BTreeSet::from([name("server")]),
+        builder: vec![name("server")],
+    };
+    let hosts = BTreeMap::from([(name("server"), server), (name("dev"), dev)]);
+    Record {
+        offset: Offset::from(3),
+        time: "2026-11-18T09:00:00Z".parse().expect("a time"),
+        author: SecretKey::from_bytes(&[9; 32]).public(),
+        payload: Declaration {
+            topology: Topology::new(hosts, roles).expect("a topology"),
+            builds: BTreeMap::new(),
+        },
+    }
+}
+
+// Before any `Declaration`, a host admits a signed process alone, and only `declaration` is
+// written. Once the fold holds one, its declared hosts are admitted and write their topics, an
+// undeclared endpoint is closed, and a signed process is admitted beside them.
+#[tokio::test(flavor = "multi_thread")]
+async fn hosts_are_admitted_by_the_declaration_and_processes_by_signature() {
+    let (cluster, _) = clusters();
+    let lookup = MemoryLookup::new();
+    let (server_key, dev_key, stranger_key) = (
+        SecretKey::from_bytes(&[1; 32]),
+        SecretKey::from_bytes(&[2; 32]),
+        SecretKey::from_bytes(&[3; 32]),
+    );
+    let host_id =
+        |key: &SecretKey| -> Id<Host> { key.public().to_string().parse().expect("an id") };
+    let (server, dev) = (host_id(&server_key), host_id(&dev_key));
+    let admission = Admission::new(cluster.id());
+    let router = host(server_key, &admission, &lookup).await;
+    let host = router.endpoint().id();
+    let (dev_endpoint, stranger) = (
+        endpoint(dev_key, &lookup).await,
+        endpoint(stranger_key, &lookup).await,
+    );
+    let client = Client::bind(builder(&lookup), &cluster, [host])
+        .await
+        .expect("the client");
+    let process = client.endpoint().id();
+
+    assert!(
+        !reaches(&dev_endpoint, host).await,
+        "a host before any declaration"
+    );
+    assert!(reaches(client.endpoint(), host).await, "a signed process");
+    assert!(admission.is_signed(&process));
+    assert!(admission.writes(&process, Declaration::TOPIC));
+    for topic in [Status::TOPIC, Deploy::TOPIC] {
+        assert!(!admission.writes(&host, topic), "{topic}");
+        assert!(!admission.writes(&process, topic), "{topic}");
+    }
+
+    let (_fold, declarations) = watch::channel(Some(declaration(server, dev)));
+    admission.set_declarations(declarations);
+    assert!(reaches(&dev_endpoint, host).await, "a declared host");
+    assert!(!reaches(&stranger, host).await, "an undeclared endpoint");
+    assert!(reaches(client.endpoint(), host).await, "a signed process");
+    let dev = EndpointId::from(dev);
+    assert!(admission.writes(&dev, Status::TOPIC));
+    assert!(!admission.writes(&dev, Deploy::TOPIC));
+    assert!(admission.writes(&host, Deploy::TOPIC));
+    assert!(!admission.writes(&dev, Declaration::TOPIC));
+    assert!(!admission.writes(&process, Status::TOPIC));
+
+    router.shutdown().await.expect("the router stops");
+}
+
+// A process is admitted while its admission connection is open and dropped once it closes; a
+// signature by another cluster's key, and one over another endpoint's id, are refused.
+#[tokio::test(flavor = "multi_thread")]
+async fn signature_admits_its_own_endpoint_while_its_connection_is_open() {
+    let (cluster, other) = clusters();
+    let lookup = MemoryLookup::new();
+    let admission = Admission::new(cluster.id());
+    let router = host(SecretKey::from_bytes(&[1; 32]), &admission, &lookup).await;
+    let host = router.endpoint().id();
+
+    let client = Client::bind(builder(&lookup), &cluster, [])
+        .await
+        .expect("the client");
+    let process = client.endpoint().id();
+    assert!(reaches(client.endpoint(), host).await);
+    assert!(admission.is_signed(&process));
+    client.endpoint().close().await;
+    eventually("the closed process dropped", async || {
+        !admission.is_signed(&process)
+    })
+    .await;
+
+    let impostor = endpoint(SecretKey::from_bytes(&[4; 32]), &lookup).await;
+    let elsewhere = SecretKey::from_bytes(&[5; 32]).public();
+    assert!(
+        !present(&impostor, host, &other.sign(&impostor.id())).await,
+        "another cluster's key"
+    );
+    assert!(
+        !present(&impostor, host, &cluster.sign(&elsewhere)).await,
+        "a signature over another endpoint's id"
+    );
+    assert!(!admission.is_signed(&impostor.id()));
+    assert!(!reaches(&impostor, host).await);
+    assert!(present(&impostor, host, &cluster.sign(&impostor.id())).await);
+
+    router.shutdown().await.expect("the router stops");
+}
+
+// A host whose process restarts holds no admission; the client presents its signature to the new
+// process before its next connection, without its caller acting.
+#[tokio::test(flavor = "multi_thread")]
+async fn client_is_admitted_again_by_a_restarted_host() {
+    let (cluster, _) = clusters();
+    let lookup = MemoryLookup::new();
+    let key = SecretKey::from_bytes(&[1; 32]);
+    let admission = Admission::new(cluster.id());
+    let router = host(key.clone(), &admission, &lookup).await;
+    let host_id = router.endpoint().id();
+    let client = Client::bind(builder(&lookup), &cluster, [])
+        .await
+        .expect("the client");
+    assert!(reaches(client.endpoint(), host_id).await);
+
+    router.shutdown().await.expect("the router stops");
+    let restarted = Admission::new(cluster.id());
+    let router = host(key, &restarted, &lookup).await;
+    eventually("the client admitted by the restarted host", async || {
+        reaches(client.endpoint(), host_id).await
+    })
+    .await;
+    assert!(restarted.is_signed(&client.endpoint().id()));
+
+    router.shutdown().await.expect("the router stops");
+}
+
+// A process admits the hosts it was bound with, and closes any other endpoint.
+#[tokio::test(flavor = "multi_thread")]
+async fn client_admits_its_declared_hosts() {
+    let (cluster, _) = clusters();
+    let lookup = MemoryLookup::new();
+    let declared = endpoint(SecretKey::from_bytes(&[1; 32]), &lookup).await;
+    let stranger = endpoint(SecretKey::from_bytes(&[2; 32]), &lookup).await;
+    let client = Client::bind(builder(&lookup), &cluster, [declared.id()])
+        .await
+        .expect("the client");
+    lookup.add_endpoint_info(client.endpoint().addr());
+    let router = Router::builder(client.endpoint().clone())
+        .accept(ECHO, Echo)
+        .spawn();
+    let process = client.endpoint().id();
+    assert!(reaches(&declared, process).await, "a declared host");
+    assert!(!reaches(&stranger, process).await, "an undeclared endpoint");
+    router.shutdown().await.expect("the router stops");
+}

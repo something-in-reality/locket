@@ -1,12 +1,12 @@
-//! [`Builder`]: a builder's passes, each a function of the newest `Declaration` and the `Deploy`
-//! fold.
+//! [`Builder`]: a builder's reconciles, each a function of the newest `Declaration` and the
+//! `Deploy` fold.
 //!
-//! A pass builds what `protocol::unbuilt` names for this builder. For each host it installs the
+//! A reconcile builds what `Deploys::unbuilt` names for this builder. For each host it installs the
 //! derivation's closure unless the store holds the system already, builds the derivation rooted
 //! at an out-link in the state directory, adds the system's closure to the blob store, and appends
 //! a `Deploy`. A failed build appends a `Deploy` holding the error. Any other failure, of the
-//! daemon's connection, an installation, the blob store or the log, fails the pass and appends
-//! nothing, so it runs again after a backoff.
+//! daemon's connection, an installation, the blob store or the log, fails the reconcile and
+//! appends nothing, so it runs again after a backoff.
 
 use std::collections::BTreeMap;
 use std::convert::Infallible;
@@ -20,11 +20,12 @@ use log::{Log, Offset, Writer};
 use nix::{Daemon, System};
 use object::Closure;
 use object::server::Store;
-use protocol::{Build, Declaration, Deploy, Deploys, Newest};
+use protocol::{Build, Deploy, Deploys};
 use tokio::sync::watch;
 use tracing::{info, warn};
 
-use super::install::Installer;
+use super::Declarations;
+use super::install::{self, Installer};
 use super::pass::Backoff;
 
 /// The longest the deploy fold takes to hold a `Deploy` this builder appended.
@@ -33,17 +34,14 @@ const FOLDED: Duration = Duration::from_mins(1);
 /// The longest one system takes to build.
 const BUILD: Duration = Duration::from_hours(6);
 
-/// A builder: its host, its directory, the blob store its closures enter, the log and its writer
-/// of `Deploy`, and the temporary tag holding each host's newest closure until the keep set tags
-/// it. The writer opens at the first append, since the log authorizes a builder once a
-/// `Declaration` names it.
+/// A builder: its host, its directory, the blob store its closures enter, its writer of `Deploy`,
+/// and the temporary tag holding each host's newest closure until the keep loop tags it.
 #[derive(Debug)]
 pub(crate) struct Builder {
     host: Id<Host>,
     dir: PathBuf,
     store: Store,
-    log: Log,
-    writer: Option<Writer<Deploy>>,
+    writer: Writer<Deploy>,
     appended: Option<(Id<Host>, Offset)>,
     tags: BTreeMap<Id<Host>, TempTag>,
 }
@@ -55,21 +53,20 @@ impl Builder {
     /// # Errors
     ///
     /// Its directory failing to be created.
-    pub(crate) fn new(host: Id<Host>, state: &Path, store: Store, log: Log) -> Result<Builder> {
+    pub(crate) fn new(host: Id<Host>, state: &Path, store: Store, log: &Log) -> Result<Builder> {
         let dir = state.join("builder");
         fs_err::create_dir_all(dir.join("systems"))?;
         Ok(Builder {
             host,
             dir,
             store,
-            log,
-            writer: None,
+            writer: log.writer(),
             appended: None,
             tags: BTreeMap::new(),
         })
     }
 
-    /// Runs a pass on each change of the newest `Declaration` or the `Deploy` fold, installing
+    /// Reconciles on each change of the newest `Declaration` or the `Deploy` fold, installing
     /// derivations with `installer`.
     ///
     /// # Errors
@@ -78,17 +75,17 @@ impl Builder {
     pub(crate) async fn run(
         mut self,
         installer: Installer,
-        mut declarations: watch::Receiver<Newest<Declaration>>,
+        mut declarations: Declarations,
         mut deploys: watch::Receiver<Deploys>,
     ) -> Result<Infallible> {
         let mut backoff = Backoff::default();
         loop {
-            let passed = async {
+            let reconciled = async {
                 let mut daemon = Daemon::connect().await?;
-                self.pass(&installer, &declarations, &deploys, &mut daemon)
+                self.reconcile(&installer, &declarations, &deploys, &mut daemon)
                     .await
             };
-            let passed = passed.await;
+            let reconciled = reconciled.await;
             let changed = async {
                 tokio::select! {
                     changed = declarations.changed() => changed,
@@ -96,20 +93,20 @@ impl Builder {
                 }
                 .context("a fold ended")
             };
-            backoff.next("builder", passed, changed).await?;
+            backoff.next("builder", reconciled, changed).await?;
         }
     }
 
     /// Waits for the deploy fold to hold this builder's last `Deploy`, then builds each host
-    /// `protocol::unbuilt` names for this builder through `daemon` and appends its `Deploy`.
+    /// `Deploys::unbuilt` names for this builder through `daemon` and appends its `Deploy`.
     ///
     /// # Errors
     ///
     /// The fold failing to hold the last `Deploy`, and any failure but a build's own.
-    async fn pass(
+    async fn reconcile(
         &mut self,
         installer: &Installer,
-        declarations: &watch::Receiver<Newest<Declaration>>,
+        declarations: &Declarations,
         deploys: &watch::Receiver<Deploys>,
         daemon: &mut Daemon,
     ) -> Result<()> {
@@ -126,16 +123,17 @@ impl Builder {
                 .context("the deploy fold ended")?;
         }
         let (declaration, unbuilt, providers) = {
-            let declarations = declarations.borrow();
-            let Some(declaration) = declarations.get() else {
+            let declaration = declarations.borrow();
+            let Some(declaration) = declaration.as_ref() else {
                 return Ok(());
             };
-            let unbuilt: Vec<(Id<Host>, Build)> =
-                protocol::unbuilt(&declarations, &deploys.borrow(), self.host)
-                    .into_iter()
-                    .map(|(host, build)| (host, build.clone()))
-                    .collect();
-            let providers = installer.providers(&declarations, Some(declaration.author));
+            let unbuilt: Vec<(Id<Host>, Build)> = deploys
+                .borrow()
+                .unbuilt(declaration, self.host)
+                .into_iter()
+                .map(|(host, build)| (host, build.clone()))
+                .collect();
+            let providers = install::providers(Some(declaration), Some(declaration.author));
             (declaration.offset, unbuilt, providers)
         };
         for (host, build) in unbuilt {
@@ -159,11 +157,7 @@ impl Builder {
                 declaration,
                 result,
             };
-            let writer = match self.writer.take() {
-                Some(writer) => writer,
-                None => self.log.writer().await?,
-            };
-            let offset = self.writer.insert(writer).append(&deploy).await?;
+            let offset = self.writer.append(&deploy).await?;
             self.appended = Some((host, offset));
             info!(%host, %offset, result = ?deploy.result, "deployed");
         }
@@ -178,7 +172,7 @@ impl Builder {
     /// # Errors
     ///
     /// Any other failure, such as an installation failing or the daemon's connection breaking,
-    /// which fails the pass.
+    /// which fails the reconcile.
     async fn build(
         &self,
         host: Id<Host>,
@@ -221,16 +215,18 @@ mod tests {
     use std::collections::BTreeSet;
     use std::process::Stdio;
 
-    use identity::{Bootstrap, Name, SecretKey};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    use identity::{Name, SecretKey};
     use iroh::address_lookup::memory::MemoryLookup;
     use iroh::endpoint::presets;
     use iroh::protocol::Router;
     use iroh::{Endpoint, RelayMode};
-    use log::Access;
     use log::server::Server;
     use log::{Payload as _, Record};
     use nix::{Derivation, StorePath};
-    use protocol::{Roles, Topology};
+    use protocol::{Declaration, Roles, Topology};
     use tokio::process::{Child, Command};
 
     use super::*;
@@ -341,9 +337,9 @@ mod tests {
 
     // The operator evaluates three hosts' systems into its own store and serves two derivation
     // closures; the third host's system is in the builder's store already, and its closure is
-    // held nowhere. A pass installs and builds the first, appends a `Deploy` naming the system the
+    // held nowhere. A reconcile installs and builds the first, appends a `Deploy` naming the system the
     // `Declaration` names, appends a `Deploy` holding the error of the second's failing build,
-    // and deploys the third without fetching. A second pass appends nothing.
+    // and deploys the third without fetching. A second reconcile appends nothing.
     #[tokio::test(flavor = "multi_thread")]
     #[ignore = "needs this machine's nix daemon to build"]
     async fn pass_installs_builds_and_deploys_each_unbuilt_host() {
@@ -393,7 +389,6 @@ mod tests {
                 object: BTreeSet::new(),
                 builder: vec![name("builder")],
             },
-            BTreeSet::from([operator_endpoint.id()]),
         )
         .expect("a topology");
         let assigned = |derivation: &Derivation<System>, closure: Closure| Build {
@@ -423,35 +418,34 @@ mod tests {
                 ]),
             },
         };
-        let mut newest = Newest::default();
-        newest.extend([declaration]);
-        let (_declared, declarations) = watch::channel(newest);
+        let (_declared, declarations) = watch::channel(Some(declaration));
 
         // The log authorizes the builder only after the builder is made, as a `Declaration`
         // naming it does on a host's first boot.
         let state = tempfile::tempdir().expect("a directory");
-        let server = Server::open(state.path().join("log"), Access::default()).expect("a log");
+        let authorized = Arc::new(AtomicBool::new(false));
+        let writes = {
+            let authorized = Arc::clone(&authorized);
+            move |author: &EndpointId, topic: &str| {
+                topic == Deploy::TOPIC
+                    && *author == builder.into()
+                    && authorized.load(Ordering::SeqCst)
+            }
+        };
+        let server = Server::open(state.path().join("log"), writes).expect("a log");
         let log = server.client(builder.into());
         let builder_endpoint = endpoint(1, &lookup).await;
         let store = Store::memory();
-        let installer = Installer::new(
-            builder_endpoint,
-            Some(store.clone()),
-            Bootstrap {
-                log: builder,
-                object: Vec::new(),
-                operators: Vec::new(),
-            },
-        );
-        let mut pass = Builder::new(builder, state.path(), store, log.clone()).expect("a builder");
-        server.set_access(Access::from_iter([(Deploy::TOPIC, vec![builder.into()])]));
+        let installer = Installer::new(builder_endpoint, Some(store.clone()));
+        let mut pass = Builder::new(builder, state.path(), store, &log).expect("a builder");
+        authorized.store(true, Ordering::SeqCst);
         let mut records = log
-            .fold::<Deploy, Vec<Record<Deploy>>>()
+            .fold(Vec::<Record<Deploy>>::push)
             .await
             .expect("the deploys");
-        let deploys = log.fold::<Deploy, Deploys>().await.expect("the fold");
+        let deploys = log.fold(Deploys::insert).await.expect("the fold");
 
-        pass.pass(
+        pass.reconcile(
             &installer,
             &declarations,
             &deploys,
@@ -492,8 +486,8 @@ mod tests {
         let (system, _) = appended[&held].result.as_ref().expect("the held system");
         assert_eq!(system.store_path(), in_store.out_path());
 
-        // A second pass waits for the fold to hold the last `Deploy`, then has nothing to build.
-        pass.pass(
+        // A second reconcile waits for the fold to hold the last `Deploy`, then has nothing to build.
+        pass.reconcile(
             &installer,
             &declarations,
             &deploys,
@@ -501,7 +495,7 @@ mod tests {
         )
         .await
         .expect("the second pass");
-        let mut writer = log.writer::<Deploy>().await.expect("a writer");
+        let mut writer = log.writer::<Deploy>();
         let sentinel = Deploy {
             host: builder,
             declaration: Offset::from(7),

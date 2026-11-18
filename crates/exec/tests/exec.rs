@@ -7,6 +7,7 @@
 
 use std::collections::BTreeSet;
 use std::path::Path;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use exec::server::Server;
@@ -17,7 +18,6 @@ use iroh::protocol::Router;
 use iroh::{Endpoint, EndpointId, RelayMode, SecretKey};
 use pty_process::{Pts, Pty};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
-use tokio::sync::watch;
 use tokio::task::JoinHandle;
 use tokio::time::{sleep, timeout};
 
@@ -39,31 +39,35 @@ async fn endpoint(seed: u8, lookup: &MemoryLookup) -> Endpoint {
         .expect("an endpoint")
 }
 
-/// A server on loopback: its router, its endpoint id, the sender of its operators, and the
-/// address lookup its clients use.
+/// A server on loopback: its router, its endpoint id, the endpoints it answers, and the address
+/// lookup its clients use.
 struct Host {
     _router: Router,
     id: EndpointId,
-    operators: watch::Sender<BTreeSet<EndpointId>>,
+    answered: Arc<Mutex<BTreeSet<EndpointId>>>,
     lookup: MemoryLookup,
 }
 
 impl Host {
-    /// Serves exec for `user` and the operator endpoint of seed 2, with each user's shpool
-    /// socket under `sockets`.
+    /// Serves exec for `user` to the endpoint of seed 2, with each user's shpool socket under
+    /// `sockets`.
     async fn serve(user: &str, sockets: &Path) -> Host {
         let lookup = MemoryLookup::new();
         let endpoint = endpoint(1, &lookup).await;
         lookup.add_endpoint_info(endpoint.addr());
         let id = endpoint.id();
-        let operator = SecretKey::from_bytes(&[2; 32]).public();
-        let (operators, receiver) = watch::channel(BTreeSet::from([operator]));
-        let server = Server::new(receiver, BTreeSet::from([user.to_owned()]), sockets);
+        let client = SecretKey::from_bytes(&[2; 32]).public();
+        let answered = Arc::new(Mutex::new(BTreeSet::from([client])));
+        let answers = {
+            let answered = Arc::clone(&answered);
+            move |endpoint: &EndpointId| answered.lock().expect("unpoisoned").contains(endpoint)
+        };
+        let server = Server::new(answers, BTreeSet::from([user.to_owned()]), sockets);
         let router = Router::builder(endpoint).accept(exec::ALPN, server).spawn();
         Host {
             _router: router,
             id,
-            operators,
+            answered,
             lookup,
         }
     }
@@ -105,7 +109,7 @@ async fn run(client: &Client, user: &str, argv: &[&str], stdin: &[u8]) -> exec::
 
 // A command's stdout and stderr arrive apart, its stdin is piped, its exit status returns, its
 // arguments arrive unparsed and a large output arrives whole; an undeclared user is refused; an
-// endpoint outside the operator's is refused until the operators are updated to admit it.
+// endpoint exec does not answer is refused until its function answers it.
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs the user's login shell"]
 async fn commands_run_as_the_user() {
@@ -191,13 +195,11 @@ async fn commands_run_as_the_user() {
         .expect("a stranger refused");
     let chain = chain(&refused);
     assert!(
-        chain.contains("expected one of the operator's endpoints"),
+        chain.contains("expected a belmont process the cluster's key signed"),
         "{chain}"
     );
     let id = SecretKey::from_bytes(&[3; 32]).public();
-    host.operators.send_modify(|operators| {
-        operators.insert(id);
-    });
+    host.answered.lock().expect("unpoisoned").insert(id);
     let ran = run(&stranger, &user, &["echo", "admitted"], b"")
         .await
         .expect("an admitted endpoint");

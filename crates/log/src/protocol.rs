@@ -1,5 +1,5 @@
 //! The log's wire protocol, irpc over an iroh connection: a writer's stream of appends to one
-//! topic, and a subscription to one topic from an offset.
+//! topic, each authorized as it arrives, and a subscription to one topic from an offset.
 
 use irpc::channel::mpsc;
 use irpc::rpc_requests;
@@ -12,13 +12,13 @@ use crate::record::Record;
 #[rpc_requests(message = Message)]
 #[derive(Debug, Serialize, Deserialize)]
 pub(crate) enum Protocol {
-    /// Opens a writer of `topic`. The log answers [`Answer::Opened`] or [`Answer::Refused`], then
-    /// one [`Answer::Appended`] for each payload the client sends, once it is stored. A store
-    /// failure ends the stream unanswered.
+    /// Opens a stream of appends to `topic`. The log answers each payload the client sends: with
+    /// [`Answer::Appended`] once it is stored, or [`Answer::Refused`] when the author is outside
+    /// the topic's writers as the payload arrives. A store failure ends the stream unanswered.
     #[rpc(tx = mpsc::Sender<Answer>, rx = mpsc::Receiver<Vec<u8>>)]
-    #[wrap(Open)]
-    Open {
-        /// The topic the writer appends to.
+    #[wrap(Append)]
+    Append {
+        /// The topic the stream appends to.
         topic: String,
     },
     /// Subscribes to `topic` from `from`. `log` is the log the subscriber followed, when it
@@ -35,15 +35,13 @@ pub(crate) enum Protocol {
     },
 }
 
-/// What the log answers a writer.
+/// What the log answers one append.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) enum Answer {
-    /// The writer is open.
-    Opened,
-    /// The writer is refused, for the reason given.
-    Refused(String),
     /// The payload is stored at this offset.
     Appended(Offset),
+    /// The append is refused, for the reason given.
+    Refused(String),
 }
 
 /// What a subscription carries.

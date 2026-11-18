@@ -4,42 +4,28 @@
 use std::time::Duration;
 
 use anyhow::{Context as _, Result};
-use identity::{Bootstrap, EndpointId};
+use identity::EndpointId;
 use iroh::Endpoint;
+use log::Record;
 use nix::{Daemon, StorePath};
 use object::Closure;
 use object::server::Store;
-use protocol::{Declaration, Newest};
+use protocol::Declaration;
 
 /// The longest an installation takes.
 const INSTALL: Duration = Duration::from_hours(2);
 
-/// What an installation reads from: the host's endpoint, its blob store when it holds one, and
-/// the bootstrap topology that names the holders before the log holds a `Declaration`.
+/// What an installation reads from: the host's endpoint, and its blob store when it holds one.
 #[derive(Debug, Clone)]
 pub(crate) struct Installer {
     endpoint: Endpoint,
     store: Option<Store>,
-    bootstrap: Bootstrap,
 }
 
 impl Installer {
     /// Returns the installer over `endpoint` and the blob store `store`, if the host holds one.
-    pub(crate) fn new(endpoint: Endpoint, store: Option<Store>, bootstrap: Bootstrap) -> Self {
-        Installer {
-            endpoint,
-            store,
-            bootstrap,
-        }
-    }
-
-    /// Returns the providers of a closure: the holders `declarations` names, then `author`.
-    pub(crate) fn providers(
-        &self,
-        declarations: &Newest<Declaration>,
-        author: Option<EndpointId>,
-    ) -> Vec<EndpointId> {
-        providers(declarations, &self.bootstrap, author)
+    pub(crate) fn new(endpoint: Endpoint, store: Option<Store>) -> Self {
+        Installer { endpoint, store }
     }
 
     /// Adds `closure`, whose root is `store_path`, to the store `daemon` holds, when it lacks the
@@ -76,13 +62,13 @@ impl Installer {
     }
 }
 
-/// Returns the providers of a closure: the holders `declarations` names, or `bootstrap`'s before
-/// it holds a `Declaration`, then `author`, the endpoint of the record that names the closure.
+/// Returns the providers of a closure: the providers of blobs the newest declaration's topology
+/// names, then `author`, the endpoint of the record that names the closure.
 pub(crate) fn providers(
-    declarations: &Newest<Declaration>,
-    bootstrap: &Bootstrap,
+    declaration: Option<&Record<Declaration>>,
     author: Option<EndpointId>,
 ) -> Vec<EndpointId> {
-    let holders = declarations.holders(bootstrap).into_iter();
-    holders.map(EndpointId::from).chain(author).collect()
+    let topology = declaration.map(|declaration| &declaration.payload.topology);
+    let providers = topology.into_iter().flat_map(protocol::Topology::providers);
+    providers.map(EndpointId::from).chain(author).collect()
 }

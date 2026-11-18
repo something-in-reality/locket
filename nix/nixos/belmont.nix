@@ -1,7 +1,7 @@
 # services.belmont: the host's one belmont process, on every system.
 #
 # Its options are read-only, and compose alone sets them: `enable`; `input`, the host input build
-# renders, which the module renders as TOML for `--config`. The process binds the host's one endpoint
+# renders, which the module renders as TOML for `serve --config`. The process binds the host's one endpoint
 # under the key its credential's seed derives, from /boot/belmont, which systemd hands it as the
 # credential `belmont`. It keeps its state in the unit's state directory, /var/lib/belmont, and
 # opens the host's secrets into its runtime directory, /run/belmont, kept across a restart. The
@@ -49,11 +49,11 @@ in
         config.nix.package
         config.systemd.package
       ];
-      # A part that fails ends the process, which systemd restarts without a limit.
+      # A task that fails ends the process, which systemd restarts without a limit.
       unitConfig.StartLimitIntervalSec = 0;
       serviceConfig = {
         Type = "notify";
-        ExecStart = "${pkgs.belmont-nixos}/bin/belmont-nixos --config ${toml.generate "belmont.toml" cfg.input}";
+        ExecStart = "${pkgs.belmont-nixos}/bin/belmont-nixos serve --config ${toml.generate "belmont.toml" cfg.input}";
         StateDirectory = "belmont";
         RuntimeDirectory = "belmont";
         RuntimeDirectoryPreserve = "restart";

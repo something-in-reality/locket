@@ -9,6 +9,8 @@ workspace = true
 # The process runs on Linux alone; elsewhere the binary reports where it runs.
 [target.'cfg(target_os = "linux")'.dependencies]
 anyhow.workspace = true
+# The waits after a failed reconcile.
+backon.workspace = true
 # The host input.
 build.workspace = true
 clap.workspace = true
@@ -17,7 +19,7 @@ exec = { workspace = true, features = ["server"] }
 fs-err.workspace = true
 identity.workspace = true
 iroh.workspace = true
-# The temporary tag that holds a closure the builder adds until the keep set tags it.
+# The temporary tag that holds a closure the builder adds until the keep loop tags it.
 iroh-blobs.workspace = true
 iroh-mdns-address-lookup.workspace = true
 # The placed files and role inputs the host input carries.

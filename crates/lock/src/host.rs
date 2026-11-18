@@ -1,7 +1,7 @@
 //! A host: what `cluster.toml` declares of it (where it exists, its architecture, what it selects
 //! from the three roots), and [`Host`], what it resolves to with what `cluster.lock` records.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::fmt;
 
 use identity::{Id, Name};
@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::{Error, Result};
 use crate::placement::File;
-use crate::role::{Inputs, Role};
+use crate::role::Roles;
 use crate::tree::{Root, RootName};
 
 /// The superuser: the owner of an absolute placement, and the name [`UserName`] refuses.
@@ -101,7 +101,7 @@ pub struct Host {
     pub(crate) id: Id<identity::Host>,
     pub(crate) location: Location,
     pub(crate) platform: Platform,
-    pub(crate) roles: BTreeMap<Role, Inputs>,
+    pub(crate) roles: Roles,
     pub(crate) modules: Vec<String>,
     pub(crate) packages: BTreeSet<String>,
     pub(crate) users: Vec<UserName>,
@@ -133,9 +133,9 @@ impl Host {
         self.platform
     }
 
-    /// Returns each role the host holds, with the inputs lock resolves for it.
+    /// Returns the roles the host holds.
     #[must_use]
-    pub fn roles(&self) -> &BTreeMap<Role, Inputs> {
+    pub fn roles(&self) -> &Roles {
         &self.roles
     }
 
@@ -287,7 +287,7 @@ mod tests {
     #[test]
     fn location_is_metal_or_a_tagged_table() {
         let read = |text: &str| {
-            toml::from_str::<BTreeMap<String, Location>>(&format!("l = {text}"))
+            toml::from_str::<std::collections::BTreeMap<String, Location>>(&format!("l = {text}"))
                 .map(|mut table| table.remove("l").expect("the value"))
         };
         assert_eq!(read("\"metal\"").expect("metal"), Location::Metal);

@@ -1,51 +1,57 @@
-//! [`Backoff`]: when a part's next pass runs. A part's passes are level-triggered: one at the
-//! start, one on each change of its folds after a pass that succeeded, and while a pass fails,
-//! another after a doubling backoff with a cap.
+//! [`Backoff`]: when a task's next reconcile runs. Reconciles are level-triggered: one at the
+//! start, one on each change of the task's folds after a reconcile that succeeded, and while a
+//! reconcile fails, another after an exponential backoff with a cap.
 
 use std::time::Duration;
 
 use anyhow::Result;
+use backon::{BackoffBuilder as _, ExponentialBackoff, ExponentialBuilder};
 use tracing::warn;
 
-/// The first wait after a failed pass.
-const FIRST: Duration = Duration::from_secs(15);
+/// The waits after each failed reconcile: from 15 s, doubling up to an hour, without end.
+const BACKOFF: ExponentialBuilder = ExponentialBuilder::new()
+    .with_min_delay(Duration::from_secs(15))
+    .with_max_delay(Duration::from_hours(1))
+    .without_max_times();
 
-/// The longest wait after a failed pass.
-const CAP: Duration = Duration::from_hours(1);
-
-/// The wait after the next failed pass.
+/// The waits after the next failed reconciles.
 #[derive(Debug)]
-pub(crate) struct Backoff(Duration);
+pub(crate) struct Backoff(ExponentialBackoff);
 
 impl Default for Backoff {
     fn default() -> Self {
-        Backoff(FIRST)
+        Backoff(BACKOFF.build())
     }
 }
 
 impl Backoff {
-    /// Returns once the pass after one that returned `passed` is due: after `changed` for a pass
-    /// that succeeded, which resets the backoff, and after the backoff for one that failed, which
-    /// doubles it up to its cap. `part` names the part in the journal.
+    /// Returns once the reconcile after one that returned `reconciled` is due: after `changed` for
+    /// a reconcile that succeeded, which resets the backoff, and after the backoff's next wait for
+    /// one that failed. `task` names the task in the journal.
     ///
     /// # Errors
     ///
     /// The error `changed` returns: a fold that ended.
     pub(crate) async fn next(
         &mut self,
-        part: &str,
-        passed: Result<()>,
+        task: &str,
+        reconciled: Result<()>,
         changed: impl Future<Output = Result<()>>,
     ) -> Result<()> {
-        match passed {
+        match reconciled {
             Ok(()) => {
-                self.0 = FIRST;
+                *self = Backoff::default();
                 changed.await
             }
             Err(error) => {
-                warn!(part, error = format!("{error:#}"), backoff = ?self.0, "the pass failed");
-                tokio::time::sleep(self.0).await;
-                self.0 = (self.0 * 2).min(CAP);
+                let wait = self.0.next().expect("the backoff has no limit");
+                warn!(
+                    task,
+                    error = format!("{error:#}"),
+                    ?wait,
+                    "the reconcile failed"
+                );
+                tokio::time::sleep(wait).await;
                 Ok(())
             }
         }

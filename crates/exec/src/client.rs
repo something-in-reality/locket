@@ -83,7 +83,7 @@ impl Client {
     ///
     /// [`Error::Refused`] when the host refuses: `user` is neither one it declares nor root, or the
     /// program fails to start. [`Error::Connect`] and [`Error::Connection`] when the host is
-    /// unreachable or closes the connection, as it does for an endpoint outside the operator's.
+    /// unreachable or closes the connection, as it does for an endpoint it does not answer.
     /// [`Error::Io`] when a local stream fails.
     pub async fn run(
         &self,
@@ -99,9 +99,15 @@ impl Client {
             command: Command::Run(argv),
         };
         let (inputs, outputs) = client.bidi_streaming(request, BUFFER, BUFFER).await?;
+        let receiving = receive(outputs, stdout, stderr);
+        tokio::pin!(receiving);
         let status = tokio::select! {
-            status = receive(outputs, stdout, stderr) => status,
-            Err(error) = send(&inputs, stdin) => Err(error),
+            status = &mut receiving => status,
+            Err(error) = send(&inputs, stdin) => match error {
+                // The host closed its end of the input, and its output holds the reason.
+                Error::Connection(_) => receiving.await,
+                error => Err(error),
+            },
         };
         connection.close(0u32.into(), b"");
         status
@@ -150,12 +156,19 @@ impl Client {
             }
             std::future::pending::<Result<Infallible>>().await
         };
+        let receiving = receive(outputs, output, tokio::io::sink());
+        tokio::pin!(receiving);
         let status = tokio::select! {
-            status = receive(outputs, output, tokio::io::sink()) => status,
-            sent = send(&inputs, input) => sent.and_then(|()| Err(Error::Io(io::Error::new(
-                io::ErrorKind::UnexpectedEof,
-                "the terminal closed, which detaches the session",
-            )))),
+            status = &mut receiving => status,
+            sent = send(&inputs, input) => match sent {
+                Ok(()) => Err(Error::Io(io::Error::new(
+                    io::ErrorKind::UnexpectedEof,
+                    "the terminal closed, which detaches the session",
+                ))),
+                // The host closed its end of the input, and its output holds the reason.
+                Err(Error::Connection(_)) => receiving.await,
+                Err(error) => Err(error),
+            },
             Err(error) = resizes => Err(error),
         };
         connection.close(0u32.into(), b"");

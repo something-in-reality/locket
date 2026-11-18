@@ -4,8 +4,7 @@
 //! `clusters/<name>/cluster.lock`, the [`Lock`] of its resolutions: a [`Pin`] for each flake
 //! reference it names, and the ids of the cluster and its hosts. [`Declaration::open`] reads both,
 //! holds them to each other, and resolves every [`Host`]: the modules and packages its selections
-//! name, the [`placement::File`]s they place, its users, and the [`role::Inputs`] of each
-//! [`role::Role`] it holds.
+//! name, the [`placement::File`]s they place, its users, and the [`role::Roles`] it holds.
 //!
 //! Authoring runs under the root seed. [`Intake::write`] seals a plaintext under the root at its
 //! source; [`Manifest::lock`] resolves each pin `cluster.lock` lacks, opens each intake and seals

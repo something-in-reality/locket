@@ -6,7 +6,7 @@
 //! outlives the connection; [`Client::list`] returns the user's [`Session`]s.
 //!
 //! The `server` feature, on Linux, serves exec: [`server::Server`] is an iroh protocol handler
-//! that answers the operator's endpoints alone, for the users the host declares and root. A
+//! that answers the endpoints a function admits, for the users the host declares and root. A
 //! command runs as `/bin/sh -l -c 'exec "$@"' sh <argv...>`: a login shell that loads the
 //! environment and executes the vector unparsed. A session is `shpool attach` in a
 //! pseudo-terminal, against the user's shpool daemon, which the exec NixOS module runs as its own

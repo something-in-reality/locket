@@ -1,27 +1,13 @@
 //! belmont-nixos: a NixOS host's one belmont process.
 //!
-//! One endpoint, one router and one task set. Each part gives `main` an iroh `ProtocolHandler`, a
-//! future, or both, and decides from the log's folds through `protocol`'s pure functions. The
-//! process starts its parts in this order:
+//! `belmont-nixos serve --config <input>` binds the host's one endpoint and serves its protocols on
+//! one router: admission, whose `protocol::admission::Admission` is also the endpoint's hook;
+//! exec; and the log and the blob store on the hosts whose roles name them. It runs its tasks in
+//! one set: converge on every host, the keep loop beside a blob store, and the builder on a
+//! builder. Each task decides from the log's folds through `protocol`'s pure decisions. The
+//! process runs until systemd stops it or a task fails, when it exits and systemd restarts it.
 //!
-//! 1. Start: journal logging at `info`, the host input from `--config`, the credential systemd
-//!    hands it, and `$STATE_DIRECTORY`.
-//! 2. Admission: the endpoint, bound under the host's key with n0's preset and mDNS, admitting
-//!    what the newest `Declaration` names, and the bootstrap's before one is read.
-//! 3. The log, on the log's host: its server on the router, its access table following the newest
-//!    `Declaration`. Every other host reaches the log at the bootstrap's log host.
-//! 4. The blob store, on a builder and an object host: on the router.
-//! 5. Exec: its server on the router, answering the operator's endpoints.
-//! 6. Secrets: each sealed copy the input places, opened into `/run/belmont/secrets`.
-//! 7. Confirmation: the router serves, and systemd is told the process is ready.
-//! 8. The folds every host holds: the newest `Declaration`, the `Deploy`s and the `Status`es.
-//! 9. Converge: the system the newest `Deploy` names, installed and switched to, and the `Status`
-//!    the log is missing.
-//! 10. The keep loop, beside the blob store of a host that holds closures.
-//! 11. The builder, on a builder.
-//!
-//! The process runs until systemd stops it or a part fails, when it exits and systemd restarts
-//! it. The hidden subcommand is `switch`, the transient unit converge starts.
+//! The hidden subcommand is `switch`, the transient unit converge starts.
 //!
 //! The process runs on Linux, as a NixOS host does; built for another platform, the binary
 //! reports where it runs and exits.

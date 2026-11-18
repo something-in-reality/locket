@@ -19,8 +19,8 @@ pub enum Error {
     /// Connecting to the host failed.
     #[error("connecting to the host's exec")]
     Connect(#[from] iroh::endpoint::ConnectError),
-    /// The connection failed or closed. A host closes the connection of an endpoint outside the
-    /// operator's endpoints, and names the endpoint in the reason.
+    /// The connection failed or closed. A host closes the connection of an endpoint exec does not
+    /// answer, and names the endpoint in the reason.
     #[error("talking to the host's exec")]
     Connection(#[from] irpc::Error),
     /// The host answered outside the protocol.

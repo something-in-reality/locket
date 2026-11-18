@@ -18,9 +18,6 @@ const DRV: &str = "/nix/store/0lr3b4cs3qb5mq3xd3gk7mhvffkf8p7a-nixos-system-dev-
 /// The id of host `server`.
 const SERVER: &str = "ebaa9f5f7f2559d8cc403adfaecdf7385e66f00746721c8201f4548b3167aa98";
 
-/// The operator's first endpoint id under the known-answer root.
-const OPERATOR: &str = "d252a4666ac7d8850a67a5c03e803fc0686e0feafdc3456fbc6633c39f117ee7";
-
 /// Returns `text` as postcard writes a string: its length, then its bytes.
 fn string(text: &str) -> String {
     format!("{:02x}{}", text.len(), hex::encode(text))
@@ -41,9 +38,9 @@ fn known<T: Format + PartialEq + std::fmt::Debug>(record: &T, known: &str) {
     assert_eq!(&T::decode(&bytes).expect("the vector decodes"), record);
 }
 
-// The version, 2, then the topology: one host and its id; the log, one object host and one
-// builder; one operator endpoint. Then the builds: one, by its host's name: the derivation's
-// `.drv` and output paths, the closure's 32 bytes, and the builder as a present option.
+// Version 2, then the topology: one host and its id; the log, one object host and one builder.
+// Then the builds: one, by its host's name: the derivation's `.drv` and output paths, the
+// closure's 32 bytes, and the builder as a present option.
 #[test]
 fn declaration_is_the_known_answer() {
     let server = name("server");
@@ -55,7 +52,6 @@ fn declaration_is_the_known_answer() {
     let topology = Topology::new(
         BTreeMap::from([(server.clone(), SERVER.parse().expect("an id"))]),
         roles,
-        BTreeSet::from([OPERATOR.parse().expect("an endpoint id")]),
     )
     .expect("a topology");
     let build = Build {
@@ -77,7 +73,6 @@ fn declaration_is_the_known_answer() {
             "01\
              01{server}{SERVER}\
              {server}01{server}01{server}\
-             01{OPERATOR}\
              01{server}{drv}{system}{closure}01{server}",
             drv = string(DRV),
             system = string(SYSTEM),

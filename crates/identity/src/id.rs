@@ -5,11 +5,21 @@ use std::fmt;
 use std::marker::PhantomData;
 use std::str::FromStr;
 
-use iroh_base::EndpointId;
+use iroh_base::{EndpointId, Signature};
 use serde::{Deserialize, Serialize};
 
 use crate::error::{Error, Result};
-use crate::level::Level;
+use crate::level::{Cluster, Level};
+
+/// The context of every admission signature: the bytes a signed message begins with, so the
+/// cluster key's signature over an endpoint id signs nothing else.
+const ADMISSION: &[u8] = b"belmont 2026-11-18 endpoint admission";
+
+/// Returns the message the cluster key signs to admit `endpoint`: [`ADMISSION`], then the id's
+/// 32 bytes.
+pub(crate) fn admission(endpoint: &EndpointId) -> Vec<u8> {
+    [ADMISSION, endpoint.as_bytes()].concat()
+}
 
 /// The public half of a [`Seed<L>`](crate::Seed): its endpoint id, typed by level.
 ///
@@ -42,6 +52,21 @@ impl<L: Level> Id<L> {
             endpoint_id,
             level: PhantomData,
         }
+    }
+}
+
+impl Id<Cluster> {
+    /// Verifies `signature`, the cluster seed's [`Seed::sign`](crate::Seed::sign) over
+    /// `endpoint`, against this id.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Signature`] when another key made the signature, or it signs another endpoint's
+    /// id.
+    pub fn verify(&self, endpoint: &EndpointId, signature: &Signature) -> Result<()> {
+        self.endpoint_id
+            .verify(&admission(endpoint), signature)
+            .map_err(|_| Error::Signature)
     }
 }
 
