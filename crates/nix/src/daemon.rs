@@ -117,9 +117,9 @@ impl<T: AsyncRead + AsyncWrite + Send + Unpin> Connection for T {}
 type Stream = BufStream<Box<dyn Connection>>;
 
 /// Runs `$body` as one operation over the connection `$daemon` holds, bound to `$stream`. An
-/// operation that succeeds or that the daemon refuses returns the connection; any other end,
-/// dropping the operation among them, closes it, and an operation on a closed connection fails
-/// with [`Error::Daemon`].
+/// operation that succeeds, that the daemon refuses, or whose NAR fails to read returns the
+/// connection; any other end, dropping the operation among them, closes it, and an operation on
+/// a closed connection fails with [`Error::Daemon`].
 macro_rules! operation {
     ($daemon:expr, |$stream:ident| $body:expr) => {{
         let mut $stream = $daemon
@@ -127,7 +127,10 @@ macro_rules! operation {
             .take()
             .ok_or_else(|| Error::Daemon(io::ErrorKind::NotConnected.into()))?;
         let result: Result<_> = async { $body }.await;
-        if matches!(result, Ok(_) | Err(Error::Refused { .. })) {
+        if matches!(
+            result,
+            Ok(_) | Err(Error::Refused { .. } | Error::Source(_))
+        ) {
             $daemon.stream = Some($stream);
         }
         result
@@ -138,9 +141,9 @@ macro_rules! operation {
 ///
 /// [`Daemon::connect`] dials the daemon's socket, and [`Daemon::handshake`] speaks the protocol
 /// over any stream, as `nix daemon --stdio` serves it. Each operation holds the connection while
-/// it runs. An operation the daemon completes or refuses leaves the connection ready for the
-/// next; any other failure, or dropping the operation, closes it, and every later operation fails
-/// with [`Error::Daemon`].
+/// it runs. An operation the daemon completes or refuses, or whose NAR fails to read, leaves the
+/// connection ready for the next; any other failure, or dropping the operation, closes it, and
+/// every later operation fails with [`Error::Daemon`].
 ///
 /// # Examples
 ///
@@ -315,7 +318,7 @@ impl Daemon {
     /// # Errors
     ///
     /// [`Error::Trust`] when the daemon withholds its trust from this client, [`Error::Source`]
-    /// when `nar` fails to read, [`Error::Refused`] when the daemon refuses the path, including a
+    /// when `nar` fails to read, which leaves the path out of the store, [`Error::Refused`] when the daemon refuses the path, including a
     /// NAR other than the one `path_info` describes, and [`Error::Daemon`] and
     /// [`Error::Protocol`] when the daemon fails to answer.
     pub async fn add_to_store_nar(
@@ -452,7 +455,9 @@ async fn acknowledged(stream: &mut Stream, request: Request) -> Result<()> {
 }
 
 /// Writes `request`, then sends `source` framed while reading the frames the daemon sends back,
-/// until the daemon reports the operation done.
+/// until the stream has ended and the daemon reports the operation done or refused. A source
+/// that fails ends the stream, which the daemon refuses as cut short, and the failure is
+/// [`Error::Source`].
 async fn framed(
     stream: &mut Stream,
     request: Request,
@@ -460,8 +465,12 @@ async fn framed(
 ) -> Result<()> {
     request.write(stream).await?;
     let (mut reader, mut writer) = tokio::io::split(stream);
-    tokio::try_join!(wire::frames(source, &mut writer), stderr(&mut reader))?;
-    Ok(())
+    let (sent, done) = tokio::join!(wire::frames(source, &mut writer), stderr(&mut reader));
+    match (sent?, done) {
+        (Ok(()), done) => done,
+        (Err(source), Ok(()) | Err(Error::Refused { .. })) => Err(Error::Source(source)),
+        (Err(_), Err(error)) => Err(error),
+    }
 }
 
 /// Reads what the store records of `store_path`, after the path itself.

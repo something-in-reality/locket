@@ -155,6 +155,91 @@ async fn closure_installs_from_an_object_host() {
     object_router.shutdown().await.expect("the router stops");
 }
 
+// A provider that holds a closure's metadata and its first NAR alone fails part way: the paths it
+// added stay, the next provider adds the rest over the same connection to the daemon, and the
+// store holds every path.
+#[tokio::test(flavor = "multi_thread")]
+async fn closure_installs_from_the_next_provider_after_one_fails_part_way() {
+    use iroh_blobs::api::blobs::AddBytesOptions;
+    use iroh_blobs::get::request::get_blob;
+    use iroh_blobs::store::mem::MemStore;
+    use iroh_blobs::{BlobFormat, BlobsProtocol, Hash};
+
+    let (_built, built) = directory();
+    let store_path = evaluate(
+        &built,
+        r#"builtins.toFile "referrer" "${builtins.toFile "referred" "hello"}""#,
+    )
+    .await;
+    let (mut builder_daemon, _builder_process) = daemon(&built).await;
+    let path_infos = store_path
+        .closure(&mut builder_daemon)
+        .await
+        .expect("the closure");
+
+    let lookup = MemoryLookup::new();
+    let whole_store = Store::memory();
+    let held = whole_store
+        .add(&store_path, &mut builder_daemon)
+        .await
+        .expect("the closure");
+    let closure = Closure::from(held.hash());
+    let whole = endpoint(1, &lookup).await;
+    let whole_router = Router::builder(whole.clone())
+        .accept(object::ALPN, whole_store.clone())
+        .spawn();
+
+    let host = endpoint(3, &lookup).await;
+    let connection = host
+        .connect(whole.id(), object::ALPN)
+        .await
+        .expect("a connection");
+    let blob = async |hash: Hash| get_blob(connection.clone(), hash).await.expect("a blob");
+    let sequence = blob(Hash::from(closure)).await;
+    let part_store = MemStore::new();
+    let mut part_held = Vec::new();
+    for hash in sequence.chunks(32).take(2) {
+        let hash = Hash::from_bytes(hash.try_into().expect("a hash"));
+        part_held.push(part_store.add_bytes(blob(hash).await).temp_tag().await);
+    }
+    let options = AddBytesOptions {
+        data: sequence,
+        format: BlobFormat::HashSeq,
+    };
+    part_held.push(part_store.add_bytes_with_opts(options).temp_tag().await);
+    let part = endpoint(2, &lookup).await;
+    let part_router = Router::builder(part.clone())
+        .accept(object::ALPN, BlobsProtocol::new(&part_store, None))
+        .spawn();
+
+    let (_installed, installed) = directory();
+    let (mut host_daemon, _host_process) = daemon(&installed).await;
+    let alone = closure.install(&host, [part.id()], &mut host_daemon).await;
+    assert!(matches!(alone, Err(Error::Nix(_))), "{alone:?}");
+    let first = host_daemon
+        .query_path_info(&path_infos[0].store_path)
+        .await
+        .expect("the query after a provider failed");
+    assert_eq!(first.as_ref(), Some(&path_infos[0]));
+
+    let (_installed, installed) = directory();
+    let (mut host_daemon, _host_process) = daemon(&installed).await;
+    closure
+        .install(&host, [part.id(), whole.id()], &mut host_daemon)
+        .await
+        .expect("the closure installed from the second provider");
+    for path_info in &path_infos {
+        let copied = host_daemon
+            .query_path_info(&path_info.store_path)
+            .await
+            .expect("the query");
+        assert_eq!(copied.as_ref(), Some(path_info));
+    }
+
+    part_router.shutdown().await.expect("the router stops");
+    whole_router.shutdown().await.expect("the router stops");
+}
+
 // An process's store in memory adds the closure of a path with no references and serves it; its
 // observation of a object stays pending until the object, having tagged the closure, fetches it;
 // the object installs it from its own blob store, and a host without one streams it from the

@@ -113,27 +113,36 @@ pub(crate) async fn store_path(reader: &mut (impl AsyncRead + Unpin)) -> Result<
 }
 
 /// Writes `source` to `writer` as a framed stream, and returns once its last frame is flushed. A
-/// source that fails returns [`Error::Source`] before the stream's final frame.
+/// source that fails ends the stream at the frames it gave, and its error is returned inside
+/// `Ok`: the daemon then reads a whole stream that holds part of what it expects.
+///
+/// # Errors
+///
+/// [`Error::Daemon`] when `writer` fails.
 pub(crate) async fn frames(
     mut source: impl AsyncRead + Unpin,
     writer: &mut (impl AsyncWrite + Unpin),
-) -> Result<()> {
+) -> Result<io::Result<()>> {
     let mut frame = vec![0; FRAME];
-    loop {
-        let len = source.read(&mut frame).await.map_err(Error::Source)?;
+    let read = loop {
+        let (len, read) = match source.read(&mut frame).await {
+            Ok(len) => (len, Ok(())),
+            Err(error) => (0, Err(error)),
+        };
         writer
             .write_all(&(len as u64).to_le_bytes())
             .await
             .map_err(Error::Daemon)?;
         if len == 0 {
-            break;
+            break read;
         }
         writer
             .write_all(&frame[..len])
             .await
             .map_err(Error::Daemon)?;
-    }
-    writer.flush().await.map_err(Error::Daemon)
+    };
+    writer.flush().await.map_err(Error::Daemon)?;
+    Ok(read)
 }
 
 #[cfg(test)]
@@ -165,7 +174,36 @@ mod tests {
     #[tokio::test]
     async fn frames_end_with_an_empty_frame() {
         let mut written = Vec::new();
-        frames(&b"nar"[..], &mut written).await.expect("frames");
+        let read = frames(&b"nar"[..], &mut written).await.expect("frames");
+        assert!(read.is_ok());
+        assert_eq!(
+            hex::encode(&written),
+            "03000000000000006e61720000000000000000"
+        );
+    }
+
+    // A source that fails after a frame ends the stream there, and its failure is returned.
+    #[tokio::test]
+    async fn failed_source_ends_the_stream() {
+        struct Lost;
+
+        impl AsyncRead for Lost {
+            fn poll_read(
+                self: std::pin::Pin<&mut Self>,
+                _: &mut std::task::Context<'_>,
+                _: &mut tokio::io::ReadBuf<'_>,
+            ) -> std::task::Poll<io::Result<()>> {
+                std::task::Poll::Ready(Err(io::ErrorKind::ConnectionReset.into()))
+            }
+        }
+
+        let mut written = Vec::new();
+        let source = (&b"nar"[..]).chain(Lost);
+        let read = frames(source, &mut written).await.expect("frames");
+        assert_eq!(
+            read.expect_err("the source's failure").kind(),
+            io::ErrorKind::ConnectionReset
+        );
         assert_eq!(
             hex::encode(&written),
             "03000000000000006e61720000000000000000"

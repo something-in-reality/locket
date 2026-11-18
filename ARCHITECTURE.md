@@ -225,7 +225,10 @@ users        = ["dyl"]
   appended. iroh-blobs' collector takes every blob no tag names.
 - A host installs a closure only when its nix store lacks the closure's root. A host whose blob
   store holds the closure installs from it; any other host streams each NAR from a provider into
-  the daemon, each path a temporary root first. No host dials its own endpoint.
+  the daemon, each path a temporary root first. A NAR whose provider fails part way ends its
+  stream, the daemon refuses it, and the installation continues on the same connection with the
+  next provider at the paths the store lacks, as `nix copy` resumes. No host dials its own
+  endpoint.
 
 ## The log
 

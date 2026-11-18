@@ -69,8 +69,8 @@ impl Closure {
     /// from before the store is asked for it, so the garbage collector keeps every path a later
     /// path refers to. BLAKE3 verifies every blob against the closure's hash as it arrives, and
     /// the daemon holds each NAR to the hash and size the metadata records, so a path enters the
-    /// store only whole. A provider that fails part way leaves the paths it added, and the next
-    /// provider adds the rest.
+    /// store only whole. A provider that fails part way leaves the paths it added and the
+    /// connection to the daemon ready, and the next provider adds the rest.
     ///
     /// # Errors
     ///
