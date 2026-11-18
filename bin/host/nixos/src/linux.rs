@@ -134,7 +134,12 @@ async fn serve(config: &Path, secrets: &Path, sessions: PathBuf) -> Result<()> {
             config.display()
         )
     })?;
-    let credential = Credential::from_boot().context("reading the host's credential")?;
+    let credentials = env::var_os("CREDENTIALS_DIRECTORY").context(
+        "expected $CREDENTIALS_DIRECTORY, which systemd sets for a unit that loads the `belmont` \
+         credential, found none",
+    )?;
+    let credential = Credential::read(Path::new(&credentials).join(Credential::NAME))
+        .context("reading the host's credential")?;
     let state = PathBuf::from(
         env::var_os("STATE_DIRECTORY")
             .context("expected $STATE_DIRECTORY, which systemd sets for the unit, found none")?,
