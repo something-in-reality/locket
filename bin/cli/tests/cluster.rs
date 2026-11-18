@@ -31,7 +31,7 @@ use anyhow::{Context as _, Result, bail, ensure};
 type Checkpoint = fn(&mut Cluster) -> Result<()>;
 
 /// The checkpoints, in order.
-const CHECKPOINTS: [(&str, Checkpoint); 11] = [
+const CHECKPOINTS: [(&str, Checkpoint); 12] = [
     ("1. build", build),
     ("2. the first host", first_host),
     ("3. publish", publish),
@@ -41,8 +41,9 @@ const CHECKPOINTS: [(&str, Checkpoint); 11] = [
     ("7. a secret's change", secret),
     ("8. two bad changes", bad_changes),
     ("9. a reboot", reboot),
-    ("10. a crash", crash),
-    ("11. a fallback", fallback),
+    ("10. a wiped state directory", wipe),
+    ("11. a crash", crash),
+    ("12. a fallback", fallback),
 ];
 
 /// The cluster's guests: name, the last byte of the shared link's MAC address and of its IPv4
@@ -545,7 +546,67 @@ fn reboot(cluster: &mut Cluster) -> Result<()> {
     Ok(())
 }
 
-/// Checkpoint 10: A system whose activation resets the machine: `b` boots the system it ran,
+/// Checkpoint 10: `b`'s state directory is emptied while its process is stopped, and the process
+/// starts over it. What a host keeps there is derived, so the cluster loses nothing: `b` serves
+/// and runs its declared system, the log holds every record it held and no new `Declaration`,
+/// `Deploy` or `Status`, `reader` reads the secret it read, and the forwarder, whose cursor went
+/// with the directory, saves a new one and appends after the diagnostics the log held.
+fn wipe(cluster: &mut Cluster) -> Result<()> {
+    let topics = ["declaration", "deploy", "status", "diagnostic"];
+    let mut records = BTreeMap::new();
+    for topic in topics {
+        records.insert(topic, cluster.belmont(&["read", topic])?.success()?);
+    }
+    let read = cluster.read_secret()?;
+    let process = |cluster: &mut Cluster| -> Result<String> {
+        let show = ["systemctl", "show", "--property=MainPID", "--value"];
+        let id = cluster.exec("root@b", &[&show[..], &["belmont.service"]].concat())?;
+        Ok(id.success()?.trim().to_owned())
+    };
+    let before = process(cluster)?;
+    let wipe = "export PATH=/run/current-system/sw/bin; systemctl stop belmont.service \
+                && find /var/lib/belmont -mindepth 1 -delete \
+                && systemctl start belmont.service";
+    cluster.exec(
+        "root@b",
+        &["systemd-run", "--on-active=1", "/bin/sh", "-c", wipe],
+    )?;
+    cluster.eventually(
+        "b serving over its emptied state directory",
+        BOOT,
+        |cluster| Ok(process(cluster).ok().filter(|id| *id != before)),
+    )?;
+    cluster.eventually("b's forwarder saving a new cursor", COMMAND, |cluster| {
+        let cursor = ["test", "-s", "/var/lib/belmont/journal-cursor"];
+        Ok(cluster
+            .exec("root@b", &cursor)?
+            .status
+            .success()
+            .then_some(()))
+    })?;
+    cluster.converged("b")?;
+    for topic in topics {
+        let after = cluster.belmont(&["read", topic])?.success()?;
+        let held = if topic == "diagnostic" {
+            after.starts_with(&records[topic])
+        } else {
+            after == records[topic]
+        };
+        ensure!(
+            held,
+            "expected the log to hold the `{topic}` records it held before the state directory \
+             was emptied, and of the other topics no new one"
+        );
+    }
+    let after = cluster.read_secret()?;
+    ensure!(
+        after == read,
+        "expected reader to read the secret throughout, found {after:?} after {read:?}"
+    );
+    Ok(())
+}
+
+/// Checkpoint 11: A system whose activation resets the machine: `b` boots the system it ran,
 /// appends the failed switch, which `apply` reports, and tries the system once.
 fn crash(cluster: &mut Cluster) -> Result<()> {
     let good = cluster.hosts()?["b"].running.clone();
@@ -562,7 +623,7 @@ fn crash(cluster: &mut Cluster) -> Result<()> {
     Ok(())
 }
 
-/// Checkpoint 11: A system whose `belmont.service` starts when switched to and cannot start once
+/// Checkpoint 12: A system whose `belmont.service` starts when switched to and cannot start once
 /// booted: `apply` reports `b` running it, the switch commits it, and on `b`'s reboot each boot
 /// that fails its check before `boot-complete.target` reboots it until systemd-boot boots the
 /// generation before, whose process appends the failed `Status`.

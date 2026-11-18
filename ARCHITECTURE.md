@@ -613,6 +613,26 @@ nix/                 the workspace's flake module, lib.compose, the NixOS module
   test that boots a cluster of virtual machines from belmont's own images. `nix flake check` is
   the gate; a test the sandbox cannot run is ignored with its reason and runs with
   `cargo nextest run --run-ignored only` on Linux with KVM.
+- **Checks.** A principle the design states is held by a check in a gate, so the change that
+  breaks it fails:
+  - *Failures are records.* `log`'s `fold_skips_a_record_that_fails_to_decode`; its client's
+    `append_to_a_log_that_does_not_answer_times_out`,
+    `fold_of_a_log_that_does_not_answer_times_out` and
+    `live_fold_outlasts_its_log_and_says_so_once`; and the host's
+    `fold_outlasts_a_log_that_does_not_answer_and_says_so_once`,
+    `cursor_that_fails_to_save_stops_the_forwarding_until_it_saves`,
+    `trial_that_fails_to_record_is_a_failed_status` and
+    `confirmed_trial_the_switch_never_commits_is_a_failed_status`, all in `nix flake check`.
+    Against this machine's nix daemon, the switch's `removed_trial_commits_nothing`,
+    `switch_killed_before_its_commit_leaves_the_confirmed_trial` and
+    `switch_without_its_trial_activates_nothing`.
+  - *Derived, not stored.* The builder's
+    `out_links_are_those_of_the_hosts_the_newest_declaration_assigns`, and the end-to-end test's
+    checkpoint "a wiped state directory": a host's state directory emptied, its process started,
+    and the log holding what it held.
+  - *Decisions are pure.* `protocol`'s replay of the recorded log; its `clippy.toml`, which
+    refuses a clock read in the crate; and the host's
+    `observation_settles_each_boot_and_trial`, the one decision it makes from the disk.
 - **Prose.** Comments state what code does, in concise technical English, and are rewritten when
   the code changes. No history, alternatives, negation-defined terms or em-dashes.
 - **Versions.** Conventional commits; one workspace semver (pre-1.0: a breaking change bumps the
