@@ -1,6 +1,6 @@
 //! [`Seed`]: 32 secret bytes at one level of the hierarchy, and every key derived from them. A
-//! seed derives its children by name, one ed25519 endpoint key, one AES-256-SIV sealing key and
-//! one 32-byte key per purpose, each under its own BLAKE3 `derive_key` context.
+//! seed derives its children by name, one ed25519 endpoint key and one AES-256-SIV sealing key,
+//! each under its own BLAKE3 `derive_key` context.
 
 use std::fmt;
 use std::io::Write as _;
@@ -8,11 +8,11 @@ use std::marker::PhantomData;
 use std::path::Path;
 
 use fs_err::os::unix::fs::OpenOptionsExt as _;
-use iroh_base::SecretKey;
+use iroh_base::{EndpointId, SecretKey, Signature};
 use zeroize::Zeroizing;
 
 use crate::error::{Error, Result};
-use crate::id::Id;
+use crate::id::{self, Id};
 use crate::level::{Cluster, Level, Parent, Root};
 use crate::name::Name;
 use crate::sealed::Sealed;
@@ -23,17 +23,14 @@ const ENDPOINT_KEY: &str = "belmont 2026-10-01 endpoint key";
 /// The BLAKE3 `derive_key` context of a seed's 64-byte AES-256-SIV sealing key.
 const SEALING_KEY: &str = "belmont 2026-10-01 sealing key";
 
-/// The BLAKE3 `derive_key` context of a seed's purpose keys.
-const PURPOSE_KEY: &str = "belmont 2026-11-18 purpose key";
-
 /// 32 secret bytes at level `L` of the hierarchy, zeroized on drop.
 ///
-/// Every key in a cluster derives from one `Seed<Root>` through BLAKE3's `derive_key`. A seed
-/// derives the seeds of the next level by [`Name`] ([`Seed::child`]), one ed25519 endpoint key
-/// ([`Seed::endpoint_key`]) and its public half ([`Seed::id`]), one AES-256-SIV key, which
-/// [`Seed::seal`] and [`Seed::open`] use, and the operator's endpoint keys
-/// ([`Seed::operator_keys`]).
-/// Derivation runs one way: computing a seed from its children or its keys is infeasible.
+/// Every persistent key in a cluster derives from one `Seed<Root>` through BLAKE3's
+/// `derive_key`. A seed derives the seeds of the next level by [`Name`] ([`Seed::child`]), one
+/// ed25519 endpoint key ([`Seed::endpoint_key`]) and its public half ([`Seed::id`]), and one
+/// AES-256-SIV key, which [`Seed::seal`] and [`Seed::open`] use. The cluster seed's endpoint key
+/// signs the endpoint id of each `belmont` process ([`Seed::sign`]). Derivation runs one way:
+/// computing a seed from its children or its keys is infeasible.
 ///
 /// A seed has one owner, and moves or is borrowed. Its bytes leave the crate only inside a
 /// [`Credential`](crate::Credential) or a new root seed file ([`Seed::create_new`]), and its
@@ -116,17 +113,6 @@ impl<L: Level> Seed<L> {
     #[must_use]
     pub fn id(&self) -> Id<L> {
         Id::new(self.endpoint_key().public())
-    }
-
-    /// Returns the 32-byte key this seed derives for `purpose`.
-    ///
-    /// The key is BLAKE3 `derive_key` under the crate's purpose key context over this seed's 32
-    /// bytes followed by the purpose's bytes. The seed's fixed length makes each (seed, purpose)
-    /// pair one distinct input, and the context separates every purpose key from the seed's
-    /// endpoint key, its sealing key and its children. A key reveals neither the seed nor the key
-    /// of another purpose.
-    fn derive_key(&self, purpose: &str) -> Zeroizing<[u8; 32]> {
-        derive(PURPOSE_KEY, &[self.bytes.as_slice(), purpose.as_bytes()])
     }
 
     /// Seals `plaintext` under this seed, binding each part of `aad` as associated data.
@@ -220,30 +206,24 @@ impl<L: Parent> Seed<L> {
 }
 
 impl Seed<Cluster> {
-    /// How many endpoint keys the operator holds: one per `belmont` process running at once on a
-    /// machine.
-    pub const OPERATORS: usize = 16;
-
-    /// Returns the operator's endpoint keys, in order: key `i` is the ed25519 key of the purpose
-    /// key `operator/<i>`. Each key's public half is one of the operator's endpoint ids.
+    /// Signs `endpoint`, the id of a `belmont` process's endpoint, with this seed's endpoint key:
+    /// ed25519 over belmont's admission context followed by the id's 32 bytes.
+    /// [`Id::verify`](crate::Id::verify) on the cluster's id verifies it.
     ///
     /// # Examples
     ///
     /// ```
-    /// use identity::{Cluster, Root, Seed};
+    /// use identity::{Root, SecretKey, Seed};
     ///
     /// let cluster = Seed::<Root>::generate().child(&"dev".parse()?);
-    /// let keys = cluster.operator_keys();
-    /// assert_eq!(keys.len(), Seed::<Cluster>::OPERATORS);
-    /// assert_eq!(keys[3].public(), cluster.operator_keys()[3].public());
-    /// assert_ne!(keys[0].public(), keys[1].public());
+    /// let process = SecretKey::from_bytes(&[7; 32]).public();
+    /// let signature = cluster.sign(&process);
+    /// assert!(cluster.id().verify(&process, &signature).is_ok());
     /// # Ok::<(), identity::Error>(())
     /// ```
     #[must_use]
-    pub fn operator_keys(&self) -> [SecretKey; Self::OPERATORS] {
-        std::array::from_fn(|index| {
-            SecretKey::from_bytes(&self.derive_key(&format!("operator/{index}")))
-        })
+    pub fn sign(&self, endpoint: &EndpointId) -> Signature {
+        self.endpoint_key().sign(&id::admission(endpoint))
     }
 }
 
@@ -386,7 +366,6 @@ mod tests {
     use std::io;
     use std::os::unix::fs::PermissionsExt as _;
 
-    use iroh_base::EndpointId;
     use proptest::prelude::*;
 
     use super::*;
@@ -410,22 +389,6 @@ mod tests {
         assert_eq!(
             host.id().to_string(),
             "fade3997b67c26dd261cd77d56be7d1dd9e3482dcf9cd8bcf968b3a51bd3c7eb"
-        );
-    }
-
-    // The vectors are b3sum's, independent of this crate:
-    // `b3sum --derive-key "belmont 2026-11-18 purpose key"` over the bytes 0 to 31 followed by
-    // the purpose.
-    #[test]
-    fn derive_key_matches_the_known_answer() {
-        let root = fixture::known_root();
-        assert_eq!(
-            hex::encode(*root.derive_key("operator/0")),
-            "1b7b486f9d2cdfd03ee0d88a207627979b98c776f930926a07c1a3daa671dde3"
-        );
-        assert_eq!(
-            hex::encode(*root.derive_key("operator/15")),
-            "3b6ba1c30f37fd16d56bc5b65e30eb7bccd9fb1fa8f167bb65effa9b54a49976"
         );
     }
 
@@ -512,34 +475,39 @@ mod tests {
             prop_assert_eq!(ids.iter().collect::<BTreeSet<_>>().len(), ids.len());
         }
 
-        // Distinct purposes on one seed and one purpose on distinct seeds derive distinct keys.
-        // The empty purpose gives the input of the endpoint and sealing keys, and a name gives
-        // the input of the child of that name, so the context alone separates those pairs.
+        // A seed's endpoint key, the two halves of its sealing key and each child differ: the
+        // context alone separates the endpoint and sealing keys, whose input is the seed itself.
         #[test]
-        fn derive_key_separates_purposes_seeds_and_derivations(
-            seed in any::<[u8; 32]>(),
-            other in any::<[u8; 32]>(),
-            purpose in any::<String>(),
-            name in fixture::name(),
-        ) {
-            prop_assume!(seed != other && !purpose.is_empty() && purpose != name.as_str());
-            let (seed, other) = (fixture::seed::<Root>(seed), fixture::seed::<Root>(other));
-            let purpose_keys = [
-                seed.derive_key(&purpose),
-                seed.derive_key(name.as_str()),
-                seed.derive_key(""),
-                other.derive_key(&purpose),
-            ];
+        fn derivation_separates_keys_and_children(seed in any::<[u8; 32]>(), name in fixture::name()) {
+            let seed = fixture::seed::<Root>(seed);
             let endpoint_key = seed.endpoint_key().to_bytes();
             let sealing_key = seed.sealing_key();
             let (sealing_low, sealing_high) = sealing_key.split_at(32);
             let child = seed.child(&name);
-            let keys: Vec<&[u8]> = purpose_keys
-                .iter()
-                .map(|key| key.as_slice())
-                .chain([endpoint_key.as_slice(), sealing_low, sealing_high, child.as_bytes()])
-                .collect();
+            let keys: [&[u8]; 4] =
+                [endpoint_key.as_slice(), sealing_low, sealing_high, child.as_bytes()];
             prop_assert_eq!(keys.iter().collect::<BTreeSet<_>>().len(), keys.len());
+        }
+
+        // A cluster's signature over one endpoint verifies under its own id alone, and over that
+        // endpoint alone.
+        #[test]
+        fn signature_verifies_for_its_cluster_and_endpoint(
+            cluster in any::<[u8; 32]>(),
+            other in any::<[u8; 32]>(),
+            endpoint in any::<[u8; 32]>(),
+            elsewhere in any::<[u8; 32]>(),
+        ) {
+            prop_assume!(cluster != other && endpoint != elsewhere);
+            let (cluster, other) = (fixture::seed::<Cluster>(cluster), fixture::seed::<Cluster>(other));
+            let endpoint = SecretKey::from_bytes(&endpoint).public();
+            let elsewhere = SecretKey::from_bytes(&elsewhere).public();
+            let signature = cluster.sign(&endpoint);
+            prop_assert!(cluster.id().verify(&endpoint, &signature).is_ok());
+            prop_assert!(matches!(cluster.id().verify(&elsewhere, &signature), Err(Error::Signature)));
+            prop_assert!(matches!(other.id().verify(&endpoint, &signature), Err(Error::Signature)));
+            let unprefixed = cluster.endpoint_key().sign(endpoint.as_bytes());
+            prop_assert!(matches!(cluster.id().verify(&endpoint, &unprefixed), Err(Error::Signature)));
         }
 
         // One parent's bytes and one name derive a distinct child at each level: the level's

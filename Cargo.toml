@@ -96,6 +96,8 @@ bao-tree = "0.17"
 irpc = "1.0"
 # The log's store: one keyspace per topic, and a write batch synced once per group of appends.
 fjall = "3.1"
+# The waits of a reconnecting client and of a failed reconcile: exponential, with a cap.
+backon = { version = "1.6", default-features = false, features = ["std", "tokio-sleep"] }
 # A record's time, the log's clock at append.
 jiff = { version = "1.0", features = ["serde"] }
 # A service's events, to systemd's journal.

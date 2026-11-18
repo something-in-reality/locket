@@ -10,7 +10,6 @@ use std::path::{Path, PathBuf};
 
 use identity::{Name, Root, Seed};
 use lock::placement::{Content, SealedCopy};
-use lock::role::{Inputs, Role};
 use lock::{Declaration, Error, Intake, Manifest, Pin};
 use nix::{FileSystemObject, FlakeRef};
 
@@ -420,14 +419,14 @@ fn declaration_refuses_each_uncovered_resolution_and_broken_relation() {
         assert!(refuses(&refusal), "{case}: {said}");
         assert!(said.contains(named), "{case}: {said}");
     }
-    let refusal = refused("version 2", |dir| {
+    let refusal = refused("version 1", |dir| {
         rewrite(dir, LOCKFILE, |text| {
-            text.replace("version = 1", "version = 2")
+            text.replace("version = 2", "version = 1")
         });
     });
     assert_eq!(
         refusal.to_string(),
-        "expected cluster.lock of version 1 or older, found version 2"
+        "expected cluster.lock of version 2, found version 1; run `belmont lock`"
     );
 }
 
@@ -488,12 +487,15 @@ fn hosts_resolve_their_roles_users_and_files() {
     let declaration = Declaration::open(fixture().join("clusters/dev")).expect("the fixture");
     let server = declaration.host(&name("local-server")).expect("the host");
     let dev = declaration.host(&name("dev-3")).expect("the host");
-    let roles = |host: &lock::Host| host.roles().keys().copied().collect::<Vec<_>>();
-    assert_eq!(roles(server), [Role::Log, Role::Object, Role::Builder]);
-    assert_eq!(roles(dev), [Role::Object, Role::Builder]);
+    let roles = |host: &lock::Host| {
+        let roles = host.roles();
+        (roles.log, roles.object, roles.builder.is_some())
+    };
+    assert_eq!(roles(server), (true, true, true));
+    assert_eq!(roles(dev), (false, true, true));
     for host in [server, dev] {
         assert_eq!(declaration.builder(host), Some(host));
-        let Some(Inputs::Builder(builder)) = host.roles().get(&Role::Builder) else {
+        let Some(builder) = &host.roles().builder else {
             panic!("{} builds", host.name());
         };
         assert_eq!(builder.emulated_systems, BTreeSet::new());
@@ -587,30 +589,21 @@ fn directory_is_the_tree_less_what_ignore_files_exclude() {
     );
 }
 
-/// The cluster's operator endpoint ids, as the known-answer root derives them.
-fn operators() -> Vec<identity::EndpointId> {
-    known_root()
-        .child(&name("dev"))
-        .operator_keys()
-        .map(|key| key.public())
-        .to_vec()
-}
-
 // The fixture's topology is its committed rendering, which reads back as itself, and names each
-// role's hosts and the operator's endpoints. `BLESS=1` rewrites it.
+// role's hosts. `BLESS=1` rewrites it.
 #[test]
 fn topology_is_the_known_answer() {
     let declaration = Declaration::open(fixture().join("clusters/dev")).expect("the fixture");
-    let topology = declaration.topology().expect("the topology");
+    let topology = declaration.topology();
     let path = tests().join("topology.toml");
-    let rendered = toml::to_string(&topology).expect("the rendering");
+    let rendered = toml::to_string(topology).expect("the rendering");
     if std::env::var_os("BLESS").is_some() {
         fs::write(&path, &rendered).expect("blessing");
     }
     let committed = fs::read_to_string(&path).expect("the committed topology");
     assert_eq!(committed, rendered, "BLESS=1 rewrites {}", path.display());
     let read: protocol::Topology = toml::from_str(&committed).expect("the topology reads back");
-    assert_eq!(read, topology);
+    assert_eq!(&read, topology);
 
     let cluster = known_root().child(&name("dev"));
     let id = |host: &str| cluster.child(&name(host)).id();
@@ -633,10 +626,6 @@ fn topology_is_the_known_answer() {
         BTreeSet::from([name("dev-3"), name("local-server")])
     );
     assert_eq!(roles.builder, [name("local-server"), name("dev-3")]);
-    assert_eq!(
-        topology.operators(),
-        &operators().into_iter().collect::<BTreeSet<_>>()
-    );
 }
 
 // An intake that an ignore file excludes is no part of the declaration: it is never sealed, and
@@ -664,8 +653,8 @@ async fn ignored_intake_is_never_sealed() {
     }
 }
 
-// A host's credential carries its cluster's id, the log's host's, the object hosts' and the
-// operator's endpoints, and only the root the lock was authored under mints one.
+// A host's credential carries its cluster's id and the log's host's, and only the root the lock
+// was authored under mints one.
 #[test]
 fn credential_is_minted_under_the_lock_root() {
     let declaration = Declaration::open(fixture().join("clusters/dev")).expect("the fixture");
@@ -675,12 +664,7 @@ fn credential_is_minted_under_the_lock_root() {
     assert_eq!(credential.cluster(), declaration.id());
     let cluster = root.child(&name("dev"));
     assert_eq!(credential.seed().id(), cluster.child(&name("dev-3")).id());
-    let server = cluster.child(&name("local-server")).id();
-    assert_eq!(credential.bootstrap().log, server);
-    let mut object = vec![server, cluster.child(&name("dev-3")).id()];
-    object.sort();
-    assert_eq!(credential.bootstrap().object, object);
-    assert_eq!(credential.bootstrap().operators, operators());
+    assert_eq!(credential.log(), cluster.child(&name("local-server")).id());
     let refusal = declaration
         .credential(&Seed::<Root>::generate(), host)
         .expect_err("another root");

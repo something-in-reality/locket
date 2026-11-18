@@ -1,9 +1,9 @@
-//! belmont: the operator's command.
+//! belmont: the command that declares, publishes and reaches a cluster.
 //!
 //! `main` parses the command line and dispatches to one verb, each a module with one `run`. The
 //! verbs share what they reach the cluster with, each built once: the [`Settings`] the
-//! environment names, and `operator::Operator`: the declaration, the root seed, this process's
-//! endpoint, and through it the cluster's log.
+//! environment names, and `operator::Operator`: the declaration, and this process's endpoint,
+//! which the cluster's key admits to each host, and through it the cluster's log.
 
 mod build;
 mod exec;
@@ -31,7 +31,7 @@ use crate::settings::Settings;
     name = "belmont",
     version,
     about = "Declared clusters of NixOS hosts",
-    override_usage = "belmont                    each host: declared, deployed, running
+    override_usage = "belmont                    each host: deployed, running
        belmont lock               check, resolve, seal, publish
        belmont build <host>       the image for a new machine
        belmont exec [[<user>@]<host> [-- <command>]]
@@ -73,9 +73,9 @@ enum Command {
     /// print a topic's records, one per line
     #[command(override_usage = "belmont read <topic> [--follow]")]
     Read {
-        /// The topic: `declaration`, `deploy`, `status`, or any other the log holds
+        /// The topic
         #[arg(value_name = "topic")]
-        topic: String,
+        topic: read::Topic,
         /// Keep printing records as the log stores them
         #[arg(long)]
         follow: bool,
@@ -130,7 +130,7 @@ async fn run(arguments: Arguments) -> anyhow::Result<ExitCode> {
         Some(Command::Exec { target, command }) => {
             return exec::run(&settings, target, command).await;
         }
-        Some(Command::Read { topic, follow }) => read::run(&settings, &topic, follow).await?,
+        Some(Command::Read { topic, follow }) => read::run(&settings, topic, follow).await?,
         Some(Command::Secret { path }) => secret::run(&settings, &path)?,
         Some(Command::Seed { command: Seed::New }) => seed::run(&settings)?,
     }
@@ -230,16 +230,17 @@ mod tests {
     }
 
     #[test]
-    fn read_takes_a_topic_and_follow() {
+    fn read_takes_a_record_topic_and_follow() {
         let Some(Command::Read { topic, follow }) = command(&["read", "status"]) else {
             panic!("expected read");
         };
-        assert_eq!((topic.as_str(), follow), ("status", false));
-        let Some(Command::Read { topic, follow }) = command(&["read", "events", "--follow"]) else {
+        assert_eq!((topic, follow), (read::Topic::Status, false));
+        let Some(Command::Read { topic, follow }) = command(&["read", "deploy", "--follow"]) else {
             panic!("expected read");
         };
-        assert_eq!((topic.as_str(), follow), ("events", true));
+        assert_eq!((topic, follow), (read::Topic::Deploy, true));
         assert!(parse(&["read"]).is_err());
+        assert!(parse(&["read", "events"]).is_err());
     }
 
     #[test]

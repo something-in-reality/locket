@@ -6,11 +6,12 @@ use std::path::{Path, PathBuf};
 
 use identity::Name;
 use nix::{FileSystemObject, FlakeRef, Platform};
+use protocol::{Role, Roles};
 use serde::Deserialize;
 
 use crate::error::{Error, Result};
 use crate::host::Declared;
-use crate::role::Role;
+use crate::role::{self, Builder};
 use crate::tree::{self, Selections};
 
 /// The file a cluster's declaration is written in.
@@ -70,59 +71,18 @@ pub(crate) struct Cluster {
     pub(crate) state_version: String,
 }
 
-/// `[roles]`: the hosts that hold each role, by name. One host holds the log, object hosts are a
-/// set, and builders an ordered list.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct Roles {
-    pub(crate) log: Name,
-    #[serde(default)]
-    pub(crate) object: BTreeSet<Name>,
-    #[serde(default)]
-    pub(crate) builder: Hosts,
-}
-
-impl Roles {
-    /// Returns each role with each host that holds it, in the grammar's order.
-    fn iter(&self) -> impl Iterator<Item = (Role, &Name)> {
-        let log = std::iter::once((Role::Log, &self.log));
-        let object = self.object.iter().map(|host| (Role::Object, host));
-        let builder = self.builder.0.iter().map(|host| (Role::Builder, host));
-        log.chain(object).chain(builder)
-    }
-
-    /// Returns the builder of a host on `platform`: the first builder whose own platform, as
-    /// `platform_of` returns it, is `platform`, else the first builder.
-    pub(crate) fn builder(
-        &self,
-        platform: Platform,
-        platform_of: impl Fn(&Name) -> Platform,
-    ) -> Option<&Name> {
-        let builders = &self.builder.0;
-        builders
-            .iter()
-            .find(|builder| platform_of(builder) == platform)
-            .or(builders.first())
-    }
-}
-
-/// Hosts named in order, each once.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
-#[serde(try_from = "Vec<Name>")]
-pub(crate) struct Hosts(pub(crate) Vec<Name>);
-
-impl TryFrom<Vec<Name>> for Hosts {
-    type Error = Error;
-
-    fn try_from(hosts: Vec<Name>) -> Result<Self> {
-        let mut seen = BTreeSet::new();
-        if let Some(twice) = hosts.iter().find(|host| !seen.insert(*host)) {
-            return Err(Error::declared(format!(
-                "expected each host once, found `{twice}` twice"
-            )));
-        }
-        Ok(Hosts(hosts))
-    }
+/// Returns the builder of a host on `platform` among `roles`' builders: the first builder whose
+/// own platform, as `platform_of` returns it, is `platform`, else the first builder.
+pub(crate) fn builder(
+    roles: &Roles,
+    platform: Platform,
+    platform_of: impl Fn(&Name) -> Platform,
+) -> Option<&Name> {
+    let builders = &roles.builder;
+    builders
+        .iter()
+        .find(|builder| platform_of(builder) == platform)
+        .or(builders.first())
 }
 
 /// `[nixos]`: the NixOS hosts.
@@ -153,12 +113,21 @@ impl Document {
         self.nixos.hosts[name].architecture.platform()
     }
 
-    /// Returns the roles `host` holds, in the grammar's order.
-    pub(crate) fn held<'a>(&'a self, host: &'a Name) -> impl Iterator<Item = Role> + 'a {
-        self.roles
-            .iter()
-            .filter(move |(_, holder)| *holder == host)
-            .map(|(role, _)| role)
+    /// Returns the roles `host` holds, the builder's with the platforms it builds under
+    /// emulation.
+    pub(crate) fn roles(&self, host: &Name) -> role::Roles {
+        let holds = |role| {
+            self.roles
+                .iter()
+                .any(|(held, holder)| held == role && holder == host)
+        };
+        role::Roles {
+            log: holds(Role::Log),
+            object: holds(Role::Object),
+            builder: holds(Role::Builder).then(|| Builder {
+                emulated_systems: self.emulated_systems(host),
+            }),
+        }
     }
 
     /// Returns the platforms the builder `builder` builds for under emulation: those of the hosts
@@ -171,7 +140,8 @@ impl Document {
             .map(|host| self.platform(host))
             .filter(|platform| {
                 *platform != own
-                    && self.roles.builder(*platform, |name| self.platform(name)) == Some(builder)
+                    && self::builder(&self.roles, *platform, |name| self.platform(name))
+                        == Some(builder)
             })
             .collect()
     }
@@ -343,8 +313,10 @@ mod tests {
                builder = ["b"]"#,
         ))
         .expect("the declaration");
-        let held: Vec<_> = document.held(&name("a")).collect();
-        assert_eq!(held, [Role::Log, Role::Object]);
+        let roles = document.roles(&name("a"));
+        assert!(roles.log && roles.object && roles.builder.is_none());
+        let roles = document.roles(&name("b"));
+        assert!(!roles.log && roles.object && roles.builder.is_some());
         for (roles, named) in [
             (
                 r#"log = ["a", "b"]"#,
@@ -353,7 +325,7 @@ mod tests {
             (r#"object = ["a"]"#, "missing field `log`"),
             (
                 "log = \"a\"\nbuilder = [\"b\", \"b\"]",
-                "expected each host once, found `b` twice",
+                "expected role `builder` to name each host once, found `b` twice",
             ),
             (
                 "log = \"a\"\nbuilder = [\"ghost\"]",
@@ -376,15 +348,12 @@ mod tests {
     fn builder_is_the_first_of_the_hosts_platform() {
         let document =
             parse(&with("log = \"a\"\nbuilder = [\"b\", \"c\", \"a\"]")).expect("the declaration");
-        let builder = |host: &str| {
+        let assigned = |host: &str| {
             let platform = document.platform(&name(host));
-            document
-                .roles
-                .builder(platform, |name| document.platform(name))
-                .cloned()
+            builder(&document.roles, platform, |name| document.platform(name)).cloned()
         };
-        assert_eq!(builder("a"), Some(name("a")));
-        assert_eq!(builder("c"), Some(name("b")));
+        assert_eq!(assigned("a"), Some(name("a")));
+        assert_eq!(assigned("c"), Some(name("b")));
         for host in ["a", "b", "c"] {
             assert!(document.emulated_systems(&name(host)).is_empty(), "{host}");
         }
@@ -397,9 +366,9 @@ mod tests {
         assert!(document.emulated_systems(&name("c")).is_empty());
         let document = parse(&with("log = \"a\"")).expect("the declaration");
         assert_eq!(
-            document
-                .roles
-                .builder(Platform::X86_64Linux, |name| document.platform(name)),
+            builder(&document.roles, Platform::X86_64Linux, |name| {
+                document.platform(name)
+            }),
             None
         );
     }

@@ -357,6 +357,7 @@ name = "belmont-nixos"
 version = "0.45.0"
 dependencies = [
  "anyhow",
+ "backon",
  "build",
  "clap",
  "exec",
@@ -2661,6 +2662,7 @@ checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 name = "log"
 version = "0.45.0"
 dependencies = [
+ "backon",
  "fjall",
  "futures-util",
  "getrandom 0.4.3",
@@ -3676,14 +3678,19 @@ version = "0.45.0"
 dependencies = [
  "hex",
  "identity",
+ "iroh",
  "iroh-blobs",
  "jiff 1.0.1",
  "log 0.45.0",
  "nix",
  "object",
  "serde",
+ "strum",
+ "tempfile",
  "thiserror 2.0.21",
+ "tokio",
  "toml",
+ "tracing",
 ]
 
 [[package]]

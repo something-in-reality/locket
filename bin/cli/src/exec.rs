@@ -55,7 +55,7 @@ pub(crate) async fn run(
     let user = target.user.map_or_else(local_user, Ok)?;
     let host = &target.host;
     let id = operator.declaration.host(host)?.id();
-    let client = Client::new(operator.endpoint.clone(), id.into());
+    let client = Client::new(operator.endpoint().clone(), id.into());
     let status = if command.is_empty() {
         let terminal = std::io::stdin();
         if !terminal.is_terminal() {
@@ -83,7 +83,7 @@ pub(crate) async fn run(
 /// that fails to answer is reported on standard error.
 async fn list(operator: &Operator, user: &str) -> Result<()> {
     let listings = operator.declaration.hosts().map(|host| async move {
-        let client = Client::new(operator.endpoint.clone(), host.id().into());
+        let client = Client::new(operator.endpoint().clone(), host.id().into());
         let name = host.name();
         let sessions = answer(format!("host `{name}`"), client.list(user))
             .await

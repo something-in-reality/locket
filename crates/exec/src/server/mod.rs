@@ -4,6 +4,7 @@ mod shpool;
 mod user;
 
 use std::collections::BTreeSet;
+use std::fmt;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
@@ -15,7 +16,7 @@ use irpc::WithChannels;
 use irpc::channel::mpsc;
 use rustix::process::{Pid, Signal};
 use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWriteExt as _};
-use tokio::sync::{Mutex, watch};
+use tokio::sync::Mutex;
 use tracing::{debug, info};
 
 use crate::error::{Error, Result};
@@ -27,13 +28,16 @@ use shpool::Shpool;
 /// The size of one read from a command's output or a terminal.
 const CHUNK: usize = 16 * 1024;
 
-/// exec's service: the endpoints it answers, the users it runs as, and the directory holding each
-/// user's shpool socket.
+/// Whether exec answers an endpoint: the function it asks as each connection opens.
+type Answers = dyn Fn(&EndpointId) -> bool + Send + Sync;
+
+/// exec's service: the function that decides which endpoints it answers, the users it runs as,
+/// and the directory holding each user's shpool socket.
 ///
-/// It answers a connection only from an endpoint in `operators` as the connection opens, and
-/// closes any other with the reason. A request names a user among `users`, or root. A command runs
-/// in the user's login environment; a session attaches `shpool` to the daemon whose
-/// socket is `<sockets>/<user>/shpool.socket`, which the exec NixOS module runs as
+/// It answers a connection only from an endpoint the function admits as the connection opens,
+/// and closes any other with the reason. A request names a user among `users`, or root. A command
+/// runs in the user's login environment; a session attaches `shpool` to the daemon whose socket
+/// is `<sockets>/<user>/shpool.socket`, which the exec NixOS module runs as
 /// `shpool@<user>.service` with `sockets` at `/run/shpool`.
 ///
 /// As root, the service runs every program through `runuser --user`; as another user, it serves
@@ -41,8 +45,7 @@ const CHUNK: usize = 16 * 1024;
 ///
 /// # Examples
 ///
-/// The host process serving exec on its router, for the operator's endpoints of the newest
-/// declaration:
+/// The host process serving exec on its router, for the endpoints `answers` admits:
 ///
 /// ```no_run
 /// use std::collections::BTreeSet;
@@ -50,33 +53,42 @@ const CHUNK: usize = 16 * 1024;
 /// use exec::server::Server;
 /// use iroh::protocol::Router;
 /// use iroh::{Endpoint, EndpointId};
-/// use tokio::sync::watch;
 ///
-/// # fn serve(endpoint: Endpoint, operators: watch::Receiver<BTreeSet<EndpointId>>) -> Router {
+/// # fn serve(endpoint: Endpoint, answers: impl Fn(&EndpointId) -> bool + Send + Sync + 'static)
+/// # -> Router {
 /// let users = BTreeSet::from(["dyl".to_owned()]);
-/// let server = Server::new(operators, users, "/run/shpool");
+/// let server = Server::new(answers, users, "/run/shpool");
 /// Router::builder(endpoint).accept(exec::ALPN, server).spawn()
 /// # }
 /// ```
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct Server {
-    operators: watch::Receiver<BTreeSet<EndpointId>>,
+    answers: Arc<Answers>,
     users: Arc<BTreeSet<String>>,
     sockets: Arc<Path>,
     attaching: Arc<Mutex<()>>,
 }
 
+impl fmt::Debug for Server {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Server")
+            .field("users", &self.users)
+            .field("sockets", &self.sockets)
+            .finish_non_exhaustive()
+    }
+}
+
 impl Server {
-    /// Returns the service answering the endpoints `operators` holds as each connection opens,
-    /// for `users` and root, with each user's shpool socket under `sockets`.
+    /// Returns the service answering each endpoint `answers` admits as its connection opens, for
+    /// `users` and root, with each user's shpool socket under `sockets`.
     #[must_use]
     pub fn new(
-        operators: watch::Receiver<BTreeSet<EndpointId>>,
+        answers: impl Fn(&EndpointId) -> bool + Send + Sync + 'static,
         users: BTreeSet<String>,
         sockets: impl Into<PathBuf>,
     ) -> Server {
         Server {
-            operators,
+            answers: Arc::new(answers),
             users: Arc::new(users),
             sockets: Arc::from(sockets.into()),
             attaching: Arc::default(),
@@ -186,15 +198,15 @@ impl Server {
 }
 
 impl ProtocolHandler for Server {
-    /// Answers each request on `connection` on a task of its own when the endpoint at its other
-    /// end is among the operator's endpoints, and closes it with the reason otherwise.
+    /// Answers each request on `connection` on a task of its own when the service answers the
+    /// endpoint at its other end, and closes it with the reason otherwise.
     async fn accept(&self, connection: Connection) -> Result<(), AcceptError> {
         let remote = connection.remote_id();
-        if !self.operators.borrow().contains(&remote) {
-            info!(%remote, "refused a connection from outside the operator's endpoints");
+        if !(self.answers)(&remote) {
+            info!(%remote, "refused a connection from an endpoint exec does not answer");
             let reason = format!(
-                "expected one of the operator's endpoints, found {remote}; exec answers the \
-                 endpoints the cluster's newest declaration names for its operator"
+                "expected a belmont process the cluster's key signed, found {remote}; exec \
+                 answers those alone"
             );
             connection.close(1u32.into(), reason.as_bytes());
             return Ok(());

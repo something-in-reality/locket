@@ -18,9 +18,6 @@ const SOURCE: &str = "/nix/store/7dcp118s2w5k5h55n3a8w8vyxyj1yyli-source";
 /// The id of host `server`.
 const SERVER: &str = "ebaa9f5f7f2559d8cc403adfaecdf7385e66f00746721c8201f4548b3167aa98";
 
-/// The operator's first endpoint id under the known-answer root.
-const OPERATOR: &str = "d252a4666ac7d8850a67a5c03e803fc0686e0feafdc3456fbc6633c39f117ee7";
-
 /// Returns `text` as postcard writes a string: its length, then its bytes.
 fn string(text: &str) -> String {
     format!("{:02x}{}", text.len(), hex::encode(text))
@@ -41,8 +38,8 @@ fn known<T: Format + PartialEq + std::fmt::Debug>(record: &T, known: &str) {
     assert_eq!(&T::decode(&bytes).expect("the vector decodes"), record);
 }
 
-// The version, the source, the closure's 32 bytes, the belmont pin, then the topology: one host
-// and its id; the log, one object host and one builder; one operator endpoint.
+// Version 2, the source, the closure's 32 bytes, the belmont pin, then the topology: one host and
+// its id; the log, one object host and one builder.
 #[test]
 fn declaration_is_the_known_answer() {
     let server = name("server");
@@ -54,7 +51,6 @@ fn declaration_is_the_known_answer() {
     let topology = Topology::new(
         BTreeMap::from([(server, SERVER.parse().expect("an id"))]),
         roles,
-        BTreeSet::from([OPERATOR.parse().expect("an endpoint id")]),
     )
     .expect("a topology");
     let declaration = Declaration {
@@ -67,13 +63,12 @@ fn declaration_is_the_known_answer() {
     known(
         &declaration,
         &format!(
-            "00\
+            "01\
              {source}\
              {closure}\
              {belmont}\
              01{server}{SERVER}\
-             {server}01{server}01{server}\
-             01{OPERATOR}",
+             {server}01{server}01{server}",
             source = string(SOURCE),
             closure = "0e".repeat(32),
             belmont = string("github:012-dev/belmont/0123abc"),

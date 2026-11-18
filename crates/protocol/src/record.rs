@@ -1,19 +1,22 @@
-//! The system records: [`Declaration`], [`Deploy`] and [`Status`], each a
-//! `Format` on its own topic, and each `Display` as one line.
+//! The records: [`Declaration`], [`Deploy`] and [`Status`], each a `Format` on its own topic,
+//! and each `Display` as one line.
 
+use std::collections::BTreeSet;
 use std::fmt;
 
-use identity::{Format, Host, Id};
+use identity::{EndpointId, Format, Host, Id};
 use log::{Offset, Payload};
 use nix::{FlakeRef, StorePath, System};
 use object::Closure;
 use serde::{Deserialize, Serialize};
 
-use crate::topology::Topology;
+use crate::fold::{Deploys, Statuses};
+use crate::topology::{Role, Topology};
 
-/// The operator's record of a published declaration: the store path of the published directory,
-/// its closure in the object store, the belmont it pins, and the cluster's topology. The newest
-/// `Declaration` is the cluster's declaration.
+/// The record of a published declaration, which a `belmont` process the cluster's key signed
+/// appends: the store path of the published directory, its closure in the blob store, the
+/// belmont it pins, and the cluster's topology. The newest `Declaration` is the cluster's
+/// declaration.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Declaration {
     /// The store path of the published directory.
@@ -22,12 +25,65 @@ pub struct Declaration {
     pub closure: Closure,
     /// The belmont that resolved the declaration, which evaluates it.
     pub belmont: FlakeRef,
-    /// The hosts, their roles and the operator's endpoints.
+    /// The hosts and their roles.
     pub topology: Topology,
 }
 
 impl Format for Declaration {
     const NAME: &'static str = "a declaration";
+    const VERSION: u32 = 2;
+}
+
+impl Declaration {
+    /// Returns the closures `holder` tags in its blob store, the newest declaration being `self`.
+    ///
+    /// An object host tags the declaration's closure, and for each host the topology names, the
+    /// closure of its newest successful `Deploy` and of the system its newest successful `Status`
+    /// names. A builder tags the same for each host whose newest `Deploy` it authored. Any other
+    /// host tags nothing.
+    #[must_use]
+    pub fn keep(
+        &self,
+        deploys: &Deploys,
+        statuses: &Statuses,
+        holder: Id<Host>,
+    ) -> BTreeSet<Closure> {
+        let topology = &self.topology;
+        let holds = |role| {
+            topology
+                .name(&holder.into())
+                .is_some_and(|name| topology.holds(role, name))
+        };
+        let (object, builder) = (holds(Role::Object), holds(Role::Builder));
+        let authored = |host: Id<Host>| {
+            builder
+                && deploys
+                    .get(host)
+                    .is_some_and(|deploy| deploy.author == EndpointId::from(holder))
+        };
+        let systems = topology
+            .hosts()
+            .values()
+            .copied()
+            .filter(|host| object || authored(*host))
+            .flat_map(|host| {
+                let deployed = deploys
+                    .succeeded(host)
+                    .and_then(|deploy| deploy.payload.result.as_ref().ok())
+                    .map(|(_, closure)| *closure);
+                let running = statuses.running(host).and_then(|status| {
+                    deploys
+                        .deployed(host, &status.payload.system)
+                        .map(|(_, closure)| closure)
+                });
+                deployed.into_iter().chain(running)
+            });
+        object
+            .then_some(self.closure)
+            .into_iter()
+            .chain(systems)
+            .collect()
+    }
 }
 
 impl Payload for Declaration {

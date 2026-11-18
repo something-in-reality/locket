@@ -52,13 +52,15 @@ pub enum Error {
         /// Where the lock belongs.
         path: PathBuf,
     },
-    /// `cluster.lock` declares a version newer than this crate reads.
-    #[error("expected cluster.lock of version {latest} or older, found version {found}")]
+    /// `cluster.lock` declares a version other than the one this crate reads.
+    #[error(
+        "expected cluster.lock of version {expected}, found version {found}; run `belmont lock`"
+    )]
     Version {
         /// The version the lock declares.
         found: u32,
-        /// The latest version this crate reads.
-        latest: u32,
+        /// The version this crate reads.
+        expected: u32,
     },
     /// `cluster.lock` resolves no id for a host the declaration holds.
     #[error("expected cluster.lock to resolve an id for host `{host}`; run `belmont lock`")]

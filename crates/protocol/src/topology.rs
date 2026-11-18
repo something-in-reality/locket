@@ -1,55 +1,130 @@
-//! [`Topology`]: the cluster's hosts and the roles they hold, as a `Declaration` carries them, and
-//! what the roles decide: the log's [`Access`], the admitted endpoints and the holders of blobs.
+//! [`Topology`]: the cluster's hosts and the [`Roles`] they hold, as a `Declaration` carries them,
+//! and what the roles decide: the hosts of the cluster, the providers of blobs, and the writers
+//! of each host's topic.
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use identity::{Bootstrap, EndpointId, Host, Id, Name};
-use log::{Access, Payload as _};
+use identity::{EndpointId, Host, Id, Name};
+use log::Payload as _;
 use serde::{Deserialize, Serialize};
 
 use crate::error::{Error, Result};
-use crate::record::{Declaration, Deploy, Status};
+use crate::record::{Deploy, Status};
 
-/// The hosts of each role, by name, as `cluster.toml`'s `[roles]` declares them.
+/// A responsibility a cluster declares once, in `cluster.toml`'s `[roles]`, spelled in
+/// lowercase.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, strum::Display)]
+#[strum(serialize_all = "lowercase")]
+pub enum Role {
+    /// The log, the one totally ordered store of records.
+    Log,
+    /// The blob store that holds closures durably.
+    Object,
+    /// The builder, which builds the systems the declaration assigns it.
+    Builder,
+}
+
+/// The hosts of each role, by name, as `cluster.toml`'s `[roles]` declares them: one host holds
+/// the log, the object hosts are a set and the builders an ordered list, each host named once.
+///
+/// serde reads `log` as a string and each other role as a list, and refuses a list that names a
+/// host twice.
+///
+/// # Examples
+///
+/// ```
+/// use protocol::Roles;
+///
+/// let roles: Roles = toml::from_str("log = \"a\"\nbuilder = [\"b\", \"a\"]")?;
+/// assert_eq!(roles.builder.len(), 2);
+/// assert!(toml::from_str::<Roles>("log = \"a\"\nbuilder = [\"b\", \"b\"]").is_err());
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "Declared")]
 pub struct Roles {
     /// The host that holds the log.
     pub log: Name,
-    /// The hosts that hold objects.
+    /// The object hosts.
     pub object: BTreeSet<Name>,
     /// The builders, in declared order.
     pub builder: Vec<Name>,
 }
 
-/// The cluster's topology: each host's name and id, the hosts of each role, and the operator's
-/// endpoints. Every host a role names is one of its hosts.
+/// `[roles]` as written, before each list is held to naming each host once.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Declared {
+    log: Name,
+    #[serde(default)]
+    object: Vec<Name>,
+    #[serde(default)]
+    builder: Vec<Name>,
+}
+
+impl TryFrom<Declared> for Roles {
+    type Error = Error;
+
+    fn try_from(declared: Declared) -> Result<Self> {
+        for (role, hosts) in [
+            (Role::Object, &declared.object),
+            (Role::Builder, &declared.builder),
+        ] {
+            let mut seen = BTreeSet::new();
+            if let Some(twice) = hosts.iter().find(|host| !seen.insert(*host)) {
+                return Err(Error::Twice {
+                    role,
+                    found: twice.clone(),
+                });
+            }
+        }
+        Ok(Roles {
+            log: declared.log,
+            object: declared.object.into_iter().collect(),
+            builder: declared.builder,
+        })
+    }
+}
+
+impl Roles {
+    /// Returns each role with each host that holds it: the log, then the object hosts, then the
+    /// builders.
+    pub fn iter(&self) -> impl Iterator<Item = (Role, &Name)> {
+        let log = std::iter::once((Role::Log, &self.log));
+        let object = self.object.iter().map(|host| (Role::Object, host));
+        let builder = self.builder.iter().map(|host| (Role::Builder, host));
+        log.chain(object).chain(builder)
+    }
+}
+
+/// The cluster's topology: each host's name and id, and the hosts of each role. Every host a role
+/// names is one of its hosts.
 ///
-/// `Topology::new` and serde parse it; the fields are read through its accessors. What the roles
-/// decide is [`Access::from`], [`Topology::admitted`] and [`Topology::holders`].
+/// [`Topology::new`] and serde parse it; the fields are read through its accessors. What the
+/// roles decide is [`Topology::name`], [`Topology::providers`] and [`Topology::writes`].
 ///
 /// # Examples
 ///
 /// ```
 /// use std::collections::{BTreeMap, BTreeSet};
 ///
-/// use log::Access;
-/// use protocol::{Roles, Topology};
+/// use identity::EndpointId;
+/// use log::Payload as _;
+/// use protocol::{Deploy, Roles, Topology};
 ///
 /// let server = "ebaa9f5f7f2559d8cc403adfaecdf7385e66f00746721c8201f4548b3167aa98".parse()?;
-/// let operator = "d252a4666ac7d8850a67a5c03e803fc0686e0feafdc3456fbc6633c39f117ee7".parse()?;
 /// let roles = Roles {
 ///     log: "server".parse()?,
 ///     object: BTreeSet::from(["server".parse()?]),
 ///     builder: vec!["server".parse()?],
 /// };
 /// let hosts = BTreeMap::from([("server".parse()?, server)]);
-/// let topology = Topology::new(hosts, roles, BTreeSet::from([operator]))?;
+/// let topology = Topology::new(hosts, roles)?;
 ///
-/// let access = Access::from(&topology);
-/// assert!(access.writes(operator, "declaration"));
-/// assert!(access.writes(server.into(), "deploy"));
-/// assert!(topology.admitted().contains(&operator));
-/// assert_eq!(topology.holders(), BTreeSet::from([server]));
+/// let endpoint = EndpointId::from(server);
+/// assert_eq!(topology.name(&endpoint).map(|name| name.as_str()), Some("server"));
+/// assert!(topology.writes(&endpoint, Deploy::TOPIC));
+/// assert_eq!(topology.providers(), BTreeSet::from([server]));
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -57,57 +132,38 @@ pub struct Roles {
 pub struct Topology {
     hosts: BTreeMap<Name, Id<Host>>,
     roles: Roles,
-    operators: BTreeSet<EndpointId>,
 }
 
 /// A topology's fields before they parse.
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Parts {
     hosts: BTreeMap<Name, Id<Host>>,
     roles: Roles,
-    operators: BTreeSet<EndpointId>,
 }
 
 impl TryFrom<Parts> for Topology {
     type Error = Error;
 
     fn try_from(parts: Parts) -> Result<Self> {
-        let Parts {
-            hosts,
-            roles,
-            operators,
-        } = parts;
-        Topology::new(hosts, roles, operators)
+        Topology::new(parts.hosts, parts.roles)
     }
 }
 
 impl Topology {
-    /// Returns the topology of `hosts`, `roles` and `operators`.
+    /// Returns the topology of `hosts` and `roles`.
     ///
     /// # Errors
     ///
     /// [`Error::Host`] when a role names a host outside `hosts`.
-    pub fn new(
-        hosts: BTreeMap<Name, Id<Host>>,
-        roles: Roles,
-        operators: BTreeSet<EndpointId>,
-    ) -> Result<Self> {
-        let unknown = [("the log", &roles.log)]
-            .into_iter()
-            .chain(roles.object.iter().map(|name| ("object", name)))
-            .chain(roles.builder.iter().map(|name| ("builder", name)))
-            .find(|(_, name)| !hosts.contains_key(*name));
-        if let Some((holder, found)) = unknown {
+    pub fn new(hosts: BTreeMap<Name, Id<Host>>, roles: Roles) -> Result<Self> {
+        if let Some((role, found)) = roles.iter().find(|(_, name)| !hosts.contains_key(*name)) {
             return Err(Error::Host {
-                holder,
+                role,
                 found: found.clone(),
             });
         }
-        Ok(Topology {
-            hosts,
-            roles,
-            operators,
-        })
+        Ok(Topology { hosts, roles })
     }
 
     /// Returns each host's id, by name.
@@ -122,134 +178,59 @@ impl Topology {
         &self.roles
     }
 
-    /// Returns the operator's endpoints.
+    /// Returns the name of the host whose endpoint is `endpoint`, when it is one of the
+    /// topology's hosts.
     #[must_use]
-    pub fn operators(&self) -> &BTreeSet<EndpointId> {
-        &self.operators
-    }
-
-    /// Returns the endpoints every host admits: each host's and the operator's.
-    #[must_use]
-    pub fn admitted(&self) -> BTreeSet<EndpointId> {
-        Ids::from(self).admitted()
-    }
-
-    /// Returns the hosts that hold blobs: the object hosts and the builders.
-    #[must_use]
-    pub fn holders(&self) -> BTreeSet<Id<Host>> {
-        Ids::from(self).holders()
-    }
-
-    /// Returns the id of the host `name`, which a role of this topology names.
-    pub(crate) fn id(&self, name: &Name) -> Id<Host> {
-        self.hosts[name]
-    }
-}
-
-impl From<&Topology> for Access {
-    /// Returns the log's access table: `declaration` written by the operator's endpoints,
-    /// `deploy` by the builders, and `status` by every host.
-    fn from(topology: &Topology) -> Self {
-        Ids::from(topology).access()
-    }
-}
-
-/// The ids each role names, from a topology or from a credential's bootstrap topology: the one
-/// place the log's access table, the admitted endpoints and the holders derive from.
-pub(crate) struct Ids {
-    /// Every host.
-    hosts: BTreeSet<Id<Host>>,
-    /// The object hosts.
-    object: BTreeSet<Id<Host>>,
-    /// The builders.
-    builders: BTreeSet<Id<Host>>,
-    /// The operator's endpoints.
-    operators: BTreeSet<EndpointId>,
-}
-
-impl From<&Topology> for Ids {
-    fn from(topology: &Topology) -> Self {
-        let ids = |names: &mut dyn Iterator<Item = &Name>| -> BTreeSet<Id<Host>> {
-            names.map(|name| topology.id(name)).collect()
-        };
-        Ids {
-            hosts: topology.hosts.values().copied().collect(),
-            object: ids(&mut topology.roles.object.iter()),
-            builders: ids(&mut topology.roles.builder.iter()),
-            operators: topology.operators.clone(),
-        }
-    }
-}
-
-impl From<&Bootstrap> for Ids {
-    /// Returns the ids of the bootstrap topology: the log's host and the object hosts are its
-    /// hosts, and it names no builder.
-    fn from(bootstrap: &Bootstrap) -> Self {
-        let object: BTreeSet<_> = bootstrap.object.iter().copied().collect();
-        Ids {
-            hosts: object.iter().copied().chain([bootstrap.log]).collect(),
-            object,
-            builders: BTreeSet::new(),
-            operators: bootstrap.operators.iter().copied().collect(),
-        }
-    }
-}
-
-impl Ids {
-    /// Returns the log's access table.
-    pub(crate) fn access(&self) -> Access {
-        let endpoints = |ids: &BTreeSet<Id<Host>>| {
-            ids.iter()
-                .copied()
-                .map(EndpointId::from)
-                .collect::<Vec<_>>()
-        };
-        [
-            (
-                Declaration::TOPIC.to_owned(),
-                self.operators.iter().copied().collect(),
-            ),
-            (Deploy::TOPIC.to_owned(), endpoints(&self.builders)),
-            (Status::TOPIC.to_owned(), endpoints(&self.hosts)),
-        ]
-        .into_iter()
-        .collect()
-    }
-
-    /// Returns the admitted endpoints: every host's and the operator's.
-    pub(crate) fn admitted(&self) -> BTreeSet<EndpointId> {
+    pub fn name(&self, endpoint: &EndpointId) -> Option<&Name> {
         self.hosts
             .iter()
-            .copied()
-            .map(EndpointId::from)
-            .chain(self.operators.iter().copied())
+            .find(|(_, id)| EndpointId::from(**id) == *endpoint)
+            .map(|(name, _)| name)
+    }
+
+    /// Returns the providers of blobs: the object hosts and the builders.
+    #[must_use]
+    pub fn providers(&self) -> BTreeSet<Id<Host>> {
+        self.ids(Role::Object)
+            .chain(self.ids(Role::Builder))
             .collect()
     }
 
-    /// Returns the holders of blobs: the object hosts and the builders.
-    pub(crate) fn holders(&self) -> BTreeSet<Id<Host>> {
-        self.object.union(&self.builders).copied().collect()
+    /// Returns whether `endpoint` writes `topic` as one of the topology's hosts: `deploy` written
+    /// by the builders, and `status` by every host.
+    #[must_use]
+    pub fn writes(&self, endpoint: &EndpointId, topic: &str) -> bool {
+        let Some(name) = self.name(endpoint) else {
+            return false;
+        };
+        match topic {
+            Deploy::TOPIC => self.holds(Role::Builder, name),
+            Status::TOPIC => true,
+            _ => false,
+        }
     }
 
-    /// Returns whether `host` holds objects.
-    pub(crate) fn holds_objects(&self, host: Id<Host>) -> bool {
-        self.object.contains(&host)
+    /// Returns whether the host `name` holds `role`.
+    pub(crate) fn holds(&self, role: Role, name: &Name) -> bool {
+        self.roles
+            .iter()
+            .any(|(held, holder)| held == role && holder == name)
     }
 
-    /// Returns whether `host` is a builder.
-    pub(crate) fn builds(&self, host: Id<Host>) -> bool {
-        self.builders.contains(&host)
+    /// Returns the id of each host that holds `role`.
+    fn ids(&self, role: Role) -> impl Iterator<Item = Id<Host>> + '_ {
+        self.roles
+            .iter()
+            .filter(move |(held, _)| *held == role)
+            .map(|(_, name)| self.hosts[name])
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fold::Newest;
 
     const SERVER: &str = "ebaa9f5f7f2559d8cc403adfaecdf7385e66f00746721c8201f4548b3167aa98";
-    const DEV: &str = "fade3997b67c26dd261cd77d56be7d1dd9e3482dcf9cd8bcf968b3a51bd3c7eb";
-    const OPERATOR: &str = "d252a4666ac7d8850a67a5c03e803fc0686e0feafdc3456fbc6633c39f117ee7";
 
     fn name(text: &str) -> Name {
         text.parse().expect("a name")
@@ -263,8 +244,8 @@ mod tests {
         }
     }
 
-    // A role naming a host outside the topology's hosts is refused, as built and as
-    // read through serde.
+    // A role naming a host outside the topology's hosts is refused, as built and as read through
+    // serde, and the refusal names the role.
     #[test]
     fn role_naming_an_unknown_host_is_refused() {
         let hosts = BTreeMap::from([(name("server"), SERVER.parse().expect("an id"))]);
@@ -272,59 +253,66 @@ mod tests {
             builder: vec![name("server"), name("dev")],
             ..roles()
         };
-        let refusal =
-            Topology::new(hosts.clone(), builder, BTreeSet::new()).expect_err("an unknown builder");
+        let refusal = Topology::new(hosts.clone(), builder).expect_err("an unknown builder");
         assert!(
-            matches!(&refusal, Error::Host { holder, found } if *holder == "builder" && found.as_str() == "dev"),
+            matches!(&refusal, Error::Host { role: Role::Builder, found } if found.as_str() == "dev"),
             "{refusal}"
         );
         let object = Roles {
             object: BTreeSet::from([name("dev")]),
             ..roles()
         };
-        let refusal =
-            Topology::new(hosts, object, BTreeSet::new()).expect_err("an unknown object host");
+        let refusal = Topology::new(hosts, object).expect_err("an unknown object host");
         assert_eq!(
             refusal.to_string(),
-            "expected object to name a host of the topology, found `dev`"
+            "expected role `object` to name a host of the topology, found `dev`"
         );
 
         let text = format!(
             "hosts = {{ server = \"{SERVER}\" }}\n\
-             operators = []\n\
              roles = {{ log = \"dev\", object = [], builder = [] }}\n"
         );
         let refusal = toml::from_str::<Topology>(&text).expect_err("an unknown log host");
-        assert!(
-            refusal.to_string().contains("expected the log"),
-            "{refusal}"
-        );
+        assert!(refusal.to_string().contains("role `log`"), "{refusal}");
     }
 
-    // Before the log holds a declaration, the bootstrap topology answers: the operator writes
-    // `declaration`, the log's host and the object hosts write `status`, nobody writes `deploy`,
-    // and the object hosts hold blobs.
+    // `[roles]` reads `log` as a string and the others as lists, each naming a host once.
     #[test]
-    fn bootstrap_answers_before_a_declaration() {
-        let (server, dev): (Id<Host>, Id<Host>) =
-            (SERVER.parse().expect("an id"), DEV.parse().expect("an id"));
-        let operator: EndpointId = OPERATOR.parse().expect("an endpoint id");
-        let bootstrap = Bootstrap {
-            log: server,
-            object: vec![dev],
-            operators: vec![operator],
-        };
-        let declarations = Newest::<Declaration>::default();
-        let access = declarations.access(&bootstrap);
-        assert!(access.writes(operator, Declaration::TOPIC));
-        assert!(access.writes(server.into(), Status::TOPIC));
-        assert!(access.writes(dev.into(), Status::TOPIC));
-        assert!(!access.writes(server.into(), Deploy::TOPIC));
-        assert!(!access.writes(operator, Status::TOPIC));
+    fn roles_hold_to_their_cardinality() {
+        let roles: Roles =
+            toml::from_str("log = \"a\"\nobject = [\"a\", \"b\"]\nbuilder = [\"b\"]")
+                .expect("the roles");
+        let held: Vec<_> = roles
+            .iter()
+            .map(|(role, name)| (role, name.as_str()))
+            .collect();
         assert_eq!(
-            declarations.admitted(&bootstrap),
-            BTreeSet::from([server.into(), dev.into(), operator])
+            held,
+            [
+                (Role::Log, "a"),
+                (Role::Object, "a"),
+                (Role::Object, "b"),
+                (Role::Builder, "b")
+            ]
         );
-        assert_eq!(declarations.holders(&bootstrap), BTreeSet::from([dev]));
+        for (text, named) in [
+            (
+                "log = [\"a\", \"b\"]",
+                "invalid type: sequence, expected a string",
+            ),
+            ("object = [\"a\"]", "missing field `log`"),
+            (
+                "log = \"a\"\nbuilder = [\"b\", \"b\"]",
+                "expected role `builder` to name each host once, found `b` twice",
+            ),
+            (
+                "log = \"a\"\nobject = [\"b\", \"b\"]",
+                "expected role `object` to name each host once, found `b` twice",
+            ),
+            ("log = \"a\"\nstore = [\"a\"]", "unknown field `store`"),
+        ] {
+            let refusal = toml::from_str::<Roles>(text).expect_err(text);
+            assert!(refusal.to_string().contains(named), "{text}: {refusal}");
+        }
     }
 }

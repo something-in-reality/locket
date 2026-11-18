@@ -7,7 +7,7 @@
 # which changes nothing. dev-2, removed, still reports; nothing reads it. The offsets these
 # records skip belong to other topics.
 #
-# The operator then locks again: a third declaration, the same topology, and the builder deploys
+# A belmont process then locks again: a third declaration, the same topology, and the builder deploys
 # dev-3's failed system once more. dev-3 retries the switch, and it fails a second time.
 
 [[declaration]]
@@ -19,7 +19,6 @@ closure = "0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e"
 belmont = "github:012-dev/belmont/1111111111111111111111111111111111111111"
 
 [declaration.topology]
-operators = ["d252a4666ac7d8850a67a5c03e803fc0686e0feafdc3456fbc6633c39f117ee7"]
 roles = { log = "server", object = ["server"], builder = ["server"] }
 
 [declaration.topology.hosts]
@@ -97,7 +96,6 @@ closure = "0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f"
 belmont = "github:012-dev/belmont/2222222222222222222222222222222222222222"
 
 [declaration.topology]
-operators = ["d252a4666ac7d8850a67a5c03e803fc0686e0feafdc3456fbc6633c39f117ee7"]
 roles = { log = "server", object = ["server"], builder = ["server", "dev-1"] }
 
 [declaration.topology.hosts]
@@ -164,7 +162,6 @@ closure = "1010101010101010101010101010101010101010101010101010101010101010"
 belmont = "github:012-dev/belmont/2222222222222222222222222222222222222222"
 
 [declaration.topology]
-operators = ["d252a4666ac7d8850a67a5c03e803fc0686e0feafdc3456fbc6633c39f117ee7"]
 roles = { log = "server", object = ["server"], builder = ["server", "dev-1"] }
 
 [declaration.topology.hosts]
@@ -312,42 +309,42 @@ closures = ["0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d"]
 holder = "fade3997b67c26dd261cd77d56be7d1dd9e3482dcf9cd8bcf968b3a51bd3c7eb"
 closures = []
 
-# The overview, by the offsets of each host's newest Deploy, its newest successful Status, and
-# its held failed switch: dev-3 runs its first system, and its switch to the second failed.
-# dev-2 is gone.
-[[decisions.overview]]
+# Each host the newest declaration names, by the offsets of its newest Deploy, its newest
+# successful Status, and its failed switch to the system of its newest Deploy: dev-3 runs its
+# first system, and its switch to the second failed. dev-2 is gone.
+[[decisions.host]]
 host = "dev-1"
-declared = 13
+deployed = 13
 running = 9
 
-[[decisions.overview]]
+[[decisions.host]]
 host = "dev-3"
-declared = 12
+deployed = 12
 running = 7
-failed = 14
+failure = 14
 
-[[decisions.overview]]
+[[decisions.host]]
 host = "server"
-declared = 15
+deployed = 15
 running = 8
 
-# What the second declaration's topology decides: dev-2 is neither admitted nor a writer.
+# What the second declaration's topology decides: dev-2 is neither a host nor a writer, and a
+# host writes no declaration.
 [decisions.topology]
-admitted = [
-  "d252a4666ac7d8850a67a5c03e803fc0686e0feafdc3456fbc6633c39f117ee7",
+hosts = [
   "ea89a47ef73552e5389fee4424ca365eea48300a302ce1234beaa2c29a9e7596",
   "ebaa9f5f7f2559d8cc403adfaecdf7385e66f00746721c8201f4548b3167aa98",
   "fade3997b67c26dd261cd77d56be7d1dd9e3482dcf9cd8bcf968b3a51bd3c7eb",
 ]
-holders = [
+providers = [
   "ea89a47ef73552e5389fee4424ca365eea48300a302ce1234beaa2c29a9e7596",
   "ebaa9f5f7f2559d8cc403adfaecdf7385e66f00746721c8201f4548b3167aa98",
 ]
 
 [[decisions.topology.writes]]
-endpoint = "d252a4666ac7d8850a67a5c03e803fc0686e0feafdc3456fbc6633c39f117ee7"
+endpoint = "ebaa9f5f7f2559d8cc403adfaecdf7385e66f00746721c8201f4548b3167aa98"
 topic = "declaration"
-writes = true
+writes = false
 
 [[decisions.topology.writes]]
 endpoint = "ea89a47ef73552e5389fee4424ca365eea48300a302ce1234beaa2c29a9e7596"
@@ -371,7 +368,7 @@ writes = false
 
 [[decisions.topology.writes]]
 endpoint = "d252a4666ac7d8850a67a5c03e803fc0686e0feafdc3456fbc6633c39f117ee7"
-topic = "deploy"
+topic = "status"
 writes = false
 
 # The retry. After the third declaration's Deploy of dev-3's failed system, the failed switch is

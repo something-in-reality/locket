@@ -1,18 +1,16 @@
-//! [`Log`]: a log service's client, reached over iroh. A [`Writer`] appends to one topic, its
-//! payloads encoded or as given, a subscription yields one topic's records, decoded or as stored,
-//! and a fold keeps a value of one topic current.
+//! [`Log`]: a log service's client, reached over iroh. A [`Writer`] appends to one topic, and a
+//! fold keeps a value of one topic current.
 //!
-//! The client reconnects on its own: a writer reopens and is authorized again, a subscription
-//! resumes after the last record it yielded, and both wait between attempts, doubling the wait.
-//! A subscription and a fold skip a record whose payload is a newer version of its format than
-//! this build reads, logging it at `warn`.
+//! The client reconnects on its own: a writer reopens its stream and sends its payload again, a
+//! fold's subscription resumes after the last record it folded, and both wait between attempts on
+//! an exponential backoff. A fold skips a record whose payload is a version of its format other
+//! than the one this build reads, logging it at `warn`.
 
 use std::convert::Infallible;
-use std::iter;
 use std::marker::PhantomData;
 use std::time::Duration;
 
-use futures_util::{Stream, stream};
+use backon::{BackoffBuilder as _, ExponentialBackoff, ExponentialBuilder};
 use identity::EndpointId;
 use iroh::Endpoint;
 use irpc::channel::mpsc;
@@ -22,17 +20,17 @@ use tracing::{debug, warn};
 use crate::ALPN;
 use crate::error::{Error, Result};
 use crate::offset::Offset;
-use crate::protocol::{Answer, Item, Open, Protocol, Subscribe};
+use crate::protocol::{Answer, Append, Item, Protocol, Subscribe};
 use crate::record::{Payload, Record};
 
 /// How many items a stream buffers between the log and its reader.
 const BUFFER: usize = 64;
 
-/// The first wait before a reconnect.
-const BACKOFF: Duration = Duration::from_millis(100);
-
-/// The longest wait before a reconnect.
-const BACKOFF_MAX: Duration = Duration::from_secs(30);
+/// The waits before each reconnect: from 100 ms, doubling up to 30 s, without end.
+const BACKOFF: ExponentialBuilder = ExponentialBuilder::new()
+    .with_min_delay(Duration::from_millis(100))
+    .with_max_delay(Duration::from_secs(30))
+    .without_max_times();
 
 /// A log service's client: its endpoint id, dialled with this endpoint on the log's ALPN.
 ///
@@ -59,8 +57,8 @@ const BACKOFF_MAX: Duration = Duration::from_secs(30);
 ///
 /// # async fn run(endpoint: Endpoint, id: EndpointId) -> log::Result<()> {
 /// let log = Log::new(endpoint, id);
-/// let offset = log.writer::<Note>().await?.append(&Note("hello".into())).await?;
-/// let mut notes = log.fold::<Note, Vec<Record<Note>>>().await?;
+/// let offset = log.writer::<Note>().append(&Note("hello".into())).await?;
+/// let mut notes = log.fold(Vec::<Record<Note>>::push).await?;
 /// assert!(notes.borrow().iter().any(|note| note.offset == offset));
 /// notes.changed().await.ok();
 /// # Ok(())
@@ -80,93 +78,42 @@ impl Log {
         }
     }
 
-    /// Opens a writer of `T`'s topic, which the log authorizes once, as it opens.
-    ///
-    /// The client reconnects until the log answers. The log's host admits the cluster's
-    /// endpoints, and closes the connection of any other.
-    ///
-    /// # Errors
-    ///
-    /// [`Error::Refused`] when the log refuses the writer: this endpoint is outside the topic's
-    /// writers, or the topic's name is outside the log's bounds.
-    pub async fn writer<T: Payload>(&self) -> Result<Writer<T>> {
-        Writer::open(self.client.clone(), T::TOPIC).await
+    /// Returns a writer of `T`'s topic. The log authorizes each append as it arrives.
+    #[must_use]
+    pub fn writer<T: Payload>(&self) -> Writer<T> {
+        Writer {
+            client: self.client.clone(),
+            opened: None,
+            payload: PhantomData,
+        }
     }
 
-    /// Opens a writer of `topic`, whose payloads the log stores as given, as [`Log::writer`]
-    /// opens a payload's topic.
-    ///
-    /// # Errors
-    ///
-    /// [`Error::Refused`] when the log refuses the writer: this endpoint is outside the topic's
-    /// writers, or the topic's name is outside the log's bounds.
-    pub async fn open(&self, topic: &str) -> Result<Writer<Vec<u8>>> {
-        Writer::open(self.client.clone(), topic).await
-    }
-
-    /// Returns `T`'s topic from `from`: every record already stored, then each live record as it
-    /// is stored.
-    ///
-    /// The stream resumes after its last record across reconnects, and skips a record of a newer
-    /// version than `T` reads. It ends with its first error: the log refusing the subscription, a
-    /// payload failing to decode, or [`Error::Wiped`] when the log was wiped.
-    pub fn subscribe<T: Payload>(
-        &self,
-        from: Offset,
-    ) -> impl Stream<Item = Result<Record<T>>> + Send + 'static {
-        Subscription::new(self.client.clone(), T::TOPIC, from).into_stream(decode::<T>)
-    }
-
-    /// Returns `topic` from `from` as [`Log::subscribe`] returns a payload's topic, each record's
-    /// payload as the log stores it: a version, then the value.
-    ///
-    /// The stream ends with its first error: the log refusing the subscription, or
-    /// [`Error::Wiped`] when the log was wiped.
-    pub fn follow(
-        &self,
-        topic: &str,
-        from: Offset,
-    ) -> impl Stream<Item = Result<Record<Vec<u8>>>> + Send + 'static {
-        Subscription::new(self.client.clone(), topic, from).into_stream(stored)
-    }
-
-    /// Returns every record of `topic` stored from `from` as the request reaches the log, each
-    /// payload as the log stores it. When the log was wiped, the records are the new log's.
-    ///
-    /// # Errors
-    ///
-    /// [`Error::Refused`] when the log refuses the subscription.
-    pub async fn history(&self, topic: &str, from: Offset) -> Result<Vec<Record<Vec<u8>>>> {
-        Subscription::new(self.client.clone(), topic, from)
-            .history(stored)
-            .await
-    }
-
-    /// Folds `T`'s topic into an `S`, from its first record, and returns the folded value, which
-    /// live records then extend.
+    /// Folds `T`'s topic into an `S` with `f`, from the topic's first record, and returns the
+    /// folded value, which `f` then extends with each live record.
     ///
     /// The returned receiver holds only complete values: it exists once every record stored as
     /// the fold subscribes is folded, and dropping the future before then stops the fold. When
-    /// the log was wiped, the topic is folded again from `S::default()` and replaces the value
-    /// once complete. A task extends the value until every receiver is dropped. A record of a
-    /// newer version than `T` reads is skipped.
+    /// the log is found empty again, the topic is folded again from `S::default()` and replaces
+    /// the value once complete. A task extends the value until every receiver is dropped. A
+    /// record of a version other than the one `T` reads is skipped.
     ///
     /// # Errors
     ///
     /// [`Error::Refused`] when the log refuses the subscription, and [`Error::Payload`] when a
     /// stored record fails to decode as `T` for a reason other than its version.
-    pub async fn fold<T, S>(&self) -> Result<watch::Receiver<S>>
+    pub async fn fold<T, S, F>(&self, mut f: F) -> Result<watch::Receiver<S>>
     where
         T: Payload,
-        S: Default + Extend<Record<T>> + Send + Sync + 'static,
+        S: Default + Send + Sync + 'static,
+        F: FnMut(&mut S, Record<T>) + Send + 'static,
     {
-        let mut subscription = Subscription::new(self.client.clone(), T::TOPIC, Offset::default());
-        let folded = subscription.history(decode::<T>).await?;
+        let mut subscription = Subscription::new(self.client.clone(), T::TOPIC);
+        let folded = subscription.history(&mut f).await?;
         let (sender, receiver) = watch::channel(folded);
         tokio::spawn(async move {
             tokio::select! {
                 () = sender.closed() => {}
-                Err(error) = extend::<T, S>(&mut subscription, &sender) => {
+                Err(error) = live(&mut subscription, &sender, f) => {
                     warn!(topic = T::TOPIC, %error, "the fold ends");
                 }
             }
@@ -175,17 +122,15 @@ impl Log {
     }
 }
 
-/// A writer of one topic: the capability to append, which the log authorized when it opened.
-/// `Writer<T>` appends `T`s to `T`'s topic, and `Writer<Vec<u8>>` appends payloads as given.
+/// A writer of `T`'s topic, and the stream it appends on while one is open.
 #[derive(Debug)]
 pub struct Writer<T> {
     client: irpc::Client<Protocol>,
-    topic: String,
     opened: Option<Opened>,
     payload: PhantomData<fn(&T)>,
 }
 
-/// An open writer: the payloads it sends, and the log's answers.
+/// An open stream of appends: the payloads it sends, and the log's answers.
 #[derive(Debug)]
 struct Opened {
     payloads: mpsc::Sender<Vec<u8>>,
@@ -195,109 +140,54 @@ struct Opened {
 impl<T: Payload> Writer<T> {
     /// Appends `payload` and returns its offset.
     ///
-    /// An append whose answer is lost is sent again once the writer reopens, so a payload is stored
-    /// at least once. The open writer leaves its slot while an append awaits its answer, so a
-    /// dropped append leaves the next append to reopen it.
+    /// The log authorizes the append as it arrives. An append whose answer is lost is sent again
+    /// on a new stream, so a payload is stored at least once. The open stream leaves the writer
+    /// while an append awaits its answer, so a dropped append leaves the next append to open
+    /// another.
     ///
     /// # Errors
     ///
-    /// [`Error::Refused`] when the log refuses the writer as it reopens, and [`Error::Protocol`]
-    /// when the log answers outside its protocol.
+    /// [`Error::Refused`] when the log refuses the append: this endpoint is outside the topic's
+    /// writers, or the topic's name is outside the log's bounds. The writer stays usable.
     pub async fn append(&mut self, payload: &T) -> Result<Offset> {
-        self.send(payload.encode()).await
-    }
-}
-
-impl Writer<Vec<u8>> {
-    /// Appends `payload` as given and returns its offset, as [`Writer::append`] appends a
-    /// payload's encoding.
-    ///
-    /// # Errors
-    ///
-    /// [`Error::Refused`] when the log refuses the writer as it reopens, and [`Error::Protocol`]
-    /// when the log answers outside its protocol.
-    pub async fn append(&mut self, payload: &[u8]) -> Result<Offset> {
-        self.send(payload.to_vec()).await
-    }
-}
-
-impl<T> Writer<T> {
-    /// Opens a writer of `topic`.
-    async fn open(client: irpc::Client<Protocol>, topic: &str) -> Result<Self> {
-        let opened = open(&client, topic).await?;
-        Ok(Writer {
-            client,
-            topic: topic.to_owned(),
-            opened: Some(opened),
-            payload: PhantomData,
-        })
-    }
-
-    /// Sends `bytes` until the log answers with their offset, reopening the writer when its
-    /// stream ends.
-    async fn send(&mut self, bytes: Vec<u8>) -> Result<Offset> {
-        let mut backoff = Backoff::default();
+        let bytes = payload.encode();
+        let mut backoff = BACKOFF.build();
         loop {
-            let Opened {
+            let opened = match self.opened.take() {
+                Some(opened) => Some(opened),
+                None => {
+                    let request = Append {
+                        topic: T::TOPIC.to_owned(),
+                    };
+                    match self.client.bidi_streaming(request, BUFFER, BUFFER).await {
+                        Ok((payloads, answers)) => Some(Opened { payloads, answers }),
+                        Err(error) => {
+                            debug!(topic = T::TOPIC, %error, "opening a stream of appends");
+                            None
+                        }
+                    }
+                }
+            };
+            if let Some(Opened {
                 payloads,
                 mut answers,
-            } = match self.opened.take() {
-                Some(opened) => opened,
-                None => open(&self.client, &self.topic).await?,
-            };
-            let answer = match payloads.send(bytes.clone()).await {
-                Ok(()) => answers.recv().await.ok().flatten(),
-                Err(_) => None,
-            };
-            let expected = "the offset of the payload appended";
-            match answer {
-                Some(Answer::Appended(offset)) => {
+            }) = opened
+            {
+                let answer = match payloads.send(bytes.clone()).await {
+                    Ok(()) => answers.recv().await.ok().flatten(),
+                    Err(_) => None,
+                };
+                if let Some(answer) = answer {
                     self.opened = Some(Opened { payloads, answers });
-                    return Ok(offset);
+                    return match answer {
+                        Answer::Appended(offset) => Ok(offset),
+                        Answer::Refused(reason) => Err(Error::Refused { reason }),
+                    };
                 }
-                Some(Answer::Opened) => {
-                    return Err(Error::Protocol {
-                        expected,
-                        found: "a second opening".to_owned(),
-                    });
-                }
-                Some(Answer::Refused(reason)) => {
-                    return Err(Error::Protocol {
-                        expected,
-                        found: format!("a refusal: {reason}"),
-                    });
-                }
-                None => {
-                    debug!(topic = %self.topic, "the writer's stream ended; reopening it");
-                    backoff.wait().await;
-                }
+                debug!(topic = T::TOPIC, "the stream of appends ended unanswered");
             }
+            wait(&mut backoff).await;
         }
-    }
-}
-
-/// Opens a writer of `topic`, reconnecting until the log answers whether it opened.
-async fn open(client: &irpc::Client<Protocol>, topic: &str) -> Result<Opened> {
-    let mut backoff = Backoff::default();
-    loop {
-        let request = Open {
-            topic: topic.to_owned(),
-        };
-        match client.bidi_streaming(request, BUFFER, BUFFER).await {
-            Ok((payloads, mut answers)) => match answers.recv().await {
-                Ok(Some(Answer::Opened)) => return Ok(Opened { payloads, answers }),
-                Ok(Some(Answer::Refused(reason))) => return Err(Error::Refused { reason }),
-                Ok(Some(Answer::Appended(offset))) => {
-                    return Err(Error::Protocol {
-                        expected: "whether the writer opened",
-                        found: format!("an offset, {offset}"),
-                    });
-                }
-                Ok(None) | Err(_) => debug!(topic, "the log closed the writer before answering"),
-            },
-            Err(error) => debug!(topic, %error, "opening a writer"),
-        }
-        backoff.wait().await;
     }
 }
 
@@ -308,32 +198,34 @@ enum Event {
     Record(Record<Vec<u8>>),
     /// Every record stored when the latest subscription opened has been yielded.
     CaughtUp,
-    /// The log was wiped: the records that follow are the new log's, from its first offset.
+    /// The log was found empty again: the records that follow are the new log's, from its first
+    /// offset.
     Wiped,
 }
 
 /// A subscription to one topic across reconnects: the log it follows, the offset it resumes
-/// from, and the stream of the log's items while one is open.
+/// from, the stream of the log's items while one is open, and the waits before resubscribing.
 #[derive(Debug)]
 struct Subscription {
     client: irpc::Client<Protocol>,
-    topic: String,
+    topic: &'static str,
     from: Offset,
     log: Option<u128>,
     items: Option<mpsc::Receiver<Item>>,
-    backoff: Backoff,
+    backoff: ExponentialBackoff,
 }
 
 impl Subscription {
-    /// Returns the subscription to `topic` from `from`, which subscribes on its first receive.
-    fn new(client: irpc::Client<Protocol>, topic: &str, from: Offset) -> Self {
+    /// Returns the subscription to `topic` from its first record, which subscribes on its first
+    /// receive.
+    fn new(client: irpc::Client<Protocol>, topic: &'static str) -> Self {
         Subscription {
             client,
-            topic: topic.to_owned(),
-            from,
+            topic,
+            from: Offset::default(),
             log: None,
             items: None,
-            backoff: Backoff::default(),
+            backoff: BACKOFF.build(),
         }
     }
 
@@ -348,15 +240,15 @@ impl Subscription {
                 items
             } else {
                 let request = Subscribe {
-                    topic: self.topic.clone(),
+                    topic: self.topic.to_owned(),
                     from: self.from,
                     log: self.log,
                 };
                 match self.client.server_streaming(request, BUFFER).await {
                     Ok(items) => self.items.insert(items),
                     Err(error) => {
-                        debug!(topic = %self.topic, %error, "subscribing");
-                        self.backoff.wait().await;
+                        debug!(topic = self.topic, %error, "subscribing");
+                        wait(&mut self.backoff).await;
                         continue;
                     }
                 }
@@ -364,12 +256,12 @@ impl Subscription {
             match items.recv().await {
                 Ok(Some(Item::Opened(id))) => {
                     self.log = Some(id);
-                    self.backoff = Backoff::default();
+                    self.backoff = BACKOFF.build();
                 }
                 Ok(Some(Item::Wiped(id))) => {
                     self.log = Some(id);
                     self.from = Offset::default();
-                    self.backoff = Backoff::default();
+                    self.backoff = BACKOFF.build();
                     return Ok(Event::Wiped);
                 }
                 Ok(Some(Item::Record(record))) => {
@@ -379,90 +271,69 @@ impl Subscription {
                 Ok(Some(Item::CaughtUp)) => return Ok(Event::CaughtUp),
                 Ok(Some(Item::Refused(reason))) => return Err(Error::Refused { reason }),
                 Ok(None) | Err(_) => {
-                    debug!(topic = %self.topic, "the subscription's stream ended");
+                    debug!(topic = self.topic, "the subscription's stream ended");
                     self.items = None;
-                    self.backoff.wait().await;
+                    wait(&mut self.backoff).await;
                 }
             }
         }
     }
 
-    /// Folds the records up to the next catch-up marker, each as `decode` reads it, into a fresh
-    /// `S`, which a wipe starts again from `S::default()`.
+    /// Folds the records up to the next catch-up marker with `f` into a fresh `S`, which the log
+    /// found empty again starts from `S::default()`.
     ///
     /// # Errors
     ///
-    /// [`Error::Refused`] when the log refuses the subscription, and whatever `decode` refuses.
-    async fn history<R, S>(&mut self, decode: Decode<R>) -> Result<S>
+    /// [`Error::Refused`] when the log refuses the subscription, and [`Error::Payload`] when a
+    /// record fails to decode for a reason other than its version.
+    async fn history<T, S>(&mut self, f: &mut impl FnMut(&mut S, Record<T>)) -> Result<S>
     where
-        S: Default + Extend<R>,
+        T: Payload,
+        S: Default,
     {
         let mut folded = S::default();
         loop {
             match self.recv().await? {
-                Event::Record(record) => folded.extend(decode(record)?),
+                Event::Record(record) => {
+                    if let Some(record) = decode::<T>(record)? {
+                        f(&mut folded, record);
+                    }
+                }
                 Event::CaughtUp => return Ok(folded),
                 Event::Wiped => folded = S::default(),
             }
         }
     }
-
-    /// Returns the subscription's records, each as `decode` reads it, ending with the first error:
-    /// a refusal, a record `decode` refuses, or [`Error::Wiped`].
-    fn into_stream<R: Send + 'static>(
-        self,
-        decode: Decode<R>,
-    ) -> impl Stream<Item = Result<R>> + Send + 'static {
-        stream::unfold(Some(self), move |subscription| async move {
-            let mut subscription = subscription?;
-            let record = loop {
-                match subscription.recv().await {
-                    Ok(Event::Record(record)) => match decode(record) {
-                        Ok(Some(record)) => break Ok(record),
-                        Ok(None) => {}
-                        Err(error) => break Err(error),
-                    },
-                    Ok(Event::CaughtUp) => {}
-                    Ok(Event::Wiped) => break Err(Error::Wiped),
-                    Err(error) => break Err(error),
-                }
-            };
-            let subscription = record.is_ok().then_some(subscription);
-            Some((record, subscription))
-        })
-    }
 }
 
-/// Reads a stored record as a reader takes it: `None` skips the record.
-type Decode<R> = fn(Record<Vec<u8>>) -> Result<Option<R>>;
-
-/// Extends `sender`'s value with each live record, and replaces it with the new log's history
-/// once the log was wiped, until an error, which it returns.
-async fn extend<T, S>(
+/// Extends `sender`'s value with each live record folded by `f`, and replaces it with the new
+/// log's history once the log is found empty again, until an error, which it returns.
+async fn live<T, S>(
     subscription: &mut Subscription,
     sender: &watch::Sender<S>,
+    mut f: impl FnMut(&mut S, Record<T>),
 ) -> Result<Infallible>
 where
     T: Payload,
-    S: Default + Extend<Record<T>>,
+    S: Default,
 {
     loop {
         match subscription.recv().await? {
             Event::Record(record) => {
                 if let Some(record) = decode::<T>(record)? {
-                    sender.send_modify(|folded| folded.extend(iter::once(record)));
+                    sender.send_modify(|folded| f(folded, record));
                 }
             }
             Event::CaughtUp => {}
             Event::Wiped => {
-                sender.send_replace(subscription.history(decode::<T>).await?);
+                sender.send_replace(subscription.history(&mut f).await?);
             }
         }
     }
 }
 
 /// Decodes `record`'s payload as `T`, or returns `None` and logs the record at `warn` when it is
-/// a newer version of `T`'s format than this build reads.
+/// a version of `T`'s format other than the one this build reads.
 ///
 /// # Errors
 ///
@@ -474,32 +345,15 @@ fn decode<T: Payload>(record: Record<Vec<u8>>) -> Result<Option<Record<T>>> {
             offset,
             source: source @ identity::Error::Version { .. },
         }) => {
-            warn!(topic = T::TOPIC, %offset, error = %source, "skipping a record of a newer version");
+            warn!(topic = T::TOPIC, %offset, error = %source, "skipping a record of another version");
             Ok(None)
         }
         Err(error) => Err(error),
     }
 }
 
-/// Returns `record` as the log stores it.
-fn stored(record: Record<Vec<u8>>) -> Result<Option<Record<Vec<u8>>>> {
-    Ok(Some(record))
-}
-
-/// The wait before a reconnect: from [`BACKOFF`], doubling up to [`BACKOFF_MAX`].
-#[derive(Debug)]
-struct Backoff(Duration);
-
-impl Default for Backoff {
-    fn default() -> Self {
-        Backoff(BACKOFF)
-    }
-}
-
-impl Backoff {
-    /// Waits, and doubles the next wait.
-    async fn wait(&mut self) {
-        tokio::time::sleep(self.0).await;
-        self.0 = self.0.saturating_mul(2).min(BACKOFF_MAX);
-    }
+/// Waits the next delay of `backoff`.
+async fn wait(backoff: &mut ExponentialBackoff) {
+    let delay = backoff.next().expect("the backoff has no limit");
+    tokio::time::sleep(delay).await;
 }

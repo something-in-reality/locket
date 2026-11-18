@@ -38,7 +38,6 @@ fn declaration_names_its_source_closure_belmont_and_hosts() {
             (name("dev-3"), DEV_3.parse().expect("an id")),
         ]),
         roles,
-        BTreeSet::new(),
     )
     .expect("a topology");
     let declaration = Declaration {

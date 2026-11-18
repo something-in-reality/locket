@@ -5,10 +5,10 @@ use std::collections::BTreeSet;
 
 use identity::{EndpointId, Host, Id, Name};
 use jiff::Timestamp;
-use log::{Access, Offset, Record};
+use log::{Offset, Record};
 use nix::{FlakeRef, StorePath, System};
 use object::Closure;
-use protocol::{Declaration, Deploy, Deploys, Newest, Status, Statuses, Topology};
+use protocol::{Declaration, Deploy, Deploys, Status, Statuses, Topology};
 use serde::Deserialize;
 
 /// The recorded log.
@@ -81,7 +81,7 @@ struct Decisions {
     missing: Vec<Missing>,
     built: Vec<Built>,
     keep: Vec<Keep>,
-    overview: Vec<Overview>,
+    host: Vec<HostAnswers>,
     topology: TopologyAnswers,
 }
 
@@ -132,23 +132,23 @@ struct Keep {
     closures: BTreeSet<Closure>,
 }
 
-/// One host's overview, by the offsets of its newest `Deploy`, its newest successful `Status`
-/// and its held failed switch.
+/// One host the newest declaration names, by the offsets of its newest `Deploy`, its newest
+/// successful `Status`, and its failed switch to the system of its newest `Deploy`.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Overview {
+struct HostAnswers {
     host: Name,
-    declared: Option<u64>,
+    deployed: Option<u64>,
     running: Option<u64>,
-    failed: Option<u64>,
+    failure: Option<u64>,
 }
 
 /// What the newest declaration's topology decides.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct TopologyAnswers {
-    admitted: BTreeSet<EndpointId>,
-    holders: BTreeSet<Id<Host>>,
+    hosts: BTreeSet<EndpointId>,
+    providers: BTreeSet<Id<Host>>,
     writes: Vec<Writes>,
 }
 
@@ -168,7 +168,7 @@ fn result<T>(error: Option<&String>, ok: impl FnOnce() -> T) -> Result<T, String
 
 /// The folds of the recorded log.
 struct Folds {
-    declarations: Newest<Declaration>,
+    declaration: Option<Record<Declaration>>,
     deploys: Deploys,
     statuses: Statuses,
 }
@@ -208,23 +208,26 @@ impl Replay {
             })
         });
         Folds {
-            declarations: twice(declarations, at),
-            deploys: twice(deploys, at),
-            statuses: twice(statuses, at),
+            declaration: twice(declarations, at, |newest, record| *newest = Some(record)),
+            deploys: twice(deploys, at, Deploys::insert),
+            statuses: twice(statuses, at, Statuses::insert),
         }
     }
 }
 
-/// Returns the fold of `records` up to the offset `at`, in order, then of every such record again.
-fn twice<T: Clone, S: Default + Extend<Record<T>>>(
+/// Returns the fold with `f` of `records` up to the offset `at`, in order, then of every such
+/// record again.
+fn twice<T: Clone, S: Default>(
     records: impl Iterator<Item = Record<T>>,
     at: u64,
+    mut f: impl FnMut(&mut S, Record<T>),
 ) -> S {
     let at = Offset::from(at);
     let records: Vec<_> = records.filter(|record| record.offset <= at).collect();
     let mut folded = S::default();
-    folded.extend(records.iter().cloned());
-    folded.extend(records);
+    for record in records.iter().cloned().chain(records.iter().cloned()) {
+        f(&mut folded, record);
+    }
     folded
 }
 
@@ -232,7 +235,9 @@ fn twice<T: Clone, S: Default + Extend<Record<T>>>(
 fn converge(folds: &Folds, switch: &[Switch], missing: &[Missing]) {
     for case in switch {
         let running = System::from(case.running.clone());
-        let switched = protocol::switch(&folds.deploys, &folds.statuses, case.host, &running)
+        let switched = folds
+            .deploys
+            .switch(&folds.statuses, case.host, &running)
             .map(|(system, closure)| (system.store_path().clone(), *closure));
         let expected = case.system.clone().zip(case.closure);
         assert_eq!(switched, expected, "{case:?}");
@@ -242,7 +247,7 @@ fn converge(folds: &Folds, switch: &[Switch], missing: &[Missing]) {
             system: System::from(case.system.clone()),
             result: result(case.error.as_ref(), || ()),
         };
-        let missing = protocol::missing(&folds.deploys, &folds.statuses, case.host, &status);
+        let missing = folds.statuses.missing(&folds.deploys, case.host, &status);
         assert_eq!(missing, case.missing, "{case:?}");
     }
 }
@@ -258,7 +263,7 @@ fn converge_replays_to_the_known_answer() {
     );
 }
 
-// A failed switch stops converge until a newer Deploy of the system, which re-arms it once.
+// A failed switch stops converge until a newer Deploy of the system, which resets it once.
 #[test]
 fn failed_switch_retries_after_a_new_deploy() {
     let replay = Replay::read();
@@ -274,7 +279,7 @@ fn builder_replays_to_the_known_answer() {
     let folds = replay.folds(replay.decisions.at);
     for case in &replay.decisions.built {
         let declaration = Offset::from(case.declaration);
-        let built = protocol::built(&folds.deploys, case.host, declaration, &case.out_path);
+        let built = folds.deploys.built(case.host, declaration, &case.out_path);
         assert_eq!(built, case.built, "{case:?}");
     }
 }
@@ -284,49 +289,45 @@ fn keep_replays_to_the_known_answer() {
     let replay = Replay::read();
     let folds = replay.folds(replay.decisions.at);
     for case in &replay.decisions.keep {
-        let keep = protocol::keep(
-            &folds.declarations,
-            &folds.deploys,
-            &folds.statuses,
-            case.holder,
-        );
+        let declaration = &folds.declaration.as_ref().expect("a declaration").payload;
+        let keep = declaration.keep(&folds.deploys, &folds.statuses, case.holder);
         assert_eq!(keep, case.closures, "{case:?}");
     }
 }
 
+// Each host the newest declaration names reads as `belmont` shows it: its newest `Deploy`, the
+// system it runs, and its failed switch to the system of its newest `Deploy`.
 #[test]
-fn overview_replays_to_the_known_answer() {
+fn hosts_replay_to_the_known_answer() {
     let replay = Replay::read();
     let folds = replay.folds(replay.decisions.at);
-    let overview = protocol::overview(&folds.declarations, &folds.deploys, &folds.statuses);
-    let offsets: Vec<_> = overview
+    let declaration = folds.declaration.as_ref().expect("a declaration");
+    let offset = |record: Option<&Record<_>>| record.map(|record| u64::from(record.offset));
+    let hosts: Vec<_> = declaration
+        .payload
+        .topology
+        .hosts()
         .iter()
-        .map(|(name, overview)| {
-            let offset = |offset: Offset| u64::from(offset);
+        .map(|(name, &host)| {
+            let deployed = folds.deploys.get(host);
+            let failure = deployed
+                .and_then(|deploy| deploy.payload.result.as_ref().ok())
+                .and_then(|(system, _)| folds.statuses.failure(&folds.deploys, host, system));
             (
-                (*name).clone(),
-                overview.declared.map(|deploy| offset(deploy.offset)),
-                overview.running.map(|status| offset(status.offset)),
-                overview.failed.map(|status| offset(status.offset)),
+                name.clone(),
+                deployed.map(|deploy| u64::from(deploy.offset)),
+                offset(folds.statuses.running(host)),
+                offset(failure),
             )
         })
         .collect();
     let expected: Vec<_> = replay
         .decisions
-        .overview
+        .host
         .iter()
-        .map(|case| (case.host.clone(), case.declared, case.running, case.failed))
+        .map(|case| (case.host.clone(), case.deployed, case.running, case.failure))
         .collect();
-    assert_eq!(offsets, expected);
-    for (name, overview) in &overview {
-        let topology = &folds
-            .declarations
-            .get()
-            .expect("a declaration")
-            .payload
-            .topology;
-        assert_eq!(topology.hosts()[*name], overview.host);
-    }
+    assert_eq!(hosts, expected);
 }
 
 #[test]
@@ -334,15 +335,18 @@ fn topology_replays_to_the_known_answer() {
     let replay = Replay::read();
     let folds = replay.folds(replay.decisions.at);
     let answers = &replay.decisions.topology;
-    let declaration = folds.declarations.get().expect("a declaration");
+    let declaration = folds.declaration.as_ref().expect("a declaration");
     assert_eq!(u64::from(declaration.offset), 11);
     let topology = &declaration.payload.topology;
-    assert_eq!(topology.admitted(), answers.admitted);
-    assert_eq!(topology.holders(), answers.holders);
-    let access = Access::from(topology);
+    let hosts: BTreeSet<EndpointId> = topology.hosts().values().copied().map(Into::into).collect();
+    assert_eq!(hosts, answers.hosts);
+    for host in &hosts {
+        assert!(topology.name(host).is_some(), "{host}");
+    }
+    assert_eq!(topology.providers(), answers.providers);
     for case in &answers.writes {
         assert_eq!(
-            access.writes(case.endpoint, &case.topic),
+            topology.writes(&case.endpoint, &case.topic),
             case.writes,
             "{case:?}"
         );

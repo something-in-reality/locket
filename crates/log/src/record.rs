@@ -8,8 +8,8 @@ use crate::offset::Offset;
 
 /// The payloads of one topic: a persisted [`Format`], named by its topic.
 ///
-/// A [`Writer`](crate::Writer) appends a payload's encoding to its topic, and a reader decodes
-/// each record's payload as the topic's type.
+/// A [`Writer`](crate::Writer) appends a payload's encoding to its topic, and a fold decodes each
+/// record's payload as the topic's type.
 ///
 /// # Examples
 ///
@@ -37,7 +37,7 @@ pub trait Payload: Format + Send + 'static {
 }
 
 /// A payload as the log stores it: its offset, the log's time when it was appended, and its
-/// author, the endpoint whose writer appended it.
+/// author, the endpoint that appended it.
 ///
 /// A record's time is at least the time of the record before it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

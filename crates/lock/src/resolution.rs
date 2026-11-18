@@ -1,6 +1,6 @@
 //! [`Lock`]: `clusters/<name>/cluster.lock`, what the declaration resolves to: a [`Pin`] for each
-//! flake reference it names, and the ids of the cluster, its operator's endpoints and its hosts.
-//! TOML, with a `version` read first and an unknown one refused by number.
+//! flake reference it names, and the ids of the cluster and its hosts.
+//! TOML, with a `version` read first and any other than this crate's refused by number.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -8,7 +8,7 @@ use std::io;
 use std::path::Path;
 use std::str::FromStr;
 
-use identity::{Cluster, EndpointId, Host, Id, Name};
+use identity::{Cluster, Host, Id, Name};
 use nix::FlakeRef;
 use serde::{Deserialize, Serialize};
 
@@ -17,8 +17,8 @@ use crate::error::{Error, Result};
 /// The file a cluster's resolutions are written to.
 pub(crate) const LOCK: &str = "cluster.lock";
 
-/// The version of `cluster.lock` this crate writes, and the latest it reads.
-const VERSION: u32 = 1;
+/// The version of `cluster.lock` this crate writes and reads.
+const VERSION: u32 = 2;
 
 /// The line `cluster.lock` opens with.
 const HEADER: &str = "# Written by `belmont lock`: the resolutions of cluster.toml.\n";
@@ -47,7 +47,6 @@ pub(crate) type Pins = BTreeMap<String, Pin>;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Lock {
     pub(crate) cluster: Id<Cluster>,
-    pub(crate) operators: Vec<EndpointId>,
     pub(crate) pins: Pins,
     pub(crate) hosts: BTreeMap<Name, Id<Host>>,
 }
@@ -77,13 +76,11 @@ struct Persisted {
     hosts: BTreeMap<Name, Id<Host>>,
 }
 
-/// The cluster's table: its id, and its operator's endpoint ids in the order the cluster seed
-/// derives them.
+/// The cluster's table: its id.
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ClusterTable {
     id: Id<Cluster>,
-    operators: Vec<EndpointId>,
 }
 
 /// A pin as written, under its reference.
@@ -135,7 +132,7 @@ impl FromStr for Lock {
     ///
     /// # Errors
     ///
-    /// [`Error::Version`] when the document declares a version newer than this crate reads, and
+    /// [`Error::Version`] when the document declares a version other than this crate's, and
     /// [`Error::Toml`] when it breaks the grammar of its version.
     fn from_str(text: &str) -> Result<Self> {
         let refused = |source| Error::Toml {
@@ -143,15 +140,11 @@ impl FromStr for Lock {
             source,
         };
         let Versioned { version } = toml::from_str(text).map_err(refused)?;
-        match version {
-            VERSION => {}
-            0 => return Err(Error::value("a cluster.lock version from 1", "0")),
-            found => {
-                return Err(Error::Version {
-                    found,
-                    latest: VERSION,
-                });
-            }
+        if version != VERSION {
+            return Err(Error::Version {
+                found: version,
+                expected: VERSION,
+            });
         }
         let Persisted {
             version: _,
@@ -171,7 +164,6 @@ impl FromStr for Lock {
             .collect();
         Ok(Lock {
             cluster: cluster.id,
-            operators: cluster.operators,
             pins,
             hosts,
         })
@@ -183,10 +175,7 @@ impl fmt::Display for Lock {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let persisted = Persisted {
             version: VERSION,
-            cluster: ClusterTable {
-                id: self.cluster,
-                operators: self.operators.clone(),
-            },
+            cluster: ClusterTable { id: self.cluster },
             pins: self
                 .pins
                 .iter()
@@ -256,13 +245,11 @@ mod tests {
     fn lock() -> impl Strategy<Value = Lock> {
         (
             id::<Cluster>(),
-            proptest::collection::vec(id::<Cluster>(), 0..3),
             proptest::collection::vec(pin(), 0..4),
             btree_map(name(), id::<Host>(), 0..4),
         )
-            .prop_map(|(cluster, operators, pins, hosts)| Lock {
+            .prop_map(|(cluster, pins, hosts)| Lock {
                 cluster,
-                operators: operators.into_iter().map(EndpointId::from).collect(),
                 pins: pins
                     .into_iter()
                     .map(|pin| (pin.reference.to_string(), pin))
@@ -282,33 +269,28 @@ mod tests {
     }
 
     #[test]
-    fn unknown_version_is_refused_by_name() {
-        let refusal = "version = 2\n[cluster]\n"
-            .parse::<Lock>()
-            .expect_err("version 2");
-        assert!(
-            matches!(
-                refusal,
-                Error::Version {
-                    found: 2,
-                    latest: 1
-                }
-            ),
-            "{refusal}"
-        );
+    fn other_version_is_refused_by_number() {
+        for found in [0, 1, 3] {
+            let refusal = format!("version = {found}\n[cluster]\n")
+                .parse::<Lock>()
+                .expect_err("another version");
+            assert!(
+                matches!(refusal, Error::Version { found: f, expected: 2 } if f == found),
+                "{refusal}"
+            );
+        }
     }
 
     #[test]
     fn document_refuses_what_its_grammar_does_not_name() {
         let lock = Lock {
             cluster: hex_id([1; 32]).parse().expect("an id"),
-            operators: Vec::new(),
             pins: Pins::new(),
             hosts: BTreeMap::new(),
         };
         let text = lock.to_string();
         for edited in [
-            text.replacen("version = 1", "version = 1\ndigest = \"x\"", 1),
+            text.replacen("version = 2", "version = 2\ndigest = \"x\"", 1),
             text.replacen("[cluster]", "[cluster]\nname = \"dev\"", 1),
             format!("{text}[pins.\"github:a/b\"]\nrevision = \"x\"\n"),
             format!("{text}[pins.\"github:a/b\"]\nlocked = \"github:a/b/c\"\nhash = \"x\"\n"),

@@ -5,8 +5,9 @@
 
 use std::collections::BTreeMap;
 
-use identity::{Name, Sealed};
+use identity::{Host, Name, Sealed, Seed};
 use serde::{Deserialize, Serialize};
+use zeroize::Zeroizing;
 
 use crate::error::{Error, Result};
 use crate::host::{Declared, ROOT, UserName};
@@ -66,6 +67,22 @@ pub struct SealedCopy {
     pub sealed: Sealed,
     /// The associated data: the source, then the destination.
     pub associated_data: [String; 2],
+}
+
+impl SealedCopy {
+    /// Opens the copy with `seed`, the seed of the host it was sealed for, under its associated
+    /// data.
+    ///
+    /// # Errors
+    ///
+    /// [`identity::Error::Open`] when the copy was sealed for another host or changed after
+    /// sealing.
+    pub fn open(&self, seed: &Seed<Host>) -> identity::Result<Zeroizing<Vec<u8>>> {
+        seed.open(
+            &self.associated_data.each_ref().map(String::as_bytes),
+            &self.sealed,
+        )
+    }
 }
 
 /// Returns every file `declared` places on `host` from its selections, in placement order: a home

@@ -1,5 +1,5 @@
 //! The crate's error, one variant per failure: a malformed name, id or root seed file, sealed bytes
-//! that fail authentication, persisted bytes of an unknown version or that fail to decode, a
+//! that fail authentication, a signature that fails to verify, persisted bytes of an unknown version or that fail to decode, a
 //! missing systemd credentials directory, and a failed read or write.
 
 use std::path::PathBuf;
@@ -48,16 +48,19 @@ pub enum Error {
         "expected bytes sealed to this seed with this associated data, found bytes that do not open"
     )]
     Open,
-    /// The bytes are a version of a persisted format newer than this crate reads.
-    #[error("expected {format} of version {latest} or older, found version {found}")]
+    /// The bytes are a version of a persisted format other than the one this build reads.
+    #[error("expected {format} of version {expected}, found version {found}")]
     Version {
         /// The format the bytes were read as.
         format: &'static str,
         /// The version the bytes declare.
         found: u32,
-        /// The latest version this crate reads.
-        latest: u32,
+        /// The version this build reads.
+        expected: u32,
     },
+    /// The signature fails to verify: another key signed it, or it signs another endpoint's id.
+    #[error("expected the cluster key's signature over the endpoint's id, found another signature")]
+    Signature,
     /// The bytes fail to decode as a persisted format.
     ///
     /// postcard reports a field that fails to parse, such as a name or an endpoint id, as a

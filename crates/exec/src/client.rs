@@ -83,7 +83,7 @@ impl Client {
     ///
     /// [`Error::Refused`] when the host refuses: `user` is neither one it declares nor root, or the
     /// program fails to start. [`Error::Connect`] and [`Error::Connection`] when the host is
-    /// unreachable or closes the connection, as it does for an endpoint outside the operator's.
+    /// unreachable or closes the connection, as it does for an endpoint it does not answer.
     /// [`Error::Io`] when a local stream fails.
     pub async fn run(
         &self,

@@ -30,9 +30,8 @@ pub(crate) fn open(files: &[File], seed: &Seed<Host>, directory: &Path) -> Resul
         let Content::Copy(copy) = &file.content else {
             continue;
         };
-        let parts = copy.associated_data.each_ref().map(String::as_bytes);
-        let plaintext = seed
-            .open(&parts, &copy.sealed)
+        let plaintext = copy
+            .open(seed)
             .with_context(|| format!("opening the secret of {}", file.destination))?;
         let path = directory.join(file.destination.trim_start_matches('/'));
         let parent = path.parent().unwrap_or(directory);

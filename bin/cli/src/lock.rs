@@ -11,7 +11,7 @@ use futures_util::future::{join_all, select_ok};
 use identity::Name;
 use iroh::protocol::Router;
 use lock::{Manifest, Pin};
-use log::Writer;
+use log::Offset;
 use nix::{Daemon, FlakeRef, Tree};
 use object::Closure;
 use object::server::Store;
@@ -58,9 +58,8 @@ pub(crate) async fn run(settings: &Settings) -> Result<()> {
     let operator = Operator::new(declaration, &root).await?;
     let unpublished = "the lock files are written, and nothing was published; run `belmont lock` \
                        again once the cluster answers";
-    let (mut writer, log) = writer(&operator).await.context(unpublished)?;
     let store = Store::memory();
-    let router = Router::builder(operator.endpoint.clone())
+    let router = Router::builder(operator.endpoint().clone())
         .accept(object::ALPN, store.clone())
         .spawn();
     let held = store
@@ -73,14 +72,12 @@ pub(crate) async fn run(settings: &Settings) -> Result<()> {
         source: tree.store_path().clone(),
         closure,
         belmont: FlakeRef::from(operator.declaration.belmont()),
-        topology: operator.declaration.topology()?,
+        topology: operator.declaration.topology().clone(),
     };
-    let offset = answer(format!("the log's host `{log}`"), writer.append(&record))
-        .await?
-        .context("appending the declaration")?;
+    let offset = append(&operator, &record).await.context(unpublished)?;
     println!("appended {record} at offset {offset}");
 
-    let (store, endpoint) = (&store, &operator.endpoint);
+    let (store, endpoint) = (&store, operator.endpoint());
     let observed = holders.iter().map(|(name, id)| {
         Box::pin(async move {
             store
@@ -100,23 +97,23 @@ pub(crate) async fn run(settings: &Settings) -> Result<()> {
     Ok(())
 }
 
-/// Opens a writer of the `declaration` topic on the cluster's log, within [`answer`]'s bound, and
-/// returns it with the name of the log's host.
-async fn writer(operator: &Operator) -> Result<(Writer<Declaration>, Name)> {
-    let (log, name) = operator.log()?;
-    let writer = answer(format!("the log's host `{name}`"), log.writer()).await??;
-    Ok((writer, name))
+/// Appends `record` to the cluster's log within [`answer`]'s bound, and returns its offset.
+async fn append(operator: &Operator, record: &Declaration) -> Result<Offset> {
+    let (log, name) = operator.log();
+    let mut writer = log.writer();
+    let host = format!("the log's host `{name}`");
+    let offset = answer(&host, writer.append(record)).await?;
+    offset.with_context(|| format!("appending the declaration to {host}"))
 }
 
 /// Returns each object host that answers on the object store's protocol within [`answer`]'s
 /// bound, by name.
 async fn reachable(operator: &Operator) -> Result<Vec<(Name, identity::EndpointId)>> {
-    let topology = operator.declaration.topology()?;
-    let topology = &topology;
+    let topology = operator.declaration.topology();
     let attempts = topology.roles().object.iter().map(|name| async move {
         let id = topology.hosts()[name].into();
         let host = format!("object host `{name}`");
-        let connected = answer(&host, operator.endpoint.connect(id, object::ALPN))
+        let connected = answer(&host, operator.endpoint().connect(id, object::ALPN))
             .await
             .and_then(|connected| connected.with_context(|| host.clone()));
         (name.clone(), id, connected)
@@ -179,15 +176,23 @@ mod tests {
         assert!(!dir.join("cluster.lock").exists());
     }
 
-    // With the log's host unreachable, publishing refuses before it appends, naming the host.
+    // With the log's host unreachable, the append refuses, naming the host.
     #[tokio::test(flavor = "multi_thread")]
     async fn an_unreachable_log_refuses_naming_its_host() {
         let declaration =
             lock::Declaration::open(fixture().join("clusters/dev")).expect("the fixture");
+        let record = Declaration {
+            source: "/nix/store/7dcp118s2w5k5h55n3a8w8vyxyj1yyli-source"
+                .parse()
+                .expect("a store path"),
+            closure: Closure::from(iroh_blobs::Hash::new(b"declaration")),
+            belmont: FlakeRef::from(declaration.belmont()),
+            topology: declaration.topology().clone(),
+        };
         let operator = Operator::new(declaration, &root())
             .await
             .expect("an endpoint");
-        let refused = writer(&operator).await.expect_err("no log");
+        let refused = append(&operator, &record).await.expect_err("no log");
         assert!(
             refused
                 .to_string()

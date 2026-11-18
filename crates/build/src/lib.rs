@@ -57,4 +57,4 @@ pub use cluster::Cluster;
 pub use error::{Error, Result};
 pub use evaluation::{Evaluation, Evaluator};
 pub use image::{Disk, Image};
-pub use input::{Input, Roles};
+pub use input::Input;

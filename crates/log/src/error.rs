@@ -1,5 +1,5 @@
-//! The crate's error: the log refusing, the log wiped under a reader, a payload that fails to
-//! decode, and the store failing beneath the service.
+//! The crate's error: the log refusing, a payload that fails to decode, and the store failing
+//! beneath the service.
 
 use crate::offset::Offset;
 
@@ -10,19 +10,13 @@ pub type Result<T, E = Error> = std::result::Result<T, E>;
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum Error {
-    /// The log refused a writer or a subscription: an author outside a topic's writers, or a
+    /// The log refused an append or a subscription: an author outside a topic's writers, or a
     /// topic's name outside the log's bounds.
     #[error("expected the log to accept the request, found it refused: {reason}")]
     Refused {
         /// The log's reason.
         reason: String,
     },
-    /// The log answering is another than the one the subscription followed: it was wiped.
-    #[error(
-        "expected the log the subscription followed, found another; the log was wiped, so read it \
-         again from the first offset"
-    )]
-    Wiped,
     /// A record's payload fails to decode as its topic's type.
     #[error("reading the payload of the record at offset {offset}")]
     Payload {
@@ -30,14 +24,6 @@ pub enum Error {
         offset: Offset,
         /// What the decoding refused.
         source: identity::Error,
-    },
-    /// The log answered outside its protocol.
-    #[error("expected the log to answer {expected}, found {found}")]
-    Protocol {
-        /// What the protocol answers at this point.
-        expected: &'static str,
-        /// What the log answered.
-        found: String,
     },
     /// The store failed. Every append of a batch that fails to store shares the failure, and
     /// every later append fails as fjall's `Poisoned`.

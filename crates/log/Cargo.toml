@@ -7,10 +7,11 @@ edition.workspace = true
 workspace = true
 
 [features]
-# The log's service: the access table enforced over iroh, and the store in fjall.
+# The log's service: each append authorized over iroh, and the store in fjall.
 server = ["dep:fjall", "dep:getrandom"]
 
 [dependencies]
+backon.workspace = true
 fjall = { workspace = true, optional = true }
 futures-util.workspace = true
 # The log's id, minted when its store is created.

@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::path::{Path, PathBuf};
 
-use identity::{Bootstrap, Credential, EndpointId, Id, Name, Names, Root, Sealed, Seed};
+use identity::{Credential, Id, Name, Names, Root, Sealed, Seed};
 use nix::FlakeRef;
 use protocol::Topology;
 use zeroize::Zeroizing;
@@ -14,10 +14,9 @@ use zeroize::Zeroizing;
 use crate::error::{Error, Result};
 use crate::host::Host;
 use crate::intake::Intake;
-use crate::manifest::{Manifest, Roles};
+use crate::manifest::{self, Manifest};
 use crate::placement::{self, SealedCopy};
 use crate::resolution::{LOCK, Lock, Pin, Pins};
-use crate::role::{Builder, Inputs, Role};
 use crate::tree::Selections;
 
 /// The directory below a cluster's directory that holds its sealed copies, one directory per host.
@@ -46,11 +45,10 @@ const SECRETS: &str = "secrets";
 pub struct Declaration {
     name: Name,
     id: Id<identity::Cluster>,
-    operators: Vec<EndpointId>,
     nixpkgs: Pin,
     belmont: Pin,
     state_version: String,
-    roles: Roles,
+    topology: Topology,
     hosts: BTreeMap<Name, Host>,
 }
 
@@ -91,14 +89,17 @@ impl Declaration {
             )));
         }
         let document = &manifest.document;
+        let ids = hosts
+            .iter()
+            .map(|(name, host)| (name.clone(), host.id))
+            .collect();
         Ok(Declaration {
             nixpkgs: pin(&lock.pins, &document.nixpkgs())?,
             belmont: pin(&lock.pins, &document.cluster.belmont)?,
             state_version: document.cluster.state_version.clone(),
-            roles: document.roles.clone(),
+            topology: Topology::new(ids, document.roles.clone())?,
             name: manifest.name,
             id: lock.cluster,
-            operators: lock.operators,
             hosts,
         })
     }
@@ -155,36 +156,16 @@ impl Declaration {
     /// cluster declares no builder.
     #[must_use]
     pub fn builder(&self, host: &Host) -> Option<&Host> {
-        self.roles
-            .builder(host.platform, |name| self.hosts[name].platform)
-            .map(|name| &self.hosts[name])
+        manifest::builder(self.topology.roles(), host.platform, |name| {
+            self.hosts[name].platform
+        })
+        .map(|name| &self.hosts[name])
     }
 
-    /// Returns the cluster's topology: each host's name and id, the hosts of each role, and the
-    /// operator's endpoints.
-    ///
-    /// # Errors
-    ///
-    /// [`Error::Topology`] when a role names a host the declaration lacks, which
-    /// [`Declaration::open`] refuses first.
-    pub fn topology(&self) -> Result<Topology> {
-        let hosts = self
-            .hosts
-            .iter()
-            .map(|(name, host)| (name.clone(), host.id))
-            .collect();
-        let Roles {
-            log,
-            object,
-            builder,
-        } = self.roles.clone();
-        let roles = protocol::Roles {
-            log,
-            object,
-            builder: builder.0,
-        };
-        let operators = self.operators.iter().copied().collect();
-        Ok(Topology::new(hosts, roles, operators)?)
+    /// Returns the cluster's topology: each host's name and id, and the hosts of each role.
+    #[must_use]
+    pub fn topology(&self) -> &Topology {
+        &self.topology
     }
 
     /// Mints the credential `host` boots with, under `root`.
@@ -200,19 +181,12 @@ impl Declaration {
                 derived,
             });
         }
-        let id = |name: &Name| self.hosts[name].id;
-        let mut object: Vec<_> = self.roles.object.iter().map(id).collect();
-        object.sort();
         let names = Names {
             cluster: self.name.clone(),
             host: host.name.clone(),
         };
-        let bootstrap = Bootstrap {
-            log: id(&self.roles.log),
-            object,
-            operators: self.operators.clone(),
-        };
-        Ok(Credential::new(root, names, bootstrap))
+        let log = self.hosts[&self.topology.roles().log].id;
+        Ok(Credential::new(root, names, log))
     }
 }
 
@@ -285,7 +259,6 @@ impl Manifest {
         let copies = self.seal(root, &seeds)?;
         let lock = Lock {
             cluster: cluster.id(),
-            operators: cluster.operator_keys().map(|key| key.public()).to_vec(),
             pins,
             hosts: seeds
                 .iter()
@@ -365,8 +338,8 @@ impl Manifest {
             .collect()
     }
 
-    /// Resolves the host `name`, with its id `id`, from the walked `selections`: its roles with
-    /// their inputs, what its selections compose, and its users.
+    /// Resolves the host `name`, with its id `id`, from the walked `selections`: its roles, what
+    /// its selections compose, and its users.
     fn host(
         &self,
         selections: &Selections,
@@ -377,10 +350,7 @@ impl Manifest {
         let document = &self.document;
         let declared = &document.nixos.hosts[name];
         let files = placement::files(name, declared, selections, copy)?;
-        let roles = document
-            .held(name)
-            .map(|role| (role, self.inputs(role, name)))
-            .collect();
+        let roles = document.roles(name);
         let (mut modules, mut packages) = (Vec::new(), BTreeSet::new());
         for selected in declared.selected() {
             let selection = &selections[(selected.root, selected.name)];
@@ -398,17 +368,6 @@ impl Manifest {
             users: declared.users.clone(),
             files,
         })
-    }
-
-    /// Returns the inputs of `role` on `host`.
-    fn inputs(&self, role: Role, host: &Name) -> Inputs {
-        match role {
-            Role::Log => Inputs::Log,
-            Role::Object => Inputs::Object,
-            Role::Builder => Inputs::Builder(Builder {
-                emulated_systems: self.document.emulated_systems(host),
-            }),
-        }
     }
 }
 
