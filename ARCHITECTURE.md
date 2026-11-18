@@ -85,7 +85,6 @@ object  = ["server"]
 builder = ["server", "dev"]
 
 [nixos.hosts.server]
-location     = "metal"
 architecture = "x86_64"
 features     = ["shell"]
 settings     = ["base"]
