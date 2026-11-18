@@ -29,6 +29,7 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use anyhow::{Context as _, Result, anyhow, bail};
+use closure::Closure;
 use futures_util::future::{join_all, select_ok, try_join_all};
 use identity::{EndpointId, Format as _, Host, Id, Name};
 use iroh::protocol::Router;
@@ -36,8 +37,7 @@ use iroh_blobs::api::TempTag;
 use lock::PinName;
 use log::{Offset, Record};
 use nix::{Daemon, Derivation, StorePath, System};
-use object::Closure;
-use object::server::Store;
+use object::Store;
 use protocol::{
     Build, Declaration, Declarations, Deploy, Deploys, Diagnostic, Failure, Progress, Statuses,
 };
@@ -595,8 +595,7 @@ async fn add(
     builder: Option<Name>,
     daemon: &mut Daemon,
 ) -> Result<(Build, TempTag)> {
-    let tag = store
-        .add(derivation.drv_path(), daemon)
+    let tag = Closure::add(store, derivation.drv_path(), daemon)
         .await
         .with_context(|| format!("adding the closure of {}", derivation.drv_path()))?;
     let build = Build {
@@ -779,8 +778,9 @@ mod tests {
             .bind()
             .await
             .expect("an endpoint");
-        store
-            .install(build.closure, &endpoint, [], &mut installed.daemon)
+        build
+            .closure
+            .install(Some(&store), &endpoint, [], &mut installed.daemon)
             .await
             .expect("the installation");
         let requisites = evaluated

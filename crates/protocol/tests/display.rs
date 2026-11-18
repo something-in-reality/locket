@@ -2,10 +2,10 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use closure::Closure;
 use identity::Name;
 use log::Offset;
 use nix::{Derivation, StorePath, System};
-use object::Closure;
 use protocol::{Build, Declaration, Deploy, Diagnostic, Priority, Roles, Status, Topology};
 
 const SYSTEM: &str = "/nix/store/zcc3z2y8968rngbmsmwl6lbcpbwhplmg-nixos-system-dev-3-26.11pre-git";

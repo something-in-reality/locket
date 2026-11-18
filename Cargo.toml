@@ -32,6 +32,7 @@ all = { level = "warn", priority = -1 }
 
 [workspace.dependencies]
 build = { path = "crates/build" }
+closure = { path = "crates/closure" }
 exec = { path = "crates/exec" }
 identity = { path = "crates/identity" }
 lock = { path = "crates/lock" }
@@ -83,8 +84,8 @@ proptest = "1"
 tempfile = "3"
 iroh-base = { version = "1.4.1", features = ["key"] }
 iroh = "1.4.1"
-# The object store: closures as hash sequences, verified as they stream. `fs-store` is the server's,
-# through object's `server` feature; `rpc` matches the irpc the log's protocol enables.
+# The blob store: blobs and hash sequences, verified as they stream. `fs-store` is object's, the
+# store on disk; `rpc` matches the irpc the log's protocol enables.
 iroh-blobs = { version = "0.105.0", default-features = false, features = ["rpc"] }
 # The verified chunks of a blob iroh-blobs streams, as its own get requests yield them.
 bao-tree = "0.17"

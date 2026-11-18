@@ -1,12 +1,12 @@
-//! The crate's error: the blob store failing, a provider failing to serve or report a closure, a
-//! closure departing from its layout, nix's daemon refusing a path, a list of providers without
-//! one to dial, and a disk without room for a closure.
+//! The crate's error: the blob store failing, a provider failing to serve or report content, a
+//! list of providers without one to dial, and a disk without room for content.
 
-use identity::EndpointId;
+use std::path::PathBuf;
+
+use iroh::EndpointId;
 use iroh::endpoint::ConnectError;
+use iroh_blobs::HashAndFormat;
 use iroh_blobs::get::GetError;
-
-use crate::closure::Closure;
 
 /// The result of an `object` operation.
 pub type Result<T, E = Error> = std::result::Result<T, E>;
@@ -18,7 +18,7 @@ pub enum Error {
     /// The blob store failed.
     #[error(transparent)]
     Store(#[from] iroh_blobs::api::Error),
-    /// A provider of closures was unreachable.
+    /// A provider was unreachable.
     #[error("connecting to {provider}")]
     Connect {
         /// The provider.
@@ -26,72 +26,52 @@ pub enum Error {
         /// What the connection refused.
         source: ConnectError,
     },
-    /// A provider failed to serve a closure's blobs.
-    #[error("expected {provider} to serve closure {closure}")]
+    /// A provider failed to serve content.
+    #[error("expected {provider} to serve {}", content.hash)]
     Fetch {
-        /// The closure.
-        closure: Closure,
+        /// The content.
+        content: HashAndFormat,
         /// The provider.
         provider: EndpointId,
         /// What the transfer refused.
         source: Box<GetError>,
     },
-    /// A peer's observation of a closure's blob failed before the peer held it whole.
-    #[error("observing closure {closure} on {provider}")]
+    /// A peer's observation of a blob failed before the peer held it whole.
+    #[error("observing {} on {provider}", content.hash)]
     Observe {
-        /// The closure.
-        closure: Closure,
+        /// The content the blob is of.
+        content: HashAndFormat,
         /// The peer.
         provider: EndpointId,
         /// What the observation refused.
         source: std::io::Error,
     },
-    /// A closure's metadata fails to decode.
-    #[error("reading the metadata of closure {closure}")]
-    Metadata {
-        /// The closure.
-        closure: Closure,
-        /// What the decoding refused.
-        source: Box<identity::Error>,
-    },
-    /// A closure departs from its layout: its metadata, then one NAR per path.
-    #[error("expected closure {closure} to hold its metadata and one NAR per path, found {found}")]
-    Layout {
-        /// The closure.
-        closure: Closure,
-        /// What it holds.
-        found: String,
-    },
-    /// nix refused.
-    #[error(transparent)]
-    Nix(#[from] nix::Error),
-    /// A closure the caller lacks has no provider to dial: the list is empty or names only the
+    /// Content the caller lacks has no provider to dial: the list is empty or names only the
     /// caller's own endpoint.
-    #[error("expected a provider of closure {closure} besides this endpoint, found none")]
+    #[error("expected a provider of {} besides this endpoint, found none", content.hash)]
     NoProvider {
-        /// The closure.
-        closure: Closure,
+        /// The content.
+        content: HashAndFormat,
     },
-    /// The disk lacks room for a closure, so the fetch is refused.
-    #[cfg(feature = "server")]
+    /// The disk lacks room for content, so the fetch is refused.
     #[error(
-        "expected room for closure {closure}, {needed} bytes, found {available} bytes free; free \
-         space on the blob store's disk"
+        "expected room for {}, {needed} bytes, found {available} bytes free; free space on the \
+         blob store's disk",
+        content.hash
     )]
     Full {
-        /// The closure.
-        closure: Closure,
+        /// The content.
+        content: HashAndFormat,
         /// The bytes the fetch writes.
         needed: u64,
         /// The bytes free on the disk.
         available: u64,
     },
     /// The free space of the blob store's disk failed to read.
-    #[cfg(feature = "server")]
     #[error("reading the free space of {}", path.display())]
     Disk {
         /// The blob store's directory.
-        path: std::path::PathBuf,
+        path: PathBuf,
         /// What the operating system refused.
         source: std::io::Error,
     },

@@ -1,28 +1,24 @@
-//! object: closures in the object store, each one iroh-blobs hash sequence.
+//! object: a blob store over iroh-blobs, the durable place for a cluster's binary data.
 //!
-//! A [`Closure`] is the hash of a hash sequence whose first blob is the closure's metadata, what
-//! the store records of each of its paths: the store path, its NAR's hash and size, and the paths
-//! it refers to, each path after the paths it refers to. One NAR blob per path follows, in the
-//! same order. BLAKE3 verifies every blob against the closure's hash as it streams, so a closure's
-//! hash, named in a record, pins every byte of the store path it closes over: a system, or a
-//! system's derivation.
+//! [`Store`] is one iroh-blobs store, on disk or in memory, served as an iroh protocol handler on
+//! [`ALPN`]. It dereferences to [`iroh_blobs::api::Store`], so a consumer adds bytes, a stream or
+//! a file, reads and exports a blob, and sets its own tags through iroh-blobs' API, and names
+//! content as iroh-blobs does: a [`Hash`](iroh_blobs::Hash) for a blob, a
+//! [`HashAndFormat`](iroh_blobs::HashAndFormat) for a hash sequence.
 //!
-//! [`Closure::install`] adds a closure to the store nix's daemon holds: each path the store lacks,
-//! from its NAR, streamed from a provider, in order, which the daemon holds to the NAR's hash and
-//! size.
+//! The store adds what a host needs beside that API. [`Store::fetch`] fetches content the store
+//! lacks from the first provider that serves it, refusing content the disk lacks room for.
+//! [`Store::tag`] holds exactly the content one consumer names under that consumer's prefix, so
+//! each consumer keeps its own content and the collector takes what no consumer holds.
+//! [`Store::observe`] returns once a peer holds content.
 //!
-//! Blobs move by pull alone. The `server` feature holds closures: [`server::Store`], on disk or in
-//! memory, adds a closure from nix's store, tags exactly the closures it is given,
-//! fetches the ones it lacks from their providers, refusing a closure the disk lacks room for,
-//! observes when a peer holds one, installs one from itself, and serves them as an iroh protocol
-//! handler, on [`ALPN`], refusing every push.
+//! Blobs move by pull alone: the store refuses every push. BLAKE3 verifies every blob as it
+//! streams. What a blob means is its consumer's: a nix closure's layout is the `closure` crate's.
 
-mod closure;
 mod error;
-#[cfg(feature = "server")]
-pub mod server;
+mod store;
 
-pub use closure::Closure;
 pub use error::{Error, Result};
-/// The ALPN closures are served on: iroh-blobs' own protocol.
+/// The ALPN the store is served on: iroh-blobs' own protocol.
 pub use iroh_blobs::ALPN;
+pub use store::Store;

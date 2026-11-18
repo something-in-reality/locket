@@ -1,0 +1,34 @@
+[package]
+name = "closure"
+version.workspace = true
+license.workspace = true
+edition.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+# The verified chunks of a NAR as a provider streams it.
+bao-tree.workspace = true
+bytes.workspace = true
+futures-util.workspace = true
+# The metadata blob's Format.
+identity.workspace = true
+iroh.workspace = true
+# The hash a closure is, its hash sequence, and the get requests an installation streams with.
+iroh-blobs.workspace = true
+# The store a closure is read from and installed into, through its daemon.
+nix.workspace = true
+# The blob store a closure is added to, fetched into and installed from.
+object.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["io-util"] }
+# A NAR as the stream iroh-blobs takes, and a verified blob as the reader the daemon takes.
+tokio-util.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+hex.workspace = true
+tempfile.workspace = true
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }

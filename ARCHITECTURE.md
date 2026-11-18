@@ -257,13 +257,23 @@ users        = ["dyl"]
 
 ## Closures and the blob store
 
-- A blob store is iroh-blobs. `object::server::Store` is the one store a host runs, on disk, and
-  the store a `belmont` process holds in memory while it publishes.
-- A closure is one hash sequence, `object::Closure`: a metadata blob holding each store path's
-  `nix::PathInfo`, references first, then one NAR blob per path. A declaration is published as
-  the closure of each host's derivation: the derivations and sources a builder builds that
-  system from. A system is published as the closure of its toplevel. Equal closures add
-  as equal hash sequences, and closures that share a path share its blob.
+- A blob store is iroh-blobs. `object::Store` is the one store a host runs, on disk, and the
+  store a `belmont` process holds in memory while it publishes. It holds blobs and hash
+  sequences and knows nothing of what they mean: it is the cluster's durable place for binary
+  data, a closure's and any other consumer's alike. It dereferences to iroh-blobs' own API, as
+  iroh-blobs' stores do, through which a consumer adds bytes, a stream or a file, reads and
+  exports a blob, and names content by iroh-blobs' hash. To that API `object` adds a fetch from
+  providers that the disk bounds, the tags of one consumer held exactly, and the wait for a peer
+  to hold content.
+- A closure is one consumer of the blob store, the `closure` crate, which holds what `object`
+  and `nix` each leave out: the layout and the installation. A closure is one hash sequence,
+  `closure::Closure`: a metadata blob holding each store path's `nix::PathInfo`, references
+  first, then one NAR blob per path. `Closure::add` adds one to a blob store from nix's store,
+  and `Closure::install` adds one to nix's store through the daemon. A record names a closure by
+  its hash. A declaration is published as the closure of each host's derivation: the derivations
+  and sources a builder builds that system from. A system is published as the closure of its
+  toplevel. Equal closures add as equal hash sequences, and closures that share a path share its
+  blob.
 - Blobs are pulled, never pushed: the store refuses a push request. A record's author provides
   each closure the record names until an object host holds it: `belmont apply` waits until one
   does, and a builder keeps what it built. A `Declaration` whose closure no store holds is
@@ -275,6 +285,10 @@ users        = ["dyl"]
   the closure of its successful `Deploy` for that declaration. A builder tags the closures of the
   derivations the newest declaration assigns it, and the closures of those `Deploy`s it
   appended. iroh-blobs' collector takes every blob no tag names.
+- Tags are per consumer. `Store::tag` holds exactly the content it is given under a prefix that
+  is its caller's own, and removes no tag outside it. The host's task that keeps closures tags
+  under `closure/`, so another consumer's content in the same store stays while that consumer
+  tags it.
 - The process shuts its blob store down with its router, on SIGTERM and when a task fails. A
   store that was not shut down says so as it opens, which reaches the `diagnostic` topic, and
   reports no more of a closure than its files hold, so the host fetches the rest again.
@@ -507,7 +521,8 @@ Each returns as its own designed addition, in this order of intent. Its research
 crates/identity/     seeds and ids, names, sealing, the credential, the persisted Format
 crates/nix/          store types, the daemon client, evaluation, nix's structured log
 crates/log/          the writer and the fold; `server`: the irpc service over fjall
-crates/object/       Closure; `server`: the blob store
+crates/object/       the blob store: blobs and hash sequences, fetched, tagged and served
+crates/closure/      Closure: a nix closure in the blob store, added from and installed into nix's store
 crates/protocol/     the records, the topology, admission, the decisions, the process's configuration
 crates/lock/         the declaration, the tree walk, resolutions, secrets; `darwin`: a darwin host
 crates/build/        Cluster, the host's configuration, evaluation, images and disks; `darwin`
@@ -517,9 +532,11 @@ bin/host/nixos/      belmont-nixos
 nix/                 the workspace's flake module, lib.compose, the NixOS modules
 ```
 
-- Dependencies point one way: `identity`, then `nix`, then `log` and `object`, then `protocol`,
-  then `lock`, then `build`, then `belmont`. `exec` and `belmont-nixos` depend on neither `lock`
-  nor `build`.
+- Dependencies point one way: `identity`, then `nix`, then `log` and `object`, then `closure`,
+  then `protocol`, then `lock`, then `build`, then `belmont`. `object` and `exec` depend on no
+  crate of the workspace, so `object` knows no nix and `nix` knows no iroh; `closure` is where
+  the two meet, below `protocol`, whose records name a closure, and outside `build`, which
+  `belmont-nixos` leaves out. `exec` and `belmont-nixos` depend on neither `lock` nor `build`.
 - A boundary to an external tool lives inside its only consumer: nix's daemon and command inside
   `nix`, sealing inside `identity`.
 - The flake has one module, which builds the workspace with crane: the packages `belmont` and

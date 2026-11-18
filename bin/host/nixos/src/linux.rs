@@ -23,7 +23,7 @@ use iroh::endpoint::presets;
 use iroh::protocol::Router;
 use log::Log;
 use log::server::Server;
-use object::server::Store;
+use object::Store;
 use protocol::admission::{self, Admission};
 use protocol::process::Process;
 use protocol::{Declaration, Deploys, Role, Statuses};
