@@ -351,6 +351,7 @@ dependencies = [
  "nix",
  "object",
  "protocol",
+ "provision",
  "rustix",
  "tempfile",
  "tokio",
@@ -2654,6 +2655,7 @@ dependencies = [
  "nix",
  "proptest",
  "protocol",
+ "provision",
  "serde",
  "strum",
  "tempfile",
@@ -3717,6 +3719,7 @@ dependencies = [
 name = "provision"
 version = "0.54.0"
 dependencies = [
+ "async-trait",
  "blake3",
  "data-encoding",
  "flate2",
