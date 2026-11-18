@@ -8,7 +8,7 @@ members = [
 
 [workspace.package]
 edition = "2024"
-version = "0.57.0"
+version = "0.58.0"
 license = "MIT OR Apache-2.0"
 
 # The name crane gives the virtual workspace's builds, the dependency-only build among them.
@@ -40,6 +40,7 @@ log = { path = "crates/log" }
 nix = { path = "crates/nix" }
 object = { path = "crates/object" }
 protocol = { path = "crates/protocol" }
+provision = { path = "crates/provision" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # `SerializeDisplay` and `DeserializeFromStr`: serde through a type's own `Display` and `FromStr`.

@@ -82,6 +82,8 @@ pub(crate) struct Declared {
     pub(crate) settings: Vec<RootName>,
     #[serde(default)]
     pub(crate) users: Vec<UserName>,
+    /// The machine a provider runs for the host, a NixOS host's alone.
+    pub(crate) instance: Option<provision::Instance>,
 }
 
 /// One directory a host imports: the root that names it, its name, and the users that carry its

@@ -1,0 +1,93 @@
+//! provision: the provider changes a cluster's hosts imply, made by `belmont apply`.
+//!
+//! A provider account is one file and one sealed token under
+//! `clusters/<cluster>/providers/<provider>/`. A host's `instance` table derives its resources:
+//! the instance, and with `hostname`, a static address, a firewall rule that passes all ingress to
+//! the instance, and an `A` record in the declared zone the name ends in.
+//!
+//! [`Declaration`] holds the accounts and each host's [`Instance`], with every token sealed.
+//! [`Declaration::open`] opens the tokens under the root seed into [`Accounts`], whose
+//! [`Accounts::read`] lists each kind the accounts hold. [`plan`] decides each resource's
+//! [`Change`] from what is declared, what the cluster owns (the fold of [`Provision`] records,
+//! [`Provisions`]) and what the providers hold. [`Accounts::pass`] makes the changes as steps in
+//! one order, appending a [`Provision`] before each call and again with its outcome, and stops at
+//! the first change that fails.
+//!
+//! # Examples
+//!
+//! The plan of a declaration against an empty fold and accounts that hold nothing:
+//!
+//! ```
+//! use std::collections::BTreeMap;
+//!
+//! use identity::{Root, Seed};
+//! use provision::{Change, Declaration, Held, Provider, Provisions, Source};
+//!
+//! let cluster = Seed::<Root>::generate().child(&"012".parse()?).id();
+//! let instance = toml::from_str(
+//!     "google = { machine-type = \"e2-micro\", zone = \"us-west1-b\", boot-disk-size = 30 }",
+//! )?;
+//! let declaration = Declaration::new(
+//!     &"012".parse()?,
+//!     cluster,
+//!     [Source { provider: "google", account: "012", text: "project = \"belmont-012\"", token: None }],
+//!     BTreeMap::from([("cloud".parse()?, instance)]),
+//! )?;
+//! let held = Held::from([((Provider::Google, "012".parse()?), Ok(Vec::new()))]);
+//! let declared = declaration.declared(&Provisions::default(), &held, &Default::default())?;
+//! let plan = provision::plan(&declared, &Provisions::default(), &held);
+//! assert_eq!(plan.len(), 1);
+//! assert_eq!(plan[0].resource.to_string(), "google/012/instance/belmont-012-cloud");
+//! assert!(matches!(plan[0].change, Change::Create { .. }));
+//! # Ok::<(), Box<dyn std::error::Error>>(())
+//! ```
+
+pub mod cloudflare;
+mod declaration;
+mod error;
+pub mod google;
+mod http;
+mod pass;
+mod plan;
+mod record;
+
+use std::fmt;
+
+use identity::Id;
+
+pub use declaration::{Declaration, Declared, Instance, Source};
+pub use error::{Error, Result};
+pub use pass::{Accounts, Answers, Event, Passed, Removal, Settle};
+pub use plan::{Change, Entry, Fields, Held, Listed, Value, plan};
+pub use record::{Action, Kind, Outcome, Provider, Provision, Provisions, Resource, State};
+
+/// The cluster's id as belmont writes it on what it creates: lower-case base32 of its 32 bytes,
+/// 52 characters, which a Compute Engine label value holds.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Mark(String);
+
+impl Mark {
+    /// The label key of the mark on a Compute Engine instance, image or bucket.
+    pub(crate) const LABEL: &'static str = "belmont-cluster";
+
+    /// Returns the mark of the cluster `id`.
+    pub(crate) fn new(id: Id<identity::Cluster>) -> Mark {
+        Mark(
+            data_encoding::BASE32_NOPAD
+                .encode(id.as_bytes())
+                .to_lowercase(),
+        )
+    }
+
+    /// Returns the label value.
+    pub(crate) fn label(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Display for Mark {
+    /// Writes the description or comment that marks a resource: `belmont <id>`.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "belmont {}", self.0)
+    }
+}

@@ -57,6 +57,12 @@ impl<L: Level> Id<L> {
             level: PhantomData,
         }
     }
+
+    /// Returns the 32 bytes of the ed25519 public key.
+    #[must_use]
+    pub fn as_bytes(&self) -> &[u8; 32] {
+        self.endpoint_id.as_bytes()
+    }
 }
 
 impl Id<Cluster> {

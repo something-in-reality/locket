@@ -26,6 +26,9 @@ pub enum Error {
         /// Where the grammar was left.
         source: toml::de::Error,
     },
+    /// A provider account, or a host's instance, breaks its grammar or its relations.
+    #[error(transparent)]
+    Provision(#[from] provision::Error),
     /// The text breaks the grammar's spelling of a value.
     #[error("expected {expected}, found `{found}`")]
     Value {

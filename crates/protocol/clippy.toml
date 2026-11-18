@@ -2,6 +2,7 @@
 # the crate's own: a decision reads time from records alone, so a recorded log replays to the
 # same decisions.
 disallowed-methods = [
+  { path = "provision::Declaration::open", allow-invalid = true, reason = "only `belmont apply` opens a provider's token; see clippy.toml" },
   { path = "std::process::Command::new", reason = "a process is spawned by the one owner of its tool; see clippy.toml" },
   { path = "tokio::process::Command::new", reason = "a process is spawned by the one owner of its tool; see clippy.toml" },
   { path = "jiff::Timestamp::now", reason = "protocol reads time from records alone" },

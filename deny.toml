@@ -2,8 +2,9 @@
 # it directly, and a dependency from any other crate fails `cargo deny check bans`, which
 # `nix flake check` runs. A new edge is added here when ARCHITECTURE.md's order permits it.
 #
-# The order is `identity`, then `nix`, then `log` and `object`, then `closure`, then `protocol`,
-# then `lock`, then `build`, then `belmont`. `object` and `exec` depend on no crate of the
+# The order is `identity`, then `nix`, then `log` and `object`, then `closure`, then `protocol`
+# and `provision`, then `lock`, then `build`, then `belmont`. `provision` depends on `identity`
+# and `log` alone, and only `lock` and `belmont` depend on it. `object` and `exec` depend on no crate of the
 # workspace, so neither is named among another crate's dependents, and `belmont-nixos` is absent
 # from `lock`'s and `build`'s: a running host reads no declaration. A crate whose tests enable a
 # feature of its own names itself.
@@ -15,12 +16,13 @@ all-features = true
 [bans]
 multiple-versions = "allow"
 deny = [
-  { crate = "identity", wrappers = ["log", "closure", "protocol", "lock", "build", "belmont", "belmont-nixos"] },
+  { crate = "identity", wrappers = ["log", "closure", "protocol", "provision", "lock", "build", "belmont", "belmont-nixos"] },
   { crate = "nix@>=0.54", wrappers = ["closure", "protocol", "lock", "build", "belmont", "belmont-nixos"] },
-  { crate = "log@>=0.54", wrappers = ["log", "protocol", "belmont", "belmont-nixos"] },
+  { crate = "log@>=0.54", wrappers = ["log", "protocol", "provision", "belmont", "belmont-nixos"] },
   { crate = "object", wrappers = ["closure", "belmont", "belmont-nixos"] },
   { crate = "closure", wrappers = ["protocol", "belmont", "belmont-nixos"] },
   { crate = "protocol", wrappers = ["lock", "build", "belmont", "belmont-nixos"] },
+  { crate = "provision", wrappers = ["lock", "belmont"] },
   { crate = "lock", wrappers = ["build", "belmont"] },
   { crate = "build", wrappers = ["belmont"] },
   { crate = "exec", wrappers = ["exec", "belmont", "belmont-nixos"] },

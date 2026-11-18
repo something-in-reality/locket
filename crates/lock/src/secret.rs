@@ -7,19 +7,23 @@ use std::fmt;
 use std::path::{Component, Path};
 use std::str::FromStr;
 
-use identity::{Root, Sealed, Seed, UserName};
+use identity::{Name, Root, Sealed, Seed, UserName};
 use nix::FileSystemObject;
 use zeroize::Zeroizing;
 
 use crate::error::{Error, Result};
+use crate::manifest::CLUSTERS;
 use crate::tree::{self, RootName, Tree};
 
 /// The suffix that marks a sealed source, which comes off its destination.
 pub(crate) const SUFFIX: &str = ".secret";
 
 /// The grammar of a secret's source, as a refusal names it.
-const GRAMMAR: &str =
-    "a sealed managed file, `<features|settings|users>/<name>/…/<home|root>/…/<file>.secret`";
+const GRAMMAR: &str = "a sealed managed file, `<features|settings|users>/<name>/…/<home|root>/…/<file>.secret`, \
+     or a provider account's token, `clusters/<cluster>/providers/<provider>/<account>.secret`";
+
+/// The directory of a cluster's provider accounts, within the cluster's.
+pub(crate) const PROVIDERS: &str = "providers";
 
 /// Returns the name a sealed file's destination takes: `name` less `.secret`, when `name` ends in
 /// `.secret` after at least one character.
@@ -28,11 +32,14 @@ pub(crate) fn sealed_stem(name: &str) -> Option<&str> {
 }
 
 /// A secret: the infra-relative path of a sealed file in a `home/` or `root/` tree,
-/// `<features|settings|users>/<name>/…/<home|root>/…/<file>.secret`.
+/// `<features|settings|users>/<name>/…/<home|root>/…/<file>.secret`, or of a provider account's
+/// token, `clusters/<cluster>/providers/<provider>/<account>.secret`.
 ///
-/// `TryFrom<&Path>` and `FromStr` parse the path: plain names joined by `/`, an import under one
-/// of the three roots with a `home/` or `root/` tree below it, and a file named with the `.secret`
-/// suffix. The file holds the secret sealed under the root with the path as associated data.
+/// `TryFrom<&Path>` and `FromStr` parse the path: plain names joined by `/`, and either an import
+/// under one of the three roots with a `home/` or `root/` tree below it, or a cluster's
+/// `providers/` directory with a provider's directory below it; and a file named with the
+/// `.secret` suffix. The file holds the secret sealed under the root with the path as associated
+/// data. A host reads the first kind; `belmont apply` alone opens the second.
 ///
 /// # Examples
 ///
@@ -123,6 +130,15 @@ impl TryFrom<&Path> for Secret {
             })
             .collect::<Option<Vec<&str>>>()
             .ok_or_else(refused)?;
+        if let [CLUSTERS, cluster, PROVIDERS, provider, file] = names.as_slice() {
+            let named = [cluster, provider]
+                .iter()
+                .all(|name| name.parse::<Name>().is_ok());
+            return match sealed_stem(file).map(str::parse::<Name>) {
+                Some(Ok(_)) if named => Ok(Secret(names.join("/"))),
+                _ => Err(refused()),
+            };
+        }
         let [top, import, below @ .., file] = names.as_slice() else {
             return Err(refused());
         };
@@ -168,6 +184,7 @@ mod tests {
             "settings/base/root/var/lib/token.secret",
             "features/shell/zsh/home/.netrc.secret",
             "users/_build/home/key.secret",
+            "clusters/012/providers/google/012.secret",
         ] {
             let secret: Secret = source.parse().expect(source);
             assert_eq!(secret.to_string(), source);
@@ -183,6 +200,10 @@ mod tests {
             "users/dyl/home/../home/.netrc.secret",
             "./users/dyl/home/.netrc.secret",
             "clusters/dev/root/token.secret",
+            "clusters/dev/providers/google/012.toml",
+            "clusters/dev/providers/Google/012.secret",
+            "clusters/dev/providers/google/a/012.secret",
+            "clusters/dev/accounts/google/012.secret",
         ] {
             let refusal = source.parse::<Secret>().expect_err(source);
             assert!(

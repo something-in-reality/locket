@@ -1,6 +1,5 @@
 # Exports no other crate's live code names, each public for the reason its rustdoc states.
 # nix/exports.py fails on an export of no other crate's that this file lacks.
-build::Image
 exec::Session
 identity::Format::decode_previous
 identity::Parent::Child
@@ -10,3 +9,26 @@ nix::Output::from_out_path
 nix::PathInfo.nar_size
 nix::PathInfo.references
 nix::Tree::nar_hash
+protocol::admission::SIGNED
+# provision, merged from stage M with these exports; each is to be narrowed by the compiler or
+# given its reason in rustdoc.
+provision::cloudflare::Kind
+provision::google::Kind
+provision::google::Instance.machine_type
+provision::google::Instance.zone
+provision::google::Instance.boot_disk_size
+provision::google::Instance.hostname
+provision::Declared.fields
+provision::Passed
+provision::Fields
+provision::Held
+provision::Listed
+provision::Listed.kind
+provision::Listed.fields
+provision::Listed.marked
+provision::Action
+provision::Kind
+provision::Provider
+provision::Provision.action
+provision::Resource
+provision::Resource.kind
