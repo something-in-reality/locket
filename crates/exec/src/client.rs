@@ -194,8 +194,8 @@ impl Client {
             .await
             .map_err(ConnectError::from)?;
         let connection = connecting.await.map_err(ConnectError::from)?;
-        let remote = irpc_iroh::IrohRemoteConnection::new(connection.clone());
-        Ok((connection, irpc::Client::boxed(remote)))
+        let client = irpc::Client::boxed(connection.clone());
+        Ok((connection, client))
     }
 }
 

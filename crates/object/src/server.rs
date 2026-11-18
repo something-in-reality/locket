@@ -22,6 +22,7 @@ use iroh_blobs::api::{Tag, TempTag};
 use iroh_blobs::get::request::get_hash_seq_and_sizes;
 use iroh_blobs::hashseq::HashSeq;
 use iroh_blobs::protocol::ObserveRequest;
+use iroh_blobs::provider::events::{EventMask, EventSender, ObserveMode};
 use iroh_blobs::store::GcConfig;
 use iroh_blobs::store::fs::FsStore;
 use iroh_blobs::store::fs::options::Options;
@@ -42,6 +43,13 @@ const TAG: &str = "closure/";
 
 /// The length of the pipe a NAR crosses from the daemon into the store.
 const PIPE: usize = 64 * 1024;
+
+/// The requests the store serves: iroh-blobs' defaults, which refuse a push, and observe requests,
+/// which [`Store::observe`] makes of a peer. Every mode sends no event.
+const EVENTS: EventMask = EventMask {
+    observe: ObserveMode::None,
+    ..EventMask::DEFAULT
+};
 
 /// The longest hash sequence the store reads the sizes of: 32 bytes for each of a million paths.
 const SEQUENCE: u64 = 32 << 20;
@@ -148,8 +156,10 @@ impl Store {
 
     /// Returns the store over `blobs`.
     fn new(blobs: &iroh_blobs::api::Store, dir: Option<PathBuf>) -> Store {
+        // EVENTS sends no event, so the handler's receiver is dropped.
+        let (events, _) = EventSender::channel(1, EVENTS);
         Store {
-            protocol: BlobsProtocol::new(blobs, None),
+            protocol: BlobsProtocol::new(blobs, Some(events)),
             dir,
         }
     }
@@ -278,7 +288,7 @@ impl Store {
         let fetch = |source| Error::Fetch {
             closure,
             provider,
-            source,
+            source: Box::new(source),
         };
         let (sequence, sizes) =
             get_hash_seq_and_sizes(&connection, &closure.into(), SEQUENCE, None)

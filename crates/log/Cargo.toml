@@ -18,7 +18,6 @@ getrandom = { workspace = true, optional = true }
 identity.workspace = true
 iroh.workspace = true
 irpc.workspace = true
-irpc-iroh.workspace = true
 jiff.workspace = true
 serde.workspace = true
 thiserror.workspace = true

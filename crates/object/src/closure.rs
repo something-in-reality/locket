@@ -196,7 +196,7 @@ impl Source for Provider {
             .map_err(|source| Error::Fetch {
                 closure: self.closure,
                 provider: self.provider,
-                source,
+                source: Box::new(source),
             })
     }
 

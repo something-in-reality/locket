@@ -44,7 +44,7 @@ serde_json = "1"
 serde_with = "3"
 # A string-valued enum's spellings, stated once on its variants.
 strum = { version = "0.28", features = ["derive"] }
-toml = "1.1.4"
+toml = "1.2.1"
 anyhow = "1"
 # ANSI styling stripped from text, without the terminal detection behind its defaults.
 anstream = { version = "1", default-features = false }
@@ -55,10 +55,10 @@ thiserror = "2"
 # source, which is what a refusal has to name.
 fs-err = "3"
 hex = "0.4"
-getrandom = "0.3"
+getrandom = "0.4"
 # `.gitignore` semantics over a directory walk: the infra directory as `belmont lock` reads it.
 ignore = "0.4"
-base64 = "0.22"
+base64 = "0.23"
 # The ESP's FAT filesystem, read and written in place. `chrono` off: every entry carries the DOS
 # epoch, so equal inputs write equal bytes.
 fatfs = { version = "0.3.6", default-features = false, features = ["std", "alloc"] }
@@ -83,22 +83,21 @@ cmac = { version = "0.8", features = ["zeroize"] }
 postcard = { version = "1", default-features = false }
 proptest = "1"
 tempfile = "3"
-iroh-base = { version = "1.0.0", features = ["key"] }
-iroh = "1.0.0"
+iroh-base = { version = "1.4.1", features = ["key"] }
+iroh = "1.4.1"
 # Peers on the local network, found over multicast DNS.
-iroh-mdns-address-lookup = "0.4"
+iroh-mdns-address-lookup = "0.6"
 # The object store: closures as hash sequences, verified as they stream. `fs-store` is the server's,
 # through object's `server` feature; `rpc` matches the irpc the log's protocol enables.
-iroh-blobs = { version = "0.104.1", default-features = false, features = ["rpc"] }
+iroh-blobs = { version = "0.105.0", default-features = false, features = ["rpc"] }
 # The verified chunks of a blob iroh-blobs streams, as its own get requests yield them.
 bao-tree = "0.17"
 # The log's protocol: typed requests and streams, in process or over an iroh connection.
-irpc = "0.17"
-irpc-iroh = "0.17"
+irpc = "1.0"
 # The log's store: one keyspace per topic, and a write batch synced once per group of appends.
 fjall = "3.1"
 # A record's time, the log's clock at append.
-jiff = { version = "0.2", features = ["serde"] }
+jiff = { version = "1.0", features = ["serde"] }
 # A service's events, to systemd's journal.
 tracing-journald = "0.3"
 # A service's readiness, to systemd.

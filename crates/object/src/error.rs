@@ -34,7 +34,7 @@ pub enum Error {
         /// The provider.
         provider: EndpointId,
         /// What the transfer refused.
-        source: GetError,
+        source: Box<GetError>,
     },
     /// A peer's observation of a closure's blob failed before the peer held it whole.
     #[error("observing closure {closure} on {provider}")]
