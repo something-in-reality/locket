@@ -218,6 +218,39 @@ fn failed_switch_returns_to_the_running_system() {
     );
 }
 
+// A failed switch whose failure cannot be recorded, as on a full disk, still activates the
+// system that was running and reloads the host process, and says what it could not record. The
+// trial stays as the switch recorded it before it activated the system.
+#[test]
+#[ignore = "needs this machine's nix daemon to set a profile"]
+fn unrecorded_failure_still_returns_to_the_running_system() {
+    let (host, old) = Host::new(Restart::Starts);
+    let state = host.path("state");
+    let new = host.system_exiting("new", &format!("chmod a-w {}\nexit 1", state.display()));
+    let output = host.switch(&new);
+    let writable = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+    fs_err::set_permissions(&state, writable).expect("a writable state directory");
+    assert!(!output.status.success(), "{output:?}");
+    assert_eq!(host.profiled(), old);
+    assert_eq!(
+        host.calls(),
+        [
+            "new test 0 trial",
+            "old test 0 trial",
+            "systemctl reload-or-restart belmont.service"
+        ]
+    );
+    let reason = host
+        .trial()
+        .expect("the trial")
+        .result
+        .expect_err("a failed switch");
+    assert_eq!(reason, "the switch did not complete");
+    let said = String::from_utf8_lossy(&output.stderr);
+    assert!(said.contains("recording the failure"), "{said}");
+    assert!(said.contains("-new/bin/switch-to-configuration"), "{said}");
+}
+
 // A switch the host process never confirms returns to the system that was running and records
 // that the system did not reach the log.
 #[test]

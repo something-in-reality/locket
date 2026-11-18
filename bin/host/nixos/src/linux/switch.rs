@@ -13,7 +13,8 @@
 //! records the failure in place of the trial, activates the system that was running by its store
 //! path, records the failure of that activation too when it fails, and reloads `belmont.service`,
 //! whose process appends the failure. The failure is recorded before the way back, whose
-//! activation may start the process that reads it. A reboot during a trial boots the system profile, which still
+//! activation may start the process that reads it, and a failure that cannot be recorded, as on
+//! a full disk, joins the switch's error while the way back runs all the same. A reboot during a trial boots the system profile, which still
 //! names the system that was running, and that process appends the failure as well.
 
 use std::io::Write as _;
@@ -95,13 +96,17 @@ impl Switch {
             return Ok(());
         };
         warn!(%system, error = format!("{error:#}"), "switching back");
-        record(&trial, &failed(&system, &format!("{error:#}")))?;
+        if let Err(unrecorded) = record(&trial, &failed(&system, &format!("{error:#}"))) {
+            error = error.context(format!("recording the failure failed: {unrecorded:#}"));
+        }
         if let Err(back) = activate(&running, "test").await {
             error = error.context(format!(
                 "switching back to {} failed: {back:#}",
                 running.display()
             ));
-            record(&trial, &failed(&system, &format!("{error:#}")))?;
+            if let Err(unrecorded) = record(&trial, &failed(&system, &format!("{error:#}"))) {
+                error = error.context(format!("recording the failure failed: {unrecorded:#}"));
+            }
         }
         if let Err(reload) = reload().await {
             warn!(error = format!("{reload:#}"), "reloading the host process");
