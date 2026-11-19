@@ -413,7 +413,10 @@ def observe_fetches() -> None:
         return remote("root@a", "systemctl show -P MainPID belmont").strip()
 
     process = pid()
-    events = "info,noq_proto=error,iroh::protocol=error,object=debug,iroh_util=debug"
+    events = (
+        "info,noq_proto=error,iroh::protocol=error,object=debug,"
+        "iroh_util::connection_pool=debug,belmont_nixos::linux::blobs=debug"
+    )
     drop_in = (
         "export PATH=/run/current-system/sw/bin; mkdir -p /run/systemd/system/belmont.service.d"
         f" && printf '[Service]\\nEnvironment=RUST_LOG={events}\\n'"
@@ -426,12 +429,12 @@ def observe_fetches() -> None:
 
 def fetches() -> str:
     """Returns what `a`'s journal holds of its fetches' providers and connections."""
-    return remote(
-        "root@a",
-        "journalctl -u belmont.service -o short-monotonic"
+    found = (
+        "journalctl --no-pager -u belmont.service -o short-monotonic"
         " | grep -E 'a provider failed|connect failed|no provider has served|fetching a tagged'"
-        " || true",
+        " || true"
     )
+    return remote("root@a", f"sh -c {shlex.quote(found)}")
 
 
 def publish() -> None:
