@@ -798,8 +798,9 @@ def quiet() -> None:
     warning and no error but the ones the checkpoints cause. Those are `b`'s from the checkpoints
     in which `b` tried a bad system, and `b`'s that its log has not answered from the checkpoints
     in which `a`, the log's host, restarted: a host says so once its log has been away for the
-    log's bound. `a`'s reboot is longer than the bound, so `b`'s diagnostics after it began hold
-    that warning and, after it, the `info` that the log answers again."""
+    log's bound. `a`'s process stops for longer than the bound in checkpoint 9, so `b`'s
+    diagnostics after it began hold that warning and, after it, the line at `info`, which
+    tracing-journald writes as `notice`, that the log answers again."""
 
     def within(spans: list[tuple[int, int]], offset: int) -> bool:
         return any(since < offset <= until for since, until in spans)
@@ -820,7 +821,7 @@ def quiet() -> None:
         if host == "b" and offset > away[0][0]:
             if lost_its_log and priority == "warning":
                 outage.append(("away", line))
-            elif priority == "info" and "the log at " in line and "answers again" in line:
+            elif priority == "notice" and "the log at " in line and "answers again" in line:
                 outage.append(("answers", line))
     assert not loud, "expected no warning or error but the checkpoints' own, found:\n" + "\n".join(
         loud
