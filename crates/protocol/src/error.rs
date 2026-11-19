@@ -30,7 +30,8 @@ pub enum Error {
     },
     /// The text is other than the name of a topic a topology states the writers of.
     #[error(
-        "expected a topic of 1 to {} bytes that is none of belmont's own records', found `{found}`",
+        "expected a topic of 1 to {} ASCII letters, digits, `_`, `-`, `.`, `#` and `$` that is none of \
+         belmont's own records', found `{found}`",
         log::MAX_TOPIC
     )]
     Topic {

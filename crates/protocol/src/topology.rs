@@ -160,8 +160,9 @@ impl Own {
 }
 
 /// The name of a topic beyond belmont's own records, whose writers a [`Topology`] states: 1 to
-/// [`log::MAX_TOPIC`] bytes, and none of `declaration`, `provision`, `deploy`, `status` and
-/// `diagnostic`, whose writers the roles and the cluster's key decide.
+/// [`log::MAX_TOPIC`] bytes, each a character the log's store names a keyspace in, which are
+/// ASCII letters and digits, `_`, `-`, `.`, `#` and `$`, and none of `declaration`, `provision`,
+/// `deploy`, `status` and `diagnostic`, whose writers the roles and the cluster's key decide.
 ///
 /// # Examples
 ///
@@ -170,7 +171,7 @@ impl Own {
 ///
 /// assert_eq!("notes".parse::<Topic>()?.to_string(), "notes");
 /// assert!("deploy".parse::<Topic>().is_err());
-/// assert!("".parse::<Topic>().is_err());
+/// assert!("notes/2026".parse::<Topic>().is_err());
 /// # Ok::<(), protocol::Error>(())
 /// ```
 #[derive(
@@ -185,10 +186,13 @@ impl FromStr for Topic {
     ///
     /// # Errors
     ///
-    /// [`Error::Topic`] for an empty name, one longer than [`log::MAX_TOPIC`] bytes, and the
-    /// topic of one of belmont's own records.
+    /// [`Error::Topic`] for an empty name, one longer than [`log::MAX_TOPIC`] bytes, one that
+    /// holds a character outside those of a keyspace's name, and the topic of one of belmont's
+    /// own records.
     fn from_str(text: &str) -> Result<Self> {
-        if text.is_empty() || text.len() > log::MAX_TOPIC || Own::of(text).is_some() {
+        let named = |byte: &u8| byte.is_ascii_alphanumeric() || b"_-.#$".contains(byte);
+        let bounded = (1..=log::MAX_TOPIC).contains(&text.len()) && text.bytes().all(|b| named(&b));
+        if !bounded || Own::of(text).is_some() {
             return Err(Error::Topic {
                 found: text.to_owned(),
             });
@@ -406,17 +410,19 @@ mod tests {
         assert!(refusal.to_string().contains("role `log`"), "{refusal}");
     }
 
-    // A topic is 1 to the log's longest topic in bytes and none of belmont's own records', so no
-    // topology states the writers of `deploy`.
+    // A topic is 1 to the log's longest topic in bytes, each a character fjall documents for a
+    // keyspace's name, and none of belmont's own records', so no topology states the writers of
+    // `deploy` or a topic the log's store has no name for.
     #[test]
-    fn topic_is_within_the_logs_bound_and_none_of_belmonts_own() {
+    fn topic_is_a_keyspace_name_within_the_logs_bound_and_none_of_belmonts_own() {
         let longest = "m".repeat(log::MAX_TOPIC);
-        for text in ["notes", "home/user", longest.as_str()] {
+        for text in ["notes", "Home.user_1-a#b$c", longest.as_str()] {
             assert_eq!(text.parse::<Topic>().expect(text).to_string(), text);
         }
         let longer = "m".repeat(log::MAX_TOPIC + 1);
         let own = ["declaration", "provision", "deploy", "status", "diagnostic"];
-        for text in own.into_iter().chain(["", longer.as_str()]) {
+        let unnamed = ["home/user", "a b", "n\u{f6}tes", "a\nb", "a:b", "*"];
+        for text in own.into_iter().chain(unnamed).chain(["", longer.as_str()]) {
             let refusal = text.parse::<Topic>().expect_err(text);
             assert!(
                 matches!(&refusal, Error::Topic { found } if found == text),
