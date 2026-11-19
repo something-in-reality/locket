@@ -255,6 +255,13 @@ users        = ["dyl"]
   - `Derivation::build` realises the `T` through the daemon, building it unless the store holds
     it, and roots it at its out-link.
   - `Image::stamp` copies the image with the host's credential in its ESP.
+  - A `System` comes from its derivation alone: `Derivation::build` returns the one it built,
+    `System::from(&Derivation<System>)` the one a record's derivation names, and
+    `System::from_link` the one a link names, as `/run/current-system` names the system the
+    machine runs. `Output::from_derivation` takes the derivation nix built, and
+    `Derivation::new` is `nix`'s own; a test makes either through `nix::test_utils`, behind the
+    `test-utils` feature. serde reads both from a record, so the chain holds in a process and
+    each record is trusted as its author wrote it.
 - A declaration is evaluated once, by the `belmont` that applies it: `belmont apply` evaluates each
   host's system to its derivation, which writes the derivation and every derivation and source
   it is built from into the local nix store. A builder evaluates nothing: it installs a host's
@@ -843,15 +850,17 @@ tests/cluster/       the cluster test's infra directory and its hosts' configura
   used as they are. Standard traits (`FromStr`, `Display`, `From`, `TryFrom`, `Stream`) over
   bespoke methods. Modules export a few deep types, with types only where they carry a guarantee.
 - **Interfaces.** One way to do each thing. An exported item has more than one caller or a
-  stated reason; a concept has one type and one name. `nix flake check` holds both checks of
-  the types: each crate's `tests/ui` holds the illegal states its types refuse, a program each
-  that `trybuild` compiles and that fails with the compiler's message in the `.stderr` beside it,
-  so a change that makes one compile fails the gate; and `exports`, which walks rustdoc's JSON of
-  each library crate and fails on an export whose name appears in no other crate's live code,
-  unless `nix/exports.allowed` lists it with the reason its rustdoc states. It matches names as
-  text, so an export with a common name passes whether or not another crate calls it. The `.stderr` files are the
-  pinned toolchain's messages: a toolchain bump rewrites them with `TRYBUILD=overwrite` and each
-  diff is read, as a golden test's.
+  stated reason; a concept has one type and one name. Encoding is `Format::encode` and
+  `Format::decode`, parsing is `FromStr`, and a key's raw bytes are `as_bytes`, as iroh's are.
+  `nix flake check` holds both checks of the types: each crate's `tests/ui` holds the illegal
+  states its types refuse, a program each that `trybuild` compiles and that fails with the
+  compiler's message in the `.stderr` beside it, so a change that makes one compile fails the
+  gate; and `exports`, on Linux, which walks rustdoc's JSON of each library crate, finds each
+  export's symbol in rust-analyzer's SCIP index of the workspace, and fails on an export that no
+  other crate's live code references, implements, names in a used export's signature or holds as
+  a used record's data, unless `nix/exports.allowed` lists it with the reason its rustdoc
+  states. The `.stderr` files are the pinned toolchain's messages: a toolchain bump rewrites
+  them with `TRYBUILD=overwrite` and each diff is read, as a golden test's.
 - **Dependencies.** belmont mirrors its dependencies' primitives: the log's service, the blob
   store, admission and exec are iroh protocol handlers, and the daemon client names nix's own
   operations.
@@ -934,4 +943,42 @@ tests/cluster/       the cluster test's infra directory and its hosts' configura
 - **Prose.** Comments state what code does, in concise technical English, and are rewritten when
   the code changes. No history, alternatives, negation-defined terms or em-dashes.
 - **Versions.** Conventional commits; one workspace semver (pre-1.0: a breaking change bumps the
-  minor version).
+  minor version). 0.59 and 0.60 are one break: 0.59.0 changed every cluster's and host's id, so
+  every host is imaged again across it, and a format 0.60 changes reads no version before it.
+  The rule that a belmont reads its version and the one before holds from the first real
+  machine.
+- **The fourteen tests.** The owner's tests of the design, each kept by a check in the gate
+  where one can be:
+  1. *A lower crate serves a consumer it was not written for*: `object`'s `tests/store.rs`,
+     `exec`'s `tests/exec.rs` between bare endpoints, and `log`'s `tests/log.rs`, whose topic
+     `note` is defined outside `protocol`.
+  2. *Dependencies point one way*: `deny.toml`'s order, which `cargo deny check bans` holds.
+  3. *A running host reads no declaration*: `deny.toml`, under which `belmont-nixos` links
+     neither `lock` nor `build`.
+  4. *An external tool has one owner*: the spawn lint, `disallowed-methods` in `clippy.toml`,
+     and the clippy check's test that each crate's `clippy.toml` restates the root's rules.
+  5. *One way to do each thing*: the export gate and the compile-fail cases hold parts; the
+     rest is review.
+  6. *Deep modules*: the export gate, `nix/exports.py` with `nix/exports.allowed`.
+  7. *A crate is explained without its neighbour*: each crate's `lib.rs` rustdoc, read on
+     change; no check is mechanical.
+  8. *Illegal states do not compile*: the compile-fail cases in `crates/*/tests/ui`.
+  9. *Standard shapes*: `clippy::all`'s `should_implement_trait`, and `identity`'s
+     `parse_and_try_from_agree`.
+  10. *Derived, not stored*: the cluster test's wipe checkpoint (`wipe` in
+      `nix/tests/cluster.py`) and the builder's
+      `out_links_are_those_of_the_hosts_the_newest_declaration_assigns`.
+  11. *Decisions are pure*: `protocol`'s replayed log, `tests/replay.rs`, and
+      `crates/protocol/clippy.toml`, which refuses a clock read.
+  12. *Failures are records*: the tests "Checks" names above, and the cluster test's end
+      assertion, `quiet`, which holds `b` to name its log away and answering again.
+  13. *A part can be deleted*: `deny.toml`, under which `object` and `exec` depend on no crate
+      of the workspace.
+  14. *The system fits on one page*: the code map above, read on change.
+
+  Four exceptions are decisions. A host runs `nix-env` to set its profile, as `nixos-rebuild`
+  does, and no other nix command, since the profile is nix's to write. The journal's cursor and
+  a switch's trial are facts about this machine that no record states, and so are stored. A
+  credential is trusted as read, as an SSH host key is, since whoever can write a host's ESP
+  holds that host. Who writes a topic is decided when an append arrives, by the log's
+  `Admission`, since authorship is the connection the append arrives on.
