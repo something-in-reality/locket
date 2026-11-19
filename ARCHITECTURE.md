@@ -360,7 +360,10 @@ users        = ["dyl"]
   blob.
 - Blobs are pulled, never pushed: the store refuses a push request. A record's author provides
   each closure the record names until an object host holds it: `belmont apply` waits until one
-  does, and a builder keeps what it built. A `Declaration` whose closure no store holds is
+  does, for 300 s, and a builder keeps what it built. A fetch that no provider sends any of, as
+  one from an author not yet reached through its relay, is `object::Error::Unserved`: the host's
+  tags task tries it again on its backoff and logs it at `debug` for those 300 s, and only then
+  counts the fetch failed and warns of it, once. A `Declaration` whose closure no store holds is
   superseded by the next `apply`.
 - A store tags a closure before it fetches it, and fetches from the cluster's other stores and
   from the author of the record that names it. BLAKE3 verifies every blob as it streams.

@@ -25,6 +25,13 @@ impl Default for Backoff {
 }
 
 impl Backoff {
+    /// Waits the backoff's next delay before the reconcile after one that waits on a peer, which
+    /// is no failure and logs nothing.
+    pub(crate) async fn wait(&mut self) {
+        let wait = self.0.next().expect("the backoff has no limit");
+        tokio::time::sleep(wait).await;
+    }
+
     /// Returns once the reconcile after one that returned `reconciled` is due: after `changed` for
     /// a reconcile that succeeded, which resets the backoff, and after the backoff's next wait for
     /// one that failed. `task` names the task in the journal.

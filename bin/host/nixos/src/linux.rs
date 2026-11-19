@@ -242,10 +242,7 @@ async fn serve(config: &Path, secrets: &Path, sessions: PathBuf) -> Result<()> {
             hangups,
         ));
         if let Some(store) = &store {
-            let tags = blobs::Tags {
-                store: store.clone(),
-                host,
-            };
+            let tags = blobs::Tags::new(store.clone(), host);
             tasks.spawn(tags.run(declarations.clone(), deploys.clone()));
         }
         if let Some(store) = &store
