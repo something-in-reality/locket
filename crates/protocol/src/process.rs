@@ -224,7 +224,7 @@ mod tests {
             .child(&"dev-3".parse().expect("a name"));
         let associated_data = ["token.secret".to_owned(), "/var/lib/token".to_owned()];
         let process = Process {
-            users: vec![UserName::try_from("dyl".to_owned()).expect("a user name")],
+            users: vec!["dyl".parse::<UserName>().expect("a user name")],
             files: vec![File {
                 destination: path("/var/lib/token"),
                 owner: "root".to_owned(),

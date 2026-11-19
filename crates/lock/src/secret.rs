@@ -143,7 +143,7 @@ impl TryFrom<&Path> for Secret {
             return Err(refused());
         };
         let named = match top.parse::<tree::Root>().map_err(|_| refused())? {
-            tree::Root::Users => UserName::try_from((*import).to_owned()).is_ok(),
+            tree::Root::Users => import.parse::<UserName>().is_ok(),
             tree::Root::Features | tree::Root::Settings => {
                 RootName::try_from((*import).to_owned()).is_ok()
             }
