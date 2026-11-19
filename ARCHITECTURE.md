@@ -180,8 +180,8 @@ users        = ["dyl"]
   each role's cardinality and the types hold it: `log` names one host, `object` names a set, and
   `builder` names an ordered list, each naming a host once. `protocol::Roles::new`,
   `Topology::new` and `Declaration::new` are the one constructor of each, which serde reads
-  through: a role names a host of the topology, and a build is of a host of the topology by a
-  builder its roles name. That a darwin host holds no role is `lock`'s to hold, since the
+  through: a role and a topic's writers name hosts of the topology, and a build is of a host of
+  the topology by a builder its roles name. That a darwin host holds no role is `lock`'s to hold, since the
   topology knows no class: `Manifest::lock` refuses a role naming a darwin host.
 - `[cluster] nixpkgs` is the flake reference of the nixpkgs every host builds from, and
   `[cluster] nix-darwin` that of the nix-darwin that composes the darwin hosts, pinned alike. A
@@ -447,14 +447,23 @@ pub struct Record<T> {
 
 | Record | Topic | Writers | Holds |
 |---|---|---|---|
-| `Declaration` | `declaration` | a `belmont` process the cluster's key signed | `topology`, and by each host's id its `Build`: `derivation` (its `.drv` and the system it builds), `closure`, `builder` (its id) |
+| `Declaration` | `declaration` | a `belmont` process the cluster's key signed | `topology` (the hosts, the roles and the writers of other topics), and by each host's id its `Build`: `derivation` (its `.drv` and the system it builds), `closure`, `builder` (its id) |
 | `Deploy` | `deploy` | the builders | `host`, `declaration`, `result`: the system's `closure`, or the error |
 | `Status` | `status` | every host | `system`, `result`, `belmont` |
 | `Diagnostic` | `diagnostic` | every host | a journal entry: its unit, priority, time and message |
 | `Provision` | `provision` | a `belmont` process the cluster's key signed | `resource` (account, kind, name), `action`, `outcome`: none while the provider is asked, then done with its id, refused, or unknown |
 
-- A `Declaration` names the topology (each host's name and id, and the hosts of each role) and,
-  for each host, its derivation, the system that derivation builds, the derivation's closure,
+- A topic beyond these five is written by the hosts the newest `Declaration` states for it.
+  The topology holds, for each `protocol::Topic`, the set of hosts that write it, as it holds
+  the hosts of each role, and `lock` fills it from each feature of the declaration that owns a
+  topic; no feature states one yet. A `Topic` is none of the five names, so no declaration
+  restates who writes belmont's own records, and a topic no topology states is written by no
+  one. A payload defined outside `protocol` is therefore written and folded through a host's
+  log with no change to `protocol` and no new belmont on the hosts, which `protocol`'s
+  `topic_the_declaration_states_is_written_through_a_hosts_log` holds with a payload of its
+  own.
+- A `Declaration` names the topology (each host's name and id, the hosts of each role, and the
+  writers of each topic beyond the records') and, for each host, its derivation, the system that derivation builds, the derivation's closure,
   and the builder that builds it. A `Deploy` is a builder's report of one build: it names its
   declaration by its offset and the host, and holds the closure of the system that
   `Declaration` names for the host, or the error. A `Deploy` counts only from the builder its
@@ -484,8 +493,8 @@ pub struct Record<T> {
 - 0.59 and 0.60 are one break, and the rule holds from the first real machine. 0.59 changed
   every cluster's and host's id and its credential reads no version before it, so every host is
   imaged again across it, and no machine ran belmont before. The formats 0.60 changes move with
-  that break: a `Declaration` is version 3, whose builds are keyed by host ids, and no version 2
-  is kept beside it.
+  that break: a `Declaration` is version 3, whose builds are keyed by host ids and whose
+  topology states the writers of other topics, and no version 2 is kept beside it.
 - The rule holds for a host's own files that a switch crosses as it holds for records. A switch
   is started by the belmont that was running and confirmed by the belmont its target carries, so
   the trial the two share is a format of its own. Each belmont reads its version and the one
@@ -796,10 +805,8 @@ Each returns as its own designed addition, in this order of intent. Its research
 - Embedded hosts.
 - A user's home on the log: a fold of one topic, contents as blobs in the blob store.
 - Apps: WebAssembly components whose topics are typed by their own WIT, validated before they
-  deploy; `belmont new` writes one from a template.
-- A topic whose writers the declaration states: the topology carries each topic's writers and
-  admission reads them there, so a host's log takes a topic defined outside `protocol`. A log
-  of the consumer's own takes one already.
+  deploy; `belmont new` writes one from a template. A topic named at run time, which `log`'s
+  client, typed by `Payload::TOPIC`, has yet to take; and who reads a topic.
 - An object host that keeps another consumer's content: the declaration states the prefixes a
   store keeps, and the tags task removes every prefix no consumer claims, so a tag never
   outlives the consumer that set it.

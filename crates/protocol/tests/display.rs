@@ -37,6 +37,7 @@ fn declaration_names_each_hosts_system_and_builder() {
     let topology = Topology::new(
         BTreeMap::from([(name("server"), id(SERVER)), (name("dev-3"), id(DEV_3))]),
         roles,
+        BTreeMap::new(),
     )
     .expect("a topology");
     let build = |builder: Option<&str>| Build {

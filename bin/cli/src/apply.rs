@@ -1186,6 +1186,7 @@ mod tests {
                 .map(|(host, text)| (name(host), id(text)))
                 .collect(),
             protocol::Roles::new(name("a"), vec![name("a")], vec![name("a")]).expect("the roles"),
+            BTreeMap::new(),
         )
         .expect("a topology");
         Declaration::new(topology, builds).expect("a declaration")

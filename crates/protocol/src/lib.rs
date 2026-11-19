@@ -8,7 +8,9 @@
 //!   units. Each is a `log::Payload` on its own topic, encoded through `identity`'s `Format`, in
 //!   a module of its own that keeps the format's version before beside it once it has one.
 //! - The topology: the hosts and the [`Roles`] they hold, and what the roles decide: the hosts of
-//!   the cluster, the providers of blobs, and the writers of each topic.
+//!   the cluster, the providers of blobs, and the writers of each of these records' topics. The
+//!   writers of any other [`Topic`] are hosts the topology states, so a topic defined outside
+//!   this crate is written through a host's log with no change here.
 //! - Admission: one [`admission::Admission`] per host answers who reaches its endpoint and who
 //!   may do what there, from the newest `Declaration`'s topology and the processes whose
 //!   signature it holds; [`admission::Client`] is a `belmont` process's half.
@@ -61,7 +63,7 @@ pub use progress::{Failure, Progress};
 pub use relay::Relay;
 pub use semver::Version;
 pub use status::Status;
-pub use topology::{Role, Roles, Topology};
+pub use topology::{Role, Roles, Topic, Topology};
 
 /// Returns the version of this belmont: the workspace's, which every crate of a build shares, and
 /// which a host's process reports in its [`Status`].

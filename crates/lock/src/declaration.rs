@@ -8,7 +8,7 @@ use std::path::Path;
 use identity::{Credential, Id, Name, Names, RelayUrl, Root, Seed};
 use nix::{FileSystemObject, FlakeRef};
 use protocol::process::{File, RekeyedSecret};
-use protocol::{Role, Topology};
+use protocol::{Role, Topic, Topology};
 use zeroize::Zeroizing;
 
 use crate::darwin;
@@ -97,13 +97,15 @@ impl Declaration {
             .map(|(name, host)| (name.clone(), host.id))
             .collect();
         let providers = manifest.providers(lock.cluster)?;
+        // The topics the declaration's features own, each with the hosts that write it.
+        let topics = BTreeMap::<Topic, BTreeSet<Name>>::new();
         Ok(Declaration {
             providers,
             nixpkgs: lock.pins[&document.cluster.nixpkgs.to_string()].clone(),
             belmont: lock.pins[&document.cluster.belmont.to_string()].clone(),
             state_version: document.cluster.state_version.clone(),
             relay: lock.relay,
-            topology: Topology::new(ids, document.roles.clone())?,
+            topology: Topology::new(ids, document.roles.clone(), topics)?,
             name: manifest.name,
             id: lock.cluster,
             log: lock.log,

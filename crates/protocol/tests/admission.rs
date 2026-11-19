@@ -1,18 +1,20 @@
 //! Admission in process: a host's endpoint with its [`Admission`] hook and protocol, and clients
 //! on other endpoints, every endpoint on loopback with relays disabled.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::time::Duration;
 
-use identity::{Cluster, EndpointId, Host, Id, Root, SecretKey, Seed, Signature};
+use identity::{Cluster, EndpointId, Format, Host, Id, Root, SecretKey, Seed, Signature};
 use iroh::address_lookup::memory::MemoryLookup;
 use iroh::endpoint::{Builder, Connection, ConnectionError, presets};
 use iroh::protocol::{AcceptError, ProtocolHandler, Router};
 use iroh::{Endpoint, RelayMode};
-use log::{Offset, Payload as _, Record};
+use log::server::Server;
+use log::{Log, Offset, Payload, Record};
 use protocol::admission::{self, Admission, Client};
 use protocol::{Declaration, Deploy, Roles, Status, Topology};
+use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
 
 /// The ALPN of the test's protocol, which every admitted endpoint reaches.
@@ -151,18 +153,23 @@ fn clusters() -> (Seed<Cluster>, Seed<Cluster>) {
     )
 }
 
-/// Returns the newest declaration, naming `server` (the log, object host and builder) and `dev`.
-fn declaration(server: Id<Host>, dev: Id<Host>) -> Record<Declaration> {
+/// Returns the newest declaration, naming `server` (the log, object host and builder) and `dev`,
+/// and `topics` with the hosts that write each.
+fn declaration(server: Id<Host>, dev: Id<Host>, topics: &[(&str, &[&str])]) -> Record<Declaration> {
     let name = |text: &str| text.parse().expect("a name");
     let roles =
         Roles::new(name("server"), vec![name("server")], vec![name("server")]).expect("the roles");
     let hosts = BTreeMap::from([(name("server"), server), (name("dev"), dev)]);
+    let topics = topics.iter().map(|(topic, writers)| {
+        let writers: BTreeSet<_> = writers.iter().map(|writer| name(writer)).collect();
+        (topic.parse().expect("a topic"), writers)
+    });
     Record {
         offset: Offset::from(3),
         time: "2026-11-18T09:00:00Z".parse().expect("a time"),
         author: SecretKey::from_bytes(&[9; 32]).public(),
         payload: Declaration::new(
-            Topology::new(hosts, roles).expect("a topology"),
+            Topology::new(hosts, roles, topics.collect()).expect("a topology"),
             BTreeMap::new(),
         )
         .expect("a declaration"),
@@ -208,7 +215,7 @@ async fn hosts_are_admitted_by_the_declaration_and_processes_by_signature() {
         assert!(!admission.writes(&process, topic), "{topic}");
     }
 
-    let (_fold, declarations) = watch::channel(Some(declaration(server, dev)));
+    let (_fold, declarations) = watch::channel(Some(declaration(server, dev, &[])));
     admission.set_declarations(declarations);
     assert!(reaches(&dev_endpoint, host).await, "a declared host");
     assert!(!reaches(&stranger, host).await, "an undeclared endpoint");
@@ -381,5 +388,100 @@ async fn client_admits_its_declared_hosts() {
     let process = client.endpoint().id();
     assert!(reaches(&declared, process).await, "a declared host");
     assert!(!reaches(&stranger, process).await, "an undeclared endpoint");
+    router.shutdown().await.expect("the router stops");
+}
+
+/// A payload this test defines, on a topic of its own: a model, by its name and its blob's hash.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct Model {
+    name: String,
+    blob: [u8; 32],
+}
+
+impl Format for Model {
+    const NAME: &'static str = "a model";
+}
+
+impl Payload for Model {
+    const TOPIC: &'static str = "model";
+}
+
+// The second consumer of a host's log: a topic `protocol` knows nothing of, with a payload this
+// test defines, is written and folded through the log a host serves under its admission once the
+// newest declaration states the topic's writers. The host it names writes it, any other host and
+// a topic no declaration states are refused, and a declaration that leaves the host out of the
+// topic's writers ends its appends.
+#[tokio::test(flavor = "multi_thread")]
+async fn topic_the_declaration_states_is_written_through_a_hosts_log() {
+    let (cluster, _) = clusters();
+    let lookup = MemoryLookup::new();
+    let (server_key, dev_key) = (
+        SecretKey::from_bytes(&[1; 32]),
+        SecretKey::from_bytes(&[2; 32]),
+    );
+    let (server, dev): (Id<Host>, Id<Host>) = (server_key.public().into(), dev_key.public().into());
+    let admission = Admission::new(cluster.id());
+    let (declared, declarations) = watch::channel(Some(declaration(server, dev, &[])));
+    admission.set_declarations(declarations);
+
+    let state = tempfile::tempdir().expect("a directory");
+    let writes = admission.clone();
+    let served = Server::open(state.path(), move |author: &EndpointId, topic: &str| {
+        writes.writes(author, topic)
+    })
+    .expect("a log");
+    let endpoint = builder(&lookup, LOOPBACK)
+        .secret_key(server_key)
+        .hooks(admission.clone())
+        .bind()
+        .await
+        .expect("the host's endpoint");
+    lookup.add_endpoint_info(endpoint.addr());
+    let host_log = served.client(&endpoint);
+    let router = Router::builder(endpoint)
+        .accept(admission::ALPN, admission.clone())
+        .accept(log::ALPN, served)
+        .spawn();
+
+    let dev_log = Log::new(self::endpoint(dev_key, &lookup).await, server);
+    let model = Model {
+        name: "weights".into(),
+        blob: [7; 32],
+    };
+    let mut writer = dev_log.writer::<Model>();
+    let refused = writer
+        .append(&model)
+        .await
+        .expect_err("a topic no declaration states");
+    assert!(matches!(refused, log::Error::Refused { .. }), "{refused}");
+
+    declared.send_replace(Some(declaration(server, dev, &[("model", &["dev"])])));
+    let offset = writer.append(&model).await.expect("a writer of the topic");
+    let refused = host_log.writer::<Model>().append(&model).await;
+    let refused = refused.expect_err("a host the topic's writers leave out");
+    assert!(matches!(refused, log::Error::Refused { .. }), "{refused}");
+    let folded = host_log
+        .fold(|models: &mut Vec<Record<Model>>, record| models.push(record))
+        .await
+        .expect("the fold");
+    let held: Vec<_> = folded
+        .borrow()
+        .iter()
+        .map(|record| (record.offset, record.author, record.payload.clone()))
+        .collect();
+    assert_eq!(held, [(offset, EndpointId::from(dev), model.clone())]);
+
+    declared.send_replace(Some(declaration(server, dev, &[("model", &["server"])])));
+    let refused = writer
+        .append(&model)
+        .await
+        .expect_err("a host left out of the writers");
+    assert!(matches!(refused, log::Error::Refused { .. }), "{refused}");
+    host_log
+        .writer::<Model>()
+        .append(&model)
+        .await
+        .expect("the topic's new writer");
+
     router.shutdown().await.expect("the router stops");
 }

@@ -470,6 +470,7 @@ mod tests {
                 vec![name("builder"), name("other")],
             )
             .expect("the roles"),
+            BTreeMap::new(),
         )
         .expect("a topology");
         let build = |host: Id<Host>, builder: Id<Host>| {
@@ -528,6 +529,7 @@ mod tests {
                 .map(|(text, id)| (name(text), id))
                 .collect(),
             Roles::new(name("builder"), Vec::new(), vec![name("builder")]).expect("the roles"),
+            BTreeMap::new(),
         )
         .expect("a topology");
         let path = |suffix: &str| -> StorePath {
@@ -615,6 +617,7 @@ mod tests {
                 .map(|(text, id)| (name(text), id))
                 .collect(),
             Roles::new(name("builder"), Vec::new(), vec![name("builder")]).expect("the roles"),
+            BTreeMap::new(),
         )
         .expect("a topology");
         let build = Build {
@@ -725,6 +728,7 @@ mod tests {
             .map(|(text, id)| (name(text), id))
             .collect(),
             Roles::new(name("builder"), Vec::new(), vec![name("builder")]).expect("the roles"),
+            BTreeMap::new(),
         )
         .expect("a topology");
         let assigned = |derivation: &Derivation<System>, closure: Closure| Build {

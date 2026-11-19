@@ -3828,6 +3828,7 @@ dependencies = [
  "nix",
  "semver",
  "serde",
+ "serde_with",
  "strum",
  "tempfile",
  "thiserror 2.0.21",

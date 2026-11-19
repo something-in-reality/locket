@@ -24,6 +24,8 @@ jiff.workspace = true
 # The belmont a `Status` reports.
 semver.workspace = true
 serde.workspace = true
+# `Topic` through its `Display` and `FromStr`.
+serde_with.workspace = true
 strum.workspace = true
 thiserror.workspace = true
 # The process's configuration, as TOML.
@@ -35,6 +37,8 @@ tracing.workspace = true
 zeroize.workspace = true
 
 [dev-dependencies]
+# The log's service a host serves, which takes a topic the declaration states.
+log = { workspace = true, features = ["server"] }
 # `test-utils`: the relay server the relay test's endpoints share.
 iroh = { workspace = true, features = ["test-utils"] }
 # The root seed file the admission test loads.

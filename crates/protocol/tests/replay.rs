@@ -29,6 +29,7 @@ struct Replay {
     decisions: Decisions,
     retry: Vec<Retry>,
     unbuilt: Vec<Unbuilt>,
+    writes: Vec<Writes>,
 }
 
 /// A record: the log's fields beside its payload's.
@@ -155,13 +156,13 @@ struct HostAnswers {
 struct TopologyAnswers {
     hosts: BTreeSet<Id<Host>>,
     providers: BTreeSet<Id<Host>>,
-    writes: Vec<Writes>,
 }
 
-/// Whether `endpoint` writes `topic`.
+/// Whether `endpoint` writes `topic` after the record at `at`.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Writes {
+    at: u64,
     endpoint: EndpointId,
     topic: String,
     writes: bool,
@@ -391,10 +392,19 @@ fn topology_replays_to_the_known_answer() {
         assert!(topology.name(*host).is_some(), "{host}");
     }
     assert_eq!(topology.providers(), answers.providers);
+}
+
+// A host's admission answers who writes a topic from the newest declaration's topology: its own
+// records by the roles, and a topic the declaration states by the hosts it names for it, so a
+// host a newer declaration leaves out of a topic's writers writes it no longer.
+#[test]
+fn writers_replay_to_the_known_answer() {
+    let replay = Replay::read();
+    assert!(!replay.writes.is_empty());
     let cluster: Id<Cluster> = CLUSTER.parse().expect("an id");
-    let admission = Admission::new(cluster);
-    admission.set_declarations(watch::channel(folds.declaration.clone()).1);
-    for case in &answers.writes {
+    for case in &replay.writes {
+        let admission = Admission::new(cluster);
+        admission.set_declarations(watch::channel(replay.folds(case.at).declaration).1);
         let writes = admission.writes(&case.endpoint, &case.topic);
         assert_eq!(writes, case.writes, "{case:?}");
     }

@@ -1,7 +1,7 @@
 //! The records are known answers: each one's bytes are the version, then postcard's encoding of
 //! its fields, framed by hand below.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use identity::{Format, Host, Id, Name};
 use log::Offset;
@@ -48,15 +48,20 @@ fn known<T: Format + PartialEq + std::fmt::Debug>(record: &T, known: &str) {
 }
 
 // Version 3, then the topology: one host and its id; the log, one object host and one builder,
-// each by name. Then the builds: one, by its host's id: the derivation's `.drv` and output paths,
-// the closure's 32 bytes, and the builder's id as a present option.
+// each by name; and one topic with its one writer, by name. Then the builds: one, by its host's
+// id: the derivation's `.drv` and output paths, the closure's 32 bytes, and the builder's id as a
+// present option.
 #[test]
 fn declaration_is_the_known_answer() {
     let server = name("server");
     let roles =
         Roles::new(server.clone(), vec![server.clone()], vec![server.clone()]).expect("the roles");
+    let topics = BTreeMap::from([(
+        "model".parse().expect("a topic"),
+        BTreeSet::from([server.clone()]),
+    )]);
     let topology =
-        Topology::new(BTreeMap::from([(server, id(SERVER))]), roles).expect("a topology");
+        Topology::new(BTreeMap::from([(server, id(SERVER))]), roles, topics).expect("a topology");
     let build = Build {
         derivation: Derivation::new(
             DRV.parse().expect("a store path"),
@@ -74,7 +79,9 @@ fn declaration_is_the_known_answer() {
             "02\
              01{server}{SERVER}\
              {server}01{server}01{server}\
+             01{model}01{server}\
              01{SERVER}{drv}{system}{closure}01{SERVER}",
+            model = string("model"),
             drv = string(DRV),
             system = string(SYSTEM),
             closure = "0e".repeat(32),
@@ -90,6 +97,7 @@ fn declaration_naming_another_host_fails_to_decode() {
     let topology = Topology::new(
         BTreeMap::from([(server.clone(), id(SERVER))]),
         Roles::new(server.clone(), vec![], vec![server]).expect("the roles"),
+        BTreeMap::new(),
     )
     .expect("a topology");
     let build = |builder: &str| Build {
