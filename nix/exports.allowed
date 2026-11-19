@@ -33,7 +33,6 @@ protocol::status::v1::Status
 protocol::status::v1::Status.system
 protocol::status::v1::Status.result
 protocol::Declaration::build
-protocol::Declaration::builder
 protocol::Statuses::failure
 protocol::Roles::new
 protocol::admission::SIGNED

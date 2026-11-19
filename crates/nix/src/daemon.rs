@@ -185,7 +185,8 @@ impl Daemon {
 
     /// Spawns `nix daemon --stdio` over the store at `store` and performs the handshake over its
     /// standard streams, as nix's `ssh-ng` store reaches a daemon. The connection holds the
-    /// daemon's process, which is killed when the connection drops.
+    /// daemon's process, which is killed when the connection drops. Public for the tests of the
+    /// crates that hold nix's values, each of which runs a store of its own.
     ///
     /// # Errors
     ///

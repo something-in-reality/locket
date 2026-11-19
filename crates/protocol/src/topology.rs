@@ -80,7 +80,8 @@ impl TryFrom<Declared> for Roles {
 
 impl Roles {
     /// Returns the roles of `log`, the host that holds the log, `object`, the object hosts, and
-    /// `builder`, the builders in order.
+    /// `builder`, the builders in order. Public as the one constructor, which serde reads
+    /// through and the tests of the crates above call.
     ///
     /// # Errors
     ///

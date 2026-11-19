@@ -67,7 +67,8 @@ impl fmt::Display for Status {
     }
 }
 
-/// The first version of [`Status`](super::Status), which belmont wrote up to 0.52.0.
+/// The first version of [`Status`](super::Status), which belmont wrote up to 0.52.0. Public for
+/// `tests/golden.rs`, which holds its encoding and its conversions to their known answers.
 pub mod v1 {
     use identity::Format;
     use log::Payload;

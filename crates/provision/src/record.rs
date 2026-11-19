@@ -74,7 +74,8 @@ pub enum Provider {
 }
 
 impl Kind {
-    /// Returns the provider whose API holds the kind.
+    /// Returns the provider whose API holds the kind. Public for `tests/plan.rs`, which keys
+    /// what each account holds by it.
     #[must_use]
     pub fn provider(&self) -> Provider {
         match self {
@@ -216,7 +217,8 @@ impl Provisions {
         }
     }
 
-    /// Returns what the fold holds of `resource`.
+    /// Returns what the fold holds of `resource`. Public for `tests/plan.rs`, which holds the
+    /// fold's state of each resource to its known answer.
     #[must_use]
     pub fn get(&self, resource: &Resource) -> Option<&State> {
         self.states.get(resource)

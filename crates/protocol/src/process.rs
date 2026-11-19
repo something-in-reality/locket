@@ -108,7 +108,8 @@ pub enum Mode {
 pub struct AbsolutePath(String);
 
 impl AbsolutePath {
-    /// Returns the path.
+    /// Returns the path. Public for `lock`'s `tests/lock.rs`, which reads each managed file's
+    /// destination.
     #[must_use]
     pub fn as_str(&self) -> &str {
         &self.0

@@ -113,6 +113,7 @@ impl Declaration {
     }
 
     /// Returns the build this declaration names for `host`.
+    /// Public for `tests/replay.rs`, which reads each host's target from the recorded log.
     #[must_use]
     pub fn build(&self, host: Id<Host>) -> Option<&Build> {
         self.builds.get(&host)
@@ -128,7 +129,7 @@ impl Declaration {
 
     /// Returns the builder this declaration assigns `host`'s build.
     #[must_use]
-    pub fn builder(&self, host: Id<Host>) -> Option<Id<Host>> {
+    pub(crate) fn builder(&self, host: Id<Host>) -> Option<Id<Host>> {
         self.build(host)?.builder
     }
 

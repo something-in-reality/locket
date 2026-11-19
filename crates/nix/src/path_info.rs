@@ -17,7 +17,7 @@ use crate::store_path::StorePath;
 pub struct PathInfo {
     /// The path.
     pub store_path: StorePath,
-    /// The SHA-256 hash of its NAR.
+    /// The SHA-256 hash of its NAR. Public for `tests/daemon.rs`.
     pub nar_hash: NarHash,
     /// The length of its NAR, in bytes. Public for `tests/daemon.rs`.
     pub nar_size: u64,
