@@ -7,7 +7,7 @@ use identity::{Format as _, Name};
 use log::{Offset, Record};
 use provision::{
     Action, Change, Declaration, Held, Kind, Listed, Outcome, Provider, Provision, Provisions,
-    Resource, Source, State, Value, cloudflare, google,
+    Resource, Source, State, cloudflare, google,
 };
 
 /// The cluster `012`'s id.
@@ -709,5 +709,4 @@ fn a_declaration_refuses_what_its_relations_forbid() {
             "{text}"
         );
     }
-    let _ = Value::Known(String::new());
 }

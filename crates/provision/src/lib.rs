@@ -58,7 +58,7 @@ use identity::Id;
 pub use declaration::{Declaration, Declared, Instance, Source};
 pub use error::{Error, Result};
 pub use pass::{Accounts, Answers, Event, Passed, Removal, Settle};
-pub use plan::{Change, Entry, Fields, Held, Listed, Value, plan};
+pub use plan::{Change, Entry, Held, Listed, plan};
 pub use record::{Action, Kind, Outcome, Provider, Provision, Provisions, Resource, State};
 
 /// The cluster's id as belmont writes it on what it creates: lower-case base32 of its 32 bytes,

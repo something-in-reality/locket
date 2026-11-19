@@ -80,11 +80,11 @@ pub struct Declaration {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Declared {
     /// The host whose `instance` table derives it.
-    pub host: Name,
+    pub(crate) host: Name,
     /// The declared fields, each known or assigned by another resource.
-    pub fields: Fields<Value>,
+    pub(crate) fields: Fields<Value>,
     /// Whether the plan replaces it whatever its fields.
-    pub replace: bool,
+    pub(crate) replace: bool,
 }
 
 impl Declaration {
@@ -226,7 +226,7 @@ impl Declaration {
 
     /// Returns the cluster's name.
     #[must_use]
-    pub fn cluster(&self) -> &Name {
+    pub(crate) fn cluster(&self) -> &Name {
         &self.cluster
     }
 
