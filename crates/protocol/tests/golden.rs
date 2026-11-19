@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use closure::Closure;
 use identity::{Format, Name};
 use log::Offset;
-use nix::{Derivation, StorePath, System};
+use nix::{StorePath, System};
 use protocol::status::v1;
 use protocol::{
     Build, Declaration, Deploy, Diagnostic, Priority, Roles, Status, Topology, Version,
@@ -27,7 +27,7 @@ fn string(text: &str) -> String {
 }
 
 fn system() -> System {
-    System::from(SYSTEM.parse::<StorePath>().expect("a store path"))
+    nix::test_utils::system(SYSTEM.parse::<StorePath>().expect("a store path"))
 }
 
 fn name(text: &str) -> Name {
@@ -55,7 +55,7 @@ fn declaration_is_the_known_answer() {
     )
     .expect("a topology");
     let build = Build {
-        derivation: Derivation::new(
+        derivation: nix::test_utils::derivation(
             DRV.parse().expect("a store path"),
             SYSTEM.parse().expect("a store path"),
         ),
@@ -90,7 +90,7 @@ fn declaration_naming_another_host_fails_to_decode() {
     )
     .expect("a topology");
     let build = |builder: &str| Build {
-        derivation: Derivation::new(
+        derivation: nix::test_utils::derivation(
             DRV.parse().expect("a store path"),
             SYSTEM.parse().expect("a store path"),
         ),

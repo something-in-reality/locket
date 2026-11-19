@@ -31,7 +31,7 @@ use std::process::Stdio;
 use std::time::Duration;
 
 use anyhow::{Context as _, Result, bail};
-use nix::{Profile, StorePath, System};
+use nix::{Profile, StorePath};
 use tokio::process::Command;
 use tracing::{info, warn};
 
@@ -85,7 +85,7 @@ impl Switch {
             .map(PathBuf::from)
             .context("expected $STATE_DIRECTORY, the host process's, found none")?;
         let running = fs_err::read_link(&self.current)?;
-        let system = System::from(self.system.clone());
+        let system = &self.system;
         let trial = self
             .unconfirmed(&state)
             .await

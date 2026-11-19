@@ -103,6 +103,14 @@ pub enum Error {
         /// The path.
         store_path: StorePath,
     },
+    /// A link failed to resolve.
+    #[error("resolving the link {}", path.display())]
+    Link {
+        /// The link.
+        path: PathBuf,
+        /// What the operating system refused.
+        source: io::Error,
+    },
     /// The link that keeps a built output from the garbage collector failed to write.
     #[error("linking {}", path.display())]
     OutLink {

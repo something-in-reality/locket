@@ -22,7 +22,7 @@ use anyhow::{Context as _, Result, bail};
 use closure::Closure;
 use identity::{EndpointId, Format as _, Host, Id};
 use log::{Log, Record, Writer};
-use nix::{StorePath, System};
+use nix::System;
 use protocol::{Declaration, Declarations, Deploys, Status, Statuses};
 use tokio::process::Command;
 use tokio::signal::unix::Signal;
@@ -120,7 +120,7 @@ impl Converge {
         state: PathBuf,
         paths: Paths,
     ) -> Result<Self> {
-        let running = system(&paths.current)?;
+        let running = System::from_link(&paths.current)?;
         let mut converge = Converge {
             host,
             paths,
@@ -145,9 +145,9 @@ impl Converge {
     ///
     /// A link or the trial's file failing to read.
     fn observe(&mut self) -> Result<()> {
-        let running = system(&self.paths.current)?;
-        let booted = system(&self.paths.booted)?;
-        let profile = system(&self.paths.profile)?;
+        let running = System::from_link(&self.paths.current)?;
+        let booted = System::from_link(&self.paths.booted)?;
+        let profile = System::from_link(&self.paths.profile)?;
         let bytes = trial::read(&self.state)?;
         let recorded = bytes.as_deref().map(|bytes| {
             Trial::decode(bytes).map_err(|error| format!("{:#}", anyhow::Error::from(error)))
@@ -329,7 +329,7 @@ impl Converge {
         self.settled = None;
         if let Some(trial) = &self.confirm {
             self.log.fold(|(): &mut (), _: Record<Status>| {}).await?;
-            if system(&self.paths.current)? != self.running {
+            if System::from_link(&self.paths.current)? != self.running {
                 return Ok(());
             }
             if trial.previous {
@@ -340,7 +340,8 @@ impl Converge {
             info!(system = %self.running, "confirmed");
             self.confirm = None;
         }
-        if self.committed != self.running || system(&self.paths.current)? != self.running {
+        if self.committed != self.running || System::from_link(&self.paths.current)? != self.running
+        {
             return Ok(());
         }
         let runs = Status::new(self.running.clone(), Ok(()));
@@ -462,17 +463,6 @@ fn reads_previous(toplevel: &Path) -> Result<bool> {
     Ok(!states.with_context(|| format!("reading {}", stated.display()))?)
 }
 
-/// Returns the system the link at `path` names.
-fn system(path: impl AsRef<Path>) -> Result<System> {
-    let path = path.as_ref();
-    let target = fs_err::canonicalize(path)?;
-    let store_path = target
-        .to_string_lossy()
-        .parse::<StorePath>()
-        .with_context(|| format!("reading {} as a system", path.display()))?;
-    Ok(System::from(store_path))
-}
-
 /// Starts `belmont-nixos switch <system>` as the transient unit with `systemd_run`, as
 /// `nixos-rebuild` starts `switch-to-configuration`, with this unit's `PATH` and state directory.
 /// systemd holds one unit of the name, so a switch under way refuses the next.
@@ -513,7 +503,7 @@ mod tests {
     use iroh::endpoint::presets;
     use iroh::{Endpoint, RelayMode};
     use log::server::Server;
-    use nix::Derivation;
+    use nix::StorePath;
     use protocol::{Build, Deploy, Roles, Topology};
 
     use super::*;
@@ -521,7 +511,7 @@ mod tests {
     /// Returns the system at a store path named `name`.
     fn named(name: &str) -> System {
         let path = format!("/nix/store/{}-{name}", "a".repeat(32));
-        System::from(path.parse::<StorePath>().expect("a store path"))
+        nix::test_utils::system(path.parse::<StorePath>().expect("a store path"))
     }
 
     // Each observation of a host's links and its trial is settled one way. A boot the boot
@@ -717,7 +707,7 @@ mod tests {
                 Roles::new(name.clone(), Vec::new(), vec![name.clone()]).expect("the roles");
             let drv_path = format!("{}.drv", target.store_path());
             let build = Build {
-                derivation: Derivation::new(
+                derivation: nix::test_utils::derivation(
                     drv_path.parse().expect("a store path"),
                     target.store_path().clone(),
                 ),
@@ -789,7 +779,7 @@ mod tests {
     async fn confirmed_trial_whose_switch_ended_uncommitted_is_switched_to_again() {
         let (old, new) = systems();
         let host = Fixture::new(&new, &old).await;
-        let running = system(&new).expect("a system");
+        let running = System::from_link(&new).expect("a system");
         let unconfirmed = Trial::new(running.clone(), false);
         trial::record(&host.state(), &unconfirmed).expect("a trial");
         let mut converge = host.converge().await;
@@ -830,7 +820,7 @@ mod tests {
     async fn committed_trial_is_removed_and_its_system_reported() {
         let (old, new) = systems();
         let host = Fixture::new(&new, &old).await;
-        let running = system(&new).expect("a system");
+        let running = System::from_link(&new).expect("a system");
         let confirmed = Trial::new(running.clone(), false).with(Phase::Confirmed);
         trial::record(&host.state(), &confirmed).expect("a trial");
         host.link("profile", &new);
@@ -854,7 +844,7 @@ mod tests {
     async fn trial_of_the_version_before_is_confirmed_by_its_removal() {
         let (old, new) = systems();
         let host = Fixture::new(&new, &old).await;
-        let running = system(&new).expect("a system");
+        let running = System::from_link(&new).expect("a system");
         trial::record(&host.state(), &Trial::new(running.clone(), true)).expect("a trial");
         let recorded = trial::read(&host.state())
             .expect("a trial")
@@ -884,7 +874,7 @@ mod tests {
     async fn trial_that_fails_to_decode_is_a_failed_status() {
         let (old, _) = systems();
         let host = Fixture::new(&old, &old).await;
-        let running = system(&old).expect("a system");
+        let running = System::from_link(&old).expect("a system");
         fs_err::write(host.state().join("trial"), [0xff; 8]).expect("a file");
         let mut converge = host.converge().await;
         let declaration = host.declaration(&running).await;
@@ -909,7 +899,7 @@ mod tests {
     async fn trial_that_fails_to_record_is_a_failed_status() {
         let (old, new) = systems();
         let host = Fixture::new(&old, &old).await;
-        let target = system(&new).expect("a system");
+        let target = System::from_link(&new).expect("a system");
         let mut converge = host.converge().await;
         let declaration = host.declaration(&target).await;
         let deploys = host.log().fold(Deploys::insert).await.expect("the fold");

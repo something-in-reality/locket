@@ -127,7 +127,7 @@ mod tests {
     }
 
     fn system(text: &str) -> System {
-        System::from(text.parse::<nix::StorePath>().expect("a store path"))
+        nix::test_utils::system(text.parse::<nix::StorePath>().expect("a store path"))
     }
 
     fn name(text: &str) -> Name {

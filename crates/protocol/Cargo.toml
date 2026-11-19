@@ -40,6 +40,8 @@ hex.workspace = true
 iroh = { workspace = true, features = ["test-utils"] }
 # The hash a closure is, built for the known answers.
 iroh-blobs.workspace = true
+# `test-utils`: the derivations and systems of the tests.
+nix = { workspace = true, features = ["test-utils"] }
 # The root seed file the admission test loads.
 tempfile.workspace = true
 trybuild.workspace = true

@@ -7,7 +7,7 @@ identity::Level
 identity::Parent::Child
 identity::Parent::CONTEXT
 nix::NarHash
-nix::Output::from_out_path
+nix::Output::from_derivation
 nix::PathInfo.nar_size
 nix::PathInfo.references
 nix::Tree::nar_hash

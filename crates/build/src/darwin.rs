@@ -7,7 +7,7 @@ use std::fmt;
 
 use identity::{Name, UserName};
 use lock::{Declaration, darwin};
-use nix::{FlakeRef, Output, StorePath};
+use nix::{Derivation, FlakeRef, Output, StorePath};
 use protocol::process::File;
 use serde::Serialize;
 
@@ -68,9 +68,9 @@ pub struct System(StorePath);
 impl Output for System {
     type Error = nix::Error;
 
-    /// Returns the system whose toplevel nix built at `out_path`.
-    fn from_out_path(out_path: StorePath) -> nix::Result<Self> {
-        Ok(System(out_path))
+    /// Returns the system nix built from `derivation`.
+    fn from_derivation(derivation: &Derivation<Self>) -> nix::Result<Self> {
+        Ok(System(derivation.out_path().clone()))
     }
 }
 

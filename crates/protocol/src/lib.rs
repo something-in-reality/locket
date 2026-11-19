@@ -27,12 +27,12 @@
 //!
 //! ```
 //! use identity::Format;
-//! use nix::{StorePath, System};
 //! use protocol::Status;
 //!
-//! let toplevel: StorePath =
-//!     "/nix/store/7dcp118s2w5k5h55n3a8w8vyxyj1yyli-nixos-system-dev-3-26.11".parse()?;
-//! let status = Status::new(System::from(toplevel), Ok(()));
+//! # let system = nix::test_utils::system(
+//! #     "/nix/store/7dcp118s2w5k5h55n3a8w8vyxyj1yyli-nixos-system-dev-3-26.11".parse()?,
+//! # );
+//! let status = Status::new(system, Ok(()));
 //! assert_eq!(Status::decode(&status.encode())?, status);
 //! assert_eq!(Status::decode(&status.encode_previous())?.system, status.system);
 //! # Ok::<(), Box<dyn std::error::Error>>(())

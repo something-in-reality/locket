@@ -11,7 +11,7 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 
 use identity::Credential;
-use nix::{Output, StorePath};
+use nix::{Derivation, Output, StorePath};
 use serde::Deserialize;
 use tempfile::NamedTempFile;
 
@@ -111,19 +111,17 @@ impl Image {
 impl Output for Image {
     type Error = Error;
 
-    /// Returns the image nix built at `out_path`, its ESP's bounds read from systemd-repart's
-    /// description beside the disk.
+    /// Returns the image nix built from `derivation`, its ESP's bounds read from
+    /// systemd-repart's description beside the disk.
     ///
     /// # Errors
     ///
     /// [`Error::Io`] when the description fails to read, [`Error::Partitions`] when it fails to
     /// parse, and [`Error::Esp`] when it describes no ESP.
-    fn from_out_path(out_path: StorePath) -> Result<Self> {
-        let esp = esp(&PathBuf::from(&out_path).join(PARTITIONS))?;
-        Ok(Image {
-            store_path: out_path,
-            esp,
-        })
+    fn from_derivation(derivation: &Derivation<Self>) -> Result<Self> {
+        let store_path = derivation.out_path().clone();
+        let esp = esp(&PathBuf::from(&store_path).join(PARTITIONS))?;
+        Ok(Image { store_path, esp })
     }
 }
 

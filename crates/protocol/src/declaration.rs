@@ -63,7 +63,7 @@ impl Build {
     /// Returns the system the derivation builds.
     #[must_use]
     pub fn system(&self) -> System {
-        System::from(self.derivation.out_path().clone())
+        System::from(&self.derivation)
     }
 }
 

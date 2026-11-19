@@ -7,7 +7,7 @@ use closure::Closure;
 use identity::{EndpointId, Host, Id, Name};
 use jiff::Timestamp;
 use log::{Offset, Record};
-use nix::{StorePath, System};
+use nix::StorePath;
 use protocol::{Declaration, Deploy, Deploys, Progress, Status, Statuses};
 use serde::Deserialize;
 
@@ -198,7 +198,7 @@ impl Replay {
         let statuses = self.status.iter().map(|recorded| {
             recorded.record(|payload| {
                 Status::new(
-                    System::from(payload.system.clone()),
+                    nix::test_utils::system(payload.system.clone()),
                     result(payload.error.as_ref(), || ()),
                 )
             })
@@ -231,7 +231,7 @@ fn twice<T: Clone, S: Default>(
 fn converge(folds: &Folds, switch: &[Switch], missing: &[Missing]) {
     let declaration = folds.declaration.as_ref().expect("a declaration");
     for case in switch {
-        let running = System::from(case.running.clone());
+        let running = nix::test_utils::system(case.running.clone());
         let switched = folds
             .deploys
             .switch(declaration, &folds.statuses, case.host, &running)
@@ -241,7 +241,7 @@ fn converge(folds: &Folds, switch: &[Switch], missing: &[Missing]) {
     }
     for case in missing {
         let status = Status::new(
-            System::from(case.system.clone()),
+            nix::test_utils::system(case.system.clone()),
             result(case.error.as_ref(), || ()),
         );
         let statuses = &folds.statuses;
@@ -300,7 +300,7 @@ fn named_systems_replay_to_the_known_answer() {
     let declaration = folds.declaration.as_ref().expect("a declaration");
     assert!(!replay.decisions.names.is_empty());
     for case in &replay.decisions.names {
-        let system = System::from(case.system.clone());
+        let system = nix::test_utils::system(case.system.clone());
         assert_eq!(declaration.payload.names(&system), case.named, "{case:?}");
     }
 }

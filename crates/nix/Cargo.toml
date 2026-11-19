@@ -7,6 +7,10 @@ edition.workspace = true
 [lints]
 workspace = true
 
+[features]
+# Fixtures for tests of other crates: `nix::test_utils`.
+test-utils = []
+
 [dependencies]
 # Strips the ANSI styling nix writes into its log messages.
 anstream.workspace = true
@@ -29,4 +33,5 @@ tokio = { workspace = true, features = ["io-util", "net", "process"] }
 tracing.workspace = true
 
 [dev-dependencies]
+trybuild.workspace = true
 tokio = { workspace = true, features = ["io-util", "macros", "net", "process", "rt-multi-thread"] }
