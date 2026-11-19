@@ -419,7 +419,10 @@ pub struct Record<T> {
   fold that receives none of its topic's history, and the log may hold an append that ends so.
   `belmont` bounds each of its waits on a host by it, and a host's task its wait for a fold to
   hold the record it appended. A fold that has resolved holds what it read and subscribes again
-  for as long as it is held, and logs once that the log is away and once that it answers again.
+  for as long as it is held. A client logs at `warn` once the log has answered none of its
+  writers and folds for the bound, once for each outage and naming the log's host, and at `info`
+  when the log answers again, so the journal holds both and the forwarder appends them once it
+  can.
   Its waits between subscriptions double up to the bound, and a record or the end of the topic's
   history resets them: a subscription the log opens and then ends, as one whose store fails to
   read the topic, counts as no answer.
@@ -525,10 +528,11 @@ pub struct Record<T> {
   and exec's handlers end as on a closed connection when a peer left without closing, as a killed
   process or a sleeping machine does. A request that fails to read on an open connection is the
   handler's warning. The warnings and errors belmont itself adds are the ones a person acts on:
-  a host whose log has gone unanswered for the log's bound, once for each fold; a record a fold
+  a host whose log has gone unanswered for the log's bound, once for each outage; a record a fold
   skips; a reconcile that failed; a switch going back; and a forwarder that a cursor failing to
   save has stopped. The cluster test holds the topic, at its end, to the ones its checkpoints
-  cause: a host's that tried a bad system, and a host's whose log's host restarted.
+  cause: a host's that tried a bad system, and a host's whose log's host restarted, which it
+  holds to name the log away and then answering again.
 
 ## The host process
 
@@ -636,7 +640,8 @@ pub struct Record<T> {
   for the log: until it answers the process serves admission and exec to a signed `belmont`
   process, admits no other host, so an object host that restarts while the log is away serves no
   closure, and starts no task. A resolved fold subscribes again until the log answers. The
-  forwarder waits for a cursor to save. Each of the three logs once that it waits. And after an
+  forwarder waits for a cursor to save. The log's client logs once that the log is away, and the
+  forwarder once that it waits. And after an
   append the log refuses, the forwarder waits for the next `Declaration`, the record that names a
   host a writer.
 
@@ -895,7 +900,7 @@ tests/cluster/       the cluster test's infra directory and its hosts' configura
   - *Failures are records.* `log`'s `fold_skips_a_record_that_fails_to_decode`; its client's
     `append_to_a_log_that_does_not_answer_times_out`,
     `fold_of_a_log_that_does_not_answer_times_out`,
-    `live_fold_outlasts_its_log_and_says_so_once` and
+    `client_says_once_per_outage_that_its_log_is_away_and_answers_again` and
     `subscription_the_log_opens_and_ends_backs_off`; the host's
     `fold_outlasts_a_log_that_does_not_answer_and_says_so_once`,
     `forwarding_stops_while_the_cursor_fails_to_save`,

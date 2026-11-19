@@ -6,13 +6,15 @@
 //! fold's subscription resumes after the last record it folded, and both wait between attempts on
 //! an exponential backoff. Every wait for the log has one bound, [`ANSWER`]: an append and a
 //! fold's history end with [`Error::TimedOut`] once the log has gone that long without answering,
-//! and a live fold, which holds what it read and subscribes again without end, logs at `warn`
-//! that the log is away, once, and at `info` that it answers again. A fold reads a record whose
+//! and a live fold holds what it read and subscribes again without end. A client logs at `warn`
+//! once the log has answered none of its writers and folds for [`ANSWER`], once for each outage
+//! and naming the log's host, and at `info` when the log answers again. A fold reads a record whose
 //! payload is its format's version or the one before, and skips every other record: one of
 //! another version, logged at `warn`, and one that fails to decode, logged at `error`.
 
 use std::convert::Infallible;
 use std::marker::PhantomData;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use backon::{BackoffBuilder as _, ExponentialBackoff, ExponentialBuilder};
@@ -81,15 +83,18 @@ const BACKOFF: ExponentialBuilder = ExponentialBuilder::new()
 pub struct Log {
     pub(crate) client: irpc::Client<Protocol>,
     pub(crate) from: Offset,
+    pub(crate) outage: Arc<Outage>,
 }
 
 impl Log {
     /// Returns the client of the log service on the host `log`, dialled with `endpoint`.
     #[must_use]
     pub fn new(endpoint: Endpoint, log: Id<Host>) -> Log {
+        let log = EndpointId::from(log);
         Log {
-            client: irpc::Client::iroh(endpoint, EndpointId::from(log), ALPN),
+            client: irpc::Client::iroh(endpoint, log, ALPN),
             from: Offset::default(),
+            outage: Arc::new(Outage::new(log)),
         }
     }
 
@@ -98,8 +103,8 @@ impl Log {
     #[must_use]
     pub fn after(&self, offset: Offset) -> Log {
         Log {
-            client: self.client.clone(),
             from: offset.next(),
+            ..self.clone()
         }
     }
 
@@ -108,6 +113,7 @@ impl Log {
     pub fn writer<T: Payload>(&self) -> Writer<T> {
         Writer {
             client: self.client.clone(),
+            outage: Arc::clone(&self.outage),
             opened: None,
             end: None,
             previous: false,
@@ -137,7 +143,7 @@ impl Log {
         S: Default + Send + Sync + 'static,
         F: FnMut(&mut S, Record<T>) + Send + 'static,
     {
-        let mut subscription = Subscription::new(self.client.clone(), T::TOPIC, self.from);
+        let mut subscription = Subscription::new(self, T::TOPIC);
         let folded = subscription.history(&mut f).await?;
         subscription.live = true;
         let (sender, receiver) = watch::channel(folded);
@@ -153,12 +159,62 @@ impl Log {
     }
 }
 
+/// The log's outage as one client sees it: the log's host, and while the log is away, since when
+/// and whether that is logged.
+#[derive(Debug)]
+pub(crate) struct Outage {
+    log: EndpointId,
+    away: Mutex<Option<(Instant, bool)>>,
+}
+
+impl Outage {
+    /// Returns the outage of the log on `log`, which answers until a writer or a fold finds
+    /// otherwise.
+    pub(crate) fn new(log: EndpointId) -> Self {
+        Outage {
+            log,
+            away: Mutex::new(None),
+        }
+    }
+
+    /// Notes that the log failed to answer, and logs it once the log has answered nothing for
+    /// [`ANSWER`].
+    fn lost(&self) {
+        let mut away = self
+            .away
+            .lock()
+            .expect("the outage's lock is never poisoned");
+        let (since, logged) = away.get_or_insert((Instant::now(), false));
+        if !*logged && since.elapsed() >= ANSWER {
+            warn!(
+                "the log at {} has not answered for {ANSWER:?}; folds hold what they read, and \
+                 appends fail until it answers",
+                self.log
+            );
+            *logged = true;
+        }
+    }
+
+    /// Notes that the log answered, and logs it when its absence was logged.
+    fn answered(&self) {
+        let away = self
+            .away
+            .lock()
+            .expect("the outage's lock is never poisoned")
+            .take();
+        if let Some((_, true)) = away {
+            info!("the log at {} answers again", self.log);
+        }
+    }
+}
+
 /// A writer of `T`'s topic, the stream it appends on while one is open, for a conditional
 /// writer the offset the topic's records must end before, and whether it writes the version
 /// before `T`'s own.
 #[derive(Debug)]
 pub struct Writer<T> {
     client: irpc::Client<Protocol>,
+    outage: Arc<Outage>,
     opened: Option<Opened>,
     end: Option<Offset>,
     previous: bool,
@@ -278,6 +334,7 @@ impl<T: Payload> Writer<T> {
             mut answers,
         }) = self.open().await
         else {
+            self.outage.lost();
             wait(backoff).await;
             return Vec::new();
         };
@@ -299,10 +356,14 @@ impl<T: Payload> Writer<T> {
             received
         };
         let (sent, received) = tokio::join!(send, receive);
+        if !received.is_empty() {
+            self.outage.answered();
+        }
         if sent.is_some() && received.len() == burst.len() {
             self.opened = Some(Opened { payloads, answers });
         } else {
             debug!(topic = T::TOPIC, "the stream of appends ended unanswered");
+            self.outage.lost();
             wait(backoff).await;
         }
         received
@@ -338,34 +399,34 @@ enum Event {
     Reset,
 }
 
-/// A subscription to one topic across reconnects: the log it follows, the offset it resumes
-/// from, the stream of the log's items while one is open, the waits before resubscribing,
-/// whether its fold is live, and while the log is away, since when and whether that is logged.
+/// A subscription to one topic across reconnects: the log it follows and its client's outage,
+/// the offset it resumes from, the stream of the log's items while one is open, the waits before
+/// resubscribing, and whether its fold is live.
 #[derive(Debug)]
 struct Subscription {
     client: irpc::Client<Protocol>,
+    outage: Arc<Outage>,
     topic: &'static str,
     from: Offset,
     log: Option<u128>,
     items: Option<mpsc::Receiver<Item>>,
     backoff: ExponentialBackoff,
     live: bool,
-    away: Option<(Instant, bool)>,
 }
 
 impl Subscription {
-    /// Returns the subscription to `topic` from the record at `from`, which subscribes on its
-    /// first receive.
-    fn new(client: irpc::Client<Protocol>, topic: &'static str, from: Offset) -> Self {
+    /// Returns the subscription to `topic` of `log`, from the record its folds start at, which
+    /// subscribes on its first receive.
+    fn new(log: &Log, topic: &'static str) -> Self {
         Subscription {
-            client,
+            client: log.client.clone(),
+            outage: Arc::clone(&log.outage),
             topic,
-            from,
+            from: log.from,
             log: None,
             items: None,
             backoff: BACKOFF.build(),
             live: false,
-            away: None,
         }
     }
 
@@ -386,27 +447,17 @@ impl Subscription {
             .map_err(|_| timed_out(topic))?
     }
 
-    /// Notes that the log is away, and logs it once a live fold's log has been away [`ANSWER`];
-    /// then waits the backoff's next delay.
+    /// Notes that the log is away, then waits the backoff's next delay.
     async fn lost(&mut self) {
-        let (since, logged) = self.away.get_or_insert((Instant::now(), false));
-        if self.live && !*logged && since.elapsed() >= ANSWER {
-            warn!(
-                topic = self.topic,
-                "the log has not answered for {ANSWER:?}; the fold holds what it read"
-            );
-            *logged = true;
-        }
+        self.outage.lost();
         wait(&mut self.backoff).await;
     }
 
-    /// Notes that the log answered with a record or with the end of the topic's history, and
-    /// logs it when its absence was logged. A subscription the log opens and then ends, as one
-    /// whose store fails to read, is no answer: its waits keep doubling.
+    /// Notes that the log answered with a record or with the end of the topic's history. A
+    /// subscription the log opens and then ends, as one whose store fails to read, is no answer:
+    /// its waits keep doubling.
     fn answered(&mut self) {
-        if let Some((_, true)) = self.away.take() {
-            info!(topic = self.topic, "the log answers again");
-        }
+        self.outage.answered();
         self.backoff = BACKOFF.build();
     }
 
@@ -567,25 +618,46 @@ mod tests {
     /// Returns a log's client and the queue of its requests, which the test answers or leaves.
     fn log() -> (Log, Receiver<Message>) {
         let (requests, queued) = channel(64);
+        let host = identity::SecretKey::from_bytes(&[2; 32]).public();
         let log = Log {
             client: irpc::Client::local(requests),
             from: Offset::default(),
+            outage: Arc::new(Outage::new(host)),
         };
         (log, queued)
     }
 
-    /// Counts the events at `warn`.
-    struct Warnings(Arc<AtomicUsize>);
+    /// Counts the events at `warn`, and at `info`.
+    #[derive(Clone, Default)]
+    struct Events(Arc<AtomicUsize>, Arc<AtomicUsize>);
 
-    impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for Warnings {
+    impl Events {
+        /// Counts the events of this thread's tracing while the guard is held.
+        fn counted(&self) -> tracing::subscriber::DefaultGuard {
+            use tracing_subscriber::layer::SubscriberExt as _;
+            tracing::subscriber::set_default(tracing_subscriber::registry().with(self.clone()))
+        }
+
+        fn warnings(&self) -> usize {
+            self.0.load(Ordering::SeqCst)
+        }
+
+        fn infos(&self) -> usize {
+            self.1.load(Ordering::SeqCst)
+        }
+    }
+
+    impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for Events {
         fn on_event(
             &self,
             event: &tracing::Event<'_>,
             _: tracing_subscriber::layer::Context<'_, S>,
         ) {
-            if *event.metadata().level() == tracing::Level::WARN {
-                self.0.fetch_add(1, Ordering::SeqCst);
-            }
+            match *event.metadata().level() {
+                tracing::Level::WARN => self.0.fetch_add(1, Ordering::SeqCst),
+                tracing::Level::INFO => self.1.fetch_add(1, Ordering::SeqCst),
+                _ => 0,
+            };
         }
     }
 
@@ -635,12 +707,8 @@ mod tests {
     // that it has not answered.
     #[tokio::test(start_paused = true)]
     async fn subscription_the_log_opens_and_ends_backs_off() {
-        use tracing_subscriber::layer::SubscriberExt as _;
-
-        let warnings = Arc::new(AtomicUsize::new(0));
-        let layer = Warnings(Arc::clone(&warnings));
-        let _subscriber =
-            tracing::subscriber::set_default(tracing_subscriber::registry().with(layer));
+        let events = Events::default();
+        let _counted = events.counted();
 
         let (log, mut queued) = log();
         let subscriptions = Arc::new(AtomicUsize::new(0));
@@ -662,46 +730,62 @@ mod tests {
             subscriptions < 40,
             "{subscriptions} subscriptions in 10 min"
         );
-        assert_eq!(warnings.load(Ordering::SeqCst), 1);
+        assert_eq!(events.warnings(), 1);
         assert!(folded.borrow().is_empty());
     }
 
-    // A live fold whose log goes away keeps its value and its task, subscribes again without
-    // end, and logs once that the log has not answered.
+    // The live folds and the writer of one client whose log goes away keep the folds' values,
+    // subscribe and append again, and log once for the outage that the log is away, and once
+    // that it answers again when it does.
     #[tokio::test(start_paused = true)]
-    async fn live_fold_outlasts_its_log_and_says_so_once() {
-        use tracing_subscriber::layer::SubscriberExt as _;
+    async fn client_says_once_per_outage_that_its_log_is_away_and_answers_again() {
+        use std::sync::atomic::AtomicBool;
 
-        let warnings = Arc::new(AtomicUsize::new(0));
-        let layer = Warnings(Arc::clone(&warnings));
-        let _subscriber =
-            tracing::subscriber::set_default(tracing_subscriber::registry().with(layer));
+        let events = Events::default();
+        let _counted = events.counted();
 
         let (log, mut queued) = log();
-        let served = tokio::spawn(async move {
-            let Some(Message::Subscribe(subscribe)) = queued.recv().await else {
-                panic!("expected a subscription");
-            };
-            let WithChannels { tx, .. } = subscribe;
-            let record = Record {
-                offset: Offset::default(),
-                time: jiff::Timestamp::UNIX_EPOCH,
-                author: identity::SecretKey::from_bytes(&[1; 32]).public(),
-                payload: identity::Format::encode(&Note(7)),
-            };
-            for item in [Item::Opened(1), Item::Record(record), Item::Live] {
-                tx.send(item).await.expect("the subscriber reads");
+        let answering = Arc::new(AtomicBool::new(true));
+        let serving = Arc::clone(&answering);
+        tokio::spawn(async move {
+            while let Some(message) = queued.recv().await {
+                let Message::Subscribe(subscribe) = message else {
+                    continue;
+                };
+                if !serving.load(Ordering::SeqCst) {
+                    continue;
+                }
+                let WithChannels { tx, .. } = subscribe;
+                let serving = Arc::clone(&serving);
+                tokio::spawn(async move {
+                    for item in [Item::Opened(1), Item::Live] {
+                        tx.send(item).await.ok();
+                    }
+                    while serving.load(Ordering::SeqCst) {
+                        tokio::time::sleep(Duration::from_secs(1)).await;
+                    }
+                });
             }
         });
-        let mut folded = log.fold(Vec::<Record<Note>>::push).await.expect("a fold");
-        served
-            .await
-            .expect("the log served its history and went away");
-        assert_eq!(folded.borrow_and_update().len(), 1);
+        let folds = [
+            log.fold(Vec::<Record<Note>>::push).await.expect("a fold"),
+            log.fold(Vec::<Record<Note>>::push).await.expect("a fold"),
+        ];
 
-        tokio::time::sleep(ANSWER * 20).await;
-        assert_eq!(warnings.load(Ordering::SeqCst), 1);
-        assert!(!folded.has_changed().expect("the fold's task runs"));
-        assert_eq!(folded.borrow().len(), 1);
+        answering.store(false, Ordering::SeqCst);
+        let appended = log.writer::<Note>().append(&Note(1)).await;
+        assert!(
+            matches!(appended, Err(Error::TimedOut { .. })),
+            "{appended:?}"
+        );
+        tokio::time::sleep(ANSWER * 10).await;
+        assert_eq!((events.warnings(), events.infos()), (1, 0));
+
+        answering.store(true, Ordering::SeqCst);
+        tokio::time::sleep(ANSWER * 2).await;
+        assert_eq!((events.warnings(), events.infos()), (1, 1));
+        for fold in folds {
+            assert!(fold.borrow().is_empty());
+        }
     }
 }

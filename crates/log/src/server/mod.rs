@@ -16,7 +16,7 @@ use irpc::WithChannels;
 use tokio::sync::mpsc;
 use tracing::{debug, warn};
 
-use crate::client::Log;
+use crate::client::{Log, Outage};
 use crate::error::Result;
 use crate::offset::Offset;
 use crate::protocol::{Answer, Append, Item, Message, Payload, Protocol, Subscribe};
@@ -117,6 +117,7 @@ impl Server {
         Log {
             client: irpc::Client::local(requests),
             from: Offset::default(),
+            outage: Arc::new(Outage::new(author)),
         }
     }
 

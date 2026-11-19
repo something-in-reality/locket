@@ -778,12 +778,13 @@ def quiet() -> None:
     warning and no error but the ones the checkpoints cause. Those are `b`'s from the checkpoints
     in which `b` tried a bad system, and `b`'s that its log has not answered from the checkpoints
     in which `a`, the log's host, restarted: a host says so once its log has been away for the
-    log's bound."""
+    log's bound. `a`'s reboot is longer than the bound, so `b`'s diagnostics after it began hold
+    that warning and, after it, the `info` that the log answers again."""
 
     def within(spans: list[tuple[int, int]], offset: int) -> bool:
         return any(since < offset <= until for since, until in spans)
 
-    loud = []
+    loud, outage = [], []
     for line in belmont("read diagnostic").splitlines():
         entry = line.split(" ")
         if not entry[0].isdigit() or len(entry) < 6:
@@ -791,13 +792,21 @@ def quiet() -> None:
         offset, host, priority = int(entry[0]), entry[2], entry[5].rstrip(":")
         tried_a_bad_system = host == "b" and within(bad, offset)
         lost_its_log = (
-            host == "b" and within(away, offset) and "the log has not answered" in line
+            host == "b" and within(away, offset) and "has not answered for" in line
         )
         expected = tried_a_bad_system or lost_its_log
         if priority in ["emerg", "alert", "crit", "err", "warning"] and not expected:
             loud.append(line)
+        if host == "b" and offset > away[0][0]:
+            if lost_its_log and priority == "warning":
+                outage.append("away")
+            elif priority == "info" and "the log at " in line and "answers again" in line:
+                outage.append("answers")
     assert not loud, "expected no warning or error but the checkpoints' own, found:\n" + "\n".join(
         loud
+    )
+    assert outage[:2] == ["away", "answers"], (
+        f"expected b to say its log was away and then that it answers again, found {outage}"
     )
 
 
