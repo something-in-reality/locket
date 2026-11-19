@@ -799,15 +799,17 @@ def quiet() -> None:
             loud.append(line)
         if host == "b" and offset > away[0][0]:
             if lost_its_log and priority == "warning":
-                outage.append("away")
+                outage.append(("away", line))
             elif priority == "info" and "the log at " in line and "answers again" in line:
-                outage.append("answers")
+                outage.append(("answers", line))
     assert not loud, "expected no warning or error but the checkpoints' own, found:\n" + "\n".join(
         loud
     )
-    assert outage[:2] == ["away", "answers"], (
+    said = [kind for kind, _ in outage[:2]]
+    assert said == ["away", "answers"], (
         f"expected b to say its log was away and then that it answers again, found {outage}"
     )
+    print("b's outage lines:\n" + "\n".join(line for _, line in outage))
 
 
 def tried_once() -> None:
