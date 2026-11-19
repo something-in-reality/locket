@@ -10,11 +10,10 @@ use std::io::{self, Seek as _, SeekFrom, Write as _};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 
-use identity::{Credential, Format as _};
+use identity::Credential;
 use nix::{Derivation, Output, StorePath};
 use serde::Deserialize;
 use tempfile::NamedTempFile;
-use zeroize::Zeroizing;
 
 use crate::error::{Error, Result};
 
@@ -172,7 +171,7 @@ fn write_credential(disk: &mut File, esp: Range<u64>, credential: &Credential) -
     {
         let mut file = fat.root_dir().create_file(Credential::NAME)?;
         file.truncate()?;
-        file.write_all(&Zeroizing::new(credential.encode()))?;
+        file.write_all(&credential.to_bytes())?;
         file.flush()?;
     }
     fat.unmount()

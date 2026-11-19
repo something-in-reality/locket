@@ -6,11 +6,11 @@ use std::borrow::Cow;
 use std::path::Path;
 
 use iroh_base::RelayUrl;
-use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
 use crate::encoding::Format;
-use crate::error::Result;
+use crate::error::{Error, Result};
 use crate::id::Id;
 use crate::level::{Cluster, Host, Root};
 use crate::name::Name;
@@ -22,9 +22,8 @@ use crate::seed::Seed;
 ///
 /// [`Credential::new`] mints a credential from the root seed, deriving the cluster seed from the
 /// cluster's name and the host seed from the host's name: only the root derives a host's seed.
-/// `build::Image::stamp` writes its [`Format`] encoding into the host's disk, and the host reads
+/// `build::Image::stamp` writes [`Credential::to_bytes`] into the host's disk, and the host reads
 /// it at every boot with [`Credential::read`], from where systemd hands it to the host's unit.
-/// serde writes the host seed's bytes, then the contents, and a caller zeroizes what it encodes.
 ///
 /// A credential is trusted as read, as an SSH host key is: whoever can write a host's ESP holds
 /// that host.
@@ -32,8 +31,7 @@ use crate::seed::Seed;
 /// # Examples
 ///
 /// ```
-/// use identity::{Credential, Format, Names, Root, Seed};
-/// use zeroize::Zeroizing;
+/// use identity::{Credential, Names, Root, Seed};
 ///
 /// let root = Seed::<Root>::generate();
 /// let cluster = root.child(&"dev".parse()?);
@@ -41,7 +39,7 @@ use crate::seed::Seed;
 /// let names = Names { cluster: "dev".parse()?, host: "dev-3".parse()? };
 /// let credential = Credential::new(&root, names, log, None);
 ///
-/// let read = Credential::decode(&Zeroizing::new(credential.encode()))?;
+/// let read = Credential::try_from(credential.to_bytes().as_slice())?;
 /// assert_eq!(read.seed().id(), cluster.child(&"dev-3".parse()?).id());
 /// assert_eq!(read.cluster(), cluster.id());
 /// assert_eq!(read.log(), log);
@@ -71,7 +69,7 @@ pub struct Names {
     pub host: Name,
 }
 
-/// A credential as serde writes it: the seed's bytes, then the contents, borrowed to encode.
+/// A credential as its format writes it: the seed's bytes, then the contents, borrowed to encode.
 #[derive(Serialize, Deserialize)]
 struct Persisted<'a> {
     seed: Zeroizing<[u8; 32]>,
@@ -81,31 +79,9 @@ struct Persisted<'a> {
 /// Version 4 has version 3's shape and keeps no version before: a version 3 credential names the
 /// cluster's and the log's ids as keys derived before each level had its own contexts, which no
 /// seed derives now.
-impl Format for Credential {
+impl Format for Persisted<'_> {
     const NAME: &'static str = "a credential";
     const VERSION: u32 = 4;
-}
-
-impl Serialize for Credential {
-    /// Writes the host seed's bytes, then the contents.
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        Persisted {
-            seed: Zeroizing::new(*self.seed.as_bytes()),
-            contents: Cow::Borrowed(&self.contents),
-        }
-        .serialize(serializer)
-    }
-}
-
-impl<'de> Deserialize<'de> for Credential {
-    /// Reads what [`Credential::serialize`] writes.
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let Persisted { seed, contents } = Persisted::deserialize(deserializer)?;
-        Ok(Credential {
-            seed: Seed::new(seed),
-            contents: contents.into_owned(),
-        })
-    }
 }
 
 impl Credential {
@@ -177,13 +153,22 @@ impl Credential {
     ///
     /// # Errors
     ///
-    /// [`Error::Io`] when the file fails to read, [`Error::Version`] when the bytes declare a
-    /// version other than this crate's, and [`Error::Decode`] when they carry a name that breaks
-    /// the DNS label grammar, an endpoint id off the ed25519 curve or a relay that is no URL, or
-    /// differ from the encoding of the credential they decode to.
+    /// [`Error::Io`] when the file fails to read, and whatever [`Credential::try_from`] refuses.
     pub fn read(path: impl AsRef<Path>) -> Result<Self> {
         let bytes = Zeroizing::new(fs_err::read(path.as_ref())?);
-        Self::decode(&bytes)
+        Self::try_from(bytes.as_slice())
+    }
+
+    /// Returns the credential's encoding, its [`Format`], in a buffer zeroized on drop: the
+    /// encoding holds the host's seed, so the credential has no serde of its own and this is the
+    /// one way to write it.
+    #[must_use]
+    pub fn to_bytes(&self) -> Zeroizing<Vec<u8>> {
+        let persisted = Persisted {
+            seed: Zeroizing::new(*self.seed.as_bytes()),
+            contents: Cow::Borrowed(&self.contents),
+        };
+        Zeroizing::new(persisted.encode())
     }
 
     /// Returns the host's seed.
@@ -211,12 +196,31 @@ impl Credential {
     }
 }
 
+impl TryFrom<&[u8]> for Credential {
+    type Error = Error;
+
+    /// Decodes the bytes [`Credential::to_bytes`] writes.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Version`] when the bytes declare a version other than this crate's, and
+    /// [`Error::Decode`] when they carry a name that breaks the DNS label grammar, an endpoint id
+    /// off the ed25519 curve or a relay that is no URL, or differ from the encoding of the
+    /// credential they decode to.
+    fn try_from(bytes: &[u8]) -> Result<Self> {
+        let Persisted { seed, contents } = Persisted::decode(bytes)?;
+        Ok(Credential {
+            seed: Seed::new(seed),
+            contents: contents.into_owned(),
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use proptest::prelude::*;
 
     use super::*;
-    use crate::error::Error;
     use crate::fixture;
 
     fn name(text: &str) -> Name {
@@ -263,10 +267,10 @@ mod tests {
             .zip(KNOWN)
         {
             let (root, credential) = known(relay);
-            assert_eq!(hex::encode(Zeroizing::new(credential.encode())), bytes);
+            assert_eq!(hex::encode(&*credential.to_bytes()), bytes);
 
             let bytes = Zeroizing::new(hex::decode(bytes).expect("the vector is hex"));
-            let read = Credential::decode(&bytes).expect("the vector decodes");
+            let read = Credential::try_from(bytes.as_slice()).expect("the vector decodes");
             let cluster = root.child(&name("dev"));
             assert_eq!(read.seed().id(), cluster.child(&name("dev-3")).id());
             assert_eq!(read.contents.names, credential.contents.names);
@@ -283,9 +287,9 @@ mod tests {
     // A version 3 credential, whose ids derive under the contexts before, is refused by number.
     #[test]
     fn credential_of_the_version_before_is_refused() {
-        let mut bytes = known(None).1.encode();
+        let mut bytes = known(None).1.to_bytes().to_vec();
         bytes[0] = 2;
-        let refusal = Credential::decode(&bytes).expect_err("version 3");
+        let refusal = Credential::try_from(bytes.as_slice()).expect_err("version 3");
         assert!(
             matches!(
                 refusal,
@@ -312,7 +316,7 @@ mod tests {
                 host: name(host),
             };
             let minted = Credential::new(&root, names, log, None);
-            Credential::decode(&minted.encode()).expect("the credential decodes")
+            Credential::try_from(minted.to_bytes().as_slice()).expect("the credential decodes")
         };
         let (three, four) = (boot("dev-3"), boot("dev-4"));
 
@@ -336,8 +340,9 @@ mod tests {
 
     #[test]
     fn malformed_bytes_fail_to_decode() {
-        let bytes = Zeroizing::new(known(Some("https://relay.example.org")).1.encode());
-        let refused = |bytes: &[u8]| matches!(Credential::decode(bytes), Err(Error::Decode { .. }));
+        let bytes = known(Some("https://relay.example.org")).1.to_bytes();
+        let refused =
+            |bytes: &[u8]| matches!(Credential::try_from(bytes), Err(Error::Decode { .. }));
 
         // A cluster name that is no DNS label: `dev` becomes `Dev`. The name's first byte
         // follows the version, the seed and the name's length.
@@ -365,9 +370,9 @@ mod tests {
         assert!(matches!(refusal, Error::Io(_)), "{refusal}");
 
         let credential = known(Some("https://relay.example.org")).1;
-        std::fs::write(&path, Zeroizing::new(credential.encode())).expect("writing the credential");
+        std::fs::write(&path, &*credential.to_bytes()).expect("writing the credential");
         let read = Credential::read(&path).expect("the credential");
-        assert_eq!(read.encode(), credential.encode());
+        assert_eq!(read.to_bytes().as_slice(), credential.to_bytes().as_slice());
     }
 
     proptest! {
@@ -383,14 +388,14 @@ mod tests {
             let names = Names { cluster: cluster_name, host };
             let relay = relay.map(|relay| relay.parse().expect("a relay's URL"));
             let minted = Credential::new(&root, names, log, relay);
-            let bytes = Zeroizing::new(minted.encode());
-            let read = Credential::decode(&bytes).expect("the credential decodes");
+            let bytes = minted.to_bytes();
+            let read = Credential::try_from(bytes.as_slice()).expect("the credential decodes");
             prop_assert_eq!(read.seed().id(), minted.seed().id());
             prop_assert_eq!(&read.contents.names, &minted.contents.names);
             prop_assert_eq!(read.cluster(), minted.cluster());
             prop_assert_eq!(read.log(), minted.log());
             prop_assert_eq!(read.relay(), minted.relay());
-            prop_assert_eq!(&read.encode(), &*bytes);
+            prop_assert_eq!(&*read.to_bytes(), &*bytes);
         }
     }
 }
