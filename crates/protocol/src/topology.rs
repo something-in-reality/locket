@@ -136,6 +136,29 @@ impl Roles {
     }
 }
 
+/// The writers of the topic of one of belmont's own records.
+enum Own {
+    /// A `belmont` process the cluster's key signed.
+    Signed,
+    /// The hosts that hold a role.
+    Role(Role),
+    /// Every host.
+    Hosts,
+}
+
+impl Own {
+    /// Returns the writers of `topic` when it is the topic of one of belmont's own records, each
+    /// named by its record's `TOPIC` or by [`SIGNED`]: the one statement of which topics are
+    /// belmont's own.
+    fn of(topic: &str) -> Option<Own> {
+        match topic {
+            Deploy::TOPIC => Some(Own::Role(Role::Builder)),
+            Status::TOPIC | Diagnostic::TOPIC => Some(Own::Hosts),
+            topic => SIGNED.contains(&topic).then_some(Own::Signed),
+        }
+    }
+}
+
 /// The name of a topic beyond belmont's own records, whose writers a [`Topology`] states: 1 to
 /// [`log::MAX_TOPIC`] bytes, and none of `declaration`, `provision`, `deploy`, `status` and
 /// `diagnostic`, whose writers the roles and the cluster's key decide.
@@ -165,8 +188,7 @@ impl FromStr for Topic {
     /// [`Error::Topic`] for an empty name, one longer than [`log::MAX_TOPIC`] bytes, and the
     /// topic of one of belmont's own records.
     fn from_str(text: &str) -> Result<Self> {
-        let own = matches!(text, Deploy::TOPIC | Status::TOPIC | Diagnostic::TOPIC);
-        if text.is_empty() || text.len() > log::MAX_TOPIC || own || SIGNED.contains(&text) {
+        if text.is_empty() || text.len() > log::MAX_TOPIC || Own::of(text).is_some() {
             return Err(Error::Topic {
                 found: text.to_owned(),
             });
@@ -319,10 +341,11 @@ impl Topology {
         let Some(name) = self.name(host) else {
             return false;
         };
-        match topic {
-            Deploy::TOPIC => self.roles.held(name).any(|role| role == Role::Builder),
-            Status::TOPIC | Diagnostic::TOPIC => true,
-            topic => self
+        match Own::of(topic) {
+            Some(Own::Signed) => false,
+            Some(Own::Role(role)) => self.holds(host, role),
+            Some(Own::Hosts) => true,
+            None => self
                 .topics
                 .get(topic)
                 .is_some_and(|hosts| hosts.contains(name)),
