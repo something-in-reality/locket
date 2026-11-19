@@ -16,32 +16,28 @@ use crate::error::{Error, Result};
 /// Bytes sealed under a seed: AES-256-SIV ciphertext bound to a list of associated data parts.
 ///
 /// [`Seed::seal`](crate::Seed::seal) returns one, and [`Seed::open`](crate::Seed::open)
-/// authenticates and decrypts it. [`Sealed::to_bytes`] writes the persisted form and
-/// `TryFrom<&[u8]>` reads it back. One seed, one list of associated data parts and one plaintext
-/// seal to one value. Serde writes the persisted form in standard base64.
+/// authenticates and decrypts it. Its [`Format`] is the version, then the RFC 5297 output: the
+/// 16-byte synthetic IV and then the ciphertext. One seed, one list of associated data parts and
+/// one plaintext seal to one value. A human-readable serde format, as TOML, holds the `Format`'s
+/// bytes in standard base64.
 ///
 /// # Examples
 ///
 /// ```
-/// use identity::{Root, Sealed, Seed};
+/// use identity::{Format, Root, Sealed, Seed};
 ///
 /// let root = Seed::<Root>::generate();
 /// let sealed = root.seal(&[b"users/dyl/.netrc.secret"], b"hunter2");
 ///
-/// let read = Sealed::try_from(sealed.to_bytes().as_slice())?;
+/// let read = Sealed::decode(&sealed.encode())?;
 /// assert_eq!(read, sealed);
 /// assert_eq!(*root.open(&[b"users/dyl/.netrc.secret"], &read)?, b"hunter2");
 /// # Ok::<(), identity::Error>(())
 /// ```
 #[derive(Clone, PartialEq, Eq, Hash)]
-pub struct Sealed(Persisted);
+pub struct Sealed(Vec<u8>);
 
-/// Sealed bytes as their format writes them: the RFC 5297 output, the 16-byte synthetic IV and
-/// then the ciphertext.
-#[derive(Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
-struct Persisted(Vec<u8>);
-
-impl Format for Persisted {
+impl Format for Sealed {
     const NAME: &'static str = "sealed bytes";
 }
 
@@ -51,64 +47,51 @@ impl Sealed {
         let ciphertext = Aes256Siv::new(key.into())
             .encrypt(aad, plaintext)
             .expect("RFC 5297's S2V takes at most 126 associated data parts");
-        Sealed(Persisted(ciphertext))
+        Sealed(ciphertext)
     }
 
     /// Returns the plaintext sealed under `key` with `aad`, decrypted in place inside the returned
     /// buffer.
     pub(crate) fn open(&self, key: &[u8; 64], aad: &[&[u8]]) -> Result<Zeroizing<Vec<u8>>> {
-        let Sealed(Persisted(ciphertext)) = self;
+        let Sealed(ciphertext) = self;
         let mut plaintext = Zeroizing::new(ciphertext.clone());
         Aes256Siv::new(key.into())
             .decrypt_in_place(aad, &mut *plaintext)
             .map_err(|_| Error::Open)?;
         Ok(plaintext)
     }
-
-    /// Returns the persisted form: the version, then the RFC 5297 output.
-    #[must_use]
-    pub fn to_bytes(&self) -> Vec<u8> {
-        self.0.encode()
-    }
-}
-
-impl TryFrom<&[u8]> for Sealed {
-    type Error = Error;
-
-    /// Decodes the bytes [`Sealed::to_bytes`] writes.
-    ///
-    /// # Errors
-    ///
-    /// [`Error::Version`] when the bytes declare a version other than the type reads, and
-    /// [`Error::Decode`] when they fail to decode or differ from the encoding of the value they
-    /// decode to.
-    fn try_from(bytes: &[u8]) -> Result<Self> {
-        Persisted::decode(bytes).map(Sealed)
-    }
 }
 
 impl Serialize for Sealed {
-    /// Writes the persisted form in standard base64.
+    /// Writes the RFC 5297 output, or in a human-readable format the [`Format`]'s bytes in
+    /// standard base64.
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.serialize_str(&STANDARD.encode(self.to_bytes()))
+        if serializer.is_human_readable() {
+            serializer.serialize_str(&STANDARD.encode(self.encode()))
+        } else {
+            self.0.serialize(serializer)
+        }
     }
 }
 
 impl<'de> Deserialize<'de> for Sealed {
-    /// Reads the persisted form in standard base64.
+    /// Reads what [`Sealed::serialize`] writes.
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        if !deserializer.is_human_readable() {
+            return Vec::deserialize(deserializer).map(Sealed);
+        }
         let text = std::borrow::Cow::<str>::deserialize(deserializer)?;
         let bytes = STANDARD
             .decode(text.as_bytes())
             .map_err(serde::de::Error::custom)?;
-        Sealed::try_from(bytes.as_slice()).map_err(serde::de::Error::custom)
+        Sealed::decode(&bytes).map_err(serde::de::Error::custom)
     }
 }
 
 impl fmt::Debug for Sealed {
     /// Writes the ciphertext's length and elides its bytes: `Sealed { len: 52, .. }`.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let Sealed(Persisted(ciphertext)) = self;
+        let Sealed(ciphertext) = self;
         f.debug_struct("Sealed")
             .field("len", &ciphertext.len())
             .finish_non_exhaustive()
@@ -144,7 +127,7 @@ mod tests {
 
     // Reads `bytes` as sealed bytes and opens them under `seed` with `aad`.
     fn open(seed: &Seed<Root>, aad: &[Vec<u8>], bytes: &[u8]) -> Result<Zeroizing<Vec<u8>>> {
-        seed.open(&parts(aad), &Sealed::try_from(bytes)?)
+        seed.open(&parts(aad), &Sealed::decode(bytes)?)
     }
 
     // The vectors are computed with independent BLAKE3 and AES-SIV implementations (Python's
@@ -155,13 +138,13 @@ mod tests {
         let host = known_host();
         let one = host.seal(&[SOURCE], PLAINTEXT);
         assert_eq!(
-            hex::encode(one.to_bytes()),
+            hex::encode(one.encode()),
             "0034db0d594d375a27a45ba81e321c125067eb1ba06f5f30be1d39a9bb58db581ccffce4b976d71e\
              677ece5935b5d76c04051b909530"
         );
         let two = host.seal(&[SOURCE, DESTINATION], PLAINTEXT);
         assert_eq!(
-            hex::encode(two.to_bytes()),
+            hex::encode(two.encode()),
             "003416775b1e4214c5bce882ad56c19387fe07fadb34a2304884b206ad858c4da407962e1c959d51\
              29e3c72811e8dfadfc506a3ca022"
         );
@@ -189,7 +172,7 @@ mod tests {
             let seed = fixture::seed::<Root>(root);
             let sealed = seed.seal(&parts(&aad), &plaintext);
             prop_assert_eq!(&sealed, &seed.seal(&parts(&aad), &plaintext));
-            let read = Sealed::try_from(sealed.to_bytes().as_slice()).expect("the bytes decode");
+            let read = Sealed::decode(&sealed.encode()).expect("the bytes decode");
             prop_assert_eq!(&read, &sealed);
             prop_assert_eq!(&*seed.open(&parts(&aad), &read).expect("the seal opens"), &plaintext);
         }
@@ -203,7 +186,7 @@ mod tests {
             bit in 0..8u8,
         ) {
             let seed = fixture::seed::<Root>(root);
-            let mut bytes = seed.seal(&parts(&aad), &plaintext).to_bytes();
+            let mut bytes = seed.seal(&parts(&aad), &plaintext).encode();
             let index = index.index(bytes.len());
             bytes[index] ^= 1 << bit;
             prop_assert!(open(&seed, &aad, &bytes).is_err());
@@ -218,7 +201,7 @@ mod tests {
             suffix in vec(any::<u8>(), 1..16),
         ) {
             let seed = fixture::seed::<Root>(root);
-            let bytes = seed.seal(&parts(&aad), &plaintext).to_bytes();
+            let bytes = seed.seal(&parts(&aad), &plaintext).encode();
             prop_assert!(open(&seed, &aad, &bytes[..cut.index(bytes.len())]).is_err());
             prop_assert!(open(&seed, &aad, &[bytes.as_slice(), &suffix].concat()).is_err());
         }

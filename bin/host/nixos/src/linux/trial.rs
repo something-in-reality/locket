@@ -204,7 +204,7 @@ mod tests {
     const SYSTEM: &str = "/nix/store/zcc3z2y8968rngbmsmwl6lbcpbwhplmg-nixos-system-dev-3-26.11";
 
     fn system() -> System {
-        System::from(SYSTEM.parse::<StorePath>().expect("a store path"))
+        nix::test_utils::system(SYSTEM.parse::<StorePath>().expect("a store path"))
     }
 
     /// Returns `text` as postcard writes a string: its length, then its bytes.

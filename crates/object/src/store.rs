@@ -7,7 +7,7 @@ use std::io;
 use std::ops::Deref;
 use std::path::{Path, PathBuf};
 use std::pin::pin;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use futures_util::StreamExt as _;
 use futures_util::future::try_join_all;
@@ -16,7 +16,7 @@ use iroh::protocol::{AcceptError, ProtocolHandler};
 use iroh::{Endpoint, EndpointId};
 use iroh_blobs::api::Tag;
 use iroh_blobs::api::blobs::Bitfield;
-use iroh_blobs::api::downloader::Downloader;
+use iroh_blobs::api::downloader::{DownloadProgressItem, Downloader};
 use iroh_blobs::api::remote::{LocalInfo, Remote};
 use iroh_blobs::hashseq::HashSeq;
 use iroh_blobs::protocol::ObserveRequest;
@@ -27,6 +27,7 @@ use iroh_blobs::store::fs::FsStore;
 use iroh_blobs::store::fs::options::Options;
 use iroh_blobs::store::mem::MemStore;
 use iroh_blobs::{ALPN, BlobFormat, BlobsProtocol, Hash, HashAndFormat};
+use tracing::debug;
 
 use crate::error::{Error, Result};
 use crate::prefix::Prefix;
@@ -203,7 +204,8 @@ impl Store {
     /// # Errors
     ///
     /// [`Error::Full`] when the disk lacks room, [`Error::NoProvider`] when `providers` holds no
-    /// id but the endpoint's, [`Error::Fetch`] when no provider serves the content, and
+    /// id but the endpoint's, [`Error::Unserved`] when no provider sends any of it,
+    /// [`Error::Fetch`] when no provider serves the rest of what one began, and
     /// [`Error::Store`] when the store fails.
     pub async fn fetch(
         &self,
@@ -237,18 +239,47 @@ impl Store {
     }
 
     /// Downloads what the store lacks of `request`, a request for `content` or a part of it, from
-    /// each of `providers` in order.
+    /// each of `providers` in order, and logs at `debug` each provider that fails, with how long
+    /// it was tried.
     async fn download(
         &self,
         content: HashAndFormat,
         request: GetRequest,
         providers: &[EndpointId],
     ) -> Result<()> {
-        let downloaded = self.downloader.download(request, providers.to_vec()).await;
-        downloaded.map_err(|source| Error::Fetch {
-            content,
-            source: source.into_boxed_dyn_error(),
-        })
+        let fetch =
+            |source: Box<dyn std::error::Error + Send + Sync>| Error::Fetch { content, source };
+        let download = self.downloader.download(request, providers.to_vec());
+        let mut items = download
+            .stream()
+            .await
+            .map_err(|error| fetch(error.into()))?;
+        let (mut served, mut tried, mut failed) = (false, None, 0);
+        while let Some(item) = items.next().await {
+            match item {
+                DownloadProgressItem::TryProvider { .. } => tried = Some(Instant::now()),
+                DownloadProgressItem::ProviderFailed { id, .. } => {
+                    failed += 1;
+                    let elapsed = tried.map(|since| since.elapsed());
+                    debug!(provider = %id, ?elapsed, content = %content.hash, "a provider failed");
+                }
+                DownloadProgressItem::Progress(_) | DownloadProgressItem::PartComplete { .. } => {
+                    served = true;
+                }
+                DownloadProgressItem::Error(_) | DownloadProgressItem::DownloadError
+                    if !served && failed > 0 =>
+                {
+                    return Err(Error::Unserved { content });
+                }
+                DownloadProgressItem::Error(error) => {
+                    return Err(fetch(error.into_boxed_dyn_error()));
+                }
+                DownloadProgressItem::DownloadError => {
+                    return Err(fetch("the downloader failed".into()));
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Returns the size of `content` in bytes, as the store's blobs record their sizes: of a

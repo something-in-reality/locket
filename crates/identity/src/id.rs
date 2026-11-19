@@ -58,7 +58,8 @@ impl<L: Level> Id<L> {
         }
     }
 
-    /// Returns the 32 bytes of the ed25519 public key.
+    /// Returns the 32 bytes of the ed25519 public key, the key's raw bytes as iroh's
+    /// `PublicKey::as_bytes` returns them.
     #[must_use]
     pub fn as_bytes(&self) -> &[u8; 32] {
         self.endpoint_id.as_bytes()

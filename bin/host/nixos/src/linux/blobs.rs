@@ -1,16 +1,17 @@
 //! [`Tags`]: beside the blob store, the host tags exactly the closures the folds name for it,
 //! under the prefix that is this task's own, and fetches each one the store lacks.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::convert::Infallible;
 use std::time::Duration;
 
 use anyhow::{Context as _, Result};
-use identity::{Host, Id};
+use identity::{EndpointId, Host, Id};
 use object::{Prefix, Store};
-use protocol::{Declarations, Deploys};
+use protocol::{Closure, Declarations, Deploys};
 use tokio::sync::watch;
-use tracing::warn;
+use tokio::time::Instant;
+use tracing::{debug, warn};
 
 use super::backoff::Backoff;
 use super::install;
@@ -25,29 +26,61 @@ const TAG: Duration = Duration::from_mins(1);
 /// The longest a fetch of one closure takes.
 const FETCH: Duration = Duration::from_hours(2);
 
-/// The task that keeps the blob store's tags: the store and this host.
+/// How long no provider may send any of a closure before its fetch has failed: the 300 s a
+/// `belmont` process provides each closure its `Declaration` names while it waits for an object
+/// host to hold it, in which the process is first reached through a relay. Until then a fetch no
+/// provider has served is tried again on the backoff, and logged at `debug`.
+const REACH: Duration = Duration::from_secs(300);
+
+/// The task that keeps the blob store's tags: the store, this host, how long a closure may go
+/// unserved, and since when each closure no provider has served was first found so, with
+/// whether its failure is logged.
 #[derive(Debug)]
 pub(crate) struct Tags {
-    /// The blob store.
-    pub(crate) store: Store,
-    /// This host.
-    pub(crate) host: Id<Host>,
+    store: Store,
+    host: Id<Host>,
+    reach: Duration,
+    unserved: BTreeMap<Closure, (Instant, bool)>,
+}
+
+/// What a reconcile left: every closure fetched, or some that no provider has served yet within
+/// [`REACH`], which the next reconcile tries again.
+#[derive(Debug, PartialEq, Eq)]
+enum Fetched {
+    All,
+    Waiting,
 }
 
 impl Tags {
+    /// Returns the task for `store` on `host`.
+    pub(crate) fn new(store: Store, host: Id<Host>) -> Self {
+        Tags {
+            store,
+            host,
+            reach: REACH,
+            unserved: BTreeMap::new(),
+        }
+    }
+
     /// Reconciles on each change of the folds.
     ///
     /// # Errors
     ///
     /// A fold ending.
     pub(crate) async fn run(
-        self,
+        mut self,
         mut declarations: Declarations,
         mut deploys: watch::Receiver<Deploys>,
     ) -> Result<Infallible> {
         let mut backoff = Backoff::default();
         loop {
-            let reconciled = self.reconcile(&declarations, &deploys).await;
+            let reconciled = match self.reconcile(&declarations, &deploys).await {
+                Ok(Fetched::Waiting) => {
+                    backoff.wait().await;
+                    continue;
+                }
+                reconciled => reconciled.map(drop),
+            };
             let changed = async {
                 tokio::select! {
                     changed = declarations.changed() => changed,
@@ -63,10 +96,10 @@ impl Tags {
     /// fetches each the store lacks from the providers and from the author of the newest
     /// `Declaration`.
     async fn reconcile(
-        &self,
+        &mut self,
         declarations: &Declarations,
         deploys: &watch::Receiver<Deploys>,
-    ) -> Result<()> {
+    ) -> Result<Fetched> {
         let (closures, providers) = match declarations.borrow().as_ref() {
             Some(declaration) => {
                 let providers = install::providers(declaration).chain([declaration.author]);
@@ -82,33 +115,208 @@ impl Tags {
         )
         .await
         .with_context(|| format!("tagging the closures outlasted {TAG:?}"))??;
-        let mut failed = None;
-        for closure in closures {
+        self.fetch(&closures, &providers).await
+    }
+
+    /// Fetches each of `closures` the store lacks from `providers`. A closure no provider sends
+    /// any of is waited for until [`REACH`] has passed since it was first found so, and is then a
+    /// failure, logged once; every other failure is logged and fails the reconcile.
+    async fn fetch(
+        &mut self,
+        closures: &BTreeSet<Closure>,
+        providers: &[EndpointId],
+    ) -> Result<Fetched> {
+        self.unserved
+            .retain(|closure, _| closures.contains(closure));
+        let (mut failed, mut waiting) = (None, false);
+        for &closure in closures {
             let fetch = self
                 .store
-                .fetch(closure::content(closure), providers.clone());
-            let fetched = tokio::time::timeout(FETCH, fetch)
-                .await
-                .with_context(|| format!("fetching closure {closure} outlasted {FETCH:?}"))
-                .and_then(|fetched| fetched.with_context(|| format!("fetching closure {closure}")));
-            if let Err(error) = fetched {
-                warn!(error = format!("{error:#}"), "fetching a tagged closure");
-                failed = Some(error);
-            }
+                .fetch(closure::content(closure), providers.to_vec());
+            let fetched = tokio::time::timeout(FETCH, fetch).await;
+            let error = match fetched {
+                Ok(Ok(())) => {
+                    self.unserved.remove(&closure);
+                    continue;
+                }
+                Ok(Err(error @ object::Error::Unserved { .. })) => {
+                    let (since, logged) = self
+                        .unserved
+                        .entry(closure)
+                        .or_insert((Instant::now(), false));
+                    if since.elapsed() < self.reach {
+                        debug!(%closure, %error, "no provider has served a tagged closure yet");
+                        waiting = true;
+                        continue;
+                    }
+                    let error = anyhow::Error::from(error).context(format!(
+                        "fetching closure {closure}, unserved for {:?}",
+                        self.reach
+                    ));
+                    if !std::mem::replace(logged, true) {
+                        warn!(error = format!("{error:#}"), "fetching a tagged closure");
+                    }
+                    failed = Some(error);
+                    continue;
+                }
+                Ok(Err(error)) => {
+                    anyhow::Error::from(error).context(format!("fetching closure {closure}"))
+                }
+                Err(_) => anyhow::anyhow!("fetching closure {closure} outlasted {FETCH:?}"),
+            };
+            warn!(error = format!("{error:#}"), "fetching a tagged closure");
+            failed = Some(error);
         }
-        failed.map_or(Ok(()), Err)
+        match (failed, waiting) {
+            (Some(error), _) => Err(error),
+            (None, true) => Ok(Fetched::Waiting),
+            (None, false) => Ok(Fetched::All),
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
     use futures_util::StreamExt as _;
+    use iroh::address_lookup::memory::MemoryLookup;
     use iroh::endpoint::presets;
-    use iroh::{Endpoint, RelayMode};
+    use iroh::protocol::Router;
+    use iroh::{Endpoint, RelayMode, SecretKey};
     use iroh_blobs::api::Tag;
-    use iroh_blobs::{Hash, HashAndFormat};
+    use iroh_blobs::hashseq::HashSeq;
+    use iroh_blobs::{BlobFormat, Hash, HashAndFormat};
+    use tracing_subscriber::layer::SubscriberExt as _;
 
     use super::*;
+
+    /// Counts the events at `warn`.
+    struct Warnings(Arc<AtomicUsize>);
+
+    impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for Warnings {
+        fn on_event(
+            &self,
+            event: &tracing::Event<'_>,
+            _: tracing_subscriber::layer::Context<'_, S>,
+        ) {
+            if *event.metadata().level() == tracing::Level::WARN {
+                self.0.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+    }
+
+    /// Binds an endpoint under the key of `seed` on loopback alone, finding others through
+    /// `lookup`.
+    async fn endpoint(seed: u8, lookup: &MemoryLookup) -> Endpoint {
+        Endpoint::builder(presets::Minimal)
+            .secret_key(SecretKey::from_bytes(&[seed; 32]))
+            .relay_mode(RelayMode::Disabled)
+            .clear_ip_transports()
+            .bind_addr("127.0.0.1:0")
+            .expect("a loopback address")
+            .address_lookup(lookup.clone())
+            .bind()
+            .await
+            .expect("an endpoint")
+    }
+
+    /// Returns a provider serving a closure of one blob, with its router and the closure.
+    async fn provider(lookup: &MemoryLookup) -> (Endpoint, Router, Store, Closure) {
+        let endpoint = endpoint(1, lookup).await;
+        let store = Store::memory(&endpoint);
+        let blob = store
+            .add_slice(b"a path's NAR")
+            .temp_tag()
+            .await
+            .expect("a blob");
+        let sequence: HashSeq = [blob.hash()].into_iter().collect();
+        let root = store
+            .add_bytes_with_opts((sequence.into_inner(), BlobFormat::HashSeq))
+            .temp_tag()
+            .await
+            .expect("a hash sequence");
+        let closure = Closure::from(*root.hash().as_bytes());
+        store
+            .tag(&PREFIX, [HashAndFormat::hash_seq(root.hash())])
+            .await
+            .expect("the closure tagged");
+        let router = Router::builder(endpoint.clone())
+            .accept(object::ALPN, store.clone())
+            .spawn();
+        (endpoint, router, store, closure)
+    }
+
+    // A provider that becomes reachable a few seconds after the first fetch: each reconcile until
+    // then waits and logs nothing, and the next fetches the closure.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn closure_whose_provider_is_reached_late_is_fetched_without_a_warning() {
+        let warnings = Arc::new(AtomicUsize::new(0));
+        let layer = Warnings(Arc::clone(&warnings));
+        let _subscriber =
+            tracing::subscriber::set_default(tracing_subscriber::registry().with(layer));
+        let (provider, _router, _store, closure) = provider(&MemoryLookup::new()).await;
+        let lookup = MemoryLookup::new();
+        let keeper = endpoint(2, &lookup).await;
+        let host = keeper.id().to_string().parse().expect("an id");
+        let mut tags = Tags::new(Store::memory(&keeper), host);
+        let started = Instant::now();
+        let closures = BTreeSet::from([closure]);
+        loop {
+            if started.elapsed() > Duration::from_secs(3) {
+                lookup.add_endpoint_info(provider.addr());
+            }
+            match tags
+                .fetch(&closures, &[provider.id()])
+                .await
+                .expect("no failure")
+            {
+                Fetched::All => break,
+                Fetched::Waiting => tokio::time::sleep(Duration::from_secs(1)).await,
+            }
+            assert!(
+                started.elapsed() < Duration::from_secs(20),
+                "the closure was never fetched"
+            );
+        }
+        assert!(started.elapsed() >= Duration::from_secs(3));
+        assert_eq!(warnings.load(Ordering::SeqCst), 0);
+    }
+
+    // A provider that never answers: the reconciles wait until the bound, then fail, and the
+    // failure is logged once.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn closure_no_provider_serves_fails_once_at_the_bound() {
+        let warnings = Arc::new(AtomicUsize::new(0));
+        let layer = Warnings(Arc::clone(&warnings));
+        let _subscriber =
+            tracing::subscriber::set_default(tracing_subscriber::registry().with(layer));
+        let (provider, _router, _store, closure) = provider(&MemoryLookup::new()).await;
+        let keeper = endpoint(2, &MemoryLookup::new()).await;
+        let host = keeper.id().to_string().parse().expect("an id");
+        let mut tags = Tags::new(Store::memory(&keeper), host);
+        tags.reach = Duration::from_secs(3);
+        let closures = BTreeSet::from([closure]);
+        let started = Instant::now();
+        let mut outcomes = Vec::new();
+        while started.elapsed() < Duration::from_secs(6) {
+            let fetched = tags.fetch(&closures, &[provider.id()]).await;
+            outcomes.push((started.elapsed(), fetched.is_err()));
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
+        let first = outcomes
+            .iter()
+            .position(|(_, failed)| *failed)
+            .expect("a failure");
+        assert!(outcomes[first].0 >= tags.reach, "{outcomes:?}");
+        assert!(
+            outcomes[first..].iter().all(|(_, failed)| *failed),
+            "{outcomes:?}"
+        );
+        assert!(outcomes.len() - first > 1, "{outcomes:?}");
+        assert_eq!(warnings.load(Ordering::SeqCst), 1);
+    }
 
     // The store holds a closure the folds no longer name and a blob another consumer tagged under
     // its own prefix. A reconcile removes the closure's tag and leaves the other consumer's.
@@ -130,15 +338,11 @@ mod tests {
             .await
             .expect("a closure tagged");
         let host = endpoint.id().to_string().parse().expect("an id");
-        let tags = Tags {
-            store: store.clone(),
-            host,
-        };
+        let mut tags = Tags::new(store.clone(), host);
         let (_declared, declarations) = watch::channel(None);
         let (_deployed, deploys) = watch::channel(Deploys::default());
-        tags.reconcile(&declarations, &deploys)
-            .await
-            .expect("the reconcile");
+        let reconciled = tags.reconcile(&declarations, &deploys).await;
+        assert_eq!(reconciled.expect("the reconcile"), Fetched::All);
 
         let mut names = Vec::new();
         let mut listed = store.tags().list().await.expect("the tags");

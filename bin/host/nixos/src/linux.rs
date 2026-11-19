@@ -31,7 +31,7 @@ use protocol::{Declaration, Deploys, Relay, Role, Statuses};
 use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::watch;
 use tokio::task::JoinSet;
-use tracing::{info, warn};
+use tracing::info;
 use tracing_subscriber::prelude::*;
 
 use install::Installer;
@@ -242,10 +242,7 @@ async fn serve(config: &Path, secrets: &Path, sessions: PathBuf) -> Result<()> {
             hangups,
         ));
         if let Some(store) = &store {
-            let tags = blobs::Tags {
-                store: store.clone(),
-                host,
-            };
+            let tags = blobs::Tags::new(store.clone(), host);
             tasks.spawn(tags.run(declarations.clone(), deploys.clone()));
         }
         if let Some(store) = &store
@@ -268,8 +265,8 @@ async fn serve(config: &Path, secrets: &Path, sessions: PathBuf) -> Result<()> {
 }
 
 /// Folds `T`'s topic with `f` as [`Log::fold`] does, and folds again each time the log fails to
-/// answer within its bound, which it logs once at `warn`. The process's tasks start once the log
-/// answers; until then it serves admission and exec, and admits no other host.
+/// answer within its bound, which the log's client logs once at `warn`. The process's tasks start
+/// once the log answers; until then it serves admission and exec, and admits no other host.
 ///
 /// # Errors
 ///
@@ -280,13 +277,8 @@ where
     S: Default + Send + Sync + 'static,
     F: FnMut(&mut S, Record<T>) + Clone + Send + 'static,
 {
-    let mut logged = false;
     loop {
         match log.fold(f.clone()).await {
-            Err(error @ log::Error::TimedOut { .. }) if !logged => {
-                warn!(%error, "the log does not answer; folding again until it does");
-                logged = true;
-            }
             Err(log::Error::TimedOut { .. }) => {}
             folded => return Ok(folded?),
         }

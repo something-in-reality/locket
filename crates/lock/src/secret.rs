@@ -7,7 +7,7 @@ use std::fmt;
 use std::path::{Component, Path};
 use std::str::FromStr;
 
-use identity::{Name, Root, Sealed, Seed, UserName};
+use identity::{Format as _, Name, Root, Sealed, Seed, UserName};
 use nix::FileSystemObject;
 use zeroize::Zeroizing;
 
@@ -75,7 +75,7 @@ impl Secret {
         if let Some(parent) = path.parent() {
             fs_err::create_dir_all(parent)?;
         }
-        fs_err::write(path, sealed.to_bytes())?;
+        fs_err::write(path, sealed.encode())?;
         Ok(())
     }
 
@@ -93,7 +93,7 @@ impl Secret {
                 self.0
             )));
         };
-        let sealed = Sealed::try_from(contents.as_slice()).map_err(|source| Error::Sealed {
+        let sealed = Sealed::decode(contents).map_err(|source| Error::Sealed {
             path: path.to_owned(),
             source,
         })?;
@@ -143,7 +143,7 @@ impl TryFrom<&Path> for Secret {
             return Err(refused());
         };
         let named = match top.parse::<tree::Root>().map_err(|_| refused())? {
-            tree::Root::Users => UserName::try_from((*import).to_owned()).is_ok(),
+            tree::Root::Users => import.parse::<UserName>().is_ok(),
             tree::Root::Features | tree::Root::Settings => {
                 RootName::try_from((*import).to_owned()).is_ok()
             }

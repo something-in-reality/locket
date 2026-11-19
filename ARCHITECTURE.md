@@ -263,6 +263,13 @@ users        = ["dyl"]
   - `Derivation::build` realises the `T` through the daemon, building it unless the store holds
     it, and roots it at its out-link.
   - `Image::stamp` copies the image with the host's credential in its ESP.
+  - A `System` comes from its derivation alone: `Derivation::build` returns the one it built,
+    `System::from(&Derivation<System>)` the one a record's derivation names, and
+    `System::from_link` the one a link names, as `/run/current-system` names the system the
+    machine runs. `Output::from_derivation` takes the derivation nix built, and
+    `Derivation::new` is `nix`'s own; a test makes either through `nix::test_utils`, behind the
+    `test-utils` feature. serde reads both from a record, so the chain holds in a process and
+    each record is trusted as its author wrote it.
 - A declaration is evaluated once, by the `belmont` that applies it: `belmont apply` evaluates each
   host's system to its derivation, which writes the derivation and every derivation and source
   it is built from into the local nix store. A builder evaluates nothing: it installs a host's
@@ -353,7 +360,10 @@ users        = ["dyl"]
   blob.
 - Blobs are pulled, never pushed: the store refuses a push request. A record's author provides
   each closure the record names until an object host holds it: `belmont apply` waits until one
-  does, and a builder keeps what it built. A `Declaration` whose closure no store holds is
+  does, for 300 s, and a builder keeps what it built. A fetch that no provider sends any of, as
+  one from an author not yet reached through its relay, is `object::Error::Unserved`: the host's
+  tags task tries it again on its backoff and logs it at `debug` for those 300 s, and only then
+  counts the fetch failed and warns of it, once. A `Declaration` whose closure no store holds is
   superseded by the next `apply`.
 - A store tags a closure before it fetches it, and fetches from the cluster's other stores and
   from the author of the record that names it. BLAKE3 verifies every blob as it streams.
@@ -428,7 +438,10 @@ pub struct Record<T> {
   fold that receives none of its topic's history, and the log may hold an append that ends so.
   `belmont` bounds each of its waits on a host by it, and a host's task its wait for a fold to
   hold the record it appended. A fold that has resolved holds what it read and subscribes again
-  for as long as it is held, and logs once that the log is away and once that it answers again.
+  for as long as it is held. A client logs at `warn` once the log has answered none of its
+  writers and folds for the bound, once for each outage and naming the log's host, and at `info`
+  when the log answers again, so the journal holds both and the forwarder appends them once it
+  can.
   Its waits between subscriptions double up to the bound, and a record or the end of the topic's
   history resets them: a subscription the log opens and then ends, as one whose store fails to
   read the topic, counts as no answer.
@@ -553,10 +566,11 @@ pub struct Record<T> {
   and exec's handlers end as on a closed connection when a peer left without closing, as a killed
   process or a sleeping machine does. A request that fails to read on an open connection is the
   handler's warning. The warnings and errors belmont itself adds are the ones a person acts on:
-  a host whose log has gone unanswered for the log's bound, once for each fold; a record a fold
+  a host whose log has gone unanswered for the log's bound, once for each outage; a record a fold
   skips; a reconcile that failed; a switch going back; and a forwarder that a cursor failing to
   save has stopped. The cluster test holds the topic, at its end, to the ones its checkpoints
-  cause: a host's that tried a bad system, and a host's whose log's host restarted.
+  cause: a host's that tried a bad system, and a host's whose log's host restarted, which it
+  holds to name the log away and then answering again.
 
 ## The host process
 
@@ -664,7 +678,8 @@ pub struct Record<T> {
   for the log: until it answers the process serves admission and exec to a signed `belmont`
   process, admits no other host, so an object host that restarts while the log is away serves no
   closure, and starts no task. A resolved fold subscribes again until the log answers. The
-  forwarder waits for a cursor to save. Each of the three logs once that it waits. And after an
+  forwarder waits for a cursor to save. The log's client logs once that the log is away, and the
+  forwarder once that it waits. And after an
   append the log refuses, the forwarder waits for the next `Declaration`, the record that names a
   host a writer.
 
@@ -866,15 +881,19 @@ tests/cluster/       the cluster test's infra directory and its hosts' configura
   used as they are. Standard traits (`FromStr`, `Display`, `From`, `TryFrom`, `Stream`) over
   bespoke methods. Modules export a few deep types, with types only where they carry a guarantee.
 - **Interfaces.** One way to do each thing. An exported item has more than one caller or a
-  stated reason; a concept has one type and one name. `nix flake check` holds both checks of
-  the types: each crate's `tests/ui` holds the illegal states its types refuse, a program each
-  that `trybuild` compiles and that fails with the compiler's message in the `.stderr` beside it,
-  so a change that makes one compile fails the gate; and `exports`, which walks rustdoc's JSON of
-  each library crate and fails on an export whose name appears in no other crate's live code,
-  unless `nix/exports.allowed` lists it with the reason its rustdoc states. It matches names as
-  text, so an export with a common name passes whether or not another crate calls it. The `.stderr` files are the
-  pinned toolchain's messages: a toolchain bump rewrites them with `TRYBUILD=overwrite` and each
-  diff is read, as a golden test's.
+  stated reason; a concept has one type and one name. Encoding is `Format::encode` and
+  `Format::decode`, but for a credential, which holds a seed and is written only by
+  `Credential::to_bytes` into a buffer zeroized on drop; parsing is `FromStr`, and a key's raw
+  bytes are `as_bytes`, as iroh's are.
+  `nix flake check` holds both checks of the types: each crate's `tests/ui` holds the illegal
+  states its types refuse, a program each that `trybuild` compiles and that fails with the
+  compiler's message in the `.stderr` beside it, so a change that makes one compile fails the
+  gate; and `exports`, on Linux, which walks rustdoc's JSON of each library crate, finds each
+  export's symbol in rust-analyzer's SCIP index of the workspace, and fails on an export that no
+  other crate's live code references, implements, names in a used export's signature or holds as
+  a used record's data, unless `nix/exports.allowed` lists it with the reason its rustdoc
+  states. The `.stderr` files are the pinned toolchain's messages: a toolchain bump rewrites
+  them with `TRYBUILD=overwrite` and each diff is read, as a golden test's.
 - **Dependencies.** belmont mirrors its dependencies' primitives: the log's service, the blob
   store, admission and exec are iroh protocol handlers, and the daemon client names nix's own
   operations.
@@ -923,7 +942,7 @@ tests/cluster/       the cluster test's infra directory and its hosts' configura
   - *Failures are records.* `log`'s `fold_skips_a_record_that_fails_to_decode`; its client's
     `append_to_a_log_that_does_not_answer_times_out`,
     `fold_of_a_log_that_does_not_answer_times_out`,
-    `live_fold_outlasts_its_log_and_says_so_once` and
+    `client_says_once_per_outage_that_its_log_is_away_and_answers_again` and
     `subscription_the_log_opens_and_ends_backs_off`; the host's
     `fold_outlasts_a_log_that_does_not_answer_and_says_so_once`,
     `forwarding_stops_while_the_cursor_fails_to_save`,
@@ -958,3 +977,39 @@ tests/cluster/       the cluster test's infra directory and its hosts' configura
   the code changes. No history, alternatives, negation-defined terms or em-dashes.
 - **Versions.** Conventional commits; one workspace semver (pre-1.0: a breaking change bumps the
   minor version).
+- **The fourteen tests.** The owner's tests of the design, each kept by a check in the gate
+  where one can be:
+  1. *A lower crate serves a consumer it was not written for*: `object`'s `tests/store.rs`,
+     `exec`'s `tests/exec.rs` between bare endpoints, `log`'s `tests/log.rs`, whose topic `note`
+     is defined outside `protocol`, and `protocol`'s
+     `topic_the_declaration_states_is_written_through_a_hosts_log`.
+  2. *Dependencies point one way*: `deny.toml`'s order, which `cargo deny check bans` holds.
+  3. *A running host reads no declaration*: `deny.toml`, under which `belmont-nixos` links
+     neither `lock` nor `build`.
+  4. *An external tool has one owner*: the spawn lint, `disallowed-methods` in `clippy.toml`,
+     and the clippy check's test that each crate's `clippy.toml` restates the root's rules.
+  5. *One way to do each thing*: the export gate and the compile-fail cases hold parts; the
+     rest is review.
+  6. *Deep modules*: the export gate, `nix/exports.py` with `nix/exports.allowed`.
+  7. *A crate is explained without its neighbour*: each crate's `lib.rs` rustdoc, read on
+     change; no check is mechanical.
+  8. *Illegal states do not compile*: the compile-fail cases in `crates/*/tests/ui`.
+  9. *Standard shapes*: `clippy::all`'s `should_implement_trait`, and `identity`'s
+     `parse_and_try_from_agree`.
+  10. *Derived, not stored*: the cluster test's wipe checkpoint (`wipe` in
+      `nix/tests/cluster.py`) and the builder's
+      `out_links_are_those_of_the_hosts_the_newest_declaration_assigns`.
+  11. *Decisions are pure*: `protocol`'s replayed log, `tests/replay.rs`, and
+      `crates/protocol/clippy.toml`, which refuses a clock read.
+  12. *Failures are records*: the tests "Checks" names above, and the cluster test's end
+      assertion, `quiet`, which holds `b` to name its log away and answering again.
+  13. *A part can be deleted*: `deny.toml`, under which `object` and `exec` depend on no crate
+      of the workspace.
+  14. *The system fits on one page*: the code map above, read on change.
+
+  Four exceptions are decisions. A host runs `nix-env` to set its profile, as `nixos-rebuild`
+  does, and no other nix command, since the profile is nix's to write. The journal's cursor and
+  a switch's trial are facts about this machine that no record states, and so are stored. A
+  credential is trusted as read, as an SSH host key is, since whoever can write a host's ESP
+  holds that host. Who writes a topic is decided when an append arrives, by the log's
+  `Admission`, since authorship is the connection the append arrives on.

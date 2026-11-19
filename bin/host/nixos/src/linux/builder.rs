@@ -397,7 +397,7 @@ mod tests {
                     .args(["--query", "--outputs", &drv_path.to_string()]),
             )
             .await;
-            Derivation::new(drv_path, out_path)
+            nix::test_utils::derivation(drv_path, out_path)
         }
     }
 
@@ -479,7 +479,7 @@ mod tests {
                 path.parse().expect("a store path")
             };
             let build = Build {
-                derivation: Derivation::new(path(".drv"), path("")),
+                derivation: nix::test_utils::derivation(path(".drv"), path("")),
                 closure: Closure::from(*host.as_bytes()),
                 builder: Some(builder),
             };
@@ -537,7 +537,7 @@ mod tests {
             path.parse().expect("a store path")
         };
         let build = Build {
-            derivation: Derivation::new(path(".drv"), path("")),
+            derivation: nix::test_utils::derivation(path(".drv"), path("")),
             closure: Closure::from(*iroh_blobs::Hash::new(b"built").as_bytes()),
             builder: Some(builder),
         };

@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 use identity::Format as _;
-use nix::{StorePath, System};
+use nix::StorePath;
 use protocol::Status;
 
 /// The error of an unconfirmed trial of the version before, as a belmont up to 0.56 records it.
@@ -31,7 +31,11 @@ fn trial(path: &Path, phase: &[u8]) -> Vec<u8> {
 /// failed `Status`.
 fn previous(path: &Path) -> Vec<u8> {
     let store_path: StorePath = path.to_string_lossy().parse().expect("a store path");
-    Status::new(System::from(store_path), Err(INCOMPLETE.to_owned())).encode()
+    Status::new(
+        nix::test_utils::system(store_path),
+        Err(INCOMPLETE.to_owned()),
+    )
+    .encode()
 }
 
 /// A temporary directory holding a profile, a state directory, the link to the running system,

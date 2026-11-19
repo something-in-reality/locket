@@ -226,7 +226,8 @@ impl Seed<Root> {
     /// Returns a root seed of 32 bytes from the operating system's random source.
     ///
     /// The seed exists only in the returned value. [`Seed::create_new`] writes a new root seed
-    /// file, and [`Seed::load`] reads one.
+    /// file, and [`Seed::load`] reads one. Public for the examples and tests of the crates that
+    /// derive from a root, which need one without a file.
     ///
     /// # Examples
     ///

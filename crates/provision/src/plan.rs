@@ -12,14 +12,15 @@ use crate::record::{Kind, Provider, Provisions, Resource, State};
 use crate::{cloudflare, google};
 
 /// A resource's fields by name, as belmont's grammar spells them.
-pub type Fields<V> = BTreeMap<&'static str, V>;
+pub(crate) type Fields<V> = BTreeMap<&'static str, V>;
 
 /// One resource a provider holds, as one list of its kind returns it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Listed {
     /// Its kind and name.
     pub kind: Kind,
-    /// The provider's id of it.
+    /// The provider's id of it. `Listed`'s fields are public for `tests/plan.rs`, which states
+    /// what a provider holds as a provider's listing answers it.
     pub id: String,
     /// The fields the declaration states, and those the provider assigns, as held.
     pub fields: Fields<String>,
@@ -124,9 +125,9 @@ pub struct Entry {
     /// What `apply` does with it.
     pub change: Change,
     /// Its declaration.
-    pub declared: Option<Declared>,
+    pub(crate) declared: Option<Declared>,
     /// What the provider holds of it.
-    pub held: Option<Listed>,
+    pub(crate) held: Option<Listed>,
 }
 
 impl Entry {

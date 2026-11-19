@@ -41,6 +41,8 @@ zeroize.workspace = true
 log = { workspace = true, features = ["server"] }
 # `test-utils`: the relay server the relay test's endpoints share.
 iroh = { workspace = true, features = ["test-utils"] }
+# `test-utils`: the derivations and systems of the tests.
+nix = { workspace = true, features = ["test-utils"] }
 # The root seed file the admission test loads.
 tempfile.workspace = true
 trybuild.workspace = true

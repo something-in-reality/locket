@@ -1,37 +1,47 @@
-# Exports no other crate's live code names, each public for the reason its rustdoc states.
-# nix/exports.py fails on an export of no other crate's that this file lacks, and on an entry
-# another crate now names. Entries only leave: a new export earns a caller or its reason.
-exec::Session
-identity::Format::decode_previous
-identity::Level
+# Exports no other crate's live code uses, each public for the reason its rustdoc states.
+# nix/exports.py fails on an export no other crate uses that this file lacks, and on an entry
+# another crate now uses.
+
+# Members of identity's sealed traits, which identity alone implements and reads.
+identity::Level::NAME
 identity::Parent::Child
 identity::Parent::CONTEXT
-nix::NarHash
-nix::Output::from_out_path
+# The seed of the doc examples of identity and of the crates above it.
+identity::Seed::generate
+
+# lock's integration test holds the cluster's id to the root seed; the tree walk is its own
+# doc example.
+lock::Declaration::id
+lock::directory
+
+# nix's fixtures for other crates' tests, behind the `test-utils` feature, and the daemon of a
+# test store.
+nix::test_utils::derivation
+nix::test_utils::system
+nix::Daemon::spawn
+# A path's NAR hash and its parts, which `tests/daemon.rs` checks against the daemon's answers.
+nix::PathInfo.nar_hash
 nix::PathInfo.nar_size
 nix::PathInfo.references
 nix::Tree::nar_hash
+nix::Tree::store_path
+
+# protocol's queries whose callers are its own tests and replay, the previous version of
+# `Status`, and the constructors serde reads through.
+protocol::process::AbsolutePath::as_str
+protocol::status::v1::Status
+protocol::status::v1::Status.system
+protocol::status::v1::Status.result
+protocol::Declaration::build
+protocol::Statuses::failure
+protocol::Roles::new
 protocol::admission::SIGNED
-# provision, merged from stage M with these exports; each is to be narrowed by the compiler or
-# given its reason in rustdoc.
-provision::cloudflare::Kind
-provision::google::Kind
-provision::google::Instance.machine_type
-provision::google::Instance.zone
-provision::google::Instance.boot_disk_size
-provision::google::Instance.hostname
-provision::Declared.fields
-provision::Passed
-provision::Fields
-provision::Held
-provision::Listed
+
+# A provider's listing and the fold's query, which provision's integration test builds and
+# reads as a provider and a reader of the `provision` topic would.
+provision::Listed.id
 provision::Listed.kind
 provision::Listed.fields
 provision::Listed.marked
-provision::Action
-provision::Kind
-provision::Provider
-provision::Provision.action
-provision::Provision.outcome
-provision::Resource
-provision::Resource.kind
+provision::Kind::provider
+provision::Provisions::get

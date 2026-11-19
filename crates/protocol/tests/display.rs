@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use identity::{Host, Id, Name};
 use log::Offset;
-use nix::{Derivation, StorePath, System};
+use nix::{StorePath, System};
 use protocol::{
     Build, Closure, Declaration, Deploy, Diagnostic, Priority, Roles, Status, Topology,
 };
@@ -15,7 +15,7 @@ const DEV_3: &str = "493b2d3b6138015f623f49d18125ff29d7c4bf9a16ed8ddf1277e75ef7a
 const SERVER: &str = "6a35dfdf21c63fe1292e01d2ac3ddc9174b6f7a456bead63d2c4f848189c6d4b";
 
 fn system() -> System {
-    System::from(SYSTEM.parse::<StorePath>().expect("a store path"))
+    nix::test_utils::system(SYSTEM.parse::<StorePath>().expect("a store path"))
 }
 
 fn closure(byte: u8) -> Closure {
@@ -41,7 +41,7 @@ fn declaration_names_each_hosts_system_and_builder() {
     )
     .expect("a topology");
     let build = |builder: Option<&str>| Build {
-        derivation: Derivation::new(
+        derivation: nix::test_utils::derivation(
             DRV.parse().expect("a store path"),
             SYSTEM.parse().expect("a store path"),
         ),

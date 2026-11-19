@@ -259,3 +259,71 @@ async fn store_that_was_not_shut_down_says_so_and_fetches_again() {
     keeper_router.shutdown().await.expect("the router stops");
     publisher_router.shutdown().await.expect("the router stops");
 }
+
+// A fetch whose first provider is dead, an endpoint that bound its address and closed, fails
+// over to the live provider after it, and holds the content within a few seconds.
+#[tokio::test(flavor = "multi_thread")]
+async fn fetch_fails_over_from_a_dead_provider() {
+    let lookup = MemoryLookup::new();
+    let dead = endpoint(9, &lookup).await;
+    let dead_id = dead.id();
+    dead.close().await;
+    let publisher = endpoint(1, &lookup).await;
+    let publisher_store = Store::memory(&publisher);
+    let held = publisher_store
+        .add_bytes(generate(3, 64 << 10))
+        .temp_tag()
+        .await
+        .expect("a blob");
+    let content = HashAndFormat::raw(held.hash());
+    let _router = Router::builder(publisher.clone())
+        .accept(object::ALPN, publisher_store.clone())
+        .spawn();
+
+    let keeper = endpoint(2, &lookup).await;
+    let store = Store::memory(&keeper);
+    store.tag(&MODELS, [content]).await.expect("tagged");
+    let started = std::time::Instant::now();
+    store
+        .fetch(content, [dead_id, publisher.id()])
+        .await
+        .expect("the content fetched from the live provider");
+    assert!(
+        started.elapsed() < Duration::from_secs(5),
+        "{:?}",
+        started.elapsed()
+    );
+}
+
+// A fetch whose one provider is not yet reachable, an endpoint no address is known for, fails
+// with `Unserved`, the refusal a caller tries again; once the provider is reachable it fetches.
+#[tokio::test(flavor = "multi_thread")]
+async fn fetch_from_a_provider_not_yet_reachable_is_unserved() {
+    let publisher_lookup = MemoryLookup::new();
+    let publisher = endpoint(1, &publisher_lookup).await;
+    let publisher_store = Store::memory(&publisher);
+    let held = publisher_store
+        .add_bytes(generate(4, 64 << 10))
+        .temp_tag()
+        .await
+        .expect("a blob");
+    let content = HashAndFormat::raw(held.hash());
+    let _router = Router::builder(publisher.clone())
+        .accept(object::ALPN, publisher_store.clone())
+        .spawn();
+
+    let lookup = MemoryLookup::new();
+    let keeper = endpoint(2, &lookup).await;
+    let store = Store::memory(&keeper);
+    store.tag(&MODELS, [content]).await.expect("tagged");
+    let refused = store.fetch(content, [publisher.id()]).await;
+    assert!(
+        matches!(refused, Err(Error::Unserved { .. })),
+        "{refused:?}"
+    );
+    lookup.add_endpoint_info(publisher.addr());
+    store
+        .fetch(content, [publisher.id()])
+        .await
+        .expect("the content fetched once the provider is reachable");
+}

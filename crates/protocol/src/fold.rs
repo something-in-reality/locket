@@ -273,7 +273,7 @@ mod tests {
             time: "2026-11-18T09:00:00Z".parse().expect("a time"),
             author: host.into(),
             payload: Status {
-                system: System::from(path.parse::<StorePath>().expect("a store path")),
+                system: nix::test_utils::system(path.parse::<StorePath>().expect("a store path")),
                 result: Ok(()),
                 belmont,
             },

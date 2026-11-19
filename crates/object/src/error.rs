@@ -26,8 +26,14 @@ pub enum Error {
         /// What the connection refused.
         source: ConnectError,
     },
-    /// No provider served content: each was unreachable or failed to serve what the store
-    /// lacks.
+    /// No provider sent any of the content: each failed to connect or to begin serving it, as a
+    /// provider not yet reachable does.
+    #[error("expected a provider to serve {}, found none reachable that held it", content.hash)]
+    Unserved {
+        /// The content.
+        content: HashAndFormat,
+    },
+    /// No provider served content whole: each was unreachable or failed part way.
     #[error("expected a provider to serve {}", content.hash)]
     Fetch {
         /// The content.

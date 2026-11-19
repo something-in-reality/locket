@@ -119,7 +119,6 @@ mod tests {
 
     use identity::Name;
     use log::Offset;
-    use nix::System;
     use protocol::Roles;
 
     use super::*;
@@ -148,7 +147,7 @@ mod tests {
             time: "2026-11-18T09:30:00.123Z".parse().expect("a time"),
             author: author.parse().expect("an endpoint id"),
             payload: Status::new(
-                System::from(SYSTEM.parse::<nix::StorePath>().expect("a store path")),
+                nix::test_utils::system(SYSTEM.parse::<nix::StorePath>().expect("a store path")),
                 Ok(()),
             ),
         }

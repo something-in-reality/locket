@@ -26,7 +26,7 @@
 //! ```no_run
 //! use std::path::Path;
 //!
-//! use nix::{Daemon, Expression, Output, StorePath};
+//! use nix::{Daemon, Derivation, Expression, Output, StorePath};
 //!
 //! /// A built `hello`.
 //! struct Hello(StorePath);
@@ -34,8 +34,8 @@
 //! impl Output for Hello {
 //!     type Error = nix::Error;
 //!
-//!     fn from_out_path(out_path: StorePath) -> nix::Result<Self> {
-//!         Ok(Hello(out_path))
+//!     fn from_derivation(derivation: &Derivation<Self>) -> nix::Result<Self> {
+//!         Ok(Hello(derivation.out_path().clone()))
 //!     }
 //! }
 //!
@@ -70,6 +70,8 @@ mod platform;
 mod profile;
 mod store_path;
 mod system;
+#[cfg(feature = "test-utils")]
+pub mod test_utils;
 mod tree;
 mod wire;
 

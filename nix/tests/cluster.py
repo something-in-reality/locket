@@ -405,6 +405,38 @@ def first_host() -> None:
     assert status == "", f"expected no `Status` before a declaration names a, found {status}"
 
 
+def observe_fetches() -> None:
+    """Restarts `a`'s process with its blob store's fetches and the downloader's connections
+    logged at `debug`, until `a` next boots, so the first publish's fetches show in its journal."""
+
+    def pid() -> str:
+        return remote("root@a", "systemctl show -P MainPID belmont").strip()
+
+    process = pid()
+    events = (
+        "info,noq_proto=error,iroh::protocol=error,object=debug,"
+        "iroh_util::connection_pool=debug,belmont_nixos::linux::blobs=debug"
+    )
+    drop_in = (
+        "export PATH=/run/current-system/sw/bin; mkdir -p /run/systemd/system/belmont.service.d"
+        f" && printf '[Service]\\nEnvironment=RUST_LOG={events}\\n'"
+        " > /run/systemd/system/belmont.service.d/debug.conf"
+        " && systemctl daemon-reload && systemctl restart belmont.service"
+    )
+    remote("root@a", f"systemd-run --on-active=1 sh -c {shlex.quote(drop_in)}")
+    eventually("a serving with its fetches logged", lambda: pid() != process, BOOT)
+
+
+def fetches() -> str:
+    """Returns what `a`'s journal holds of its fetches' providers and connections."""
+    found = (
+        "journalctl --no-pager -u belmont.service -o short-monotonic"
+        " | grep -E 'a provider failed|connect failed|no provider has served|fetching a tagged'"
+        " || true"
+    )
+    return remote("root@a", f"sh -c {shlex.quote(found)}")
+
+
 def publish() -> None:
     """Checkpoint 3: `apply` plans both hosts as new against no declaration, publishes, and
     reports `a` running its system and `b`'s build, which `a` builds from what the cache serves
@@ -412,6 +444,7 @@ def publish() -> None:
     keeps converging. `a` reads the secret sealed for it. An unchanged `apply --dry-run` plans
     both hosts unchanged and appends nothing. `read` prints each topic's records, `a` named as
     the author of its `Status`."""
+    observe_fetches()
     sampler = sample("a")
     spawn("apply", "belmont apply")
 
@@ -436,6 +469,7 @@ def publish() -> None:
     ), f"expected apply to say what it did and that the cluster keeps converging, found {said}"
     assert status == 130, f"expected an interrupted apply to exit 130, found {status}"
     evaluated_nothing(sampler)
+    print("a's fetches during the first publish:\n" + fetches())
     token = remote(f"{USER}@a", "cat .token")
     assert token == TOKEN, f"expected a to read its secret, found {token}"
     declared = belmont("read declaration")
@@ -592,12 +626,32 @@ def bad_changes() -> None:
 
 
 def reboot() -> None:
-    """Checkpoint 9: each guest reboots into the system it ran while the other stays up, and
-    `a`'s log still holds every record. A `belmont read --follow` that runs across the reboots is
-    admitted again by `a`'s new process and prints the declaration an `apply` appends after them,
-    which plans and finds every host unchanged and running."""
+    """Checkpoint 9: `a`'s process stops for longer than the log's bound, and `b` says in its
+    journal that its log has not answered, and that it answers again once `a` serves. Then each
+    guest reboots into the system it ran while the other stays up, and `a`'s log still holds every
+    record. A `belmont read --follow` that runs across the reboots is admitted again by `a`'s new
+    process and prints the declaration an `apply` appends after them, which plans and finds every
+    host unchanged and running."""
     topics = ["declaration", "deploy", "status"]
     before = {topic: belmont(f"read {topic}") for topic in topics}
+
+    def said(words: str) -> int:
+        return remote("root@b", "journalctl -u belmont.service -o cat").count(words)
+
+    # The outage lasts 45 s, past the log's bound of 30 s; the unit runs on its own, since
+    # `belmont exec` runs in the process it stops.
+    away_for = (
+        "export PATH=/run/current-system/sw/bin; systemctl stop belmont.service"
+        " && sleep 45 && systemctl start belmont.service"
+    )
+    away, answers = said("has not answered for"), said("answers again")
+    remote("root@a", f"systemd-run --on-active=1 sh -c {shlex.quote(away_for)}")
+    eventually(
+        "b saying its log has not answered",
+        lambda: said("has not answered for") > away,
+        BOOT,
+    )
+    eventually("b saying its log answers again", lambda: said("answers again") > answers, BOOT)
     spawn("follow", "belmont read declaration --follow")
     for guest in ["a", "b"]:
         booted, system = boot_id(guest), hosts()[guest][3]
@@ -778,12 +832,14 @@ def quiet() -> None:
     warning and no error but the ones the checkpoints cause. Those are `b`'s from the checkpoints
     in which `b` tried a bad system, and `b`'s that its log has not answered from the checkpoints
     in which `a`, the log's host, restarted: a host says so once its log has been away for the
-    log's bound."""
+    log's bound. `a`'s process stops for longer than the bound in checkpoint 9, so `b`'s
+    diagnostics after it began hold that warning and, after it, the line at `info`, which
+    tracing-journald writes as `notice`, that the log answers again."""
 
     def within(spans: list[tuple[int, int]], offset: int) -> bool:
         return any(since < offset <= until for since, until in spans)
 
-    loud = []
+    loud, outage = [], []
     for line in belmont("read diagnostic").splitlines():
         entry = line.split(" ")
         if not entry[0].isdigit() or len(entry) < 6:
@@ -791,14 +847,25 @@ def quiet() -> None:
         offset, host, priority = int(entry[0]), entry[2], entry[5].rstrip(":")
         tried_a_bad_system = host == "b" and within(bad, offset)
         lost_its_log = (
-            host == "b" and within(away, offset) and "the log has not answered" in line
+            host == "b" and within(away, offset) and "has not answered for" in line
         )
         expected = tried_a_bad_system or lost_its_log
         if priority in ["emerg", "alert", "crit", "err", "warning"] and not expected:
             loud.append(line)
+        if host == "b" and offset > away[0][0]:
+            if lost_its_log and priority == "warning":
+                outage.append(("away", line))
+            elif priority == "notice" and "the log at " in line and "answers again" in line:
+                outage.append(("answers", line))
     assert not loud, "expected no warning or error but the checkpoints' own, found:\n" + "\n".join(
         loud
     )
+    said = [kind for kind, _ in outage]
+    assert said and said == ["away", "answers"] * (len(said) // 2), (
+        "expected b to say once for each outage that its log was away, and then that it answers "
+        f"again, found {outage}"
+    )
+    print("b's outage lines:\n" + "\n".join(line for _, line in outage))
 
 
 def tried_once() -> None:

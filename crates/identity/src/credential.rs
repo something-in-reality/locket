@@ -159,7 +159,9 @@ impl Credential {
         Self::try_from(bytes.as_slice())
     }
 
-    /// Returns the credential's encoding, in a buffer zeroized on drop.
+    /// Returns the credential's encoding, its [`Format`], in a buffer zeroized on drop: the
+    /// encoding holds the host's seed, so the credential has no serde of its own and this is the
+    /// one way to write it.
     #[must_use]
     pub fn to_bytes(&self) -> Zeroizing<Vec<u8>> {
         let persisted = Persisted {

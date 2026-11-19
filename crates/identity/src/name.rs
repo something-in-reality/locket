@@ -139,9 +139,9 @@ impl Borrow<str> for Name {
 /// ```
 /// use identity::UserName;
 ///
-/// let user = UserName::try_from("dyl".to_owned())?;
+/// let user: UserName = "dyl".parse()?;
 /// assert_eq!(user.as_str(), "dyl");
-/// assert!(UserName::try_from("root".to_owned()).is_err());
+/// assert!("root".parse::<UserName>().is_err());
 /// # Ok::<(), identity::Error>(())
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -156,10 +156,23 @@ impl UserName {
     }
 }
 
+impl FromStr for UserName {
+    type Err = Error;
+
+    /// Parses a user name.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::UserName`] when the text breaks the grammar or names the superuser.
+    fn from_str(text: &str) -> Result<Self> {
+        UserName::try_from(text.to_owned())
+    }
+}
+
 impl TryFrom<String> for UserName {
     type Error = Error;
 
-    /// Parses a user name.
+    /// Parses a user name, keeping the text it parsed.
     ///
     /// # Errors
     ///
@@ -232,7 +245,7 @@ mod tests {
     #[test]
     fn user_name_is_portable_and_other_than_root() {
         for name in ["dyl", "_build", "a-b_c9"] {
-            assert!(UserName::try_from(name.to_owned()).is_ok(), "{name}");
+            assert!(name.parse::<UserName>().is_ok(), "{name}");
         }
         for name in [
             "",
@@ -243,7 +256,7 @@ mod tests {
             "dyl.bak",
             &"a".repeat(33),
         ] {
-            let refusal = UserName::try_from(name.to_owned()).expect_err(name);
+            let refusal = name.parse::<UserName>().expect_err(name);
             assert!(
                 matches!(refusal, Error::UserName { .. }),
                 "{name}: {refusal}"
@@ -271,6 +284,19 @@ mod tests {
             let bytes = postcard::to_allocvec(&name).expect("a name encodes");
             let decoded: Name = postcard::from_bytes(&bytes).expect("a name");
             prop_assert_eq!(decoded, name);
+        }
+
+        // Each validated name parses alike through `FromStr` and `TryFrom<String>`.
+        #[test]
+        fn parse_and_try_from_agree(text in "[a-z_A-Z0-9-]{0,40}") {
+            prop_assert_eq!(
+                text.parse::<Name>().ok(),
+                Name::try_from(text.clone()).ok()
+            );
+            prop_assert_eq!(
+                text.parse::<UserName>().ok(),
+                UserName::try_from(text.clone()).ok()
+            );
         }
 
         // Deserializing parses: the encoding of an invalid label fails to decode as a name.

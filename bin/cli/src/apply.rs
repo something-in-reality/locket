@@ -988,7 +988,7 @@ mod tests {
         let store = Store::memory(&endpoint);
         let (build, _tag) = add(
             &store,
-            Derivation::new(drv_path.clone(), out_path),
+            nix::test_utils::derivation(drv_path.clone(), out_path),
             Some(id(A)),
             &mut evaluated.daemon,
         )
@@ -1049,7 +1049,7 @@ mod tests {
     fn system(host: &str, version: u8) -> System {
         let hash = format!("{version}").repeat(32);
         let path = format!("/nix/store/{hash}-nixos-system-{host}-26.11");
-        System::from(path.parse::<StorePath>().expect("a store path"))
+        nix::test_utils::system(path.parse::<StorePath>().expect("a store path"))
     }
 
     /// A declaration naming each of `hosts` at its version, built by `a`.
@@ -1070,7 +1070,7 @@ mod tests {
                     format!("{version}").repeat(32)
                 );
                 let build = Build {
-                    derivation: Derivation::new(
+                    derivation: nix::test_utils::derivation(
                         drv.parse().expect("a .drv"),
                         toplevel.store_path().clone(),
                     ),

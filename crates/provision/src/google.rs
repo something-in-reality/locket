@@ -106,14 +106,14 @@ impl fmt::Display for Kind {
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]
 pub struct Instance {
     /// The machine type, gcloud's `--machine-type`.
-    pub machine_type: String,
+    pub(crate) machine_type: String,
     /// The zone, as `us-west1-b`.
-    pub zone: String,
+    pub(crate) zone: String,
     /// The boot disk's size in GB, gcloud's `--boot-disk-size`.
-    pub boot_disk_size: u32,
+    pub(crate) boot_disk_size: u32,
     /// The host's public name: with it the host has a static address, a firewall rule passing
     /// all ingress, and an `A` record.
-    pub hostname: Option<String>,
+    pub(crate) hostname: Option<String>,
 }
 
 /// `providers/google/<account>.toml`.

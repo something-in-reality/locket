@@ -12,22 +12,22 @@ use crate::store_path::StorePath;
 /// The output of a derivation that belmont builds.
 const OUT: &str = "out";
 
-/// What building a derivation produces, constructed from the store path nix built.
+/// What building a derivation produces, constructed from the derivation nix built.
 ///
-/// [`Derivation::build`] is the one caller in the crate: it builds the output, then constructs the
-/// value from its path. A type reads what the build left at that path, such as a description of
-/// the files it holds, and refuses a path that lacks it.
+/// [`Derivation::build`] builds the output, then constructs the value from its derivation. A type
+/// reads what the build left at the derivation's out path, such as a description of the files it
+/// holds, and refuses a path that lacks it. A derivation comes from evaluation or from a record,
+/// so an output names the store path of a derivation and no other.
 pub trait Output: Sized {
     /// What constructing the output refuses, which holds nix's own refusals.
     type Error: From<Error>;
 
-    /// Returns the output nix built at `out_path`.
+    /// Returns the output nix built from `derivation`, at its out path.
     ///
     /// # Errors
     ///
-    /// The type's own refusal of what it finds at `out_path`. Public as the trait member an
-    /// output outside this crate implements.
-    fn from_out_path(out_path: StorePath) -> Result<Self, Self::Error>;
+    /// The type's own refusal of what it finds at the out path.
+    fn from_derivation(derivation: &Derivation<Self>) -> Result<Self, Self::Error>;
 }
 
 /// A derivation, evaluated and written into the store: its `.drv` file, and the store path its
@@ -49,7 +49,7 @@ pub struct Derivation<T> {
 impl<T: Output> Derivation<T> {
     /// Returns the derivation of the `.drv` file `drv_path`, whose `out` output is `out_path`.
     #[must_use]
-    pub fn new(drv_path: StorePath, out_path: StorePath) -> Self {
+    pub(crate) fn new(drv_path: StorePath, out_path: StorePath) -> Self {
         Derivation {
             drv_path,
             out_path,
@@ -80,7 +80,7 @@ impl<T: Output> Derivation<T> {
     ///
     /// [`Error::Refused`] when the build fails, [`Error::Daemon`] and [`Error::Protocol`] when the
     /// daemon fails to answer, [`Error::OutLink`] when the link fails to write, and whatever
-    /// [`Output::from_out_path`] refuses.
+    /// [`Output::from_derivation`] refuses.
     pub async fn build(&self, daemon: &mut Daemon, out_link: &Path) -> Result<T, T::Error> {
         daemon.add_temp_root(&self.out_path).await?;
         if daemon.query_path_info(&self.out_path).await?.is_none() {
@@ -91,7 +91,7 @@ impl<T: Output> Derivation<T> {
             source,
         })?;
         daemon.add_indirect_root(&out_link).await?;
-        T::from_out_path(self.out_path.clone())
+        T::from_derivation(self)
     }
 }
 

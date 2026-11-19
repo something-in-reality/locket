@@ -18,11 +18,13 @@ irpc.workspace = true
 rustix.workspace = true
 thiserror.workspace = true
 
+# The providers a fetch fails over, at `debug`.
+tracing.workspace = true
+
 [dev-dependencies]
 # The file the integration test publishes, generated and compared by its hash.
 blake3.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["fs", "macros", "rt-multi-thread", "sync", "time"] }
-tracing.workspace = true
 # The events a store emits as it opens, collected.
 tracing-subscriber.workspace = true

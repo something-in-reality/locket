@@ -9,7 +9,8 @@
 /// levels is written once over `L: Level`. Public as the bound of `Seed<L>`'s and `Id<L>`'s
 /// methods.
 pub trait Level: private::Sealed {
-    /// The level's name, as `Debug` writes it: `Host`.
+    /// The level's name, as `Debug` writes it: `Host`. Public as a member of the sealed trait,
+    /// which only this crate implements.
     const NAME: &'static str;
 }
 
