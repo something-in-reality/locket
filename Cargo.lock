@@ -385,7 +385,7 @@ checksum = "2af50177e190e07a26ab74f8b1efbfe2ef87da2116221318cb1c2e82baf7de06"
 
 [[package]]
 name = "belmont"
-version = "0.59.0"
+version = "0.60.0"
 dependencies = [
  "anyhow",
  "build",
@@ -400,7 +400,7 @@ dependencies = [
  "iroh-blobs",
  "jiff 1.0.1",
  "lock",
- "log 0.59.0",
+ "log 0.60.0",
  "nix",
  "object",
  "protocol",
@@ -414,7 +414,7 @@ dependencies = [
 
 [[package]]
 name = "belmont-nixos"
-version = "0.59.0"
+version = "0.60.0"
 dependencies = [
  "anyhow",
  "backon",
@@ -427,7 +427,7 @@ dependencies = [
  "iroh",
  "iroh-blobs",
  "jiff 1.0.1",
- "log 0.59.0",
+ "log 0.60.0",
  "nix",
  "object",
  "protocol",
@@ -567,7 +567,7 @@ dependencies = [
 
 [[package]]
 name = "build"
-version = "0.59.0"
+version = "0.60.0"
 dependencies = [
  "fatfs",
  "fs-err",
@@ -734,7 +734,7 @@ checksum = "e0921b3876b3a1df8a1c9f912e7f94342458022c2e84288015893d83c4d62a79"
 
 [[package]]
 name = "closure"
-version = "0.59.0"
+version = "0.60.0"
 dependencies = [
  "bao-tree",
  "bytes",
@@ -1311,7 +1311,7 @@ dependencies = [
 
 [[package]]
 name = "exec"
-version = "0.59.0"
+version = "0.60.0"
 dependencies = [
  "backon",
  "bytes",
@@ -2052,7 +2052,7 @@ checksum = "b9e0384b61958566e926dc50660321d12159025e767c18e043daf26b70104c39"
 
 [[package]]
 name = "identity"
-version = "0.59.0"
+version = "0.60.0"
 dependencies = [
  "aes 0.9.4",
  "aes-siv",
@@ -2753,7 +2753,7 @@ checksum = "47d9d19d1d6efa0109d2f65ff4c85cddd50bd572e5a00127ab10987290bcefae"
 
 [[package]]
 name = "lock"
-version = "0.59.0"
+version = "0.60.0"
 dependencies = [
  "fs-err",
  "identity",
@@ -2789,7 +2789,7 @@ checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 
 [[package]]
 name = "log"
-version = "0.59.0"
+version = "0.60.0"
 dependencies = [
  "backon",
  "fjall",
@@ -2799,7 +2799,7 @@ dependencies = [
  "iroh",
  "irpc",
  "jiff 1.0.1",
- "log 0.59.0",
+ "log 0.60.0",
  "serde",
  "tempfile",
  "thiserror 2.0.21",
@@ -3195,7 +3195,7 @@ dependencies = [
 
 [[package]]
 name = "nix"
-version = "0.59.0"
+version = "0.60.0"
 dependencies = [
  "anstream",
  "base64 0.23.1",
@@ -3459,7 +3459,7 @@ dependencies = [
 
 [[package]]
 name = "object"
-version = "0.59.0"
+version = "0.60.0"
 dependencies = [
  "blake3",
  "futures-util",
@@ -3817,14 +3817,14 @@ dependencies = [
 
 [[package]]
 name = "protocol"
-version = "0.59.0"
+version = "0.60.0"
 dependencies = [
  "futures-util",
  "hex",
  "identity",
  "iroh",
  "jiff 1.0.1",
- "log 0.59.0",
+ "log 0.60.0",
  "nix",
  "semver",
  "serde",
@@ -3841,7 +3841,7 @@ dependencies = [
 
 [[package]]
 name = "provision"
-version = "0.59.0"
+version = "0.60.0"
 dependencies = [
  "async-trait",
  "blake3",
@@ -3852,7 +3852,7 @@ dependencies = [
  "gcp_auth",
  "getrandom 0.4.3",
  "identity",
- "log 0.59.0",
+ "log 0.60.0",
  "reqwest",
  "rustls",
  "secrecy",
