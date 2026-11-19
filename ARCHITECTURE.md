@@ -335,7 +335,8 @@ users        = ["dyl"]
   iroh-blobs' own API, as iroh-blobs' stores do, through which a consumer adds bytes, a stream
   or a file, reads and exports a blob, and names content by iroh-blobs' hash. To that API
   `object` adds three things: `fetch`, a download through iroh-blobs' downloader, each provider
-  in turn, that reads the content's sizes first and refuses what the disk lacks room for;
+  in turn, that waits up to 30 s for a connection to open, as a first one through a relay takes,
+  reads the content's sizes first and refuses what the disk lacks room for;
   `tag`, the tags of one consumer held exactly; and `await_completion`, the wait for a peer to
   hold content.
 - The cluster's object hosts hold closures alone: the host's tags task is the one consumer that
