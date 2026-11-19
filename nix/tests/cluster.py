@@ -592,12 +592,27 @@ def bad_changes() -> None:
 
 
 def reboot() -> None:
-    """Checkpoint 9: each guest reboots into the system it ran while the other stays up, and
-    `a`'s log still holds every record. A `belmont read --follow` that runs across the reboots is
-    admitted again by `a`'s new process and prints the declaration an `apply` appends after them,
-    which plans and finds every host unchanged and running."""
+    """Checkpoint 9: `a`'s process stops for longer than the log's bound, and `b` says in its
+    journal that its log has not answered, and that it answers again once `a` serves. Then each
+    guest reboots into the system it ran while the other stays up, and `a`'s log still holds every
+    record. A `belmont read --follow` that runs across the reboots is admitted again by `a`'s new
+    process and prints the declaration an `apply` appends after them, which plans and finds every
+    host unchanged and running."""
     topics = ["declaration", "deploy", "status"]
     before = {topic: belmont(f"read {topic}") for topic in topics}
+
+    def says(words: str) -> bool:
+        return words in remote("root@b", "journalctl -u belmont.service -o cat")
+
+    # The outage lasts 45 s, past the log's bound of 30 s; the unit runs on its own, since
+    # `belmont exec` runs in the process it stops.
+    away_for = (
+        "export PATH=/run/current-system/sw/bin; systemctl stop belmont.service"
+        " && sleep 45 && systemctl start belmont.service"
+    )
+    remote("root@a", f"systemd-run --on-active=1 sh -c {shlex.quote(away_for)}")
+    eventually("b saying its log has not answered", lambda: says("has not answered for"), BOOT)
+    eventually("b saying its log answers again", lambda: says("answers again"), BOOT)
     spawn("follow", "belmont read declaration --follow")
     for guest in ["a", "b"]:
         booted, system = boot_id(guest), hosts()[guest][3]
