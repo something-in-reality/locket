@@ -26,7 +26,6 @@ use iroh_blobs::store::GcConfig;
 use iroh_blobs::store::fs::FsStore;
 use iroh_blobs::store::fs::options::Options;
 use iroh_blobs::store::mem::MemStore;
-use iroh_blobs::util::connection_pool;
 use iroh_blobs::{ALPN, BlobFormat, BlobsProtocol, Hash, HashAndFormat};
 
 use crate::error::{Error, Result};
@@ -34,12 +33,6 @@ use crate::prefix::Prefix;
 
 /// How often an on-disk store collects the blobs nothing holds.
 const COLLECT: Duration = Duration::from_hours(1);
-
-/// The longest a fetch waits for a connection to one provider to open, past which it asks the
-/// next: the 30 s after which iroh gives up a path through a relay that carries no traffic. A
-/// first connection to an endpoint reached through a relay takes its handshakes through the relay
-/// first, longer than the second the downloader's pool waits by default.
-const CONNECT: Duration = Duration::from_secs(30);
 
 /// The requests the store serves: iroh-blobs' defaults, which refuse a push, and observe requests,
 /// which [`Store::await_completion`] makes of a peer. Every mode sends no event.
@@ -151,9 +144,7 @@ impl Store {
         Store {
             protocol: BlobsProtocol::new(blobs, Some(events)),
             endpoint: endpoint.clone(),
-            downloader: Downloader::builder(blobs, endpoint)
-                .pool_options(pool())
-                .build(),
+            downloader: blobs.downloader(endpoint),
             dir,
         }
     }
@@ -201,9 +192,8 @@ impl Store {
     }
 
     /// Fetches `content` whole when the store lacks any of it, with iroh-blobs' [`Downloader`]:
-    /// from each of `providers` in order, each asked only for what the store still lacks once a
-    /// connection to it opens within [`CONNECT`]. The endpoint's own id is left out of
-    /// `providers`.
+    /// from each of `providers` in order, each asked only for what the store still lacks. The
+    /// endpoint's own id is left out of `providers`.
     ///
     /// A fetch downloads the content's sizes first, the last chunk of each blob and the hash
     /// sequence that lists them, and a disk without room for the bytes the store lacks refuses
@@ -395,13 +385,6 @@ impl ProtocolHandler for Store {
     async fn shutdown(&self) {
         self.protocol.shutdown().await;
     }
-}
-
-/// The options of the downloader's pool of connections: iroh-blobs' defaults, with [`CONNECT`].
-fn pool() -> connection_pool::Options {
-    let mut options = connection_pool::Options::default();
-    options.connect_timeout = CONNECT;
-    options
 }
 
 #[cfg(test)]

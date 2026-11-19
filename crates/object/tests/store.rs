@@ -6,9 +6,9 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use iroh::address_lookup::memory::MemoryLookup;
-use iroh::endpoint::{BeforeConnectOutcome, EndpointHooks, presets};
+use iroh::endpoint::presets;
 use iroh::protocol::{ProtocolHandler, Router};
-use iroh::{Endpoint, EndpointAddr, RelayMode, SecretKey};
+use iroh::{Endpoint, RelayMode, SecretKey};
 use iroh_blobs::get::request::get_blob;
 use iroh_blobs::hashseq::HashSeq;
 use iroh_blobs::{BlobFormat, Hash, HashAndFormat};
@@ -258,59 +258,4 @@ async fn store_that_was_not_shut_down_says_so_and_fetches_again() {
 
     keeper_router.shutdown().await.expect("the router stops");
     publisher_router.shutdown().await.expect("the router stops");
-}
-
-/// Holds each connection this endpoint opens for a while before it dials, as the first
-/// connection to an endpoint reached through a relay waits for its handshakes there.
-#[derive(Debug)]
-struct Slow(Duration);
-
-impl EndpointHooks for Slow {
-    async fn before_connect<'a>(
-        &'a self,
-        _: &'a EndpointAddr,
-        _: &'a [u8],
-    ) -> BeforeConnectOutcome {
-        tokio::time::sleep(self.0).await;
-        BeforeConnectOutcome::Accept
-    }
-}
-
-// A fetch whose one provider takes a few seconds to connect to waits for the connection and
-// fetches the content, as a host's first fetch from a `belmont` process reached through a relay
-// does.
-#[tokio::test(flavor = "multi_thread")]
-async fn fetch_waits_for_a_provider_slow_to_connect() {
-    let lookup = MemoryLookup::new();
-    let publisher = endpoint(1, &lookup).await;
-    let publisher_store = Store::memory(&publisher);
-    let held = publisher_store
-        .add_bytes(generate(3, 64 << 10))
-        .temp_tag()
-        .await
-        .expect("a blob");
-    let content = HashAndFormat::raw(held.hash());
-    let _router = Router::builder(publisher.clone())
-        .accept(object::ALPN, publisher_store.clone())
-        .spawn();
-
-    let keeper = Endpoint::builder(presets::Minimal)
-        .secret_key(SecretKey::from_bytes(&[2; 32]))
-        .relay_mode(RelayMode::Disabled)
-        .clear_ip_transports()
-        .bind_addr("127.0.0.1:0")
-        .expect("a loopback address")
-        .address_lookup(lookup.clone())
-        .hooks(Slow(Duration::from_secs(3)))
-        .bind()
-        .await
-        .expect("an endpoint");
-    let store = Store::memory(&keeper);
-    store.tag(&MODELS, [content]).await.expect("tagged");
-    store
-        .fetch(content, [publisher.id()])
-        .await
-        .expect("the content fetched from a provider slow to connect");
-    let bytes = store.get_bytes(content.hash).await.expect("the blob");
-    assert_eq!(blake3::hash(&bytes), blake3::hash(&generate(3, 64 << 10)));
 }
