@@ -141,6 +141,11 @@ async fn present(endpoint: &Endpoint, host: EndpointId, signature: &Signature) -
         .is_some()
 }
 
+/// Returns the id of the host whose endpoint binds `key`.
+fn host_id(key: &SecretKey) -> Id<Host> {
+    key.public().to_string().parse().expect("an id")
+}
+
 /// Returns the cluster `dev`'s seed under a fixed root, and the seed of another cluster.
 fn clusters() -> (Seed<Cluster>, Seed<Cluster>) {
     let dir = tempfile::tempdir().expect("a directory");
@@ -188,7 +193,7 @@ async fn hosts_are_admitted_by_the_declaration_and_processes_by_signature() {
         SecretKey::from_bytes(&[2; 32]),
         SecretKey::from_bytes(&[3; 32]),
     );
-    let (server, dev) = (server_key.public().into(), dev_key.public().into());
+    let (server, dev) = (host_id(&server_key), host_id(&dev_key));
     let admission = Admission::new(cluster.id());
     let router = host(server_key, &admission, &lookup, LOOPBACK).await;
     let host = router.endpoint().id();
@@ -419,7 +424,7 @@ async fn topic_the_declaration_states_is_written_through_a_hosts_log() {
         SecretKey::from_bytes(&[1; 32]),
         SecretKey::from_bytes(&[2; 32]),
     );
-    let (server, dev): (Id<Host>, Id<Host>) = (server_key.public().into(), dev_key.public().into());
+    let (server, dev) = (host_id(&server_key), host_id(&dev_key));
     let admission = Admission::new(cluster.id());
     let (declared, declarations) = watch::channel(Some(declaration(server, dev, &[])));
     admission.set_declarations(declarations);

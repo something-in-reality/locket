@@ -989,7 +989,7 @@ mod tests {
         let (build, _tag) = add(
             &store,
             Derivation::new(drv_path.clone(), out_path),
-            Some(endpoint.id().into()),
+            Some(id(A)),
             &mut evaluated.daemon,
         )
         .await

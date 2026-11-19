@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::str::FromStr;
 
-use identity::{Host, Id, Name};
+use identity::{EndpointId, Host, Id, Name};
 use log::Payload as _;
 use serde::{Deserialize, Serialize};
 use serde_with::{DeserializeFromStr, SerializeDisplay};
@@ -191,8 +191,9 @@ impl Borrow<str> for Topic {
 /// write each topic beyond belmont's own records. Every host a role or a topic names is one of
 /// its hosts.
 ///
-/// The topology is where a host's name and its id meet: every record and every fold keys a host
-/// by its id, and a name is read here, for a person. [`Topology::new`] and serde parse it; the
+/// The topology is where a host's name, its id and its endpoint meet: every record and every
+/// decision names a host by its id, a name is read here, for a person, and an endpoint's id
+/// becomes a host's here alone ([`Topology::host`]). [`Topology::new`] and serde parse it; the
 /// fields are read through its accessors. What the roles decide is [`Topology::providers`] and,
 /// through a host's [`Admission`](crate::admission::Admission), who writes each topic.
 ///
@@ -210,6 +211,7 @@ impl Borrow<str> for Topic {
 /// let topology = Topology::new(hosts, roles, topics)?;
 ///
 /// assert_eq!(topology.name(server).map(|name| name.as_str()), Some("server"));
+/// assert_eq!(topology.host(&server.into()), Some(server));
 /// assert_eq!(topology.providers(), BTreeSet::from([server]));
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
@@ -284,6 +286,14 @@ impl Topology {
     #[must_use]
     pub fn roles(&self) -> &Roles {
         &self.roles
+    }
+
+    /// Returns the host whose endpoint is `endpoint`, when it is one of the topology's hosts: the
+    /// one place an endpoint's id becomes a host's.
+    #[must_use]
+    pub fn host(&self, endpoint: &EndpointId) -> Option<Id<Host>> {
+        let mut hosts = self.hosts.values().copied();
+        hosts.find(|host| EndpointId::from(*host) == *endpoint)
     }
 
     /// Returns the name of `host`, when it is one of the topology's hosts.

@@ -129,7 +129,7 @@ mod tests {
             .tag(&PREFIX, [HashAndFormat::hash_seq(Hash::new(b"stale"))])
             .await
             .expect("a closure tagged");
-        let host = endpoint.id().into();
+        let host = endpoint.id().to_string().parse().expect("an id");
         let tags = Tags {
             store: store.clone(),
             host,

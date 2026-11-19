@@ -359,7 +359,10 @@ mod tests {
 
         let lookup = MemoryLookup::new();
         let host = endpoint(1, &lookup).await;
-        let log = Log::new(endpoint(2, &lookup).await, host.id().into());
+        let log = Log::new(
+            endpoint(2, &lookup).await,
+            host.id().to_string().parse().expect("an id"),
+        );
         let mut folding = std::pin::pin!(fold(&log, Vec::<Record<Note>>::push));
         let waited = tokio::time::timeout(Duration::from_secs(35), &mut folding).await;
         assert!(waited.is_err(), "the fold waits for the log past its bound");

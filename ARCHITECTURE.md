@@ -67,15 +67,17 @@ once, where it is written.
 - A seed's bytes leave `identity` only inside a credential or a newly created root seed file.
   A host holds its own seed. The root seed stays with whoever runs `belmont`.
 - A host has one endpoint, iroh's standard: its process binds it under the key its seed derives
-  and serves every protocol on it. A host's id is the one id that converts into an endpoint id
-  and back, and `log::Log::new` takes the log's host's `Id<Host>`; the cluster's id verifies
-  signatures and dials nothing.
-- A host has one key, its `Id<Host>`: every record and every fold names a host by it. A host's
-  name is in the topology, which gives each id its name, and where a person reads or writes
-  one: `cluster.toml` and `lock`, what `belmont` prints, and a provider's resources. An
+  and serves every protocol on it. A host's id is the one id that converts into an endpoint id,
+  and `log::Log::new` takes the log's host's `Id<Host>`; the cluster's id verifies signatures
+  and dials nothing.
+- A host has one key, its `Id<Host>`: every record and every decision names a host by it. A
+  host's name is in the topology, which gives each id its name, and where a person reads or
+  writes one: `cluster.toml` and `lock`, what `belmont` prints, and a provider's resources. An
   endpoint id is the network's: what an endpoint dials and binds, a connection's remote and a
-  record's author, which becomes the host's id once, where admission asks the topology and where
-  a record enters a fold.
+  record's author. No endpoint id converts into a host's: the topology is the one place an
+  endpoint becomes a host, `Topology::host`, which answers nothing for an endpoint that is no
+  host of it, and admission and `belmont read` ask it. A fold keeps each record's author as the
+  log gives it and is read by a host's id, converted the one way the type allows.
 - Sealing is `Seed::seal` and `Seed::open`: AES-256-SIV (RFC 5297) under a key the seed derives.
   Equal inputs seal to equal bytes. Associated data is a list of parts, which binds a sealed file
   to its source and destination.

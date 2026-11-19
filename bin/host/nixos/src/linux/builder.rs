@@ -423,7 +423,7 @@ mod tests {
 
     /// Returns the id of the key of `seed`.
     fn id(seed: u8) -> Id<Host> {
-        key(seed).public().into()
+        key(seed).public().to_string().parse().expect("an id")
     }
 
     fn name(text: &str) -> Name {

@@ -663,7 +663,7 @@ mod tests {
             Fixture {
                 dir,
                 server: server.expect("a log"),
-                host: endpoint.id().into(),
+                host: endpoint.id().to_string().parse().expect("an id"),
                 endpoint,
                 process: bound(9).await,
             }
