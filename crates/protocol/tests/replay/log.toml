@@ -555,3 +555,162 @@ at = 18
 endpoint = "9f0d2e549fc723b164b3c05c01a596407725b4ba9090fed7e96c1650be296f93"
 topic = "weights"
 writes = false
+
+# What `belmont apply` plans, with the folds as they stand after the record at `at`: how each
+# host's system changes from the declaration at `newest` to the one at `declared`, whether apply
+# waits for the host, and the hosts it then hears of it: the host and its builder.
+
+# The first apply, against a log that holds no declaration: every host is new.
+[[plan]]
+at = 0
+declared = 0
+
+[[plan.host]]
+host = "dev-1"
+change = "new"
+system = "/nix/store/dddddddddddddddddddddddddddddddd-nixos-system-dev-1-26.11"
+awaited = true
+heard = ["dev-1", "server"]
+
+[[plan.host]]
+host = "dev-2"
+change = "new"
+system = "/nix/store/cccccccccccccccccccccccccccccccc-nixos-system-dev-2-26.11"
+awaited = true
+heard = ["dev-2", "server"]
+
+[[plan.host]]
+host = "dev-3"
+change = "new"
+system = "/nix/store/11111111111111111111111111111111-nixos-system-dev-3-26.11"
+awaited = true
+heard = ["dev-3", "server"]
+
+[[plan.host]]
+host = "server"
+change = "new"
+system = "/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-nixos-system-server-26.11"
+awaited = true
+heard = ["server"]
+
+# The first declaration applied again once every host runs its system: nothing changes, and
+# apply waits for no host.
+[[plan]]
+at = 9
+declared = 0
+newest = 0
+
+[[plan.host]]
+host = "dev-1"
+change = "unchanged"
+system = "/nix/store/dddddddddddddddddddddddddddddddd-nixos-system-dev-1-26.11"
+awaited = false
+heard = ["dev-1", "server"]
+
+[[plan.host]]
+host = "dev-2"
+change = "unchanged"
+system = "/nix/store/cccccccccccccccccccccccccccccccc-nixos-system-dev-2-26.11"
+awaited = false
+heard = ["dev-2", "server"]
+
+[[plan.host]]
+host = "dev-3"
+change = "unchanged"
+system = "/nix/store/11111111111111111111111111111111-nixos-system-dev-3-26.11"
+awaited = false
+heard = ["dev-3", "server"]
+
+[[plan.host]]
+host = "server"
+change = "unchanged"
+system = "/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-nixos-system-server-26.11"
+awaited = false
+heard = ["server"]
+
+# The second declaration against the first: dev-2 is removed, with the system the first names,
+# and every other host changes. dev-1 builds its own system.
+[[plan]]
+at = 9
+declared = 11
+newest = 0
+
+[[plan.host]]
+host = "dev-1"
+change = "changes"
+system = "/nix/store/gggggggggggggggggggggggggggggggg-nixos-system-dev-1-26.11"
+awaited = true
+heard = ["dev-1"]
+
+[[plan.host]]
+host = "dev-2"
+change = "removed"
+system = "/nix/store/cccccccccccccccccccccccccccccccc-nixos-system-dev-2-26.11"
+awaited = false
+heard = []
+
+[[plan.host]]
+host = "dev-3"
+change = "changes"
+system = "/nix/store/22222222222222222222222222222222-nixos-system-dev-3-26.11"
+awaited = true
+heard = ["dev-3", "server"]
+
+[[plan.host]]
+host = "server"
+change = "changes"
+system = "/nix/store/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb-nixos-system-server-26.11"
+awaited = true
+heard = ["server"]
+
+# The third declaration against the second, the same builds: every host is unchanged, and apply
+# waits for each, since none runs the system the declaration names for it.
+[[plan]]
+at = 18
+declared = 19
+newest = 11
+
+[[plan.host]]
+host = "dev-1"
+change = "unchanged"
+system = "/nix/store/gggggggggggggggggggggggggggggggg-nixos-system-dev-1-26.11"
+awaited = true
+heard = ["dev-1"]
+
+[[plan.host]]
+host = "dev-3"
+change = "unchanged"
+system = "/nix/store/22222222222222222222222222222222-nixos-system-dev-3-26.11"
+awaited = true
+heard = ["dev-3", "server"]
+
+[[plan.host]]
+host = "server"
+change = "unchanged"
+system = "/nix/store/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb-nixos-system-server-26.11"
+awaited = true
+heard = ["server"]
+
+# How the hosts apply waits for stand together, after the record at `at`, toward the systems the
+# newest declaration names. Under the first declaration every host comes to run its system.
+[[outcome]]
+at = 4
+hosts = ["dev-1", "dev-2", "dev-3", "server"]
+outcome = "Converging"
+
+[[outcome]]
+at = 9
+hosts = ["dev-1", "dev-2", "dev-3", "server"]
+outcome = "Converged"
+
+# Under the second, server's system is built and not yet run; dev-1's build and dev-3's switch
+# failed.
+[[outcome]]
+at = 18
+hosts = ["server"]
+outcome = "Converging"
+
+[[outcome]]
+at = 18
+hosts = ["dev-1", "dev-3", "server"]
+outcome = "Failed"

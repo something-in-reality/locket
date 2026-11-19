@@ -475,8 +475,9 @@ pub struct Record<T> {
   and its log takes a `Declaration` and nothing else. A host's closure decides only which roles
   the host runs.
 - `protocol` owns the records, the topology, admission and the decisions over their folds: the
-  system each host should run, the closures a store tags, what a builder has yet to build, and
-  each host's progress toward its system, which `belmont` and `belmont apply` report.
+  system each host should run, the closures a store tags, what a builder has yet to build, what
+  `belmont apply` plans and whom it then waits for and hears, and each host's progress toward
+  its system and the outcome of them all, which `belmont` and `belmont apply` report.
   A host's `Deploy` from the newest declaration is the one that counts, so a builder that
   finishes an older one late changes nothing.
 - A cluster moves across a change of format by Kubernetes' version skew rule. A belmont reads
@@ -510,16 +511,20 @@ pub struct Record<T> {
   skipped, with the reason, since it folds the topic's payloads undecoded (`log::Undecoded`); and
   `belmont` and `belmont apply` say when the newest record of the `declaration` topic is one
   they skip, since a host that reads it acts on it: its topology is then the one that admits.
-- Every decision is a function of folds and reads time only from records, so a recorded log
-  replays to the same decisions. Golden tests replay a recorded log through each decision.
-  `protocol` reads no clock, which its lint holds. What a host decides from anything else is a
-  pure function beside the read, named for its input: what a boot and a switch left, from the
-  links to the systems the host runs, booted and has committed and from the trial; whether a
-  failed installation is tried again as it is, from the error; and when a failed build's
-  `Deploy` follows its output, from the host's clock as the process and as journald read it.
-  `belmont apply` decides its plan, the hosts it waits for and hears, and its outcome from the
-  folds, over `protocol`'s progress, and a darwin host's line from the machine's host name and
-  `/run/current-system`.
+- Every decision over the log is a function of folds, in `protocol`, and reads time only from
+  records, so a recorded log replays to the same decisions: the system a host switches to, the
+  `Status` the log is missing, what a builder has yet to build, the closures a store tags, who
+  writes a topic, and what `belmont apply` plans and reports. Golden tests replay a recorded
+  log through each. `protocol` reads no clock, which its lint holds.
+- What is decided outside `protocol` reads something no fold holds, each a pure function
+  beside its read or a bound. A host's `observed` reads the machine: the links to the systems
+  it runs, booted and has committed, and the trial of a switch under way, which rests on the
+  host because the system on trial may be one that cannot reach the log. The builder's
+  `retries` reads an installation's error, which tells a provider that was not reached from a
+  closure that is wrong. The builder's wait for a failed build's output reads the host's clock,
+  as the process and as journald read it, and `apply`'s quiet bound reads its own. `apply`
+  reads a darwin host's line from the machine's host name and `/run/current-system`, and a
+  failed build's last lines from its own fold of the `diagnostic` topic.
 - Diagnostics are records. Every belmont process logs to journald, the switch's transient unit
   included, and a build's output reaches the journal under the builder's unit. Each host follows the
   journal of `belmont.service` and `belmont-switch.service` with `journalctl --output=json --follow`

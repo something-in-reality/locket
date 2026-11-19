@@ -22,7 +22,7 @@
 //! program reads it with `awk`; standard error holds what the run does between them.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fmt::{self, Display};
+use std::fmt::Display;
 use std::io::{self, IsTerminal as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -38,8 +38,8 @@ use log::{Offset, Record};
 use nix::{Daemon, Derivation, StorePath, System};
 use object::Store;
 use protocol::{
-    Build, Closure, Declaration, Declarations, Deploy, Deploys, Diagnostic, Failure, Progress,
-    Statuses,
+    Build, Change, Closure, Declaration, Declarations, Deploy, Deploys, Diagnostic, Failure,
+    Outcome, Progress, Statuses,
 };
 use provision::{Accounts, Answers, Entry, Event, Provision, Provisions, Removal, Settle};
 use tokio::sync::watch;
@@ -162,7 +162,7 @@ pub(crate) async fn run(settings: &Settings, options: Options) -> Result<ExitCod
         }
         Err(_) => Vec::new(),
     };
-    let plan = plan(&record, newest.as_ref().map(|newest| &newest.payload));
+    let plan = record.plan(newest.as_ref().map(|newest| &newest.payload));
     let mut planned: Vec<(&Name, Change, String)> = plan
         .iter()
         .map(|(host, _, change, system)| (host, *change, system.to_string()))
@@ -254,20 +254,13 @@ pub(crate) async fn run(settings: &Settings, options: Options) -> Result<ExitCod
     let hosts = declaration.topology().hosts();
     let waiting: Vec<_> = plan
         .iter()
-        .filter(|(_, id, change, system)| match change {
-            Change::Removed => false,
-            Change::Unchanged => statuses
-                .borrow()
-                .running(*id)
-                .is_none_or(|status| status.payload.system != *system),
-            Change::Changes | Change::New => true,
-        })
+        .filter(|(_, id, change, system)| statuses.borrow().awaits(*id, *change, system))
         .map(|(host, id, _, system)| (host.clone(), *id, system.clone()))
         .collect();
 
     let authors: BTreeSet<EndpointId> = waiting
         .iter()
-        .flat_map(|(_, id, _)| std::iter::once(*id).chain(record.builder(*id)))
+        .flat_map(|(_, id, _)| record.heard(*id))
         .map(EndpointId::from)
         .collect();
 
@@ -398,7 +391,8 @@ pub(crate) async fn run(settings: &Settings, options: Options) -> Result<ExitCod
     let outcome = follow(&mut report, &columns, folds).await?;
     drop(held);
     router.shutdown().await.ok();
-    let mut failed = outcome == Outcome::Failed || passed.stopped.is_some() || !left.is_empty();
+    let mut failed =
+        outcome == Some(Outcome::Failed) || passed.stopped.is_some() || !left.is_empty();
     for host in passed.created.iter().chain(&passed.restarted) {
         if answers(&cluster, hosts[host]).await {
             let detail = String::from("its new machine answers");
@@ -427,9 +421,9 @@ pub(crate) async fn run(settings: &Settings, options: Options) -> Result<ExitCod
         eprintln!("left: {left}; delete it by hand");
     }
     Ok(match outcome {
-        Outcome::Interrupted => outcome.into(),
-        _ if failed => ExitCode::FAILURE,
-        _ => outcome.into(),
+        None => ExitCode::from(INTERRUPTED),
+        Some(_) if failed => ExitCode::FAILURE,
+        Some(_) => ExitCode::SUCCESS,
     })
         })
         .await
@@ -573,67 +567,6 @@ async fn images(
     Ok((staging, images))
 }
 
-/// How a host's system changes between the newest `Declaration` the log holds and the one
-/// `apply` appends.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Change {
-    /// The host's system is the one the log's declaration names.
-    Unchanged,
-    /// The host's system is another than the one the log's declaration names.
-    Changes,
-    /// The log's declaration names no system for the host.
-    New,
-    /// The log's declaration names a system for a host the declaration no longer names.
-    Removed,
-}
-
-impl Display for Change {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.pad(match self {
-            Change::Unchanged => "unchanged",
-            Change::Changes => "changes",
-            Change::New => "new",
-            Change::Removed => "removed",
-        })
-    }
-}
-
-/// Returns the plan: each host `declared` builds a system for, with its name, its system and how
-/// it changes against `newest`, the log's newest declaration, and each host `newest` builds for
-/// that `declared` lacks, as removed with the system `newest` names; in the order of the hosts'
-/// names.
-fn plan(
-    declared: &Declaration,
-    newest: Option<&Declaration>,
-) -> Vec<(Name, Id<Host>, Change, System)> {
-    let held = |host| newest.and_then(|newest| newest.build(host));
-    let mut plan: Vec<_> = systems(declared)
-        .map(|(name, host, system)| {
-            let change = match held(host).map(Build::system) {
-                None => Change::New,
-                Some(held) if held == system => Change::Unchanged,
-                Some(_) => Change::Changes,
-            };
-            (name.clone(), host, change, system)
-        })
-        .collect();
-    let removed = newest
-        .into_iter()
-        .flat_map(systems)
-        .filter(|(_, host, _)| declared.build(*host).is_none())
-        .map(|(name, host, system)| (name.clone(), host, Change::Removed, system));
-    plan.extend(removed);
-    plan.sort_by(|one, two| one.0.cmp(&two.0));
-    plan
-}
-
-/// Returns each host `declaration` builds a system for, by the name its topology gives it, with
-/// its id and the system.
-fn systems(declaration: &Declaration) -> impl Iterator<Item = (&Name, Id<Host>, System)> {
-    let hosts = declaration.topology().hosts().iter();
-    hosts.filter_map(|(name, &host)| Some((name, host, declaration.build(host)?.system())))
-}
-
 /// Returns how the darwin host `host`'s `system` changes on the machine whose host name is
 /// `nodename`, which runs the system `running`. The machine is the host when the first label of
 /// its host name is the host's name, and its line is new when it runs no system; on any other
@@ -680,31 +613,6 @@ fn line(
 struct Report {
     declaration: Offset,
     hosts: BTreeMap<Name, (Id<Host>, System, Progress)>,
-}
-
-/// How an `apply` ended: every host it waited for runs its system, some are still on their way,
-/// a build or a switch failed, or an interrupt came.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Outcome {
-    /// Every host runs its system.
-    Converged,
-    /// Some host neither runs its system nor failed, and none failed.
-    Converging,
-    /// A build or a switch failed.
-    Failed,
-    /// An interrupt ended the report.
-    Interrupted,
-}
-
-impl From<Outcome> for ExitCode {
-    /// Returns success unless a build or a switch failed or an interrupt came.
-    fn from(outcome: Outcome) -> Self {
-        match outcome {
-            Outcome::Converged | Outcome::Converging => ExitCode::SUCCESS,
-            Outcome::Failed => ExitCode::FAILURE,
-            Outcome::Interrupted => ExitCode::from(INTERRUPTED),
-        }
-    }
 }
 
 impl Report {
@@ -770,17 +678,9 @@ impl Report {
             .collect()
     }
 
-    /// Returns how the report stands: failed when a build or a switch failed, converged when
-    /// every host runs its system, and pending otherwise.
+    /// Returns how the report's hosts stand together.
     fn outcome(&self) -> Outcome {
-        let progress = || self.hosts.values().map(|(.., progress)| progress);
-        if progress().any(|progress| matches!(progress, Progress::Failed(_))) {
-            Outcome::Failed
-        } else if progress().all(|progress| *progress == Progress::Running) {
-            Outcome::Converged
-        } else {
-            Outcome::Converging
-        }
+        self.hosts.values().map(|(.., progress)| progress).collect()
     }
 }
 
@@ -814,8 +714,8 @@ struct Folds {
 
 /// Follows the folds and prints each change of `report`'s hosts, until every host is running or
 /// failed, a newer declaration supersedes the report's, [`QUIET`] passes with nothing heard, or
-/// an interrupt comes. Returns how it ended.
-async fn follow(report: &mut Report, columns: &Columns, folds: Folds) -> Result<Outcome> {
+/// an interrupt comes. Returns how the report's hosts then stand, or `None` after an interrupt.
+async fn follow(report: &mut Report, columns: &Columns, folds: Folds) -> Result<Option<Outcome>> {
     let Folds {
         mut declarations,
         mut deploys,
@@ -850,7 +750,7 @@ async fn follow(report: &mut Report, columns: &Columns, folds: Folds) -> Result<
                     report.declaration
                 ),
             }
-            return Ok(outcome);
+            return Ok(Some(outcome));
         }
         let superseded = declarations
             .borrow_and_update()
@@ -862,7 +762,7 @@ async fn follow(report: &mut Report, columns: &Columns, folds: Folds) -> Result<
                 "declaration {newer} supersedes declaration {}; the cluster converges to it",
                 report.declaration
             );
-            return Ok(outcome);
+            return Ok(Some(outcome));
         }
         let ended = || anyhow!("the log ended a fold");
         tokio::select! {
@@ -888,7 +788,7 @@ async fn follow(report: &mut Report, columns: &Columns, folds: Folds) -> Result<
                     QUIET.as_secs(),
                     report.declaration
                 );
-                return Ok(Outcome::Converging);
+                return Ok(Some(Outcome::Converging));
             }
             interrupted = &mut interrupt => {
                 interrupted.context("listening for an interrupt")?;
@@ -897,7 +797,7 @@ async fn follow(report: &mut Report, columns: &Columns, folds: Folds) -> Result<
                      shows each host",
                     report.declaration
                 );
-                return Ok(Outcome::Interrupted);
+                return Ok(None);
             }
         }
     }
@@ -1194,7 +1094,7 @@ mod tests {
 
     /// Returns the plan of `declared` against `newest` as `apply` prints it.
     fn printed(declared: &[(&str, u8)], newest: Option<&Declaration>) -> Vec<String> {
-        let plan = plan(&declaration(declared), newest);
+        let plan = declaration(declared).plan(newest);
         let columns = columns(plan.iter().map(|(host, ..)| host.as_str()));
         plan.iter()
             .map(|(host, _, change, system)| line(&columns, host, change, system))
@@ -1348,7 +1248,6 @@ mod tests {
             ]
         );
         assert_eq!(recorded.report.outcome(), Outcome::Failed);
-        assert_eq!(ExitCode::from(Outcome::Failed), ExitCode::FAILURE);
     }
 
     // A recorded log: `a` forwards thirty lines of `b`'s build, then `b`'s failed `Deploy`, then
@@ -1436,10 +1335,8 @@ mod tests {
                 system("b", 2)
             )]
         );
-        assert_eq!(ExitCode::from(Outcome::Converging), ExitCode::SUCCESS);
         recorded.fold(vec![], vec![status(14, B, 2, Ok(()))]);
         assert_eq!(recorded.report.outcome(), Outcome::Converged);
-        assert_eq!(ExitCode::from(Outcome::Interrupted), ExitCode::from(130));
     }
 
     // The diagnostic fold notifies on every record of the topic, and holds only those of the
@@ -1483,7 +1380,7 @@ mod tests {
         logging.abort();
         assert_eq!(
             outcome.expect("the bound ends it").expect("an outcome"),
-            Outcome::Converging
+            Some(Outcome::Converging)
         );
         assert_eq!(started.elapsed(), QUIET / 2 + QUIET);
     }

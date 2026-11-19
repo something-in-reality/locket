@@ -21,9 +21,10 @@
 //! - The folds, [`Deploys`] and [`Statuses`], each folded record by record with `insert`, and
 //!   idempotent under redelivery. The newest `Declaration` is the fold
 //!   [`Declarations`], folded with [`Declaration::newest`].
-//! - The decisions: methods of the folds and of the newest `Declaration`, among them a host's
-//!   [`Progress`], which read time only
-//!   from records, so a recorded log replays to the same decisions.
+//! - The decisions: methods of the folds and of the newest `Declaration`, among them what
+//!   `belmont apply` plans and reports, a host's [`Change`] and [`Progress`] and the
+//!   [`Outcome`] of them all, which read time only from records, so a recorded log replays to
+//!   the same decisions.
 //!
 //! # Examples
 //!
@@ -59,7 +60,7 @@ pub use deploy::Deploy;
 pub use diagnostic::{Diagnostic, Priority};
 pub use error::{Error, Result};
 pub use fold::{Deploys, Statuses};
-pub use progress::{Failure, Progress};
+pub use progress::{Change, Failure, Outcome, Progress};
 pub use relay::Relay;
 pub use semver::Version;
 pub use status::Status;

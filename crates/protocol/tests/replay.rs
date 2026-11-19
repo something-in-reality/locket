@@ -8,7 +8,9 @@ use jiff::Timestamp;
 use log::{Offset, Record};
 use nix::{StorePath, System};
 use protocol::admission::Admission;
-use protocol::{Closure, Declaration, Deploy, Deploys, Progress, Status, Statuses};
+use protocol::{
+    Change, Closure, Declaration, Deploy, Deploys, Outcome, Progress, Status, Statuses,
+};
 use serde::Deserialize;
 use tokio::sync::watch;
 
@@ -30,6 +32,8 @@ struct Replay {
     retry: Vec<Retry>,
     unbuilt: Vec<Unbuilt>,
     writes: Vec<Writes>,
+    plan: Vec<Plan>,
+    outcome: Vec<Outcomes>,
 }
 
 /// A record: the log's fields beside its payload's.
@@ -166,6 +170,39 @@ struct Writes {
     endpoint: EndpointId,
     topic: String,
     writes: bool,
+}
+
+/// The plan of the declaration at `declared` against the one at `newest`, or against none, with
+/// the folds as they stand after the record at `at`.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Plan {
+    at: u64,
+    declared: u64,
+    newest: Option<u64>,
+    host: Vec<Planned>,
+}
+
+/// One line of a plan: the host, how its system changes, whether `belmont apply` waits for it,
+/// and the hosts it then hears of it.
+#[derive(Debug, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+struct Planned {
+    host: Name,
+    change: String,
+    system: StorePath,
+    awaited: bool,
+    heard: BTreeSet<Name>,
+}
+
+/// How `hosts` stand together after the record at `at`, each toward the system the newest
+/// declaration names for it.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Outcomes {
+    at: u64,
+    hosts: Vec<Name>,
+    outcome: String,
 }
 
 /// Returns the result an optional error records.
@@ -392,6 +429,66 @@ fn topology_replays_to_the_known_answer() {
         assert!(topology.name(*host).is_some(), "{host}");
     }
     assert_eq!(topology.providers(), answers.providers);
+}
+
+// `belmont apply` plans each host's change from the newest declaration to the one it appends,
+// waits for each host that changes, is new, or runs another system than its unchanged own, and
+// hears each such host and its builder.
+#[test]
+fn plan_replays_to_the_known_answer() {
+    let replay = Replay::read();
+    assert!(!replay.plan.is_empty());
+    let declaration = |offset: u64| {
+        let mut recorded = replay.declaration.iter();
+        let recorded = recorded.find(|recorded| recorded.offset == offset);
+        recorded.expect("a declaration").payload.clone()
+    };
+    for case in &replay.plan {
+        let folds = replay.folds(case.at);
+        let declared = declaration(case.declared);
+        let newest = case.newest.map(declaration);
+        let plan = declared.plan(newest.as_ref());
+        let planned: Vec<_> = plan
+            .into_iter()
+            .map(|(host, id, change, system)| {
+                let heard = declared.heard(id).filter(|_| change != Change::Removed);
+                let named = |heard| declared.topology().name(heard).expect("a host").clone();
+                Planned {
+                    host,
+                    change: change.to_string(),
+                    awaited: folds.statuses.awaits(id, change, &system),
+                    system: system.store_path().clone(),
+                    heard: heard.map(named).collect(),
+                }
+            })
+            .collect();
+        assert_eq!(planned, case.host, "{case:?}");
+    }
+}
+
+// The hosts `belmont apply` waits for stand together as failed once one failed, as converged once
+// every one runs its system, and as converging otherwise.
+#[test]
+fn outcome_replays_to_the_known_answer() {
+    let replay = Replay::read();
+    assert!(!replay.outcome.is_empty());
+    for case in &replay.outcome {
+        let folds = replay.folds(case.at);
+        let declaration = folds.declaration.as_ref().expect("a declaration");
+        let progress: Vec<Progress> = case
+            .hosts
+            .iter()
+            .map(|name| {
+                let host = declaration.payload.topology().hosts()[name];
+                let system = declaration.payload.build(host).expect("a build").system();
+                let deploy = folds.deploys.get(declaration, host);
+                let statuses = &folds.statuses;
+                statuses.progress(host, &system, declaration.offset, deploy)
+            })
+            .collect();
+        let outcome: Outcome = progress.iter().collect();
+        assert_eq!(format!("{outcome:?}"), case.outcome, "{case:?}");
+    }
 }
 
 // A host's admission answers who writes a topic from the newest declaration's topology: its own
