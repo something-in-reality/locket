@@ -768,12 +768,12 @@ mod tests {
         }
     }
 
-    /// Returns two store paths this machine's store holds, as the systems of a test.
+    /// Returns two directories this machine's store holds, as the systems of a test.
     fn systems() -> (PathBuf, PathBuf) {
         let mut held = fs_err::read_dir("/nix/store")
             .expect("this machine's store")
             .map(|entry| entry.expect("an entry").path())
-            .filter(|path| path.to_string_lossy().parse::<StorePath>().is_ok());
+            .filter(|path| path.is_dir() && path.to_string_lossy().parse::<StorePath>().is_ok());
         let first = held.next().expect("a store path");
         (first, held.next().expect("a second store path"))
     }
