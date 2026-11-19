@@ -3,13 +3,12 @@
 
 use std::collections::BTreeMap;
 
-use closure::Closure;
 use identity::{Format, Name};
 use log::Offset;
 use nix::{Derivation, StorePath, System};
 use protocol::status::v1;
 use protocol::{
-    Build, Declaration, Deploy, Diagnostic, Priority, Roles, Status, Topology, Version,
+    Build, Closure, Declaration, Deploy, Diagnostic, Priority, Roles, Status, Topology, Version,
 };
 
 /// The toplevel of lock's fixture host `dev-3`, as this cycle's evaluation gave it.
@@ -59,7 +58,7 @@ fn declaration_is_the_known_answer() {
             DRV.parse().expect("a store path"),
             SYSTEM.parse().expect("a store path"),
         ),
-        closure: Closure::from(iroh_blobs::Hash::from_bytes([0x0e; 32])),
+        closure: Closure::from([0x0e; 32]),
         builder: Some(server.clone()),
     };
     let declaration =
@@ -94,7 +93,7 @@ fn declaration_naming_another_host_fails_to_decode() {
             DRV.parse().expect("a store path"),
             SYSTEM.parse().expect("a store path"),
         ),
-        closure: Closure::from(iroh_blobs::Hash::from_bytes([0x0e; 32])),
+        closure: Closure::from([0x0e; 32]),
         builder: Some(name(builder)),
     };
     let refusal = Declaration::new(
@@ -149,7 +148,7 @@ fn deploy_is_the_known_answer() {
     let built = Deploy {
         host: host.parse().expect("an id"),
         declaration: Offset::from(300),
-        result: Ok(Closure::from(iroh_blobs::Hash::from_bytes([0x0c; 32]))),
+        result: Ok(Closure::from([0x0c; 32])),
     };
     known(&built, &format!("01{host}ac0200{}", "0c".repeat(32)));
     let failed = Deploy {

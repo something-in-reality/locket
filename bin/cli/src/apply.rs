@@ -29,7 +29,6 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use anyhow::{Context as _, Result, anyhow, bail};
-use closure::Closure;
 use futures_util::future::{join_all, select_ok, try_join_all};
 use identity::{EndpointId, Format as _, Host, Id, Name, Root, Seed};
 use iroh::protocol::Router;
@@ -39,7 +38,8 @@ use log::{Offset, Record};
 use nix::{Daemon, Derivation, StorePath, System};
 use object::Store;
 use protocol::{
-    Build, Declaration, Declarations, Deploy, Deploys, Diagnostic, Failure, Progress, Statuses,
+    Build, Closure, Declaration, Declarations, Deploy, Deploys, Diagnostic, Failure, Progress,
+    Statuses,
 };
 use provision::{Accounts, Answers, Entry, Event, Provision, Provisions, Removal, Settle};
 use tokio::sync::watch;
@@ -919,12 +919,12 @@ async fn add(
     builder: Option<Name>,
     daemon: &mut Daemon,
 ) -> Result<(Build, TempTag)> {
-    let tag = Closure::add(store, derivation.drv_path(), daemon)
+    let (closure, tag) = closure::add(store, derivation.drv_path(), daemon)
         .await
         .with_context(|| format!("adding the closure of {}", derivation.drv_path()))?;
     let build = Build {
         derivation,
-        closure: Closure::from(tag.hash()),
+        closure,
         builder,
     };
     Ok((build, tag))
@@ -941,7 +941,7 @@ async fn hold(
         Box::pin(async move {
             let held = closures
                 .iter()
-                .map(|closure| store.await_completion(*closure, *id));
+                .map(|closure| store.await_completion(closure::content(*closure), *id));
             try_join_all(held)
                 .await
                 .with_context(|| format!("object host `{name}`"))?;
@@ -1104,11 +1104,15 @@ mod tests {
         .expect("the closure");
 
         let mut installed = TestStore::new().await;
-        build
-            .closure
-            .install(Some(&store), &endpoint, [], &mut installed.daemon)
-            .await
-            .expect("the installation");
+        closure::install(
+            build.closure,
+            Some(&store),
+            &endpoint,
+            [],
+            &mut installed.daemon,
+        )
+        .await
+        .expect("the installation");
         let requisites = evaluated
             .query(&["--query", "--requisites", &drv_path.to_string()])
             .await;
@@ -1167,7 +1171,7 @@ mod tests {
                         drv.parse().expect("a .drv"),
                         toplevel.store_path().clone(),
                     ),
-                    closure: Closure::from(iroh_blobs::Hash::from_bytes([version; 32])),
+                    closure: Closure::from([version; 32]),
                     builder: Some(name("a")),
                 };
                 (name(host), build)
@@ -1253,7 +1257,7 @@ mod tests {
     /// error.
     fn deploy(offset: u64, host: &str, declared: u64, result: Result<u8, &str>) -> Record<Deploy> {
         let result = result
-            .map(|version| Closure::from(iroh_blobs::Hash::from_bytes([version; 32])))
+            .map(|version| Closure::from([version; 32]))
             .map_err(str::to_owned);
         let deploy = Deploy {
             host: id(host),

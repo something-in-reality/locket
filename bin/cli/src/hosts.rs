@@ -93,11 +93,10 @@ fn row(
 
 #[cfg(test)]
 mod tests {
-    use closure::Closure;
     use identity::EndpointId;
     use log::{Offset, Record};
     use nix::System;
-    use protocol::{Deploy, Status};
+    use protocol::{Closure, Deploy, Status};
 
     use super::*;
 
@@ -139,7 +138,7 @@ mod tests {
             host: id(host),
             declaration: Offset::from(declaration),
             result: result
-                .map(|()| Closure::from(iroh_blobs::Hash::from_bytes([0x0c; 32])))
+                .map(|()| Closure::from([0x0c; 32]))
                 .map_err(str::to_owned),
         }
     }

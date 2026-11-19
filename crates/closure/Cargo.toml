@@ -21,6 +21,8 @@ iroh-blobs.workspace = true
 nix.workspace = true
 # The blob store a closure is added to, fetched into and installed from.
 object.workspace = true
+# `Closure`, the hash a record names a closure by.
+protocol.workspace = true
 serde.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["io-util"] }

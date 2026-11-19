@@ -5,8 +5,7 @@
 use identity::EndpointId;
 use iroh::endpoint::ConnectError;
 use iroh_blobs::get::GetError;
-
-use crate::closure::Closure;
+use protocol::Closure;
 
 /// The result of a `closure` operation.
 pub type Result<T, E = Error> = std::result::Result<T, E>;

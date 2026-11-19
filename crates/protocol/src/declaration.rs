@@ -4,13 +4,13 @@
 use std::collections::BTreeMap;
 use std::fmt;
 
-use closure::Closure;
 use identity::{EndpointId, Format, Host, Id, Name};
 use log::{Payload, Record};
 use nix::{Derivation, System};
 use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
 
+use crate::closure::Closure;
 use crate::error::{Error, Result};
 use crate::topology::Topology;
 
@@ -47,7 +47,7 @@ impl TryFrom<Fields> for Declaration {
 }
 
 /// One host's system as `belmont apply` evaluated it: the derivation, whose output is the system,
-/// the derivation's closure in the object store, and the builder that builds it.
+/// the derivation's closure in the blob store, and the builder that builds it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Build {
     /// The system's derivation: its `.drv` file and the toplevel it builds.

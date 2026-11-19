@@ -19,11 +19,10 @@ use std::process::Stdio;
 use std::time::Duration;
 
 use anyhow::{Context as _, Result, bail};
-use closure::Closure;
 use identity::{EndpointId, Format as _, Host, Id};
 use log::{Log, Record, Writer};
 use nix::{StorePath, System};
-use protocol::{Declaration, Declarations, Deploys, Status, Statuses};
+use protocol::{Closure, Declaration, Declarations, Deploys, Status, Statuses};
 use tokio::process::Command;
 use tokio::signal::unix::Signal;
 use tokio::sync::watch;
@@ -721,7 +720,7 @@ mod tests {
                     drv_path.parse().expect("a store path"),
                     target.store_path().clone(),
                 ),
-                closure: Closure::from(iroh_blobs::Hash::new(b"derivation")),
+                closure: Closure::from(*iroh_blobs::Hash::new(b"derivation").as_bytes()),
                 builder: Some(name.clone()),
             };
             let hosts = BTreeMap::from([(name.clone(), self.host)]);
@@ -752,7 +751,7 @@ mod tests {
             let deploy = Deploy {
                 host: self.host,
                 declaration: declaration.offset,
-                result: Ok(Closure::from(iroh_blobs::Hash::new(b"system"))),
+                result: Ok(Closure::from(*iroh_blobs::Hash::new(b"system").as_bytes())),
             };
             let appended = self.log().writer().append(&deploy).await;
             appended.expect("the deploy");

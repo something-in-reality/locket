@@ -334,11 +334,12 @@ users        = ["dyl"]
 - The cluster's object hosts hold closures alone: the host's tags task is the one consumer that
   tags there. Any other consumer of `object` runs a store of its own.
 - A closure is one consumer of the blob store, the `closure` crate, which holds what `object`
-  and `nix` each leave out: the layout and the installation. A closure is one hash sequence,
-  `closure::Closure`: a metadata blob holding each store path's `nix::PathInfo`, references
-  first, then one NAR blob per path. `Closure::add` adds one to a blob store from nix's store,
-  and `Closure::install` adds one to nix's store through the daemon. A record names a closure by
-  its hash. A declaration is published as the closure of each host's derivation: the derivations
+  and `nix` each leave out: the layout and the installation. A closure is one hash sequence: a
+  metadata blob holding each store path's `nix::PathInfo`, references first, then one NAR blob
+  per path. `closure::add` adds one to a blob store from nix's store, and `closure::install`
+  adds one to nix's store through the daemon. A record names a closure by its hash,
+  `protocol::Closure`, 32 plain bytes: `protocol` links no blob store, and `closure` alone reads
+  the hash as a hash sequence, `closure::content`, where a store tags, fetches and awaits one. A declaration is published as the closure of each host's derivation: the derivations
   and sources a builder builds that system from. A system is published as the closure of its
   toplevel. Equal closures add as equal hash sequences, and closures that share a path share its
   blob.
@@ -804,9 +805,9 @@ crates/identity/     seeds and ids, names, sealing, the credential, the persiste
 crates/nix/          store types, the daemon client, evaluation, nix's structured log
 crates/log/          the writer and the fold; `server`: the irpc service over fjall
 crates/object/       the blob store: blobs and hash sequences, fetched, tagged and served
-crates/closure/      Closure: a nix closure in the blob store, added from and installed into nix's store
 crates/protocol/     the records, the topology, admission, the relay preset, the decisions, the process's configuration
 crates/provision/    provider accounts, Provision and its fold, the plan's decision, the pass; `google`, `cloudflare`
+crates/closure/      a nix closure in the blob store, added from and installed into nix's store
 crates/lock/         the declaration, the tree walk, resolutions, secrets; `darwin`: a darwin host
 crates/build/        Cluster, the host's configuration, evaluation, images and disks; `darwin`
 crates/exec/         the exec protocol, its client, and `server`: commands and sessions
@@ -816,12 +817,14 @@ nix/                 the workspace's flake module, lib.compose, the NixOS module
 tests/cluster/       the cluster test's infra directory and its hosts' configurations
 ```
 
-- Dependencies point one way: `identity`, then `nix`, then `log` and `object`, then `closure`,
-  then `protocol` and `provision`, then `lock`, then `build`, then `belmont`. `object` and
-  `exec` depend on no crate of the workspace. `object` knows no nix and `nix` knows no iroh:
-  `closure` is where the two meet, below `protocol`, whose records name a closure, and outside
-  `build`, which `belmont-nixos` leaves out. `provision` depends on `identity` and `log` alone.
-  `exec` and `belmont-nixos` depend on neither `lock` nor `build`.
+- Dependencies point one way: `identity`, then `nix`, then `log` and `object`, then `protocol`
+  and `provision`, then `closure` and `lock`, then `build`, then `belmont`. `object` and `exec`
+  depend on no crate of the workspace. `object` knows no nix and `nix` knows no iroh: `closure`
+  is where the two meet, above `protocol`, whose records name a closure by a hash of its own,
+  and outside `build`, which `belmont-nixos` leaves out. Only the binaries depend on `closure`,
+  and only `closure` and the binaries on `object`, so removing the blob store changes no record.
+  `provision` depends on `identity` and `log` alone. `exec` and `belmont-nixos` depend on
+  neither `lock` nor `build`.
 - An external tool has one owner. In what a host or `belmont` runs, only `nix` spawns a program
   of nix's or opens its daemon's socket, only `identity` touches a seed and seals, only
   `provision` speaks to a provider's API, and only `belmont-nixos` speaks to systemd: its

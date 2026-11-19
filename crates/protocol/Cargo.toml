@@ -10,6 +10,8 @@ workspace = true
 [dependencies]
 # The stream an address lookup resolves to.
 futures-util.workspace = true
+# A closure's hash as text.
+hex.workspace = true
 identity.workspace = true
 # Admission: the endpoint's hooks and the admission protocol's handler.
 iroh.workspace = true
@@ -17,8 +19,6 @@ iroh.workspace = true
 log.workspace = true
 # `Derivation`, `StorePath` and `System`, which records carry.
 nix.workspace = true
-# `Closure`, which records name.
-closure.workspace = true
 # A diagnostic's time, the journal's.
 jiff.workspace = true
 # The belmont a `Status` reports.
@@ -35,11 +35,8 @@ tracing.workspace = true
 zeroize.workspace = true
 
 [dev-dependencies]
-hex.workspace = true
 # `test-utils`: the relay server the relay test's endpoints share.
 iroh = { workspace = true, features = ["test-utils"] }
-# The hash a closure is, built for the known answers.
-iroh-blobs.workspace = true
 # The root seed file the admission test loads.
 tempfile.workspace = true
 trybuild.workspace = true

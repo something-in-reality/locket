@@ -3,12 +3,11 @@
 
 use std::collections::BTreeSet;
 
-use closure::Closure;
 use identity::{EndpointId, Host, Id, Name};
 use jiff::Timestamp;
 use log::{Offset, Record};
 use nix::{StorePath, System};
-use protocol::{Declaration, Deploy, Deploys, Progress, Status, Statuses};
+use protocol::{Closure, Declaration, Deploy, Deploys, Progress, Status, Statuses};
 use serde::Deserialize;
 
 /// The recorded log.

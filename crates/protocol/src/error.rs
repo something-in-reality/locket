@@ -1,4 +1,5 @@
-//! The crate's error: roles, a declaration's builds and a managed file's path that fail to parse.
+//! The crate's error: roles, a declaration's builds, a closure's hash and a managed file's path
+//! that fail to parse.
 
 use identity::Name;
 
@@ -34,6 +35,12 @@ pub enum Error {
         role: Role,
         /// The name it gives twice.
         found: Name,
+    },
+    /// The text is other than a closure's hash.
+    #[error("expected a closure's hash as 64 hex characters, found `{found}`")]
+    Closure {
+        /// The text offered as a hash.
+        found: String,
     },
     /// A declaration names the build of a host its topology lacks.
     #[error("expected the build of a host of the topology, found a build of `{found}`")]

@@ -2,11 +2,12 @@
 
 use std::collections::BTreeMap;
 
-use closure::Closure;
 use identity::Name;
 use log::Offset;
 use nix::{Derivation, StorePath, System};
-use protocol::{Build, Declaration, Deploy, Diagnostic, Priority, Roles, Status, Topology};
+use protocol::{
+    Build, Closure, Declaration, Deploy, Diagnostic, Priority, Roles, Status, Topology,
+};
 
 const SYSTEM: &str = "/nix/store/zcc3z2y8968rngbmsmwl6lbcpbwhplmg-nixos-system-dev-3-26.11pre-git";
 const DRV: &str = "/nix/store/0lr3b4cs3qb5mq3xd3gk7mhvffkf8p7a-nixos-system-dev-3-26.11pre-git.drv";
@@ -18,7 +19,7 @@ fn system() -> System {
 }
 
 fn closure(byte: u8) -> Closure {
-    Closure::from(iroh_blobs::Hash::from_bytes([byte; 32]))
+    Closure::from([byte; 32])
 }
 
 fn name(text: &str) -> Name {

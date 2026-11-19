@@ -39,6 +39,7 @@
 //! ```
 
 pub mod admission;
+mod closure;
 mod declaration;
 mod deploy;
 mod diagnostic;
@@ -50,6 +51,7 @@ mod relay;
 pub mod status;
 mod topology;
 
+pub use closure::Closure;
 pub use declaration::{Build, Declaration, Declarations};
 pub use deploy::Deploy;
 pub use diagnostic::{Diagnostic, Priority};

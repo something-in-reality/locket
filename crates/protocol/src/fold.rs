@@ -5,12 +5,12 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use closure::Closure;
 use identity::{EndpointId, Host, Id};
 use log::{Offset, Record};
 use nix::System;
 use semver::Version;
 
+use crate::closure::Closure;
 use crate::declaration::{Build, Declaration};
 use crate::deploy::Deploy;
 use crate::status::Status;
