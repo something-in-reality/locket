@@ -405,6 +405,35 @@ def first_host() -> None:
     assert status == "", f"expected no `Status` before a declaration names a, found {status}"
 
 
+def observe_fetches() -> None:
+    """Restarts `a`'s process with its blob store's fetches and the downloader's connections
+    logged at `debug`, until `a` next boots, so the first publish's fetches show in its journal."""
+
+    def pid() -> str:
+        return remote("root@a", "systemctl show -P MainPID belmont").strip()
+
+    process = pid()
+    events = "info,noq_proto=error,iroh::protocol=error,object=debug,iroh_util=debug"
+    drop_in = (
+        "export PATH=/run/current-system/sw/bin; mkdir -p /run/systemd/system/belmont.service.d"
+        f" && printf '[Service]\\nEnvironment=RUST_LOG={events}\\n'"
+        " > /run/systemd/system/belmont.service.d/debug.conf"
+        " && systemctl daemon-reload && systemctl restart belmont.service"
+    )
+    remote("root@a", f"systemd-run --on-active=1 sh -c {shlex.quote(drop_in)}")
+    eventually("a serving with its fetches logged", lambda: pid() != process, BOOT)
+
+
+def fetches() -> str:
+    """Returns what `a`'s journal holds of its fetches' providers and connections."""
+    return remote(
+        "root@a",
+        "journalctl -u belmont.service -o short-monotonic"
+        " | grep -E 'a provider failed|connect failed|no provider has served|fetching a tagged'"
+        " || true",
+    )
+
+
 def publish() -> None:
     """Checkpoint 3: `apply` plans both hosts as new against no declaration, publishes, and
     reports `a` running its system and `b`'s build, which `a` builds from what the cache serves
@@ -412,6 +441,7 @@ def publish() -> None:
     keeps converging. `a` reads the secret sealed for it. An unchanged `apply --dry-run` plans
     both hosts unchanged and appends nothing. `read` prints each topic's records, `a` named as
     the author of its `Status`."""
+    observe_fetches()
     sampler = sample("a")
     spawn("apply", "belmont apply")
 
@@ -436,6 +466,7 @@ def publish() -> None:
     ), f"expected apply to say what it did and that the cluster keeps converging, found {said}"
     assert status == 130, f"expected an interrupted apply to exit 130, found {status}"
     evaluated_nothing(sampler)
+    print("a's fetches during the first publish:\n" + fetches())
     token = remote(f"{USER}@a", "cat .token")
     assert token == TOKEN, f"expected a to read its secret, found {token}"
     declared = belmont("read declaration")
@@ -826,9 +857,10 @@ def quiet() -> None:
     assert not loud, "expected no warning or error but the checkpoints' own, found:\n" + "\n".join(
         loud
     )
-    said = [kind for kind, _ in outage[:2]]
-    assert said == ["away", "answers"], (
-        f"expected b to say its log was away and then that it answers again, found {outage}"
+    said = [kind for kind, _ in outage]
+    assert said and said == ["away", "answers"] * (len(said) // 2), (
+        "expected b to say once for each outage that its log was away, and then that it answers "
+        f"again, found {outage}"
     )
     print("b's outage lines:\n" + "\n".join(line for _, line in outage))
 

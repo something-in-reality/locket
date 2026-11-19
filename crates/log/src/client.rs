@@ -35,10 +35,10 @@ use crate::record::{Payload, Record};
 const BUFFER: usize = 64;
 
 /// The longest any wait for the log's answer lasts: an append and a fold's history end with
-/// [`Error::TimedOut`] once the log has answered nothing for it, a live fold whose subscription
-/// stays lost for it logs that, and `belmont` and a host's tasks bound their own waits on the log
-/// by it. It is the 30 s after which iroh gives up a path through a relay that carries no
-/// traffic: past it the transport itself counts the log's host lost.
+/// [`Error::TimedOut`] once the log has answered nothing for it, a client logs once that its log
+/// has answered none of its writers and folds for it, and `belmont` and a host's tasks bound
+/// their own waits on the log by it. It is the 30 s after which iroh gives up a path through a
+/// relay that carries no traffic: past it the transport itself counts the log's host lost.
 pub const ANSWER: Duration = Duration::from_secs(30);
 
 /// The waits before each reconnect: from 100 ms, doubling up to 30 s, without end.
