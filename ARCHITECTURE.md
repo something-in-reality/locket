@@ -70,6 +70,14 @@ once, where it is written.
   and serves every protocol on it. A host's id is the one id that converts into an endpoint id,
   and `log::Log::new` takes the log's host's `Id<Host>`; the cluster's id verifies signatures
   and dials nothing.
+- A host has one key, its `Id<Host>`: every record and every decision names a host by it. A
+  host's name is in the topology, which gives each id its name, and where a person reads or
+  writes one: `cluster.toml` and `lock`, what `belmont` prints, and a provider's resources. An
+  endpoint id is the network's: what an endpoint dials and binds, a connection's remote and a
+  record's author. No endpoint id converts into a host's: the topology is the one place an
+  endpoint becomes a host, `Topology::host`, which answers nothing for an endpoint that is no
+  host of it, and admission and `belmont read` ask it. A fold keeps each record's author as the
+  log gives it and is read by a host's id, converted the one way the type allows.
 - Sealing is `Seed::seal` and `Seed::open`: AES-256-SIV (RFC 5297) under a key the seed derives.
   Equal inputs seal to equal bytes. Associated data is a list of parts, which binds a sealed file
   to its source and destination.
@@ -174,8 +182,8 @@ users        = ["dyl"]
   each role's cardinality and the types hold it: `log` names one host, `object` names a set, and
   `builder` names an ordered list, each naming a host once. `protocol::Roles::new`,
   `Topology::new` and `Declaration::new` are the one constructor of each, which serde reads
-  through: a role names a host of the topology, and a build is of a host of the topology by a
-  builder its roles name. That a darwin host holds no role is `lock`'s to hold, since the
+  through: a role and a topic's writers name hosts of the topology, and a build is of a host of
+  the topology by a builder its roles name. That a darwin host holds no role is `lock`'s to hold, since the
   topology knows no class: `Manifest::lock` refuses a role naming a darwin host.
 - `[cluster] nixpkgs` is the flake reference of the nixpkgs every host builds from, and
   `[cluster] nix-darwin` that of the nix-darwin that composes the darwin hosts, pinned alike. A
@@ -342,11 +350,12 @@ users        = ["dyl"]
 - The cluster's object hosts hold closures alone: the host's tags task is the one consumer that
   tags there. Any other consumer of `object` runs a store of its own.
 - A closure is one consumer of the blob store, the `closure` crate, which holds what `object`
-  and `nix` each leave out: the layout and the installation. A closure is one hash sequence,
-  `closure::Closure`: a metadata blob holding each store path's `nix::PathInfo`, references
-  first, then one NAR blob per path. `Closure::add` adds one to a blob store from nix's store,
-  and `Closure::install` adds one to nix's store through the daemon. A record names a closure by
-  its hash. A declaration is published as the closure of each host's derivation: the derivations
+  and `nix` each leave out: the layout and the installation. A closure is one hash sequence: a
+  metadata blob holding each store path's `nix::PathInfo`, references first, then one NAR blob
+  per path. `closure::add` adds one to a blob store from nix's store, and `closure::install`
+  adds one to nix's store through the daemon. A record names a closure by its hash,
+  `protocol::Closure`, 32 plain bytes: `protocol` links no blob store, and `closure` alone reads
+  the hash as a hash sequence, `closure::content`, where a store tags, fetches and awaits one. A declaration is published as the closure of each host's derivation: the derivations
   and sources a builder builds that system from. A system is published as the closure of its
   toplevel. Equal closures add as equal hash sequences, and closures that share a path share its
   blob.
@@ -451,14 +460,23 @@ pub struct Record<T> {
 
 | Record | Topic | Writers | Holds |
 |---|---|---|---|
-| `Declaration` | `declaration` | a `belmont` process the cluster's key signed | `topology`, and per host its `Build`: `derivation` (its `.drv` and the system it builds), `closure`, `builder` |
+| `Declaration` | `declaration` | a `belmont` process the cluster's key signed | `topology` (the hosts, the roles and the writers of other topics), and by each host's id its `Build`: `derivation` (its `.drv` and the system it builds), `closure`, `builder` (its id) |
 | `Deploy` | `deploy` | the builders | `host`, `declaration`, `result`: the system's `closure`, or the error |
 | `Status` | `status` | every host | `system`, `result`, `belmont` |
 | `Diagnostic` | `diagnostic` | every host | a journal entry: its unit, priority, time and message |
 | `Provision` | `provision` | a `belmont` process the cluster's key signed | `resource` (account, kind, name), `action`, `outcome`: none while the provider is asked, then done with its id, refused, or unknown |
 
-- A `Declaration` names the topology (each host's name and id, and the hosts of each role) and,
-  for each host, its derivation, the system that derivation builds, the derivation's closure,
+- A topic beyond these five is written by the hosts the newest `Declaration` states for it.
+  The topology holds, for each `protocol::Topic`, the set of hosts that write it, as it holds
+  the hosts of each role, and `lock` fills it from each feature of the declaration that owns a
+  topic; no feature states one yet. A `Topic` is none of the five names, so no declaration
+  restates who writes belmont's own records, and a topic no topology states is written by no
+  one. A payload defined outside `protocol` is therefore written and folded through a host's
+  log with no change to `protocol` and no new belmont on the hosts, which `protocol`'s
+  `topic_the_declaration_states_is_written_through_a_hosts_log` holds with a payload of its
+  own.
+- A `Declaration` names the topology (each host's name and id, the hosts of each role, and the
+  writers of each topic beyond the records') and, for each host, its derivation, the system that derivation builds, the derivation's closure,
   and the builder that builds it. A `Deploy` is a builder's report of one build: it names its
   declaration by its offset and the host, and holds the closure of the system that
   `Declaration` names for the host, or the error. A `Deploy` counts only from the builder its
@@ -470,8 +488,9 @@ pub struct Record<T> {
   and its log takes a `Declaration` and nothing else. A host's closure decides only which roles
   the host runs.
 - `protocol` owns the records, the topology, admission and the decisions over their folds: the
-  system each host should run, the closures a store tags, what a builder has yet to build, and
-  each host's progress toward its system, which `belmont` and `belmont apply` report.
+  system each host should run, the closures a store tags, what a builder has yet to build, what
+  `belmont apply` plans and whom it then waits for and hears, and each host's progress toward
+  its system and the outcome of them all, which `belmont` and `belmont apply` report.
   A host's `Deploy` from the newest declaration is the one that counts, so a builder that
   finishes an older one late changes nothing.
 - A cluster moves across a change of format by Kubernetes' version skew rule. A belmont reads
@@ -485,6 +504,11 @@ pub struct Record<T> {
   after the cluster has moved to the belmont that brings it. A fold logs and skips a record of
   any other version, so a host that missed two versions reads no newer `Declaration`, and is
   re-imaged.
+- 0.59 and 0.60 are one break, and the rule holds from the first real machine. 0.59 changed
+  every cluster's and host's id and its credential reads no version before it, so every host is
+  imaged again across it, and no machine ran belmont before. The formats 0.60 changes move with
+  that break: a `Declaration` is version 3, whose builds are keyed by host ids and whose
+  topology states the writers of other topics, and no version 2 is kept beside it.
 - The rule holds for a host's own files that a switch crosses as it holds for records. A switch
   is started by the belmont that was running and confirmed by the belmont its target carries, so
   the trial the two share is a format of its own. Each belmont reads its version and the one
@@ -500,16 +524,20 @@ pub struct Record<T> {
   skipped, with the reason, since it folds the topic's payloads undecoded (`log::Undecoded`); and
   `belmont` and `belmont apply` say when the newest record of the `declaration` topic is one
   they skip, since a host that reads it acts on it: its topology is then the one that admits.
-- Every decision is a function of folds and reads time only from records, so a recorded log
-  replays to the same decisions. Golden tests replay a recorded log through each decision.
-  `protocol` reads no clock, which its lint holds. What a host decides from anything else is a
-  pure function beside the read, named for its input: what a boot and a switch left, from the
-  links to the systems the host runs, booted and has committed and from the trial; whether a
-  failed installation is tried again as it is, from the error; and when a failed build's
-  `Deploy` follows its output, from the host's clock as the process and as journald read it.
-  `belmont apply` decides its plan, the hosts it waits for and hears, and its outcome from the
-  folds, over `protocol`'s progress, and a darwin host's line from the machine's host name and
-  `/run/current-system`.
+- Every decision over the log is a function of folds, in `protocol`, and reads time only from
+  records, so a recorded log replays to the same decisions: the system a host switches to, the
+  `Status` the log is missing, what a builder has yet to build, the closures a store tags, who
+  writes a topic, and what `belmont apply` plans and reports. Golden tests replay a recorded
+  log through each. `protocol` reads no clock, which its lint holds.
+- What is decided outside `protocol` reads something no fold holds, each a pure function
+  beside its read or a bound. A host's `observed` reads the machine: the links to the systems
+  it runs, booted and has committed, and the trial of a switch under way, which rests on the
+  host because the system on trial may be one that cannot reach the log. The builder's
+  `retries` reads an installation's error, which tells a provider that was not reached from a
+  closure that is wrong. The builder's wait for a failed build's output reads the host's clock,
+  as the process and as journald read it, and `apply`'s quiet bound reads its own. `apply`
+  reads a darwin host's line from the machine's host name and `/run/current-system`, and a
+  failed build's last lines from its own fold of the `diagnostic` topic.
 - Diagnostics are records. Every belmont process logs to journald, the switch's transient unit
   included, and a build's output reaches the journal under the builder's unit. Each host follows the
   journal of `belmont.service` and `belmont-switch.service` with `journalctl --output=json --follow`
@@ -797,10 +825,8 @@ Each returns as its own designed addition, in this order of intent. Its research
 - Embedded hosts.
 - A user's home on the log: a fold of one topic, contents as blobs in the blob store.
 - Apps: WebAssembly components whose topics are typed by their own WIT, validated before they
-  deploy; `belmont new` writes one from a template.
-- A topic whose writers the declaration states: the topology carries each topic's writers and
-  admission reads them there, so a host's log takes a topic defined outside `protocol`. A log
-  of the consumer's own takes one already.
+  deploy; `belmont new` writes one from a template. A topic named at run time, which `log`'s
+  client, typed by `Payload::TOPIC`, has yet to take; and who reads a topic.
 - An object host that keeps another consumer's content: the declaration states the prefixes a
   store keeps, and the tags task removes every prefix no consumer claims, so a tag never
   outlives the consumer that set it.
@@ -817,9 +843,9 @@ crates/identity/     seeds and ids, names, sealing, the credential, the persiste
 crates/nix/          store types, the daemon client, evaluation, nix's structured log
 crates/log/          the writer and the fold; `server`: the irpc service over fjall
 crates/object/       the blob store: blobs and hash sequences, fetched, tagged and served
-crates/closure/      Closure: a nix closure in the blob store, added from and installed into nix's store
 crates/protocol/     the records, the topology, admission, the relay preset, the decisions, the process's configuration
 crates/provision/    provider accounts, Provision and its fold, the plan's decision, the pass; `google`, `cloudflare`
+crates/closure/      a nix closure in the blob store, added from and installed into nix's store
 crates/lock/         the declaration, the tree walk, resolutions, secrets; `darwin`: a darwin host
 crates/build/        Cluster, the host's configuration, evaluation, images and disks; `darwin`
 crates/exec/         the exec protocol, its client, and `server`: commands and sessions
@@ -829,12 +855,14 @@ nix/                 the workspace's flake module, lib.compose, the NixOS module
 tests/cluster/       the cluster test's infra directory and its hosts' configurations
 ```
 
-- Dependencies point one way: `identity`, then `nix`, then `log` and `object`, then `closure`,
-  then `protocol` and `provision`, then `lock`, then `build`, then `belmont`. `object` and
-  `exec` depend on no crate of the workspace. `object` knows no nix and `nix` knows no iroh:
-  `closure` is where the two meet, below `protocol`, whose records name a closure, and outside
-  `build`, which `belmont-nixos` leaves out. `provision` depends on `identity` and `log` alone.
-  `exec` and `belmont-nixos` depend on neither `lock` nor `build`.
+- Dependencies point one way: `identity`, then `nix`, then `log` and `object`, then `protocol`
+  and `provision`, then `closure` and `lock`, then `build`, then `belmont`. `object` and `exec`
+  depend on no crate of the workspace. `object` knows no nix and `nix` knows no iroh: `closure`
+  is where the two meet, above `protocol`, whose records name a closure by a hash of its own,
+  and outside `build`, which `belmont-nixos` leaves out. Only the binaries depend on `closure`,
+  and only `closure` and the binaries on `object`, so removing the blob store changes no record.
+  `provision` depends on `identity` and `log` alone. `exec` and `belmont-nixos` depend on
+  neither `lock` nor `build`.
 - An external tool has one owner. In what a host or `belmont` runs, only `nix` spawns a program
   of nix's or opens its daemon's socket, only `identity` touches a seed and seals, only
   `provision` speaks to a provider's API, and only `belmont-nixos` speaks to systemd: its
@@ -944,15 +972,13 @@ tests/cluster/       the cluster test's infra directory and its hosts' configura
 - **Prose.** Comments state what code does, in concise technical English, and are rewritten when
   the code changes. No history, alternatives, negation-defined terms or em-dashes.
 - **Versions.** Conventional commits; one workspace semver (pre-1.0: a breaking change bumps the
-  minor version). 0.59 and 0.60 are one break: 0.59.0 changed every cluster's and host's id, so
-  every host is imaged again across it, and a format 0.60 changes reads no version before it.
-  The rule that a belmont reads its version and the one before holds from the first real
-  machine.
+  minor version).
 - **The fourteen tests.** The owner's tests of the design, each kept by a check in the gate
   where one can be:
   1. *A lower crate serves a consumer it was not written for*: `object`'s `tests/store.rs`,
-     `exec`'s `tests/exec.rs` between bare endpoints, and `log`'s `tests/log.rs`, whose topic
-     `note` is defined outside `protocol`.
+     `exec`'s `tests/exec.rs` between bare endpoints, `log`'s `tests/log.rs`, whose topic `note`
+     is defined outside `protocol`, and `protocol`'s
+     `topic_the_declaration_states_is_written_through_a_hosts_log`.
   2. *Dependencies point one way*: `deny.toml`'s order, which `cargo deny check bans` holds.
   3. *A running host reads no declaration*: `deny.toml`, under which `belmont-nixos` links
      neither `lock` nor `build`.

@@ -36,7 +36,6 @@ protocol::Declaration::build
 protocol::Declaration::builder
 protocol::Statuses::failure
 protocol::Roles::new
-protocol::Topology::writes
 protocol::admission::SIGNED
 
 # A provider's listing and the fold's query, which provision's integration test builds and

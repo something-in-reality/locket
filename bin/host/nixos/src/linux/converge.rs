@@ -19,11 +19,10 @@ use std::process::Stdio;
 use std::time::Duration;
 
 use anyhow::{Context as _, Result, bail};
-use closure::Closure;
-use identity::{EndpointId, Format as _, Host, Id};
+use identity::{Format as _, Host, Id};
 use log::{Log, Record, Writer};
 use nix::System;
-use protocol::{Declaration, Declarations, Deploys, Status, Statuses};
+use protocol::{Closure, Declaration, Declarations, Deploys, Status, Statuses};
 use tokio::process::Command;
 use tokio::signal::unix::Signal;
 use tokio::sync::watch;
@@ -232,8 +231,7 @@ impl Converge {
         let Some(declaration) = declarations.borrow().clone() else {
             return Ok(());
         };
-        let topology = declaration.payload.topology();
-        if topology.name(&EndpointId::from(self.host)).is_none() {
+        if declaration.payload.topology().name(self.host).is_none() {
             return Ok(());
         }
         loop {
@@ -499,7 +497,7 @@ mod tests {
     use std::collections::BTreeMap;
     use std::os::unix::fs::{PermissionsExt as _, symlink};
 
-    use identity::{Name, SecretKey};
+    use identity::{EndpointId, Name, SecretKey};
     use iroh::endpoint::presets;
     use iroh::{Endpoint, RelayMode};
     use log::server::Server;
@@ -711,13 +709,13 @@ mod tests {
                     drv_path.parse().expect("a store path"),
                     target.store_path().clone(),
                 ),
-                closure: Closure::from(iroh_blobs::Hash::new(b"derivation")),
-                builder: Some(name.clone()),
+                closure: Closure::from(*iroh_blobs::Hash::new(b"derivation").as_bytes()),
+                builder: Some(self.host),
             };
-            let hosts = BTreeMap::from([(name.clone(), self.host)]);
+            let hosts = BTreeMap::from([(name, self.host)]);
             let payload = Declaration::new(
-                Topology::new(hosts, roles).expect("a topology"),
-                BTreeMap::from([(name, build)]),
+                Topology::new(hosts, roles, BTreeMap::new()).expect("a topology"),
+                BTreeMap::from([(self.host, build)]),
             )
             .expect("a declaration");
             let author = self.process.id();
@@ -742,7 +740,7 @@ mod tests {
             let deploy = Deploy {
                 host: self.host,
                 declaration: declaration.offset,
-                result: Ok(Closure::from(iroh_blobs::Hash::new(b"system"))),
+                result: Ok(Closure::from(*iroh_blobs::Hash::new(b"system").as_bytes())),
             };
             let appended = self.log().writer().append(&deploy).await;
             appended.expect("the deploy");
@@ -760,12 +758,12 @@ mod tests {
         }
     }
 
-    /// Returns two store paths this machine's store holds, as the systems of a test.
+    /// Returns two directories this machine's store holds, as the systems of a test.
     fn systems() -> (PathBuf, PathBuf) {
         let mut held = fs_err::read_dir("/nix/store")
             .expect("this machine's store")
             .map(|entry| entry.expect("an entry").path())
-            .filter(|path| path.to_string_lossy().parse::<StorePath>().is_ok());
+            .filter(|path| path.is_dir() && path.to_string_lossy().parse::<StorePath>().is_ok());
         let first = held.next().expect("a store path");
         (first, held.next().expect("a second store path"))
     }

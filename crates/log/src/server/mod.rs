@@ -16,11 +16,12 @@ use irpc::WithChannels;
 use tokio::sync::mpsc;
 use tracing::{debug, warn};
 
+use crate::MAX_TOPIC;
 use crate::client::{Log, Outage};
 use crate::error::Result;
 use crate::offset::Offset;
 use crate::protocol::{Answer, Append, Item, Message, Payload, Protocol, Subscribe};
-use store::{MAX_TOPIC, READ, Store};
+use store::{READ, Store};
 
 /// How many requests wait for the service from a client in process.
 const QUEUE: usize = 64;

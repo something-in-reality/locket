@@ -75,12 +75,18 @@ impl Tags {
             }
             None => (BTreeSet::new(), Vec::new()),
         };
-        tokio::time::timeout(TAG, self.store.tag(&PREFIX, closures.iter().copied()))
-            .await
-            .with_context(|| format!("tagging the closures outlasted {TAG:?}"))??;
+        tokio::time::timeout(
+            TAG,
+            self.store
+                .tag(&PREFIX, closures.iter().copied().map(closure::content)),
+        )
+        .await
+        .with_context(|| format!("tagging the closures outlasted {TAG:?}"))??;
         let mut failed = None;
         for closure in closures {
-            let fetch = self.store.fetch(closure, providers.clone());
+            let fetch = self
+                .store
+                .fetch(closure::content(closure), providers.clone());
             let fetched = tokio::time::timeout(FETCH, fetch)
                 .await
                 .with_context(|| format!("fetching closure {closure} outlasted {FETCH:?}"))

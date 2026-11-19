@@ -5,25 +5,26 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use closure::Closure;
 use identity::{EndpointId, Host, Id};
 use log::{Offset, Record};
 use nix::System;
 use semver::Version;
 
+use crate::closure::Closure;
 use crate::declaration::{Build, Declaration};
 use crate::deploy::Deploy;
 use crate::status::Status;
 use crate::topology::Role;
 
 /// The `deploy` topic folded per host: the `Deploy`s naming the newest declaration any `Deploy`
-/// for the host names, the newest of each author.
+/// for the host names, the newest of each author. An author is kept as the log gives it, an
+/// endpoint's id, and is read by the id of the builder a `Declaration` assigns.
 ///
 /// A `Deploy` naming an older declaration than the one held for its host changes nothing, and
 /// neither does one naming an offset at or after its own, which no `Declaration` it could have
 /// been built from holds.
 #[derive(Debug, Clone, Default)]
-pub struct Deploys(BTreeMap<EndpointId, HostDeploys>);
+pub struct Deploys(BTreeMap<Id<Host>, HostDeploys>);
 
 /// One host's `Deploy`s for one declaration, by author.
 #[derive(Debug, Clone)]
@@ -35,7 +36,7 @@ struct HostDeploys {
 impl Deploys {
     /// Folds `record` in, keyed by the host it reports on.
     pub fn insert(&mut self, record: Record<Deploy>) {
-        let host = EndpointId::from(record.payload.host);
+        let host = record.payload.host;
         let declaration = record.payload.declaration;
         if declaration >= record.offset {
             return;
@@ -51,10 +52,8 @@ impl Deploys {
             deploys.declaration = declaration;
             deploys.authors.clear();
         }
-        let held = deploys
-            .authors
-            .entry(record.author)
-            .or_insert(record.clone());
+        let author = record.author;
+        let held = deploys.authors.entry(author).or_insert(record.clone());
         if held.offset < record.offset {
             *held = record;
         }
@@ -69,7 +68,7 @@ impl Deploys {
         host: Id<Host>,
     ) -> Option<&Record<Deploy>> {
         let builder = declaration.payload.builder(host)?;
-        let deploys = self.0.get(&EndpointId::from(host))?;
+        let deploys = self.0.get(&host)?;
         (deploys.declaration == declaration.offset)
             .then(|| deploys.authors.get(&EndpointId::from(builder)))
             .flatten()
@@ -111,7 +110,7 @@ impl Deploys {
 
     /// Returns what `builder` has yet to build of `declaration`, the newest `Declaration`: each
     /// host the declaration assigns it that has no `Deploy` for that declaration, successful or
-    /// failed, with the host's build, in the order of the hosts' names.
+    /// failed, with the host's build, in the order of the hosts' ids.
     #[must_use]
     pub fn unbuilt<'a>(
         &self,
@@ -134,31 +133,21 @@ impl Deploys {
     /// host tags nothing.
     #[must_use]
     pub fn tags(&self, declaration: &Record<Declaration>, host: Id<Host>) -> BTreeSet<Closure> {
-        let topology = declaration.payload.topology();
-        let name = topology.name(&host.into());
-        let held: Vec<Role> =
-            name.map_or_else(Vec::new, |name| topology.roles().held(name).collect());
-        let (object, builder) = (held.contains(&Role::Object), held.contains(&Role::Builder));
-        let builds = declaration.payload.builds();
-        let derivations: Vec<Closure> = if object {
-            builds.values().map(|build| build.closure).collect()
-        } else {
-            let assigned = declaration.payload.assigned(host);
-            assigned.map(|(_, build)| build.closure).collect()
-        };
-        let systems = topology
-            .hosts()
-            .values()
-            .filter_map(|deployed| self.get(declaration, *deployed))
-            .filter(|deploy| object || (builder && deploy.author == EndpointId::from(host)))
-            .filter_map(|deploy| deploy.payload.result.as_ref().ok().copied());
-        derivations.into_iter().chain(systems).collect()
+        let object = declaration.payload.topology().holds(host, Role::Object);
+        let builds = declaration.payload.builds().iter();
+        let kept = builds.filter(|(_, build)| object || build.builder == Some(host));
+        let closures = kept.flat_map(|(deployed, build)| {
+            let deploy = self.get(declaration, *deployed);
+            let system = deploy.and_then(|deploy| deploy.payload.result.as_ref().ok().copied());
+            [Some(build.closure), system]
+        });
+        closures.flatten().collect()
     }
 }
 
-/// The `status` topic folded per host, by its author: the host's newest `Status`, its newest
-/// successful one, and for each system it failed to switch to, its newest failed `Status` naming
-/// it.
+/// The `status` topic folded per author: its newest `Status`, its newest successful one, and for
+/// each system it failed to switch to, its newest failed `Status` naming it. An author is kept as
+/// the log gives it, an endpoint's id, and is read by the id of the host whose endpoint it is.
 #[derive(Debug, Clone, Default)]
 pub struct Statuses(BTreeMap<EndpointId, HostStatuses>);
 
@@ -193,12 +182,15 @@ impl Statuses {
         }
     }
 
+    /// Returns the `Status`es whose author is `host`'s endpoint.
+    fn of(&self, host: Id<Host>) -> Option<&HostStatuses> {
+        self.0.get(&EndpointId::from(host))
+    }
+
     /// Returns `host`'s newest `Status`.
     #[must_use]
     pub fn get(&self, host: Id<Host>) -> Option<&Record<Status>> {
-        self.0
-            .get(&EndpointId::from(host))
-            .map(|statuses| &statuses.newest)
+        self.of(host).map(|statuses| &statuses.newest)
     }
 
     /// Returns whether each of `hosts` runs a belmont of at least `belmont`, as its newest
@@ -219,7 +211,7 @@ impl Statuses {
     /// Returns `host`'s newest successful `Status`: the system it runs.
     #[must_use]
     pub fn running(&self, host: Id<Host>) -> Option<&Record<Status>> {
-        self.0.get(&EndpointId::from(host))?.running.as_ref()
+        self.of(host)?.running.as_ref()
     }
 
     /// Returns `host`'s failed switch to `system`: its newest failed `Status` naming `system`,
@@ -232,7 +224,7 @@ impl Statuses {
         system: &System,
         since: Offset,
     ) -> Option<&Record<Status>> {
-        let failed = self.0.get(&EndpointId::from(host))?.failed.get(system)?;
+        let failed = self.of(host)?.failed.get(system)?;
         (failed.offset > since).then_some(failed)
     }
 

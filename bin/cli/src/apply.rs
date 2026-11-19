@@ -22,14 +22,13 @@
 //! program reads it with `awk`; standard error holds what the run does between them.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fmt::{self, Display};
+use std::fmt::Display;
 use std::io::{self, IsTerminal as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Duration;
 
 use anyhow::{Context as _, Result, anyhow, bail};
-use closure::Closure;
 use futures_util::future::{join_all, select_ok, try_join_all};
 use identity::{EndpointId, Format as _, Host, Id, Name, Root, Seed};
 use iroh::protocol::Router;
@@ -39,7 +38,8 @@ use log::{Offset, Record};
 use nix::{Daemon, Derivation, StorePath, System};
 use object::Store;
 use protocol::{
-    Build, Declaration, Declarations, Deploy, Deploys, Diagnostic, Failure, Progress, Statuses,
+    Build, Change, Closure, Declaration, Declarations, Deploy, Deploys, Diagnostic, Failure,
+    Outcome, Progress, Statuses,
 };
 use provision::{Accounts, Answers, Entry, Event, Provision, Provisions, Removal, Settle};
 use tokio::sync::watch;
@@ -110,15 +110,14 @@ pub(crate) async fn run(settings: &Settings, options: Options) -> Result<ExitCod
     for host in declaration.hosts() {
         let evaluating = || format!("evaluating host `{}`; nothing was appended", host.name());
         let derivation = composition.system(host).await.with_context(evaluating)?;
-        let builder = declaration
-            .builder(host)
-            .map(|builder| builder.name().clone());
+        let builder = declaration.builder(host).map(lock::Host::id);
         let (build, tag) = add(&store, derivation, builder, &mut daemon)
             .await
             .with_context(evaluating)?;
-        builds.insert(host.name().clone(), build);
+        builds.insert(host.id(), build);
         held.push(tag);
     }
+    let record = Declaration::new(declaration.topology().clone(), builds)?;
     let uname = rustix::system::uname();
     let nodename = uname.nodename().to_string_lossy();
     let running = fs_err::read_link(CURRENT_SYSTEM).ok();
@@ -163,14 +162,10 @@ pub(crate) async fn run(settings: &Settings, options: Options) -> Result<ExitCod
         }
         Err(_) => Vec::new(),
     };
-    let declared: BTreeMap<Name, System> = builds
-        .iter()
-        .map(|(host, build)| (host.clone(), build.system()))
-        .collect();
-    let plan = plan(&declared, newest.as_ref().map(|newest| &newest.payload));
+    let plan = record.plan(newest.as_ref().map(|newest| &newest.payload));
     let mut planned: Vec<(&Name, Change, String)> = plan
         .iter()
-        .map(|(host, change, system)| (host, *change, system.to_string()))
+        .map(|(host, _, change, system)| (host, *change, system.to_string()))
         .collect();
     planned.extend(
         darwin
@@ -259,26 +254,13 @@ pub(crate) async fn run(settings: &Settings, options: Options) -> Result<ExitCod
     let hosts = declaration.topology().hosts();
     let waiting: Vec<_> = plan
         .iter()
-        .filter(|(host, change, system)| match change {
-            Change::Removed => false,
-            Change::Unchanged => statuses
-                .borrow()
-                .running(hosts[host])
-                .is_none_or(|status| status.payload.system != *system),
-            Change::Changes | Change::New => true,
-        })
-        .map(|(host, _, system)| (host.clone(), hosts[host], system.clone()))
+        .filter(|(_, id, change, system)| statuses.borrow().awaits(*id, *change, system))
+        .map(|(host, id, _, system)| (host.clone(), *id, system.clone()))
         .collect();
 
     let authors: BTreeSet<EndpointId> = waiting
         .iter()
-        .flat_map(|(host, id, _)| {
-            let builder = builds[host]
-                .builder
-                .as_ref()
-                .and_then(|builder| hosts.get(builder));
-            std::iter::once(*id).chain(builder.copied())
-        })
+        .flat_map(|(_, id, _)| record.heard(*id))
         .map(EndpointId::from)
         .collect();
 
@@ -286,8 +268,8 @@ pub(crate) async fn run(settings: &Settings, options: Options) -> Result<ExitCod
         .accept(object::ALPN, store.clone())
         .spawn();
     let object_hosts = reachable(&cluster).await.context("nothing was appended")?;
-    let closures: BTreeSet<Closure> = builds.values().map(|build| build.closure).collect();
-    let record = Declaration::new(declaration.topology().clone(), builds)?;
+    let builds = record.builds().values();
+    let closures: BTreeSet<Closure> = builds.map(|build| build.closure).collect();
     let planned = newest.as_ref().map(|newest| newest.offset);
     let mut writer = log.writer().after(planned);
     let belmont = protocol::version();
@@ -409,7 +391,8 @@ pub(crate) async fn run(settings: &Settings, options: Options) -> Result<ExitCod
     let outcome = follow(&mut report, &columns, folds).await?;
     drop(held);
     router.shutdown().await.ok();
-    let mut failed = outcome == Outcome::Failed || passed.stopped.is_some() || !left.is_empty();
+    let mut failed =
+        outcome == Some(Outcome::Failed) || passed.stopped.is_some() || !left.is_empty();
     for host in passed.created.iter().chain(&passed.restarted) {
         if answers(&cluster, hosts[host]).await {
             let detail = String::from("its new machine answers");
@@ -438,9 +421,9 @@ pub(crate) async fn run(settings: &Settings, options: Options) -> Result<ExitCod
         eprintln!("left: {left}; delete it by hand");
     }
     Ok(match outcome {
-        Outcome::Interrupted => outcome.into(),
-        _ if failed => ExitCode::FAILURE,
-        _ => outcome.into(),
+        None => ExitCode::from(INTERRUPTED),
+        Some(_) if failed => ExitCode::FAILURE,
+        Some(_) => ExitCode::SUCCESS,
     })
         })
         .await
@@ -584,64 +567,6 @@ async fn images(
     Ok((staging, images))
 }
 
-/// How a host's system changes between the newest `Declaration` the log holds and the one
-/// `apply` appends.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Change {
-    /// The host's system is the one the log's declaration names.
-    Unchanged,
-    /// The host's system is another than the one the log's declaration names.
-    Changes,
-    /// The log's declaration names no system for the host.
-    New,
-    /// The log's declaration names a system for a host the declaration no longer names.
-    Removed,
-}
-
-impl Display for Change {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.pad(match self {
-            Change::Unchanged => "unchanged",
-            Change::Changes => "changes",
-            Change::New => "new",
-            Change::Removed => "removed",
-        })
-    }
-}
-
-/// Returns the plan: each host `declared` names with its system and how it changes against
-/// `newest`, the log's newest declaration, and each host `newest` names that `declared` lacks, as
-/// removed with the system `newest` names; in the order of the hosts' names.
-fn plan(
-    declared: &BTreeMap<Name, System>,
-    newest: Option<&Declaration>,
-) -> Vec<(Name, Change, System)> {
-    let held = |host: &Name| {
-        newest
-            .and_then(|newest| newest.builds().get(host))
-            .map(Build::system)
-    };
-    let mut plan: Vec<_> = declared
-        .iter()
-        .map(|(host, system)| {
-            let change = match held(host) {
-                None => Change::New,
-                Some(held) if held == *system => Change::Unchanged,
-                Some(_) => Change::Changes,
-            };
-            (host.clone(), change, system.clone())
-        })
-        .collect();
-    let removed = newest
-        .into_iter()
-        .flat_map(|newest| newest.builds())
-        .filter(|(host, _)| !declared.contains_key(*host))
-        .map(|(host, build)| (host.clone(), Change::Removed, build.system()));
-    plan.extend(removed);
-    plan.sort_by(|one, two| one.0.cmp(&two.0));
-    plan
-}
-
 /// Returns how the darwin host `host`'s `system` changes on the machine whose host name is
 /// `nodename`, which runs the system `running`. The machine is the host when the first label of
 /// its host name is the host's name, and its line is new when it runs no system; on any other
@@ -688,31 +613,6 @@ fn line(
 struct Report {
     declaration: Offset,
     hosts: BTreeMap<Name, (Id<Host>, System, Progress)>,
-}
-
-/// How an `apply` ended: every host it waited for runs its system, some are still on their way,
-/// a build or a switch failed, or an interrupt came.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Outcome {
-    /// Every host runs its system.
-    Converged,
-    /// Some host neither runs its system nor failed, and none failed.
-    Converging,
-    /// A build or a switch failed.
-    Failed,
-    /// An interrupt ended the report.
-    Interrupted,
-}
-
-impl From<Outcome> for ExitCode {
-    /// Returns success unless a build or a switch failed or an interrupt came.
-    fn from(outcome: Outcome) -> Self {
-        match outcome {
-            Outcome::Converged | Outcome::Converging => ExitCode::SUCCESS,
-            Outcome::Failed => ExitCode::FAILURE,
-            Outcome::Interrupted => ExitCode::from(INTERRUPTED),
-        }
-    }
 }
 
 impl Report {
@@ -778,17 +678,9 @@ impl Report {
             .collect()
     }
 
-    /// Returns how the report stands: failed when a build or a switch failed, converged when
-    /// every host runs its system, and pending otherwise.
+    /// Returns how the report's hosts stand together.
     fn outcome(&self) -> Outcome {
-        let progress = || self.hosts.values().map(|(.., progress)| progress);
-        if progress().any(|progress| matches!(progress, Progress::Failed(_))) {
-            Outcome::Failed
-        } else if progress().all(|progress| *progress == Progress::Running) {
-            Outcome::Converged
-        } else {
-            Outcome::Converging
-        }
+        self.hosts.values().map(|(.., progress)| progress).collect()
     }
 }
 
@@ -822,8 +714,8 @@ struct Folds {
 
 /// Follows the folds and prints each change of `report`'s hosts, until every host is running or
 /// failed, a newer declaration supersedes the report's, [`QUIET`] passes with nothing heard, or
-/// an interrupt comes. Returns how it ended.
-async fn follow(report: &mut Report, columns: &Columns, folds: Folds) -> Result<Outcome> {
+/// an interrupt comes. Returns how the report's hosts then stand, or `None` after an interrupt.
+async fn follow(report: &mut Report, columns: &Columns, folds: Folds) -> Result<Option<Outcome>> {
     let Folds {
         mut declarations,
         mut deploys,
@@ -858,7 +750,7 @@ async fn follow(report: &mut Report, columns: &Columns, folds: Folds) -> Result<
                     report.declaration
                 ),
             }
-            return Ok(outcome);
+            return Ok(Some(outcome));
         }
         let superseded = declarations
             .borrow_and_update()
@@ -870,7 +762,7 @@ async fn follow(report: &mut Report, columns: &Columns, folds: Folds) -> Result<
                 "declaration {newer} supersedes declaration {}; the cluster converges to it",
                 report.declaration
             );
-            return Ok(outcome);
+            return Ok(Some(outcome));
         }
         let ended = || anyhow!("the log ended a fold");
         tokio::select! {
@@ -896,7 +788,7 @@ async fn follow(report: &mut Report, columns: &Columns, folds: Folds) -> Result<
                     QUIET.as_secs(),
                     report.declaration
                 );
-                return Ok(Outcome::Converging);
+                return Ok(Some(Outcome::Converging));
             }
             interrupted = &mut interrupt => {
                 interrupted.context("listening for an interrupt")?;
@@ -905,7 +797,7 @@ async fn follow(report: &mut Report, columns: &Columns, folds: Folds) -> Result<
                      shows each host",
                     report.declaration
                 );
-                return Ok(Outcome::Interrupted);
+                return Ok(None);
             }
         }
     }
@@ -916,15 +808,15 @@ async fn follow(report: &mut Report, columns: &Columns, folds: Folds) -> Result<
 async fn add(
     store: &Store,
     derivation: Derivation<System>,
-    builder: Option<Name>,
+    builder: Option<Id<Host>>,
     daemon: &mut Daemon,
 ) -> Result<(Build, TempTag)> {
-    let tag = Closure::add(store, derivation.drv_path(), daemon)
+    let (closure, tag) = closure::add(store, derivation.drv_path(), daemon)
         .await
         .with_context(|| format!("adding the closure of {}", derivation.drv_path()))?;
     let build = Build {
         derivation,
-        closure: Closure::from(tag.hash()),
+        closure,
         builder,
     };
     Ok((build, tag))
@@ -941,7 +833,7 @@ async fn hold(
         Box::pin(async move {
             let held = closures
                 .iter()
-                .map(|closure| store.await_completion(*closure, *id));
+                .map(|closure| store.await_completion(closure::content(*closure), *id));
             try_join_all(held)
                 .await
                 .with_context(|| format!("object host `{name}`"))?;
@@ -1097,18 +989,22 @@ mod tests {
         let (build, _tag) = add(
             &store,
             nix::test_utils::derivation(drv_path.clone(), out_path),
-            Some("server".parse().expect("a name")),
+            Some(id(A)),
             &mut evaluated.daemon,
         )
         .await
         .expect("the closure");
 
         let mut installed = TestStore::new().await;
-        build
-            .closure
-            .install(Some(&store), &endpoint, [], &mut installed.daemon)
-            .await
-            .expect("the installation");
+        closure::install(
+            build.closure,
+            Some(&store),
+            &endpoint,
+            [],
+            &mut installed.daemon,
+        )
+        .await
+        .expect("the installation");
         let requisites = evaluated
             .query(&["--query", "--requisites", &drv_path.to_string()])
             .await;
@@ -1135,6 +1031,10 @@ mod tests {
     const A: &str = "493b2d3b6138015f623f49d18125ff29d7c4bf9a16ed8ddf1277e75ef7a28716";
     const B: &str = "330e4b32bb0bed5b85fc62cf0ab5ef03b0d9c8b5ca02510d1913a248d0cca3fa";
     const OLD: &str = "6a35dfdf21c63fe1292e01d2ac3ddc9174b6f7a456bead63d2c4f848189c6d4b";
+    const CLIENT: &str = "9f0d2e549fc723b164b3c05c01a596407725b4ba9090fed7e96c1650be296f93";
+
+    /// The id of each host the tests name.
+    const HOSTS: [(&str, &str); 4] = [("a", A), ("b", B), ("old", OLD), ("client", CLIENT)];
     const PROCESS: &str = "6a35dfdf21c63fe1292e01d2ac3ddc9174b6f7a456bead63d2c4f848189c6d4b";
 
     fn name(text: &str) -> Name {
@@ -1152,8 +1052,15 @@ mod tests {
         nix::test_utils::system(path.parse::<StorePath>().expect("a store path"))
     }
 
-    /// A recorded declaration naming each of `hosts` at its version.
+    /// A declaration naming each of `hosts` at its version, built by `a`.
     fn declaration(hosts: &[(&str, u8)]) -> Declaration {
+        let host_id = |host| {
+            id(HOSTS
+                .iter()
+                .find(|(name, _)| *name == host)
+                .expect("a host")
+                .1)
+        };
         let builds = hosts
             .iter()
             .map(|&(host, version)| {
@@ -1167,19 +1074,19 @@ mod tests {
                         drv.parse().expect("a .drv"),
                         toplevel.store_path().clone(),
                     ),
-                    closure: Closure::from(iroh_blobs::Hash::from_bytes([version; 32])),
-                    builder: Some(name("a")),
+                    closure: Closure::from([version; 32]),
+                    builder: Some(id(A)),
                 };
-                (name(host), build)
+                (host_id(host), build)
             })
             .collect();
         let topology = protocol::Topology::new(
-            BTreeMap::from([
-                (name("a"), id(A)),
-                (name("b"), id(B)),
-                (name("old"), id(OLD)),
-            ]),
+            HOSTS
+                .iter()
+                .map(|(host, text)| (name(host), id(text)))
+                .collect(),
             protocol::Roles::new(name("a"), vec![name("a")], vec![name("a")]).expect("the roles"),
+            BTreeMap::new(),
         )
         .expect("a topology");
         Declaration::new(topology, builds).expect("a declaration")
@@ -1187,14 +1094,10 @@ mod tests {
 
     /// Returns the plan of `declared` against `newest` as `apply` prints it.
     fn printed(declared: &[(&str, u8)], newest: Option<&Declaration>) -> Vec<String> {
-        let declared: BTreeMap<Name, System> = declared
-            .iter()
-            .map(|&(host, version)| (name(host), system(host, version)))
-            .collect();
-        let plan = plan(&declared, newest);
+        let plan = declaration(declared).plan(newest);
         let columns = columns(plan.iter().map(|(host, ..)| host.as_str()));
         plan.iter()
-            .map(|(host, change, system)| line(&columns, host, change, system))
+            .map(|(host, _, change, system)| line(&columns, host, change, system))
             .collect()
     }
 
@@ -1253,7 +1156,7 @@ mod tests {
     /// error.
     fn deploy(offset: u64, host: &str, declared: u64, result: Result<u8, &str>) -> Record<Deploy> {
         let result = result
-            .map(|version| Closure::from(iroh_blobs::Hash::from_bytes([version; 32])))
+            .map(|version| Closure::from([version; 32]))
             .map_err(str::to_owned);
         let deploy = Deploy {
             host: id(host),
@@ -1345,7 +1248,6 @@ mod tests {
             ]
         );
         assert_eq!(recorded.report.outcome(), Outcome::Failed);
-        assert_eq!(ExitCode::from(Outcome::Failed), ExitCode::FAILURE);
     }
 
     // A recorded log: `a` forwards thirty lines of `b`'s build, then `b`'s failed `Deploy`, then
@@ -1433,10 +1335,8 @@ mod tests {
                 system("b", 2)
             )]
         );
-        assert_eq!(ExitCode::from(Outcome::Converging), ExitCode::SUCCESS);
         recorded.fold(vec![], vec![status(14, B, 2, Ok(()))]);
         assert_eq!(recorded.report.outcome(), Outcome::Converged);
-        assert_eq!(ExitCode::from(Outcome::Interrupted), ExitCode::from(130));
     }
 
     // The diagnostic fold notifies on every record of the topic, and holds only those of the
@@ -1480,7 +1380,7 @@ mod tests {
         logging.abort();
         assert_eq!(
             outcome.expect("the bound ends it").expect("an outcome"),
-            Outcome::Converging
+            Some(Outcome::Converging)
         );
         assert_eq!(started.elapsed(), QUIET / 2 + QUIET);
     }

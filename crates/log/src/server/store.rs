@@ -17,6 +17,7 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::{mpsc, oneshot, watch};
 use tracing::error;
 
+use crate::MAX_TOPIC;
 use crate::error::{Error, Result};
 use crate::offset::Offset;
 use crate::protocol::Answer;
@@ -31,9 +32,9 @@ const ID: &[u8] = b"id";
 /// The prefix of a topic's keyspace name.
 const TOPIC: &str = "topic.";
 
-/// The longest topic, in bytes: fjall names a keyspace in at most 255 bytes, and a topic's
-/// keyspace name is [`TOPIC`] and the topic.
-pub(crate) const MAX_TOPIC: usize = 255 - TOPIC.len();
+/// fjall names a keyspace in at most 255 bytes, and a topic's keyspace name is [`TOPIC`] and the
+/// topic.
+const _: () = assert!(TOPIC.len() + MAX_TOPIC == 255);
 
 /// How many appends wait for the writer thread.
 const QUEUE: usize = 1024;
