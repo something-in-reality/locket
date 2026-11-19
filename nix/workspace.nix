@@ -136,28 +136,35 @@
           }
         );
         doctest = craneLib.cargoDocTest args;
-        # Every export another crate names, or one nix/exports.allowed lists with the reason its
-        # rustdoc states: rustdoc's JSON of each library crate, walked by nix/exports.py.
-        exports = craneLib.mkCargoDerivation (
-          args
-          // {
-            pnameSuffix = "-exports";
-            nativeBuildInputs = [ pkgs.python3 ];
-            buildPhaseCargoCommand = ''
-              for manifest in crates/*/Cargo.toml; do
-                RUSTC_BOOTSTRAP=1 cargo rustdoc --manifest-path "$manifest" --lib --all-features \
-                  -- -Zunstable-options --output-format json
-              done
-              python3 -I nix/exports.py . target/doc nix/exports.allowed
-            '';
-            installPhaseCommand = "mkdir -p $out";
-          }
-        );
         # The code map's order: deny.toml names, for each crate of the workspace, the crates that
         # may depend on it.
         deny = craneLib.cargoDeny (commonArgs // { cargoDenyChecks = "bans"; });
       }
       // lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
+        # Every export another crate uses, or one nix/exports.allowed lists with the reason its
+        # rustdoc states: rustdoc's JSON of each library crate, walked by nix/exports.py, against
+        # rust-analyzer's SCIP index of the workspace. Linux's, where every binary's code compiles.
+        exports = craneLib.mkCargoDerivation (
+          args
+          // {
+            pnameSuffix = "-exports";
+            nativeBuildInputs = [
+              pkgs.python3
+              pkgs.scip
+            ];
+            buildPhaseCargoCommand = ''
+              for manifest in crates/*/Cargo.toml; do
+                RUSTC_BOOTSTRAP=1 cargo rustdoc --manifest-path "$manifest" --lib --all-features \
+                  -- -Zunstable-options --output-format json
+              done
+              echo '{"cargo": {"features": "all"}}' > "$TMPDIR/rust-analyzer.json"
+              rust-analyzer scip . --config-path "$TMPDIR/rust-analyzer.json" --output target/index.scip
+              scip print --json target/index.scip > target/index.json
+              python3 -I nix/exports.py . target/doc target/index.json nix/exports.allowed
+            '';
+            installPhaseCommand = "mkdir -p $out";
+          }
+        );
         # The base system of this platform, composed over the test cluster's infra from the
         # configuration build renders of it, with this flake's nixpkgs as its pin.
         base =
