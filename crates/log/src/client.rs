@@ -178,21 +178,28 @@ impl Outage {
     }
 
     /// Notes that the log failed to answer, and logs it once the log has answered nothing for
-    /// [`ANSWER`].
-    fn lost(&self) {
+    /// [`ANSWER`]. Returns how long remains until then while it is unlogged, which bounds the
+    /// caller's wait before its next attempt, so an outage of [`ANSWER`] is logged as it ends.
+    fn lost(&self) -> Option<Duration> {
         let mut away = self
             .away
             .lock()
             .expect("the outage's lock is never poisoned");
         let (since, logged) = away.get_or_insert((Instant::now(), false));
-        if !*logged && since.elapsed() >= ANSWER {
+        if *logged {
+            return None;
+        }
+        let remaining = ANSWER.saturating_sub(since.elapsed());
+        if remaining.is_zero() {
             warn!(
                 "the log at {} has not answered for {ANSWER:?}; folds hold what they read, and \
                  appends fail until it answers",
                 self.log
             );
             *logged = true;
+            return None;
         }
+        Some(remaining)
     }
 
     /// Notes that the log answered, and logs it when its absence was logged.
@@ -334,8 +341,7 @@ impl<T: Payload> Writer<T> {
             mut answers,
         }) = self.open().await
         else {
-            self.outage.lost();
-            wait(backoff).await;
+            wait(backoff, self.outage.lost()).await;
             return Vec::new();
         };
         let end = self.end;
@@ -363,8 +369,7 @@ impl<T: Payload> Writer<T> {
             self.opened = Some(Opened { payloads, answers });
         } else {
             debug!(topic = T::TOPIC, "the stream of appends ended unanswered");
-            self.outage.lost();
-            wait(backoff).await;
+            wait(backoff, self.outage.lost()).await;
         }
         received
     }
@@ -447,10 +452,10 @@ impl Subscription {
             .map_err(|_| timed_out(topic))?
     }
 
-    /// Notes that the log is away, then waits the backoff's next delay.
+    /// Notes that the log is away, then waits the backoff's next delay, or until the outage is
+    /// due to be logged when that is sooner.
     async fn lost(&mut self) {
-        self.outage.lost();
-        wait(&mut self.backoff).await;
+        wait(&mut self.backoff, self.outage.lost()).await;
     }
 
     /// Notes that the log answered with a record or with the end of the topic's history. A
@@ -586,10 +591,10 @@ fn timed_out(topic: &'static str) -> Error {
     }
 }
 
-/// Waits the next delay of `backoff`.
-async fn wait(backoff: &mut ExponentialBackoff) {
+/// Waits the next delay of `backoff`, or `due` when it is sooner.
+async fn wait(backoff: &mut ExponentialBackoff, due: Option<Duration>) {
     let delay = backoff.next().expect("the backoff has no limit");
-    tokio::time::sleep(delay).await;
+    tokio::time::sleep(due.map_or(delay, |due| delay.min(due))).await;
 }
 
 #[cfg(test)]
@@ -735,8 +740,8 @@ mod tests {
     }
 
     // The live folds and the writer of one client whose log goes away keep the folds' values,
-    // subscribe and append again, and log once for the outage that the log is away, and once
-    // that it answers again when it does.
+    // subscribe and append again, and log once for the outage that the log is away, as the
+    // outage reaches the bound, and once that it answers again when it does.
     #[tokio::test(start_paused = true)]
     async fn client_says_once_per_outage_that_its_log_is_away_and_answers_again() {
         use std::sync::atomic::AtomicBool;
@@ -773,6 +778,8 @@ mod tests {
         ];
 
         answering.store(false, Ordering::SeqCst);
+        tokio::time::sleep(ANSWER + Duration::from_secs(3)).await;
+        assert_eq!((events.warnings(), events.infos()), (1, 0));
         let appended = log.writer::<Note>().append(&Note(1)).await;
         assert!(
             matches!(appended, Err(Error::TimedOut { .. })),
