@@ -880,20 +880,9 @@ tests/cluster/       the cluster test's infra directory and its hosts' configura
 - **Types.** Parse, don't validate: invalid states are unrepresentable, and dependency types are
   used as they are. Standard traits (`FromStr`, `Display`, `From`, `TryFrom`, `Stream`) over
   bespoke methods. Modules export a few deep types, with types only where they carry a guarantee.
-- **Interfaces.** One way to do each thing. An exported item has more than one caller or a
-  stated reason; a concept has one type and one name. Encoding is `Format::encode` and
-  `Format::decode`, but for a credential, which holds a seed and is written only by
-  `Credential::to_bytes` into a buffer zeroized on drop; parsing is `FromStr`, and a key's raw
-  bytes are `as_bytes`, as iroh's are.
-  `nix flake check` holds both checks of the types: each crate's `tests/ui` holds the illegal
-  states its types refuse, a program each that `trybuild` compiles and that fails with the
-  compiler's message in the `.stderr` beside it, so a change that makes one compile fails the
-  gate; and `exports`, on Linux, which walks rustdoc's JSON of each library crate, finds each
-  export's symbol in rust-analyzer's SCIP index of the workspace, and fails on an export that no
-  other crate's live code references, implements, names in a used export's signature or holds as
-  a used record's data, unless `nix/exports.allowed` lists it with the reason its rustdoc
-  states. The `.stderr` files are the pinned toolchain's messages: a toolchain bump rewrites
-  them with `TRYBUILD=overwrite` and each diff is read, as a golden test's.
+- **Interfaces.** One way to do each thing. An exported item has a caller in another crate or
+  a stated reason, which the export gate holds; that it has more than one, and that a concept
+  has one type and one name, is review.
 - **Dependencies.** belmont mirrors its dependencies' primitives: the log's service, the blob
   store, admission and exec are iroh protocol handlers, and the daemon client names nix's own
   operations.
@@ -988,14 +977,23 @@ tests/cluster/       the cluster test's infra directory and its hosts' configura
      neither `lock` nor `build`.
   4. *An external tool has one owner*: the spawn lint, `disallowed-methods` in `clippy.toml`,
      and the clippy check's test that each crate's `clippy.toml` restates the root's rules.
-  5. *One way to do each thing*: the export gate and the compile-fail cases hold parts; the
-     rest is review.
-  6. *Deep modules*: the export gate, `nix/exports.py` with `nix/exports.allowed`.
+  5. *One way to do each thing*: no check counts routes. The export gate and the compile-fail
+     cases remove some second routes; the rest is review. Two are known: `exec` names a host
+     by its endpoint id where `log` takes an `Id<Host>`, and `Declaration::build` sits beside
+     `builds`.
+  6. *Deep modules*: no check measures depth. The export gate, `nix/exports.py` with
+     `nix/exports.allowed`, runs on Linux and refuses one thing: an export that no other crate
+     uses and the allowed list does not name. An export with a single caller passes it, and
+     most of the allowed list is public for an integration test.
   7. *A crate is explained without its neighbour*: each crate's `lib.rs` rustdoc, read on
      change; no check is mechanical.
-  8. *Illegal states do not compile*: the compile-fail cases in `crates/*/tests/ui`.
-  9. *Standard shapes*: `clippy::all`'s `should_implement_trait`, and `identity`'s
-     `parse_and_try_from_agree`.
+  8. *Illegal states do not compile*: the compile-fail cases in `crates/*/tests/ui` hold the
+     states the compiler refuses. Others are refused by a constructor when a value is made or
+     decoded, which a unit test holds. One is refused by neither: `System::from_link` takes
+     any store path that exists.
+  9. *Standard shapes*: `identity`'s `parse_and_try_from_agree` holds one; clippy's
+     `should_implement_trait` catches a method that shadows a standard trait's, and nothing
+     catches a parse or a conversion written as a method of another name. The rest is review.
   10. *Derived, not stored*: the cluster test's wipe checkpoint (`wipe` in
       `nix/tests/cluster.py`) and the builder's
       `out_links_are_those_of_the_hosts_the_newest_declaration_assigns`.
@@ -1003,8 +1001,9 @@ tests/cluster/       the cluster test's infra directory and its hosts' configura
       `crates/protocol/clippy.toml`, which refuses a clock read.
   12. *Failures are records*: the tests "Checks" names above, and the cluster test's end
       assertion, `quiet`, which holds `b` to name its log away and answering again.
-  13. *A part can be deleted*: `deny.toml`, under which `object` and `exec` depend on no crate
-      of the workspace.
+  13. *A part can be deleted*: `deny.toml` holds it for the two leaves, `object` and `exec`,
+      which depend on no crate of the workspace. Nothing holds it for the builder, whose
+      `Deploy` record and decisions are in `protocol` and whose result converge reads.
   14. *The system fits on one page*: the code map above, read on change.
 
   Four exceptions are decisions. A host runs `nix-env` to set its profile, as `nixos-rebuild`
