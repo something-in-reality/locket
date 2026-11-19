@@ -882,7 +882,9 @@ tests/cluster/       the cluster test's infra directory and its hosts' configura
   bespoke methods. Modules export a few deep types, with types only where they carry a guarantee.
 - **Interfaces.** One way to do each thing. An exported item has more than one caller or a
   stated reason; a concept has one type and one name. Encoding is `Format::encode` and
-  `Format::decode`, parsing is `FromStr`, and a key's raw bytes are `as_bytes`, as iroh's are.
+  `Format::decode`, but for a credential, which holds a seed and is written only by
+  `Credential::to_bytes` into a buffer zeroized on drop; parsing is `FromStr`, and a key's raw
+  bytes are `as_bytes`, as iroh's are.
   `nix flake check` holds both checks of the types: each crate's `tests/ui` holds the illegal
   states its types refuse, a program each that `trybuild` compiles and that fails with the
   compiler's message in the `.stderr` beside it, so a change that makes one compile fails the
