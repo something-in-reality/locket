@@ -423,7 +423,7 @@ mod tests {
 
     /// Returns the id of the key of `seed`.
     fn id(seed: u8) -> Id<Host> {
-        key(seed).public().to_string().parse().expect("an id")
+        key(seed).public().into()
     }
 
     fn name(text: &str) -> Name {
@@ -472,21 +472,21 @@ mod tests {
             .expect("the roles"),
         )
         .expect("a topology");
-        let build = |host: &str, builder: &str| {
+        let build = |host: Id<Host>, builder: Id<Host>| {
             let path = |suffix: &str| -> StorePath {
                 let path = format!("/nix/store/{}-{host}{suffix}", "a".repeat(32));
                 path.parse().expect("a store path")
             };
             let build = Build {
                 derivation: Derivation::new(path(".drv"), path("")),
-                closure: Closure::from(*iroh_blobs::Hash::new(host).as_bytes()),
-                builder: Some(name(builder)),
+                closure: Closure::from(*host.as_bytes()),
+                builder: Some(builder),
             };
-            (name(host), build)
+            (host, build)
         };
         let declaration = Declaration::new(
             topology,
-            BTreeMap::from([build("kept", "builder"), build("moved", "other")]),
+            BTreeMap::from([build(kept, builder), build(moved, other)]),
         )
         .expect("a declaration");
 
@@ -537,10 +537,10 @@ mod tests {
         let build = Build {
             derivation: Derivation::new(path(".drv"), path("")),
             closure: Closure::from(*iroh_blobs::Hash::new(b"built").as_bytes()),
-            builder: Some(name("builder")),
+            builder: Some(builder),
         };
-        let payload = Declaration::new(topology, BTreeMap::from([(name("built"), build)]))
-            .expect("a declaration");
+        let payload =
+            Declaration::new(topology, BTreeMap::from([(built, build)])).expect("a declaration");
 
         let state = tempfile::tempdir().expect("a directory");
         let taken = Arc::new(AtomicBool::new(false));
@@ -620,15 +620,15 @@ mod tests {
         let build = Build {
             derivation: sleeps,
             closure: Closure::from(*iroh_blobs::Hash::new(b"sleeps").as_bytes()),
-            builder: Some(name("builder")),
+            builder: Some(builder),
         };
-        let declaration = |offset: u64, builds: BTreeMap<Name, Build>| Record {
+        let declaration = |offset: u64, builds: BTreeMap<Id<Host>, Build>| Record {
             offset: Offset::from(offset),
             time: "2026-11-01T09:00:00Z".parse().expect("a time"),
             author: key(9).public(),
             payload: Declaration::new(topology.clone(), builds).expect("a declaration"),
         };
-        let first = declaration(0, BTreeMap::from([(name("slow"), build)]));
+        let first = declaration(0, BTreeMap::from([(slow, build)]));
         let (declared, declarations) = watch::channel(Some(first));
 
         let state = tempfile::tempdir().expect("a directory");
@@ -730,7 +730,7 @@ mod tests {
         let assigned = |derivation: &Derivation<System>, closure: Closure| Build {
             derivation: derivation.clone(),
             closure,
-            builder: Some(name("builder")),
+            builder: Some(builder),
         };
         let mut declaration = Record {
             offset: Offset::default(),
@@ -739,17 +739,17 @@ mod tests {
             payload: Declaration::new(
                 topology,
                 BTreeMap::from([
-                    (name("built"), assigned(&succeeds, succeeds_closure)),
-                    (name("failing"), assigned(&fails, fails_closure)),
+                    (built, assigned(&succeeds, succeeds_closure)),
+                    (failing, assigned(&fails, fails_closure)),
                     (
-                        name("held"),
+                        held,
                         assigned(
                             &in_store,
                             Closure::from(*iroh_blobs::Hash::new(b"held").as_bytes()),
                         ),
                     ),
                     (
-                        name("unserved"),
+                        unserved,
                         assigned(
                             &lacking,
                             Closure::from(*iroh_blobs::Hash::new(b"unserved").as_bytes()),

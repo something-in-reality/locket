@@ -39,7 +39,7 @@ pub(crate) async fn run(settings: &Settings) -> Result<()> {
                     .hosts()
                     .iter()
                     .map(|(name, &host)| {
-                        let system = builds.get(name).map(protocol::Build::system);
+                        let system = builds.get(&host).map(protocol::Build::system);
                         let deploy = deploys.get(newest, host);
                         row(name, host, system, newest.offset, deploy, &statuses)
                     })

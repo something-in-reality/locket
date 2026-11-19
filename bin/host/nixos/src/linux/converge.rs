@@ -19,7 +19,7 @@ use std::process::Stdio;
 use std::time::Duration;
 
 use anyhow::{Context as _, Result, bail};
-use identity::{EndpointId, Format as _, Host, Id};
+use identity::{Format as _, Host, Id};
 use log::{Log, Record, Writer};
 use nix::{StorePath, System};
 use protocol::{Closure, Declaration, Declarations, Deploys, Status, Statuses};
@@ -231,8 +231,7 @@ impl Converge {
         let Some(declaration) = declarations.borrow().clone() else {
             return Ok(());
         };
-        let topology = declaration.payload.topology();
-        if topology.name(&EndpointId::from(self.host)).is_none() {
+        if declaration.payload.topology().name(self.host).is_none() {
             return Ok(());
         }
         loop {
@@ -508,7 +507,7 @@ mod tests {
     use std::collections::BTreeMap;
     use std::os::unix::fs::{PermissionsExt as _, symlink};
 
-    use identity::{Name, SecretKey};
+    use identity::{EndpointId, Name, SecretKey};
     use iroh::endpoint::presets;
     use iroh::{Endpoint, RelayMode};
     use log::server::Server;
@@ -664,7 +663,7 @@ mod tests {
             Fixture {
                 dir,
                 server: server.expect("a log"),
-                host: endpoint.id().to_string().parse().expect("an id"),
+                host: endpoint.id().into(),
                 endpoint,
                 process: bound(9).await,
             }
@@ -721,12 +720,12 @@ mod tests {
                     target.store_path().clone(),
                 ),
                 closure: Closure::from(*iroh_blobs::Hash::new(b"derivation").as_bytes()),
-                builder: Some(name.clone()),
+                builder: Some(self.host),
             };
-            let hosts = BTreeMap::from([(name.clone(), self.host)]);
+            let hosts = BTreeMap::from([(name, self.host)]);
             let payload = Declaration::new(
                 Topology::new(hosts, roles).expect("a topology"),
-                BTreeMap::from([(name, build)]),
+                BTreeMap::from([(self.host, build)]),
             )
             .expect("a declaration");
             let author = self.process.id();

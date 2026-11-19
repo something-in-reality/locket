@@ -4,7 +4,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use identity::{EndpointId, Host, Id, Name};
+use identity::{Host, Id, Name};
 use log::Payload as _;
 use serde::{Deserialize, Serialize};
 
@@ -133,26 +133,24 @@ impl Roles {
 /// The cluster's topology: each host's name and id, and the hosts of each role. Every host a role
 /// names is one of its hosts.
 ///
-/// [`Topology::new`] and serde parse it; the fields are read through its accessors. What the
-/// roles decide is [`Topology::name`], [`Topology::providers`] and [`Topology::writes`].
+/// The topology is where a host's name and its id meet: every record and every fold keys a host
+/// by its id, and a name is read here, for a person. [`Topology::new`] and serde parse it; the
+/// fields are read through its accessors. What the roles decide is [`Topology::providers`] and,
+/// through a host's [`Admission`](crate::admission::Admission), who writes each topic.
 ///
 /// # Examples
 ///
 /// ```
 /// use std::collections::{BTreeMap, BTreeSet};
 ///
-/// use identity::EndpointId;
-/// use log::Payload as _;
-/// use protocol::{Deploy, Roles, Topology};
+/// use protocol::{Roles, Topology};
 ///
 /// let server = "6a35dfdf21c63fe1292e01d2ac3ddc9174b6f7a456bead63d2c4f848189c6d4b".parse()?;
 /// let roles = Roles::new("server".parse()?, vec!["server".parse()?], vec!["server".parse()?])?;
 /// let hosts = BTreeMap::from([("server".parse()?, server)]);
 /// let topology = Topology::new(hosts, roles)?;
 ///
-/// let endpoint = EndpointId::from(server);
-/// assert_eq!(topology.name(&endpoint).map(|name| name.as_str()), Some("server"));
-/// assert!(topology.writes(&endpoint, Deploy::TOPIC));
+/// assert_eq!(topology.name(server).map(|name| name.as_str()), Some("server"));
 /// assert_eq!(topology.providers(), BTreeSet::from([server]));
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
@@ -207,14 +205,11 @@ impl Topology {
         &self.roles
     }
 
-    /// Returns the name of the host whose endpoint is `endpoint`, when it is one of the
-    /// topology's hosts.
+    /// Returns the name of `host`, when it is one of the topology's hosts.
     #[must_use]
-    pub fn name(&self, endpoint: &EndpointId) -> Option<&Name> {
-        self.hosts
-            .iter()
-            .find(|(_, id)| EndpointId::from(**id) == *endpoint)
-            .map(|(name, _)| name)
+    pub fn name(&self, host: Id<Host>) -> Option<&Name> {
+        let named = self.hosts.iter().find(|(_, id)| **id == host);
+        named.map(|(name, _)| name)
     }
 
     /// Returns the providers of blobs: the object hosts and the builders.
@@ -225,23 +220,25 @@ impl Topology {
             .collect()
     }
 
-    /// Returns whether `endpoint` writes `topic` as one of the topology's hosts: `deploy` written
-    /// by the builders, and `status` and `diagnostic` by every host. Public for `tests/replay.rs`,
-    /// which holds each decision to its recorded answer.
+    /// Returns whether `host` writes `topic` as one of the topology's hosts: `deploy` written by
+    /// the builders, and `status` and `diagnostic` by every host.
     #[must_use]
-    pub fn writes(&self, endpoint: &EndpointId, topic: &str) -> bool {
-        let Some(name) = self.name(endpoint) else {
-            return false;
-        };
+    pub(crate) fn writes(&self, host: Id<Host>, topic: &str) -> bool {
         match topic {
-            Deploy::TOPIC => self.roles.held(name).any(|role| role == Role::Builder),
-            Status::TOPIC | Diagnostic::TOPIC => true,
+            Deploy::TOPIC => self.holds(host, Role::Builder),
+            Status::TOPIC | Diagnostic::TOPIC => self.name(host).is_some(),
             _ => false,
         }
     }
 
+    /// Returns whether `host` is one of the topology's hosts and holds `role`.
+    #[must_use]
+    pub(crate) fn holds(&self, host: Id<Host>, role: Role) -> bool {
+        self.ids(role).any(|held| held == host)
+    }
+
     /// Returns the id of each host that holds `role`.
-    fn ids(&self, role: Role) -> impl Iterator<Item = Id<Host>> + '_ {
+    pub(crate) fn ids(&self, role: Role) -> impl Iterator<Item = Id<Host>> + '_ {
         self.roles
             .iter()
             .filter(move |(held, _)| *held == role)

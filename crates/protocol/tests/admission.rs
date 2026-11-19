@@ -181,9 +181,7 @@ async fn hosts_are_admitted_by_the_declaration_and_processes_by_signature() {
         SecretKey::from_bytes(&[2; 32]),
         SecretKey::from_bytes(&[3; 32]),
     );
-    let host_id =
-        |key: &SecretKey| -> Id<Host> { key.public().to_string().parse().expect("an id") };
-    let (server, dev) = (host_id(&server_key), host_id(&dev_key));
+    let (server, dev) = (server_key.public().into(), dev_key.public().into());
     let admission = Admission::new(cluster.id());
     let router = host(server_key, &admission, &lookup, LOOPBACK).await;
     let host = router.endpoint().id();

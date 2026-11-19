@@ -1,7 +1,7 @@
 //! The crate's error: roles, a declaration's builds, a closure's hash and a managed file's path
 //! that fail to parse.
 
-use identity::Name;
+use identity::{Host, Id, Name};
 
 use crate::topology::Role;
 
@@ -46,7 +46,7 @@ pub enum Error {
     #[error("expected the build of a host of the topology, found a build of `{found}`")]
     Build {
         /// The host the build is for.
-        found: Name,
+        found: Id<Host>,
     },
     /// A declaration's build names a builder its topology's roles lack.
     #[error("expected the build of `{host}` to name a builder of the topology, found `{found}`")]
@@ -54,6 +54,6 @@ pub enum Error {
         /// The host the build is for.
         host: Name,
         /// The builder it names.
-        found: Name,
+        found: Id<Host>,
     },
 }

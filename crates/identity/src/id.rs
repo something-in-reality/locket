@@ -25,8 +25,8 @@ pub(crate) fn admission(endpoint: &EndpointId) -> Vec<u8> {
 ///
 /// [`Seed::id`](crate::Seed::id) derives it. `Display` and `FromStr` use iroh's text form, and
 /// serde writes the bare endpoint id, so an `Id<L>` and an [`EndpointId`] encode alike. A host's
-/// id converts into the [`EndpointId`] its endpoint binds; the cluster's and the root's bind no
-/// endpoint and convert into none.
+/// id converts into the [`EndpointId`] its endpoint binds, and an endpoint's id into the id of
+/// the host that binds it; the cluster's and the root's bind no endpoint and convert into none.
 ///
 /// # Examples
 ///
@@ -39,6 +39,7 @@ pub(crate) fn admission(endpoint: &EndpointId) -> Vec<u8> {
 /// let host = cluster.child(&"dev-3".parse()?);
 /// let id: Id<Host> = host.id();
 /// assert_eq!(EndpointId::from(id), host.endpoint_key().public());
+/// assert_eq!(Id::<Host>::from(host.endpoint_key().public()), id);
 /// # Ok::<(), identity::Error>(())
 /// ```
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -85,6 +86,14 @@ impl Id<Cluster> {
 impl From<Id<Host>> for EndpointId {
     fn from(id: Id<Host>) -> Self {
         id.endpoint_id
+    }
+}
+
+/// Returns the id of the host whose endpoint `endpoint_id` is: a record's author and a
+/// connection's remote are endpoint ids, and a fold and a topology key a host by its id.
+impl From<EndpointId> for Id<Host> {
+    fn from(endpoint_id: EndpointId) -> Self {
+        Id::new(endpoint_id)
     }
 }
 

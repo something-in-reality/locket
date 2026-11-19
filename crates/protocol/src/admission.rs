@@ -142,7 +142,8 @@ impl Admission {
     /// or a signed process.
     #[must_use]
     pub(crate) fn admits(&self, endpoint: &EndpointId) -> bool {
-        self.is_signed(endpoint) || self.topology(|topology| topology.name(endpoint).is_some())
+        self.is_signed(endpoint)
+            || self.topology(|topology| topology.name((*endpoint).into()).is_some())
     }
 
     /// Returns whether `author` writes `topic`: each of [`SIGNED`] is written by a signed process,
@@ -152,7 +153,7 @@ impl Admission {
         if SIGNED.contains(&topic) {
             self.is_signed(author)
         } else {
-            self.topology(|topology| topology.writes(author, topic))
+            self.topology(|topology| topology.writes((*author).into(), topic))
         }
     }
 

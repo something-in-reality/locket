@@ -67,9 +67,15 @@ once, where it is written.
 - A seed's bytes leave `identity` only inside a credential or a newly created root seed file.
   A host holds its own seed. The root seed stays with whoever runs `belmont`.
 - A host has one endpoint, iroh's standard: its process binds it under the key its seed derives
-  and serves every protocol on it. A host's id is the one id that converts into an endpoint id,
-  and `log::Log::new` takes the log's host's `Id<Host>`; the cluster's id verifies signatures
-  and dials nothing.
+  and serves every protocol on it. A host's id is the one id that converts into an endpoint id
+  and back, and `log::Log::new` takes the log's host's `Id<Host>`; the cluster's id verifies
+  signatures and dials nothing.
+- A host has one key, its `Id<Host>`: every record and every fold names a host by it. A host's
+  name is in the topology, which gives each id its name, and where a person reads or writes
+  one: `cluster.toml` and `lock`, what `belmont` prints, and a provider's resources. An
+  endpoint id is the network's: what an endpoint dials and binds, a connection's remote and a
+  record's author, which becomes the host's id once, where admission asks the topology and where
+  a record enters a fold.
 - Sealing is `Seed::seal` and `Seed::open`: AES-256-SIV (RFC 5297) under a key the seed derives.
   Equal inputs seal to equal bytes. Associated data is a list of parts, which binds a sealed file
   to its source and destination.
@@ -441,7 +447,7 @@ pub struct Record<T> {
 
 | Record | Topic | Writers | Holds |
 |---|---|---|---|
-| `Declaration` | `declaration` | a `belmont` process the cluster's key signed | `topology`, and per host its `Build`: `derivation` (its `.drv` and the system it builds), `closure`, `builder` |
+| `Declaration` | `declaration` | a `belmont` process the cluster's key signed | `topology`, and by each host's id its `Build`: `derivation` (its `.drv` and the system it builds), `closure`, `builder` (its id) |
 | `Deploy` | `deploy` | the builders | `host`, `declaration`, `result`: the system's `closure`, or the error |
 | `Status` | `status` | every host | `system`, `result`, `belmont` |
 | `Diagnostic` | `diagnostic` | every host | a journal entry: its unit, priority, time and message |
@@ -475,6 +481,11 @@ pub struct Record<T> {
   after the cluster has moved to the belmont that brings it. A fold logs and skips a record of
   any other version, so a host that missed two versions reads no newer `Declaration`, and is
   re-imaged.
+- 0.59 and 0.60 are one break, and the rule holds from the first real machine. 0.59 changed
+  every cluster's and host's id and its credential reads no version before it, so every host is
+  imaged again across it, and no machine ran belmont before. The formats 0.60 changes move with
+  that break: a `Declaration` is version 3, whose builds are keyed by host ids, and no version 2
+  is kept beside it.
 - The rule holds for a host's own files that a switch crosses as it holds for records. A switch
   is started by the belmont that was running and confirmed by the belmont its target carries, so
   the trial the two share is a format of its own. Each belmont reads its version and the one

@@ -103,9 +103,9 @@ fn shown<T: Payload + Display>(record: Record<Undecoded<T>>) -> Record<String> {
 }
 
 /// Returns `record` as one line: its offset, time, author and payload. The author is the name of
-/// the host `topology` gives its endpoint, or the endpoint's id.
+/// the host `topology` names by its endpoint's id, or the endpoint's id.
 fn line<T: Display>(record: &Record<T>, topology: Option<&Topology>) -> String {
-    let name = topology.and_then(|topology| topology.name(&record.author));
+    let name = topology.and_then(|topology| topology.name(record.author.into()));
     let author = name.map_or_else(|| record.author.to_string(), ToString::to_string);
     format!(
         "{} {:.0} {author} {}",

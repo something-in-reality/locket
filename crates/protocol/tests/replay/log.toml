@@ -1,4 +1,5 @@
-# A recorded log of the fixture cluster and the decisions it replays to.
+# A recorded log of the fixture cluster and the decisions it replays to. A record names a host by
+# its id, and the topology gives each id its name.
 #
 # The first declaration names server (the log, the object host and the builder), dev-1, dev-2 and
 # dev-3, each with the build of its system, all assigned to server. Every host deploys and
@@ -28,25 +29,29 @@ dev-1 = "9f0d2e549fc723b164b3c05c01a596407725b4ba9090fed7e96c1650be296f93"
 dev-2 = "0d3ae704a272ab5782b9914b939446127192872801fa551fdd2e60581a2cc410"
 dev-3 = "493b2d3b6138015f623f49d18125ff29d7c4bf9a16ed8ddf1277e75ef7a28716"
 
-[declaration.builds.dev-1]
+# dev-1
+[declaration.builds.9f0d2e549fc723b164b3c05c01a596407725b4ba9090fed7e96c1650be296f93]
 derivation = { drv_path = "/nix/store/dddddddddddddddddddddddddddddddz-nixos-system-dev-1-26.11.drv", out_path = "/nix/store/dddddddddddddddddddddddddddddddd-nixos-system-dev-1-26.11" }
 closure = "d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0"
-builder = "server"
+builder = "6a35dfdf21c63fe1292e01d2ac3ddc9174b6f7a456bead63d2c4f848189c6d4b"
 
-[declaration.builds.dev-2]
+# dev-2
+[declaration.builds.0d3ae704a272ab5782b9914b939446127192872801fa551fdd2e60581a2cc410]
 derivation = { drv_path = "/nix/store/cccccccccccccccccccccccccccccccz-nixos-system-dev-2-26.11.drv", out_path = "/nix/store/cccccccccccccccccccccccccccccccc-nixos-system-dev-2-26.11" }
 closure = "c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0"
-builder = "server"
+builder = "6a35dfdf21c63fe1292e01d2ac3ddc9174b6f7a456bead63d2c4f848189c6d4b"
 
-[declaration.builds.dev-3]
+# dev-3
+[declaration.builds.493b2d3b6138015f623f49d18125ff29d7c4bf9a16ed8ddf1277e75ef7a28716]
 derivation = { drv_path = "/nix/store/1111111111111111111111111111111z-nixos-system-dev-3-26.11.drv", out_path = "/nix/store/11111111111111111111111111111111-nixos-system-dev-3-26.11" }
 closure = "1010101010101010101010101010101010101010101010101010101010101010"
-builder = "server"
+builder = "6a35dfdf21c63fe1292e01d2ac3ddc9174b6f7a456bead63d2c4f848189c6d4b"
 
-[declaration.builds.server]
+# server
+[declaration.builds.6a35dfdf21c63fe1292e01d2ac3ddc9174b6f7a456bead63d2c4f848189c6d4b]
 derivation = { drv_path = "/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaz-nixos-system-server-26.11.drv", out_path = "/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-nixos-system-server-26.11" }
 closure = "a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0"
-builder = "server"
+builder = "6a35dfdf21c63fe1292e01d2ac3ddc9174b6f7a456bead63d2c4f848189c6d4b"
 
 [[deploy]]
 offset = 1
@@ -117,20 +122,23 @@ server = "6a35dfdf21c63fe1292e01d2ac3ddc9174b6f7a456bead63d2c4f848189c6d4b"
 dev-1 = "9f0d2e549fc723b164b3c05c01a596407725b4ba9090fed7e96c1650be296f93"
 dev-3 = "493b2d3b6138015f623f49d18125ff29d7c4bf9a16ed8ddf1277e75ef7a28716"
 
-[declaration.builds.dev-1]
+# dev-1
+[declaration.builds.9f0d2e549fc723b164b3c05c01a596407725b4ba9090fed7e96c1650be296f93]
 derivation = { drv_path = "/nix/store/gggggggggggggggggggggggggggggggz-nixos-system-dev-1-26.11.drv", out_path = "/nix/store/gggggggggggggggggggggggggggggggg-nixos-system-dev-1-26.11" }
 closure = "d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1"
-builder = "dev-1"
+builder = "9f0d2e549fc723b164b3c05c01a596407725b4ba9090fed7e96c1650be296f93"
 
-[declaration.builds.dev-3]
+# dev-3
+[declaration.builds.493b2d3b6138015f623f49d18125ff29d7c4bf9a16ed8ddf1277e75ef7a28716]
 derivation = { drv_path = "/nix/store/2222222222222222222222222222222z-nixos-system-dev-3-26.11.drv", out_path = "/nix/store/22222222222222222222222222222222-nixos-system-dev-3-26.11" }
 closure = "2121212121212121212121212121212121212121212121212121212121212121"
-builder = "server"
+builder = "6a35dfdf21c63fe1292e01d2ac3ddc9174b6f7a456bead63d2c4f848189c6d4b"
 
-[declaration.builds.server]
+# server
+[declaration.builds.6a35dfdf21c63fe1292e01d2ac3ddc9174b6f7a456bead63d2c4f848189c6d4b]
 derivation = { drv_path = "/nix/store/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbz-nixos-system-server-26.11.drv", out_path = "/nix/store/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb-nixos-system-server-26.11" }
 closure = "b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1"
-builder = "server"
+builder = "6a35dfdf21c63fe1292e01d2ac3ddc9174b6f7a456bead63d2c4f848189c6d4b"
 
 [[deploy]]
 offset = 5
@@ -210,20 +218,23 @@ server = "6a35dfdf21c63fe1292e01d2ac3ddc9174b6f7a456bead63d2c4f848189c6d4b"
 dev-1 = "9f0d2e549fc723b164b3c05c01a596407725b4ba9090fed7e96c1650be296f93"
 dev-3 = "493b2d3b6138015f623f49d18125ff29d7c4bf9a16ed8ddf1277e75ef7a28716"
 
-[declaration.builds.dev-1]
+# dev-1
+[declaration.builds.9f0d2e549fc723b164b3c05c01a596407725b4ba9090fed7e96c1650be296f93]
 derivation = { drv_path = "/nix/store/gggggggggggggggggggggggggggggggz-nixos-system-dev-1-26.11.drv", out_path = "/nix/store/gggggggggggggggggggggggggggggggg-nixos-system-dev-1-26.11" }
 closure = "d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1"
-builder = "dev-1"
+builder = "9f0d2e549fc723b164b3c05c01a596407725b4ba9090fed7e96c1650be296f93"
 
-[declaration.builds.dev-3]
+# dev-3
+[declaration.builds.493b2d3b6138015f623f49d18125ff29d7c4bf9a16ed8ddf1277e75ef7a28716]
 derivation = { drv_path = "/nix/store/2222222222222222222222222222222z-nixos-system-dev-3-26.11.drv", out_path = "/nix/store/22222222222222222222222222222222-nixos-system-dev-3-26.11" }
 closure = "2121212121212121212121212121212121212121212121212121212121212121"
-builder = "server"
+builder = "6a35dfdf21c63fe1292e01d2ac3ddc9174b6f7a456bead63d2c4f848189c6d4b"
 
-[declaration.builds.server]
+# server
+[declaration.builds.6a35dfdf21c63fe1292e01d2ac3ddc9174b6f7a456bead63d2c4f848189c6d4b]
 derivation = { drv_path = "/nix/store/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbz-nixos-system-server-26.11.drv", out_path = "/nix/store/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb-nixos-system-server-26.11" }
 closure = "b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1"
-builder = "server"
+builder = "6a35dfdf21c63fe1292e01d2ac3ddc9174b6f7a456bead63d2c4f848189c6d4b"
 
 [[deploy]]
 offset = 20
@@ -444,7 +455,7 @@ error = "activation failed"
 missing = false
 
 # What each builder has yet to build, after the record at `at`: the hosts the newest declaration
-# assigns it that have no Deploy for that declaration, in the order of the hosts' names.
+# assigns it that have no Deploy for that declaration, in the order of the hosts' ids.
 
 # Once the second declaration is appended, server has yet to build dev-3 and server, whose
 # Deploys name the first, and dev-1 its own system. dev-1, assigned to dev-1, is never server's.

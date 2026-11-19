@@ -3,15 +3,21 @@
 
 use std::collections::BTreeSet;
 
-use identity::{EndpointId, Host, Id, Name};
+use identity::{Cluster, EndpointId, Host, Id, Name};
 use jiff::Timestamp;
 use log::{Offset, Record};
 use nix::{StorePath, System};
+use protocol::admission::Admission;
 use protocol::{Closure, Declaration, Deploy, Deploys, Progress, Status, Statuses};
 use serde::Deserialize;
+use tokio::sync::watch;
 
 /// The recorded log.
 const RECORDED: &str = include_str!("replay/log.toml");
+
+/// The id of a cluster, whose admission answers who writes a topic: no process it signed is
+/// connected, so the newest declaration's topology decides alone.
+const CLUSTER: &str = "d252a4666ac7d8850a67a5c03e803fc0686e0feafdc3456fbc6633c39f117ee7";
 
 /// The recorded log: each topic's records, and the decisions they replay to.
 #[derive(Debug, Deserialize)]
@@ -147,7 +153,7 @@ struct HostAnswers {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct TopologyAnswers {
-    hosts: BTreeSet<EndpointId>,
+    hosts: BTreeSet<Id<Host>>,
     providers: BTreeSet<Id<Host>>,
     writes: Vec<Writes>,
 }
@@ -379,17 +385,17 @@ fn topology_replays_to_the_known_answer() {
     let declaration = folds.declaration.as_ref().expect("a declaration");
     assert_eq!(u64::from(declaration.offset), 11);
     let topology = declaration.payload.topology();
-    let hosts: BTreeSet<EndpointId> = topology.hosts().values().copied().map(Into::into).collect();
+    let hosts: BTreeSet<Id<Host>> = topology.hosts().values().copied().collect();
     assert_eq!(hosts, answers.hosts);
     for host in &hosts {
-        assert!(topology.name(host).is_some(), "{host}");
+        assert!(topology.name(*host).is_some(), "{host}");
     }
     assert_eq!(topology.providers(), answers.providers);
+    let cluster: Id<Cluster> = CLUSTER.parse().expect("an id");
+    let admission = Admission::new(cluster);
+    admission.set_declarations(watch::channel(folds.declaration.clone()).1);
     for case in &answers.writes {
-        assert_eq!(
-            topology.writes(&case.endpoint, &case.topic),
-            case.writes,
-            "{case:?}"
-        );
+        let writes = admission.writes(&case.endpoint, &case.topic);
+        assert_eq!(writes, case.writes, "{case:?}");
     }
 }

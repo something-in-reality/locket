@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use identity::Name;
+use identity::{Host, Id, Name};
 use log::Offset;
 use nix::{Derivation, StorePath, System};
 use protocol::{
@@ -26,15 +26,16 @@ fn name(text: &str) -> Name {
     text.parse().expect("a name")
 }
 
+fn id(text: &str) -> Id<Host> {
+    text.parse().expect("an id")
+}
+
 #[test]
 fn declaration_names_each_hosts_system_and_builder() {
     let roles =
         Roles::new(name("server"), vec![name("server")], vec![name("server")]).expect("the roles");
     let topology = Topology::new(
-        BTreeMap::from([
-            (name("server"), SERVER.parse().expect("an id")),
-            (name("dev-3"), DEV_3.parse().expect("an id")),
-        ]),
+        BTreeMap::from([(name("server"), id(SERVER)), (name("dev-3"), id(DEV_3))]),
         roles,
     )
     .expect("a topology");
@@ -44,14 +45,11 @@ fn declaration_names_each_hosts_system_and_builder() {
             SYSTEM.parse().expect("a store path"),
         ),
         closure: closure(0x0e),
-        builder: builder.map(name),
+        builder: builder.map(id),
     };
     let declaration = Declaration::new(
         topology,
-        BTreeMap::from([
-            (name("server"), build(None)),
-            (name("dev-3"), build(Some("server"))),
-        ]),
+        BTreeMap::from([(id(SERVER), build(None)), (id(DEV_3), build(Some(SERVER)))]),
     )
     .expect("a declaration");
     assert_eq!(
