@@ -24,6 +24,8 @@ tempfile.workspace = true
 thiserror.workspace = true
 # The host's configuration nix reads with `builtins.fromTOML`.
 toml.workspace = true
+# The buffer a credential's encoding is written from.
+zeroize.workspace = true
 
 [dev-dependencies]
 # The examples run stamping on the blocking pool; the tests open declarations.

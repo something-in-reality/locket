@@ -24,7 +24,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use futures_util::future::join_all;
-use identity::{Name, Root, Sealed, Seed};
+use identity::{Format as _, Name, Root, Sealed, Seed};
 use log::Offset;
 use secrecy::SecretString;
 
@@ -121,11 +121,10 @@ impl Declaration {
                              {path}`"
                         ))
                     })?;
-                    let sealed =
-                        Sealed::try_from(sealed.as_slice()).map_err(|source| Error::Sealed {
-                            path: path.clone(),
-                            source,
-                        })?;
+                    let sealed = Sealed::decode(sealed).map_err(|source| Error::Sealed {
+                        path: path.clone(),
+                        source,
+                    })?;
                     let plaintext =
                         root.open(&[path.as_bytes()], &sealed)
                             .map_err(|source| Error::Sealed {
