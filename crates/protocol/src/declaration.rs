@@ -4,15 +4,15 @@
 use std::collections::BTreeMap;
 use std::fmt;
 
-use closure::Closure;
-use identity::{EndpointId, Format, Host, Id, Name};
+use identity::{Format, Host, Id};
 use log::{Payload, Record};
 use nix::{Derivation, System};
 use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
 
+use crate::closure::Closure;
 use crate::error::{Error, Result};
-use crate::topology::Topology;
+use crate::topology::{Role, Topology};
 
 /// The fold of the `declaration` topic to its newest record, the cluster's declaration:
 /// `log.fold(Declaration::newest)`.
@@ -22,20 +22,20 @@ pub type Declarations = watch::Receiver<Option<Record<Declaration>>>;
 /// appends: the cluster's topology, and the build of each host's system. The newest
 /// `Declaration` is the cluster's declaration.
 ///
-/// Each build is of a host of the topology, by a builder its roles name: [`Declaration::new`]
-/// holds it, and serde reads through it.
+/// Each build is of a host of the topology, by a builder its roles name, each by its id:
+/// [`Declaration::new`] holds it, and serde reads through it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "Fields")]
 pub struct Declaration {
     topology: Topology,
-    builds: BTreeMap<Name, Build>,
+    builds: BTreeMap<Id<Host>, Build>,
 }
 
 /// A declaration's fields before they parse.
 #[derive(Deserialize)]
 struct Fields {
     topology: Topology,
-    builds: BTreeMap<Name, Build>,
+    builds: BTreeMap<Id<Host>, Build>,
 }
 
 impl TryFrom<Fields> for Declaration {
@@ -47,7 +47,7 @@ impl TryFrom<Fields> for Declaration {
 }
 
 /// One host's system as `belmont apply` evaluated it: the derivation, whose output is the system,
-/// the derivation's closure in the object store, and the builder that builds it.
+/// the derivation's closure in the blob store, and the builder that builds it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Build {
     /// The system's derivation: its `.drv` file and the toplevel it builds.
@@ -56,7 +56,7 @@ pub struct Build {
     /// built from.
     pub closure: Closure,
     /// The builder that builds the system, or none when the cluster declares no builder.
-    pub builder: Option<Name>,
+    pub builder: Option<Id<Host>>,
 }
 
 impl Build {
@@ -69,31 +69,27 @@ impl Build {
 
 impl Format for Declaration {
     const NAME: &'static str = "a declaration";
-    const VERSION: u32 = 2;
+    const VERSION: u32 = 3;
 }
 
 impl Declaration {
     /// Returns the declaration of `topology` and `builds`, the build of each host's system by
-    /// the host's name.
+    /// the host's id.
     ///
     /// # Errors
     ///
     /// [`Error::Build`] when a build is of a host outside the topology, and [`Error::Builder`]
     /// when a build names a builder the topology's roles lack.
-    pub fn new(topology: Topology, builds: BTreeMap<Name, Build>) -> Result<Self> {
-        for (host, build) in &builds {
-            if !topology.hosts().contains_key(host) {
-                return Err(Error::Build {
-                    found: host.clone(),
-                });
-            }
-            if let Some(builder) = &build.builder
-                && !topology.roles().builder().contains(builder)
+    pub fn new(topology: Topology, builds: BTreeMap<Id<Host>, Build>) -> Result<Self> {
+        for (&host, build) in &builds {
+            let Some(name) = topology.name(host) else {
+                return Err(Error::Build { found: host });
+            };
+            if let Some(found) = build.builder
+                && !topology.holds(found, Role::Builder)
             {
-                return Err(Error::Builder {
-                    host: host.clone(),
-                    found: builder.clone(),
-                });
+                let host = name.clone();
+                return Err(Error::Builder { host, found });
             }
         }
         Ok(Declaration { topology, builds })
@@ -105,9 +101,9 @@ impl Declaration {
         &self.topology
     }
 
-    /// Returns the build of each host's system, by the host's name.
+    /// Returns the build of each host's system, by the host's id.
     #[must_use]
-    pub fn builds(&self) -> &BTreeMap<Name, Build> {
+    pub fn builds(&self) -> &BTreeMap<Id<Host>, Build> {
         &self.builds
     }
 
@@ -116,11 +112,10 @@ impl Declaration {
         *newest = Some(record);
     }
 
-    /// Returns the build this declaration names for `host`, a host of its topology.
+    /// Returns the build this declaration names for `host`.
     #[must_use]
     pub fn build(&self, host: Id<Host>) -> Option<&Build> {
-        let name = self.topology.name(&EndpointId::from(host))?;
-        self.builds.get(name)
+        self.builds.get(&host)
     }
 
     /// Returns whether this declaration names `system` for a host: the system that host's
@@ -131,27 +126,18 @@ impl Declaration {
         self.builds.values().any(|build| build.system() == *system)
     }
 
-    /// Returns the id of the builder this declaration assigns `host`'s build, a host of its
-    /// topology.
+    /// Returns the builder this declaration assigns `host`'s build.
     #[must_use]
     pub fn builder(&self, host: Id<Host>) -> Option<Id<Host>> {
-        let builder = self.build(host)?.builder.as_ref()?;
-        Some(self.topology.hosts()[builder])
+        self.build(host)?.builder
     }
 
     /// Returns each host whose build this declaration assigns to `builder`, with its build, in the
-    /// order of the hosts' names.
+    /// order of the hosts' ids.
     pub fn assigned(&self, builder: Id<Host>) -> impl Iterator<Item = (Id<Host>, &Build)> {
-        let hosts = self.topology.hosts();
-        self.builds
-            .iter()
-            .filter(move |(_, build)| {
-                build
-                    .builder
-                    .as_ref()
-                    .is_some_and(|name| hosts[name] == builder)
-            })
-            .map(|(name, build)| (hosts[name], build))
+        let assigned = move |(_, build): &(&Id<Host>, &Build)| build.builder == Some(builder);
+        let builds = self.builds.iter().filter(assigned);
+        builds.map(|(host, build)| (*host, build))
     }
 }
 
@@ -161,13 +147,18 @@ impl Payload for Declaration {
 
 impl fmt::Display for Declaration {
     /// Writes `hosts <name>: <system> by <builder>, ...`, each build in the order of the hosts'
-    /// names, `by none` for a build without a builder.
+    /// names, each host named by the topology, `by none` for a build without a builder.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "hosts")?;
-        for (index, (name, build)) in self.builds.iter().enumerate() {
+        let hosts = self.topology.hosts().iter();
+        let builds = hosts.filter_map(|(name, host)| Some((name, self.builds.get(host)?)));
+        for (index, (name, build)) in builds.enumerate() {
             let separator = if index == 0 { " " } else { ", " };
             write!(f, "{separator}{name}: {} by ", build.derivation.out_path())?;
-            match &build.builder {
+            match build
+                .builder
+                .and_then(|builder| self.topology.name(builder))
+            {
                 Some(builder) => write!(f, "{builder}")?,
                 None => write!(f, "none")?,
             }

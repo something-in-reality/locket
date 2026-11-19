@@ -2,11 +2,12 @@
 
 use std::collections::BTreeMap;
 
-use closure::Closure;
-use identity::Name;
+use identity::{Host, Id, Name};
 use log::Offset;
 use nix::{Derivation, StorePath, System};
-use protocol::{Build, Declaration, Deploy, Diagnostic, Priority, Roles, Status, Topology};
+use protocol::{
+    Build, Closure, Declaration, Deploy, Diagnostic, Priority, Roles, Status, Topology,
+};
 
 const SYSTEM: &str = "/nix/store/zcc3z2y8968rngbmsmwl6lbcpbwhplmg-nixos-system-dev-3-26.11pre-git";
 const DRV: &str = "/nix/store/0lr3b4cs3qb5mq3xd3gk7mhvffkf8p7a-nixos-system-dev-3-26.11pre-git.drv";
@@ -18,11 +19,15 @@ fn system() -> System {
 }
 
 fn closure(byte: u8) -> Closure {
-    Closure::from(iroh_blobs::Hash::from_bytes([byte; 32]))
+    Closure::from([byte; 32])
 }
 
 fn name(text: &str) -> Name {
     text.parse().expect("a name")
+}
+
+fn id(text: &str) -> Id<Host> {
+    text.parse().expect("an id")
 }
 
 #[test]
@@ -30,11 +35,9 @@ fn declaration_names_each_hosts_system_and_builder() {
     let roles =
         Roles::new(name("server"), vec![name("server")], vec![name("server")]).expect("the roles");
     let topology = Topology::new(
-        BTreeMap::from([
-            (name("server"), SERVER.parse().expect("an id")),
-            (name("dev-3"), DEV_3.parse().expect("an id")),
-        ]),
+        BTreeMap::from([(name("server"), id(SERVER)), (name("dev-3"), id(DEV_3))]),
         roles,
+        BTreeMap::new(),
     )
     .expect("a topology");
     let build = |builder: Option<&str>| Build {
@@ -43,14 +46,11 @@ fn declaration_names_each_hosts_system_and_builder() {
             SYSTEM.parse().expect("a store path"),
         ),
         closure: closure(0x0e),
-        builder: builder.map(name),
+        builder: builder.map(id),
     };
     let declaration = Declaration::new(
         topology,
-        BTreeMap::from([
-            (name("server"), build(None)),
-            (name("dev-3"), build(Some("server"))),
-        ]),
+        BTreeMap::from([(id(SERVER), build(None)), (id(DEV_3), build(Some(SERVER)))]),
     )
     .expect("a declaration");
     assert_eq!(

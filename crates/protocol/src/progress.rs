@@ -1,15 +1,90 @@
-//! [`Progress`]: how far one host has come toward the system a `Declaration` names for it, the
-//! decision [`Statuses::progress`] reads from the folds of the `deploy` and `status` topics.
-//! `belmont apply` reports each change of it, and `belmont` shows it for each host.
+//! What `belmont apply` plans and reports, each a decision over the folds.
+//!
+//! [`Declaration::plan`] is how each host's system changes, a [`Change`], from the newest
+//! `Declaration` to the one `apply` appends; [`Statuses::awaits`] the hosts it then waits for,
+//! and [`Declaration::heard`] the hosts whose diagnostics it hears. [`Progress`] is how far one
+//! host has come toward the system a `Declaration` names for it, which [`Statuses::progress`]
+//! reads from the folds of the `deploy` and `status` topics: `apply` reports each change of it,
+//! and `belmont` shows it for each host. An [`Outcome`] is how the hosts `apply` waits for stand
+//! together.
 
 use std::fmt;
 
-use identity::{Host, Id};
+use identity::{Host, Id, Name};
 use log::{Offset, Record};
 use nix::System;
 
+use crate::declaration::{Build, Declaration};
 use crate::deploy::Deploy;
 use crate::fold::Statuses;
+
+/// How a host's system changes from the newest `Declaration` the log holds to the one
+/// `belmont apply` appends.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Change {
+    /// The host's system is the one the log's declaration names.
+    Unchanged,
+    /// The host's system is another than the one the log's declaration names.
+    Changes,
+    /// The log's declaration names no system for the host.
+    New,
+    /// The log's declaration names a system for a host the declaration no longer names.
+    Removed,
+}
+
+impl fmt::Display for Change {
+    /// Writes the change as one word: `unchanged`, `changes`, `new` or `removed`.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.pad(match self {
+            Change::Unchanged => "unchanged",
+            Change::Changes => "changes",
+            Change::New => "new",
+            Change::Removed => "removed",
+        })
+    }
+}
+
+impl Declaration {
+    /// Returns the plan of this declaration against `newest`, the log's newest: each host this
+    /// declaration builds a system for, with its name, its system and how it changes, and each
+    /// host `newest` builds for that this declaration lacks, as removed with the system `newest`
+    /// names; in the order of the hosts' names.
+    #[must_use]
+    pub fn plan(&self, newest: Option<&Declaration>) -> Vec<(Name, Id<Host>, Change, System)> {
+        let held = |host| newest.and_then(|newest| newest.build(host));
+        let mut plan: Vec<_> = self
+            .systems()
+            .map(|(name, host, system)| {
+                let change = match held(host).map(Build::system) {
+                    None => Change::New,
+                    Some(held) if held == system => Change::Unchanged,
+                    Some(_) => Change::Changes,
+                };
+                (name.clone(), host, change, system)
+            })
+            .collect();
+        let removed = newest.into_iter().flat_map(Declaration::systems);
+        let removed = removed.filter(|(_, host, _)| self.build(*host).is_none());
+        plan.extend(
+            removed.map(|(name, host, system)| (name.clone(), host, Change::Removed, system)),
+        );
+        plan.sort_by(|one, two| one.0.cmp(&two.0));
+        plan
+    }
+
+    /// Returns each host this declaration builds a system for, by the name its topology gives
+    /// it, with its id and the system.
+    fn systems(&self) -> impl Iterator<Item = (&Name, Id<Host>, System)> {
+        let hosts = self.topology().hosts().iter();
+        hosts.filter_map(|(name, &host)| Some((name, host, self.build(host)?.system())))
+    }
+
+    /// Returns the hosts whose records tell of `host`'s way to its system: the host, and the
+    /// builder this declaration assigns it.
+    pub fn heard(&self, host: Id<Host>) -> impl Iterator<Item = Id<Host>> {
+        std::iter::once(host).chain(self.builder(host))
+    }
+}
 
 /// How far a host has come toward the system the `Declaration` at an offset names for it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -34,6 +109,20 @@ pub enum Failure {
 }
 
 impl Statuses {
+    /// Returns whether `belmont apply` waits for `host`, whose `system` its plan names with
+    /// `change`: a host that changes or is new, and an unchanged host whose newest successful
+    /// `Status` names another system than its own, or none.
+    #[must_use]
+    pub fn awaits(&self, host: Id<Host>, change: Change, system: &System) -> bool {
+        match change {
+            Change::Removed => false,
+            Change::Unchanged => self
+                .running(host)
+                .is_none_or(|status| status.payload.system != *system),
+            Change::Changes | Change::New => true,
+        }
+    }
+
     /// Returns how far `host` has come toward `system`, which the `Declaration` at `declaration`
     /// names for it: running it, as its newest successful `Status` reports; failed to switch to
     /// it, as a `Status` newer than the declaration reports; or built or failed to build, as
@@ -72,6 +161,33 @@ impl Progress {
     #[must_use]
     pub fn is_final(&self) -> bool {
         matches!(self, Progress::Running | Progress::Failed(_))
+    }
+}
+
+/// How the hosts `belmont apply` waits for stand together, by the progress of each.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Outcome {
+    /// Every host runs its system.
+    Converged,
+    /// Some host neither runs its system nor failed, and none failed.
+    Converging,
+    /// A build or a switch failed.
+    Failed,
+}
+
+impl<'a> FromIterator<&'a Progress> for Outcome {
+    /// Returns failed when a build or a switch failed, converged when every host runs its
+    /// system, and converging otherwise.
+    fn from_iter<I: IntoIterator<Item = &'a Progress>>(progress: I) -> Self {
+        let mut outcome = Outcome::Converged;
+        for progress in progress {
+            match progress {
+                Progress::Failed(_) => return Outcome::Failed,
+                Progress::Running => {}
+                Progress::Pending | Progress::Built => outcome = Outcome::Converging,
+            }
+        }
+        outcome
     }
 }
 

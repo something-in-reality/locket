@@ -3,10 +3,11 @@
 
 use std::fmt;
 
-use closure::Closure;
 use identity::{Format, Host, Id};
 use log::{Offset, Payload};
 use serde::{Deserialize, Serialize};
+
+use crate::closure::Closure;
 
 /// A builder's report of one build: the host, the offset of the `Declaration` whose build of the
 /// host's system it ran, and the closure of the system that `Declaration` names, or the build's

@@ -8,7 +8,9 @@
 //!   units. Each is a `log::Payload` on its own topic, encoded through `identity`'s `Format`, in
 //!   a module of its own that keeps the format's version before beside it once it has one.
 //! - The topology: the hosts and the [`Roles`] they hold, and what the roles decide: the hosts of
-//!   the cluster, the providers of blobs, and the writers of each topic.
+//!   the cluster, the providers of blobs, and the writers of each of these records' topics. The
+//!   writers of any other [`Topic`] are hosts the topology states, so a topic defined outside
+//!   this crate is written through a host's log with no change here.
 //! - Admission: one [`admission::Admission`] per host answers who reaches its endpoint and who
 //!   may do what there, from the newest `Declaration`'s topology and the processes whose
 //!   signature it holds; [`admission::Client`] is a `belmont` process's half.
@@ -19,9 +21,10 @@
 //! - The folds, [`Deploys`] and [`Statuses`], each folded record by record with `insert`, and
 //!   idempotent under redelivery. The newest `Declaration` is the fold
 //!   [`Declarations`], folded with [`Declaration::newest`].
-//! - The decisions: methods of the folds and of the newest `Declaration`, among them a host's
-//!   [`Progress`], which read time only
-//!   from records, so a recorded log replays to the same decisions.
+//! - The decisions: methods of the folds and of the newest `Declaration`, among them what
+//!   `belmont apply` plans and reports, a host's [`Change`] and [`Progress`] and the
+//!   [`Outcome`] of them all, which read time only from records, so a recorded log replays to
+//!   the same decisions.
 //!
 //! # Examples
 //!
@@ -39,6 +42,7 @@
 //! ```
 
 pub mod admission;
+mod closure;
 mod declaration;
 mod deploy;
 mod diagnostic;
@@ -50,16 +54,17 @@ mod relay;
 pub mod status;
 mod topology;
 
+pub use closure::Closure;
 pub use declaration::{Build, Declaration, Declarations};
 pub use deploy::Deploy;
 pub use diagnostic::{Diagnostic, Priority};
 pub use error::{Error, Result};
 pub use fold::{Deploys, Statuses};
-pub use progress::{Failure, Progress};
+pub use progress::{Change, Failure, Outcome, Progress};
 pub use relay::Relay;
 pub use semver::Version;
 pub use status::Status;
-pub use topology::{Role, Roles, Topology};
+pub use topology::{Role, Roles, Topic, Topology};
 
 /// Returns the version of this belmont: the workspace's, which every crate of a build shares, and
 /// which a host's process reports in its [`Status`].

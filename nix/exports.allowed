@@ -32,5 +32,6 @@ provision::Action
 provision::Kind
 provision::Provider
 provision::Provision.action
+provision::Provision.outcome
 provision::Resource
 provision::Resource.kind

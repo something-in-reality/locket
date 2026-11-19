@@ -21,14 +21,13 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use anyhow::{Context as _, Result};
-use closure::Closure;
 use identity::{EndpointId, Host, Id};
 use iroh_blobs::api::TempTag;
 use jiff::Timestamp;
 use log::{Log, Record, Writer};
 use nix::{Daemon, System};
 use object::Store;
-use protocol::{Build, Declaration, Declarations, Deploy, Deploys};
+use protocol::{Build, Closure, Declaration, Declarations, Deploy, Deploys};
 use tokio::sync::watch;
 use tracing::{info, warn};
 
@@ -163,8 +162,7 @@ impl Builder {
             };
             let result = match built {
                 Ok(system) => match self.add(&system, daemon).await? {
-                    Ok(tag) => {
-                        let closure = Closure::from(tag.hash());
+                    Ok((closure, tag)) => {
                         self.tags.insert(host, tag);
                         info!(%host, %system, "built");
                         Ok(closure)
@@ -245,13 +243,17 @@ impl Builder {
         Ok(())
     }
 
-    /// Adds the closure of `system` to the blob store, and returns the tag that holds it.
+    /// Adds the closure of `system` to the blob store, and returns it with the tag that holds it.
     ///
     /// # Errors
     ///
     /// The addition outlasting [`ADD`].
-    async fn add(&self, system: &System, daemon: &mut Daemon) -> Result<closure::Result<TempTag>> {
-        let added = Closure::add(&self.store, system.store_path(), daemon);
+    async fn add(
+        &self,
+        system: &System,
+        daemon: &mut Daemon,
+    ) -> Result<closure::Result<(Closure, TempTag)>> {
+        let added = closure::add(&self.store, system.store_path(), daemon);
         tokio::time::timeout(ADD, added)
             .await
             .with_context(|| format!("adding {system} to the blob store outlasted {ADD:?}"))
@@ -468,23 +470,24 @@ mod tests {
                 vec![name("builder"), name("other")],
             )
             .expect("the roles"),
+            BTreeMap::new(),
         )
         .expect("a topology");
-        let build = |host: &str, builder: &str| {
+        let build = |host: Id<Host>, builder: Id<Host>| {
             let path = |suffix: &str| -> StorePath {
                 let path = format!("/nix/store/{}-{host}{suffix}", "a".repeat(32));
                 path.parse().expect("a store path")
             };
             let build = Build {
                 derivation: Derivation::new(path(".drv"), path("")),
-                closure: Closure::from(iroh_blobs::Hash::new(host)),
-                builder: Some(name(builder)),
+                closure: Closure::from(*host.as_bytes()),
+                builder: Some(builder),
             };
-            (name(host), build)
+            (host, build)
         };
         let declaration = Declaration::new(
             topology,
-            BTreeMap::from([build("kept", "builder"), build("moved", "other")]),
+            BTreeMap::from([build(kept, builder), build(moved, other)]),
         )
         .expect("a declaration");
 
@@ -526,6 +529,7 @@ mod tests {
                 .map(|(text, id)| (name(text), id))
                 .collect(),
             Roles::new(name("builder"), Vec::new(), vec![name("builder")]).expect("the roles"),
+            BTreeMap::new(),
         )
         .expect("a topology");
         let path = |suffix: &str| -> StorePath {
@@ -534,11 +538,11 @@ mod tests {
         };
         let build = Build {
             derivation: Derivation::new(path(".drv"), path("")),
-            closure: Closure::from(iroh_blobs::Hash::new(b"built")),
-            builder: Some(name("builder")),
+            closure: Closure::from(*iroh_blobs::Hash::new(b"built").as_bytes()),
+            builder: Some(builder),
         };
-        let payload = Declaration::new(topology, BTreeMap::from([(name("built"), build)]))
-            .expect("a declaration");
+        let payload =
+            Declaration::new(topology, BTreeMap::from([(built, build)])).expect("a declaration");
 
         let state = tempfile::tempdir().expect("a directory");
         let taken = Arc::new(AtomicBool::new(false));
@@ -613,20 +617,21 @@ mod tests {
                 .map(|(text, id)| (name(text), id))
                 .collect(),
             Roles::new(name("builder"), Vec::new(), vec![name("builder")]).expect("the roles"),
+            BTreeMap::new(),
         )
         .expect("a topology");
         let build = Build {
             derivation: sleeps,
-            closure: Closure::from(iroh_blobs::Hash::new(b"sleeps")),
-            builder: Some(name("builder")),
+            closure: Closure::from(*iroh_blobs::Hash::new(b"sleeps").as_bytes()),
+            builder: Some(builder),
         };
-        let declaration = |offset: u64, builds: BTreeMap<Name, Build>| Record {
+        let declaration = |offset: u64, builds: BTreeMap<Id<Host>, Build>| Record {
             offset: Offset::from(offset),
             time: "2026-11-01T09:00:00Z".parse().expect("a time"),
             author: key(9).public(),
             payload: Declaration::new(topology.clone(), builds).expect("a declaration"),
         };
-        let first = declaration(0, BTreeMap::from([(name("slow"), build)]));
+        let first = declaration(0, BTreeMap::from([(slow, build)]));
         let (declared, declarations) = watch::channel(Some(first));
 
         let state = tempfile::tempdir().expect("a directory");
@@ -699,12 +704,14 @@ mod tests {
         let lookup = MemoryLookup::new();
         let process_endpoint = endpoint(9, &lookup).await;
         let served = Store::memory(&process_endpoint);
-        let succeeds_tag = Closure::add(&served, succeeds.drv_path(), &mut process.daemon)
-            .await
-            .expect("the closure");
-        let fails_tag = Closure::add(&served, fails.drv_path(), &mut process.daemon)
-            .await
-            .expect("the closure");
+        let (succeeds_closure, _succeeds_tag) =
+            closure::add(&served, succeeds.drv_path(), &mut process.daemon)
+                .await
+                .expect("the closure");
+        let (fails_closure, _fails_tag) =
+            closure::add(&served, fails.drv_path(), &mut process.daemon)
+                .await
+                .expect("the closure");
         let router = Router::builder(process_endpoint.clone())
             .accept(object::ALPN, served)
             .spawn();
@@ -721,12 +728,13 @@ mod tests {
             .map(|(text, id)| (name(text), id))
             .collect(),
             Roles::new(name("builder"), Vec::new(), vec![name("builder")]).expect("the roles"),
+            BTreeMap::new(),
         )
         .expect("a topology");
         let assigned = |derivation: &Derivation<System>, closure: Closure| Build {
             derivation: derivation.clone(),
             closure,
-            builder: Some(name("builder")),
+            builder: Some(builder),
         };
         let mut declaration = Record {
             offset: Offset::default(),
@@ -735,21 +743,21 @@ mod tests {
             payload: Declaration::new(
                 topology,
                 BTreeMap::from([
+                    (built, assigned(&succeeds, succeeds_closure)),
+                    (failing, assigned(&fails, fails_closure)),
                     (
-                        name("built"),
-                        assigned(&succeeds, Closure::from(succeeds_tag.hash())),
+                        held,
+                        assigned(
+                            &in_store,
+                            Closure::from(*iroh_blobs::Hash::new(b"held").as_bytes()),
+                        ),
                     ),
                     (
-                        name("failing"),
-                        assigned(&fails, Closure::from(fails_tag.hash())),
-                    ),
-                    (
-                        name("held"),
-                        assigned(&in_store, Closure::from(iroh_blobs::Hash::new(b"held"))),
-                    ),
-                    (
-                        name("unserved"),
-                        assigned(&lacking, Closure::from(iroh_blobs::Hash::new(b"unserved"))),
+                        unserved,
+                        assigned(
+                            &lacking,
+                            Closure::from(*iroh_blobs::Hash::new(b"unserved").as_bytes()),
+                        ),
                     ),
                 ]),
             )
@@ -812,7 +820,7 @@ mod tests {
             .map(|record| (record.payload.host, record.payload.clone()))
             .collect();
         let closure = appended[&built].result.as_ref().expect("a built system");
-        assert_eq!(task.tags[&built].hash(), (*closure).into());
+        assert_eq!(task.tags[&built].hash(), closure::content(*closure).hash);
         assert_eq!(appended[&built].declaration, declared);
         let built_contents = builder_store
             .daemon
@@ -832,7 +840,7 @@ mod tests {
             appended[&failing]
         );
         let closure = appended[&held].result.as_ref().expect("the held system");
-        assert_eq!(task.tags[&held].hash(), (*closure).into());
+        assert_eq!(task.tags[&held].hash(), closure::content(*closure).hash);
         assert!(
             appended[&unserved]
                 .result
