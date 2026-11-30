@@ -846,15 +846,18 @@ pub struct Record<T> {
   region = "ap-northeast-1"
   ```
 
-- A resource is one object a provider's API holds, of a kind the provider names: an
-  `instance`, an `address`, a `firewall`, a `dns_record`, a `setting`, a `bot_management`, an
-  `organization`, a `membership`, a `repository`, a `deploy_key`, a `domain`. It has a name,
-  declared fields that belmont holds it to, and assigned fields the provider sets: its id, an
-  address. A field the declaration leaves out is the provider's. A DNS record is named by its
-  type, name and content, and a CNAME, the one record at its name, by its type and name; belmont
-  compares a record's content, TTL, proxying and priority. A zone's setting and bot management
-  and an organization exist with their parent: the provider creates and deletes none on request.
-  A change of a deploy key's key or of a domain's region needs a new object.
+- A resource is one object a provider's API holds, of a kind the provider names: an `instance`, an
+  `address`, a `firewall`, a `dns_record`, a `setting`, a `bot_management`, an `organization`, a
+  `membership`, a `repository`, a `deploy_key`, a `domain`. It has a name, declared fields that
+  belmont holds it to, and assigned fields the provider sets: its id, an address. A field the
+  declaration leaves out is the provider's. A resource prints as
+  `<provider>/<account>/<kind>/<name>`, and its name holds nothing of its account: a record of a
+  zone is `cloudflare/012.dev/dns_record/A/cloud.012.dev`, a repository of an owner
+  `github/012-dev/repository/website`. A DNS record is named by its type, name and content, and a
+  CNAME, the one record at its name, by its type and name; belmont compares a record's content, TTL,
+  proxying and priority. A zone's setting and bot management and an organization exist with their
+  parent: the provider creates and deletes none on request. A change of a deploy key's key or of a
+  domain's region needs a new object.
 - An account's files declare its resources, and a host's `instance` table derives its own: the
   instance `belmont-<cluster>-<host>`; and with `hostname`, a static address of that name in the
   zone's region, which the instance takes as its external address, a firewall rule of that name that
