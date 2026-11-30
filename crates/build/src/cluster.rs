@@ -1,19 +1,21 @@
 //! [`Cluster`]: an opened declaration's infra directory in the store, ready to evaluate
-//! each host's system and image with the belmont the declaration pins.
+//! each host's system and image with the inputs the cluster's flake locks.
 
 use std::fmt::Display;
 
-use lock::{Declaration, Host};
+use lock::{CLUSTERS, Declaration, Host};
 use nix::{Daemon, Derivation, Expression, FlakeRef, Output, Platform, System, Tree};
 
 use crate::configuration::Configuration;
 use crate::error::Result;
 use crate::image::Image;
 
-/// The expression every evaluation runs: belmont's flake composes the host's configuration over
-/// infra's tree into a system of the host's class, NixOS or darwin.
-const COMPOSE: &str = "{ belmont, infra, host }:
-  (builtins.getFlake belmont).lib.compose (builtins.fromTOML host) (builtins.fetchTree infra)";
+/// The expression every evaluation runs: the cluster's flake, read from infra's tree, gives its
+/// locked inputs, and its belmont composes the host's configuration over infra's tree with them
+/// into a system of the host's class, NixOS or darwin.
+const COMPOSE: &str = "{ infra, cluster, host }:
+  let flake = builtins.getFlake cluster; in
+  flake.inputs.belmont.lib.compose (builtins.fromTOML host) (builtins.fetchTree infra) flake.inputs";
 
 /// The attribute of a composed system its toplevel is.
 const TOPLEVEL: &str = "config.system.build.toplevel";
@@ -22,13 +24,14 @@ const TOPLEVEL: &str = "config.system.build.toplevel";
 const IMAGE: &str = "config.system.build.image";
 
 /// A cluster ready to evaluate: the [`Declaration`] it borrows, and the infra directory it was read
-/// from as a tree in the store, pinned by its NAR hash. belmont is the flake the declaration's
-/// belmont pin locks.
+/// from as a tree in the store, pinned by its NAR hash, which holds the cluster's `flake.nix` and
+/// `flake.lock` as [`lock::Manifest::flake`] left them.
 ///
-/// Every output evaluates one constant expression: belmont's `lib.compose` over a host's
-/// configuration and infra's tree. Evaluation is pure and refuses import-from-derivation, so each
-/// output's store path is a function of the host's configuration, the tree and the pins, and a
-/// change outside a host's imports leaves the host's store paths as they were.
+/// Every output evaluates one constant expression: the cluster's belmont's `lib.compose` over a
+/// host's configuration, infra's tree and the cluster's locked inputs. Evaluation is pure and
+/// refuses import-from-derivation, so each output's store path is a function of the host's
+/// configuration, the tree and `flake.lock`, and a change outside a host's imports leaves the
+/// host's store paths as they were.
 ///
 /// # Examples
 ///
@@ -124,9 +127,11 @@ impl<'a> Cluster<'a> {
         configuration: &impl Display,
         attribute: &str,
     ) -> Result<Derivation<T>> {
+        let infra = FlakeRef::from(&self.infra);
+        let cluster = infra.dir(&format!("{CLUSTERS}/{}", self.declaration.name()));
         let expression = Expression::new(COMPOSE)
-            .argstr("belmont", FlakeRef::from(self.declaration.belmont()))
-            .argstr("infra", FlakeRef::from(&self.infra))
+            .argstr("infra", infra)
+            .argstr("cluster", cluster)
             .arg_from_stdin("host", configuration.to_string());
         Ok(expression.evaluate(attribute).await?)
     }
@@ -138,7 +143,7 @@ pub(crate) mod tests {
     use std::path::{Path, PathBuf};
 
     use identity::{Root, Seed};
-    use lock::{Manifest, Pin, Update};
+    use lock::Manifest;
 
     use super::*;
 
@@ -156,14 +161,11 @@ pub(crate) mod tests {
         Seed::load(&path).expect("the known-answer root")
     }
 
-    /// Opens lock's fixture under the known-answer root, refusing to resolve a pin.
-    pub(crate) async fn fixture_declaration() -> Declaration {
+    /// Opens lock's fixture under the known-answer root.
+    pub(crate) fn fixture_declaration() -> Declaration {
         Manifest::open(fixture().join("clusters/dev"))
             .expect("the fixture")
-            .lock(&known_root(), &Update::default(), async |name, _| {
-                Err::<Pin, _>(lock::Error::Declared(format!("expected a pin of {name}")))
-            })
-            .await
+            .lock(&known_root())
             .expect("the fixture")
     }
 }

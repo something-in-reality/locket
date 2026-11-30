@@ -1,7 +1,7 @@
 //! nix: the boundary to nix, its daemon for the store and its command for evaluation.
 //!
 //! [`Daemon`] speaks nix's worker protocol to the daemon that holds the store, and every store
-//! operation goes through it. Evaluation and the resolution of a reference run the `nix` command,
+//! operation goes through it. Evaluation and the locking of a flake run the `nix` command,
 //! and a profile is set with `nix-env`. Every process of nix's that belmont spawns is spawned
 //! here. The daemon and the `nix` command follow nix's structured log onto `tracing`: every
 //! activity is a span under its parent, and every result and message an event.
@@ -18,7 +18,8 @@
 //!   after the paths it refers to.
 //! - [`Daemon::nar_from_path`] and [`Daemon::add_to_store_nar`] carry a path between stores as its
 //!   NAR.
-//! - [`FlakeRef::metadata`] fetches a reference into the store and returns nix's locked reference.
+//! - [`FlakeRef::lock`] has nix lock a flake's inputs into its `flake.lock`, and
+//!   [`FlakeRef::update`] lock them again, as `nix flake lock` and `nix flake update` do.
 //! - [`Profile::set`] sets a profile to a store path, with `nix-env`.
 //!
 //! # Examples
@@ -65,7 +66,6 @@ mod expression;
 mod file_system_object;
 mod flake_ref;
 mod log;
-mod metadata;
 mod nar_hash;
 mod path_info;
 mod platform;
@@ -83,7 +83,6 @@ pub use error::{Error, Result};
 pub use expression::Expression;
 pub use file_system_object::FileSystemObject;
 pub use flake_ref::FlakeRef;
-pub use metadata::Metadata;
 pub use nar_hash::NarHash;
 pub use path_info::PathInfo;
 pub use platform::Platform;

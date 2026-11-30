@@ -1,13 +1,13 @@
 //! [`Settings`]: what every verb reads its cluster from: the infra directory, the root seed and the
 //! cluster, each an option or its environment variable. Every verb opens its declaration through
-//! [`Settings::declaration`].
+//! [`Settings::declaration`], and a verb that evaluates through [`Settings::flake`].
 
 use std::io;
 use std::path::PathBuf;
 
 use anyhow::{Context as _, Result, anyhow, bail};
 use identity::{Name, Root, Seed};
-use lock::{CLUSTERS, InputName, Manifest, Pin, Update};
+use lock::{CLUSTERS, Manifest, Update};
 
 use crate::pin;
 
@@ -100,34 +100,46 @@ impl Settings {
         })
     }
 
-    /// Opens the cluster's declaration under `root`, resolving each pin `cluster.lock` lacks or
-    /// `update` names and writing `cluster.lock` when it changed. The belmont pin resolves to
-    /// this belmont's own; every other input resolves with nix.
-    pub(crate) async fn declaration(
+    /// Opens the cluster's declaration under `root`, writing `cluster.lock` when it changed.
+    pub(crate) fn declaration(&self, root: &Seed<Root>) -> Result<lock::Declaration> {
+        let manifest = self.manifest()?;
+        self.lock(manifest, root)
+    }
+
+    /// Opens the cluster's declaration under `root` with its flake locked, as a verb that
+    /// evaluates it does: derives `flake.nix` with this belmont as its belmont, has nix lock it,
+    /// locking again the inputs `update` names, and opens the declaration.
+    pub(crate) async fn flake(
         &self,
         root: &Seed<Root>,
         update: &Update,
     ) -> Result<lock::Declaration> {
-        let (_, dir) = self.cluster()?;
-        let manifest =
-            Manifest::open(&dir).with_context(|| format!("reading {}", dir.display()))?;
-        let resolve = async |name: &InputName, reference: &nix::FlakeRef| {
-            if name.as_str() == InputName::BELMONT {
-                pin::belmont(reference).ok_or_else(|| {
-                    anyhow!(
-                        "this belmont was built outside belmont's flake, so it has no pin of \
-                         `{reference}` to resolve; build it with `nix build {reference}#belmont`"
-                    )
-                })
-            } else {
-                Pin::resolve(reference)
-                    .await
-                    .with_context(|| format!("resolving {name}, `{reference}`"))
-            }
-        };
+        let mut manifest = self.manifest()?;
+        let reference = manifest.belmont();
+        let belmont = pin::belmont(reference).ok_or_else(|| {
+            anyhow!(
+                "this belmont was built outside belmont's flake, so it has no locked reference \
+                 for the cluster's flake; build it with `nix build {reference}#belmont`"
+            )
+        })?;
         manifest
-            .lock(root, update, resolve)
+            .flake(&belmont, update)
             .await
+            .context("locking the cluster's flake")?;
+        self.lock(manifest, root)
+    }
+
+    /// Reads `cluster.toml` of the cluster.
+    fn manifest(&self) -> Result<Manifest> {
+        let (_, dir) = self.cluster()?;
+        Manifest::open(&dir).with_context(|| format!("reading {}", dir.display()))
+    }
+
+    /// Opens `manifest`'s declaration under `root`.
+    fn lock(&self, manifest: Manifest, root: &Seed<Root>) -> Result<lock::Declaration> {
+        let (_, dir) = self.cluster()?;
+        manifest
+            .lock(root)
             .with_context(|| format!("resolving {}", dir.display()))
     }
 }

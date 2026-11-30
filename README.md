@@ -10,7 +10,7 @@ host by name over [iroh](https://iroh.computer). The design is
 ## What it does
 
 - **Declare** each host in one directory: its roles, its NixOS or nix-darwin modules and the
-  flake inputs they read, packages, users and files, and the host a guest runs on.
+  flake inputs they read, users and files, and the host a guest runs on.
 - **One root seed** derives every key; a new NixOS machine boots an image carrying its own
   credential, and a Mac takes its credential from one root command.
 - **Secrets** are sealed in the directory under the root seed, rekeyed for each host that
@@ -32,26 +32,26 @@ builds: on a Mac, a Linux guest's first image needs a Linux builder, such as nix
 the directories its hosts import (`tests/cluster/infra` is a complete one of NixOS hosts):
 
 ```sh
-nix shell path:<belmont checkout>   # belmont, carrying the pin cluster.lock records
+nix shell path:<belmont checkout>   # belmont, which the cluster's flake names as its belmont
 export BELMONT_SEED=~/.config/belmont/seed   # or --seed <path> on each command
 belmont seed new                    # the root seed
-belmont build laptop                # resolves cluster.lock; links ./laptop, the Mac's system, writes
-                                    # ./laptop.credential, and prints the root command that enrols it
-sudo -H sh -c '...'                 # the printed line: installs /etc/belmont/credential, creates
-                                    # /var/lib/belmont/guests, activates, sets the system profile
-belmont apply --dry-run             # the plan, which says apply writes dev's disk
-belmont apply                       # writes dev's disk, publishes, then each host's build and switch
+belmont build laptop                # locks the cluster's flake; links ./laptop, the Mac's system,
+                                    # writes ./laptop.credential, and prints the root command
+sudo -H sh -c '...'                 # the printed line: installs /etc/belmont/credential, sets the
+                                    # system profile, activates
+belmont build dev                   # dev's disk, at the path laptop's guest daemon boots
+belmont apply --dry-run             # the plan
+belmont apply                       # publishes, then each host's build and switch
 belmont                             # each host: declared, progress, running
 belmont exec dev                    # a shell on the guest, which runs no sshd
 ```
 
-Every verb that reads the declaration writes what `cluster.lock` lacks, so the first `build`
-records the pins, the cluster's id, the log's host and the relay. Enrolling the Mac activates its
-system, which runs `belmont daemon` under launchd and, for each guest, a daemon that boots the
-guest's disk once it exists and grows it to the guest's `disk`. `belmont apply`, run on a guest's
-hypervisor, writes each guest's disk that is missing: the image `belmont build <guest>` writes, at
-`/var/lib/belmont/guests/<guest>/disk.raw`. It never replaces a disk; `belmont apply --replace dev`
-deletes it and writes it again.
+The first `build` writes `flake.nix` and `flake.lock` beside `cluster.toml`, the cluster's
+inputs as nix locks them, and `cluster.lock`: the cluster's id, the log's host and the relay.
+Enrolling the Mac activates its system, which runs `belmont daemon` under launchd, creates each
+guest's directory, and runs for each guest a daemon that boots the guest's disk once it exists
+and grows it to the guest's `disk`. `belmont build dev`, run on the Mac, writes that disk,
+`/var/lib/belmont/guests/dev/disk.raw`; it refuses while a disk is there.
 
 A NixOS host on a machine of its own is enrolled with its image: `belmont build server` writes
 `server.raw`, carrying its credential, which a disk takes with
@@ -66,7 +66,7 @@ belmont exec server                              # a shell, or the session left 
 belmont exec root@server -- journalctl -u belmont
 belmont read diagnostic --follow                 # belmont's journal on every host
 belmont secret users/alice/home/.netrc.secret < netrc   # the next apply delivers it
-belmont apply --update nixpkgs                   # resolve the nixpkgs pin again
+belmont apply --update nixpkgs                   # nix flake update nixpkgs, then apply
 ```
 
 ## The verbs
@@ -123,37 +123,50 @@ log     = "laptop"
 object  = ["laptop", "server"]
 builder = ["laptop", "dev", "server"]
 
-[darwin.hosts]
-laptop = { architecture = "aarch64", features = ["git"], users = ["alice"] }
+[hosts.laptop]
+system   = "aarch64-darwin"
+programs = ["git"]
+users    = ["alice"]
 
-[nixos.hosts]
-server = { architecture = "x86_64", settings = ["base"], users = ["alice"] }
-dev    = { architecture = "aarch64", hypervisor = "laptop", memory = "12GiB", disk = "64GiB", users = ["alice"] }
+[hosts.server]
+system   = "x86_64-linux"
+settings = ["base"]
+users    = ["alice"]
+
+[hosts.dev]
+hypervisor = "laptop"
+memory     = "12GiB"
+disk       = "64GiB"
+shares     = ["code"]
+programs   = ["git"]
+users      = ["alice"]
 ```
 
-A host is declared under its class: `[nixos.hosts]` for NixOS, `[darwin.hosts]` for a Mac that
-nix-darwin configures. Either holds roles. A builder builds the hosts of its own platform, and a
-NixOS builder builds another Linux platform under emulation. A NixOS host that names a
-`hypervisor`, with its `memory` and `disk`, is a guest of that host, which has its architecture.
+A host's `system` is its platform, as nix spells it, and decides whether NixOS or nix-darwin
+composes it. Every host holds roles. A builder builds the hosts of its own platform, and a NixOS
+builder builds another Linux platform under emulation. A host that names a `hypervisor`, with its
+`memory` and `disk`, is a NixOS guest of that Mac, on its architecture, and states no `system`;
+`shares` names folders of the Mac's users' homes it mounts at the same path.
 
 A host imports directories by name. Each `.nix` file holds its modules by class,
-`{ system = …; nixos = …; darwin = …; }`, and the flake inputs they read,
-`inputs.alt = "github:owner/alt";`, which each module receives as `inputs.alt`.
+`{ generic = …; nixos = …; darwin = …; }`, and the flake inputs they read,
+`inputs.alt = "github:owner/alt";`, which each module receives as `inputs.alt`. A module installs
+the packages it lists.
 
 ```
-features/<name>/   what a host does; a directory with at most default.nix also installs <name>
+programs/<name>/   what a host runs
 settings/<name>/   how a host is configured
 users/<name>/      a user, on each host that imports it
-.../home/          files managed in the home of each user the host carries; .../root/ at /
+.../home/          files managed in the home of each user the host carries
 *.secret           a file sealed by `belmont secret`
 ```
 
-`belmont` reads the directory as it stands, less what its ignore files exclude, and writes
-`cluster.lock` beside `cluster.toml`: a pin of each input, `nixpkgs`, `nix-darwin` and `belmont`
-and each a fragment the hosts import states, the cluster's id, the log's host and the relay. It
-keeps every pin it holds; `belmont apply --update` resolves them again, `--update <name>` the
-named input's alone, and the belmont pin is always the belmont that applies. The log stays on the
-host the first `cluster.lock` names.
+`belmont` reads the directory as it stands, less what its ignore files exclude. `apply` and
+`build` write `flake.nix` beside `cluster.toml`, holding the cluster's inputs alone, `nixpkgs`,
+`nix-darwin`, `belmont` and each input a module the hosts import states, each following the
+cluster's inputs of the same names, and nix locks it into `flake.lock`; `belmont apply --update`
+is `nix flake update`, and its `belmont` is always the belmont that runs. `cluster.lock` holds the
+cluster's id, the log's host and the relay, and the log stays on the host the first one names.
 
 Hosts and `belmont` find each other through iroh's relays, n0's by default, and then connect
 directly. A cluster that runs its own relay names it with `relay = "https://relay.example.org"`
@@ -193,7 +206,7 @@ two broken systems reported failed, switched back and tried once, each in the di
 reboots; a host's state directory emptied; a crash during a switch; and the boot loader falling
 back from a system that fails at boot. Not yet exercised: NAT between hosts and a connection that
 stays on the relay, TLS to the relay, n0's relays, the public cache, aarch64, several builders,
-physical machines, and a pin by revision.
+physical machines, and a belmont locked by revision.
 
 ## Develop
 

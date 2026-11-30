@@ -3,22 +3,36 @@
 //! `builtins.fromTOML`, and the host's module writes its `process` table into the closure as the
 //! process's `--config`.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
 
 use identity::{Name, UserName};
-use lock::{Declaration, Host, InputName};
-use nix::{FlakeRef, Platform};
+use lock::{Declaration, Host};
+use nix::Platform;
 use protocol::process::{Content, File, Process};
 use serde::Serialize;
 
+/// The directory of a hypervisor's guests, each in its own directory `<name>/`, which the
+/// hypervisor's system creates at activation.
+const GUESTS: &str = "/var/lib/belmont/guests";
+
+/// Returns the path of the disk the guest `name` boots from on its hypervisor: the image
+/// `belmont build <guest>` writes there, and the path the hypervisor's configuration names for the
+/// guest's service.
+#[must_use]
+pub fn disk(name: &Name) -> PathBuf {
+    Path::new(GUESTS).join(name.as_str()).join("disk.raw")
+}
+
 /// What `lib.compose` reads of one host: its name and platform, which decides its class, the
-/// nixpkgs and nix-darwin pins, the release a NixOS host's state follows, its modules and
-/// packages, the platforms it emulates, the files it links to their store copies, the guests it
-/// runs, the hypervisor it runs on, the inputs its modules read, and [`Process`], what the host's
-/// process reads.
+/// release a NixOS host's state follows, its modules, the platforms it emulates, the files it
+/// links to their store copies, the guests it runs, the hypervisor it runs on and the folders it
+/// shares from it, and [`Process`], what the host's process reads. The cluster's inputs reach
+/// `lib.compose` from the cluster's flake.
 ///
 /// The configuration holds what this host is and nothing of the rest of the cluster but its
-/// guests and its hypervisor's users. The base system's configuration names no host, which TOML omits, and holds no role.
+/// guests and its hypervisor's users. The base system's configuration names no host, which TOML
+/// omits, and holds no role.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub(crate) struct Configuration {
@@ -27,20 +41,16 @@ pub(crate) struct Configuration {
     name: Option<Name>,
     /// The platform the system builds for.
     platform: Platform,
-    /// The nixpkgs the system builds from, locked.
-    nixpkgs: FlakeRef,
-    /// The nix-darwin that composes a darwin system, locked; absent when the cluster declares
-    /// no darwin host.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    nix_darwin: Option<FlakeRef>,
     /// The NixOS release a NixOS host's state follows.
     state_version: String,
     /// The infra modules the host's imports hold.
     modules: Vec<String>,
-    /// The packages the host's imports name.
-    packages: BTreeSet<String>,
     /// The platforms the host builds for under emulation.
     emulated_systems: BTreeSet<Platform>,
+    /// The folders below each of its hypervisor's users' homes a guest shares; absent on a host
+    /// with a machine of its own.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    shares: Option<Vec<String>>,
     /// The managed files that link to their store copies.
     files: Vec<File>,
     /// The guests the host runs as their hypervisor.
@@ -48,24 +58,25 @@ pub(crate) struct Configuration {
     /// The hypervisor the host runs on as its guest; absent on a host with a machine of its own.
     #[serde(skip_serializing_if = "Option::is_none")]
     hypervisor: Option<Hypervisor>,
-    /// The inputs the host's modules read, each locked, by name.
-    inputs: BTreeMap<InputName, FlakeRef>,
     /// What the host's process reads: its users, the managed files that hold a secret, and its
     /// roles.
     process: Process,
 }
 
-/// A guest as its hypervisor's configuration holds it: its name, and its memory and the size of
-/// its disk, in bytes.
+/// A guest as its hypervisor's configuration holds it: its name, its memory and the size of its
+/// disk, in bytes, the path of the disk it boots from, and the folders of its hypervisor's users'
+/// homes it shares.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 struct Guest {
     name: Name,
     memory: u64,
     disk: u64,
+    image: PathBuf,
+    shares: Vec<String>,
 }
 
-/// A guest's hypervisor as the guest's configuration holds it: the users whose homes it shares,
-/// which the guest mounts at their paths on the hypervisor.
+/// A guest's hypervisor as the guest's configuration holds it: the users whose homes' folders it
+/// shares, which the guest mounts at their paths on the hypervisor.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 struct Hypervisor {
     users: Vec<UserName>,
@@ -73,19 +84,20 @@ struct Hypervisor {
 
 impl Configuration {
     /// Returns the configuration of `host`, a host of `declaration`: the base system's
-    /// configuration on the host's platform, with the host's name, what its imports compose and
-    /// its roles.
+    /// configuration on the host's platform, with the host's name, what its imports compose, its
+    /// guests or its hypervisor, and its roles.
     pub(crate) fn host(declaration: &Declaration, host: &Host) -> Self {
         let (secrets, files) = host
             .files()
             .iter()
             .cloned()
             .partition(|file| matches!(file.content, Content::Secret(_)));
+        let shares = |guest: &lock::Guest| guest.shares().map(str::to_owned).collect();
         Configuration {
             name: Some(host.name().clone()),
             modules: host.modules().to_vec(),
-            packages: host.packages().clone(),
             emulated_systems: host.emulated_systems().clone(),
+            shares: host.guest().map(shares),
             files,
             guests: declaration
                 .guests(host)
@@ -95,17 +107,14 @@ impl Configuration {
                         name: guest.name().clone(),
                         memory: declared.memory(),
                         disk: declared.disk(),
+                        image: disk(guest.name()),
+                        shares: shares(declared),
                     })
                 })
                 .collect(),
             hypervisor: declaration.hypervisor(host).map(|hypervisor| Hypervisor {
                 users: hypervisor.users().to_vec(),
             }),
-            inputs: host
-                .inputs()
-                .iter()
-                .map(|(name, pin)| (name.clone(), FlakeRef::from(pin)))
-                .collect(),
             process: Process {
                 users: host.users().to_vec(),
                 files: secrets,
@@ -116,21 +125,18 @@ impl Configuration {
     }
 
     /// Returns the base system's configuration: no host, on `platform`, from `declaration`'s
-    /// pins and release.
+    /// release.
     pub(crate) fn base(declaration: &Declaration, platform: Platform) -> Self {
         Configuration {
             name: None,
             platform,
-            nixpkgs: FlakeRef::from(declaration.nixpkgs()),
-            nix_darwin: declaration.nix_darwin().map(FlakeRef::from),
             state_version: declaration.state_version().to_owned(),
             modules: Vec::new(),
-            packages: BTreeSet::new(),
             emulated_systems: BTreeSet::new(),
+            shares: None,
             files: Vec::new(),
             guests: Vec::new(),
             hypervisor: None,
-            inputs: BTreeMap::new(),
             process: Process::default(),
         }
     }
@@ -149,7 +155,7 @@ mod tests {
     use std::fs;
     use std::path::{Path, PathBuf};
 
-    use lock::{Manifest, Pin, Secret, Update};
+    use lock::{Manifest, Secret};
 
     use super::*;
     use crate::cluster::tests::{fixture_declaration, known_root};
@@ -168,10 +174,7 @@ mod tests {
 
     /// The cluster test's secrets and their plaintexts, as its first checkpoint seals them.
     const SECRETS: [(&str, &[u8]); 2] = [
-        (
-            "settings/reader/root/etc/reader/greeting.secret",
-            b"first\n",
-        ),
+        ("settings/reader/home/greeting.secret", b"first\n"),
         ("users/tester/home/.token.secret", b"a token for tester"),
     ];
 
@@ -208,9 +211,18 @@ mod tests {
 
     // Each host of lock's fixture cluster, of both classes, renders its committed configuration,
     // and so does the base system.
-    #[tokio::test]
-    async fn configuration_is_the_known_answer() {
-        let declaration = fixture_declaration().await;
+    #[test]
+    fn guests_disk_is_below_its_directory() {
+        let dev: Name = "dev".parse().expect("a name");
+        assert_eq!(
+            disk(&dev),
+            Path::new("/var/lib/belmont/guests/dev/disk.raw")
+        );
+    }
+
+    #[test]
+    fn configuration_is_the_known_answer() {
+        let declaration = fixture_declaration();
         for host in declaration.hosts() {
             known(
                 &here(),
@@ -230,8 +242,8 @@ mod tests {
     // the images `belmont build` stamps in the test, so the test's `belmont` finds them built.
     // The committed secrets are what `belmont secret` seals of the test's plaintexts under that
     // root; `BLESS=1` seals them again.
-    #[tokio::test]
-    async fn cluster_tests_configuration_is_the_known_answer() {
+    #[test]
+    fn cluster_tests_configuration_is_the_known_answer() {
         let infra = cluster_test().join("infra");
         if std::env::var_os("BLESS").is_some() {
             for (secret, plaintext) in SECRETS {
@@ -245,13 +257,7 @@ mod tests {
         copy(&infra, dir.path());
         let declaration = Manifest::open(dir.path().join("clusters/test"))
             .expect("the cluster test's declaration")
-            .lock(&known_root(), &Update::default(), async |_, reference| {
-                Ok::<_, lock::Error>(Pin {
-                    reference: reference.clone(),
-                    locked: reference.clone(),
-                })
-            })
-            .await
+            .lock(&known_root())
             .expect("the cluster test's declaration");
         let renderings = cluster_test().join("configuration");
         for host in declaration.hosts() {

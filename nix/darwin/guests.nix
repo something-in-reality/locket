@@ -1,9 +1,10 @@
 # The guests a darwin host runs, each a NixOS host of the cluster in a virtual machine of vfkit.
 #
 # Each guest gets the root launchd daemon `belmont-guest-<name>`, which launchd starts once the
-# guest's disk exists and starts again whenever vfkit exits. The guest's directory is
-# /var/lib/belmont/guests/<name>, below the host process's state directory: `disk.raw`, the image
-# `belmont build <guest>` writes, which `belmont apply` places there; `efi-variables`, the
+# guest's disk exists and starts again whenever vfkit exits. The guest's directory holds `image`,
+# the disk the configuration names, which `belmont build <guest>` writes; activation creates the
+# directory, root's and the group `admin`'s, mode 0770, and the two above it, mode 0711, so an
+# administrator's `belmont build` writes the disk without root; `efi-variables`, the
 # firmware's variables, created anew at each start, since the disk alone decides what boots; and
 # `console.log`, the guest's console. Before vfkit starts, the disk grows to the guest's declared
 # size, and systemd-repart grows the pool into it on the guest's next boot. The machine has every
@@ -32,8 +33,8 @@ let
   daemon =
     guest:
     let
-      directory = "/var/lib/belmont/guests/${guest.name}";
-      disk = "${directory}/disk.raw";
+      directory = dirOf guest.image;
+      disk = guest.image;
     in
     lib.nameValuePair "belmont-guest-${guest.name}" {
       script = ''
@@ -82,6 +83,14 @@ in
             type = lib.types.ints.positive;
             description = "The size of the guest's disk in bytes.";
           };
+          image = lib.mkOption {
+            type = lib.types.str;
+            description = "The path of the disk the guest boots from, which `belmont build` writes.";
+          };
+          shares = lib.mkOption {
+            type = lib.types.listOf lib.types.str;
+            description = "The folders below each user's home the guest shares.";
+          };
         };
       }
     );
@@ -91,5 +100,21 @@ in
 
   config = lib.mkIf cfg.enable {
     launchd.daemons = lib.listToAttrs (map daemon cfg.guests);
+
+    system.activationScripts.extraActivation.text = lib.concatMapStrings (
+      guest:
+      let
+        directory = dirOf guest.image;
+      in
+      ''
+        install -d -m 0711 -o root -g wheel ${
+          lib.escapeShellArgs [
+            (dirOf (dirOf directory))
+            (dirOf directory)
+          ]
+        }
+        install -d -m 0770 -o root -g admin ${lib.escapeShellArg directory}
+      ''
+    ) cfg.guests;
   };
 }

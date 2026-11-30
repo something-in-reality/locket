@@ -22,13 +22,11 @@ pub(crate) struct Cluster {
 }
 
 impl Cluster {
-    /// Reads the root seed and opens the declaration `settings` names, resolving what
-    /// `cluster.lock` lacks, then binds as [`Cluster::new`] binds.
+    /// Reads the root seed and opens the declaration `settings` names, then binds as
+    /// [`Cluster::new`] binds.
     pub(crate) async fn open(settings: &Settings) -> Result<Cluster> {
         let root = settings.root()?;
-        let declaration = settings
-            .declaration(&root, &lock::Update::default())
-            .await?;
+        let declaration = settings.declaration(&root)?;
         Cluster::new(declaration, &root).await
     }
 

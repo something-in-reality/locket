@@ -1,10 +1,10 @@
 # The crate's fixture cluster, in the shape of a laptop with its development guest, exercising the
 # grammar end to end: a darwin host holding the log, an object store and a builder of its own
-# platform, importing a feature that states a flake input, a feature group the NixOS hosts import,
-# a settings import with a root-owned file and a user of its own; a NixOS guest of it, building
-# its own platform, with a feature group holding a fragment, an empty fragment naming a package
-# and a leaf subtree with a home file, a settings import carrying a root-owned sealed file, and a
-# user with a home tree and a sealed file of their own; a host of another architecture holding an
+# platform, importing a program that states a flake input, a program group the NixOS hosts
+# import, a setting with a home file and a user of its own; a NixOS guest of it, building its own
+# platform and sharing two folders of its hypervisor's users' homes, with a program group holding
+# fragments and a leaf subtree with a home file, a setting carrying a sealed home file, and a user
+# with a home tree and a sealed file of their own; a host of another architecture holding an
 # object store and a builder; and a host holding no role, built by the guest. tests/lock.rs holds
 # cluster.lock and the secrets to be what authoring writes from this tree under the known-answer
 # root (BLESS=1 re-authors them).
@@ -20,32 +20,27 @@ log     = "laptop"
 object  = ["laptop", "local-server"]
 builder = ["laptop", "dev-3", "local-server"]
 
-[nixos.hosts]
-dev-3 = {
-  architecture = "aarch64",
-  hypervisor   = "laptop",
-  memory       = "12GiB",
-  disk         = "64GiB",
-  features     = ["base", "shell"],
-  settings     = ["tuning"],
-  users        = ["dyl"],
-}
-dev-5 = {
-  architecture = "aarch64",
-  features     = ["base"],
-}
-local-server = {
-  architecture = "x86_64",
-  features     = ["base"],
-  settings     = ["tuning"],
-  users        = ["dyl"],
-}
+[hosts.laptop]
+system   = "aarch64-darwin"
+programs = ["alt", "shell"]
+settings = ["macbook-pro"]
+users    = ["sam"]
 
+[hosts.dev-3]
+hypervisor = "laptop"
+memory     = "12GiB"
+disk       = "64GiB"
+shares     = ["code", ".config/belmont"]
+programs   = ["base", "shell"]
+settings   = ["tuning"]
+users      = ["dyl"]
 
-[darwin.hosts]
-laptop = {
-  architecture = "aarch64",
-  features     = ["alt", "shell"],
-  settings     = ["macbook-pro"],
-  users        = ["sam"],
-}
+[hosts.dev-5]
+system   = "aarch64-linux"
+programs = ["base"]
+
+[hosts.local-server]
+system   = "x86_64-linux"
+programs = ["base"]
+settings = ["tuning"]
+users    = ["dyl"]

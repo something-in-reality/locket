@@ -36,7 +36,7 @@ feature that cannot be given one waits.
 1. The infra directory declares a cluster: its hosts, the modules each imports, its managed
    files, its secrets and its roles.
 2. One root seed derives every key: the cluster's and each host's.
-3. `belmont apply` resolves the pins, derives every id, seals each secret to the hosts that read
+3. `belmont apply` locks the cluster's flake, derives every id, seals each secret to the hosts that read
    it, evaluates every host to its derivation, and prints which hosts change. It appends a
    `Declaration` naming the cluster's topology and each host's derivation, provides each
    derivation's closure until an object host holds it, makes the provider changes its hosts
@@ -125,7 +125,7 @@ once, where it is written.
   home relay is then known, so an endpoint's address is its id and the relay's URL, and the preset
   resolves every id to it with no lookup service. Two endpoints meet through the relay, exchange
   their addresses and move to a direct path, as with n0's.
-- The relay is pinned as the log's host is. The first resolution writes it into `cluster.lock`;
+- The relay is pinned as the log's host is. The first lock writes it into `cluster.lock`;
   `belmont` binds with the pinned relay and each credential holds it, since a host reaches the
   relay before it reads the log. A declaration that names another relay, adds one or removes
   one is refused by name, as a moved log is: every imaged host holds the pinned one, and moving
@@ -139,13 +139,13 @@ once, where it is written.
 
 ## The declaration
 
-- `cluster.toml` is the declaration; `cluster.lock` holds resolutions only: each pin, the
-  cluster's id, which holds the file to its root seed, and the id of the log's host and the
-  cluster's relay, which the first resolution pins. A host's id is derived from the seed
-  wherever it is read. `lock::Manifest::lock` reads both, writes `cluster.lock` when its resolutions changed, and
-  returns one typed value, `lock::Declaration`, as Cargo reads and writes `Cargo.toml` and
-  `Cargo.lock`. Every verb opens its declaration through it. Rust reads the declaration and walks
-  the tree; nix parses neither.
+- `cluster.toml` is the declaration. `cluster.lock` holds the identity the declaration is
+  pinned to: the cluster's id, which holds the file to its root seed, and the id of the log's
+  host and the cluster's relay, which the first lock pins and which every imaged host's
+  credential holds. A host's id is derived from the seed wherever it is read.
+  `lock::Manifest::lock` reads both, writes `cluster.lock` when it changed, and returns one typed
+  value, `lock::Declaration`. Every verb opens its declaration through it. Rust reads the
+  declaration and walks the tree; nix parses neither.
 
 ```toml
 [cluster]
@@ -160,51 +160,57 @@ log     = "laptop"
 object  = ["laptop"]
 builder = ["laptop", "dev"]
 
-[darwin.hosts.laptop]
-architecture = "aarch64"
-features     = ["shell"]
-users        = ["dyl"]
+[hosts.laptop]
+system   = "aarch64-darwin"
+programs = ["shell", "dev", "apps"]
+settings = ["base", "macos", "laptop"]
+users    = ["dyl"]
 
-[nixos.hosts.dev]
-architecture = "aarch64"
-hypervisor   = "laptop"
-memory       = "12GiB"
-disk         = "64GiB"
-features     = ["shell"]
-users        = ["dyl"]
+[hosts.dev]
+hypervisor = "laptop"
+memory     = "12GiB"
+disk       = "64GiB"
+shares     = ["code", "notes", ".config/belmont"]
+programs   = ["shell", "dev"]
+settings   = ["base"]
+users      = ["dyl"]
 ```
 
-- A host is declared under its class, the module system's name for the modules a system
-  evaluates: `[nixos.hosts.<name>]` or `[darwin.hosts.<name>]`, with the same keys, and one name
-  in one class. A darwin host is a Mac that nix-darwin configures. Every host, of either class,
-  is a host of the cluster: it has an id and a credential, holds roles, is named by the
+- A host is `[hosts.<name>]`. Its `system` is its platform, in nix's spelling and values, and
+  the platform decides its class, the module system's name for the modules a system evaluates:
+  `nixos` on Linux, `darwin` on Darwin, a Mac that nix-darwin configures. Every host, of either
+  class, is a host of the cluster: it has an id and a credential, holds roles, is named by the
   topology, and has a `Build` in the `Declaration`. `lock::Declaration` holds each as one
   `lock::Host`, whose `lock::Class` is the one place the classes differ: how the system is
-  composed and activated, where a user's home is, and the groups that own a managed file.
-- A NixOS host that states `hypervisor`, `memory` and `disk`, all three, is a guest: a virtual
-  machine on that host, another host of the cluster of its architecture, with that memory, that
-  disk and every core of its hypervisor. A size is written as `bytesize` reads one, in binary
-  units: `12GiB`. The hypervisor's configuration names each of its guests with its
-  memory and disk, which the composition turns into the service that runs it. A host has one
-  machine: an instance and a hypervisor are not stated together. A guest's configuration names
-  its hypervisor's users, whose homes it mounts.
+  composed and activated, where a user's home is, and the group that owns a managed file.
+- `programs` and `settings` name directories at the top level of `programs/` and `settings/`,
+  which one walk reads alike; `users` names directories of `users/`. A directory whose only
+  fragment is `default.nix` is imported as itself; any other imports each fragment and walks
+  each subdirectory. A module states the packages it installs; no file or directory name installs
+  one. A `home/` directory at any depth of an import holds files that land below the home of each
+  user the host declares, and below its own user's for a `users/` import.
+- A host that states `hypervisor`, `memory` and `disk`, all three, is a guest: a NixOS virtual
+  machine on that host, a darwin host of the cluster, with that memory, that disk and every core
+  of its hypervisor. A guest states no `system`: it runs its hypervisor's architecture on Linux.
+  A size is written as `bytesize` reads one, in binary units: `12GiB`. `shares` names folders
+  below the home of each of the hypervisor's users, a path that may be nested or hidden, which the
+  guest mounts at the same path; an absolute path, `..` and an empty entry are refused. The
+  hypervisor's configuration names each of its guests with its memory, disk, shares and the
+  path of its disk, which the composition turns into the service that runs it, and the guest's
+  configuration names its shares and its hypervisor's users. A host has one machine: an instance
+  and a hypervisor are not stated together.
 - On a darwin hypervisor each guest is a root launchd daemon running vfkit, which launchd starts
-  once the guest's disk exists, `/var/lib/belmont/guests/<name>/disk.raw`, the image
-  `belmont build <guest>` writes. The machine boots the disk through EFI, whose variables are
-  created anew at each start, since the disk alone decides what boots; it has every core, the
-  declared memory, Apple's NAT with a MAC derived from the guest's name, its console in
-  `console.log` beside the disk, and each of the hypervisor's users' homes over virtio-fs under
-  a tag that is the user's name, which the guest mounts at the same path, `/Users/<name>`. Before
-  vfkit starts, the disk grows to the declared size, and the guest's next boot grows the pool
-  into it.
-- `belmont apply`, run on the hypervisor, writes each guest's disk that is missing, before it
-  appends: it creates the guest's directory, writes the image to a temporary file there and
-  renames it to `disk.raw`, so the daemon starts on a whole disk. It knows the hypervisor by the
-  first label of the machine's host name, which the composition sets to the host's name. It never
-  replaces a disk: `--replace <guest>` deletes it and writes it again, and the guest runs from the
-  new disk at its next start. `/var/lib/belmont/guests` is root's and the group `admin`'s, mode
-  0770, so an administrator writes a disk without root; the composition and the daemon assume no
-  owner for a guest's directory or disk.
+  once the guest's disk exists, `/var/lib/belmont/guests/<name>/disk.raw`, a path `build` defines
+  and the hypervisor's configuration carries. The machine boots the disk through EFI, whose
+  variables are created anew at each start, since the disk alone decides what boots; it has every
+  core, the declared memory, Apple's NAT with a MAC derived from the guest's name, its console in
+  `console.log` beside the disk, and each share over virtio-fs. Before vfkit starts, the disk
+  grows to the declared size, and the guest's next boot grows the pool into it.
+- A guest's disk is its enrolment: `belmont build <guest>`, run on the hypervisor, writes the
+  guest's image to a temporary file in the guest's directory and renames it to `disk.raw`, so the
+  daemon starts on a whole disk, and refuses when a disk is there. The hypervisor's activation
+  creates the guest's directory, root's and the group `admin`'s, mode 0770, so an administrator
+  writes a disk without root. `apply` writes no disk.
 
 - A role held by one host is a string, and a role held by several is a list, so the file states
   each role's cardinality and the types hold it: `log` names one host, `object` names a set, and
@@ -213,31 +219,27 @@ users        = ["dyl"]
   through: a role and a topic's writers name hosts of the topology, and a build is of a host of
   the topology by a builder its roles name. A role names a host of either class.
 - `[cluster] nixpkgs` is the flake reference of the nixpkgs every host builds from, and
-  `[cluster] nix-darwin` that of the nix-darwin that composes the darwin hosts, pinned alike. A
-  declaration with a darwin host names nix-darwin, and its release follows nixpkgs', which
-  nix-darwin checks.
+  `[cluster] nix-darwin` that of the nix-darwin that composes the darwin hosts. A declaration
+  with a darwin host names nix-darwin.
 - A fragment states the flake inputs its modules read beside its modules,
-  `inputs.<name> = "<flake reference>";`, and its modules receive `inputs.<name>`, the outputs of
-  that flake evaluated from its pin. Every input is a pin of `cluster.lock` by its name:
-  `nixpkgs`, `nix-darwin` and `belmont` by their keys in `[cluster]`, and each input a fragment
-  the hosts import states. `Manifest::lock` reads the fragments' inputs with one evaluation of
-  nix over the infra directory on disk before it resolves a pin, since a fragment's reference is
-  a nix value; a host's configuration holds the pins of the inputs its own fragments state. One
-  name holds one reference across the declaration, and a second is refused, naming both files.
-  An input no fragment the hosts import states any longer has no pin.
-- `[cluster] relay` is optional: the URL of the relay the cluster's endpoints use, in place of
-  n0's. `cluster.lock` pins it, or its absence, with the log's host.
-- A pin is a flake reference resolved to a revision and a NAR hash. Every verb that reads the
-  declaration resolves what `cluster.lock` lacks and writes it, as Cargo writes `Cargo.lock`,
-  and keeps every pin the file holds of an input of the same reference. `belmont apply --update`
-  resolves them all again, and `belmont apply --update <name>` only the inputs it names. Two
-  evaluations of an unchanged directory by one belmont give the same systems.
-- The belmont pin is separate: `apply` sets it to the commit of the `belmont` that runs, fetched
-  from where `[cluster] belmont` names; `--update` leaves it alone and refuses it as a name. The
-  `belmont` every system carries is therefore built from the belmont that parsed, resolved and
-  evaluated its declaration, and a cluster moves to a newer belmont when a newer `belmont` applies
-  it. A `belmont` built from a tree without a commit pins its source's store path. `belmont build`
-  refuses when its own pin is not the lock's.
+  `inputs.<name> = "<flake reference>";`, and its modules receive `inputs.<name>`. One name holds
+  one reference across the declaration, and a second is refused, naming both files.
+- The cluster's inputs are a flake. `lock::Manifest::flake` derives `flake.nix` beside
+  `cluster.toml`, holding inputs alone: `nixpkgs`, `nix-darwin`, `belmont`, and each input a
+  fragment the hosts import states, which one evaluation of nix over the infra directory on disk
+  reads. Every input's own input of the name of a cluster input follows the cluster's: each
+  cluster input follows those before it, and each fragment's input follows all three. nix
+  locks it into `flake.lock` beside it, keeping every input the lock holds; `belmont apply
+  --update` is `nix flake update`, and `belmont apply --update <name>` locks the inputs it
+  names. An input no fragment states any longer leaves `flake.nix`, and nix drops it from
+  `flake.lock`. The files are written where nixd, `nix repl` and `nix flake` read them as any
+  flake, and both reach the store with the infra directory. Two evaluations of an unchanged
+  directory by one belmont give the same systems.
+- The cluster's `belmont` is the `belmont` that runs: `flake.nix` names it by its own locked
+  reference, `[cluster] belmont` at its commit, or its source's store path when it was built from
+  a tree without one. The `belmont` every system carries is therefore built from the belmont
+  that evaluated its declaration, and a cluster moves to a newer belmont when a newer `belmont`
+  applies it. `apply` and `build` derive and lock the flake; the other verbs read neither.
 - A host's system is built by the first builder whose own platform is the host's. A NixOS host's
   is built, when there is none, by the first NixOS builder under emulation; a darwin host's by a
   builder of its own platform alone, and a darwin builder emulates nothing. The assignment is a
@@ -287,7 +289,7 @@ users        = ["dyl"]
 - The chain is typed: `lock::Declaration` → `Cluster` → `Derivation<T>` → `System` or `Image`,
   each value made only by the step before it. A `System` is a host's of either class.
   - `build::Cluster::new` adds the infra directory the declaration was read with to the nix
-    store, and names belmont by the declaration's pin. `belmont apply` and `belmont build`
+    store, with the cluster's `flake.nix` and `flake.lock`. `belmont apply` and `belmont build`
     evaluate through it alike.
   - `Cluster` evaluates `system(host)`, of either class, and of a NixOS host `image(host)` and
     `base_image(platform)`, into a `nix::Derivation<T>`, whose `out_path` identifies the output
@@ -308,18 +310,18 @@ users        = ["dyl"]
   derivation from its closure and builds it, as `nixos-rebuild --build-host` does. The
   `Declaration` record is the one contract between the belmont that applies and the belmonts
   that run.
-- The flake exports the composition as `lib.compose host infra`. Every evaluation goes through
-  one constant expression. It reads infra one file at a time, so a change outside what a host
+- The flake exports the composition as `lib.compose host infra inputs`. Every evaluation goes
+  through one constant expression, which reads the cluster's flake from the infra directory in the
+  store with `builtins.getFlake` and applies its `belmont`'s `lib.compose` to its locked inputs. It reads infra one file at a time, so a change outside what a host
   imports leaves the host's store path unchanged. Evaluation is pure and refuses
   import-from-derivation.
 - The host's platform decides its class, and each class has its evaluator: nixpkgs'
   `nixos/lib/eval-config.nix` for a Linux platform, and nix-darwin's `eval-config.nix` for a
   Darwin platform, given what nix-darwin's own flake states of a system evaluated from pinned
-  sources. A fragment of infra holds three modules, `system`, `nixos` and `darwin`, and its
-  `inputs`; a host imports `system` and its class's, each evaluated with `inputs` in its
-  arguments, `builtins.getFlake` of each locked reference the host's configuration holds. The
-  name, the platform, the package set, belmont's overlay and the packages are the same options in
-  both classes.
+  sources. A fragment of infra holds three modules, `generic`, `nixos` and `darwin`, as
+  flake-parts names a module's classes, and its `inputs`; a host imports `generic` and its
+  class's, each evaluated with the cluster's locked inputs as `inputs` in its arguments. The
+  name, the platform, the package set and belmont's overlay are the same options in both classes.
 - A darwin host's users are accounts the Mac has, and the composition states each one's home.
   Its managed files, and its process's secrets, are placed by
   `system.activationScripts.postActivation`, the hook nix-darwin's activation runs for a
@@ -333,17 +335,18 @@ users        = ["dyl"]
 - `belmont build <host>` of a darwin host is its enrolment. It builds the system through the
   local nix daemon, links it at `./<host>` as a garbage collector root, writes the host's
   credential to `./<host>.credential` with mode 0600, and prints one root command,
-  `sudo -H sh -c '…'`, that installs the credential at `/etc/belmont/credential`, creates
-  `/var/lib/belmont` (mode 0711) and its `guests` directory, runs the system's `activate`, and
-  sets the system profile with `nix-env --set` once the activation succeeds, in the order of the
-  host process's switch. belmont runs none of it and holds no privilege on the Mac; from then on
-  the host process converges the Mac.
+  `sudo -H sh -c '…'`, that installs the credential at `/etc/belmont/credential`, sets the system
+  profile with `nix-env --set`, and runs the system's `activate`, in `darwin-rebuild switch`'s
+  order. The activation creates the directories the host process and its guests need. belmont
+  runs none of it and holds no privilege on the Mac; from then on the host process converges the
+  Mac.
 - Rust resolves one configuration per host of either class, `build::Configuration`, and passes
   it as TOML on standard input, which `lib.compose` reads with `builtins.fromTOML`: the host's
-  name, platform, nixpkgs and nix-darwin pins and state version, its modules, packages and
-  emulated systems, the managed files that link to the store, its guests, its hypervisor's
-  users, the pins of the inputs its fragments state, and its `process` table. Nix derives
-  nothing. The base system is the composition of a configuration without a host.
+  name, platform and state version, its modules and emulated systems, the managed files that
+  link to the store, its guests, a guest's shares and its hypervisor's users, and its `process`
+  table. Nix derives nothing. A path both Rust and nix use is defined in one and passed to the
+  other: a guest's disk is `build::disk`, which the hypervisor's configuration carries. The base
+  system is the composition of a configuration without a host.
 - The `process` table is `protocol::process::Process`, what the host's process acts on: the
   users exec runs as, the managed files that hold a secret, and the roles the host holds. Rust
   writes it, the host's module writes the table as it is into the closure as the process's
@@ -373,7 +376,7 @@ users        = ["dyl"]
   daemon and its remote builders.
 - `nix` speaks to nix in two ways. `nix::Daemon` speaks nix's worker protocol to the daemon that
   holds the store, and every store operation goes through it. The `nix` command runs evaluation
-  and resolves pins, in `belmont` alone. A host speaks only to its daemon, and its switch sets the
+  and locks the cluster's flake, in `belmont` alone. A host speaks only to its daemon, and its switch sets the
   system profile through `nix::Profile::set`, which runs `nix-env`, as `nixos-rebuild` does: of
   nix's programs a host needs `nix-env` and no other.
 
@@ -812,7 +815,7 @@ pub struct Record<T> {
   declarations of one object are refused.
 
   ```toml
-  [nixos.hosts.cloud.instance.google]
+  [hosts.cloud.instance.google]
   machine-type   = "e2-micro"
   zone           = "us-west1-b"
   boot-disk-size = 30
@@ -916,8 +919,9 @@ belmont                    each host: declared, progress, running
 belmont apply [--update [<name>...]] [--dry-run] [--delete] [--replace <host>...]
                            plan, publish, make the provider changes, and report each build
                            and switch
-belmont build <host>       enrol a host: a new machine's image, or a Mac's system and
-                           the root command that activates it
+belmont build <host>       enrol a host: a new machine's image, a guest's disk on its
+                           hypervisor, or a Mac's system and the root command that
+                           activates it
 belmont exec [[<user>@]<host> [-- <command>]]
 belmont read <topic> [--follow]
 belmont secret <path>      seal a secret from standard input
@@ -967,7 +971,7 @@ crates/object/       the blob store: blobs and hash sequences, fetched, tagged a
 crates/protocol/     the records, the topology, admission, the relay preset, the decisions, the process's configuration
 crates/provision/    provider accounts, Provision and its fold, the plan's decision, the pass; `google`, `cloudflare`, `github`, `resend`
 crates/closure/      a nix closure in the blob store, added from and installed into nix's store
-crates/lock/         the declaration, the tree walk, the inputs, resolutions, secrets
+crates/lock/         the declaration, the tree walk, the cluster's flake, cluster.lock, secrets
 crates/build/        Cluster, the host's configuration, evaluation, images and disks
 crates/exec/         the exec protocol, its client, and `server`: commands and sessions
 bin/belmont/         belmont, the one program: the verbs, and `daemon`: each host's process

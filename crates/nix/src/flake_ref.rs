@@ -1,4 +1,4 @@
-//! [`FlakeRef`]: the text nix resolves an input from, and the resolution that locks one.
+//! [`FlakeRef`]: the text nix resolves an input from, and the locking of a flake's inputs.
 
 use std::fmt;
 
@@ -7,7 +7,6 @@ use serde_with::SerializeDisplay;
 
 use crate::command::{nix, run};
 use crate::error::Result;
-use crate::metadata::Metadata;
 use crate::tree::Tree;
 
 /// A flake reference: the text nix resolves an input from, as `github:NixOS/nixpkgs/nixos-unstable`.
@@ -18,20 +17,39 @@ use crate::tree::Tree;
 pub struct FlakeRef(String);
 
 impl FlakeRef {
-    /// Resolves the reference with `nix flake metadata`, which fetches its tree into the store, and
-    /// returns the tree and the reference nix locks it to.
+    /// Locks each input of the flake the reference names that its `flake.lock` lacks or holds
+    /// of another reference, and writes `flake.lock` beside its `flake.nix`, with
+    /// `nix flake lock`. An input the lock holds is kept.
     ///
     /// # Errors
     ///
-    /// [`Error::Io`](crate::Error::Io) and [`Error::Exit`](crate::Error::Exit) when nix fails, and
-    /// [`Error::Json`](crate::Error::Json) when it answers in another shape.
-    pub async fn metadata(&self) -> Result<Metadata> {
-        run(
-            nix().args(["flake", "metadata", "--json"]).arg(&self.0),
-            &[],
-        )
-        .await?
-        .json()
+    /// [`Error::Io`](crate::Error::Io) and [`Error::Exit`](crate::Error::Exit) when nix fails.
+    pub async fn lock(&self) -> Result<()> {
+        run(nix().args(["flake", "lock"]).arg(&self.0), &[]).await?;
+        Ok(())
+    }
+
+    /// Locks again the inputs `inputs` of the flake the reference names, or every input when
+    /// `inputs` is empty, and writes `flake.lock`, with `nix flake update`.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Io`](crate::Error::Io) and [`Error::Exit`](crate::Error::Exit) when nix fails,
+    /// as it does for a name that is none of the flake's inputs.
+    pub async fn update(&self, inputs: impl IntoIterator<Item = impl fmt::Display>) -> Result<()> {
+        let mut command = nix();
+        command.args(["flake", "update", "--flake", &self.0]);
+        command.args(inputs.into_iter().map(|input| input.to_string()));
+        run(&mut command, &[]).await?;
+        Ok(())
+    }
+
+    /// Returns the reference to the flake in the subdirectory `dir` of the tree this reference
+    /// names, as nix's `dir` attribute states it.
+    #[must_use]
+    pub fn dir(&self, dir: &str) -> Self {
+        let separator = if self.0.contains('?') { '&' } else { '?' };
+        FlakeRef(format!("{}{separator}dir={dir}", self.0))
     }
 }
 
@@ -55,5 +73,24 @@ impl From<&Tree> for FlakeRef {
 impl fmt::Display for FlakeRef {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&self.0)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dir_is_an_attribute_of_the_reference() {
+        let tree = FlakeRef::from(String::from("path:/nix/store/x-source?narHash=sha256-A="));
+        assert_eq!(
+            tree.dir("clusters/dev").to_string(),
+            "path:/nix/store/x-source?narHash=sha256-A=&dir=clusters/dev"
+        );
+        let bare = FlakeRef::from(String::from("path:/infra"));
+        assert_eq!(
+            bare.dir("clusters/dev").to_string(),
+            "path:/infra?dir=clusters/dev"
+        );
     }
 }

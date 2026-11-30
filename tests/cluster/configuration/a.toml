@@ -1,14 +1,10 @@
 name = "a"
 platform = "x86_64-linux"
-nixpkgs = "github:NixOS/nixpkgs/nixos-unstable"
 state-version = "26.11"
-modules = ["features/vm/hardware.nix", "settings/substituter", "users/tester"]
-packages = []
+modules = ["programs/vm/hardware.nix", "settings/substituter", "users/tester"]
 emulated-systems = []
 files = []
 guests = []
-
-[inputs]
 
 [process]
 users = ["tester"]

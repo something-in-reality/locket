@@ -1,12 +1,13 @@
-# lib.compose: a host's system from its configuration and infra's tree.
+# lib.compose: a host's system from its configuration, infra's tree and the cluster's inputs.
 #
-# The configuration is build's, read with builtins.fromTOML. Its platform is nixpkgs.hostPlatform
-# and decides the host's class, the module system's name for the modules a system evaluates: a
-# Linux platform composes a NixOS system through nixpkgs' eval-config.nix, and a Darwin platform a
-# darwin system through nix-darwin's. For both classes its name is the hostname; its nixpkgs pin
-# is the package set the system builds from; its modules are imported from infra, each given
-# `inputs`, the outputs of each flake its fragments state, evaluated from its pin; and its packages
-# are installed. belmont's own packages are this flake's. Its `process` table is services.belmont's,
+# The configuration is build's, read with builtins.fromTOML. The inputs are the cluster's flake's,
+# locked: `nixpkgs`, `nix-darwin` when the cluster has a darwin host, `belmont`, and each input a
+# fragment states. Its platform is nixpkgs.hostPlatform and decides the host's class, the module
+# system's name for the modules a system evaluates: a Linux platform composes a NixOS system
+# through nixpkgs' eval-config.nix, and a Darwin platform a darwin system through nix-darwin's. For
+# both classes its name is the hostname; `nixpkgs` is the package set the system builds from; and
+# its modules are imported from infra, each given `inputs`. belmont's own packages are this
+# flake's. Its `process` table is services.belmont's,
 # what the host's process reads, and each of its managed files, and each of the process's files,
 # a secret, is a link to its store copy or to its opened secret. Every closure holds the host
 # process of the belmont that evaluated it.
@@ -15,7 +16,7 @@
 # managed files become tmpfiles rules; its emulated systems run under binfmt; the process's users
 # become normal users; and a guest mounts the homes its hypervisor shares.
 #
-# A darwin host's nix-darwin pin is the nix-darwin that evaluates it, as nix-darwin's flake calls
+# A darwin host's `nix-darwin` is the nix-darwin that evaluates it, as nix-darwin's flake calls
 # its eval-config.nix; its process's users are accounts of the Mac with their homes below /Users;
 # its managed files are placed by nix-darwin's activation; and its guests run under
 # services.belmont. Its system.stateVersion is infra's.
@@ -23,16 +24,12 @@
 # TOML has no null, so the base system's configuration omits its name. Infra is read one file at
 # a time, so the system changes only with the files its configuration names.
 { self }:
-host: infra:
+host: infra: inputs:
 let
-  nixpkgs = builtins.fetchTree host.nixpkgs;
+  inherit (inputs) nixpkgs;
   lib = import "${nixpkgs}/lib";
   name = host.name or null;
   class = if (lib.systems.elaborate host.platform).isDarwin then "darwin" else "nixos";
-
-  # Each input the host's fragments state, by name: the flake's outputs, evaluated from its locked
-  # reference as nix evaluates a locked flake, lazily and purely.
-  inputs = builtins.mapAttrs (_: builtins.getFlake) host.inputs;
 
   # One file or directory of infra, alone in the store. The name is constant, since a store name
   # refuses the leading period a managed file's name may carry.
@@ -43,38 +40,33 @@ let
       name = "source";
     };
 
-  # The module at `path` of infra. A fragment holds three modules, `system` for every class,
-  # `nixos` for NixOS hosts and `darwin` for darwin hosts, and its `inputs`, which belmont reads
-  # and pins. The host's class imports `system` and its own; any other key is refused by name.
+  # The module at `path` of infra. A fragment holds three modules, `generic` for every class,
+  # `nixos` for NixOS hosts and `darwin` for darwin hosts, and its `inputs`, which belmont writes
+  # into the cluster's flake. The host's class imports `generic` and its own; any other key is
+  # refused by name.
   module =
     path:
     let
       fragment = import (source path);
-      others = lib.subtractLists [ "system" "nixos" "darwin" "inputs" ] (lib.attrNames fragment);
+      others = lib.subtractLists [ "generic" "nixos" "darwin" "inputs" ] (lib.attrNames fragment);
     in
     if others != [ ] then
-      throw "infra's `${path}` states ${lib.concatStringsSep ", " others} beside its modules `system`, `nixos` and `darwin` and its `inputs`"
+      throw "infra's `${path}` states ${lib.concatStringsSep ", " others} beside its modules `generic`, `nixos` and `darwin` and its `inputs`"
     else
       {
         _file = path;
         imports = [
-          (fragment.system or { })
+          (fragment.generic or { })
           (fragment.${class} or { })
         ];
       };
 
   # The configuration's fields that are the same options in both classes.
-  options =
-    { pkgs, ... }:
-    {
-      nixpkgs.hostPlatform = host.platform;
-      nixpkgs.overlays = [ self.overlays.default ];
-      networking.hostName = lib.mkIf (name != null) name;
-      environment.systemPackages = map (
-        package:
-        pkgs.${package} or (throw "infra names the package `${package}`, which nixpkgs does not define")
-      ) host.packages;
-    };
+  options = {
+    nixpkgs.hostPlatform = host.platform;
+    nixpkgs.overlays = [ self.overlays.default ];
+    networking.hostName = lib.mkIf (name != null) name;
+  };
 
   # What a managed file's destination links to: its store copy, or for a secret, the secret the
   # host's process opens at the destination below the link `secrets`.
@@ -161,7 +153,7 @@ let
 
     darwin =
       let
-        nix-darwin = builtins.fetchTree host.nix-darwin;
+        inherit (inputs) nix-darwin;
       in
       import "${nix-darwin}/eval-config.nix" {
         inherit lib;

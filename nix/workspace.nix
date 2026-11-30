@@ -53,14 +53,6 @@
           }
         );
 
-      # The flake input `name`, as a pin a host's configuration holds.
-      pin = owner: name: {
-        type = "github";
-        inherit owner;
-        repo = name;
-        inherit (inputs.${name}) rev narHash;
-      };
-
       # belmont's own pin without a revision: its source's store path and NAR hash.
       source = {
         BELMONT_SOURCE = self.outPath;
@@ -179,28 +171,22 @@
           }
         );
         # The base system of this platform, composed over the test cluster's infra from the
-        # configuration build renders of it, with this flake's nixpkgs as its pin.
+        # configuration build renders of it, with this flake's nixpkgs as the cluster's.
         base =
           (self.lib.compose (
-            lib.importTOML ../tests/cluster/configuration/base.toml
-            // {
-              platform = system;
-              nixpkgs = pin "NixOS" "nixpkgs";
-            }
-          ) ../tests/cluster/infra).config.system.build.toplevel;
+            lib.importTOML ../tests/cluster/configuration/base.toml // { platform = system; }
+          ) ../tests/cluster/infra { inherit (inputs) nixpkgs; }).config.system.build.toplevel;
       }
       // lib.optionalAttrs pkgs.stdenv.hostPlatform.isDarwin {
         # The darwin host of lock's fixture cluster on this platform, composed from the
-        # configuration build renders of it, with this flake's inputs as its pins.
+        # configuration build renders of it, with this flake's nixpkgs and nix-darwin as the
+        # cluster's.
         darwin =
-          (self.lib.compose (
-            lib.importTOML ../crates/build/tests/configuration/laptop.toml
-            // {
-              platform = system;
-              nixpkgs = pin "NixOS" "nixpkgs";
-              nix-darwin = pin "nix-darwin" "nix-darwin";
-            }
-          ) ../crates/lock/tests/fixture).config.system.build.toplevel;
+          (self.lib.compose
+            (lib.importTOML ../crates/build/tests/configuration/laptop.toml // { platform = system; })
+            ../crates/lock/tests/fixture
+            { inherit (inputs) nixpkgs nix-darwin; }
+          ).config.system.build.toplevel;
       };
 
       treefmt = {

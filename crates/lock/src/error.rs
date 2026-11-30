@@ -1,5 +1,5 @@
-//! The crate's error: a declaration that breaks its grammar or its relations, resolutions that
-//! refuse it, and the failures of the tools underneath.
+//! The crate's error: a declaration that breaks its grammar or its relations, a `cluster.lock`
+//! that refuses it, and the failures of the tools underneath.
 
 use std::path::PathBuf;
 
@@ -39,7 +39,6 @@ pub enum Error {
     },
     /// The declaration or its tree states what the grammar's relations forbid: a role naming an
     /// undeclared host, an import no root holds, a destination two sources claim.
-
     #[error("{0}")]
     Declared(String),
     /// The cluster declares no host of this name.
@@ -52,8 +51,8 @@ pub enum Error {
     },
     /// `cluster.lock` declares a version other than the one this crate reads.
     #[error(
-        "expected cluster.lock of version {expected}, found version {found}; remove it to resolve \
-         every pin again"
+        "expected cluster.lock of version {expected}, found version {found}; remove it to write it \
+         again"
     )]
     Version {
         /// The version the lock declares.
@@ -111,7 +110,7 @@ pub enum Error {
     /// `protocol` refused the hosts the roles name, or a managed file's path.
     #[error(transparent)]
     Topology(#[from] protocol::Error),
-    /// nix failed to resolve a pin.
+    /// nix failed to read a fragment's inputs or to lock the cluster's flake.
     #[error(transparent)]
     Nix(#[from] nix::Error),
 }

@@ -35,7 +35,7 @@ USER = "tester"
 TOKEN = "a token for tester"
 
 # The secret `b`'s unit `reader` reads, in the infra directory.
-SECRET = "settings/reader/root/etc/reader/greeting.secret"
+SECRET = "settings/reader/home/greeting.secret"
 
 # The least a direct path carries when `b` installs its first closure from `a`: more than the
 # datagrams that open and keep a path, and less than a NixOS system.
@@ -556,10 +556,11 @@ def change() -> None:
     process = pid()
     held = terminal(f"{USER}@b")
     deployer.succeed(
-        "mkdir /home/tester/infra/features/hello",
-        "touch /home/tester/infra/features/hello/default.nix",
+        "mkdir /home/tester/infra/programs/hello",
+        "echo '{ nixos = { pkgs, ... }: { environment.systemPackages = [ pkgs.hello ]; }; }'"
+        " > /home/tester/infra/programs/hello/default.nix",
     )
-    declare("b", "features", ["vm", "hello"])
+    declare("b", "programs", ["vm", "hello"])
     declared = belmont("read declaration")
     plan = belmont("apply --dry-run")
     assert lines(plan, "a unchanged", "b changes"), (
