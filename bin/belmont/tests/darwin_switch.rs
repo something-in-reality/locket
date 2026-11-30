@@ -1,7 +1,8 @@
 //! `belmont switch` on macOS against fake systems in this machine's store: each system's
 //! `activate` and the `launchctl` on the switch's `PATH` are scripts that record their calls and
 //! exit as the case needs, and the profile is a temporary one that `nix-env` sets. The test stands
-//! for the host process: it records the trial converge records. The trial's bytes are framed by hand, as its golden test frames them.
+//! for the host process: it records the trial converge records. The trial's bytes are framed by
+//! hand, as its golden test frames them.
 
 #![cfg(target_os = "macos")]
 use std::fs::OpenOptions;
@@ -15,11 +16,11 @@ const SERVICE: &str = "system/org.nixos.belmont";
 const UNCONFIRMED: &[u8] = &[0];
 const FAILED: &[u8] = &[2];
 
-/// Returns the trial of the system at `path` in `phase`: version 3, the system, the phase.
+/// Returns the trial of the system at `path` in `phase`: version 1, the system, the phase.
 fn trial(path: &Path, phase: &[u8]) -> Vec<u8> {
     let path = path.to_string_lossy();
     let length = u8::try_from(path.len()).expect("a store path under 128 bytes");
-    [&[2, length][..], path.as_bytes(), phase].concat()
+    [&[0, length][..], path.as_bytes(), phase].concat()
 }
 
 /// A temporary directory holding a profile, a state directory, the fake `launchctl` and the record
@@ -69,8 +70,9 @@ impl Host {
         self.path("profiles/system")
     }
 
-    /// Adds a system named `name` to the store, whose `activate` records its call and exits with
-    /// `code`, and returns its store path.
+    /// Adds a system named `name` to the store, whose `activate` records its call, whether the
+    /// profile names the system as it activates, and exits with `code`, and returns its store
+    /// path.
     fn system(&self, name: &str, code: u8) -> PathBuf {
         let system = self.path(&format!("systems/{name}"));
         fs_err::create_dir_all(&system).expect("a directory");
@@ -78,7 +80,10 @@ impl Host {
         script(
             &system.join("activate"),
             &format!(
-                "echo \"{name} activate\" >> {}\nexit {code}",
+                "if [ \"$(readlink -f {})\" = \"$(dirname \"$0\")\" ]; then at=profiled; \
+                 else at=unprofiled; fi\n\
+                 echo \"{name} activate $at\" >> {}\nexit {code}",
+                self.profile().display(),
                 self.path("calls").display()
             ),
         );
@@ -152,11 +157,11 @@ fn script(path: &Path, body: &str) {
     fs_err::set_permissions(path, mode).expect("an executable");
 }
 
-// A switch activates the system, sets the profile, removes its trial, and reloads the host
+// A switch sets the profile to the system, activates it, removes its trial, and reloads the host
 // process.
 #[test]
 #[ignore = "needs this machine's nix daemon to set a profile"]
-fn switch_activates_sets_the_profile_and_reloads() {
+fn switch_sets_the_profile_activates_and_reloads() {
     let (host, _) = Host::new(0);
     let new = host.system("new", 0);
     let output = host.switch(&new);
@@ -166,15 +171,15 @@ fn switch_activates_sets_the_profile_and_reloads() {
     assert_eq!(
         host.calls(),
         [
-            "new activate".to_owned(),
+            "new activate profiled".to_owned(),
             format!("launchctl kill SIGHUP {SERVICE}")
         ]
     );
 }
 
-// A failed activation records the failure in place of the trial, leaves the profile on the system
-// it named, activates that system, reloads the host process, and fails with the activation's
-// error.
+// A failed activation records the failure in place of the trial, sets the profile back to the
+// system it named before, activates that system, reloads the host process, and fails with the
+// activation's error.
 #[test]
 #[ignore = "needs this machine's nix daemon to set a profile"]
 fn failed_activation_switches_back() {
@@ -190,8 +195,8 @@ fn failed_activation_switches_back() {
     assert_eq!(
         host.calls(),
         [
-            "new activate".to_owned(),
-            "old activate".to_owned(),
+            "new activate profiled".to_owned(),
+            "old activate profiled".to_owned(),
             format!("launchctl kill SIGHUP {SERVICE}")
         ]
     );
@@ -208,7 +213,7 @@ fn stopped_host_process_is_started() {
     assert_eq!(
         host.calls(),
         [
-            "new activate".to_owned(),
+            "new activate profiled".to_owned(),
             format!("launchctl kill SIGHUP {SERVICE}"),
             format!("launchctl kickstart {SERVICE}")
         ]

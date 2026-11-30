@@ -9,33 +9,15 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
-use identity::Format as _;
-use nix::StorePath;
-use protocol::Status;
-
-/// The error of an unconfirmed trial of the version before, as a belmont up to 0.56 records it.
-const INCOMPLETE: &str = "the switch did not complete";
-
 /// A trial's phases, as its format writes them.
 const UNCONFIRMED: &[u8] = &[0];
 const CONFIRMED: &[u8] = &[1];
 
-/// Returns the trial of the system at `path` in `phase`: version 3, the system, the phase.
+/// Returns the trial of the system at `path` in `phase`: version 1, the system, the phase.
 fn trial(path: &Path, phase: &[u8]) -> Vec<u8> {
     let path = path.to_string_lossy();
     let length = u8::try_from(path.len()).expect("a store path under 128 bytes");
-    [&[2, length][..], path.as_bytes(), phase].concat()
-}
-
-/// Returns the trial of the system at `path` as the belmont before records it, unconfirmed: a
-/// failed `Status`.
-fn previous(path: &Path) -> Vec<u8> {
-    let store_path: StorePath = path.to_string_lossy().parse().expect("a store path");
-    Status::new(
-        nix::test_utils::system(store_path),
-        Err(INCOMPLETE.to_owned()),
-    )
-    .encode()
+    [&[0, length][..], path.as_bytes(), phase].concat()
 }
 
 /// A temporary directory holding a profile, a state directory, the link to the running system,
@@ -151,13 +133,7 @@ impl Host {
     /// Records the unconfirmed trial of `system`, as converge does once it started the switch,
     /// keeps its confirmation for `systemctl` to record, and runs the switch.
     fn switch(&self, system: &Path) -> Output {
-        self.switch_over(system, &trial(system, UNCONFIRMED))
-    }
-
-    /// Records `recorded` as the trial, keeps the confirmation of `system`'s trial for
-    /// `systemctl` to record, and runs the switch.
-    fn switch_over(&self, system: &Path, recorded: &[u8]) -> Output {
-        fs_err::write(self.path("state/trial"), recorded).expect("a trial");
+        fs_err::write(self.path("state/trial"), trial(system, UNCONFIRMED)).expect("a trial");
         fs_err::write(self.path("confirmation"), trial(system, CONFIRMED)).expect("a confirmation");
         self.run(system)
     }
@@ -294,45 +270,6 @@ fn removed_trial_commits_nothing() {
             "systemctl reload-or-restart belmont.service"
         ]
     );
-}
-
-// A switch over a trial of the version before, which converge records for a system that
-// carries the belmont before, is confirmed the way that belmont's process confirms it: once the
-// trial is removed, the switch commits.
-#[test]
-#[ignore = "needs this machine's nix daemon to set a profile"]
-fn trial_of_the_version_before_commits_on_its_removal() {
-    let (host, _) = Host::new(Restart::Removes);
-    let new = host.system("new", 0);
-    let output = host.switch_over(&new, &previous(&new));
-    assert!(output.status.success(), "{output:?}");
-    assert_eq!(host.profiled(), new);
-    assert_eq!(host.trial(), None);
-    assert_eq!(
-        host.calls(),
-        [
-            "new test 0 trial",
-            "systemctl reload-or-restart belmont.service",
-            "new boot 0 ",
-            "systemctl reload-or-restart belmont.service"
-        ]
-    );
-}
-
-// A trial of the version before that fails records its failure at that version, as the failed
-// `Status` the belmont before reads.
-#[test]
-#[ignore = "needs this machine's nix daemon to set a profile"]
-fn failed_trial_of_the_version_before_is_recorded_at_its_version() {
-    let (host, old) = Host::new(Restart::Starts);
-    let new = host.system("new", 1);
-    let output = host.switch_over(&new, &previous(&new));
-    assert!(!output.status.success(), "{output:?}");
-    assert_eq!(host.profiled(), old);
-    let left = Status::decode(&host.trial().expect("a trial")).expect("a status");
-    assert_eq!(left.system.to_string(), new.display().to_string());
-    let reason = left.result.expect_err("a failed switch");
-    assert!(reason.contains("switch-to-configuration"), "{reason}");
 }
 
 // A switch killed once the host process confirmed its trial commits nothing and leaves the

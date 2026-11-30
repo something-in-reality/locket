@@ -1,10 +1,7 @@
 //! [`Trial`]: the record of a switch under way, in the state directory, where a reboot keeps it.
 //!
 //! Converge records the trial once it has started the switch, the switch acts on what it reads
-//! there, and the host's process settles it. The switch runs the belmont that was running and
-//! the process that confirms may run the target's, so the trial is a format two belmonts read:
-//! each reads its own version and the one before, and settles a trial the way its version is
-//! settled ([`Trial::previous`]). Converge records it at the version the target's belmont reads.
+//! there, and the host's process settles it.
 
 use std::io::Write as _;
 use std::path::Path;
@@ -26,6 +23,9 @@ const RECORD: Duration = Duration::from_secs(10);
 /// still runs.
 pub(crate) const POLL: Duration = Duration::from_millis(500);
 
+/// The failure of a trial that stayed unconfirmed: a switch that did not complete.
+const INCOMPLETE: &str = "the switch did not complete";
+
 /// The failure of a trial that was confirmed, and whose host then runs another system.
 const UNCOMMITTED: &str = "the system was confirmed, and the switch did not commit it";
 
@@ -36,13 +36,6 @@ pub(crate) struct Trial {
     pub(crate) system: System,
     /// How far the trial has come.
     pub(crate) phase: Phase,
-    /// Whether the trial is recorded at the version before, [`v2`], which a belmont up to 0.56
-    /// writes and reads. Its confirmation is its removal, and its switch reloads the host's
-    /// process once, after it activates the system. A trial of this version is confirmed by
-    /// recording it as [`Phase::Confirmed`], and its switch reloads the process again once it
-    /// has committed.
-    #[serde(skip)]
-    pub(crate) previous: bool,
 }
 
 /// How far a trial has come.
@@ -60,24 +53,14 @@ pub(crate) enum Phase {
 
 impl Format for Trial {
     const NAME: &'static str = "a trial";
-    const VERSION: u32 = 3;
-
-    fn encode_previous(&self) -> Vec<u8> {
-        Status::from(self).encode()
-    }
-
-    fn decode_previous(bytes: &[u8]) -> identity::Result<Self> {
-        Status::decode(bytes).map(Trial::from)
-    }
 }
 
 impl Trial {
-    /// Returns the unconfirmed trial of `system`, recorded at the version before when `previous`.
-    pub(crate) fn new(system: System, previous: bool) -> Self {
+    /// Returns the unconfirmed trial of `system`.
+    pub(crate) fn new(system: System) -> Self {
         Trial {
             system,
             phase: Phase::Unconfirmed,
-            previous,
         }
     }
 
@@ -94,60 +77,11 @@ impl Trial {
     /// not committed.
     pub(crate) fn failure(&self) -> Status {
         let error = match &self.phase {
-            Phase::Unconfirmed => v2::INCOMPLETE,
+            Phase::Unconfirmed => INCOMPLETE,
             Phase::Confirmed => UNCOMMITTED,
             Phase::Failed(error) => error,
         };
         Status::new(self.system.clone(), Err(error.to_owned()))
-    }
-
-    /// Returns the trial's bytes at the version it is recorded at.
-    fn encoded(&self) -> Vec<u8> {
-        if self.previous {
-            self.encode_previous()
-        } else {
-            self.encode()
-        }
-    }
-}
-
-/// The version of the trial before [`Trial`]'s own, which belmont wrote up to 0.56: a failed
-/// `Status` of the system, at that format's second version. Its error is the switch's failure,
-/// or [`INCOMPLETE`] while the trial is unconfirmed.
-pub(crate) mod v2 {
-    use protocol::Status;
-
-    use super::{Phase, Trial};
-
-    /// The error of an unconfirmed trial: the failure a reboot during the trial leaves.
-    pub(crate) const INCOMPLETE: &str = "the switch did not complete";
-
-    impl From<Status> for Trial {
-        /// Returns the trial `status` records: unconfirmed, or failed with its error.
-        fn from(status: Status) -> Self {
-            let phase = match status.result {
-                Ok(()) => Phase::Confirmed,
-                Err(error) if error == INCOMPLETE => Phase::Unconfirmed,
-                Err(error) => Phase::Failed(error),
-            };
-            Trial {
-                system: status.system,
-                phase,
-                previous: true,
-            }
-        }
-    }
-
-    impl From<&Trial> for Status {
-        /// Returns the `Status` the version before records of `trial`.
-        fn from(trial: &Trial) -> Self {
-            let result = match &trial.phase {
-                Phase::Unconfirmed => Err(INCOMPLETE.to_owned()),
-                Phase::Confirmed => Ok(()),
-                Phase::Failed(error) => Err(error.clone()),
-            };
-            Status::new(trial.system.clone(), result)
-        }
     }
 }
 
@@ -199,15 +133,14 @@ pub(crate) async fn unconfirmed(state: &Path, system: &StorePath) -> Result<Tria
         .with_context(|| format!("no trial of {system} within {RECORD:?}"))
 }
 
-/// Writes `trial` as the trial `state` records, at the version it is recorded at, and syncs it,
-/// so a reboot keeps it.
+/// Writes `trial` as the trial `state` records, and syncs it, so a reboot keeps it.
 ///
 /// # Errors
 ///
 /// The file failing to write.
 pub(crate) fn record(state: &Path, trial: &Trial) -> Result<()> {
     let mut file = tempfile::NamedTempFile::new_in(state)?;
-    file.write_all(&trial.encoded())?;
+    file.write_all(&trial.encode())?;
     file.as_file().sync_all()?;
     file.persist(state.join(FILE))?;
     fs_err::File::open(state)?.sync_all()?;
@@ -243,10 +176,10 @@ mod tests {
         [&[length][..], text.as_bytes()].concat()
     }
 
-    // Version 3: the system, then the phase by its index, a failure with its error.
+    // Version 1: the system, then the phase by its index, a failure with its error.
     #[test]
     fn trial_is_the_known_answer() {
-        let trial = Trial::new(system(), false);
+        let trial = Trial::new(system());
         let phases = [
             (Phase::Unconfirmed, vec![0]),
             (Phase::Confirmed, vec![1]),
@@ -257,39 +190,17 @@ mod tests {
         ];
         for (phase, known) in phases {
             let trial = trial.with(phase);
-            let known = [&[2][..], &string(SYSTEM), &known].concat();
-            assert_eq!(trial.encoded(), known);
+            let known = [&[0][..], &string(SYSTEM), &known].concat();
+            assert_eq!(trial.encode(), known);
             assert_eq!(Trial::decode(&known).expect("the vector decodes"), trial);
         }
     }
 
-    // The version before is the failed `Status` a belmont up to 0.56 records: version 2 of a
-    // status, its system, its error and its belmont. A trial reads from it as one settled the
-    // way that belmont settles it, and is recorded to it for a system that carries that belmont.
+    // A trial of any other version is refused by number.
     #[test]
-    fn trial_of_the_version_before_is_the_known_answer() {
-        let recorded = |error: &str| {
-            let (error, belmont) = (string(error), string("0.56.0"));
-            [&[1][..], &string(SYSTEM), &[1], &error, &belmont].concat()
-        };
-        let unconfirmed = Trial::decode(&recorded(v2::INCOMPLETE)).expect("the vector decodes");
-        assert_eq!(unconfirmed, Trial::new(system(), true));
-        let failed = Trial::decode(&recorded("exit 1")).expect("the vector decodes");
-        assert_eq!(failed, unconfirmed.with(Phase::Failed("exit 1".into())));
-
-        let status = Status::decode(&unconfirmed.encoded()).expect("a status");
-        let expected = Status {
-            belmont: protocol::version(),
-            ..Status::new(system(), Err(v2::INCOMPLETE.to_owned()))
-        };
-        assert_eq!(status, expected);
-    }
-
-    // The first version of a status, two versions before the trial's, is refused by number.
-    #[test]
-    fn trial_two_versions_before_is_refused() {
-        let bytes = [&[0][..], &string(SYSTEM), &[1], &string("exit 1")].concat();
-        let refused = Trial::decode(&bytes).expect_err("a trial two versions old");
+    fn trial_of_another_version_is_refused() {
+        let bytes = [&[1][..], &string(SYSTEM), &[0]].concat();
+        let refused = Trial::decode(&bytes).expect_err("a trial of version 2");
         assert!(
             matches!(refused, identity::Error::Version { .. }),
             "{refused}"

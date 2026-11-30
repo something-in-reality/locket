@@ -34,8 +34,7 @@ const BOOTED_SYSTEM: &str = "/run/booted-system";
 /// The system profile, which names the boot loader's default.
 const SYSTEM_PROFILE: &str = "/nix/var/nix/profiles/system";
 
-/// What converge reads the host from and reaches systemd with: NixOS's links and systemd's
-/// programs, by default.
+/// What converge reads the host from: NixOS's links, by default.
 #[derive(Debug, Clone)]
 pub(crate) struct Paths {
     /// The link to the system the host runs.
@@ -44,10 +43,6 @@ pub(crate) struct Paths {
     pub(crate) booted: PathBuf,
     /// The system profile.
     pub(crate) profile: PathBuf,
-    /// The program that starts a transient unit.
-    pub(crate) systemd_run: PathBuf,
-    /// The program that answers whether a unit runs.
-    pub(crate) systemctl: PathBuf,
 }
 
 impl Default for Paths {
@@ -56,8 +51,6 @@ impl Default for Paths {
             current: CURRENT_SYSTEM.into(),
             booted: BOOTED_SYSTEM.into(),
             profile: SYSTEM_PROFILE.into(),
-            systemd_run: "systemd-run".into(),
-            systemctl: "systemctl".into(),
         }
     }
 }
@@ -128,9 +121,9 @@ pub(crate) fn diagnostics(
     log: &Log,
     state: &Path,
     declarations: &Declarations,
-) -> watch::Receiver<Timestamp> {
+) -> Option<watch::Receiver<Timestamp>> {
     let units = [UNIT, SWITCH_UNIT].map(|unit| format!("--unit={unit}"));
     let (journal, forwarded) = journal::Journal::new(units, state.join("journal-cursor"), log);
     tasks.spawn(journal.run(declarations.clone()));
-    forwarded
+    Some(forwarded)
 }

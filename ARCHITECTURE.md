@@ -565,14 +565,9 @@ pub struct Record<T> {
   imaged again across it, and no machine ran belmont before. The formats 0.60 changes move with
   that break: a `Declaration` is version 3, whose builds are keyed by host ids and whose
   topology states the writers of other topics, and no version 2 is kept beside it.
-- The rule holds for a host's own files that a switch crosses as it holds for records. A switch
-  is started by the belmont that was running and confirmed by the belmont its target carries, so
-  the trial the two share is a format of its own. Each belmont reads its version and the one
-  before, and settles a trial the way its version is settled: this version's by recording its
-  confirmation, the one before by removing it. The host records a trial at the version the
-  target's belmont reads, which a system states at `etc/belmont/version` in its toplevel, and a
-  system that states none carries a belmont before 0.57.0. A change of what a persisted value
-  means changes its version as a change of its bytes does.
+- A switch is started by the belmont that was running and confirmed by the belmont its target
+  carries, so the trial the two share is a format of its own, at version 1. A change of what a
+  persisted value means changes its version as a change of its bytes does.
 - A fold skips a record that fails to decode as it skips one of another version, and logs it at
   `error`, which reaches the `diagnostic` topic. One record a faulty writer appends therefore
   ends no fold and fails no host's start, and the cluster stays able to apply its repair. A
@@ -611,6 +606,11 @@ pub struct Record<T> {
   was. `belmont read diagnostic --follow` is the cluster's journal of belmont, each entry named
   by its host. What belmont logs is the topic's only bound: forwarding logs nothing per entry,
   and the log's service nothing per append, so the topic never feeds itself.
+- A Mac forwards no diagnostics. Its process logs to the file launchd writes its stderr to, and
+  macOS's unified log offers no stream that resumes from a saved position: `log stream` starts
+  at the present, and `log show --start` reads from a time, which names no single entry. The
+  platform's `diagnostics` returns no forwarded time, so a failed build on a Mac appends its
+  `Deploy` at once, and its output stays in that file.
 - The topic is the cluster's journal, so a warning in it is belmont's own. A host's process logs
   at `info` and above, and of iroh's router and QUIC's state machine their errors alone: the
   router warns of each connection no protocol took, which any endpoint that reaches the host's
@@ -661,8 +661,9 @@ pub struct Record<T> {
   from before it.
 - The process settles a switch from what it left on the disk, which it reads at its start, on
   each reload, and once a switch's unit has ended without one; while the unit runs, converge
-  waits for it. An unconfirmed trial of another system than the host runs is a switch that did
-  not complete, so a target that takes the machine down is tried once, and a trial that fails
+  waits for it, and leaves its trial to it but for the confirmation, so a process restarted
+  mid-activation reads no failure in a switch still under way. Once no switch runs, an
+  unconfirmed trial of another system than the host runs is a switch that did not complete, so a target that takes the machine down is tried once, and a trial that fails
   to decode is a failed `Status` of its own. A switch that commits and then fails its last
   reload is read as the committed system it left. A switch cut short once its system ran, as one
   whose unit is killed, leaves the host on a system it has not committed: that system is then
@@ -680,7 +681,7 @@ pub struct Record<T> {
   system's closure, and appends `Deploy`. A failed build appends a `Deploy` that holds the error
   once the host has forwarded the build's output, or after 30 s without it, so on the log a failed
   build's output precedes its `Deploy` unless the forwarder is that far behind, which the builder
-  logs. A derivation's closure that fails to install from the providers that were reached, a built
+  logs; on a Mac, which forwards none, at once. A derivation's closure that fails to install from the providers that were reached, a built
   system the blob store fails to take, and an out-link that fails to write append a failed
   `Deploy` too. A reconcile that fails for another reason, as when no provider is reached or the
   log does not answer, retries on a doubling backoff, logs each failure, and records nothing. A
@@ -696,25 +697,29 @@ pub struct Record<T> {
   tags and the secrets are one code path. The platform is a module selected by
   `cfg`, `linux` or `darwin`, which gives that path the same items, as `std`'s `sys` does: the
   credential, the state directory, the directory in memory secrets open into, the subscriber,
-  readiness, diagnostics, the links converge reads, and the switch with its `start` and
-  `running`. On macOS the process runs under launchd, which has no state directory, credentials
-  or readiness: the process creates `/var/lib/belmont` with mode 0711 when it is missing, reads
-  its credential from `/etc/belmont/credential` once root owns it and reads it alone, logs to
-  stderr, forwards no diagnostics, and holds its opened secrets on a RAM disk that `hdiutil`
-  attaches, as agenix and sops-nix do, since macOS's `/run` is on disk. It reads the system it
-  runs from `/run/current-system`, and the system it booted from the system profile, which
-  nix-darwin's boot activates. A switch on macOS tries, then commits, as on NixOS: once it reads
-  the trial converge recorded, it runs the system's `activate`, which finds its system by its own
-  store path and reads no profile, then sets the system profile with `nix-env --set`; it removes
-  the trial when both succeed, and otherwise records the failure in place of the trial and
-  activates the system the profile names, so the host appends the failed `Status` as on NixOS. A
-  switch cut short between the two leaves the profile on the system before, so the host runs a
-  system it has not committed and converge switches again by itself. The switch is the hidden
-  subcommand `belmont switch`, on either platform. On macOS it runs as a process of its own
-  process group, which outlives the reload of the host's launchd daemon, holds a lock in the
-  state directory while it runs, which converge's start waits for and its wait reads, and then
-  signals the host process with `launchctl kill SIGHUP`, or starts it with `launchctl
-  kickstart`.
+  readiness, diagnostics, and the links converge reads. The switch is the one contract the
+  compiler holds: converge's trait `Switch` (`new`, `start`, `running`), which each platform's
+  `switch::Launcher` implements, a transient unit on Linux and a process group on macOS. On
+  macOS the process runs under launchd, which has no state directory, credentials or readiness:
+  the process creates `/var/lib/belmont` with mode 0711 when it is missing, reads its credential
+  from `/etc/belmont/credential` once root owns it and reads it alone, logs to stderr, forwards
+  no diagnostics, and holds its opened secrets on a RAM disk that `hdiutil` attaches, as agenix
+  and sops-nix do, since macOS's `/run` is on disk. It reads the system it runs from
+  `/run/current-system`, and the system it booted from the system profile, which nix-darwin's
+  boot activates.
+- A switch on macOS runs in `darwin-rebuild switch`'s order: once it reads the trial converge
+  recorded, it sets the system profile with `nix-env --set`, then runs the system's `activate`.
+  macOS has no trial activation and no boot check. The switch removes the trial when both
+  succeed; otherwise it records the failure in place of the trial, sets the profile to the
+  system it named before and activates that system, so the host appends the failed `Status` as
+  on NixOS. A switch cut short between the two leaves the profile on a system the host does not
+  run; the process reads the trial's failure, and a profile that names a failed switch's system
+  is not committed, so the host reports the system it runs and the next `Deploy` switches again.
+  The switch is the hidden subcommand `belmont switch`, on either platform. On macOS it runs as
+  a process of its own process group, which outlives the reload of the host's launchd daemon,
+  holds a lock in the state directory while it runs, which the launcher's `start` waits for and
+  its `running` reads, and then signals the host process with `launchctl kill SIGHUP`, or
+  starts it with `launchctl kickstart`.
 - A host stores what it derives. Each path its process writes, or has written for it, is a
   function of the log, of the host's closure or of what the host runs, but for two:
 
@@ -727,7 +732,7 @@ pub struct Record<T> {
 | `trial` | converge, the switch and the process that confirms it | a switch under way alone |
 | the opened secrets, below the directory `/run/belmont-secrets` links to | the process, at its start | the closure's rekeyed secrets and the host's seed |
 | store paths and their temporary roots | the nix daemon | the closures the records name |
-| the system profile and the boot entries | the switch | the systems that were confirmed and committed |
+| the system profile and the boot entries | the switch | on NixOS the systems that were confirmed and committed; on macOS each system a switch tried, set back after a failure |
 | `/run/current-system` and the units | the switch, through `switch-to-configuration` or nix-darwin's `activate` | the system |
 
 - The journal's cursor is the forwarder's place in the journal, which no record states: a
@@ -1098,13 +1103,9 @@ tests/cluster/       the cluster test's infra directory and its hosts' configura
     Against this machine's nix daemon, the switch's `removed_trial_commits_nothing`,
     `switch_killed_before_its_commit_leaves_the_confirmed_trial` and
     `switch_without_its_trial_activates_nothing`.
-  - *A belmont reads its version and the one before.* The golden test of each format's two
+  - *A belmont reads its version and the one before.* The golden test of each format's
     versions, the trial's among them (`trial_is_the_known_answer`,
-    `trial_of_the_version_before_is_the_known_answer`); the host's
-    `trial_of_the_version_before_is_confirmed_by_its_removal`, the unit of the belmont before
-    against this process; and against this machine's nix daemon, this unit against a trial of
-    the version before, `trial_of_the_version_before_commits_on_its_removal` and
-    `failed_trial_of_the_version_before_is_recorded_at_its_version`.
+    `trial_of_another_version_is_refused`).
   - *Derived, not stored.* The builder's
     `out_links_are_those_of_the_hosts_the_newest_declaration_assigns`, and the cluster test's
     checkpoint "a wiped state directory", which empties each host's state directory of its
