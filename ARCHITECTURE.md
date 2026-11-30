@@ -167,8 +167,8 @@ users        = ["dyl"]
 [nixos.hosts.dev]
 architecture = "aarch64"
 hypervisor   = "laptop"
-memory       = "12G"
-disk         = "64G"
+memory       = "12GiB"
+disk         = "64GiB"
 features     = ["shell"]
 users        = ["dyl"]
 ```
@@ -182,8 +182,8 @@ users        = ["dyl"]
   composed and activated, where a user's home is, and the groups that own a managed file.
 - A NixOS host that states `hypervisor`, `memory` and `disk`, all three, is a guest: a virtual
   machine on that host, another host of the cluster of its architecture, with that memory, that
-  disk and every core of its hypervisor. A size is written as `bytesize` reads one, `12G` being
-  12 GB and `12GiB` 12 GiB. The hypervisor's configuration names each of its guests with its
+  disk and every core of its hypervisor. A size is written as `bytesize` reads one, in binary
+  units: `12GiB`. The hypervisor's configuration names each of its guests with its
   memory and disk, which the composition turns into the service that runs it. A host has one
   machine: an instance and a hypervisor are not stated together.
 - On a darwin hypervisor each guest is a root launchd daemon running vfkit, which launchd starts

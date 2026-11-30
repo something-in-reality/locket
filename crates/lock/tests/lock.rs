@@ -688,7 +688,7 @@ async fn hosts_resolve_their_roles_users_and_files() {
     let guest = dev.guest().expect("a guest");
     assert_eq!(
         (guest.hypervisor(), guest.memory(), guest.disk()),
-        (&name("laptop"), 12_000_000_000, 64_000_000_000)
+        (&name("laptop"), 12 << 30, 64 << 30)
     );
     let guests: Vec<_> = declaration.guests(laptop).map(lock::Host::name).collect();
     assert_eq!(guests, [&name("dev-3")]);

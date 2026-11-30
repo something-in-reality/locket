@@ -476,38 +476,38 @@ mod tests {
             )
         };
         let document = parse(&guest(
-            "hypervisor = \"laptop\"\nmemory = \"12G\"\ndisk = \"64G\"",
+            "hypervisor = \"laptop\"\nmemory = \"12GiB\"\ndisk = \"64GiB\"",
         ))
         .expect("a guest of the darwin host");
         let declared = &document.nixos.hosts[&name("a")];
         let declared = declared.guest.as_ref().expect("a guest");
         assert_eq!(declared.hypervisor, name("laptop"));
-        assert_eq!(declared.memory.as_u64(), 12_000_000_000);
-        assert_eq!(declared.disk.as_u64(), 64_000_000_000);
+        assert_eq!(declared.memory.as_u64(), 12 << 30);
+        assert_eq!(declared.disk.as_u64(), 64 << 30);
         for (keys, named) in [
             (
-                "hypervisor = \"laptop\"\nmemory = \"12G\"",
+                "hypervisor = \"laptop\"\nmemory = \"12GiB\"",
                 "expected `hypervisor`, `memory` and `disk` together, found `hypervisor` and \
                  `memory` alone",
             ),
             (
-                "disk = \"64G\"",
+                "disk = \"64GiB\"",
                 "expected `hypervisor`, `memory` and `disk` together, found `disk` alone",
             ),
             (
-                "hypervisor = \"a\"\nmemory = \"1G\"\ndisk = \"1G\"",
+                "hypervisor = \"a\"\nmemory = \"1GiB\"\ndisk = \"1GiB\"",
                 "expected its hypervisor to be another host the cluster declares, found `a`",
             ),
             (
-                "hypervisor = \"ghost\"\nmemory = \"1G\"\ndisk = \"1G\"",
+                "hypervisor = \"ghost\"\nmemory = \"1GiB\"\ndisk = \"1GiB\"",
                 "expected its hypervisor to be another host the cluster declares, found `ghost`",
             ),
             (
-                "hypervisor = \"b\"\nmemory = \"1G\"\ndisk = \"1G\"",
+                "hypervisor = \"b\"\nmemory = \"1GiB\"\ndisk = \"1GiB\"",
                 "expected the architecture of its hypervisor `b`, found another",
             ),
             (
-                "hypervisor = \"laptop\"\nmemory = \"1G\"\ndisk = \"1G\"\n\
+                "hypervisor = \"laptop\"\nmemory = \"1GiB\"\ndisk = \"1GiB\"\n\
                  [nixos.hosts.a.instance.google]\nmachine-type = \"e2-micro\"\n\
                  zone = \"us-west1-b\"\nboot-disk-size = 10",
                 "expected one machine, an instance or a hypervisor, found both",
@@ -517,7 +517,7 @@ mod tests {
             assert!(refusal.contains(named), "{keys}: {refusal}");
         }
         let darwin =
-            with_darwin("log = \"a\"") + "hypervisor = \"a\"\nmemory = \"1G\"\ndisk = \"1G\"\n";
+            with_darwin("log = \"a\"") + "hypervisor = \"a\"\nmemory = \"1GiB\"\ndisk = \"1GiB\"\n";
         let refusal = chain(&parse(&darwin).expect_err("a darwin guest"));
         assert!(
             refusal.contains("darwin host `laptop`: expected a hypervisor on a NixOS host alone"),

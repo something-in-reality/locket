@@ -37,8 +37,8 @@ mode = "0700"
 
 [[guests]]
 name = "dev-3"
-memory = 12000000000
-disk = 64000000000
+memory = 12884901888
+disk = 68719476736
 
 [inputs]
 alt = "github:something-in-reality/alt/0123456789abcdef0123456789abcdef01234567?narHash=sha256-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA%3D"

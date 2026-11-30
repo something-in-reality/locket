@@ -124,7 +124,7 @@ laptop = { architecture = "aarch64", features = ["git"], users = ["alice"] }
 
 [nixos.hosts]
 server = { architecture = "x86_64", settings = ["base"], users = ["alice"] }
-dev    = { architecture = "aarch64", hypervisor = "laptop", memory = "12G", disk = "64G", users = ["alice"] }
+dev    = { architecture = "aarch64", hypervisor = "laptop", memory = "12GiB", disk = "64GiB", users = ["alice"] }
 ```
 
 A host is declared under its class: `[nixos.hosts]` for NixOS, `[darwin.hosts]` for a Mac that
