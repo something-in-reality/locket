@@ -23,26 +23,41 @@ host by name over [iroh](https://iroh.computer). The design is
 
 ## A first cluster
 
-belmont needs nix with flakes and its daemon, and a builder for the hosts' platform. In a
-directory holding the declaration below and the directories its hosts import
-(`tests/cluster/infra` is a complete one):
+The cluster of [The declaration](#the-declaration), cut to two hosts: `laptop`, a Mac that holds
+the log and the object store and builds its own platform, and `dev`, a NixOS guest of `laptop`
+that builds Linux. belmont needs nix with flakes and its daemon, and a builder of each platform it
+builds: on a Mac, a Linux guest's first image needs a Linux builder, such as nix-darwin's
+`nix.linux-builder`. On the Mac, as an administrator, in a directory holding the declaration and
+the directories its hosts import (`tests/cluster/infra` is a complete one of NixOS hosts):
 
 ```sh
 nix shell path:<belmont checkout>   # belmont, carrying the pin cluster.lock records
 export BELMONT_SEED=~/.config/belmont/seed   # or --seed <path> on each command
 belmont seed new                    # the root seed
-belmont build server                # resolves cluster.lock; server.raw: server's own image, with its credential
-dd if=server.raw of=/dev/sdX bs=4M conv=fsync   # then boot the machine from that disk
-belmont apply                       # the plan, then each host's build and switch as they happen
+belmont build laptop                # resolves cluster.lock; links ./laptop, the Mac's system, writes
+                                    # ./laptop.credential, and prints the root command that enrols it
+sudo -H sh -c '...'                 # the printed line: installs /etc/belmont/credential, creates
+                                    # /var/lib/belmont/guests, sets the system profile, activates
+belmont apply --dry-run             # the plan, which says apply writes dev's disk
+belmont apply                       # writes dev's disk, publishes, then each host's build and switch
 belmont                             # each host: declared, progress, running
+belmont exec dev                    # a shell on the guest, which runs no sshd
 ```
 
 Every verb that reads the declaration writes what `cluster.lock` lacks, so the first `build`
-records the pins, the cluster's id, the log's host and the relay. The log's host, an object host and a builder
-of its own system boot their own image, which carries their system; `belmont build` says which
-image it wrote. Every further host boots the base image of its platform with its credential, and
-fetches its system from the cluster once `belmont apply` declares it. Every later change is an edit
-and `belmont apply`, or `belmont apply --dry-run` to see the plan alone.
+records the pins, the cluster's id, the log's host and the relay. Enrolling the Mac activates its
+system, which runs the host process under launchd and, for each guest, a daemon that boots the
+guest's disk once it exists. `belmont apply`, run on a guest's hypervisor, writes each guest's disk
+that is missing: the image `belmont build <guest>` writes, extended to the guest's `disk`. It
+never replaces a disk; `belmont apply --replace dev` deletes it and writes it again.
+
+A NixOS host on a machine of its own is enrolled with its image: `belmont build server` writes
+`server.raw`, carrying its credential, which a disk takes with
+`dd if=server.raw of=/dev/sdX bs=4M conv=fsync`. The log's host, an object host and a builder of
+its own system boot their own image, which carries their system; `belmont build` says which image
+it wrote. Every further host boots the base image of its platform with its credential, and fetches
+its system from the cluster once `belmont apply` declares it. Every later change is an edit and
+`belmont apply`, or `belmont apply --dry-run` to see the plan alone.
 
 ```sh
 belmont exec server                              # a shell, or the session left detached
@@ -58,7 +73,8 @@ belmont apply --update nixpkgs                   # resolve the nixpkgs pin again
 belmont                    each host: declared, progress, running
 belmont apply [--update [<name>...]] [--dry-run]
                            plan, publish, and report each build and switch
-belmont build <host>       the image for a new machine, or a darwin host's system
+belmont build <host>       enrol a host: a new machine's image, or a Mac's system and
+                           the root command that activates it
 belmont exec [[<user>@]<host> [-- <command>]]
 belmont read <topic> [--follow]
 belmont secret <path>      seal a secret from standard input
