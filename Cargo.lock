@@ -432,10 +432,10 @@ name = "belmont"
 version = "0.61.0"
 dependencies = [
  "anyhow",
- "backon",
  "build",
  "clap",
  "closure",
+ "daemon",
  "exec",
  "fs-err",
  "futures-util",
@@ -443,7 +443,6 @@ dependencies = [
  "identity",
  "iroh",
  "iroh-blobs",
- "jiff 1.0.1",
  "lock",
  "log 0.61.0",
  "nix",
@@ -451,16 +450,11 @@ dependencies = [
  "protocol",
  "provision",
  "rustix",
- "sd-notify",
- "serde",
- "serde_json",
  "shlex",
  "ssh-key",
  "tempfile",
  "tokio",
- "tokio-util",
  "tracing",
- "tracing-journald",
  "tracing-subscriber",
  "uzers",
  "zeroize",
@@ -1118,6 +1112,37 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.119",
+]
+
+[[package]]
+name = "daemon"
+version = "0.61.0"
+dependencies = [
+ "anyhow",
+ "backon",
+ "clap",
+ "closure",
+ "exec",
+ "fs-err",
+ "futures-util",
+ "identity",
+ "iroh",
+ "iroh-blobs",
+ "jiff 1.0.1",
+ "log 0.61.0",
+ "nix",
+ "object",
+ "protocol",
+ "sd-notify",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tokio-util",
+ "tracing",
+ "tracing-journald",
+ "tracing-subscriber",
+ "uzers",
 ]
 
 [[package]]

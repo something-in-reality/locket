@@ -36,7 +36,7 @@ use tokio::process::Command;
 use tracing::{info, warn};
 
 use super::{CURRENT_SYSTEM, SWITCH_UNIT, SYSTEM_PROFILE, UNIT};
-use crate::daemon::trial::{self, POLL, Phase, Trial};
+use crate::trial::{self, POLL, Phase, Trial};
 
 /// The longest `systemd-run` takes to start the switch, and `systemctl` to answer whether it
 /// runs.
@@ -53,7 +53,7 @@ const RESTART: Duration = Duration::from_secs(90);
 
 /// The switch to one system.
 #[derive(Debug, clap::Args)]
-pub(crate) struct Switch {
+pub struct Switch {
     /// The toplevel of the system to switch to.
     system: StorePath,
     /// The system profile.

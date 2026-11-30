@@ -8,50 +8,45 @@
 //! the log's folds through `protocol`'s pure decisions. The process runs until systemd stops it or
 //! a task fails, when it exits and systemd restarts it.
 //!
-//! The process reads its credential and state directory from what systemd hands the unit, logs to
-//! the journal, tells systemd it is ready with `sd_notify`, and reads the host from NixOS's links.
-//! The hidden subcommand `belmont switch` is the transient unit converge starts to switch the
-//! host's system. The daemon reads no declaration: no module below this one imports `lock` or
-//! `build`.
+//! [`Command`] is the command line `belmont` hands the crate: `belmont daemon`, and the hidden
+//! `belmont switch`, the transient unit converge starts to switch the host's system. Both run on
+//! Linux alone; on another platform [`Command`] has no variant. The modules are `serve`, which
+//! binds the endpoint and spawns the tasks; `systemd`, what binds the process to systemd and
+//! NixOS: the credential, the state directory, `sd_notify`, the journal, NixOS's links and the
+//! switch; `tasks`, converge, the builder and the blob store's tags, each reconciling on the
+//! log's folds; and what those share: the closure installer, the backoff, the trial and the
+//! secrets. The crate depends on neither `lock` nor `build`, which `deny.toml` holds: a running
+//! host reads no declaration.
 
+#[cfg(target_os = "linux")]
 mod backoff;
-mod blobs;
-mod builder;
-mod converge;
+#[cfg(target_os = "linux")]
 mod install;
-mod journal;
+#[cfg(target_os = "linux")]
 mod secrets;
+#[cfg(target_os = "linux")]
 mod serve;
-mod switch;
+#[cfg(target_os = "linux")]
+mod systemd;
+#[cfg(target_os = "linux")]
+mod tasks;
+#[cfg(target_os = "linux")]
 mod trial;
 
-use std::convert::Infallible;
-use std::env;
-use std::path::{Path, PathBuf};
+#[cfg(target_os = "linux")]
+use std::path::PathBuf;
 
-use anyhow::{Context as _, Result};
+use anyhow::Result;
 use clap::Subcommand;
-use identity::Credential;
-use jiff::Timestamp;
-use log::Log;
-use protocol::Declarations;
-use tokio::sync::watch;
-use tokio::task::JoinSet;
-use tracing_subscriber::EnvFilter;
-use tracing_subscriber::prelude::*;
 
-/// The events that reach the journal, and from it the `diagnostic` topic, unless `RUST_LOG` names
-/// others: those at `info` and above, and of QUIC's state machine and iroh's router their errors
-/// alone. The first warns of each path it gives up on, which every client that leaves without
-/// closing its connection causes, and the second of each connection no protocol took, which any
-/// endpoint that reaches the host's port causes. A protocol's handler logs what its own
-/// connection did wrong.
-const EVENTS: &str = "info,noq_proto=error,iroh::protocol=error";
+#[cfg(target_os = "linux")]
+pub use crate::systemd::switch::Switch;
 
 /// What systemd runs on a NixOS host, and the switch the daemon starts.
 #[derive(Debug, Subcommand)]
-pub(crate) enum Command {
+pub enum Command {
     /// a NixOS host's process, which systemd runs
+    #[cfg(target_os = "linux")]
     #[command(override_usage = "belmont daemon --config <path> --secrets <path>")]
     Daemon {
         /// The process's configuration, as TOML
@@ -63,8 +58,9 @@ pub(crate) enum Command {
         secrets: PathBuf,
     },
     /// switch the host to a system, and back on failure
+    #[cfg(target_os = "linux")]
     #[command(hide = true)]
-    Switch(switch::Switch),
+    Switch(Switch),
 }
 
 impl Command {
@@ -73,111 +69,51 @@ impl Command {
     /// # Errors
     ///
     /// The subscriber failing to start, and what the daemon or the switch returns.
-    pub(crate) async fn run(self) -> Result<()> {
-        let filter = env::var("RUST_LOG").unwrap_or_else(|_| EVENTS.to_owned());
-        subscriber(EnvFilter::new(filter))?;
+    pub async fn run(self) -> Result<()> {
         match self {
-            Command::Daemon { config, secrets } => serve::serve(&config, &secrets).await,
-            Command::Switch(switch) => switch.run().await,
+            #[cfg(target_os = "linux")]
+            Command::Daemon { config, secrets } => {
+                systemd::subscriber()?;
+                serve::serve(&config, &secrets).await
+            }
+            #[cfg(target_os = "linux")]
+            Command::Switch(switch) => {
+                systemd::subscriber()?;
+                switch.run().await
+            }
         }
     }
 }
 
-/// The host process's unit, `services.belmont`'s.
-const UNIT: &str = "belmont.service";
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use std::path::Path;
 
-/// The transient unit a switch runs as.
-const SWITCH_UNIT: &str = "belmont-switch.service";
+    use clap::Parser;
 
-/// The link to the system the host runs, which NixOS's activation writes.
-const CURRENT_SYSTEM: &str = "/run/current-system";
+    use super::*;
 
-/// The link to the system the host booted.
-const BOOTED_SYSTEM: &str = "/run/booted-system";
-
-/// The system profile, which names the boot loader's default.
-const SYSTEM_PROFILE: &str = "/nix/var/nix/profiles/system";
-
-/// What converge reads the host from: NixOS's links, by default.
-#[derive(Debug, Clone)]
-pub(crate) struct Paths {
-    /// The link to the system the host runs.
-    pub(crate) current: PathBuf,
-    /// The link to the system the host booted.
-    pub(crate) booted: PathBuf,
-    /// The system profile.
-    pub(crate) profile: PathBuf,
-}
-
-impl Default for Paths {
-    fn default() -> Self {
-        Paths {
-            current: CURRENT_SYSTEM.into(),
-            booted: BOOTED_SYSTEM.into(),
-            profile: SYSTEM_PROFILE.into(),
-        }
+    /// A command line of [`Command`] alone.
+    #[derive(Debug, Parser)]
+    struct Line {
+        #[command(subcommand)]
+        command: Command,
     }
-}
 
-/// Returns the host's credential, from the directory systemd sets for a unit that loads the
-/// `belmont` credential.
-///
-/// # Errors
-///
-/// `$CREDENTIALS_DIRECTORY` missing, and the credential failing to read.
-pub(crate) fn credential() -> Result<Credential> {
-    let credentials = env::var_os("CREDENTIALS_DIRECTORY").context(
-        "expected $CREDENTIALS_DIRECTORY, which systemd sets for a unit that loads the `belmont` \
-         credential, found none",
-    )?;
-    Credential::read(Path::new(&credentials).join(Credential::NAME))
-        .context("reading the host's credential")
-}
+    fn parse(line: &[&str]) -> Result<Command, clap::Error> {
+        Line::try_parse_from(std::iter::once("belmont").chain(line.iter().copied()))
+            .map(|line| line.command)
+    }
 
-/// Returns the process's state directory, the unit's `StateDirectory=`.
-///
-/// # Errors
-///
-/// `$STATE_DIRECTORY` missing.
-pub(crate) fn state() -> Result<PathBuf> {
-    let state = env::var_os("STATE_DIRECTORY")
-        .context("expected $STATE_DIRECTORY, which systemd sets for the unit, found none")?;
-    Ok(PathBuf::from(state))
-}
-
-/// Sends the process's events through `filter` to the journal, under the process's unit.
-///
-/// # Errors
-///
-/// The journal failing to connect.
-pub(crate) fn subscriber(filter: EnvFilter) -> Result<()> {
-    tracing_subscriber::registry()
-        .with(tracing_journald::layer().context("connecting to the journal")?)
-        .with(filter)
-        .init();
-    Ok(())
-}
-
-/// Tells systemd the process is ready, which the unit's `Type=notify` waits for.
-///
-/// # Errors
-///
-/// The notification failing to send.
-pub(crate) fn ready() -> Result<()> {
-    sd_notify::notify(&[sd_notify::NotifyState::Ready]).context("notifying systemd")
-}
-
-/// Spawns into `tasks` the journal's forwarder of belmont's units ([`journal::Journal`]), which
-/// appends to `log` and keeps its cursor in `state`, and returns the journal time of the newest
-/// entry it has forwarded.
-pub(crate) fn diagnostics(
-    tasks: &mut JoinSet<Result<Infallible>>,
-    log: &Log,
-    state: &Path,
-    declarations: &Declarations,
-) -> watch::Receiver<Timestamp> {
-    let units = [UNIT, SWITCH_UNIT].map(|unit| format!("--unit={unit}"));
-    let (journal, forwarded) = journal::Journal::new(units, state.join("journal-cursor"), log);
-    tasks.spawn(journal.run(declarations.clone()));
-    forwarded
+    #[test]
+    fn daemon_takes_its_paths() {
+        let Ok(Command::Daemon { config, secrets }) =
+            parse(&["daemon", "--config", "/c", "--secrets", "/s"])
+        else {
+            panic!("expected daemon");
+        };
+        assert_eq!(config, Path::new("/c"));
+        assert_eq!(secrets, Path::new("/s"));
+        assert!(parse(&["daemon", "--config", "/c"]).is_err());
+    }
 }

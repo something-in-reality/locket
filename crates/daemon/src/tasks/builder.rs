@@ -31,9 +31,9 @@ use protocol::{Build, Closure, Declaration, Declarations, Deploy, Deploys};
 use tokio::sync::watch;
 use tracing::{info, warn};
 
-use crate::daemon::backoff::Backoff;
-use crate::daemon::install::{self, Installer};
-use crate::daemon::serve::{DAEMON, daemon, folded};
+use super::{DAEMON, daemon, folded};
+use crate::backoff::Backoff;
+use crate::install::{self, Installer};
 
 /// The longest one system takes to build.
 const BUILD: Duration = Duration::from_hours(6);

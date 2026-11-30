@@ -135,18 +135,12 @@
         doctest = craneLib.cargoDocTest args;
         # The code map's order: deny.toml names, for each crate of the workspace, the crates that
         # may depend on it. A ban that matches no crate reports its wrappers unused, and fails. A
-        # running host reads no declaration: the binary's `daemon` module names neither `lock` nor
-        # `build`.
+        # running host reads no declaration: `daemon` is a dependent of neither `lock`, `build`
+        # nor `provision`.
         deny = craneLib.cargoDeny (
           commonArgs
           // {
             cargoDenyChecks = "--deny unused-wrapper bans";
-            preBuild = ''
-              if grep -rnE '(^|[^[:alnum:]_:])(lock|build)::' bin/belmont/src/daemon.rs bin/belmont/src/daemon; then
-                echo "expected belmont's daemon module to name neither lock nor build: a running host reads no declaration" >&2
-                exit 1
-              fi
-            '';
           }
         );
       }
