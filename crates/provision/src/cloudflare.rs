@@ -983,17 +983,6 @@ mod tests {
         )
     }
 
-    /// Returns the client of the zone with an empty `default.toml`, whose reads list the zone's
-    /// records alone.
-    fn records_client(server: &MockServer) -> Client {
-        Client::at(
-            "012.dev",
-            SecretString::from(TOKEN),
-            mark(),
-            &format!("{}/", server.uri()),
-        )
-    }
-
     fn answer(result: Json) -> ResponseTemplate {
         ResponseTemplate::new(200).set_body_json(json!({
             "success": true, "errors": [], "messages": [], "result": result,
@@ -1124,7 +1113,7 @@ mod tests {
                 .mount(&server)
                 .await;
         }
-        let held = read(&records_client(&server), "").await.expect("read");
+        let held = read(&client(&server), "").await.expect("read");
         let ids: Vec<&str> = held.iter().map(|listed| listed.id.as_str()).collect();
         assert_eq!(ids, ["1", "2"]);
     }
@@ -1143,7 +1132,7 @@ mod tests {
             ])))
             .mount(&server)
             .await;
-        let held = read(&records_client(&server), "").await.expect("read");
+        let held = read(&client(&server), "").await.expect("read");
         let names: Vec<String> = held
             .iter()
             .filter_map(|listed| match &listed.kind {
@@ -1176,7 +1165,7 @@ mod tests {
             ])))
             .mount(&server)
             .await;
-        let held = read(&records_client(&server), "").await.expect("read");
+        let held = read(&client(&server), "").await.expect("read");
         let by_id = |id: &str| held.iter().find(|listed| listed.id == id).expect("listed");
         let agrees = |id: &str, declared: &str| {
             let ResourceKind::Cloudflare(kind) = &by_id(id).kind else {
@@ -1216,7 +1205,7 @@ mod tests {
             ])))
             .mount(&server)
             .await;
-        let held = read(&records_client(&server), "").await.expect("read");
+        let held = read(&client(&server), "").await.expect("read");
         let marked: Vec<bool> = held.iter().map(|listed| listed.marked).collect();
         assert_eq!(marked, [true, false, false]);
     }
@@ -1443,7 +1432,7 @@ mod tests {
             .respond_with(answer(json!([])))
             .mount(&server)
             .await;
-        assert!(read(&records_client(&server), "").await.is_ok());
+        assert!(read(&client(&server), "").await.is_ok());
     }
 
     #[tokio::test]
