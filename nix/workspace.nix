@@ -185,11 +185,10 @@
         # configuration build renders of it, with this flake's nixpkgs and nix-darwin as the
         # cluster's.
         darwin =
-          (self.lib.compose
-            (lib.importTOML ../crates/build/tests/configuration/laptop.toml // { platform = system; })
-            ../crates/lock/tests/fixture
-            { inherit (inputs) nixpkgs nix-darwin; }
-          ).config.system.build.toplevel;
+          (self.lib.compose (
+            lib.importTOML ../crates/build/tests/configuration/laptop.toml // { platform = system; }
+          ) ../crates/lock/tests/fixture { inherit (inputs) nixpkgs nix-darwin; })
+          .config.system.build.toplevel;
       };
 
       treefmt = {
