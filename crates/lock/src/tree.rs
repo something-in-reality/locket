@@ -71,8 +71,9 @@ impl TryFrom<String> for RootName {
 }
 
 /// The tree of managed files, at any depth of an import: `home/`, which lands below each carrying
-/// user's home.
-pub(crate) const HOME: &str = "home";
+/// user's home. A module's store copy leaves it out, as `lib.compose` reads it from the host's
+/// configuration.
+pub const HOME: &str = "home";
 
 /// Returns whether a path component names the `home/` tree.
 fn is_home(component: &OsStr) -> bool {

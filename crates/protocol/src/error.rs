@@ -20,9 +20,9 @@ pub enum Error {
         /// The name it gives.
         found: Name,
     },
-    /// The text is other than an absolute path of plain components.
+    /// The text is other than a relative path of plain components.
     #[error(
-        "expected an absolute path whose components are other than `.` and `..`, found `{found}`"
+        "expected a relative path whose components are other than `.` and `..`, found `{found}`"
     )]
     Path {
         /// The text offered as a path.

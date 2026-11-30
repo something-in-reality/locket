@@ -11,8 +11,7 @@ use crate::error::Error;
 use crate::tree::{Import, RootName};
 
 /// The class of a host, as the module system names the modules its system evaluates, which the
-/// kernel of its platform decides. The class decides how its system is composed and activated,
-/// where a managed file lands and whom it belongs to.
+/// kernel of its platform decides. The class decides how its system is composed and activated.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Class {
     /// A NixOS host, on a Linux platform.
@@ -38,22 +37,6 @@ impl Class {
         match self {
             Class::Nixos => "nixos",
             Class::Darwin => "darwin",
-        }
-    }
-
-    /// Returns the directory that holds the users' homes.
-    pub(crate) fn homes(self) -> &'static str {
-        match self {
-            Class::Nixos => "/home",
-            Class::Darwin => "/Users",
-        }
-    }
-
-    /// Returns the group a user's files belong to.
-    pub(crate) fn users(self) -> &'static str {
-        match self {
-            Class::Nixos => "users",
-            Class::Darwin => "staff",
         }
     }
 }

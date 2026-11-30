@@ -25,6 +25,7 @@ use lock::{Class, Declaration};
 use nix::{Daemon, Derivation, System};
 use protocol::process::{Content, File};
 use tokio::process::Command;
+use uzers::os::unix::UserExt as _;
 
 /// The profile nix-darwin's system is set in, which boot activates.
 const SYSTEM_PROFILE: &str = "/nix/var/nix/profiles/system";
@@ -132,20 +133,23 @@ fn secrets(files: &[File], seed: &Seed<Host>, manifest: &Path) -> Result<()> {
             Content::Source(_) => None,
         })
         .collect();
-    let user = uzers::get_current_username().context("expected this process's user, found none")?;
-    if let Some((file, _)) = secrets.iter().find(|(file, _)| user != file.owner.as_str()) {
+    let user = uzers::get_user_by_uid(uzers::get_current_uid())
+        .context("expected this process's user, found none")?;
+    let destination = |file: &File| file.path.below(user.home_dir());
+    if let Some((file, _)) = secrets
+        .iter()
+        .find(|(file, _)| user.name() != file.owner.as_str())
+    {
         bail!(
             "{} is a secret of `{}`, and belmont runs as `{}`: on a darwin host, belmont writes \
              the secrets of the user it runs as alone; nothing was written",
-            file.destination,
+            file,
             file.owner,
-            user.to_string_lossy()
+            user.name().to_string_lossy()
         );
     }
-    let destinations: BTreeSet<PathBuf> = secrets
-        .iter()
-        .map(|(file, _)| PathBuf::from(file.destination.as_str()))
-        .collect();
+    let destinations: BTreeSet<PathBuf> =
+        secrets.iter().map(|(file, _)| destination(file)).collect();
     for written in written(manifest)?.difference(&destinations) {
         match fs_err::remove_file(written) {
             Err(error) if error.kind() != io::ErrorKind::NotFound => {
@@ -157,8 +161,8 @@ fn secrets(files: &[File], seed: &Seed<Host>, manifest: &Path) -> Result<()> {
     for (file, secret) in secrets {
         let plaintext = secret
             .open(seed)
-            .with_context(|| format!("opening the secret of {}", file.destination))?;
-        let path = PathBuf::from(file.destination.as_str());
+            .with_context(|| format!("opening the secret of {}", destination(file).display()))?;
+        let path = destination(file);
         write(&path, &plaintext).with_context(|| format!("writing {}", path.display()))?;
     }
     let listed: String = destinations

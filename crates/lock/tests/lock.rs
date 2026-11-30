@@ -450,31 +450,31 @@ fn hosts_resolve_their_roles_users_and_files() {
         assert_eq!(users, ["dyl"]);
     }
 
-    let content = |host: &lock::Host, destination: &str| {
+    let content = |host: &lock::Host, file: &str| {
         host.files()
             .iter()
-            .find(|file| file.destination.as_str() == destination)
+            .find(|managed| managed.to_string() == file)
             .map(|file| file.content.clone())
             .expect("a managed file")
     };
     assert_eq!(
-        content(dev, "/home/dyl/.config/git/config"),
+        content(dev, "~dyl/.config/git/config"),
         Content::Source("users/dyl/home/.config/git/config".into())
     );
     assert_eq!(
-        content(dev, "/home/dyl/.zshrc"),
+        content(dev, "~dyl/.zshrc"),
         Content::Source("modules/shell/zsh/home/.zshrc".into())
     );
     assert_eq!(
-        content(server, "/home/dyl/.ssh/config"),
+        content(server, "~dyl/.ssh/config"),
         Content::Source("hosts/default/ssh/home/.ssh/config".into())
     );
     assert!(matches!(
-        content(dev, "/home/dyl/.config/token"),
+        content(dev, "~dyl/.config/token"),
         Content::Secret(_)
     ));
     assert!(matches!(
-        content(dev, "/home/dyl/.config/git/credentials"),
+        content(dev, "~dyl/.config/git/credentials"),
         Content::Secret(_)
     ));
 }
@@ -482,7 +482,7 @@ fn hosts_resolve_their_roles_users_and_files() {
 // A darwin host is no host of the cluster: the topology does not name it, and it holds no
 // credential. It holds what its imports compose: `hosts/default`, `hosts/darwin`'s files,
 // `hosts/darwin/laptop`, its bundles, a bundle as a NixOS host listing it holds, and its users,
-// with its files below `/Users` and in macOS's groups.
+// each file owned by the user that carries it.
 #[test]
 fn darwin_host_is_no_host_of_the_cluster() {
     let declaration = open(&fixture()).expect("the fixture");
@@ -524,36 +524,25 @@ fn darwin_host_is_no_host_of_the_cluster() {
         .iter()
         .map(|file| {
             let Content::Source(source) = &file.content else {
-                panic!("{} is a secret", file.destination);
+                panic!("{file} is a secret");
             };
-            (
-                file.destination.as_str(),
-                format!("{}:{}", file.owner, file.group),
-                source.as_str(),
-            )
+            (file.to_string(), source.as_str())
         })
         .collect();
     assert_eq!(
         files,
         [
             (
-                "/Users/sam/.ssh/config",
-                "sam:staff".to_owned(),
+                "~sam/.ssh/config".to_owned(),
                 "hosts/default/ssh/home/.ssh/config"
             ),
             (
-                "/Users/sam/.hushlogin",
-                "sam:staff".to_owned(),
+                "~sam/.hushlogin".to_owned(),
                 "hosts/darwin/laptop/home/.hushlogin"
             ),
+            ("~sam/.zshrc".to_owned(), "modules/shell/zsh/home/.zshrc"),
             (
-                "/Users/sam/.zshrc",
-                "sam:staff".to_owned(),
-                "modules/shell/zsh/home/.zshrc"
-            ),
-            (
-                "/Users/sam/.config/git/config",
-                "sam:staff".to_owned(),
+                "~sam/.config/git/config".to_owned(),
                 "users/sam/home/.config/git/config"
             ),
         ]
@@ -567,8 +556,8 @@ fn darwin_host_is_no_host_of_the_cluster() {
     );
 }
 
-// A darwin host's secrets are rekeyed under its own seed, as a NixOS host's are, at their
-// destinations below `/Users`, owned in macOS's groups, for `belmont apply` on the Mac to open.
+// A darwin host's secrets are rekeyed under its own seed, as a NixOS host's are, each owned by the
+// user that carries it, for `belmont apply` on the Mac to open.
 #[test]
 fn darwin_host_holds_its_secrets_rekeyed() {
     let dir = fixture_copy();
@@ -582,9 +571,8 @@ fn darwin_host_holds_its_secrets_rekeyed() {
     let file = laptop
         .files()
         .iter()
-        .find(|file| file.destination.as_str() == "/Users/dyl/.config/git/credentials")
+        .find(|file| file.to_string() == "~dyl/.config/git/credentials")
         .expect("the secret");
-    assert_eq!((file.owner.as_str(), file.group.as_str()), ("dyl", "staff"));
     let Content::Secret(secret) = &file.content else {
         panic!("expected a secret, found {:?}", file.content);
     };
@@ -612,7 +600,7 @@ fn darwin_host_refuses_two_sources_for_a_secrets_destination() {
     assert!(matches!(refused, Error::Declared(_)), "{refused:?}");
     assert_eq!(
         refused.to_string(),
-        "host `laptop`: expected one source for `/Users/sam/.hushlogin`, found \
+        "host `laptop`: expected one source for `~sam/.hushlogin`, found \
          `hosts/darwin/laptop/home/.hushlogin` and \
          `hosts/darwin/laptop/home/.hushlogin.secret`"
     );
@@ -725,7 +713,7 @@ fn ignored_secret_is_never_rekeyed() {
         assert!(
             host.files()
                 .iter()
-                .all(|file| !file.destination.as_str().ends_with("credentials")),
+                .all(|file| !file.path.as_str().ends_with("credentials")),
             "{}",
             host.name()
         );

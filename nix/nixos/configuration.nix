@@ -1,0 +1,94 @@
+# options.belmont on NixOS: the release the host's state follows, its system.stateVersion; the
+# platforms it builds for under binfmt; the hypervisor it runs on as a guest, whose shares it
+# mounts; and `process`, what the host's process reads, which belmont.nix writes as its
+# `--config`. Its users are normal users with homes.
+{
+  config,
+  lib,
+  pkgs,
+  ...
+}:
+let
+  inherit (lib) mkOption types;
+  cfg = config.belmont;
+  inherit (import ../shares.nix lib) shares;
+  toml = pkgs.formats.toml { };
+in
+{
+  options.belmont = {
+    state-version = mkOption {
+      type = types.str;
+      description = "The NixOS release the host's state follows.";
+    };
+    emulated-systems = mkOption {
+      type = types.listOf types.str;
+      description = "The platforms the host builds for under emulation.";
+    };
+    hypervisor = mkOption {
+      type = types.nullOr (
+        types.submodule {
+          options = {
+            users = mkOption {
+              type = types.listOf types.str;
+              description = "The hypervisor's users, whose homes' folders the guest mounts.";
+            };
+            shares = mkOption {
+              type = types.listOf types.str;
+              description = "The folders below each of those homes the guest mounts.";
+            };
+          };
+        }
+      );
+      default = null;
+      description = "The darwin host the host runs on as its guest; null on a machine of its own.";
+    };
+    process = mkOption {
+      type = types.submodule {
+        freeformType = toml.type;
+        options.files = mkOption {
+          type = types.listOf (
+            types.submodule {
+              freeformType = toml.type;
+              options = {
+                owner = mkOption {
+                  type = types.str;
+                  description = "The user that owns the secret.";
+                };
+                path = mkOption {
+                  type = types.str;
+                  description = "The secret's path below its owner's home.";
+                };
+              };
+            }
+          );
+          description = "The managed files that hold a secret, which the process opens.";
+        };
+      };
+      description = "What the host's process reads: its users, its secrets and its roles.";
+    };
+  };
+
+  config = {
+    # A guest mounts each share of its hypervisor at the share's path on the hypervisor. A share
+    # the hypervisor does not offer leaves its path empty and the boot unaffected.
+    fileSystems = lib.listToAttrs (
+      map (
+        share:
+        lib.nameValuePair share.path {
+          device = share.tag;
+          fsType = "virtiofs";
+          options = [ "nofail" ];
+        }
+      ) (lib.optionals (cfg.hypervisor != null) (shares cfg.hypervisor.users cfg.hypervisor.shares))
+    );
+
+    # The kernel takes the name from systemd-sysctl, which a switch restarts when its
+    # configuration changes, so a host converged from the base system runs under its name.
+    boot.kernel.sysctl."kernel.hostname" = lib.mkIf (cfg.name != null) cfg.name;
+    system.stateVersion = cfg.state-version;
+    users.users = lib.genAttrs cfg.users (_: {
+      isNormalUser = lib.mkDefault true;
+    });
+    boot.binfmt.emulatedSystems = cfg.emulated-systems;
+  };
+}

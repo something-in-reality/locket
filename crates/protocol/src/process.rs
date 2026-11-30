@@ -50,42 +50,48 @@ impl FromStr for Process {
     }
 }
 
-/// A file a host manages: where it lands, its owner and group, and what it holds.
+/// A file a host manages: its owner, its path below the owner's home, and what it holds. The
+/// system's account data resolves the home and the group.
+///
+/// `Display` writes it as `~<owner>/<path>`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct File {
-    /// Where the file lands.
-    pub destination: AbsolutePath,
     /// The user that owns the file.
-    pub owner: String,
-    /// The group the file belongs to.
-    pub group: String,
+    pub owner: UserName,
+    /// The path below the owner's home.
+    pub path: RelativePath,
     /// What the file holds.
     #[serde(flatten)]
     pub content: Content,
 }
 
-/// An absolute path of plain components: it begins at `/`, and none of its components is empty,
-/// `.` or `..`, so the path below a directory stays below it.
+impl fmt::Display for File {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "~{}/{}", self.owner, self.path)
+    }
+}
+
+/// A relative path of plain components: none of its components is empty, `.` or `..`, so the
+/// path below a directory stays below it.
 ///
 /// # Examples
 ///
 /// ```
 /// use std::path::Path;
 ///
-/// use protocol::process::AbsolutePath;
+/// use protocol::process::RelativePath;
 ///
-/// let path = AbsolutePath::try_from("/var/lib/token".to_owned())?;
-/// assert_eq!(path.below(Path::new("/run/secrets")), Path::new("/run/secrets/var/lib/token"));
-/// assert!(AbsolutePath::try_from("/var/../etc/shadow".to_owned()).is_err());
+/// let path = RelativePath::try_from(".config/token".to_owned())?;
+/// assert_eq!(path.below(Path::new("/home/dyl")), Path::new("/home/dyl/.config/token"));
+/// assert!(RelativePath::try_from("../etc/shadow".to_owned()).is_err());
 /// # Ok::<(), protocol::Error>(())
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
-pub struct AbsolutePath(String);
+pub struct RelativePath(String);
 
-impl AbsolutePath {
-    /// Returns the path. Public for `lock`'s `tests/lock.rs`, which reads each managed file's
-    /// destination.
+impl RelativePath {
+    /// Returns the path.
     #[must_use]
     pub fn as_str(&self) -> &str {
         &self.0
@@ -94,35 +100,35 @@ impl AbsolutePath {
     /// Returns the path below `directory`.
     #[must_use]
     pub fn below(&self, directory: &Path) -> PathBuf {
-        directory.join(&self.0[1..])
+        directory.join(&self.0)
     }
 }
 
-impl TryFrom<String> for AbsolutePath {
+impl TryFrom<String> for RelativePath {
     type Error = Error;
 
-    /// Parses an absolute path.
+    /// Parses a relative path.
     ///
     /// # Errors
     ///
-    /// [`Error::Path`] when the text begins elsewhere than `/`, or holds an empty component, `.`
-    /// or `..`.
+    /// [`Error::Path`] when the text holds an empty component, `.` or `..`, or begins at `/`.
     fn try_from(text: String) -> Result<Self, Error> {
         let plain = |component: &str| !matches!(component, "" | "." | "..");
-        match text.strip_prefix('/') {
-            Some(below) if below.split('/').all(plain) => Ok(AbsolutePath(text)),
-            _ => Err(Error::Path { found: text }),
+        if text.split('/').all(plain) {
+            Ok(RelativePath(text))
+        } else {
+            Err(Error::Path { found: text })
         }
     }
 }
 
-impl From<AbsolutePath> for String {
-    fn from(path: AbsolutePath) -> Self {
+impl From<RelativePath> for String {
+    fn from(path: RelativePath) -> Self {
         path.0
     }
 }
 
-impl fmt::Display for AbsolutePath {
+impl fmt::Display for RelativePath {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.pad(&self.0)
     }
@@ -146,7 +152,8 @@ pub enum Content {
 pub struct RekeyedSecret {
     /// The sealed bytes.
     pub sealed: Sealed,
-    /// The associated data: the source, then the destination.
+    /// The associated data: the source, then the path below the home as the tree states it,
+    /// `~/<path>`.
     pub associated_data: [String; 2],
 }
 
@@ -170,42 +177,41 @@ impl RekeyedSecret {
 mod tests {
     use super::*;
 
-    fn path(text: &str) -> AbsolutePath {
-        AbsolutePath::try_from(text.to_owned()).expect("an absolute path")
+    fn path(text: &str) -> RelativePath {
+        RelativePath::try_from(text.to_owned()).expect("a relative path")
     }
 
-    // A path begins at `/` and holds plain components alone.
+    // A path holds plain components alone.
     #[test]
-    fn absolute_path_holds_plain_components() {
-        assert_eq!(path("/etc/issue").as_str(), "/etc/issue");
+    fn relative_path_holds_plain_components() {
+        assert_eq!(path(".config/token").as_str(), ".config/token");
         for text in [
             "",
             "/",
-            "etc/issue",
-            "/etc//issue",
-            "/etc/./issue",
-            "/../etc",
-            "/etc/",
+            "/etc/issue",
+            "etc//issue",
+            "etc/./issue",
+            "../etc",
+            "etc/",
         ] {
-            let refusal = AbsolutePath::try_from(text.to_owned()).expect_err(text);
+            let refusal = RelativePath::try_from(text.to_owned()).expect_err(text);
             assert!(matches!(refusal, Error::Path { .. }), "{text}: {refusal}");
         }
     }
 
     // The process reads what build renders, and refuses a field the type does not name and a
-    // destination that leaves its directory.
+    // path that leaves its directory.
     #[test]
     fn process_reads_its_rendering_and_refuses_an_unknown_field() {
         let seed = Seed::<identity::Root>::generate()
             .child(&"dev".parse().expect("a name"))
             .child(&"dev-3".parse().expect("a name"));
-        let associated_data = ["token.secret".to_owned(), "/var/lib/token".to_owned()];
+        let associated_data = ["token.secret".to_owned(), "~/.config/token".to_owned()];
         let process = Process {
             users: vec!["dyl".parse::<UserName>().expect("a user name")],
             files: vec![File {
-                destination: path("/var/lib/token"),
-                owner: "root".to_owned(),
-                group: "root".to_owned(),
+                owner: "dyl".parse().expect("a user name"),
+                path: path(".config/token"),
                 content: Content::Secret(RekeyedSecret {
                     sealed: seed.seal(&associated_data.each_ref().map(String::as_bytes), b"token"),
                     associated_data,
@@ -221,7 +227,7 @@ mod tests {
         assert_eq!(rendered.parse::<Process>().expect("the rendering"), process);
         for (from, to) in [
             ("users = ", "modules = []\nusers = "),
-            ("\"/var/lib/token\"", "\"/var/../token\""),
+            ("\".config/token\"", "\".config/../token\""),
         ] {
             let edited = rendered.replacen(from, to, 1);
             assert_ne!(edited, rendered, "{from}");

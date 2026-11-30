@@ -1,29 +1,28 @@
 name = "b"
 platform = "x86_64-linux"
-state-version = "26.11"
+home = "home"
 modules = ["hosts/nixos/hardware.nix", "modules/reader/default.nix", "users/tester/default.nix"]
 users = ["tester"]
-emulated-systems = []
 files = []
-guests = []
+class = "nixos"
+state-version = "26.11"
+emulated-systems = []
 
 [process]
 users = ["tester"]
 roles = []
 
 [[process.files]]
-destination = "/home/tester/greeting"
 owner = "tester"
-group = "users"
+path = "greeting"
 
 [process.files.secret]
 sealed = "ABbaOZ9faWGcskewLAUDrwyBPwA19yJQ"
 associated-data = ["modules/reader/home/greeting.secret", "~/greeting"]
 
 [[process.files]]
-destination = "/home/tester/.token"
 owner = "tester"
-group = "users"
+path = ".token"
 
 [process.files.secret]
 sealed = "ACJDRLUlG3GZ9ldyYxb/RcK3N1HkNI8p0gl1DUnVuw7ICMpz"

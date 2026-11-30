@@ -1,32 +1,28 @@
 name = "laptop"
 platform = "aarch64-darwin"
-state-version = "26.11"
+home = "home"
 modules = ["hosts/default/time.nix", "hosts/darwin/dock.nix", "hosts/darwin/laptop/default.nix", "modules/apps/alt", "modules/shell/tmux.nix", "modules/shell/zsh", "users/sam/default.nix"]
 users = ["sam"]
-emulated-systems = []
+class = "darwin"
 
 [[files]]
-destination = "/Users/sam/.ssh/config"
 owner = "sam"
-group = "staff"
+path = ".ssh/config"
 source = "hosts/default/ssh/home/.ssh/config"
 
 [[files]]
-destination = "/Users/sam/.hushlogin"
 owner = "sam"
-group = "staff"
+path = ".hushlogin"
 source = "hosts/darwin/laptop/home/.hushlogin"
 
 [[files]]
-destination = "/Users/sam/.zshrc"
 owner = "sam"
-group = "staff"
+path = ".zshrc"
 source = "modules/shell/zsh/home/.zshrc"
 
 [[files]]
-destination = "/Users/sam/.config/git/config"
 owner = "sam"
-group = "staff"
+path = ".config/git/config"
 source = "users/sam/home/.config/git/config"
 
 [[guests]]
@@ -34,5 +30,4 @@ name = "dev-3"
 memory = 12884901888
 disk = 68719476736
 image = "/var/lib/belmont/guests/dev-3/disk.raw"
-users = ["sam"]
 shares = ["code", ".config/belmont"]
