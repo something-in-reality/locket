@@ -58,8 +58,8 @@ pub(crate) struct Declared {
 pub(crate) enum Machine {
     /// A machine of its own, of the platform it states.
     Own { system: Platform },
-    /// A virtual machine on another host of the cluster, which runs that host's architecture on
-    /// Linux.
+    /// A virtual machine on another host the cluster declares, which runs that host's
+    /// architecture on Linux.
     Guest(Guest),
 }
 
@@ -181,7 +181,7 @@ impl TryFrom<String> for Share {
     }
 }
 
-/// A guest: a NixOS host that runs as a virtual machine on another host of the cluster, its
+/// A guest: a NixOS host that runs as a virtual machine on another host the cluster declares, its
 /// hypervisor, with the memory and the disk it is given, every core of the hypervisor, and the
 /// folders, each a path relative to home, it shares with the hypervisor.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -240,7 +240,7 @@ impl Declared {
 
 /// A host the declaration composes, of either class, resolved: its name, what it builds for,
 /// what its imports compose, its users, and the hypervisor it runs on as a
-/// guest. A NixOS host is a host of the cluster: the topology names it by its id and holds the
+/// guest. The topology names a NixOS host by its id and holds the
 /// roles it holds. A darwin host is a Mac whose system belmont composes and activates, and is in
 /// no topology.
 ///

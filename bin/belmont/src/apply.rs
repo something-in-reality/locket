@@ -13,7 +13,7 @@
 //! - [`Context::new`] → [`Plan`] and [`Context`]: what was decided, and what acting on it
 //!   takes; nothing changed. It opens the declaration, with the cluster's flake locked, this
 //!   belmont its belmont and the inputs `--update` names locked again; evaluates the system of
-//!   every host of the cluster to its derivation and adds the derivation's closure to a store in
+//!   every NixOS host to its derivation and adds the derivation's closure to a store in
 //!   memory, and on a Mac the system of the darwin host the Mac is ([`Mac::find`]). The plan
 //!   prints one line per host against the newest `Declaration` the log holds, each guest of the
 //!   Mac whose disk is absent as new, and the Mac's against the system it runs. A dry run ends

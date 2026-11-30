@@ -77,7 +77,7 @@ impl Document {
         }
     }
 
-    /// Returns the NixOS hosts: the hosts of the cluster, which the topology names.
+    /// Returns the NixOS hosts, which the topology names.
     pub(crate) fn nixos(&self) -> impl Iterator<Item = &Name> {
         self.hosts
             .keys()

@@ -26,8 +26,8 @@ use crate::tree::Imports;
 /// A `Declaration` exists only if the declaration parses, its tree walks, every host composes, and
 /// `cluster.lock` holds to it: an id for the cluster and the log's host. Each [`Host`], of either
 /// class, holds what it composes and each secret it reads as a secret rekeyed under the host's
-/// seed. The topology names every NixOS host by its id: those are the hosts of the cluster. A
-/// darwin host is in no topology. [`Declaration::open`] returns one.
+/// seed. The topology names every NixOS host by its id; a darwin host is in no topology.
+/// [`Declaration::open`] returns one.
 ///
 /// # Examples
 ///
@@ -255,7 +255,7 @@ impl Declaration {
     /// # Errors
     ///
     /// [`Error::Root`] when `root` is other than the root `cluster.lock` was written under, and
-    /// [`Error::Declared`] when `host` is a darwin host, which is no host of the cluster.
+    /// [`Error::Declared`] when `host` is a darwin host.
     pub fn credential(&self, root: &Seed<Root>, host: &Host) -> Result<Credential> {
         if host.class() == Class::Darwin {
             return Err(Error::declared(format!(

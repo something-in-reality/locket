@@ -492,7 +492,7 @@ fn hosts_resolve_their_roles_users_and_files() {
     ));
 }
 
-// A darwin host is no host of the cluster: the topology does not name it, and it holds no
+// A darwin host is in no topology and holds no
 // credential. It holds what its imports compose: `hosts/default`, `hosts/darwin`'s files,
 // `hosts/darwin/laptop`, its modules, a module as a NixOS host listing it holds, and its users,
 // each file owned by the user that carries it.

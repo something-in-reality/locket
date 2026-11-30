@@ -108,7 +108,7 @@ struct State {
 }
 
 impl Admission {
-    /// Returns the admission of a host of the cluster `cluster`, which admits signed processes
+    /// Returns the admission of a NixOS host in the cluster `cluster`, which admits signed processes
     /// alone until its declaration fold is set.
     #[must_use]
     pub fn new(cluster: Id<Cluster>) -> Self {

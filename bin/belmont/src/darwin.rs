@@ -40,7 +40,7 @@ const STATE: &str = "Library/Application Support/belmont";
 /// The manifest of the secrets written for a cluster, below its directory in [`STATE`].
 const MANIFEST: &str = "secrets";
 
-/// This Mac as a darwin host of the cluster: the host and its seed.
+/// This Mac as a darwin host the cluster declares: the host and its seed.
 pub(crate) struct Mac<'a> {
     declaration: &'a Declaration,
     host: &'a lock::Host,

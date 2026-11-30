@@ -87,8 +87,8 @@ users      = ["dyl"]
 
 ### Hosts, the Mac and its guests
 
-- A **host of the cluster** is a NixOS host. It has an id and a credential, holds roles, is named
-  by the topology, and runs one process, `belmont daemon`.
+- A **NixOS host** has an id and a credential, holds roles, is named by the topology, and runs
+  one process, `belmont daemon`.
 - A **darwin host** is a Mac, a workstation. belmont composes its nix-darwin system (programs,
   settings, home files, a service per guest) and activates it on the Mac, as `darwin-rebuild
   switch` does. It has no id, credential, role or process, and is in no topology. The Mac is the

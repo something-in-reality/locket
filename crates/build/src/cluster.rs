@@ -176,7 +176,7 @@ impl<'a> Cluster<'a> {
     ///
     /// # Panics
     ///
-    /// Panics when `host` is no host of the cluster's declaration, every one of which
+    /// Panics when `host` is no host of the declaration, every one of which
     /// [`Cluster::new`] records.
     fn state_version(&self, host: &Host) -> &StateVersion {
         &self.state_versions[host.name()]
