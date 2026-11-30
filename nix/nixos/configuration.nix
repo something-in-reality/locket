@@ -28,11 +28,11 @@ in
               options = {
                 users = mkOption {
                   type = types.listOf types.str;
-                  description = "The hypervisor's users, whose homes' folders the guest mounts.";
+                  description = "The users the guest shares with its hypervisor, whose folders it mounts.";
                 };
                 shares = mkOption {
                   type = types.listOf types.str;
-                  description = "The folders below each of those homes the guest mounts.";
+                  description = "The folders, each a path relative to home, the guest mounts below each of those users' homes.";
                 };
               };
             }
@@ -69,17 +69,23 @@ in
   };
 
   config = {
-    # A guest mounts each share of its hypervisor at the share's path on the hypervisor. A share
-    # the hypervisor does not offer leaves its path empty and the boot unaffected.
+    # A guest mounts each share at its path below its user's home, `users.users.<user>.home`. A
+    # share the hypervisor does not offer leaves its path empty and the boot unaffected.
     fileSystems = lib.listToAttrs (
-      map (
-        share:
-        lib.nameValuePair share.path {
-          device = share.tag;
-          fsType = "virtiofs";
-          options = [ "nofail" ];
-        }
-      ) (lib.optionals (cfg.hypervisor != null) (shares cfg.hypervisor.users cfg.hypervisor.shares))
+      map
+        (
+          share:
+          lib.nameValuePair share.path {
+            device = share.tag;
+            fsType = "virtiofs";
+            options = [ "nofail" ];
+          }
+        )
+        (
+          lib.optionals (cfg.hypervisor != null) (
+            shares (user: config.users.users.${user}.home) cfg.hypervisor.users cfg.hypervisor.shares
+          )
+        )
     );
 
     # The kernel takes the name from systemd-sysctl, which a switch restarts when its

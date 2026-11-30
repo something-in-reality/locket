@@ -169,7 +169,9 @@ A host's `system` is its platform, as nix spells it, and decides whether NixOS o
 composes it. A NixOS host holds roles; a darwin host holds none. A builder builds the NixOS hosts
 of its own platform, and another Linux platform under emulation. A host that names a `hypervisor`, with its
 `memory` and `disk`, is a NixOS guest of that Mac, on its architecture, and states no `system`;
-`shares` names folders of the Mac's users' homes it mounts at the same path.
+`shares` names folders of the home of the Mac's primary user, which runs the guest; the guest
+carries that user and mounts each at the same path relative to home, so the Mac's `~/code` is the
+guest's `~/code`.
 
 A host's configuration is `hosts/default`, `hosts/<class>`, `hosts/<class>/<name>`, the bundles
 its `modules` lists, and its `users`. Each `.nix` file is `{ inputs?; nixos?; darwin?; }`: a

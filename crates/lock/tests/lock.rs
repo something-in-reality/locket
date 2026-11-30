@@ -501,7 +501,8 @@ fn darwin_host_is_no_host_of_the_cluster() {
             "modules/apps/alt",
             "modules/shell/tmux.nix",
             "modules/shell/zsh",
-            "users/sam/default.nix"
+            "users/sam/default.nix",
+            "users/dyl/default.nix"
         ]
     );
     assert_eq!(
@@ -518,15 +519,16 @@ fn darwin_host_is_no_host_of_the_cluster() {
         ]
     );
     let users: Vec<_> = laptop.users().iter().map(UserName::as_str).collect();
-    assert_eq!(users, ["sam"]);
+    assert_eq!(users, ["sam", "dyl"]);
     let files: Vec<_> = laptop
         .files()
         .iter()
         .map(|file| {
-            let Content::Source(source) = &file.content else {
-                panic!("{file} is a secret");
+            let source = match &file.content {
+                Content::Source(source) => source.as_str(),
+                Content::Secret(secret) => secret.associated_data[0].as_str(),
             };
-            (file.to_string(), source.as_str())
+            (file.to_string(), source)
         })
         .collect();
     assert_eq!(
@@ -537,13 +539,30 @@ fn darwin_host_is_no_host_of_the_cluster() {
                 "hosts/default/ssh/home/.ssh/config"
             ),
             (
+                "~dyl/.ssh/config".to_owned(),
+                "hosts/default/ssh/home/.ssh/config"
+            ),
+            (
                 "~sam/.hushlogin".to_owned(),
                 "hosts/darwin/laptop/home/.hushlogin"
             ),
+            (
+                "~dyl/.hushlogin".to_owned(),
+                "hosts/darwin/laptop/home/.hushlogin"
+            ),
             ("~sam/.zshrc".to_owned(), "modules/shell/zsh/home/.zshrc"),
+            ("~dyl/.zshrc".to_owned(), "modules/shell/zsh/home/.zshrc"),
             (
                 "~sam/.config/git/config".to_owned(),
                 "users/sam/home/.config/git/config"
+            ),
+            (
+                "~dyl/.config/git/config".to_owned(),
+                "users/dyl/home/.config/git/config"
+            ),
+            (
+                "~dyl/.config/git/credentials".to_owned(),
+                "users/dyl/home/.config/git/credentials.secret"
             ),
         ]
     );
@@ -560,13 +579,7 @@ fn darwin_host_is_no_host_of_the_cluster() {
 // user that carries it, for `belmont apply` on the Mac to open.
 #[test]
 fn darwin_host_holds_its_secrets_rekeyed() {
-    let dir = fixture_copy();
-    rewrite(dir.path(), MANIFEST, |text| {
-        let users = "users   = [\"sam\"]";
-        assert!(text.contains(users), "{MANIFEST} holds {users}");
-        text.replacen(users, "users   = [\"dyl\"]", 1)
-    });
-    let declaration = open(dir.path()).expect("the declaration");
+    let declaration = open(&fixture()).expect("the fixture");
     let laptop = declaration.host(&name("laptop")).expect("the host");
     let file = laptop
         .files()

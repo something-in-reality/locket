@@ -1,5 +1,6 @@
-# options.belmont on a darwin host, added to configuration.nix's submodule: the guests it runs, which guests.nix runs under launchd. Its
-# users are accounts of the Mac with their homes below /Users.
+# options.belmont on a darwin host, added to configuration.nix's submodule: the guests it runs,
+# which guests.nix runs under launchd. Its users are accounts of the Mac with their homes below
+# /Users.
 { config, lib, ... }:
 let
   inherit (lib) mkOption types;
@@ -29,9 +30,13 @@ in
                   type = types.str;
                   description = "The path of the disk the guest boots from, which `belmont build` writes.";
                 };
+                users = mkOption {
+                  type = types.listOf types.str;
+                  description = "The users both the guest and the host carry.";
+                };
                 shares = mkOption {
                   type = types.listOf types.str;
-                  description = "The folders below the home of the host's primary user, which runs the guest, that the guest mounts.";
+                  description = "The folders, each a path relative to home, of the host's primary user, which runs the guest, that the guest mounts below that user's home.";
                 };
               };
             }

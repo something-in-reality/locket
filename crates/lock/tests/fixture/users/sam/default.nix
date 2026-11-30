@@ -1,1 +1,1 @@
-{ darwin.system.primaryUser = "sam"; }
+{ }
