@@ -196,7 +196,7 @@ holding the root seed knows each host's key by its name. A darwin host serves no
 
 ### Services
 
-The owner's accounts at outside services are declared in `services/`, at the declaration's
+The owner's accounts at outside services are declared in `services/`, at the infra directory's
 root, apart from every cluster. A provider is the company whose API holds an account, named as
 OpenTofu names it: `cloudflare`, `github`, `resend`, and `google-workspace` (OpenTofu's
 `googleworkspace`); an account is the owner's zone, organisation or domain there.

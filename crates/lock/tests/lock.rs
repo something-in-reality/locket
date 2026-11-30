@@ -876,7 +876,7 @@ fn services_refused(case: &str, edit: impl FnOnce(&Path)) -> Error {
     refused
 }
 
-// The accounts are read from `services/` at the declaration's root, which holds no cluster: a
+// The accounts are read from `services/` at the infra directory's root, which holds no cluster: a
 // provider whose token is missing is unread once, whatever its count of accounts, naming the
 // token to seal; a Workspace token that is no service account's key is refused by the provider's
 // reader; a declaration without `services/` declares nothing. A file under a provider other than

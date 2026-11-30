@@ -1,5 +1,5 @@
-//! [`services`]: the owner's accounts, read from `services/` at the declaration's root, with each
-//! provider's token opened under the root seed. No cluster is read.
+//! [`services`]: the owner's accounts, read from `services/` at the infra directory's root, with
+//! each provider's token opened under the root seed. No cluster is read.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -13,7 +13,7 @@ use crate::error::{Error, Result};
 use crate::secret::{DEFAULT, Secret, TOKEN};
 use crate::tree;
 
-/// Reads the accounts `services/` declares in the declaration at `infra`, less what its ignore
+/// Reads the accounts `services/` declares in the infra directory `infra`, less what its ignore
 /// files exclude, and opens each provider's client with its token, `services/<provider>/
 /// token.secret`, opened under `root`. Each provider's directory holds its token and its accounts,
 /// each a directory of `default.toml` and one `<name>.toml` per resource. A declaration without

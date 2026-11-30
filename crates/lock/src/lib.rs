@@ -17,7 +17,7 @@
 //! topology. [`Declaration::record`] records the state version of each host new to
 //! `cluster.lock`, which the caller evaluates from the cluster's pinned inputs.
 //!
-//! [`services`] reads `services/` at the declaration's root, which no cluster holds, and opens
+//! [`services`] reads `services/` at the infra directory's root, which no cluster holds, and opens
 //! each provider's sealed token under the root seed.
 //!
 //! # Examples
