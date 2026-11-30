@@ -1,11 +1,10 @@
 //! `resend`: a sending domain, verified.
 //!
-//! An account is a sending domain, `providers/resend/<domain>/`, whose `default.toml` holds the
-//! domain's fields. The provider's token, `providers/resend/token.secret`, is an API key with
+//! An account is a sending domain, `services/resend/<domain>/`, whose `default.toml` holds the
+//! domain's fields. The provider's token, `services/resend/token.secret`, is an API key with
 //! full access. A domain's region is fixed at its creation, so a change of it replaces the domain. A
 //! domain is held to `verified`: verification runs asynchronously at Resend, so a create asks
 //! for it once and returns, and an update of `status` asks again; neither waits for the result.
-//! Resend holds no free field for the cluster's id on a domain.
 //!
 //! Every call goes through the `resend-rs` client, which retries a rate-limited call as the SDK
 //! advises. The list of domains is read through the SDK's `send_raw` as JSON, holding a domain's
@@ -14,7 +13,7 @@
 //! account while one domain is in that status.
 //!
 //! ```toml
-//! # providers/resend/012.dev/default.toml
+//! # services/resend/012.dev/default.toml
 //! region = "ap-northeast-1"
 //! ```
 
@@ -30,8 +29,8 @@ use serde_json::Value as Json;
 use crate::http::{self, Call, Failure};
 use crate::kind::{self, Effects, Info, Step};
 use crate::plan::{Fields, Listed};
-use crate::provider::{Context, Done, Provider};
-use crate::record::Kind as ResourceKind;
+use crate::provider::Provider;
+use crate::resource::Kind as ResourceKind;
 
 /// Resend's API.
 const API: &str = "https://api.resend.com/";
@@ -47,7 +46,7 @@ const VERIFIED: &str = "verified";
 
 /// A Resend resource of the account's domain.
 #[derive(
-    Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, strum::IntoStaticStr,
+    Debug, Clone, PartialEq, Eq, PartialOrd, Ord, strum::IntoStaticStr,
 )]
 #[strum(serialize_all = "snake_case")]
 pub enum Kind {
@@ -148,7 +147,6 @@ impl Summary {
                 (String::from(REGION), Json::from(self.region)),
                 (String::from(STATUS), Json::from(self.status)),
             ]),
-            marked: false,
         }
     }
 }
@@ -255,10 +253,9 @@ impl Provider for Client {
             .collect())
     }
 
-    /// Creates the domain `kind` in its declared region, asks Resend to verify it, and returns
-    /// its id. Resend verifies after the domain's records stand: a verification the request
+    /// Creates the domain `kind` in its declared region, and asks Resend to verify it. Resend verifies after the domain's records stand: a verification the request
     /// does not reach is asked again by the update the plan then holds.
-    async fn create(&self, _: &mut Context<'_>, kind: &Kind, fields: &Fields<Json>) -> Call<Done> {
+    async fn create(&self, kind: &Kind, fields: &Fields<Json>) -> Call<()> {
         let Kind::Domain = kind;
         let name = &self.domain;
         let region: Wire = serde_json::from_value(fields.get(REGION).cloned().unwrap_or_default())
@@ -272,38 +269,24 @@ impl Provider for Client {
         let id: &str = created.id.as_ref();
         let _verification =
             retried(|| self.sdk.domains.verify(id, VerifyDomainOptions::new())).await;
-        Ok(id.to_owned().into())
+        Ok(())
     }
 
-    /// Asks Resend to verify the domain held as `id`, the one field an update sets, and returns
-    /// its id.
-    async fn update(
-        &self,
-        _: &mut Context<'_>,
-        _: &Kind,
-        id: &str,
-        fields: &Fields<Json>,
-    ) -> Call<Done> {
+    /// Asks Resend to verify the domain held as `held`, the one field an update sets.
+    async fn update(&self, _: &Kind, held: &Listed, fields: &Fields<Json>) -> Call<()> {
         if fields.keys().any(|field| field != STATUS) {
             return Err(Failure::Refused(String::from(
                 "Resend changes no field of a domain but its verification",
             )));
         }
-        retried(|| self.sdk.domains.verify(id, VerifyDomainOptions::new()))
+        retried(|| self.sdk.domains.verify(&held.id, VerifyDomainOptions::new()))
             .await
-            .map(|_| id.to_owned().into())
-    }
-
-    /// Writes nothing and returns `id`: A domain holds no field for the cluster's id.
-    async fn mark(&self, _: &mut Context<'_>, _: &Kind, id: &str) -> Call<Done> {
-        Ok(id.to_owned().into())
+            .map(drop)
     }
 
     /// Deletes the domain held as `id`.
-    async fn delete(&self, _: &mut Context<'_>, _: &Kind, id: &str) -> Call<Done> {
-        retried(|| self.sdk.domains.delete(id))
-            .await
-            .map(|_| id.to_owned().into())
+    async fn delete(&self, _: &Kind, id: &str) -> Call<()> {
+        retried(|| self.sdk.domains.delete(id)).await.map(drop)
     }
 }
 
@@ -317,14 +300,22 @@ mod tests {
 
     use super::{Client, Domain, Kind};
     use crate::http::Failure;
-    use crate::plan::Fields;
+    use crate::plan::{Fields, Listed};
     use crate::provider::Provider as _;
-    use crate::provider::testing::context;
 
     const TOKEN: &str = "re_test";
 
     fn client(server: &MockServer) -> Client {
         Client::at("012.dev", SecretString::from(TOKEN), &server.uri())
+    }
+
+    /// Returns the domain Resend holds as `id`, as an update takes it.
+    fn at(id: &str) -> Listed {
+        Listed {
+            kind: crate::Kind::Resend(Kind::Domain),
+            id: id.into(),
+            fields: Fields::new(),
+        }
     }
 
     /// A domain as Resend answers a create: every field the SDK requires.
@@ -388,7 +379,6 @@ mod tests {
         assert_eq!(listed.len(), 1);
         assert_eq!(listed[0].id, "d-1");
         assert_eq!(listed[0].kind, crate::Kind::Resend(Kind::Domain));
-        assert!(!listed[0].marked);
         assert_eq!(
             serde_json::to_value(&listed[0].fields).expect("json"),
             json!({ "region": "eu-west-1", "status": "temporary_failure" })
@@ -420,10 +410,9 @@ mod tests {
         let fields = Fields::from([(String::from("region"), json!("ap-northeast-1"))]);
         assert_eq!(
             client(&server)
-                .create(&mut context(), &Kind::Domain, &fields)
-                .await
-                .map(|done| done.id),
-            Ok(String::from("d-1"))
+                .create(&Kind::Domain, &fields)
+                .await,
+            Ok(())
         );
     }
 
@@ -447,10 +436,9 @@ mod tests {
         let fields = Fields::from([(String::from("region"), json!("ap-northeast-1"))]);
         assert_eq!(
             client(&server)
-                .create(&mut context(), &Kind::Domain, &fields)
-                .await
-                .map(|done| done.id),
-            Ok(String::from("d-1"))
+                .create(&Kind::Domain, &fields)
+                .await,
+            Ok(())
         );
     }
 
@@ -481,10 +469,9 @@ mod tests {
         let fields = Fields::from([(String::from("status"), json!("verified"))]);
         assert_eq!(
             client(&server)
-                .update(&mut context(), &Kind::Domain, "d-1", &fields)
-                .await
-                .map(|done| done.id),
-            Ok(String::from("d-1"))
+                .update(&Kind::Domain, &at("d-1"), &fields)
+                .await,
+            Ok(())
         );
     }
 
@@ -494,9 +481,8 @@ mod tests {
         let server = MockServer::start().await;
         let fields = Fields::from([(String::from("region"), json!("us-east-1"))]);
         let refused = client(&server)
-            .update(&mut context(), &Kind::Domain, "d-1", &fields)
-            .await
-            .map(|done| done.id);
+            .update(&Kind::Domain, &at("d-1"), &fields)
+            .await;
         assert!(matches!(refused, Err(Failure::Refused(_))));
         assert!(
             server
@@ -538,24 +524,21 @@ mod tests {
         let kind = Kind::Domain;
         assert_eq!(
             client
-                .delete(&mut context(), &kind, "d-1")
-                .await
-                .map(|done| done.id),
-            Ok(String::from("d-1"))
+                .delete(&kind, "d-1")
+                .await,
+            Ok(())
         );
         assert_eq!(
             client
-                .delete(&mut context(), &kind, "d-2")
-                .await
-                .map(|done| done.id),
+                .delete(&kind, "d-2")
+                .await,
             Err(Failure::Unknown(String::from("500: down")))
         );
         let fields = Fields::from([(String::from("region"), json!("us-east-1"))]);
         assert_eq!(
             client
-                .create(&mut context(), &kind, &fields)
-                .await
-                .map(|done| done.id),
+                .create(&kind, &fields)
+                .await,
             Err(Failure::Refused(String::from(
                 "403: The 012.dev domain has been registered already."
             )))
@@ -563,9 +546,8 @@ mod tests {
         let mars = Fields::from([(String::from("region"), json!("mars-1"))]);
         assert!(matches!(
             client
-                .create(&mut context(), &kind, &mars)
-                .await
-                .map(|done| done.id),
+                .create(&kind, &mars)
+                .await,
             Err(Failure::Refused(_))
         ));
     }

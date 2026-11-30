@@ -1,15 +1,15 @@
 //! `github`: the organizations, memberships, repositories and deploy keys of an owner.
 //!
-//! An account is an owner, a user or an organization, `providers/github/<login>/`. Its
+//! An account is an owner, a user or an organization, `services/github/<login>/`. Its
 //! `default.toml` holds the organization's settings, its members and the settings every
 //! repository of the owner shares; each other `<name>.toml` is the repository `<name>`, its own
 //! settings over the shared ones, and its deploy keys. The provider's token,
-//! `providers/github/token.secret`, is a personal access token that reaches every owner; GitHub
+//! `services/github/token.secret`, is a personal access token that reaches every owner; GitHub
 //! says whether an owner is the token's user or an organization. A field the declaration leaves
 //! out is GitHub's.
 //!
 //! ```toml
-//! # providers/github/012-dev/default.toml
+//! # services/github/012-dev/default.toml
 //! [organization]
 //! blog = "012.dev"
 //!
@@ -19,7 +19,7 @@
 //! [repository]
 //! visibility = "private"
 //!
-//! # providers/github/012-dev/website.toml
+//! # services/github/012-dev/website.toml
 //! description = "012.dev"
 //!
 //! [deploy-keys."deploy"]
@@ -27,7 +27,7 @@
 //! read_only = true
 //! ```
 //!
-//! GitHub holds no free field for the cluster's id on any of these kinds.
+//! A repository is archived, never deleted.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -44,8 +44,8 @@ use serde_json::{Map, Value as Json, json};
 use crate::http::{AGENT, CONNECT, Call, Failure, REQUEST};
 use crate::kind::{self, Effects, Exists, Info, Removal, Step};
 use crate::plan::{Fields, Listed, fields};
-use crate::provider::{Context, Done, Provider};
-use crate::record::Kind as ResourceKind;
+use crate::provider::Provider;
+use crate::resource::Kind as ResourceKind;
 
 /// GitHub's REST API.
 const API: &str = "https://api.github.com/";
@@ -84,7 +84,7 @@ const REPOSITORY_FIELDS: [&str; 6] = [
 
 /// A GitHub resource, with the names its owner tells it from its siblings by.
 #[derive(
-    Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, strum::IntoStaticStr,
+    Debug, Clone, PartialEq, Eq, PartialOrd, Ord, strum::IntoStaticStr,
 )]
 #[strum(serialize_all = "snake_case")]
 pub enum Kind {
@@ -138,7 +138,7 @@ impl kind::Kind for Kind {
         const REPOSITORY: Info = Info {
             exists: Exists::OnRequest(Removal::Archive),
             effects: Effects {
-                remove: "archives the repository, then ends the cluster's ownership of it",
+                remove: "archives the repository; GitHub keeps it",
                 ..Effects::PLAIN
             },
             ..Info::new(Step::Repository)
@@ -605,7 +605,6 @@ impl Client {
             }),
             id: format!("{login}/{user}"),
             fields: Fields::from([(String::from("role"), role.clone())]),
-            marked: false,
         };
         let mut members = Vec::new();
         let mut seen = BTreeSet::new();
@@ -655,7 +654,6 @@ impl Client {
                         (String::from("key"), Json::from(text)),
                         (String::from("read_only"), Json::from(key.read_only)),
                     ]),
-                    marked: false,
                 }
             })
             .collect())
@@ -683,7 +681,6 @@ impl Client {
                 kind: ResourceKind::Github(Kind::Organization),
                 id: id_of(&organization)?,
                 fields: organization_fields(&organization),
-                marked: false,
             });
             listed.extend(self.members(login, scope).await?);
             self.list(&format!("orgs/{login}/repos?type=all")).await?
@@ -715,7 +712,6 @@ impl Client {
                 }),
                 id: id_of(&repository)?,
                 fields: repository_fields(&repository),
-                marked: false,
             });
             if keyed.contains(name) {
                 listed.extend(self.keys(name).await?);
@@ -925,10 +921,10 @@ impl Provider for Client {
         Ok(self.listing(scope).await?)
     }
 
-    /// Creates `kind` with `fields` and returns its id. A repository is created private, then
-    /// given its declared fields; an organization exists with its owner and is not created.
-    async fn create(&self, _: &mut Context<'_>, kind: &Kind, fields: &Fields<Json>) -> Call<Done> {
-        let id = match kind {
+    /// Creates `kind` with `fields`. A repository is created private, then given its declared
+    /// fields; an organization exists with its owner and is not created.
+    async fn create(&self, kind: &Kind, fields: &Fields<Json>) -> Call<()> {
+        match kind {
             Kind::Organization => {
                 return Err(Failure::Refused(String::from(
                     "GitHub creates no organization on request",
@@ -940,33 +936,23 @@ impl Provider for Client {
                 self.create_key(repository, title, fields).await?
             }
         };
-        Ok(id.into())
+        Ok(())
     }
 
-    /// Sets `fields` of `kind`, held as `id`, and returns its id. A change GitHub refuses
-    /// because the repository is archived is made by unarchiving the repository around it.
-    async fn update(
-        &self,
-        _: &mut Context<'_>,
-        kind: &Kind,
-        id: &str,
-        fields: &Fields<Json>,
-    ) -> Call<Done> {
-        Ok(self.change(kind, id, fields).await?.into())
-    }
-
-    /// Writes nothing and returns `id`: GitHub's kinds hold no field for the cluster's id.
-    async fn mark(&self, _: &mut Context<'_>, _: &Kind, id: &str) -> Call<Done> {
-        Ok(id.to_owned().into())
+    /// Sets `fields` of `kind`, held as `held`. A change GitHub refuses because the repository
+    /// is archived is made by unarchiving the repository around it.
+    async fn update(&self, kind: &Kind, held: &Listed, fields: &Fields<Json>) -> Call<()> {
+        self.change(kind, &held.id, fields).await?;
+        Ok(())
     }
 
     /// Deletes `kind`, held as `id`: a membership, which cancels an invitation not yet accepted
     /// and is done when GitHub holds none, or a deploy key, unarchiving its repository around
     /// the delete when GitHub refuses it as archived. belmont deletes no organization, and
     /// archives a repository where it would delete one.
-    async fn delete(&self, _: &mut Context<'_>, kind: &Kind, id: &str) -> Call<Done> {
+    async fn delete(&self, kind: &Kind, id: &str) -> Call<()> {
         self.remove(kind, id).await?;
-        Ok(id.to_owned().into())
+        Ok(())
     }
 }
 
@@ -982,8 +968,7 @@ mod tests {
     use crate::http::{Call, Failure};
     use crate::plan::{Fields, Listed};
     use crate::provider::Provider as _;
-    use crate::provider::testing::context;
-    use crate::record::Kind as ResourceKind;
+    use crate::resource::Kind as ResourceKind;
 
     /// An owner's login and its declaration.
     type Account = (String, Owner);
@@ -1104,6 +1089,15 @@ mod tests {
         serve(server, "GET", "orgs/012-dev/repos", ok(json!([]))).await;
     }
 
+    /// Returns an object GitHub holds as `id`, as an update takes it.
+    fn at(id: &str) -> Listed {
+        Listed {
+            kind: ResourceKind::Github(Kind::Organization),
+            id: id.into(),
+            fields: Fields::new(),
+        }
+    }
+
     fn repository(name: &str) -> Kind {
         Kind::Repository { name: name.into() }
     }
@@ -1149,15 +1143,11 @@ mod tests {
             .await;
         let github = client(&account("someone", "", &[]), &server);
         let id = github
-            .update(
-                &mut context(),
-                &repository("notes"),
-                "5",
+            .update(&repository("notes"), &at("5"),
                 &given(json!({ "has_wiki": true })),
             )
-            .await
-            .map(|done| done.id);
-        assert_eq!(id, Ok(String::from("5")));
+            .await;
+        assert_eq!(id, Ok(()));
     }
 
     // 4xx are refusals, and a server error and a rate limit are no answer.
@@ -1174,9 +1164,8 @@ mod tests {
             let fields = fields.clone();
             async move {
                 github
-                    .update(&mut context(), &repository(name), "1", &fields)
+                    .update(&repository(name), &at("1"), &fields)
                     .await
-                    .map(|done| done.id)
             }
         };
         assert_eq!(
@@ -1213,10 +1202,9 @@ mod tests {
             "visibility": "internal",
         }));
         let id = github
-            .create(&mut context(), &repository("x"), &fields)
-            .await
-            .map(|done| done.id);
-        assert_eq!(id, Ok(String::from("22")));
+            .create(&repository("x"), &fields)
+            .await;
+        assert_eq!(id, Ok(()));
         assert_eq!(
             calls(&server).await,
             [
@@ -1251,10 +1239,9 @@ mod tests {
         serve_rest(&server, ok(created(31, "notes"))).await;
         let github = client(&account("someone", "", &[]), &server);
         let id = github
-            .create(&mut context(), &repository("notes"), &Fields::new())
-            .await
-            .map(|done| done.id);
-        assert_eq!(id, Ok(String::from("31")));
+            .create(&repository("notes"), &Fields::new())
+            .await;
+        assert_eq!(id, Ok(()));
         assert_eq!(
             calls(&server).await,
             [
@@ -1281,10 +1268,9 @@ mod tests {
         let github = client(&account("o", "", &[]), &server);
         let fields = given(json!({ "visibility": "private" }));
         let id = github
-            .update(&mut context(), &repository("r"), "1", &fields)
-            .await
-            .map(|done| done.id);
-        assert_eq!(id, Ok(String::from("1")));
+            .update(&repository("r"), &at("1"), &fields)
+            .await;
+        assert_eq!(id, Ok(()));
         assert_eq!(
             calls(&server).await,
             [(
@@ -1311,10 +1297,9 @@ mod tests {
         let github = client(&account("o", "", &[]), &server);
         let fields = given(json!({ "visibility": "public" }));
         let id = github
-            .update(&mut context(), &repository("r"), "1", &fields)
-            .await
-            .map(|done| done.id);
-        assert_eq!(id, Ok(String::from("1")));
+            .update(&repository("r"), &at("1"), &fields)
+            .await;
+        assert_eq!(id, Ok(()));
         let patches = calls(&server)
             .await
             .into_iter()
@@ -1338,9 +1323,8 @@ mod tests {
         let github = client(&account("o", "", &[]), &server);
         let fields = given(json!({ "visibility": "public" }));
         let outcome = github
-            .update(&mut context(), &repository("r"), "1", &fields)
-            .await
-            .map(|done| done.id);
+            .update(&repository("r"), &at("1"), &fields)
+            .await;
         assert_eq!(
             outcome,
             Err(Failure::Refused(String::from("422: Validation Failed")))
@@ -1364,10 +1348,9 @@ mod tests {
         let github = client(&account("o", "", &[]), &archived);
         let fields = given(json!({ "description": "d" }));
         let id = github
-            .update(&mut context(), &repository("r"), "1", &fields)
-            .await
-            .map(|done| done.id);
-        assert_eq!(id, Ok(String::from("1")));
+            .update(&repository("r"), &at("1"), &fields)
+            .await;
+        assert_eq!(id, Ok(()));
         assert_eq!(
             calls(&archived).await,
             [
@@ -1392,9 +1375,8 @@ mod tests {
         let github = client(&account("o", "", &[]), &archiving);
         let fields = given(json!({ "archived": true, "description": "d" }));
         github
-            .update(&mut context(), &repository("r"), "1", &fields)
+            .update(&repository("r"), &at("1"), &fields)
             .await
-            .map(|done| done.id)
             .expect("updated");
         assert_eq!(
             calls(&archiving).await,
@@ -1412,9 +1394,8 @@ mod tests {
         let github = client(&account("o", "", &[]), &unarchiving);
         let fields = given(json!({ "archived": false, "description": "d" }));
         github
-            .update(&mut context(), &repository("r"), "1", &fields)
+            .update(&repository("r"), &at("1"), &fields)
             .await
-            .map(|done| done.id)
             .expect("updated");
         assert_eq!(
             calls(&unarchiving).await,
@@ -1438,9 +1419,8 @@ mod tests {
         let github = client(&account("o", "", &[]), &server);
         for kind in [repository("r"), Kind::Organization] {
             let outcome = github
-                .delete(&mut context(), &kind, "1")
-                .await
-                .map(|done| done.id);
+                .delete(&kind, "1")
+                .await;
             assert!(matches!(outcome, Err(Failure::Refused(_))), "{outcome:?}");
         }
         assert!(calls(&server).await.is_empty());
@@ -1493,10 +1473,9 @@ mod tests {
         let fields = given(json!({ "key": "ssh-ed25519 AAAA me@host", "read_only": true }));
         assert_eq!(
             github
-                .create(&mut context(), &key("open"), &fields)
-                .await
-                .map(|done| done.id),
-            Ok(String::from("42"))
+                .create(&key("open"), &fields)
+                .await,
+            Ok(())
         );
         assert_eq!(
             calls(&server).await,
@@ -1507,17 +1486,15 @@ mod tests {
         );
         assert!(matches!(
             github
-                .update(&mut context(), &key("open"), "42", &fields)
-                .await
-                .map(|done| done.id),
+                .update(&key("open"), &at("42"), &fields)
+                .await,
             Err(Failure::Refused(_))
         ));
         assert_eq!(
             github
-                .delete(&mut context(), &key("archived"), "41")
-                .await
-                .map(|done| done.id),
-            Ok(String::from("41"))
+                .delete(&key("archived"), "41")
+                .await,
+            Ok(())
         );
         assert_eq!(
             calls(&server).await[1..],
@@ -1535,7 +1512,7 @@ mod tests {
             ]
         );
         assert!(matches!(
-            github.delete(&mut context(), &key("open"), "41").await.map(|done| done.id),
+            github.delete(&key("open"), "41").await,
             Err(Failure::Refused(message)) if message.starts_with("403")
         ));
     }
@@ -1632,10 +1609,9 @@ mod tests {
             "members_can_create_internal_repositories": true,
         }));
         let id = github
-            .update(&mut context(), &organization, "7", &fields)
-            .await
-            .map(|done| done.id);
-        assert_eq!(id, Ok(String::from("7")));
+            .update(&organization, &at("7"), &fields)
+            .await;
+        assert_eq!(id, Ok(()));
         assert_eq!(
             calls(&server).await,
             [
@@ -1652,9 +1628,8 @@ mod tests {
         let github = client(&account("012-dev", "", &[]), &off);
         let only = given(json!({ "members_can_create_internal_repositories": true }));
         github
-            .update(&mut context(), &organization, "7", &only)
+            .update(&organization, &at("7"), &only)
             .await
-            .map(|done| done.id)
             .expect("updated");
         assert_eq!(
             calls(&off).await,
@@ -1669,9 +1644,8 @@ mod tests {
         .await;
         let github = client(&account("012-dev", "", &[]), &enterprise);
         github
-            .update(&mut context(), &organization, "7", &only)
+            .update(&organization, &at("7"), &only)
             .await
-            .map(|done| done.id)
             .expect("updated");
         assert_eq!(
             calls(&enterprise).await[1],
@@ -1683,16 +1657,14 @@ mod tests {
 
         assert!(matches!(
             github
-                .create(&mut context(), &organization, &Fields::new())
-                .await
-                .map(|done| done.id),
+                .create(&organization, &Fields::new())
+                .await,
             Err(Failure::Refused(_))
         ));
         assert!(matches!(
             github
-                .delete(&mut context(), &organization, "7")
-                .await
-                .map(|done| done.id),
+                .delete(&organization, "7")
+                .await,
             Err(Failure::Refused(_))
         ));
     }
@@ -1777,20 +1749,15 @@ mod tests {
         let fields = given(json!({ "role": "admin" }));
         for outcome in [
             github
-                .create(&mut context(), &membership("someone"), &fields)
-                .await
-                .map(|done| done.id),
+                .create(&membership("someone"), &fields)
+                .await,
             github
-                .update(
-                    &mut context(),
-                    &membership("someone"),
-                    "012-dev/someone",
+                .update(&membership("someone"), &at("012-dev/someone"),
                     &fields,
                 )
-                .await
-                .map(|done| done.id),
+                .await,
         ] {
-            assert_eq!(outcome, Ok(String::from("012-dev/someone")));
+            assert_eq!(outcome, Ok(()));
         }
         assert_eq!(
             calls(&server).await[0],
@@ -1801,23 +1768,20 @@ mod tests {
         );
         assert_eq!(
             github
-                .delete(&mut context(), &membership("someone"), "012-dev/someone")
-                .await
-                .map(|done| done.id),
-            Ok(String::from("012-dev/someone"))
+                .delete(&membership("someone"), "012-dev/someone")
+                .await,
+            Ok(())
         );
         assert_eq!(
             github
-                .delete(&mut context(), &membership("gone"), "012-dev/gone")
-                .await
-                .map(|done| done.id),
-            Ok(String::from("012-dev/gone"))
+                .delete(&membership("gone"), "012-dev/gone")
+                .await,
+            Ok(())
         );
         assert!(matches!(
             github
-                .delete(&mut context(), &membership("owner"), "012-dev/owner")
-                .await
-                .map(|done| done.id),
+                .delete(&membership("owner"), "012-dev/owner")
+                .await,
             Err(Failure::Refused(_))
         ));
     }

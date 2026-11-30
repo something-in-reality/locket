@@ -1,20 +1,17 @@
-//! [`Plan`]: the decision, made by one pure function from what is declared, what the cluster owns
-//! and what the providers hold, of each resource's [`Change`], and the [`Question`]s it asks.
+//! [`Plan`]: the decision, made by one pure function from what is declared and what each account
+//! holds, of each resource's [`Change`], and the [`Question`]s it asks.
 
 use std::cmp::Reverse;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::fmt;
 use std::slice;
 
-use identity::{EndpointId, Name};
-use log::Offset;
 use serde::Serialize;
 use serde_json::Value as Json;
 
-use crate::declaration::Declared;
 use crate::http::Failure;
-use crate::kind::{Phase, Step};
-use crate::record::{Kind, Provider, Provisions, Resource, State};
+use crate::kind::{ARCHIVED, Phase};
+use crate::resource::{Kind, Provider, Resource};
 
 /// A resource's fields by name: belmont's spelling for a field it defines, and the provider's
 /// for the provider's own.
@@ -28,7 +25,7 @@ pub(crate) fn fields(value: &impl Serialize) -> Fields<Json> {
     }
 }
 
-/// One resource a provider holds, as one list of its kind returns it.
+/// One resource an account holds, as one list of its kind returns it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Listed {
     /// Its kind and name.
@@ -36,33 +33,13 @@ pub struct Listed {
     /// The provider's id of it, unique among the listed resources of its kind.
     pub id: String,
     /// The fields the declaration states, and those the provider assigns, as held.
-    pub fields: Fields<Json>,
-    /// Whether it bears the cluster's id.
-    pub marked: bool,
+    pub fields: BTreeMap<String, Json>,
 }
 
-/// What each account holds, by provider and account: every resource of the kinds belmont lists,
-/// or why the account could not be read.
-pub type Held = BTreeMap<(Provider, String), Result<Vec<Listed>, Failure>>;
-
-/// A declared field's value.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Value {
-    /// Known as the plan is made.
-    Known(Json),
-    /// The field of another resource that its provider assigns, which the pass creates first:
-    /// an address's IPv4 address, which an `A` record and an instance take.
-    Assigned(Resource, &'static str),
-}
-
-impl fmt::Display for Value {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Value::Known(value) => f.pad(&text(value)),
-            Value::Assigned(resource, field) => write!(f, "the {field} of {resource}"),
-        }
-    }
-}
+/// What each provider's accounts hold, by provider: why its token failed, or by account every
+/// resource of the kinds belmont lists, or why the account could not be read.
+pub type Held =
+    BTreeMap<Provider, Result<BTreeMap<String, Result<Vec<Listed>, Failure>>, Failure>>;
 
 /// Returns `value` as a line shows it: a string as itself, any other value as JSON.
 pub(crate) fn text(value: &Json) -> String {
@@ -73,15 +50,24 @@ pub(crate) fn text(value: &Json) -> String {
     }
 }
 
+/// Returns `fields` as a line shows them: `<field>: <value>`, joined by commas.
+pub(crate) fn shown<'a>(fields: impl IntoIterator<Item = (&'a String, &'a Json)>) -> String {
+    fields
+        .into_iter()
+        .map(|(field, value)| format!("{field}: {}", text(value)))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
 /// A declared field whose held value differs.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Difference {
     /// The field.
     pub field: String,
-    /// What the provider holds; null when it holds none.
+    /// What the account holds; null when it holds none.
     pub held: Json,
     /// What the declaration states.
-    pub declared: Value,
+    pub declared: Json,
 }
 
 impl fmt::Display for Difference {
@@ -92,7 +78,7 @@ impl fmt::Display for Difference {
             "{}: {} -> {}",
             self.field,
             text(&self.held),
-            self.declared
+            text(&self.declared)
         )
     }
 }
@@ -100,79 +86,33 @@ impl fmt::Display for Difference {
 /// What `apply` does with one resource.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Change {
-    /// Owned, held by its id, and its declared fields are held.
+    /// Declared and held, and every declared field agrees.
     Unchanged,
-    /// Pending, and held at its name with the cluster's id: the create is recorded as done.
-    Confirm {
-        /// The provider's id.
-        id: String,
-        /// The record that began the create.
-        offset: Offset,
-    },
-    /// Declared, owned by nobody, and held at its name with the cluster's id: it is owned with
-    /// no call to the provider.
-    Import {
-        /// The provider's id.
-        id: String,
-    },
-    /// Declared, owned by nobody, and held at its name without the cluster's id: asked once, it
-    /// is owned, marked where its kind holds the cluster's id, and its declared fields that
-    /// differ are set.
-    Adopt {
-        /// The provider's id.
-        id: String,
-        /// The declared fields whose held values differ.
-        differences: Vec<Difference>,
-    },
-    /// Declared, and held by nobody: it is created.
-    Create {
-        /// The id the cluster owned that the provider no longer holds.
-        gone: Option<String>,
-    },
-    /// Owned and held, with declared fields that differ: they are set.
+    /// Declared, and not held: it is created.
+    Create,
+    /// Declared and held, with declared fields that differ: they are set.
     Update(Vec<Difference>),
-    /// Owned and held, with a declared field that only a new resource can take, or named by
-    /// `--replace`: it is deleted, then created.
+    /// Declared and held, with a differing field only a new object takes: once agreed to, it is
+    /// deleted, then created.
     Replace(Vec<Difference>),
-    /// No longer declared: it is deleted, or archived for a repository, or orphaned, as its
-    /// question answers.
-    Remove {
-        /// The provider's id; `None` when it can only be orphaned: its account is no longer
-        /// declared, or its kind exists only with its parent.
-        id: Option<String>,
-        /// Whether it bears the cluster's id and the log names no owner.
-        unnamed: bool,
-    },
-    /// Owned, no longer declared, and gone from the provider: the deletion is recorded.
-    Forget {
-        /// The id the cluster owned.
-        id: String,
-    },
-    /// A create was begun and has no outcome, and the provider holds nothing at its name.
-    Pending {
-        /// The record that began it.
-        offset: Offset,
-        /// The endpoint that appended it.
-        author: EndpointId,
-    },
-    /// Its account could not be read, or its kind exists only with its parent and the provider
-    /// holds none: its step fails.
+    /// Held, not declared, and of a kind the provider creates on request: left alone, or deleted
+    /// (archived for a repository) once agreed to.
+    Undeclared,
+    /// Declared, of a kind that exists only with its parent, and not held: its step fails.
     Failed(Failure),
-    /// Held without the cluster's id, and neither declared nor owned: it is printed and left
-    /// alone.
-    Unmanaged,
 }
 
-/// One resource of the plan and its change, with its declaration when it is declared.
+/// One resource of the plan and its change, with its declared fields and what its account holds
+/// of it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Entry {
     /// The resource.
     pub resource: Resource,
     /// What `apply` does with it.
     pub change: Change,
-    /// Its declaration.
-    pub(crate) declared: Option<Declared>,
-    /// What the provider holds of it.
+    /// Its declared fields.
+    pub(crate) declared: Option<Fields<Json>>,
+    /// What its account holds of it.
     pub(crate) held: Option<Listed>,
 }
 
@@ -186,211 +126,96 @@ fn joined(differences: &[Difference]) -> String {
 }
 
 impl Entry {
-    /// Returns the word of the resource's line: `unchanged`, `import`, `adopt`, `new`,
-    /// `changes`, `removed`, `pending`, `failed` or `unmanaged`.
+    /// Returns the word of the resource's line: `unchanged`, `new`, `changes`, `undeclared` or
+    /// `failed`.
     #[must_use]
     pub fn word(&self) -> &'static str {
         match self.change {
-            Change::Unchanged | Change::Confirm { .. } => "unchanged",
-            Change::Import { .. } => "import",
-            Change::Adopt { .. } => "adopt",
-            Change::Create { .. } => "new",
+            Change::Unchanged => "unchanged",
+            Change::Create => "new",
             Change::Update(_) | Change::Replace(_) => "changes",
-            Change::Remove { .. } | Change::Forget { .. } => "removed",
-            Change::Pending { .. } => "pending",
+            Change::Undeclared => "undeclared",
             Change::Failed(_) => "failed",
-            Change::Unmanaged => "unmanaged",
         }
     }
 
-    /// Returns the detail of the resource's line.
+    /// Returns the detail of the resource's line: the fields it is created with, the fields that
+    /// differ with what the change does, or what an undeclared resource holds.
     #[must_use]
     pub fn detail(&self) -> String {
-        let fields = || {
-            let fields = self.declared.iter().flat_map(|declared| &declared.fields);
-            fields
-                .map(|(field, value)| format!("{field}: {value}"))
-                .collect::<Vec<_>>()
-                .join(", ")
-        };
-        let kind = &self.resource.kind;
+        let effects = &self.resource.kind.info().effects;
         match &self.change {
             Change::Unchanged => String::new(),
-            Change::Confirm { offset, .. } => format!("confirms the create begun at {offset}"),
-            Change::Import { .. } => String::from("bears the cluster's id"),
-            Change::Adopt { id, differences } if differences.is_empty() => {
-                format!("{id} is held without the cluster's id")
-            }
-            Change::Adopt { id, differences } => {
-                let replaced = differences
-                    .iter()
-                    .any(|difference| replaces(kind, &difference.field));
-                let effect = if replaced {
-                    format!("; {}", kind.info().effects.replace)
-                } else {
-                    String::new()
-                };
-                format!(
-                    "{id} is held without the cluster's id; {}{effect}",
-                    joined(differences)
-                )
-            }
-            Change::Create { gone: None } => fields(),
-            Change::Create { gone: Some(id) } => {
-                format!("the provider no longer holds {id}; {}", fields())
-            }
-            Change::Update(changed) => match kind.info().effects.update {
+            Change::Create => shown(self.declared.iter().flatten()),
+            Change::Update(changed) => match effects.update {
                 Some(effect) => format!("{}; {effect}", joined(changed)),
                 None => joined(changed),
             },
-            Change::Replace(changed) if changed.is_empty() => {
-                format!("--replace: {}", kind.info().effects.replace)
-            }
-            Change::Replace(changed) => {
-                format!("{}; {}", joined(changed), kind.info().effects.replace)
-            }
-            Change::Remove { id: None, .. } if !kind.creates() => {
-                format!(
-                    "the provider keeps a {}; it can only be orphaned",
-                    kind.name()
-                )
-            }
-            Change::Remove { id: None, .. } => {
-                String::from("the account is no longer declared; it can only be orphaned")
-            }
-            Change::Remove { unnamed: true, .. } => {
-                String::from("bears the cluster's id; the log names no owner")
-            }
-            Change::Remove { .. } => kind.info().effects.remove.to_owned(),
-            Change::Forget { .. } => String::from("already gone"),
-            Change::Pending { offset, author } => format!(
-                "the create begun at {offset} by {author} has no outcome, and the provider holds \
-                 nothing at its name"
-            ),
+            Change::Replace(changed) => format!("{}; {}", joined(changed), effects.replace),
+            Change::Undeclared => shown(self.held.iter().flat_map(|held| &held.fields)),
             Change::Failed(failure) => failure.message().to_owned(),
-            Change::Unmanaged => {
-                let fields = self.held.iter().flat_map(|held| &held.fields);
-                fields
-                    .map(|(field, value)| format!("{field}: {}", text(value)))
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            }
         }
     }
 
-    /// Returns whether an adoption's differences include a field only a new resource takes.
-    pub(crate) fn replaced(&self) -> bool {
-        match &self.change {
-            Change::Adopt { differences, .. } => differences
-                .iter()
-                .any(|difference| replaces(&self.resource.kind, &difference.field)),
-            _ => false,
-        }
-    }
-
-    /// Returns the question asked of this resource alone: whether to remove a resource the
-    /// provider can remove, and whether to replace one that `--replace` does not name.
+    /// Returns the question asked of this resource: whether to replace it, and whether to remove
+    /// it when it is undeclared and not already archived.
     pub(crate) fn question(&self) -> Option<Question<'_>> {
-        let named = self
-            .declared
-            .as_ref()
-            .is_some_and(|declared| declared.replace);
+        let archived = || {
+            let held = self.held.as_ref().and_then(|held| held.fields.get(ARCHIVED));
+            self.resource.kind.archives() && held == Some(&Json::Bool(true))
+        };
         match &self.change {
-            Change::Remove { id: Some(_), .. } => Some(Question::Remove(self)),
-            Change::Replace(_) if !named => Some(Question::Replace(self)),
-            Change::Adopt { .. } if self.replaced() => Some(Question::Replace(self)),
+            Change::Replace(_) => Some(Question::Replace(self)),
+            Change::Undeclared if !archived() => Some(Question::Remove(self)),
             Change::Unchanged
-            | Change::Confirm { .. }
-            | Change::Import { .. }
-            | Change::Adopt { .. }
-            | Change::Create { .. }
+            | Change::Create
+            | Change::Update(_)
+            | Change::Undeclared
+            | Change::Failed(_) => None,
+        }
+    }
+
+    /// Returns the phase in which the pass makes the change: a removal in its step's deletion,
+    /// any other change in its step.
+    pub(crate) fn phase(&self) -> Phase {
+        let step = self.resource.kind.step();
+        match self.change {
+            Change::Undeclared => Phase::Deletion(Reverse(step)),
+            Change::Unchanged
+            | Change::Create
             | Change::Update(_)
             | Change::Replace(_)
-            | Change::Remove { id: None, .. }
-            | Change::Forget { .. }
-            | Change::Pending { .. }
-            | Change::Failed(_)
-            | Change::Unmanaged => None,
+            | Change::Failed(_) => Phase::Step(step),
         }
     }
-
-    /// Returns the host whose machine this resource is.
-    pub(crate) fn machine(&self) -> Option<&Name> {
-        self.declared
-            .as_ref()
-            .filter(|_| self.resource.kind.boots())
-            .and_then(|declared| declared.host.as_ref())
-    }
-
-    /// Returns the host whose machine the pass creates from an image: one new or replaced.
-    fn image(&self) -> Option<&Name> {
-        let creates = matches!(self.change, Change::Create { .. } | Change::Replace(_));
-        self.machine().filter(|_| creates)
-    }
 }
 
-/// Returns whether a change of `field` of a resource of `kind` needs a new resource.
-pub(crate) fn replaces(kind: &Kind, field: &str) -> bool {
-    kind.info().replaces(field)
-}
-
-/// Returns what `listed` holds of the owned `resource`: the resource of its kind whose id is
-/// `id`.
-fn by_id<'a>(listed: &'a [Listed], resource: &Resource, id: &str) -> Option<&'a Listed> {
-    listed
-        .iter()
-        .find(|listed| listed.id == id && listed.kind.name() == resource.kind.name())
-}
-
-/// Returns what `held` holds of the declared `resource`, as its plan finds it: the listed
-/// resource whose id the cluster owns, or else the one at its name, which the plan confirms,
-/// imports or adopts.
-fn find<'a>(provisions: &Provisions, held: &'a Held, resource: &Resource) -> Option<&'a Listed> {
-    let key = (resource.kind.provider(), resource.account.clone());
-    let listed = held.get(&key)?.as_ref().ok()?;
-    match provisions.get(resource) {
-        Some(State::Owned(id)) => by_id(listed, resource, id),
-        _ => listed
-            .iter()
-            .find(|listed| resource.kind.names(&listed.kind)),
-    }
-}
-
-/// Returns the value `held` holds of `field` of `resource`, as [`find`] finds it.
-fn assigned(
-    provisions: &Provisions,
-    held: &Held,
-    resource: &Resource,
-    field: &str,
-) -> Option<Json> {
-    find(provisions, held, resource)?.fields.get(field).cloned()
-}
-
-/// A question the plan asks before its pass, whose answer is part of the pass's
-/// [`Answers`](crate::Answers). Its `Display` is the question: `adopt 2 resources the providers
-/// hold without the cluster's id`, `delete <resource>`, `archive <resource>`, `replace
-/// <resource>`, `3 creates have no outcome`.
+/// A question the plan asks before its pass, of one resource, named by it. Its `Display` is the
+/// question: `delete <resource>`, `archive <resource>` or `replace <resource>`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Question<'a> {
-    /// Whether to adopt the resources held at their names without the cluster's id: every
-    /// [`Change::Adopt`] of the plan, as many as it holds.
-    Adopt(usize),
-    /// Whether to remove the entry's resource, as its kind removes it, or orphan it.
+    /// Whether to remove the entry's undeclared resource, as its kind removes it.
     Remove(&'a Entry),
     /// Whether to delete the entry's resource and create it again.
     Replace(&'a Entry),
-    /// Whether to create again each declared resource of a [`Change::Pending`], or forget every
-    /// pending create: as many as the plan holds.
-    Settle(usize),
 }
 
 impl Question<'_> {
-    /// Returns the resource a question of one resource names.
+    /// Returns the resource the question names.
     #[must_use]
-    pub fn resource(&self) -> Option<&Resource> {
+    pub fn resource(&self) -> &Resource {
         match self {
-            Question::Remove(entry) | Question::Replace(entry) => Some(&entry.resource),
-            Question::Adopt(_) | Question::Settle(_) => None,
+            Question::Remove(entry) | Question::Replace(entry) => &entry.resource,
+        }
+    }
+
+    /// Returns what agreeing does: a removal's effect, as `deletes the user with its mailbox and
+    /// files`, or a replacement's differences and effect.
+    #[must_use]
+    pub fn detail(&self) -> String {
+        match self {
+            Question::Remove(entry) => entry.resource.kind.info().effects.remove.to_owned(),
+            Question::Replace(entry) => entry.detail(),
         }
     }
 }
@@ -398,131 +223,87 @@ impl Question<'_> {
 impl fmt::Display for Question<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Question::Adopt(count) => write!(
-                f,
-                "adopt {count} resources the providers hold without the cluster's id"
-            ),
             Question::Remove(entry) if entry.resource.kind.archives() => {
                 write!(f, "archive {}", entry.resource)
             }
             Question::Remove(entry) => write!(f, "delete {}", entry.resource),
             Question::Replace(entry) => write!(f, "replace {}", entry.resource),
-            Question::Settle(count) => write!(f, "{count} creates have no outcome"),
         }
     }
 }
 
-/// The plan: each resource `declared` names, `provisions` holds, or `held` holds with the
-/// cluster's id or of a kind the provider creates, with its change; creations and changes in the
-/// pass's order, then removals in reverse. A held resource of a kind the provider creates,
-/// without the cluster's id, and neither declared nor owned, is [`Change::Unmanaged`].
+/// The plan: each resource declared, and each held of a kind the provider creates on request,
+/// with its change, in the pass's order, removals last in reverse; and what could not be read.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Plan {
     entries: Vec<Entry>,
+    unread: Vec<(String, Failure)>,
 }
 
 impl Plan {
-    /// Returns the plan of `declared` against `provisions` and `held`. An owned resource is
-    /// matched to what is held by its id, and any other by its name. A declared field another
-    /// resource assigns is the value `held` holds of that resource, or stays
-    /// [`Value::Assigned`] until the pass creates it.
+    /// Returns the plan of `declared` against `held`. A declared resource is matched to what its
+    /// account holds at its name. A provider whose token failed is unread as one, and an account
+    /// that could not be read as itself; neither plans a resource.
     #[must_use]
-    pub fn new(
-        declared: &BTreeMap<Resource, Declared>,
-        provisions: &Provisions,
-        held: &Held,
-    ) -> Plan {
-        let declared: BTreeMap<Resource, Declared> = declared
-            .iter()
-            .map(|(resource, declared)| {
-                let fields = declared
-                    .fields
-                    .iter()
-                    .map(|(field, value)| {
-                        let value = match value {
-                            Value::Assigned(by, of) => assigned(provisions, held, by, of)
-                                .map_or_else(|| value.clone(), Value::Known),
-                            Value::Known(_) => value.clone(),
-                        };
-                        (field.clone(), value)
-                    })
-                    .collect();
-                let declared = Declared {
-                    fields,
-                    ..declared.clone()
-                };
-                (resource.clone(), declared)
-            })
-            .collect();
-        let owned: BTreeSet<&str> = provisions
-            .iter()
-            .filter_map(|(_, state)| match state {
-                State::Owned(id) => Some(id.as_str()),
-                State::Pending { .. } => None,
-            })
-            .collect();
-        let mut resources: BTreeSet<Resource> = declared.keys().cloned().collect();
-        resources.extend(provisions.iter().map(|(resource, _)| resource.clone()));
-        for ((_, account), listed) in held {
-            let seen = listed
-                .iter()
-                .flatten()
-                .filter(|listed| listed.marked || listed.kind.creates());
-            resources.extend(
-                seen.filter(|listed| !owned.contains(listed.id.as_str()))
-                    .filter(|listed| {
-                        !declared.keys().any(|resource| {
-                            resource.account == *account && resource.kind.names(&listed.kind)
-                        })
-                    })
-                    .map(|listed| Resource {
-                        account: account.clone(),
-                        kind: listed.kind.clone(),
-                    }),
-            );
+    pub fn new(declared: &BTreeMap<Resource, BTreeMap<String, Json>>, held: &Held) -> Plan {
+        let mut unread = Vec::new();
+        let mut read: BTreeMap<(Provider, &str), &[Listed]> = BTreeMap::new();
+        for (provider, accounts) in held {
+            match accounts {
+                Err(failure) => unread.push((provider.to_string(), failure.clone())),
+                Ok(accounts) => {
+                    for (account, listed) in accounts {
+                        match listed {
+                            Ok(listed) => {
+                                read.insert((*provider, account.as_str()), listed);
+                            }
+                            Err(failure) => {
+                                unread.push((format!("{provider}/{account}"), failure.clone()));
+                            }
+                        }
+                    }
+                }
+            }
         }
-        let mut entries: Vec<Entry> = resources
-            .into_iter()
-            .filter_map(|resource| {
-                let declaration = declared.get(&resource);
-                let (change, listed) = change(&resource, declaration, provisions, held)?;
+        let mut entries: Vec<Entry> = declared
+            .iter()
+            .filter_map(|(resource, fields)| {
+                let key = (resource.kind.provider(), resource.account.as_str());
+                let listed = read.get(&key)?;
+                let held = listed
+                    .iter()
+                    .find(|listed| resource.kind.names(&listed.kind));
                 Some(Entry {
-                    resource,
-                    change,
-                    declared: declaration.cloned(),
-                    held: listed.cloned(),
+                    resource: resource.clone(),
+                    change: change(resource, fields, held),
+                    declared: Some(fields.clone()),
+                    held: held.cloned(),
                 })
             })
             .collect();
-        let orphaned: Vec<(Step, String)> = entries
-            .iter()
-            .filter(|entry| matches!(entry.change, Change::Remove { id: None, .. }))
-            .map(|entry| (entry.resource.kind.step(), entry.resource.to_string()))
-            .collect();
-        for entry in &mut entries {
-            let pointing: Vec<&str> = orphaned
+        for ((provider, account), listed) in &read {
+            let undeclared = listed
                 .iter()
-                .filter(|(step, _)| entry.resource.kind.info().pointed_at_by.contains(step))
-                .map(|(_, resource)| resource.as_str())
-                .collect();
-            if !pointing.is_empty() && matches!(entry.change, Change::Remove { id: Some(_), .. }) {
-                entry.change = Change::Failed(Failure::Refused(format!(
-                    "kept: {} may point at it, and its account is no longer declared to delete it",
-                    pointing.join(", ")
-                )));
-            }
+                .filter(|listed| listed.kind.creates())
+                .filter(|listed| {
+                    !declared.keys().any(|resource| {
+                        resource.kind.provider() == *provider
+                            && resource.account == *account
+                            && resource.kind.names(&listed.kind)
+                    })
+                });
+            entries.extend(undeclared.map(|listed| Entry {
+                resource: Resource {
+                    account: (*account).to_owned(),
+                    kind: listed.kind.clone(),
+                },
+                change: Change::Undeclared,
+                declared: None,
+                held: Some(listed.clone()),
+            }));
         }
-        entries.sort_by_key(|entry| {
-            let step = entry.resource.kind.step();
-            let removal = matches!(entry.change, Change::Remove { .. } | Change::Forget { .. })
-                || (entry.declared.is_none() && matches!(entry.change, Change::Failed(_)));
-            if removal {
-                Phase::Deletion(Reverse(step))
-            } else {
-                Phase::Step(step)
-            }
-        });
-        Plan { entries }
+        entries.sort_by_key(Entry::phase);
+        Plan { entries, unread }
     }
 
     /// Returns each resource with its change, in the pass's order.
@@ -531,30 +312,16 @@ impl Plan {
         &self.entries
     }
 
-    /// Returns each question the plan asks, in order: whether to adopt, each removal and
-    /// replacement, and how to settle the pending creates.
-    pub fn questions(&self) -> impl Iterator<Item = Question<'_>> {
-        let count = |of: fn(&Change) -> bool| {
-            let count = self
-                .entries
-                .iter()
-                .filter(|entry| of(&entry.change))
-                .count();
-            (count > 0).then_some(count)
-        };
-        let adopt = count(|change| matches!(change, Change::Adopt { .. }));
-        let settle = count(|change| matches!(change, Change::Pending { .. }));
-        let adopt = adopt.map(Question::Adopt);
-        let settle = settle.map(Question::Settle);
-        adopt
-            .into_iter()
-            .chain(self.entries.iter().filter_map(Entry::question))
-            .chain(settle)
+    /// Returns what could not be read: each provider whose token failed, by its name, and each
+    /// account that failed its read, as `<provider>/<account>`, with why.
+    #[must_use]
+    pub fn unread(&self) -> &[(String, Failure)] {
+        &self.unread
     }
 
-    /// Returns each host whose machine the pass creates from its image: one new or replaced.
-    pub fn images(&self) -> impl Iterator<Item = &Name> {
-        self.entries.iter().filter_map(Entry::image)
+    /// Returns each question the plan asks, in the pass's order.
+    pub fn questions(&self) -> impl Iterator<Item = Question<'_>> {
+        self.entries.iter().filter_map(Entry::question)
     }
 }
 
@@ -567,130 +334,35 @@ impl<'a> IntoIterator for &'a Plan {
     }
 }
 
-/// Returns `resource`'s change with what the provider holds of it, or `None` when it is neither
-/// declared nor owned and is left alone.
-fn change<'a>(
-    resource: &Resource,
-    declared: Option<&Declared>,
-    provisions: &Provisions,
-    held: &'a Held,
-) -> Option<(Change, Option<&'a Listed>)> {
-    let state = provisions.get(resource);
-    let key = (resource.kind.provider(), resource.account.clone());
-    let listed = match held.get(&key) {
-        Some(Ok(listed)) => listed,
-        Some(Err(failure)) => return Some((Change::Failed(failure.clone()), None)),
-        None if declared.is_none() && state.is_some() => {
-            let change = Change::Remove {
-                id: None,
-                unnamed: false,
-            };
-            return Some((change, None));
-        }
-        None => {
-            let change = Change::Failed(Failure::Refused(String::from("its account was not read")));
-            return Some((change, None));
-        }
-    };
-    let at_name = listed
-        .iter()
-        .find(|listed| resource.kind.names(&listed.kind));
-    let by_id = match state {
-        Some(State::Owned(id)) => by_id(listed, resource, id),
-        _ => None,
-    };
-    let adopt = |declared: &Declared, listed: &Listed| Change::Adopt {
-        id: listed.id.clone(),
-        differences: differences(declared, listed),
-    };
-    let create = |gone: Option<String>| {
-        if resource.kind.creates() {
-            Change::Create { gone }
+/// Returns the change of the declared `resource` with `fields`, held as `held`.
+fn change(resource: &Resource, fields: &Fields<Json>, held: Option<&Listed>) -> Change {
+    let kind = &resource.kind;
+    let Some(held) = held else {
+        return if kind.creates() {
+            Change::Create
         } else {
             Change::Failed(Failure::Refused(format!(
                 "the provider holds no {}, and creates none on request",
-                resource.kind.name()
+                kind.name()
             )))
-        }
+        };
     };
-    let removes = resource.kind.creates();
-    let remove = |id: &str, unnamed: bool| Change::Remove {
-        id: removes.then(|| id.to_owned()),
-        unnamed,
-    };
-    let change = match (declared, state) {
-        (Some(declared), Some(State::Owned(id))) => match by_id {
-            Some(listed) => compare(resource, declared, listed),
-            None => match at_name {
-                Some(listed) if listed.marked => Change::Import {
-                    id: listed.id.clone(),
-                },
-                Some(listed) => adopt(declared, listed),
-                None => create(Some(id.clone())),
-            },
-        },
-        (Some(declared), Some(State::Pending { offset, author })) => match at_name {
-            Some(listed) if listed.marked => Change::Confirm {
-                id: listed.id.clone(),
-                offset: *offset,
-            },
-            Some(listed) => adopt(declared, listed),
-            None => Change::Pending {
-                offset: *offset,
-                author: *author,
-            },
-        },
-        (Some(declared), None) => match at_name {
-            Some(listed) if listed.marked => Change::Import {
-                id: listed.id.clone(),
-            },
-            Some(listed) => adopt(declared, listed),
-            None => create(None),
-        },
-        (None, Some(State::Owned(id))) => match by_id {
-            Some(listed) => remove(&listed.id, false),
-            None => Change::Forget { id: id.clone() },
-        },
-        (None, Some(State::Pending { offset, author })) => Change::Pending {
-            offset: *offset,
-            author: *author,
-        },
-        (None, None) => match at_name? {
-            listed if listed.marked => remove(&listed.id, true),
-            listed if listed.kind.creates() => Change::Unmanaged,
-            _ => return None,
-        },
-    };
-    Some((change, by_id.or(at_name)))
-}
-
-/// Returns the declared fields of `declared` whose values `listed` does not hold.
-fn differences(declared: &Declared, listed: &Listed) -> Vec<Difference> {
-    declared
-        .fields
+    let differences: Vec<Difference> = fields
         .iter()
-        .filter(|(field, value)| {
-            !matches!(value, Value::Known(value)
-                if listed.kind.agrees(field, listed.fields.get(*field), value))
-        })
+        .filter(|(field, value)| !held.kind.agrees(field, held.fields.get(*field), value))
         .map(|(field, value)| Difference {
             field: field.clone(),
-            held: listed.fields.get(field).cloned().unwrap_or_default(),
+            held: held.fields.get(field).cloned().unwrap_or_default(),
             declared: value.clone(),
         })
-        .collect()
-}
-
-/// Returns the change of an owned `resource`, held as `listed`, against its declaration.
-fn compare(resource: &Resource, declared: &Declared, listed: &Listed) -> Change {
-    let differences = differences(declared, listed);
-    let replaced = differences
-        .iter()
-        .any(|difference| replaces(&resource.kind, &difference.field));
-    if declared.replace || replaced {
-        Change::Replace(differences)
-    } else if differences.is_empty() {
+        .collect();
+    if differences.is_empty() {
         Change::Unchanged
+    } else if differences
+        .iter()
+        .any(|difference| kind.info().replaces(&difference.field))
+    {
+        Change::Replace(differences)
     } else {
         Change::Update(differences)
     }

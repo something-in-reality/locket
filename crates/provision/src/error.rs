@@ -2,8 +2,6 @@
 
 use std::path::PathBuf;
 
-use identity::Name;
-
 /// What provisioning refuses or fails at.
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -15,7 +13,7 @@ pub enum Error {
         /// Where the grammar was left.
         source: toml::de::Error,
     },
-    /// The declaration states what the relations between hosts and accounts forbid.
+    /// An account states what its provider forbids, or two resources name one object.
     #[error("{0}")]
     Declared(String),
     /// A provider's token fails to read as its credential.
@@ -26,21 +24,23 @@ pub enum Error {
         /// What the provider's credential refused, with nothing of the token.
         source: Box<dyn std::error::Error + Send + Sync>,
     },
-    /// The log did not take a `Provision` record: a conflict with another run's, a refusal, or
-    /// no answer.
-    #[error("appending a provision record to the log's host `{host}`")]
-    Append {
-        /// The log's host.
-        host: Name,
-        /// What the log answered.
-        source: log::Error,
+    /// A change failed, and the pass stopped at its step: the later steps did not run.
+    #[error("stopped at {step}{}", did_not_run(.rest))]
+    Stopped {
+        /// The step the failed change is of.
+        step: String,
+        /// The steps after it, which did not run.
+        rest: Vec<String>,
     },
-    /// A provider's call failed, or belmont made none.
-    #[error(transparent)]
-    Call(#[from] crate::Failure),
-    /// A file of an image failed to read or write.
-    #[error(transparent)]
-    Io(#[from] std::io::Error),
+}
+
+/// Returns the steps `rest` as the stop names them: `: <step>, <step> did not run`, or nothing.
+fn did_not_run(rest: &[String]) -> String {
+    if rest.is_empty() {
+        String::new()
+    } else {
+        format!(": {} did not run", rest.join(", "))
+    }
 }
 
 /// A provisioning result.

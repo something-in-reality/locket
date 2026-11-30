@@ -11,15 +11,6 @@ use serde_json::Value as Json;
 /// order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, strum::Display)]
 pub(crate) enum Step {
-    /// Compute Engine's static addresses.
-    #[strum(to_string = "google address")]
-    Address,
-    /// Compute Engine's instances.
-    #[strum(to_string = "google instance")]
-    Instance,
-    /// Compute Engine's firewall rules.
-    #[strum(to_string = "google firewall")]
-    Firewall,
     /// Cloudflare's DNS records.
     #[strum(to_string = "cloudflare dns_record")]
     DnsRecord,
@@ -59,7 +50,7 @@ pub(crate) enum Step {
 /// every step, the steps' deletions in reverse.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Phase {
-    /// A creation, an adoption, an update, a replacement, or a deletion that runs first.
+    /// A creation, an update or a replacement.
     Step(Step),
     /// A deletion or an archiving.
     Deletion(Reverse<Step>),
@@ -80,21 +71,21 @@ impl fmt::Display for Phase {
 pub(crate) enum Exists {
     /// The provider creates it on request, and belmont removes it as the [`Removal`] says.
     OnRequest(Removal),
-    /// It exists with its parent: belmont neither creates nor removes it, and orphans it.
+    /// It exists with its parent: belmont neither creates nor removes it.
     WithParent,
 }
 
 /// How belmont removes an object of a kind the provider creates on request.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Removal {
-    /// Deleted in its kind's deletion step, after every creation.
+    /// Deleted.
     Delete,
-    /// Deleted in its kind's own step, before its successor is created: a host's machine, so one
-    /// host's seed runs on one machine.
-    DeleteFirst,
-    /// Archived, then orphaned.
+    /// Archived: its field [`ARCHIVED`] set to true.
     Archive,
 }
+
+/// The field an archived object holds true.
+pub(crate) const ARCHIVED: &str = "archived";
 
 /// What a change of a resource of a kind does beside setting its fields, as the plan prints it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -125,9 +116,6 @@ pub(crate) struct Info {
     pub(crate) exists: Exists,
     /// The fields only a new object takes.
     pub(crate) replaced_by: &'static [&'static str],
-    /// The kinds whose objects may hold a field an object of this kind assigns: while one of
-    /// them can only be orphaned, an object of this kind is kept.
-    pub(crate) pointed_at_by: &'static [Step],
     /// What a change does, as the plan prints it.
     pub(crate) effects: Effects,
 }
@@ -140,7 +128,6 @@ impl Info {
             step,
             exists: Exists::OnRequest(Removal::Delete),
             replaced_by: &[],
-            pointed_at_by: &[],
             effects: Effects::PLAIN,
         }
     }
@@ -156,8 +143,8 @@ pub(crate) trait Kind: PartialEq {
     /// Returns what the plan and the pass know of the kind.
     fn info(&self) -> &'static Info;
 
-    /// Returns whether `self`, a declared or owned kind, names `listed`, a kind the provider
-    /// lists: they are equal.
+    /// Returns whether `self`, a declared kind, names `listed`, a kind the provider lists: they
+    /// are equal.
     fn names(&self, listed: &Self) -> bool {
         self == listed
     }

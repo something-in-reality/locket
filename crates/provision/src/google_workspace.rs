@@ -1,11 +1,11 @@
 //! `google_workspace`: a Google Workspace domain's users with their aliases, the users' send-as
 //! addresses, and the domain's groups with their members and settings.
 //!
-//! An account is a domain of a Workspace customer, `providers/google-workspace/<domain>/`, which
+//! An account is a domain of a Workspace customer, `services/google-workspace/<domain>/`, which
 //! the customer holds before belmont reads it: a domain it does not hold fails the account's
 //! read. Its `default.toml` names `admin`, the administrator the service account acts as; each
 //! other `<name>.toml` is the user or the group `<name>@<domain>`. The provider's token,
-//! `providers/google-workspace/token.secret`, is a service account's key as JSON, whose client id
+//! `services/google-workspace/token.secret`, is a service account's key as JSON, whose client id
 //! the admin console delegates the domain-wide scopes `admin.directory.user`,
 //! `admin.directory.group`, `apps.groups.settings`, `gmail.settings.basic` and
 //! `gmail.settings.sharing`.
@@ -20,14 +20,13 @@
 //! aliases and a group's members are compared as sets of addresses in lower case; a group's
 //! settings by the settings declared. belmont never sets a known password or reads one: Google
 //! takes a password with each new user, so a user belmont creates gets 192 random bits nobody
-//! holds and must change at its first sign-in, after an administrator resets it. No kind holds a
-//! free field for the cluster's id.
+//! holds and must change at its first sign-in, after an administrator resets it.
 //!
 //! ```toml
-//! # providers/google-workspace/012.dev/default.toml
+//! # services/google-workspace/012.dev/default.toml
 //! admin = "someone@012.dev"
 //!
-//! # providers/google-workspace/012.dev/someone.toml
+//! # services/google-workspace/012.dev/someone.toml
 //! [user]
 //! givenName = "Some"
 //! aliases   = ["hello@012.dev"]
@@ -36,7 +35,7 @@
 //! displayName  = "012"
 //! treatAsAlias = true
 //!
-//! # providers/google-workspace/012.dev/team.toml
+//! # services/google-workspace/012.dev/team.toml
 //! [group]
 //! name    = "Team"
 //! members = ["someone@012.dev"]
@@ -63,8 +62,8 @@ use tokio::sync::Mutex;
 use crate::http::{self, Call, Failure};
 use crate::kind::{self, Effects, Info, Step};
 use crate::plan::{Fields, Listed, fields};
-use crate::provider::{Context, Done, Provider};
-use crate::record::Kind as ResourceKind;
+use crate::provider::Provider;
+use crate::resource::Kind as ResourceKind;
 
 /// The Directory API.
 const DIRECTORY: &str = "https://admin.googleapis.com/admin/directory/v1/";
@@ -122,7 +121,7 @@ const GROUP_SETTINGS: &str = "settings";
 
 /// A Google Workspace resource of the account's domain, by the local part of its address.
 #[derive(
-    Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, strum::IntoStaticStr,
+    Debug, Clone, PartialEq, Eq, PartialOrd, Ord, strum::IntoStaticStr,
 )]
 #[strum(serialize_all = "snake_case")]
 pub enum Kind {
@@ -468,6 +467,14 @@ struct Created {
     id: String,
 }
 
+/// Returns every scope the admin console delegates to the service account, joined by commas as
+/// the console takes them.
+fn delegated() -> String {
+    let scopes = [ADMIN_SCOPES, GMAIL_SCOPES];
+    let scopes: Vec<&str> = scopes.iter().flat_map(|scopes| scopes.split(' ')).collect();
+    scopes.join(",")
+}
+
 /// The token endpoint's answer.
 #[derive(Deserialize)]
 struct Granted {
@@ -481,7 +488,6 @@ fn listed(kind: Kind, id: String, fields: Fields<Json>) -> Listed {
         kind: ResourceKind::GoogleWorkspace(kind),
         id,
         fields,
-        marked: false,
     }
 }
 
@@ -530,12 +536,13 @@ enum Unanswered {
     Lost(reqwest::Error),
 }
 
-/// One account's client: the domain, the administrator, the key's signer, and the tokens it
-/// holds by subject and scopes.
+/// One account's client: the domain, the administrator, the key's signer with its client id, and
+/// the tokens it holds by subject and scopes.
 pub(crate) struct Client {
     domain: String,
     admin: String,
     signer: Signer,
+    client_id: String,
     http: reqwest::Client,
     route: Route,
     tokens: Mutex<BTreeMap<(String, &'static str), Token>>,
@@ -565,19 +572,34 @@ impl Client {
         };
         let key: Json = serde_json::from_str(key)
             .map_err(|_| token("expected a service account's key as JSON".into()))?;
+        let client_id = key["client_id"]
+            .as_str()
+            .ok_or_else(|| token("expected a service account's key with its client_id".into()))?
+            .to_owned();
         let signer = service_account::Builder::new(key)
             .build_signer()
             .map_err(|error| token(error.into()))?;
-        Ok(Client::at(domain, &account.admin, signer, Route::google()))
+        Ok(Client::at(
+            domain,
+            &account.admin,
+            (signer, client_id),
+            Route::google(),
+        ))
     }
 
-    /// Returns the client of `domain` acting as `admin`, signing with `signer`, reaching Google
-    /// by `route`.
-    pub(crate) fn at(domain: &str, admin: &str, signer: Signer, route: Route) -> Client {
+    /// Returns the client of `domain` acting as `admin`, signing with `signer`, the key of the
+    /// service account `client_id`, reaching Google by `route`.
+    pub(crate) fn at(
+        domain: &str,
+        admin: &str,
+        (signer, client_id): (Signer, String),
+        route: Route,
+    ) -> Client {
         Client {
             domain: domain.to_owned(),
             admin: admin.to_owned(),
             signer,
+            client_id,
             http: http::client(),
             route,
             tokens: Mutex::new(BTreeMap::new()),
@@ -657,7 +679,15 @@ impl Client {
             .send()
             .await;
         let granted: Granted = http::read(sent, message).await.map_err(|failure| {
-            let text = format!("a token acting as {subject}: {}", failure.message());
+            let mut text = format!("a token acting as {subject}: {}", failure.message());
+            if text.contains("unauthorized_client") {
+                text.push_str(&format!(
+                    "; in the admin console, Security > Access and data control > API controls > \
+                     Manage domain-wide delegation, add client id {} with the scopes {}",
+                    self.client_id,
+                    delegated()
+                ));
+            }
             match failure {
                 Failure::Refused(_) => Failure::Refused(text),
                 Failure::Unknown(_) => Failure::Unknown(text),
@@ -902,10 +932,10 @@ impl Provider for Client {
         Ok(held)
     }
 
-    /// Creates `kind` with `fields` and returns its id. A user takes a random password it must
-    /// change at its first sign-in; its aliases, and a group's members and settings, follow
-    /// the create, and one Google refuses is noted and set by the next apply's update.
-    async fn create(&self, cx: &mut Context<'_>, kind: &Kind, fields: &Fields<Json>) -> Call<Done> {
+    /// Creates `kind` with `fields`. A user takes a random password it must change at its first
+    /// sign-in; its aliases, and a group's members and settings, follow the create, and one
+    /// Google refuses fails the create, which the next plan holds as an update.
+    async fn create(&self, kind: &Kind, fields: &Fields<Json>) -> Call<()> {
         match kind {
             Kind::User { name } => {
                 let admin = self.admin().await?;
@@ -920,21 +950,17 @@ impl Provider for Client {
                     .await?;
                 let url = format!("{}users/{}/aliases", self.route.directory, created.id);
                 let aliases = addresses(fields.get(ALIASES));
-                if let Err(failure) = self
-                    .set(&admin, &url, "alias", &aliases, &BTreeSet::new())
+                self.set(&admin, &url, "alias", &aliases, &BTreeSet::new())
                     .await
-                {
-                    cx.note(format!(
-                        "{address}: its aliases are left to the next apply: {failure}"
-                    ));
-                }
-                Ok(created.id.into())
+                    .map_err(|failure| {
+                        failure.context(&format!("{address} is created; its aliases"))
+                    })
             }
             Kind::SendAs { user, address } => {
                 let authorization = self.token(&self.address(user), GMAIL_SCOPES).await?;
                 let mut body: Map<String, Json> = fields.clone().into_iter().collect();
                 body.insert(String::from("sendAsEmail"), Json::from(address.as_str()));
-                let created: GoogleSendAs = self
+                let _: GoogleSendAs = self
                     .call(
                         &Method::POST,
                         &self.route.send_as,
@@ -943,7 +969,7 @@ impl Provider for Client {
                         &authorization,
                     )
                     .await?;
-                Ok(created.send_as_email.into())
+                Ok(())
             }
             Kind::Group { name } => {
                 let admin = self.admin().await?;
@@ -954,31 +980,21 @@ impl Provider for Client {
                 let created: Created = self
                     .call(&Method::POST, &url, &[], Some(&Json::Object(body)), &admin)
                     .await?;
-                if let Err(failure) = self
-                    .group(&admin, name, &created.id, fields, &BTreeSet::new())
+                self.group(&admin, name, &created.id, fields, &BTreeSet::new())
                     .await
-                {
-                    cx.note(format!(
-                        "{address}: its members and settings are left to the next apply: \
-                         {failure}"
-                    ));
-                }
-                Ok(created.id.into())
+                    .map_err(|failure| {
+                        failure.context(&format!("{address} is created; its members and settings"))
+                    })
             }
         }
     }
 
-    /// Sets `fields` of `kind`, held as `id`: a user's names and unit, then its aliases as a set
-    /// against those held; a send-as address's fields; a group's name and description, then its
-    /// members as a set against those held, and its declared settings.
-    async fn update(
-        &self,
-        cx: &mut Context<'_>,
-        kind: &Kind,
-        id: &str,
-        fields: &Fields<Json>,
-    ) -> Call<Done> {
-        let held = |field: &str| addresses(cx.held.and_then(|held| held.fields.get(field)));
+    /// Sets `fields` of `kind`, held as `held`: a user's names and unit, then its aliases as a
+    /// set against those held; a send-as address's fields; a group's name and description, then
+    /// its members as a set against those held, and its declared settings.
+    async fn update(&self, kind: &Kind, held: &Listed, fields: &Fields<Json>) -> Call<()> {
+        let id = &held.id;
+        let held = |field: &str| addresses(held.fields.get(field));
         match kind {
             Kind::User { .. } => {
                 let admin = self.admin().await?;
@@ -1018,16 +1034,11 @@ impl Provider for Client {
                 self.group(&admin, name, id, fields, &held(MEMBERS)).await?;
             }
         }
-        Ok(id.to_owned().into())
-    }
-
-    /// Writes nothing and returns `id`: no kind holds a field for the cluster's id.
-    async fn mark(&self, _: &mut Context<'_>, _: &Kind, id: &str) -> Call<Done> {
-        Ok(id.to_owned().into())
+        Ok(())
     }
 
     /// Deletes `kind`, held as `id`: a user with its mailbox, a send-as address, or a group.
-    async fn delete(&self, _: &mut Context<'_>, kind: &Kind, id: &str) -> Call<Done> {
+    async fn delete(&self, kind: &Kind, id: &str) -> Call<()> {
         let (authorization, url) = match kind {
             Kind::User { .. } => (
                 self.admin().await?,
@@ -1045,7 +1056,7 @@ impl Provider for Client {
         let _: Json = self
             .call(&Method::DELETE, &url, &[], None, &authorization)
             .await?;
-        Ok(id.to_owned().into())
+        Ok(())
     }
 }
 
@@ -1062,7 +1073,6 @@ mod tests {
     use crate::kind::Kind as _;
     use crate::plan::{Fields, Listed};
     use crate::provider::Provider as _;
-    use crate::provider::testing::context;
 
     /// A signer of a fixed signature, which the served token endpoint takes.
     #[derive(Debug)]
@@ -1082,7 +1092,7 @@ mod tests {
         Client::at(
             "012.dev",
             "admin@012.dev",
-            Signer::from(Unsigned),
+            (Signer::from(Unsigned), String::from("1234567890")),
             Route::local(&server.uri()),
         )
     }
@@ -1350,8 +1360,7 @@ mod tests {
             "givenName": "Some", "familyName": "One", "aliases": ["hello@012.dev"],
         }));
         for _ in 0..2 {
-            let done = client.create(&mut context(), &kind, &fields).await;
-            assert_eq!(done.map(|done| done.id), Ok(String::from("1")));
+            assert_eq!(client.create(&kind, &fields).await, Ok(()));
         }
         let requests = requests(&server).await;
         let passwords: Vec<&str> = requests
@@ -1403,16 +1412,13 @@ mod tests {
             kind: crate::Kind::GoogleWorkspace(kind.clone()),
             id: String::from("g1"),
             fields: given(json!({ "members": ["a@012.dev", "b@012.dev"] })),
-            marked: false,
         };
-        let mut cx = context();
-        cx.held = Some(Box::leak(Box::new(held)));
         let fields = given(json!({
             "members": ["B@012.dev", "c@012.dev"],
             "settings": { "whoCanJoin": "INVITED_CAN_JOIN" },
         }));
-        let done = client(&server).update(&mut cx, &kind, "g1", &fields).await;
-        assert_eq!(done.map(|done| done.id), Ok(String::from("g1")));
+        let done = client(&server).update(&kind, &held, &fields).await;
+        assert_eq!(done, Ok(()));
         let requests = requests(&server).await;
         assert_eq!(
             requests[0],
@@ -1425,7 +1431,8 @@ mod tests {
         assert_eq!(requests.len(), 3);
     }
 
-    // A refusal of the token endpoint names the subject and Google's error.
+    // A refusal of the token endpoint names the subject and Google's error, and a client without
+    // domain-wide delegation the console step that grants it: the client id and every scope.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_refused_grant_names_its_subject() {
         let server = MockServer::start().await;
@@ -1441,7 +1448,14 @@ mod tests {
         assert_eq!(
             failure.message(),
             "a token acting as admin@012.dev: 401: unauthorized_client: Client is unauthorized \
-             to retrieve access tokens using this method."
+             to retrieve access tokens using this method.; in the admin console, Security > \
+             Access and data control > API controls > Manage domain-wide delegation, add client \
+             id 1234567890 with the scopes \
+             https://www.googleapis.com/auth/admin.directory.user,\
+             https://www.googleapis.com/auth/admin.directory.group,\
+             https://www.googleapis.com/auth/apps.groups.settings,\
+             https://www.googleapis.com/auth/gmail.settings.basic,\
+             https://www.googleapis.com/auth/gmail.settings.sharing"
         );
     }
 }

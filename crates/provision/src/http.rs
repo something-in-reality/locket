@@ -1,5 +1,5 @@
 //! The HTTP client every provider module calls its API with, its bounds and agent, which
-//! octocrab's client takes too, and how an answer becomes an [`Outcome`]: a refusal for a status
+//! octocrab's client takes too, and how an answer becomes a [`Failure`]: a refusal for a status
 //! the provider sends of a request it read and declined, and an unknown outcome for a server's
 //! error, a timeout or a lost connection.
 
@@ -8,8 +8,6 @@ use std::time::Duration;
 
 use reqwest::Response;
 use serde::de::DeserializeOwned;
-
-use crate::record::Outcome;
 
 /// How long one request has to be answered.
 pub(crate) const REQUEST: Duration = Duration::from_secs(60);
@@ -40,8 +38,8 @@ pub(crate) fn client() -> reqwest::Client {
         .expect("a client of a preconfigured rustls backend builds")
 }
 
-/// Installs ring as rustls's default crypto provider once: Google's clients and a service
-/// account key's signing take it.
+/// Installs ring as rustls's default crypto provider once: a service account key's signing
+/// takes it.
 pub(crate) fn install_ring() {
     static RING: Once = Once::new();
     RING.call_once(|| {
@@ -62,22 +60,20 @@ pub enum Failure {
     Unknown(String),
 }
 
-impl From<Failure> for Outcome {
-    /// Returns the outcome a `Provision` records of the failure.
-    fn from(failure: Failure) -> Outcome {
-        match failure {
-            Failure::Refused(message) => Outcome::Refused(message),
-            Failure::Unknown(message) => Outcome::Unknown(message),
-        }
-    }
-}
-
 impl Failure {
     /// Returns the failure's message.
     #[must_use]
     pub fn message(&self) -> &str {
         match self {
             Failure::Refused(message) | Failure::Unknown(message) => message,
+        }
+    }
+
+    /// Returns the failure with `what` before its message, of the same kind.
+    pub(crate) fn context(self, what: &str) -> Failure {
+        match self {
+            Failure::Refused(message) => Failure::Refused(format!("{what}: {message}")),
+            Failure::Unknown(message) => Failure::Unknown(format!("{what}: {message}")),
         }
     }
 
