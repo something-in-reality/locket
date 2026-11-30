@@ -1,6 +1,6 @@
-//! [`Switch`]: `belmont switch <system>`, the switch converge starts as a transient systemd
-//! unit ([`start`]), so it outlives the restart of the process the activation may cause, and asks
-//! systemd about ([`running`]).
+//! [`Switch`]: `belmont switch <system>`, which converge starts as a transient systemd unit
+//! through [`Launcher`], so it outlives the restart of the process the activation may cause, and
+//! asks systemd about.
 //!
 //! A switch tries, then commits, and each step it takes rests on a record it read: the
 //! [`Trial`] in the state directory. Converge starts the unit and records
@@ -11,9 +11,8 @@
 //! the system changes its unit. It then reloads the unit, or starts it when it is stopped, and
 //! waits a bound to read the trial as confirmed: the host process, restarted or not, records the
 //! confirmation once a new fold of the log resolves while it runs the system. A trial that is
-//! removed or replaced meanwhile is a failed switch, as one that stays unconfirmed is. A trial
-//! recorded at the version before is confirmed the way that version is, by its removal.
-//! Confirmed, the unit sets the system profile with `nix-env --set`, installs the boot entry with
+//! removed or replaced meanwhile is a failed switch, as one that stays unconfirmed is. Confirmed,
+//! the unit sets the system profile with `nix-env --set`, installs the boot entry with
 //! `switch-to-configuration boot`, as `nixos-rebuild switch` does, and reloads the host process,
 //! which then reports the system. Failed, unconfirmed, or confirmed and then failing to commit, it
 //! records the failure in place of the trial, activates the system that was running by its store
@@ -36,7 +35,8 @@ use nix::{Profile, StorePath, System};
 use tokio::process::Command;
 use tracing::{info, warn};
 
-use super::{CURRENT_SYSTEM, Paths, SWITCH_UNIT, SYSTEM_PROFILE, UNIT};
+use super::{CURRENT_SYSTEM, SWITCH_UNIT, SYSTEM_PROFILE, UNIT};
+use crate::daemon::converge;
 use crate::daemon::trial::{self, POLL, Phase, Trial};
 
 /// The longest `systemd-run` takes to start the switch, and `systemctl` to answer whether it
@@ -165,65 +165,98 @@ impl Switch {
     }
 }
 
-/// Starts `belmont switch <system>` as the transient unit with `paths.systemd_run`, as
-/// `nixos-rebuild` starts `switch-to-configuration`, with this unit's `PATH` and `state` as its
-/// state directory. systemd holds one unit of the name, so a switch under way refuses the next.
-///
-/// # Errors
-///
-/// `systemd-run` failing, and outlasting [`START`].
-pub(crate) async fn start(paths: &Paths, state: &Path, system: &System) -> Result<()> {
-    let program = std::env::current_exe().context("locating this program")?;
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "the host binary alone speaks to systemd, and the switch is a transient unit"
-    )]
-    let mut command = Command::new(&paths.systemd_run);
-    command
-        .arg(format!("--unit={SWITCH_UNIT}"))
-        .args(["--collect", "--no-ask-password", "--quiet"])
-        .arg("--service-type=exec")
-        .args(["-E", "PATH", "-E", "LOCALE_ARCHIVE", "-E", "NIXOS_NO_CHECK"])
-        .arg("-E")
-        .arg(format!("STATE_DIRECTORY={}", state.display()))
-        .arg(program)
-        .arg("switch")
-        .arg(PathBuf::from(system.store_path()))
-        .stdin(Stdio::null())
-        .kill_on_drop(true);
-    info!(%system, "starting the switch");
-    let status = tokio::time::timeout(START, command.status())
-        .await
-        .context("systemd-run outlasted its bound")??;
-    if !status.success() {
-        bail!("systemd-run starting the switch to {system} exited with {status}");
+/// The switch's transient unit, which converge starts and asks systemd about: the host process's
+/// state directory, handed to the unit, and the programs that reach systemd.
+#[derive(Debug, Clone)]
+pub(crate) struct Launcher {
+    /// The host process's state directory, which holds the trial.
+    state: PathBuf,
+    /// The program that starts a transient unit.
+    systemd_run: PathBuf,
+    /// The program that answers whether a unit runs.
+    systemctl: PathBuf,
+}
+
+#[cfg(test)]
+impl Launcher {
+    /// Returns this launcher reaching systemd through `systemd_run` and `systemctl`.
+    pub(crate) fn programs(self, systemd_run: PathBuf, systemctl: PathBuf) -> Self {
+        Launcher {
+            systemd_run,
+            systemctl,
+            ..self
+        }
     }
-    Ok(())
 }
 
-/// Returns whether the switch's transient unit runs, as `paths.systemctl` answers.
-///
-/// # Errors
-///
-/// `systemctl` failing to run, and outlasting [`START`].
-pub(crate) async fn running(paths: &Paths, _state: &Path) -> Result<bool> {
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "the host binary alone speaks to systemd, and asks it whether the switch runs"
-    )]
-    let mut command = Command::new(&paths.systemctl);
-    command
-        .args(["is-active", "--quiet", SWITCH_UNIT])
-        .stdin(Stdio::null())
-        .kill_on_drop(true);
-    let status = tokio::time::timeout(START, command.status())
-        .await
-        .context("systemctl outlasted its bound")??;
-    Ok(status.success())
+impl converge::Switch for Launcher {
+    fn new(state: PathBuf) -> Self {
+        Launcher {
+            state,
+            systemd_run: "systemd-run".into(),
+            systemctl: "systemctl".into(),
+        }
+    }
+
+    /// Starts `belmont switch <system>` as the transient unit, as `nixos-rebuild` starts
+    /// `switch-to-configuration`, with this unit's `PATH` and the state directory as its own.
+    /// systemd holds one unit of the name, so a switch under way refuses the next.
+    ///
+    /// # Errors
+    ///
+    /// `systemd-run` failing, and outlasting [`START`].
+    async fn start(&self, system: &System) -> Result<()> {
+        let program = std::env::current_exe().context("locating this program")?;
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "the host binary alone speaks to systemd, and the switch is a transient unit"
+        )]
+        let mut command = Command::new(&self.systemd_run);
+        command
+            .arg(format!("--unit={SWITCH_UNIT}"))
+            .args(["--collect", "--no-ask-password", "--quiet"])
+            .arg("--service-type=exec")
+            .args(["-E", "PATH", "-E", "LOCALE_ARCHIVE", "-E", "NIXOS_NO_CHECK"])
+            .arg("-E")
+            .arg(format!("STATE_DIRECTORY={}", self.state.display()))
+            .arg(program)
+            .arg("switch")
+            .arg(PathBuf::from(system.store_path()))
+            .stdin(Stdio::null())
+            .kill_on_drop(true);
+        info!(%system, "starting the switch");
+        let status = tokio::time::timeout(START, command.status())
+            .await
+            .context("systemd-run outlasted its bound")??;
+        if !status.success() {
+            bail!("systemd-run starting the switch to {system} exited with {status}");
+        }
+        Ok(())
+    }
+
+    /// Returns whether the switch's transient unit runs, as `systemctl is-active` answers.
+    ///
+    /// # Errors
+    ///
+    /// `systemctl` failing to run, and outlasting [`START`].
+    async fn running(&self) -> Result<bool> {
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "the host binary alone speaks to systemd, and asks it whether the switch runs"
+        )]
+        let mut command = Command::new(&self.systemctl);
+        command
+            .args(["is-active", "--quiet", SWITCH_UNIT])
+            .stdin(Stdio::null())
+            .kill_on_drop(true);
+        let status = tokio::time::timeout(START, command.status())
+            .await
+            .context("systemctl outlasted its bound")??;
+        Ok(status.success())
+    }
 }
 
-/// Returns once `trial`, as it was recorded unconfirmed, is confirmed: recorded as confirmed, or
-/// for a trial of the version before, removed.
+/// Returns once `trial`, as it was recorded unconfirmed, is recorded as confirmed.
 ///
 /// # Errors
 ///
@@ -232,10 +265,7 @@ async fn confirmed(state: &Path, trial: &Trial) -> Result<()> {
     loop {
         match trial::recorded(state)? {
             Some(found) if found == *trial => {}
-            Some(found) if !trial.previous && found == trial.with(Phase::Confirmed) => {
-                return Ok(());
-            }
-            None if trial.previous => return Ok(()),
+            Some(found) if found == trial.with(Phase::Confirmed) => return Ok(()),
             found => bail!(
                 "expected the trial of {} unconfirmed or confirmed, found {found:?}",
                 trial.system

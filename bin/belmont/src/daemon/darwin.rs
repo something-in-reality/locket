@@ -1,6 +1,6 @@
 //! The host process on macOS, under launchd: the credential and state directory at fixed paths,
-//! a RAM disk for opened secrets, stderr as the subscriber, nix-darwin's links, and the switch as
-//! a process group of its own.
+//! a RAM disk for opened secrets, stderr as the subscriber, no diagnostics, nix-darwin's links,
+//! and the switch as a process group of its own.
 //!
 //! launchd starts the process at load and again whenever it exits, and stops it with SIGTERM.
 //! What a restart keeps is on disk and in the RAM disk: the state directory, the credential, and
@@ -30,9 +30,9 @@ use tracing_subscriber::EnvFilter;
 /// The link to the system the host runs, which nix-darwin's activation writes.
 const CURRENT_SYSTEM: &str = "/run/current-system";
 
-/// The system profile, which the switch sets once a system activates. nix-darwin's `activate-system` daemon links
-/// [`CURRENT_SYSTEM`] to the system it names at each boot, so it is also the system the host
-/// booted.
+/// The system profile, which the switch sets before it activates a system. nix-darwin's
+/// `activate-system` daemon activates the system it names at each boot, so it is also the system
+/// the host booted.
 const SYSTEM_PROFILE: &str = "/nix/var/nix/profiles/system";
 
 /// The process's state directory, as `nix.linux-builder` keeps `/var/lib/linux-builder`. Others
@@ -139,17 +139,16 @@ pub(crate) fn ready() -> Result<()> {
     Ok(())
 }
 
-/// Returns the journal time of the newest entry the host has forwarded: every entry, since
-/// macOS forwards no diagnostics, so a failed build's `Deploy` waits for none. Spawns nothing
-/// into `tasks`.
+/// Forwards nothing: the process logs to the file launchd writes its stderr to, and macOS's
+/// unified log offers no stream that resumes from a saved position, as the journal's cursor does.
+/// A failed build's `Deploy` therefore waits for no forwarded output.
 pub(crate) fn diagnostics(
     _tasks: &mut JoinSet<Result<Infallible>>,
     _log: &Log,
     _state: &Path,
     _declarations: &Declarations,
-) -> watch::Receiver<Timestamp> {
-    let (_, forwarded) = watch::channel(Timestamp::MAX);
-    forwarded
+) -> Option<watch::Receiver<Timestamp>> {
+    None
 }
 
 #[cfg(test)]
