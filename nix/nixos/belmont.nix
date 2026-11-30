@@ -59,7 +59,7 @@ in
         LimitNOFILE = 524288;
         Type = "notify";
         ExecStart = utils.escapeSystemdExecArgs [
-          (lib.getExe pkgs.belmont)
+          (lib.getExe config.services.belmont.package)
           "daemon"
           "--config"
           (toml.generate "belmont.toml" config.belmont.process)
