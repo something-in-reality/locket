@@ -909,7 +909,8 @@ async fn domains_are_adopted_created_and_verified() {
 }
 
 // Two declarations of one object are refused: an instance's `A` record and a declared `A` record
-// at its name, or one record declared twice.
+// at its name, one record declared twice, or one record declared twice in two notations of its
+// content, which name one object as the plan matches it.
 #[test]
 fn one_object_declared_twice_is_refused() {
     let id = "fade3997b67c26dd261cd77d56be7d1dd9e3482dcf9cd8bcf968b3a51bd3c7eb"
@@ -929,6 +930,26 @@ fn one_object_declared_twice_is_refused() {
         BTreeMap::new(),
     )
     .expect_err("one record twice");
+    assert!(
+        refused.to_string().contains("names the object"),
+        "{refused}"
+    );
+
+    let short = "[[records]]\ntype = \"AAAA\"\nname = \"v6.012.dev\"\ncontent = \"2001:db8::1\"";
+    let long = "[[records]]\ntype = \"AAAA\"\nname = \"v6.012.dev\"\ncontent = \
+                \"2001:0db8:0000:0000:0000:0000:0000:0001\"";
+    let refused = Declaration::new(
+        &name("012"),
+        id,
+        [Source {
+            provider: "cloudflare",
+            account: "012.dev",
+            default: "",
+            files: BTreeMap::from([("long", long), ("short", short)]),
+        }],
+        BTreeMap::new(),
+    )
+    .expect_err("one record in two notations");
     assert!(
         refused.to_string().contains("names the object"),
         "{refused}"
