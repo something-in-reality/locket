@@ -210,9 +210,16 @@ impl Declaration {
     /// Opens each provider account's client with its provider's token,
     /// `clusters/<name>/providers/<provider>/token.secret`, opened under `root`. An account whose
     /// provider's token is missing, fails to open or fails to read as text is held with why.
+    /// Each provider's token is opened once.
     #[must_use]
     pub fn accounts(&self, root: &Seed<Root>) -> provision::Accounts {
-        self.providers.open(|provider| self.token(root, provider))
+        let mut opened = BTreeMap::new();
+        self.providers.open(|provider| {
+            opened
+                .entry(provider)
+                .or_insert_with(|| self.token(root, provider))
+                .clone()
+        })
     }
 
     /// Opens `provider`'s token under `root`, or returns why it fails to open.
