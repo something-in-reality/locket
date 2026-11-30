@@ -29,7 +29,7 @@ iroh.workspace = true
 # The temporary tag that holds each closure a builder adds until a store tags it.
 iroh-blobs.workspace = true
 jiff.workspace = true
-# The log, and its service on the log's host.
+# The log, and its server on the log's host.
 log = { workspace = true, features = ["server"] }
 nix.workspace = true
 # A host's blob store.

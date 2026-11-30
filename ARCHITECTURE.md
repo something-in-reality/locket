@@ -229,7 +229,7 @@ In dependency order; `deny.toml` holds it.
 crates/identity/   seeds, ids, names, sealing, the credential, the persisted Format, a file written whole
 crates/exec/       OpenSSH over iroh: the keys a seed derives, sshd per stream, ssh's configuration
 crates/nix/        the nix daemon's protocol, evaluation, flakes, profiles and the system's links
-crates/log/        the log's client (writer and fold) and, under `server`, its service on fjall
+crates/log/        the log's client (writer and fold) and, under `server`, its server on fjall
 crates/object/     the blob store over iroh-blobs: fetch, per-consumer tags, pull only
 crates/protocol/   the records, the topology, admission, the relay preset, the folds and decisions
 crates/provision/  services/: the accounts, the plan and its questions, the pass, each provider

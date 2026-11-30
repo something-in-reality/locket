@@ -39,7 +39,7 @@ tracing.workspace = true
 zeroize.workspace = true
 
 [dev-dependencies]
-# The log's service a host serves, which takes a topic the declaration states.
+# The log's server a host runs, which takes a topic the declaration states.
 log = { workspace = true, features = ["server"] }
 # `test-utils`: the relay server the relay test's endpoints share.
 iroh = { workspace = true, features = ["test-utils"] }

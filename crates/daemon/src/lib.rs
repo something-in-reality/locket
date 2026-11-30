@@ -26,7 +26,7 @@
 //!
 //! | Path | Written by | A function of |
 //! |---|---|---|
-//! | `log/` in the state directory | the log's service | nothing: it is the source |
+//! | `log/` in the state directory | the log's server | nothing: it is the source |
 //! | `blobs/` | the blob store | the closures the folds name for the host |
 //! | `builder/systems/<host>` | the builder | the hosts the newest `Declaration` assigns it |
 //! | `journal-cursor` | the forwarder | the journal: the last entry the log answered for |

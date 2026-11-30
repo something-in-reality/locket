@@ -1,4 +1,4 @@
-//! The log's service: [`Server`], the protocol handler that authorizes each append as it arrives
+//! The log's server: [`Server`], the protocol handler that authorizes each append as it arrives
 //! and serves the store, routed on [`ALPN`](crate::ALPN), and reached in process by its own host.
 
 mod store;
@@ -24,7 +24,7 @@ use crate::offset::Offset;
 use crate::protocol::{Answer, Append, Item, Message, Payload, Protocol, Subscribe};
 use store::{READ, Store};
 
-/// How many requests wait for the service from a client in process.
+/// How many requests wait for the server from a client in process.
 const QUEUE: usize = 64;
 
 /// How many appends of one stream wait in the store's queue for their answers.
@@ -33,13 +33,13 @@ const PIPELINE: usize = 256;
 /// Whether an author writes a topic: the function the log asks for each append.
 type Writes = dyn Fn(&EndpointId, &str) -> bool + Send + Sync;
 
-/// The log's service: the function that authorizes each append, and the store it serves.
+/// The log's server: the function that authorizes each append, and the store it serves.
 ///
 /// Every endpoint its host admits reads every topic, and a topic nobody has written reads as
 /// empty. An append is stored when the function answers that its author writes its topic, asked
 /// as the append arrives. The author of every record is the endpoint of the connection it arrived
 /// on, and its time is the log's clock, which holds or advances from each offset to the next. The
-/// service holds every record.
+/// server holds every record.
 ///
 /// # Examples
 ///
@@ -94,7 +94,7 @@ impl Server {
     }
 
     /// Completes once the store stops writing: a commit failed, and fjall refuses every write
-    /// after one. A service then exits, to restart from the store's journal.
+    /// after one. A server then exits, to restart from the store's journal.
     pub async fn closed(&self) {
         self.store.closed().await;
     }

@@ -1,5 +1,5 @@
 //! The crate's error: the log refusing, the log failing to answer, and the store failing beneath
-//! the service.
+//! the server.
 
 use std::time::Duration;
 
