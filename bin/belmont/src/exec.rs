@@ -14,7 +14,6 @@ use std::str::FromStr;
 
 use anyhow::{Context as _, Result, bail};
 use identity::{Host, Id, Name};
-use lock::Update;
 
 use crate::cluster::Cluster;
 use crate::settings::Settings;
@@ -54,7 +53,7 @@ pub(crate) async fn run(
     command: Vec<String>,
 ) -> Result<Infallible> {
     let root = settings.root()?;
-    let declaration = settings.declaration(&root, &Update::default()).await?;
+    let declaration = settings.declaration(&root)?;
     id(&declaration, &target.host)?;
     let name = declaration.name();
     let cluster = root.child(name);
