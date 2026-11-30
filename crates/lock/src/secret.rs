@@ -1,7 +1,8 @@
-//! [`Secret`]: a secret sealed under the root at its source, a file in a `home/` tree.
-//! `belmont secret` writes one with [`Secret::write`], and
-//! [`Manifest::lock`](crate::Manifest::lock) opens each one a host reads to rekey it for that
-//! host.
+//! [`Secret`]: a secret sealed under the root at its source, a file in a `home/` tree or a
+//! provider's token. `belmont secret` writes one with [`Secret::write`];
+//! [`Declaration::open`](crate::Declaration::open) opens each one a host reads to rekey it for
+//! that host, and [`Declaration::accounts`](crate::Declaration::accounts) opens each provider's
+//! token.
 
 use std::fmt;
 use std::path::{Component, Path};
@@ -88,6 +89,14 @@ impl Secret {
         Ok(())
     }
 
+    /// Returns the token of `provider` in the cluster `cluster`,
+    /// `clusters/<cluster>/providers/<provider>/token.secret`.
+    pub(crate) fn token(cluster: &Name, provider: impl fmt::Display) -> Self {
+        Secret(format!(
+            "{CLUSTERS}/{cluster}/{PROVIDERS}/{provider}/{TOKEN}"
+        ))
+    }
+
     /// Opens the secret's file within `infra`, the infra directory, under `root`, with its path
     /// as associated data.
     pub(crate) fn open(
@@ -98,8 +107,8 @@ impl Secret {
         let path = Path::new(&self.0);
         let Some(FileSystemObject::Regular { contents, .. }) = tree::within(infra, path) else {
             return Err(Error::declared(format!(
-                "expected the secret {}, found none",
-                self.0
+                "expected the secret {path}, found none; seal it with `belmont secret {path}`",
+                path = self.0
             )));
         };
         let sealed = Sealed::decode(contents).map_err(|source| Error::Sealed {

@@ -58,7 +58,6 @@ fn declaration(zone: &str) -> Declaration {
                 files: BTreeMap::new(),
             },
         ],
-        [],
         BTreeMap::from([(name("cloud"), instance)]),
     )
     .expect("the declaration")
@@ -461,7 +460,6 @@ fn removals_run_in_reverse_and_an_unmarked_resource_is_unmanaged() {
                 files: BTreeMap::new(),
             },
         ],
-        [],
         BTreeMap::new(),
     )
     .expect("the declaration");
@@ -542,7 +540,6 @@ fn an_unread_or_undeclared_account_fails_or_orphans() {
             default: "project = \"belmont-012\"",
             files: BTreeMap::new(),
         }],
-        [],
         BTreeMap::new(),
     )
     .expect("the declaration");
@@ -697,8 +694,8 @@ fn the_mark_is_the_clusters_id_in_base32() {
 }
 
 // A declaration refuses an unknown provider, a misspelt key, a file a provider does not take, an
-// account's name other than DNS labels, an instance without an account of its provider, a
-// hostname outside every declared zone, and a token of an unknown provider.
+// account's name other than DNS labels, an instance without an account of its provider, and a
+// hostname outside every declared zone.
 #[test]
 fn a_declaration_refuses_what_its_relations_forbid() {
     let google = Source {
@@ -715,20 +712,13 @@ fn a_declaration_refuses_what_its_relations_forbid() {
     let named = instance(
         "google = { machine-type = \"e2-micro\", zone = \"us-west1-b\", boot-disk-size = 30, hostname = \"cloud.example.org\" }",
     );
-    let token: &[u8] = b"sealed";
-    type Case<'a> = (
-        Vec<Source<'a>>,
-        Vec<(&'a str, &'a [u8])>,
-        Option<provision::Instance>,
-        &'a str,
-    );
-    let cases: [Case<'_>; 7] = [
+    type Case<'a> = (Vec<Source<'a>>, Option<provision::Instance>, &'a str);
+    let cases: [Case<'_>; 6] = [
         (
             vec![Source {
                 provider: "aws",
                 ..google.clone()
             }],
-            vec![],
             None,
             "expected a provider",
         ),
@@ -737,7 +727,6 @@ fn a_declaration_refuses_what_its_relations_forbid() {
                 default: "projects = \"x\"",
                 ..google.clone()
             }],
-            vec![],
             None,
             "parsing clusters/012/providers/google/012/default.toml",
         ),
@@ -746,7 +735,6 @@ fn a_declaration_refuses_what_its_relations_forbid() {
                 files: BTreeMap::from([("other", "project = \"x\"")]),
                 ..google.clone()
             }],
-            vec![],
             None,
             "expected default.toml alone",
         ),
@@ -755,36 +743,23 @@ fn a_declaration_refuses_what_its_relations_forbid() {
                 account: "Belmont_012",
                 ..google.clone()
             }],
-            vec![],
             None,
             "expected an account's name",
         ),
         (
             vec![],
-            vec![],
             Some(cloud),
             "expected an account under providers/google/",
         ),
-        (
-            vec![google.clone()],
-            vec![],
-            Some(named),
-            "to end in a zone",
-        ),
-        (
-            vec![google],
-            vec![("aws", token)],
-            None,
-            "expected a provider",
-        ),
+        (vec![google], Some(named), "to end in a zone"),
     ];
-    for (sources, tokens, instance, expected) in cases {
+    for (sources, instance, expected) in cases {
         let instances = instance
             .into_iter()
             .map(|instance| (name("cloud"), instance))
             .collect();
-        let refused = Declaration::new(&name("012"), cluster(), sources, tokens, instances)
-            .expect_err(expected);
+        let refused =
+            Declaration::new(&name("012"), cluster(), sources, instances).expect_err(expected);
         assert!(refused.to_string().contains(expected), "{refused}");
     }
     for text in [

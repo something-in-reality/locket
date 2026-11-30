@@ -6,11 +6,13 @@
 use std::path::PathBuf;
 
 use anyhow::{Context as _, Result, bail};
+use build::Update;
 use identity::{Name, Root, Seed};
-use lock::{Class, Update};
-use nix::{Daemon, StorePath};
+use lock::Class;
+use nix::{Daemon, FlakeRef, StorePath};
 
 use crate::darwin::Mac;
+use crate::locked;
 use crate::settings::Settings;
 
 /// Builds what the declaration gives `host` through the local nix daemon and its remote builders:
@@ -19,12 +21,13 @@ use crate::settings::Settings;
 /// Refuses when the image's file exists, and a darwin host elsewhere than on a Mac.
 pub(crate) async fn run(settings: &Settings, host: &Name) -> Result<()> {
     let root = settings.root()?;
-    let declaration = settings.flake(&root, &Update::default()).await?;
+    let declaration = settings.declaration(&root)?;
+    let belmont = locked::belmont(declaration.belmont())?;
     let declared = declaration.host(host)?;
     let path = match (declared.class(), declared.guest()) {
         (Class::Darwin, _) => {
             let mac = Mac::new(&declaration, &root, declared)?;
-            let (mut daemon, cluster) = composition(&declaration).await?;
+            let (mut daemon, cluster) = composition(settings, &declaration, &belmont).await?;
             let derivation = mac.system(&cluster).await?;
             let system = mac.switch(&derivation, &mut daemon).await?;
             println!("this Mac is host `{host}`, running {system}");
@@ -46,9 +49,9 @@ pub(crate) async fn run(settings: &Settings, host: &Name) -> Result<()> {
             guest.hypervisor()
         );
     }
-    let (mut daemon, cluster) = composition(&declaration).await?;
+    let (mut daemon, cluster) = composition(settings, &declaration, &belmont).await?;
     let built = image(&cluster, &root, host, &mut daemon, path.clone()).await?;
-    let kind = if declaration.boots_own_image(declared) {
+    let kind = if build::boots_own_image(&declaration, declared) {
         format!("host `{host}`'s own image")
     } else {
         format!("the base {} image", declared.platform())
@@ -60,14 +63,28 @@ pub(crate) async fn run(settings: &Settings, host: &Name) -> Result<()> {
     Ok(())
 }
 
-/// Connects to the local nix daemon and adds the infra directory of `declaration` to its store.
-async fn composition(declaration: &lock::Declaration) -> Result<(Daemon, build::Cluster<'_>)> {
+/// Connects to the local nix daemon, locks the cluster's flake of `declaration` in the infra
+/// directory `settings` names with `belmont` its belmont, and adds it and the infra directory to
+/// the daemon's store.
+async fn composition<'a>(
+    settings: &Settings,
+    declaration: &'a lock::Declaration,
+    belmont: &FlakeRef,
+) -> Result<(Daemon, build::Cluster<'a>)> {
     let mut daemon = Daemon::connect()
         .await
         .context("connecting to the local nix daemon")?;
-    let cluster = build::Cluster::new(&mut daemon, declaration)
-        .await
-        .context("adding the infra directory to the nix store")?;
+    let cluster = build::Cluster::new(
+        &mut daemon,
+        declaration,
+        &settings.infra,
+        belmont,
+        &Update::default(),
+    )
+    .await
+    .context(
+        "locking the cluster's flake and adding it and the infra directory to the nix store",
+    )?;
     Ok((daemon, cluster))
 }
 

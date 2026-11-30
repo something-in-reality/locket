@@ -38,11 +38,11 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use anyhow::{Context as _, Result, anyhow, bail};
+use build::Update;
 use futures_util::future::{join_all, select_ok, try_join_all};
 use identity::{EndpointId, Format as _, Host, Id, Name, Root, Seed};
 use iroh::protocol::Router;
 use iroh_blobs::api::TempTag;
-use lock::Update;
 use log::{Log, Offset, Record};
 use nix::{Daemon, Derivation, System};
 use object::Store;
@@ -58,6 +58,7 @@ use crate::bootstrap;
 use crate::cluster::{Cluster, warn_skipped};
 use crate::columns::Columns;
 use crate::darwin::{self, Mac};
+use crate::locked;
 use crate::settings::Settings;
 
 mod answers;
@@ -102,16 +103,26 @@ pub(crate) async fn run(settings: &Settings, options: Options) -> Result<ExitCod
         replace,
     } = options;
     let root = bootstrap::root(settings)?;
-    let declaration = settings.flake(&root, &update).await?;
+    let declaration = settings.declaration(&root)?;
+    let belmont = locked::belmont(declaration.belmont())?;
     let mut daemon = Daemon::connect()
         .await
         .context("connecting to the local nix daemon")?;
     let cluster = Cluster::new(declaration, &root).await?;
     cluster
         .close_after(async {
-            let composition = build::Cluster::new(&mut daemon, &cluster.declaration)
-                .await
-                .context("adding the infra directory to the nix store")?;
+            let composition = build::Cluster::new(
+                &mut daemon,
+                &cluster.declaration,
+                &settings.infra,
+                &belmont,
+                &update,
+            )
+            .await
+            .context(
+                "locking the cluster's flake and adding it and the infra directory to the nix \
+                 store",
+            )?;
             let (plan, context) =
                 Context::new(&cluster, &composition, &root, &replace, &mut daemon)
                     .await
@@ -335,9 +346,7 @@ impl<'a> Context<'a> {
                 .system(declared)
                 .await
                 .with_context(evaluating)?;
-            let builder = declaration
-                .builder(declared)
-                .map(|builder| ids[builder.name()]);
+            let builder = build::builder(declaration, declared).map(|builder| ids[builder.name()]);
             let (build, tag) = add(&store, derivation, builder, daemon)
                 .await
                 .with_context(evaluating)?;
@@ -373,7 +382,7 @@ impl<'a> Context<'a> {
         }
         let providers = declaration.providers();
         #[expect(clippy::disallowed_methods, reason = "apply reads the accounts")]
-        let accounts = providers.open(root);
+        let accounts = declaration.accounts(root);
         let resources = match &folded {
             Some((.., provisions)) => {
                 let provisions = provisions.borrow().clone();

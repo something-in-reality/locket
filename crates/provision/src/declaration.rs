@@ -158,7 +158,7 @@ impl File {
     }
 }
 
-/// A cluster's provider accounts, each provider's sealed token, and its hosts' instances.
+/// A cluster's provider accounts and its hosts' instances.
 ///
 /// A `Declaration` exists only if every account's files parse as its provider's grammar, every
 /// account's name is lower-case DNS labels joined by dots, every instance names a provider with
@@ -169,7 +169,6 @@ pub struct Declaration {
     cluster: Name,
     pub(crate) mark: Mark,
     pub(crate) accounts: BTreeMap<(Provider, String), File>,
-    pub(crate) tokens: BTreeMap<Provider, Vec<u8>>,
     pub(crate) instances: BTreeMap<Name, Instance>,
 }
 
@@ -187,8 +186,8 @@ pub struct Declared {
 }
 
 impl Declaration {
-    /// Returns the declaration of the cluster `cluster`, whose id is `id`, with `accounts`, the
-    /// sealed `tokens`, each `<provider>/token.secret` by provider, and each host's instance.
+    /// Returns the declaration of the cluster `cluster`, whose id is `id`, with `accounts` and
+    /// each host's instance.
     ///
     /// # Errors
     ///
@@ -202,7 +201,6 @@ impl Declaration {
         cluster: &Name,
         id: Id<Cluster>,
         accounts: impl IntoIterator<Item = Source<'a>>,
-        tokens: impl IntoIterator<Item = (&'a str, &'a [u8])>,
         instances: BTreeMap<Name, Instance>,
     ) -> Result<Declaration> {
         let provider = |name: &str| {
@@ -225,28 +223,14 @@ impl Declaration {
             let file = File::new(provider, &dir, &source)?;
             parsed.insert((provider, source.account.to_owned()), file);
         }
-        let tokens = tokens
-            .into_iter()
-            .map(|(name, sealed)| Ok((provider(name)?, sealed.to_vec())))
-            .collect::<Result<_>>()?;
         let declaration = Declaration {
             cluster: cluster.clone(),
             mark: Mark::new(id),
             accounts: parsed,
-            tokens,
             instances,
         };
         declaration.validate()?;
         Ok(declaration)
-    }
-
-    /// Returns the infra-relative path of `provider`'s token: the associated data it is sealed
-    /// with.
-    pub(crate) fn token(&self, provider: Provider) -> String {
-        format!(
-            "clusters/{}/providers/{provider}/token.secret",
-            self.cluster
-        )
     }
 
     /// Holds the relations between the hosts and the accounts.

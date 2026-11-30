@@ -26,7 +26,7 @@ const HEADER: &str = "# Written by `belmont`: the identity cluster.toml is pinne
 /// each imaged host's credential holds them.
 ///
 /// `FromStr` and `Display` read and write the TOML document; [`Lock::read`] reads a cluster
-/// directory's. [`Manifest::lock`](crate::Manifest::lock) writes one.
+/// directory's. [`Declaration::open`](crate::Declaration::open) writes one.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Lock {
     pub(crate) cluster: Id<Cluster>,

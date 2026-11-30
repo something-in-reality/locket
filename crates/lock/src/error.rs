@@ -110,9 +110,6 @@ pub enum Error {
     /// `protocol` refused the hosts the roles name, or a managed file's path.
     #[error(transparent)]
     Topology(#[from] protocol::Error),
-    /// nix failed to read a fragment's inputs or to lock the cluster's flake.
-    #[error(transparent)]
-    Nix(#[from] nix::Error),
 }
 
 /// Returns `relay` as a refusal states it: the URL, or `absent` when there is none.

@@ -1,15 +1,13 @@
 //! [`Settings`]: what every verb reads its cluster from: the infra directory, the root seed and the
 //! cluster, each an option or its environment variable. Every verb opens its declaration through
-//! [`Settings::declaration`], and a verb that evaluates through [`Settings::flake`].
+//! [`Settings::declaration`].
 
 use std::io;
 use std::path::PathBuf;
 
 use anyhow::{Context as _, Result, anyhow, bail};
 use identity::{Name, Root, Seed};
-use lock::{CLUSTERS, Manifest, Update};
-
-use crate::locked;
+use lock::CLUSTERS;
 
 /// Where `belmont` finds the declaration and the root seed.
 #[derive(Debug, Clone, PartialEq, Eq, clap::Args)]
@@ -102,45 +100,8 @@ impl Settings {
 
     /// Opens the cluster's declaration under `root`, writing `cluster.lock` when it changed.
     pub(crate) fn declaration(&self, root: &Seed<Root>) -> Result<lock::Declaration> {
-        let manifest = self.manifest()?;
-        self.lock(manifest, root)
-    }
-
-    /// Opens the cluster's declaration under `root` with its flake locked, as a verb that
-    /// evaluates it does: derives `flake.nix` with this belmont as its belmont, has nix lock it,
-    /// locking again the inputs `update` names, and opens the declaration.
-    pub(crate) async fn flake(
-        &self,
-        root: &Seed<Root>,
-        update: &Update,
-    ) -> Result<lock::Declaration> {
-        let mut manifest = self.manifest()?;
-        let reference = manifest.belmont();
-        let belmont = locked::belmont(reference).ok_or_else(|| {
-            anyhow!(
-                "this belmont was built outside belmont's flake, so it has no locked reference \
-                 for the cluster's flake; build it with `nix build {reference}#belmont`"
-            )
-        })?;
-        manifest
-            .flake(&belmont, update)
-            .await
-            .context("locking the cluster's flake")?;
-        self.lock(manifest, root)
-    }
-
-    /// Reads `cluster.toml` of the cluster.
-    fn manifest(&self) -> Result<Manifest> {
         let (_, dir) = self.cluster()?;
-        Manifest::open(&dir).with_context(|| format!("reading {}", dir.display()))
-    }
-
-    /// Opens `manifest`'s declaration under `root`.
-    fn lock(&self, manifest: Manifest, root: &Seed<Root>) -> Result<lock::Declaration> {
-        let (_, dir) = self.cluster()?;
-        manifest
-            .lock(root)
-            .with_context(|| format!("resolving {}", dir.display()))
+        lock::Declaration::open(&dir, root).with_context(|| format!("reading {}", dir.display()))
     }
 }
 
