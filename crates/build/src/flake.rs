@@ -29,7 +29,7 @@ const HEADER: &str = "# Written by `belmont` from cluster.toml and the inputs it
 /// module of `modules`, a TOML list below the infra directory `infra`, by the module's path. A
 /// fragment that states none states `{ }`.
 const INPUTS: &str = r#"{ infra, modules }: {
-  fragments = builtins.listToAttrs (map (module: {
+  inputs = builtins.listToAttrs (map (module: {
     name = module;
     value = builtins.mapAttrs (
       name: reference:
@@ -134,7 +134,7 @@ impl Flake {
     /// input `lock` lacks follows none.
     fn new(
         cluster: impl IntoIterator<Item = (InputName, FlakeRef)>,
-        fragments: impl IntoIterator<Item = (InputName, FlakeRef)>,
+        modules: impl IntoIterator<Item = (InputName, FlakeRef)>,
         lock: Option<&LockFile>,
     ) -> Self {
         let input = |name: InputName, reference, followed: &[InputName]| {
@@ -161,7 +161,7 @@ impl Flake {
             followed.push(name);
         }
         inputs.extend(
-            fragments
+            modules
                 .into_iter()
                 .map(|(name, reference)| input(name, reference, followed.as_slice())),
         );
@@ -272,7 +272,7 @@ pub(crate) async fn lock(
     let stated: BTreeMap<String, BTreeMap<String, String>> = Expression::new(INPUTS)
         .argstr("infra", infra.display())
         .arg_from_stdin("modules", modules)
-        .value("fragments")
+        .value("inputs")
         .await?;
 
     let named = |name: &str, reference: &FlakeRef| (InputName(name.to_owned()), reference.clone());
@@ -290,7 +290,7 @@ pub(crate) async fn lock(
         .iter()
         .map(|(name, reference)| (name.clone(), (reference.clone(), manifest.clone())))
         .collect();
-    let mut fragments = BTreeMap::new();
+    let mut modules = BTreeMap::new();
     for (module, stated) in stated {
         for (name, reference) in stated {
             let name: InputName = name.parse().map_err(|source| Error::Module {
@@ -308,13 +308,13 @@ pub(crate) async fn lock(
                 continue;
             }
             declared.insert(name.clone(), (reference.clone(), module.clone()));
-            fragments.insert(name, reference);
+            modules.insert(name, reference);
         }
     }
     let path = dir.join(FLAKE);
     let lock_path = dir.join(FLAKE_LOCK);
     let flake = |lock: Option<&LockFile>| {
-        Flake::new(cluster.iter().cloned(), fragments.clone(), lock).to_string()
+        Flake::new(cluster.iter().cloned(), modules.clone(), lock).to_string()
     };
     let mut text = flake(read_lock(&lock_path)?.as_ref());
     let written = match fs_err::read_to_string(&path) {
@@ -439,7 +439,7 @@ mod tests {
             input("nix-darwin", "github:nix-darwin/nix-darwin"),
             input("belmont", "path:/nix/store/x-source?narHash=sha256-A="),
         ];
-        let fragments = [input("alt", "github:something-in-reality/alt")];
+        let modules = [input("alt", "github:something-in-reality/alt")];
         let lock: LockFile = serde_json::from_str(
             r#"{
               "nodes": {
@@ -456,9 +456,9 @@ mod tests {
             }"#,
         )
         .expect("a lock file");
-        let unlocked = Flake::new(cluster.clone(), fragments.clone(), None);
+        let unlocked = Flake::new(cluster.clone(), modules.clone(), None);
         assert!(unlocked.inputs.iter().all(|input| input.follows.is_empty()));
-        let flake = Flake::new(cluster, fragments, Some(&lock));
+        let flake = Flake::new(cluster, modules, Some(&lock));
         assert_eq!(
             flake.to_string(),
             r#"# Written by `belmont` from cluster.toml and the inputs its modules state.
