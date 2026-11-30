@@ -124,9 +124,8 @@ impl File {
         })
     }
 
-    /// Returns the resources the files of the account `account` declare, each with its declared
-    /// fields.
-    fn resources(&self, account: &str) -> Vec<(Kind, Fields<Value>)> {
+    /// Returns the resources the files declare, each with its declared fields.
+    fn resources(&self) -> Vec<(Kind, Fields<Value>)> {
         let known = |(kind, fields): (Kind, Fields<serde_json::Value>)| {
             let fields = fields
                 .into_iter()
@@ -147,7 +146,7 @@ impl File {
                 .map(|(kind, fields)| known((Kind::Github(kind), fields)))
                 .collect(),
             File::Resend(file) => file
-                .resources(account)
+                .resources()
                 .into_iter()
                 .map(|(kind, fields)| known((Kind::Resend(kind), fields)))
                 .collect(),
@@ -357,7 +356,7 @@ impl Declaration {
             Ok(())
         };
         for ((_, account), file) in &self.accounts {
-            for (kind, fields) in file.resources(account) {
+            for (kind, fields) in file.resources() {
                 let resource = Resource {
                     account: account.clone(),
                     kind,

@@ -65,7 +65,11 @@ fn accounts(declaration: &Declaration, server: &MockServer) -> Accounts {
                     token(),
                     &format!("{uri}/github/"),
                 )),
-                File::Resend(_) => Box::new(resend::Client::at(token(), &format!("{uri}/resend/"))),
+                File::Resend(_) => Box::new(resend::Client::at(
+                    account,
+                    token(),
+                    &format!("{uri}/resend/"),
+                )),
                 File::Google(_) => panic!("these tests declare no Google account"),
             };
             (key.clone(), Ok(client))
@@ -680,10 +684,10 @@ async fn githubs_client_deletes_no_repository() {
     );
 }
 
-// An account's read lists the domains the cluster owns in it beside those it declares, so an
-// owned domain no longer declared is planned removed, and another domain is not read.
+// An account reads its own domain alone: owned and held as declared, it is unchanged, and
+// another domain the token reaches is neither read nor planned.
 #[tokio::test(flavor = "multi_thread")]
-async fn an_owned_domain_no_longer_declared_is_read() {
+async fn an_account_reads_its_own_domain_alone() {
     let server = MockServer::start().await;
     let declaration = declaration(&[("resend", "012.dev", "region = \"us-east-1\"", &[])]);
     Mock::given(method("GET"))
@@ -693,8 +697,6 @@ async fn an_owned_domain_no_longer_declared_is_read() {
             "data": [
                 { "id": "d-1", "name": "012.dev", "status": "verified", "region": "us-east-1",
                   "created_at": "2026-01-01T00:00:00.000Z" },
-                { "id": "d-2", "name": "old.012.dev", "status": "verified",
-                  "region": "us-east-1", "created_at": "2026-01-01T00:00:00.000Z" },
                 { "id": "d-3", "name": "other.dev", "status": "verified", "region": "us-east-1",
                   "created_at": "2026-01-01T00:00:00.000Z" },
             ],
@@ -702,46 +704,34 @@ async fn an_owned_domain_no_longer_declared_is_read() {
         .expect(1)
         .mount(&server)
         .await;
-    for (id, name) in [("d-1", "012.dev"), ("d-2", "old.012.dev")] {
-        Mock::given(method("GET"))
-            .and(path(format!("/resend/domains/{id}")))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "object": "domain", "id": id, "name": name, "status": "verified",
-                "region": "us-east-1", "records": [],
-            })))
-            .expect(1)
-            .mount(&server)
-            .await;
-    }
-    let domain = |name: &str| crate::record::Resource {
+    Mock::given(method("GET"))
+        .and(path("/resend/domains/d-1"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "object": "domain", "id": "d-1", "name": "012.dev", "status": "verified",
+            "region": "us-east-1", "records": [],
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let domain = crate::record::Resource {
         account: String::from("012.dev"),
-        kind: crate::record::Kind::Resend(resend::Kind::Domain {
-            name: String::from(name),
-        }),
+        kind: crate::record::Kind::Resend(resend::Kind::Domain),
     };
     let mut provisions = Provisions::default();
-    for (offset, (name, id)) in [("012.dev", "d-1"), ("old.012.dev", "d-2")]
-        .into_iter()
-        .enumerate()
-    {
-        provisions.insert(log::Record {
-            offset: log::Offset::from(offset as u64 + 1),
-            time: "2026-11-19T03:09:12Z".parse().expect("a time"),
-            author: "ebaa9f5f7f2559d8cc403adfaecdf7385e66f00746721c8201f4548b3167aa98"
-                .parse()
-                .expect("an endpoint id"),
-            payload: crate::record::Provision {
-                resource: domain(name),
-                action: crate::record::Action::Create,
-                outcome: Some(crate::record::Outcome::Done(String::from(id))),
-            },
-        });
-    }
+    provisions.insert(log::Record {
+        offset: log::Offset::from(1),
+        time: "2026-11-19T03:09:12Z".parse().expect("a time"),
+        author: "ebaa9f5f7f2559d8cc403adfaecdf7385e66f00746721c8201f4548b3167aa98"
+            .parse()
+            .expect("an endpoint id"),
+        payload: crate::record::Provision {
+            resource: domain,
+            action: crate::record::Action::Create,
+            outcome: Some(crate::record::Outcome::Done(String::from("d-1"))),
+        },
+    });
     let held = accounts(&declaration, &server).read(&provisions).await;
-    assert_eq!(
-        words(&declaration, &provisions, &held),
-        [format!("{} removed", domain("old.012.dev"))]
-    );
+    assert!(words(&declaration, &provisions, &held).is_empty());
 }
 
 // A cluster that declares no provider file and no instance, and owns nothing, reads nothing and
@@ -851,14 +841,14 @@ async fn domains_are_adopted_created_and_verified() {
     assert_eq!(
         recorded.lines(),
         [
-            "resend/012.dev/domain/012.dev import",
-            "resend/012.dev/domain/012.dev import d-1",
-            "resend/012.dev/domain/012.dev delete",
-            "resend/012.dev/domain/012.dev delete d-1",
-            "resend/012.dev/domain/012.dev create",
-            "resend/012.dev/domain/012.dev create d-2",
-            "resend/mail.012.dev/domain/mail.012.dev create",
-            "resend/mail.012.dev/domain/mail.012.dev create d-3",
+            "resend/012.dev/domain import",
+            "resend/012.dev/domain import d-1",
+            "resend/012.dev/domain delete",
+            "resend/012.dev/domain delete d-1",
+            "resend/012.dev/domain create",
+            "resend/012.dev/domain create d-2",
+            "resend/mail.012.dev/domain create",
+            "resend/mail.012.dev/domain create d-3",
         ]
     );
     names_no_token(&recorded);
@@ -903,15 +893,15 @@ async fn domains_are_adopted_created_and_verified() {
     let held = accounts.read(&provisions).await;
     assert_eq!(
         words(&declaration, &provisions, &held),
-        ["resend/012.dev/domain/012.dev changes"]
+        ["resend/012.dev/domain changes"]
     );
     let (passed, recorded) = pass(&accounts, &declaration, &provisions, &held, true).await;
     assert_eq!(passed.stopped, None);
     assert_eq!(
         recorded.lines(),
         [
-            "resend/012.dev/domain/012.dev update",
-            "resend/012.dev/domain/012.dev update d-2",
+            "resend/012.dev/domain update",
+            "resend/012.dev/domain update d-2",
         ]
     );
 }

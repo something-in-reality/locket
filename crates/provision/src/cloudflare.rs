@@ -1666,12 +1666,7 @@ mod tests {
         let held = read(&client, DEFAULT).await.expect("read");
         let bot = held
             .iter()
-            .find(|listed| {
-                matches!(
-                    listed.kind,
-                    ResourceKind::Cloudflare(Kind::BotManagement)
-                )
-            })
+            .find(|listed| matches!(listed.kind, ResourceKind::Cloudflare(Kind::BotManagement)))
             .expect("bot management");
         assert_eq!(bot.id, "z1");
         assert!(!bot.fields.contains_key("sbfm_likely_automated"));

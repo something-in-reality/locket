@@ -119,7 +119,7 @@ impl Declaration {
                             Box::new(cloudflare::Client::new(account, bearer(), mark))
                         }
                         File::Github(_) => Box::new(github::Client::new(account, bearer())),
-                        File::Resend(_) => Box::new(resend::Client::new(bearer())),
+                        File::Resend(_) => Box::new(resend::Client::new(account, bearer())),
                     };
                     Ok(client)
                 });
