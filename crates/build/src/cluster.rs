@@ -12,8 +12,9 @@ use crate::error::Result;
 use crate::flake::{self, Update};
 use crate::image::Image;
 
-/// The expression every evaluation runs: the cluster's flake gives its locked inputs, and its belmont composes the host's configuration over infra's tree with them
-/// into a system of the host's class, NixOS or darwin.
+/// The expression every evaluation runs: the cluster's flake gives its locked inputs, and its
+/// belmont composes the host's configuration over infra's tree with them into a system of the
+/// host's class, NixOS or darwin.
 const COMPOSE: &str = "{ infra, cluster, host }:
   let flake = builtins.getFlake cluster; in
   flake.inputs.belmont.lib.compose (builtins.fromTOML host) (builtins.fetchTree infra) flake.inputs";

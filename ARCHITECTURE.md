@@ -253,8 +253,8 @@ users      = ["dyl"]
   applies it. `apply` and `build` derive and lock the flake; the other verbs read neither.
 - A NixOS host's system is built by the first builder whose own platform is the host's, and when
   there is none by the first builder under emulation. The assignment is a function of the
-  declaration, `build::builder`, which `apply` computes and the `Declaration` names. A darwin host's system is built
-  by the local nix of the Mac that activates it.
+  declaration, `build::builder`, which `apply` computes. A darwin host's system is built by the
+  local nix of the Mac that activates it.
 - Secrets are sealed at rest. `belmont secret` seals plaintext under the root seed with its source
   path as associated data. As `belmont` opens the declaration, it opens each secret a host reads
   and rekeys it: seals it again under that host's seed, with its source and destination as
