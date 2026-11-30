@@ -646,7 +646,11 @@ fn a_workspace_user_is_adopted_and_deleted_only_when_asked() {
         ]
     );
 
-    let owned = fold(&[(someone.clone(), Action::Create, Some(Outcome::Done(String::from("1"))))]);
+    let owned = fold(&[(
+        someone.clone(),
+        Action::Create,
+        Some(Outcome::Done(String::from("1"))),
+    )]);
     let removed = workspace(&[]).declared(&BTreeSet::new()).expect("declared");
     let removal = Plan::new(&removed, &owned, &held);
     assert_eq!(questions(&removal), [format!("delete {someone}")]);

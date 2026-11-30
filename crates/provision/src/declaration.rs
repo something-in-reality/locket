@@ -123,10 +123,12 @@ impl File {
                 alone()?;
                 File::Resend(parse(&default, source.default)?)
             }
-            Provider::GoogleWorkspace => File::GoogleWorkspace(
-                parse::<google_workspace::Domain>(&default, source.default)?
-                    .with(parse_each::<google_workspace::Thing>(dir, &source.files)?),
-            ),
+            Provider::GoogleWorkspace => {
+                File::GoogleWorkspace(
+                    parse::<google_workspace::Domain>(&default, source.default)?
+                        .with(parse_each::<google_workspace::Thing>(dir, &source.files)?),
+                )
+            }
         })
     }
 

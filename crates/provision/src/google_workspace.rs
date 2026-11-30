@@ -449,8 +449,14 @@ impl GoogleSendAs {
         };
         let fields = Fields::from([
             (String::from("displayName"), Json::from(self.display_name)),
-            (String::from("replyToAddress"), Json::from(self.reply_to_address)),
-            (String::from("treatAsAlias"), Json::from(self.treat_as_alias)),
+            (
+                String::from("replyToAddress"),
+                Json::from(self.reply_to_address),
+            ),
+            (
+                String::from("treatAsAlias"),
+                Json::from(self.treat_as_alias),
+            ),
         ]);
         listed(kind, self.send_as_email, fields)
     }
@@ -592,7 +598,10 @@ impl Client {
     async fn token(&self, subject: &str, scopes: &'static str) -> Call<HeaderValue> {
         let mut tokens = self.tokens.lock().await;
         let key = (subject.to_owned(), scopes);
-        if let Some(token) = tokens.get(&key).filter(|token| Instant::now() < token.until) {
+        if let Some(token) = tokens
+            .get(&key)
+            .filter(|token| Instant::now() < token.until)
+        {
             return Ok(token.authorization.clone());
         }
         let token = self.grant(subject, scopes).await?;
@@ -609,9 +618,8 @@ impl Client {
     /// Asks the token endpoint for a token acting as `subject` with `scopes`, by an assertion
     /// the key signs: `iss` the service account, `sub` the subject, `aud` the endpoint.
     async fn grant(&self, subject: &str, scopes: &'static str) -> Call<Token> {
-        let refused = |what: &str, error: &dyn fmt::Display| {
-            Failure::Refused(format!("{what}: {error}"))
-        };
+        let refused =
+            |what: &str, error: &dyn fmt::Display| Failure::Refused(format!("{what}: {error}"));
         let issuer = self
             .signer
             .client_email()
@@ -652,7 +660,9 @@ impl Client {
             }
         })?;
         let mut authorization = HeaderValue::try_from(format!("Bearer {}", granted.access_token))
-            .map_err(|_| Failure::Refused(String::from("the access token is no header value")))?;
+            .map_err(|_| {
+            Failure::Refused(String::from("the access token is no header value"))
+        })?;
         authorization.set_sensitive(true);
         let lasts = Duration::from_secs(granted.expires_in).saturating_sub(MARGIN);
         Ok(Token {
@@ -814,12 +824,16 @@ impl Client {
     ) -> Call<Fields<Json>> {
         let mut fields = Fields::from([
             (String::from(NAME), Json::from(group.name.as_str())),
-            (String::from(DESCRIPTION), Json::from(group.description.as_str())),
+            (
+                String::from(DESCRIPTION),
+                Json::from(group.description.as_str()),
+            ),
         ]);
         if whole {
             let url = format!("{}groups/{}/members", self.route.directory, group.id);
-            let members: Vec<GoogleMember> =
-                self.list(&url, &[("maxResults", GROUPS_PAGE)], admin).await?;
+            let members: Vec<GoogleMember> = self
+                .list(&url, &[("maxResults", GROUPS_PAGE)], admin)
+                .await?;
             let members = sorted(members.into_iter().filter_map(|member| member.email));
             fields.insert(String::from(MEMBERS), members);
             let url = format!("{}{}", self.route.settings, group.email);
@@ -906,7 +920,9 @@ impl Provider for Client {
                     .set(&admin, &url, "alias", &aliases, &BTreeSet::new())
                     .await
                 {
-                    cx.note(format!("{address}: its aliases are left to the next apply: {failure}"));
+                    cx.note(format!(
+                        "{address}: its aliases are left to the next apply: {failure}"
+                    ));
                 }
                 Ok(created.id.into())
             }
@@ -1093,7 +1109,11 @@ mod tests {
             .filter(|request| request.url.path() != "/token")
             .map(|request| {
                 let body = serde_json::from_slice(&request.body).unwrap_or(Json::Null);
-                (request.method.to_string(), request.url.path().to_owned(), body)
+                (
+                    request.method.to_string(),
+                    request.url.path().to_owned(),
+                    body,
+                )
             })
             .collect()
     }
@@ -1118,7 +1138,9 @@ mod tests {
         let lines: Vec<String> = domain
             .resources()
             .iter()
-            .map(|(kind, fields)| format!("{kind} {}", serde_json::to_string(fields).expect("json")))
+            .map(|(kind, fields)| {
+                format!("{kind} {}", serde_json::to_string(fields).expect("json"))
+            })
             .collect();
         assert_eq!(
             lines,
@@ -1146,8 +1168,16 @@ mod tests {
         assert!(!user.agrees("aliases", Some(&held), &json!(["a@012.dev"])));
         assert!(group.agrees("members", Some(&held), &json!(["a@012.dev", "b@012.dev"])));
         let settings = json!({ "whoCanJoin": "INVITED_CAN_JOIN", "isArchived": "false" });
-        assert!(group.agrees("settings", Some(&settings), &json!({ "isArchived": "false" })));
-        assert!(!group.agrees("settings", Some(&settings), &json!({ "isArchived": "true" })));
+        assert!(group.agrees(
+            "settings",
+            Some(&settings),
+            &json!({ "isArchived": "false" })
+        ));
+        assert!(!group.agrees(
+            "settings",
+            Some(&settings),
+            &json!({ "isArchived": "true" })
+        ));
         assert!(user.agrees("givenName", Some(&json!("Some")), &json!("Some")));
     }
 
@@ -1235,9 +1265,16 @@ mod tests {
             .expect("a read");
         let held: BTreeMap<String, Json> = listed
             .iter()
-            .map(|Listed { kind, id, fields, .. }| {
-                (format!("{kind:?} {id}"), serde_json::to_value(fields).expect("json"))
-            })
+            .map(
+                |Listed {
+                     kind, id, fields, ..
+                 }| {
+                    (
+                        format!("{kind:?} {id}"),
+                        serde_json::to_value(fields).expect("json"),
+                    )
+                },
+            )
             .collect();
         let line = |kind: Kind, id: &str| format!("{:?} {id}", crate::Kind::GoogleWorkspace(kind));
         assert_eq!(held.len(), 5);
@@ -1246,7 +1283,12 @@ mod tests {
             json!({ "displayName": "012", "replyToAddress": "", "treatAsAlias": true })
         );
         assert_eq!(
-            held[&line(Kind::User { name: String::from("someone") }, "1")],
+            held[&line(
+                Kind::User {
+                    name: String::from("someone")
+                },
+                "1"
+            )],
             json!({ "givenName": "Some", "familyName": "One", "orgUnitPath": "/",
                     "aliases": ["hello@012.dev"] })
         );
@@ -1255,7 +1297,12 @@ mod tests {
             json!(["someone@012.dev"])
         );
         assert_eq!(
-            held[&line(Kind::Group { name: String::from("else") }, "g2")],
+            held[&line(
+                Kind::Group {
+                    name: String::from("else")
+                },
+                "g2"
+            )],
             json!({ "name": "Else", "description": "" })
         );
         // One token as the administrator and one as the user, each asked once.
@@ -1338,7 +1385,9 @@ mod tests {
             .await;
         Mock::given(method("PATCH"))
             .and(path("/groups/v1/groups/team@012.dev"))
-            .and(body_partial_json(json!({ "whoCanJoin": "INVITED_CAN_JOIN" })))
+            .and(body_partial_json(
+                json!({ "whoCanJoin": "INVITED_CAN_JOIN" }),
+            ))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
             .expect(1)
             .mount(&server)
