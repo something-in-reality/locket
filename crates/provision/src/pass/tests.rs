@@ -82,9 +82,8 @@ fn accounts_with(
         declaration.mark.clone(),
         google::Route::loopback(&uri, &uri, control),
     );
-    let zones = BTreeMap::from([("012.dev".to_owned(), cloudflare::Zone::default())]);
     let cloudflare = cloudflare::Client::at(
-        &cloudflare::Account { zones },
+        "012.dev",
         SecretString::from(CLOUDFLARE_TOKEN),
         declaration.mark.clone(),
         &format!("{uri}/cloudflare/"),
@@ -100,6 +99,7 @@ fn accounts_with(
                 Ok(Box::new(cloudflare) as Box<dyn DynProvider>),
             ),
         ]),
+        scope: declaration.scope(),
     };
     (accounts, stub)
 }

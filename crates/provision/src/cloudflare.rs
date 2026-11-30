@@ -32,7 +32,7 @@
 //! management is written in part, and a declared field its plan does not hold reads as declared.
 //! A request is sent again, twice, on 408, 409, 429 and 5xx, after the response's `Retry-After`.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::fmt;
 use std::net::Ipv6Addr;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -219,13 +219,6 @@ fn keyed(r#type: &str, content: &str) -> Option<String> {
     (r#type != "CNAME").then(|| content.to_owned())
 }
 
-/// A zone: the records, settings and bot management its directory declares.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Account {
-    /// The zone, by name.
-    pub(crate) zones: BTreeMap<String, Zone>,
-}
-
 /// `<zone>/default.toml`: the zone's settings and bot management, with the records of its
 /// groups.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
@@ -284,84 +277,75 @@ pub(crate) struct Record {
     priority: Option<u16>,
 }
 
-impl Account {
-    /// Returns the zone `name` declared by `zone`, holding the records of `groups`.
-    pub(crate) fn new(
-        name: &str,
-        mut zone: Zone,
-        groups: impl IntoIterator<Item = Group>,
-    ) -> Account {
-        zone.records
+impl Zone {
+    /// Returns the zone holding the records of `groups`.
+    pub(crate) fn with(mut self, groups: impl IntoIterator<Item = Group>) -> Zone {
+        self.records
             .extend(groups.into_iter().flat_map(|group| group.records));
-        Account {
-            zones: BTreeMap::from([(name.to_owned(), zone)]),
-        }
+        self
     }
 
-    /// Returns the account's error when a record's name is not lower case, ends in a dot, or
-    /// lies outside its zone.
-    pub(crate) fn validate(&self) -> Result<(), String> {
-        for (zone, declared) in &self.zones {
-            for record in &declared.records {
-                let name = &record.name;
-                if *name != normal(name) {
-                    return Err(format!(
-                        "zone `{zone}`: expected a record's name lower case without a trailing \
-                         dot, found `{name}`"
-                    ));
-                }
-                if name != zone && !name.ends_with(&format!(".{zone}")) {
-                    return Err(format!(
-                        "zone `{zone}`: expected a record's name in the zone, found `{name}`"
-                    ));
-                }
+    /// Returns the error of the zone `zone` when a record's name is not lower case, ends in a
+    /// dot, or lies outside the zone.
+    pub(crate) fn validate(&self, zone: &str) -> Result<(), String> {
+        for record in &self.records {
+            let name = &record.name;
+            if *name != normal(name) {
+                return Err(format!(
+                    "zone `{zone}`: expected a record's name lower case without a trailing dot, \
+                     found `{name}`"
+                ));
+            }
+            if name != zone && !name.ends_with(&format!(".{zone}")) {
+                return Err(format!(
+                    "zone `{zone}`: expected a record's name in the zone, found `{name}`"
+                ));
             }
         }
         Ok(())
     }
 
-    /// Returns the resources the account declares, each with its declared fields.
-    pub(crate) fn resources(&self) -> Vec<(Kind, Fields<Json>)> {
-        let mut resources = Vec::new();
-        for (zone, declared) in &self.zones {
-            for record in &declared.records {
-                let r#type = record.r#type.to_string();
-                let content = keyed(&r#type, &record.content);
-                let mut fields = Fields::new();
-                if content.is_none() {
-                    fields.insert(String::from(CONTENT), Json::from(record.content.clone()));
-                }
-                let optional = [
-                    ("ttl", record.ttl.map(Json::from)),
-                    ("proxied", record.proxied.map(Json::from)),
-                    ("priority", record.priority.map(Json::from)),
-                ];
-                fields.extend(
-                    optional
-                        .into_iter()
-                        .filter_map(|(field, value)| Some((String::from(field), value?))),
-                );
-                let kind = Kind::DnsRecord {
-                    zone: zone.clone(),
-                    r#type,
-                    name: record.name.clone(),
-                    content,
-                };
-                resources.push((kind, fields));
+    /// Returns the resources the zone `zone` declares, each with its declared fields.
+    pub(crate) fn resources(&self, zone: &str) -> Vec<(Kind, Fields<Json>)> {
+        let records = self.records.iter().map(|record| {
+            let r#type = record.r#type.to_string();
+            let content = keyed(&r#type, &record.content);
+            let mut fields = Fields::new();
+            if content.is_none() {
+                fields.insert(String::from(CONTENT), Json::from(record.content.clone()));
             }
-            for (id, value) in &declared.settings {
-                let kind = Kind::Setting {
-                    zone: zone.clone(),
-                    id: id.clone(),
-                };
-                resources.push((kind, Fields::from([(String::from(VALUE), value.clone())])));
-            }
-            if let Some(fields) = &declared.bot_management {
-                let kind = Kind::BotManagement { zone: zone.clone() };
-                resources.push((kind, fields.clone()));
-            }
-        }
-        resources
+            let optional = [
+                ("ttl", record.ttl.map(Json::from)),
+                ("proxied", record.proxied.map(Json::from)),
+                ("priority", record.priority.map(Json::from)),
+            ];
+            fields.extend(
+                optional
+                    .into_iter()
+                    .filter_map(|(field, value)| Some((String::from(field), value?))),
+            );
+            let kind = Kind::DnsRecord {
+                zone: zone.to_owned(),
+                r#type,
+                name: record.name.clone(),
+                content,
+            };
+            (kind, fields)
+        });
+        let settings = self.settings.iter().map(|(id, value)| {
+            let kind = Kind::Setting {
+                zone: zone.to_owned(),
+                id: id.clone(),
+            };
+            (kind, Fields::from([(String::from(VALUE), value.clone())]))
+        });
+        let bot_management = self.bot_management.iter().map(|fields| {
+            let kind = Kind::BotManagement {
+                zone: zone.to_owned(),
+            };
+            (kind, fields.clone())
+        });
+        records.chain(settings).chain(bot_management).collect()
     }
 }
 
@@ -424,7 +408,7 @@ struct CloudflareSetting {
 pub(crate) struct Client {
     http: reqwest::Client,
     token: SecretString,
-    zones: BTreeMap<String, Zone>,
+    zone: String,
     mark: Mark,
     api: String,
 }
@@ -432,7 +416,7 @@ pub(crate) struct Client {
 impl fmt::Debug for Client {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("cloudflare::Client")
-            .field("zones", &self.zones.keys().collect::<Vec<_>>())
+            .field("zone", &self.zone)
             .finish_non_exhaustive()
     }
 }
@@ -630,25 +614,18 @@ fn overwrite(current: Json, fields: &Fields<Json>) -> Call<Json> {
 /// The fields of bot management's answer that the zone's plan assigns and a write does not take.
 const BOT_ASSIGNED: [&str; 2] = ["using_latest_model", "stale_zone_configuration"];
 
-/// What one zone's listing reads beside its records.
-#[derive(Debug, Default)]
-struct Reads {
-    settings: bool,
-    bot_management: bool,
-}
-
 impl Client {
-    /// Returns the client of `account` with `token`, marking what it creates with `mark`.
-    pub(crate) fn new(account: &Account, token: SecretString, mark: Mark) -> Client {
-        Client::at(account, token, mark, API)
+    /// Returns the client of the zone `zone` with `token`, marking what it creates with `mark`.
+    pub(crate) fn new(zone: &str, token: SecretString, mark: Mark) -> Client {
+        Client::at(zone, token, mark, API)
     }
 
-    /// Returns the client of `account` against the API at `api`.
-    pub(crate) fn at(account: &Account, token: SecretString, mark: Mark, api: &str) -> Client {
+    /// Returns the client of the zone `zone` against the API at `api`.
+    pub(crate) fn at(zone: &str, token: SecretString, mark: Mark, api: &str) -> Client {
         Client {
             http: http::client(),
             token,
-            zones: account.zones.clone(),
+            zone: zone.to_owned(),
             mark,
             api: api.to_owned(),
         }
@@ -751,7 +728,7 @@ impl Client {
     }
 
     /// Returns the id of the zone `zone`.
-    async fn zone(&self, zone: &str) -> Call<String> {
+    async fn zone_id(&self, zone: &str) -> Call<String> {
         self.lookup(zone)
             .await?
             .ok_or_else(|| Failure::Refused(format!("the token reaches no zone `{zone}`")))
@@ -846,40 +823,23 @@ impl Provider for Client {
         }
     }
 
-    /// Lists the records of each zone the account declares or `owned` names, and the settings
-    /// and bot management of each that declares or owns them. A zone only `owned` names that the
-    /// token no longer reaches holds nothing.
-    async fn read(&self, owned: &[&Kind]) -> Call<Vec<Listed>> {
-        let mut zones: BTreeMap<&str, Reads> = BTreeMap::new();
-        for (zone, declared) in &self.zones {
-            let reads = zones.entry(zone).or_default();
-            reads.settings |= !declared.settings.is_empty();
-            reads.bot_management |= declared.bot_management.is_some();
+    /// Lists the zone's records, and its settings and bot management when `scope` names a kind
+    /// of them. A zone the token does not reach fails the read.
+    async fn read(&self, scope: &[&Kind]) -> Call<Vec<Listed>> {
+        let zone = &self.zone;
+        let id = self.zone_id(zone).await?;
+        let mut listed = self.records(zone, &id).await?;
+        if scope
+            .iter()
+            .any(|kind| matches!(kind, Kind::Setting { .. }))
+        {
+            listed.extend(self.settings(zone, &id).await?);
         }
-        for kind in owned.iter().copied() {
-            let reads = zones.entry(kind.zone()).or_default();
-            reads.settings |= matches!(kind, Kind::Setting { .. });
-            reads.bot_management |= matches!(kind, Kind::BotManagement { .. });
-        }
-        let declared: BTreeSet<&str> = self.zones.keys().map(String::as_str).collect();
-        let mut listed = Vec::new();
-        for (zone, reads) in zones {
-            let id = match self.lookup(zone).await? {
-                Some(id) => id,
-                None if declared.contains(zone) => {
-                    return Err(Failure::Refused(format!(
-                        "the token reaches no zone `{zone}`"
-                    )));
-                }
-                None => continue,
-            };
-            listed.extend(self.records(zone, &id).await?);
-            if reads.settings {
-                listed.extend(self.settings(zone, &id).await?);
-            }
-            if reads.bot_management {
-                listed.push(self.bot_management(zone, &id).await?);
-            }
+        if scope
+            .iter()
+            .any(|kind| matches!(kind, Kind::BotManagement { .. }))
+        {
+            listed.push(self.bot_management(zone, &id).await?);
         }
         Ok(listed)
     }
@@ -899,7 +859,7 @@ impl Provider for Client {
                 <&str>::from(kind)
             )));
         };
-        let id = self.zone(zone).await?;
+        let id = self.zone_id(zone).await?;
         let mut body = json!({
             "type": r#type,
             "name": name,
@@ -930,7 +890,7 @@ impl Provider for Client {
         id: &str,
         fields: &Fields<Json>,
     ) -> Call<Done> {
-        let zone = self.zone(kind.zone()).await?;
+        let zone = self.zone_id(kind.zone()).await?;
         match kind {
             Kind::DnsRecord { .. } => {
                 let path = format!("zones/{zone}/dns_records/{id}");
@@ -981,7 +941,7 @@ impl Provider for Client {
         let Kind::DnsRecord { zone, .. } = kind else {
             return Ok(id.to_owned().into());
         };
-        let zone = self.zone(zone).await?;
+        let zone = self.zone_id(zone).await?;
         let path = format!("zones/{zone}/dns_records/{id}");
         let (_, _): (Json, _) = self.call(Method::DELETE, &path, &[], None).await?;
         Ok(id.to_owned().into())
@@ -995,11 +955,10 @@ mod tests {
     use wiremock::matchers::{body_json, header, method, path, query_param};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
-    use std::collections::BTreeMap;
 
     use super::{
-        Account, CONTENT, Client, Failure, Fields, Group, Kind, Mark, Provider as _, ResourceKind,
-        ResultInfo, Zone, agrees, text,
+        CONTENT, Call, Client, Failure, Fields, Group, Kind, Listed, Mark, Provider as _,
+        ResourceKind, ResultInfo, Zone, agrees, text,
     };
     use crate::provider::testing::context;
 
@@ -1036,11 +995,23 @@ mod tests {
     "#;
 
     /// Returns the zone `012.dev` its `default.toml` and its groups' files declare.
-    fn account(default: &str, groups: &[&str]) -> Account {
+    fn declared(default: &str, groups: &[&str]) -> Zone {
         let groups = groups
             .iter()
             .map(|group| toml::from_str::<Group>(group).expect("a group"));
-        Account::new("012.dev", toml::from_str(default).expect("a zone"), groups)
+        toml::from_str::<Zone>(default)
+            .expect("a zone")
+            .with(groups)
+    }
+
+    /// Reads the zone `012.dev` by `client`, with the kinds `default` and the groups declare.
+    async fn read(client: &Client, default: &str) -> Call<Vec<Listed>> {
+        let kinds: Vec<Kind> = declared(default, &[WEB, MAIL])
+            .resources("012.dev")
+            .into_iter()
+            .map(|(kind, _)| kind)
+            .collect();
+        client.read(&kinds.iter().collect::<Vec<_>>()).await
     }
 
     fn mark() -> Mark {
@@ -1052,9 +1023,8 @@ mod tests {
     }
 
     fn client(server: &MockServer) -> Client {
-        let account = account(DEFAULT, &[WEB, MAIL]);
         Client::at(
-            &account,
+            "012.dev",
             SecretString::from(TOKEN),
             mark(),
             &format!("{}/", server.uri()),
@@ -1065,7 +1035,7 @@ mod tests {
     /// records alone.
     fn records_client(server: &MockServer) -> Client {
         Client::at(
-            &account("", &[WEB, MAIL]),
+            "012.dev",
             SecretString::from(TOKEN),
             mark(),
             &format!("{}/", server.uri()),
@@ -1172,36 +1142,11 @@ mod tests {
                 .expect(1)
                 .mount(&server)
                 .await;
-            let Err(Failure::Refused(message)) = client(&server).read(&[]).await else {
+            let Err(Failure::Refused(message)) = read(&client(&server), DEFAULT).await else {
                 panic!("{found} zones read");
             };
             assert!(message.contains(expected), "{message}");
         }
-    }
-
-    #[tokio::test]
-    async fn an_owned_zone_the_token_does_not_reach_holds_nothing() {
-        let server = MockServer::start().await;
-        Mock::given(method("GET"))
-            .and(path("/zones"))
-            .and(query_param("name", "gone.dev"))
-            .respond_with(answer(json!([])))
-            .expect(1)
-            .mount(&server)
-            .await;
-        let account = Account {
-            zones: BTreeMap::new(),
-        };
-        let client = Client::at(
-            &account,
-            SecretString::from(TOKEN),
-            mark(),
-            &format!("{}/", server.uri()),
-        );
-        let owned = Kind::BotManagement {
-            zone: "gone.dev".into(),
-        };
-        assert!(client.read(&[&owned]).await.expect("read").is_empty());
     }
 
     #[tokio::test]
@@ -1228,7 +1173,7 @@ mod tests {
                 .mount(&server)
                 .await;
         }
-        let held = records_client(&server).read(&[]).await.expect("read");
+        let held = read(&records_client(&server), "").await.expect("read");
         let ids: Vec<&str> = held.iter().map(|listed| listed.id.as_str()).collect();
         assert_eq!(ids, ["1", "2"]);
     }
@@ -1247,7 +1192,7 @@ mod tests {
             ])))
             .mount(&server)
             .await;
-        let held = records_client(&server).read(&[]).await.expect("read");
+        let held = read(&records_client(&server), "").await.expect("read");
         let names: Vec<String> = held
             .iter()
             .filter_map(|listed| match &listed.kind {
@@ -1280,7 +1225,7 @@ mod tests {
             ])))
             .mount(&server)
             .await;
-        let held = records_client(&server).read(&[]).await.expect("read");
+        let held = read(&records_client(&server), "").await.expect("read");
         let by_id = |id: &str| held.iter().find(|listed| listed.id == id).expect("listed");
         let agrees = |id: &str, declared: &str| {
             let ResourceKind::Cloudflare(kind) = &by_id(id).kind else {
@@ -1320,7 +1265,7 @@ mod tests {
             ])))
             .mount(&server)
             .await;
-        let held = records_client(&server).read(&[]).await.expect("read");
+        let held = read(&records_client(&server), "").await.expect("read");
         let marked: Vec<bool> = held.iter().map(|listed| listed.marked).collect();
         assert_eq!(marked, [true, false, false]);
     }
@@ -1547,7 +1492,7 @@ mod tests {
             .respond_with(answer(json!([])))
             .mount(&server)
             .await;
-        assert!(records_client(&server).read(&[]).await.is_ok());
+        assert!(read(&records_client(&server), "").await.is_ok());
     }
 
     #[tokio::test]
@@ -1560,7 +1505,7 @@ mod tests {
             .mount(&server)
             .await;
         assert!(matches!(
-            client(&server).read(&[]).await,
+            read(&client(&server), DEFAULT).await,
             Err(Failure::Unknown(message)) if message.contains("503")
         ));
     }
@@ -1574,7 +1519,7 @@ mod tests {
             .expect(1)
             .mount(&server)
             .await;
-        let Err(Failure::Refused(message)) = client(&server).read(&[]).await else {
+        let Err(Failure::Refused(message)) = read(&client(&server), DEFAULT).await else {
             panic!("a refusal");
         };
         assert_eq!(message, "403: 9109: Invalid access token");
@@ -1586,7 +1531,7 @@ mod tests {
             .expect(3)
             .mount(&server)
             .await;
-        assert!(client(&server).read(&[]).await.is_err());
+        assert!(read(&client(&server), DEFAULT).await.is_err());
 
         let server = MockServer::start().await;
         Mock::given(method("GET"))
@@ -1595,7 +1540,7 @@ mod tests {
             .expect(1)
             .mount(&server)
             .await;
-        assert!(client(&server).read(&[]).await.is_err());
+        assert!(read(&client(&server), DEFAULT).await.is_err());
     }
 
     #[tokio::test]
@@ -1728,7 +1673,7 @@ mod tests {
             .respond_with(answer(json!({})))
             .mount(&server)
             .await;
-        let held = client(&server).read(&[]).await.expect("read");
+        let held = read(&client(&server), DEFAULT).await.expect("read");
         let value = |id: &str| {
             held.iter()
                 .find(|listed| listed.id == format!("012.dev/{id}"))
@@ -1780,7 +1725,7 @@ mod tests {
             .mount(&server)
             .await;
         let client = client(&server);
-        let held = client.read(&[]).await.expect("read");
+        let held = read(&client, DEFAULT).await.expect("read");
         let bot = held
             .iter()
             .find(|listed| {
@@ -1824,10 +1769,10 @@ mod tests {
 
     #[test]
     fn a_record_is_keyed_by_its_content_except_a_cname() {
-        let account = account(DEFAULT, &[WEB, MAIL]);
-        account.validate().expect("valid");
-        let lines: Vec<String> = account
-            .resources()
+        let zone = declared(DEFAULT, &[WEB, MAIL]);
+        zone.validate("012.dev").expect("valid");
+        let lines: Vec<String> = zone
+            .resources("012.dev")
             .iter()
             .map(|(kind, fields)| {
                 format!("{kind} {}", serde_json::to_string(fields).expect("json"))
@@ -1853,7 +1798,10 @@ mod tests {
         for name in ["mail.example.org", "Mail.012.dev", "mail.012.dev."] {
             let group =
                 format!("[[records]]\ntype = \"A\"\nname = \"{name}\"\ncontent = \"203.0.113.7\"");
-            assert!(account("", &[&group]).validate().is_err(), "{name}");
+            assert!(
+                declared("", &[&group]).validate("012.dev").is_err(),
+                "{name}"
+            );
         }
         for group in [
             "[[records]]\ntype = \"A\"\nname = \"012.dev\"\ncontent = \"x\"\ncomment = \"c\"",

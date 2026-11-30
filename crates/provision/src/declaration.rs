@@ -50,11 +50,11 @@ pub(crate) enum File {
     /// `providers/google/<account>/`: a project.
     Google(google::Account),
     /// `providers/cloudflare/<zone>/`: a zone and its groups of records.
-    Cloudflare(cloudflare::Account),
+    Cloudflare(cloudflare::Zone),
     /// `providers/github/<login>/`: an owner and its repositories.
-    Github(github::Account),
+    Github(github::Owner),
     /// `providers/resend/<domain>/`: a sending domain.
-    Resend(resend::Account),
+    Resend(resend::Domain),
 }
 
 /// Returns `text`, the file `path`, parsed as `T`.
@@ -104,32 +104,29 @@ impl File {
             }
             Provider::Cloudflare => {
                 let groups = parse_each::<cloudflare::Group>(dir, &source.files)?;
-                let file = cloudflare::Account::new(
-                    source.account,
-                    parse(&default, source.default)?,
-                    groups.into_iter().map(|(_, group)| group),
-                );
-                file.validate()
+                let zone = parse::<cloudflare::Zone>(&default, source.default)?
+                    .with(groups.into_iter().map(|(_, group)| group));
+                zone.validate(source.account)
                     .map_err(|message| Error::declared(format!("{dir}/: {message}")))?;
-                File::Cloudflare(file)
+                File::Cloudflare(zone)
             }
-            Provider::Github => File::Github(github::Account::new(
-                source.account,
-                parse(&default, source.default)?,
-                parse_each::<github::RepositoryTable>(dir, &source.files)?,
-            )),
+            Provider::Github => File::Github(
+                parse::<github::Owner>(&default, source.default)?.with(parse_each::<
+                    github::RepositoryTable,
+                >(
+                    dir, &source.files
+                )?),
+            ),
             Provider::Resend => {
                 alone()?;
-                File::Resend(resend::Account::new(
-                    source.account,
-                    parse(&default, source.default)?,
-                ))
+                File::Resend(parse(&default, source.default)?)
             }
         })
     }
 
-    /// Returns the resources the files declare, each with its declared fields.
-    fn resources(&self) -> Vec<(Kind, Fields<Value>)> {
+    /// Returns the resources the files of the account `account` declare, each with its declared
+    /// fields.
+    fn resources(&self, account: &str) -> Vec<(Kind, Fields<Value>)> {
         let known = |(kind, fields): (Kind, Fields<serde_json::Value>)| {
             let fields = fields
                 .into_iter()
@@ -140,17 +137,17 @@ impl File {
         match self {
             File::Google(_) => Vec::new(),
             File::Cloudflare(file) => file
-                .resources()
+                .resources(account)
                 .into_iter()
                 .map(|(kind, fields)| known((Kind::Cloudflare(kind), fields)))
                 .collect(),
             File::Github(file) => file
-                .resources()
+                .resources(account)
                 .into_iter()
                 .map(|(kind, fields)| known((Kind::Github(kind), fields)))
                 .collect(),
             File::Resend(file) => file
-                .resources()
+                .resources(account)
                 .into_iter()
                 .map(|(kind, fields)| known((Kind::Resend(kind), fields)))
                 .collect(),
@@ -290,14 +287,8 @@ impl Declaration {
         let zones = self
             .accounts
             .iter()
-            .flat_map(|((_, name), file)| match file {
-                File::Cloudflare(file) => file
-                    .zones
-                    .keys()
-                    .map(|zone| (name, zone.as_str()))
-                    .collect(),
-                File::Google(_) | File::Github(_) | File::Resend(_) => Vec::new(),
-            });
+            .filter(|(_, file)| matches!(file, File::Cloudflare(_)))
+            .map(|((_, name), _)| (name, name.as_str()));
         zones
             .filter(|(_, zone)| hostname == *zone || hostname.ends_with(&format!(".{zone}")))
             .max_by_key(|(_, zone)| zone.len())
@@ -307,6 +298,20 @@ impl Declaration {
                      providers/cloudflare/, found `{hostname}`"
                 ))
             })
+    }
+
+    /// Returns the kinds each account declares or derives, by provider and account: what its
+    /// client reads beside the kinds the cluster owns in it.
+    pub(crate) fn scope(&self) -> BTreeMap<(Provider, String), Vec<Kind>> {
+        let declared = self
+            .declared(&Provisions::default(), &Held::new(), &BTreeSet::new())
+            .expect("a validated declaration declares its resources");
+        let mut scope: BTreeMap<(Provider, String), Vec<Kind>> = BTreeMap::new();
+        for resource in declared.into_keys() {
+            let key = (resource.kind.provider(), resource.account);
+            scope.entry(key).or_default().push(resource.kind);
+        }
+        scope
     }
 
     /// Returns whether the declaration holds no account.
@@ -354,7 +359,7 @@ impl Declaration {
             Ok(())
         };
         for ((_, account), file) in &self.accounts {
-            for (kind, fields) in file.resources() {
+            for (kind, fields) in file.resources(account) {
                 let resource = Resource {
                     account: account.clone(),
                     kind,

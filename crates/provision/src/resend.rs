@@ -19,7 +19,6 @@
 //! region = "ap-northeast-1"
 //! ```
 
-use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use reqwest::Method;
@@ -104,13 +103,6 @@ impl fmt::Display for Kind {
     }
 }
 
-/// A sending domain, as its directory declares it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Account {
-    /// The domain, by name.
-    pub(crate) domains: BTreeMap<String, Domain>,
-}
-
 /// `<domain>/default.toml`.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -140,27 +132,20 @@ pub(crate) enum Region {
     ApNortheast1,
 }
 
-impl Account {
-    /// Returns the domain `name` declared by `domain`.
-    pub(crate) fn new(name: &str, domain: Domain) -> Account {
-        Account {
-            domains: BTreeMap::from([(name.to_owned(), domain)]),
-        }
-    }
-
-    /// Returns the resources the account declares, each with its declared fields: its region,
+impl Domain {
+    /// Returns the resource the domain `name` declares, with its declared fields: its region,
     /// and that it is verified.
-    pub(crate) fn resources(&self) -> Vec<(Kind, Fields<Json>)> {
-        self.domains
-            .iter()
-            .map(|(name, domain)| {
-                let fields = Fields::from([
-                    (String::from(REGION), Json::from(domain.region.to_string())),
-                    (String::from(STATUS), Json::from(VERIFIED)),
-                ]);
-                (Kind::Domain { name: name.clone() }, fields)
-            })
-            .collect()
+    pub(crate) fn resources(&self, name: &str) -> Vec<(Kind, Fields<Json>)> {
+        let fields = Fields::from([
+            (String::from(REGION), Json::from(self.region.to_string())),
+            (String::from(STATUS), Json::from(VERIFIED)),
+        ]);
+        vec![(
+            Kind::Domain {
+                name: name.to_owned(),
+            },
+            fields,
+        )]
     }
 }
 
@@ -276,7 +261,6 @@ impl Described {
 pub(crate) struct Client {
     http: reqwest::Client,
     token: SecretString,
-    domains: BTreeSet<String>,
     api: String,
     sdk: Resend,
 }
@@ -330,13 +314,13 @@ where
 }
 
 impl Client {
-    /// Returns the client of `account` with `token`.
-    pub(crate) fn new(account: &Account, token: SecretString) -> Client {
-        Client::at(account, token, API)
+    /// Returns the client of an account with `token`.
+    pub(crate) fn new(token: SecretString) -> Client {
+        Client::at(token, API)
     }
 
-    /// Returns the client of `account` against the API at `api`.
-    pub(crate) fn at(account: &Account, token: SecretString, api: &str) -> Client {
+    /// Returns the client of an account against the API at `api`.
+    pub(crate) fn at(token: SecretString, api: &str) -> Client {
         let http = http::client();
         let api = format!("{}/", api.trim_end_matches('/'));
         let base = reqwest::Url::parse(&api).expect("the API's address is a URL");
@@ -347,7 +331,6 @@ impl Client {
         Client {
             http,
             token,
-            domains: account.domains.keys().cloned().collect(),
             api,
             sdk: Resend::with_config(config),
         }
@@ -387,15 +370,14 @@ impl Provider for Client {
         }
     }
 
-    /// Lists the domains the account declares and `owned`, each described by its id for its
+    /// Lists the domains `scope` names, each described by its id for its
     /// records. Resend answers a list without `limit` whole.
-    async fn read(&self, owned: &[&Kind]) -> Call<Vec<Listed>> {
+    async fn read(&self, scope: &[&Kind]) -> Call<Vec<Listed>> {
         let listing: Listing = self.call(Method::GET, "domains", None).await?;
         let named = |name: &str| {
-            self.domains.contains(name)
-                || owned
-                    .iter()
-                    .any(|kind| matches!(kind, Kind::Domain { name: owned } if owned == name))
+            scope
+                .iter()
+                .any(|kind| matches!(kind, Kind::Domain { name: scoped } if scoped == name))
         };
         let mut domains = Vec::with_capacity(listing.data.len());
         for Summary { id, .. } in listing
@@ -469,7 +451,7 @@ mod tests {
     use wiremock::matchers::{body_partial_json, header, method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
-    use super::{Account, Client, Domain, Kind, Record, relative, unquoted};
+    use super::{Client, Domain, Kind, Record, relative, unquoted};
     use crate::http::Failure;
     use crate::plan::Fields;
     use crate::provider::Provider as _;
@@ -478,12 +460,7 @@ mod tests {
     const TOKEN: &str = "re_test";
 
     fn client(server: &MockServer) -> Client {
-        let domain = toml::from_str("region = \"eu-west-1\"").expect("a domain");
-        Client::at(
-            &Account::new("012.dev", domain),
-            SecretString::from(TOKEN),
-            &server.uri(),
-        )
+        Client::at(SecretString::from(TOKEN), &server.uri())
     }
 
     fn domain(name: &str) -> Kind {
@@ -504,10 +481,9 @@ mod tests {
 
     #[test]
     fn a_domain_is_held_to_its_region_and_verified() {
-        let domain = toml::from_str("region = \"ap-northeast-1\"").expect("a domain");
-        let account = Account::new("012.dev", domain);
-        let lines: Vec<String> = account
-            .resources()
+        let domain: Domain = toml::from_str("region = \"ap-northeast-1\"").expect("a domain");
+        let lines: Vec<String> = domain
+            .resources("012.dev")
             .iter()
             .map(|(kind, fields)| {
                 format!("{kind} {}", serde_json::to_string(fields).expect("json"))
@@ -591,7 +567,10 @@ mod tests {
             .mount(&server)
             .await;
 
-        let listed = client(&server).read(&[]).await.expect("a read");
+        let listed = client(&server)
+            .read(&[&domain("012.dev")])
+            .await
+            .expect("a read");
         assert_eq!(listed.len(), 1);
         assert_eq!(listed[0].id, "d-1");
         assert_eq!(

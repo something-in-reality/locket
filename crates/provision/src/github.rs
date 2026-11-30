@@ -187,15 +187,6 @@ impl Kind {
             Kind::DeployKey { .. } => &DEPLOY_KEY,
         }
     }
-
-    /// Returns the login of the owner the kind is under.
-    fn owner(&self) -> &str {
-        match self {
-            Kind::Organization { login } => login,
-            Kind::Membership { organization, .. } => organization,
-            Kind::Repository { owner, .. } | Kind::DeployKey { owner, .. } => owner,
-        }
-    }
 }
 
 impl fmt::Display for Kind {
@@ -215,13 +206,6 @@ impl fmt::Display for Kind {
             } => write!(f, "deploy_key/{owner}/{repository}/{title}"),
         }
     }
-}
-
-/// An owner: the organization, members and repositories its directory declares.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Account {
-    /// The owner, by login.
-    pub(crate) owners: BTreeMap<String, Owner>,
 }
 
 /// `<login>/default.toml`: a user or an organization, with the repositories of its other files.
@@ -391,51 +375,47 @@ fn pick(object: &Json, names: &[&str]) -> Fields<Json> {
         .collect()
 }
 
-impl Account {
-    /// Returns the owner `login` declared by `owner`, holding `repositories`, each by name.
-    pub(crate) fn new(
-        login: &str,
-        mut owner: Owner,
+impl Owner {
+    /// Returns the owner holding `repositories`, each by name.
+    pub(crate) fn with(
+        mut self,
         repositories: impl IntoIterator<Item = (String, RepositoryTable)>,
-    ) -> Account {
-        owner.repositories.extend(repositories);
-        Account {
-            owners: BTreeMap::from([(login.to_owned(), owner)]),
-        }
+    ) -> Owner {
+        self.repositories.extend(repositories);
+        self
     }
 
-    /// Returns the resources the account declares, each with its declared fields.
-    pub(crate) fn resources(&self) -> Vec<(Kind, Fields<Json>)> {
+    /// Returns the resources the owner `login` declares, each with its declared fields.
+    pub(crate) fn resources(&self, login: &str) -> Vec<(Kind, Fields<Json>)> {
         let mut resources = Vec::new();
-        for (login, owner) in &self.owners {
-            if let Some(organization) = &owner.organization {
-                let kind = Kind::Organization {
-                    login: login.clone(),
+        let owner = self;
+        if let Some(organization) = &owner.organization {
+            let kind = Kind::Organization {
+                login: login.to_owned(),
+            };
+            resources.push((kind, fields(organization)));
+        }
+        for (user, member) in &owner.members {
+            let kind = Kind::Membership {
+                organization: login.to_owned(),
+                user: user.clone(),
+            };
+            resources.push((kind, fields(member)));
+        }
+        for (name, repository) in &owner.repositories {
+            let kind = Kind::Repository {
+                owner: login.to_owned(),
+                name: name.clone(),
+            };
+            let settings = repository.settings.over(&owner.repository);
+            resources.push((kind, fields(&settings)));
+            for (title, key) in &repository.deploy_keys {
+                let kind = Kind::DeployKey {
+                    owner: login.to_owned(),
+                    repository: name.clone(),
+                    title: title.clone(),
                 };
-                resources.push((kind, fields(organization)));
-            }
-            for (user, member) in &owner.members {
-                let kind = Kind::Membership {
-                    organization: login.clone(),
-                    user: user.clone(),
-                };
-                resources.push((kind, fields(member)));
-            }
-            for (name, repository) in &owner.repositories {
-                let kind = Kind::Repository {
-                    owner: login.clone(),
-                    name: name.clone(),
-                };
-                let settings = repository.settings.over(&owner.repository);
-                resources.push((kind, fields(&settings)));
-                for (title, key) in &repository.deploy_keys {
-                    let kind = Kind::DeployKey {
-                        owner: login.clone(),
-                        repository: name.clone(),
-                        title: title.clone(),
-                    };
-                    resources.push((kind, fields(key)));
-                }
+                resources.push((kind, fields(key)));
             }
         }
         resources
@@ -537,13 +517,13 @@ enum Verb {
 #[derive(Clone)]
 pub(crate) struct Client {
     crab: Octocrab,
-    owners: BTreeMap<String, Owner>,
+    login: String,
 }
 
 impl fmt::Debug for Client {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("github::Client")
-            .field("owners", &self.owners.keys().collect::<Vec<_>>())
+            .field("login", &self.login)
             .finish_non_exhaustive()
     }
 }
@@ -666,14 +646,14 @@ impl Edit {
 }
 
 impl Client {
-    /// Returns the client of `account` with `token`.
-    pub(crate) fn new(account: &Account, token: SecretString) -> Client {
-        Client::at(account, token, API)
+    /// Returns the client of the owner `login` with `token`.
+    pub(crate) fn new(login: &str, token: SecretString) -> Client {
+        Client::at(login, token, API)
     }
 
-    /// Returns the client of `account` against the API at `api`. Requests are not retried: an
+    /// Returns the client of the owner `login` against the API at `api`. Requests are not retried: an
     /// unanswered request is the pass's to record, and not the client's to repeat.
-    pub(crate) fn at(account: &Account, token: SecretString, api: &str) -> Client {
+    pub(crate) fn at(login: &str, token: SecretString, api: &str) -> Client {
         let crab = Octocrab::builder()
             .base_uri(api)
             .expect("an API address is a URI")
@@ -688,7 +668,7 @@ impl Client {
             .expect("a client of a rustls connector with the Mozilla roots builds");
         Client {
             crab,
-            owners: account.owners.clone(),
+            login: login.to_owned(),
         }
     }
 
@@ -750,21 +730,12 @@ impl Client {
         Ok(owner.r#type == "Organization")
     }
 
-    /// Returns the members of the organization `login`, listed by role, and those declared or
-    /// owned that the lists lack: an invitation not yet accepted is a membership, held as the
-    /// role it was sent with. A user is named as the declaration or the record spells it, in
-    /// whatever case GitHub lists it.
-    async fn members(&self, login: &str, owned: &[&Kind]) -> Reply<Vec<Listed>> {
+    /// Returns the members of the organization `login`, listed by role, and those `scope` names
+    /// that the lists lack: an invitation not yet accepted is a membership, held as the role it
+    /// was sent with. A user is named as `scope` spells it, in whatever case GitHub lists it.
+    async fn members(&self, login: &str, scope: &[&Kind]) -> Reply<Vec<Listed>> {
         let mut known: BTreeMap<String, &str> = BTreeMap::new();
-        if let Some(owner) = self.owners.get(login) {
-            known.extend(
-                owner
-                    .members
-                    .keys()
-                    .map(|user| (user.to_lowercase(), user.as_str())),
-            );
-        }
-        for kind in owned {
+        for kind in scope {
             if let Kind::Membership { organization, user } = kind
                 && organization == login
             {
@@ -838,90 +809,68 @@ impl Client {
     }
 
     /// Returns what the account holds: see [`Provider::read`].
-    async fn listing(&self, owned: &[&Kind]) -> Reply<Vec<Listed>> {
-        let mut owners: BTreeSet<&str> = self.owners.keys().map(String::as_str).collect();
-        owners.extend(owned.iter().map(|kind| kind.owner()));
-        let mut keyed: BTreeSet<(&str, &str)> = owned
+    async fn listing(&self, scope: &[&Kind]) -> Reply<Vec<Listed>> {
+        let login = self.login.as_str();
+        let keyed: BTreeSet<&str> = scope
             .iter()
             .filter_map(|kind| match kind {
-                Kind::DeployKey {
-                    owner, repository, ..
-                } => Some((owner.as_str(), repository.as_str())),
+                Kind::DeployKey { repository, .. } => Some(repository.as_str()),
                 _ => None,
             })
             .collect();
-        for (login, owner) in &self.owners {
-            keyed.extend(
-                owner
-                    .repositories
-                    .iter()
-                    .filter(|(_, repository)| !repository.deploy_keys.is_empty())
-                    .map(|(name, _)| (login.as_str(), name.as_str())),
-            );
-        }
         let mut listed = Vec::new();
-        let mut user: Option<String> = None;
-        for login in owners {
-            let declared = self.owners.get(login);
-            let Some(owner) = self.owner(login).await? else {
-                if declared.is_some() {
-                    return Err(Rejected::refused(format!(
-                        "GitHub holds no owner `{login}`"
-                    )));
-                }
+        let owner = self
+            .owner(login)
+            .await?
+            .ok_or_else(|| Rejected::refused(format!("GitHub holds no owner `{login}`")))?;
+        let repositories = if owner.r#type == "Organization" {
+            let organization = self.send(Verb::Get, &format!("orgs/{login}"), None).await?;
+            listed.push(Listed {
+                kind: ResourceKind::Github(Kind::Organization {
+                    login: login.to_owned(),
+                }),
+                id: id_of(&organization)?,
+                fields: organization_fields(&organization),
+                marked: false,
+            });
+            listed.extend(self.members(login, scope).await?);
+            self.list(&format!("orgs/{login}/repos?type=all")).await?
+        } else {
+            let organization = scope
+                .iter()
+                .any(|kind| matches!(kind, Kind::Organization { .. } | Kind::Membership { .. }));
+            if organization {
+                return Err(Rejected::refused(format!(
+                    "`{login}` is a user, and settings and members are an organization's"
+                )));
+            }
+            let token = self.send(Verb::Get, "user", None).await?;
+            let user = token["login"].as_str().unwrap_or_default();
+            if user != owner.login {
+                return Err(Rejected::refused(format!(
+                    "the token is `{user}`'s, and lists no repositories of the user `{login}`"
+                )));
+            }
+            self.list("user/repos?affiliation=owner").await?
+        };
+        for repository in repositories {
+            if repository["owner"]["login"].as_str() != Some(login) {
+                continue;
+            }
+            let Some(name) = repository["name"].as_str() else {
                 continue;
             };
-            let repositories = if owner.r#type == "Organization" {
-                let organization = self.send(Verb::Get, &format!("orgs/{login}"), None).await?;
-                listed.push(Listed {
-                    kind: ResourceKind::Github(Kind::Organization {
-                        login: login.to_owned(),
-                    }),
-                    id: id_of(&organization)?,
-                    fields: organization_fields(&organization),
-                    marked: false,
-                });
-                listed.extend(self.members(login, owned).await?);
-                self.list(&format!("orgs/{login}/repos?type=all")).await?
-            } else {
-                if declared
-                    .is_some_and(|owner| owner.organization.is_some() || !owner.members.is_empty())
-                {
-                    return Err(Rejected::refused(format!(
-                        "`{login}` is a user, and settings and members are an organization's"
-                    )));
-                }
-                if user.is_none() {
-                    let token = self.send(Verb::Get, "user", None).await?;
-                    user = Some(token["login"].as_str().unwrap_or_default().to_owned());
-                }
-                if user.as_deref() != Some(owner.login.as_str()) {
-                    return Err(Rejected::refused(format!(
-                        "the token is `{}`'s, and lists no repositories of the user `{login}`",
-                        user.unwrap_or_default()
-                    )));
-                }
-                self.list("user/repos?affiliation=owner").await?
-            };
-            for repository in repositories {
-                if repository["owner"]["login"].as_str() != Some(login) {
-                    continue;
-                }
-                let Some(name) = repository["name"].as_str() else {
-                    continue;
-                };
-                listed.push(Listed {
-                    kind: ResourceKind::Github(Kind::Repository {
-                        owner: login.to_owned(),
-                        name: name.to_owned(),
-                    }),
-                    id: id_of(&repository)?,
-                    fields: repository_fields(&repository),
-                    marked: false,
-                });
-                if keyed.contains(&(login, name)) {
-                    listed.extend(self.keys(login, name).await?);
-                }
+            listed.push(Listed {
+                kind: ResourceKind::Github(Kind::Repository {
+                    owner: login.to_owned(),
+                    name: name.to_owned(),
+                }),
+                id: id_of(&repository)?,
+                fields: repository_fields(&repository),
+                marked: false,
+            });
+            if keyed.contains(name) {
+                listed.extend(self.keys(login, name).await?);
             }
         }
         Ok(listed)
@@ -1089,12 +1038,11 @@ impl Provider for Client {
         }
     }
 
-    /// Lists, for each owner the account declares or `owned` names, an organization's settings
-    /// and members, the owner's repositories, and the deploy keys of each repository that
-    /// declares or owns one. An owner only `owned` names that GitHub no longer holds holds
-    /// nothing.
-    async fn read(&self, owned: &[&Kind]) -> Call<Vec<Listed>> {
-        Ok(self.listing(owned).await?)
+    /// Lists an organization's settings and members, the owner's repositories, and the deploy
+    /// keys of each repository `scope` names a key of. An owner GitHub does not hold fails the
+    /// read.
+    async fn read(&self, scope: &[&Kind]) -> Call<Vec<Listed>> {
+        Ok(self.listing(scope).await?)
     }
 
     /// Creates `kind` with `fields` and returns its id. A repository is created private, then
@@ -1179,7 +1127,11 @@ mod tests {
     use wiremock::matchers::{any, body_json, header, method, path, query_param};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
-    use super::{Account, Client, Edit, INTERNAL, Kind, Owner, RepositoryTable, key_tokens};
+    use super::{Client, Edit, INTERNAL, Kind, Owner, RepositoryTable, key_tokens};
+    use crate::http::Call;
+
+    /// An owner's login and its declaration.
+    type Account = (String, Owner);
     use crate::http::Failure;
     use crate::plan::{Fields, Listed};
     use crate::provider::Provider as _;
@@ -1195,17 +1147,25 @@ mod tests {
             let repository = toml::from_str(text).expect("a repository");
             ((*name).to_owned(), repository)
         });
-        Account::new(
-            login,
-            toml::from_str(default).expect("an owner"),
-            repositories,
-        )
+        let owner: Owner = toml::from_str(default).expect("an owner");
+        (login.to_owned(), owner.with(repositories))
     }
 
     /// The client of `account` against `server`.
     fn client(account: &Account, server: &MockServer) -> Client {
         let api = format!("{}/github/", server.uri());
-        Client::at(account, SecretString::from(TOKEN), &api)
+        Client::at(&account.0, SecretString::from(TOKEN), &api)
+    }
+
+    /// Reads `account` by `github`, with the kinds it declares.
+    async fn read(github: &Client, account: &Account) -> Call<Vec<Listed>> {
+        let kinds: Vec<Kind> = account
+            .1
+            .resources(&account.0)
+            .into_iter()
+            .map(|(kind, _)| kind)
+            .collect();
+        github.read(&kinds.iter().collect::<Vec<_>>()).await
     }
 
     /// The fields `value` states.
@@ -1823,7 +1783,9 @@ mod tests {
             read_only = true
         "#;
         let github = client(&account("someone", "", &[("notes", notes)]), &server);
-        let listed = github.read(&[]).await.expect("read");
+        let listed = read(&github, &account("someone", "", &[("notes", notes)]))
+            .await
+            .expect("read");
         let keys: Vec<_> = held(&listed)
             .into_iter()
             .filter(|(name, _)| name.starts_with("deploy_key"))
@@ -1955,7 +1917,9 @@ mod tests {
         .await;
         let default = "[organization]\nmembers_can_create_internal_repositories = true";
         let github = client(&account("012-dev", default, &[]), &server);
-        let listed = github.read(&[]).await.expect("read");
+        let listed = read(&github, &account("012-dev", default, &[]))
+            .await
+            .expect("read");
         assert_eq!(
             held(&listed),
             [(
@@ -2098,7 +2062,9 @@ mod tests {
             role = "member"
         "#;
         let github = client(&account("012-dev", default, &[]), &server);
-        let listed = github.read(&[]).await.expect("read");
+        let listed = read(&github, &account("012-dev", default, &[]))
+            .await
+            .expect("read");
         let members: Vec<_> = held(&listed)
             .into_iter()
             .filter(|(name, _)| name.starts_with("membership"))
@@ -2180,7 +2146,9 @@ mod tests {
         )
         .await;
         let github = client(&account("someone", "", &[("notes", "")]), &server);
-        let listed = github.read(&[]).await.expect("read");
+        let listed = read(&github, &account("someone", "", &[("notes", "")]))
+            .await
+            .expect("read");
         assert_eq!(
             held(&listed),
             [(
@@ -2213,7 +2181,8 @@ mod tests {
         "#;
         let account = account("012-dev", default, &[("website", website)]);
         let lines: Vec<String> = account
-            .resources()
+            .1
+            .resources(&account.0)
             .iter()
             .map(|(kind, fields)| {
                 format!("{kind} {}", serde_json::to_string(fields).expect("json"))

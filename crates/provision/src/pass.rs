@@ -38,6 +38,8 @@ const READ: Duration = Duration::from_secs(60);
 #[derive(Debug)]
 pub struct Accounts {
     clients: BTreeMap<(Provider, String), Result<Box<dyn DynProvider>, String>>,
+    /// The kinds each account declares or derives.
+    scope: BTreeMap<(Provider, String), Vec<Kind>>,
 }
 
 /// The answers a person gave to the plan's questions.
@@ -98,7 +100,7 @@ impl Declaration {
             .accounts
             .iter()
             .map(|(key, file)| {
-                let (provider, _) = key;
+                let (provider, account) = key;
                 let opened = token(*provider).and_then(|token| {
                     let mark = self.mark.clone();
                     let text = token.expose_secret();
@@ -113,18 +115,21 @@ impl Declaration {
                                 .to_string()
                             })?)
                         }
-                        File::Cloudflare(file) => {
-                            Box::new(cloudflare::Client::new(file, bearer(), mark))
+                        File::Cloudflare(_) => {
+                            Box::new(cloudflare::Client::new(account, bearer(), mark))
                         }
-                        File::Github(file) => Box::new(github::Client::new(file, bearer())),
-                        File::Resend(file) => Box::new(resend::Client::new(file, bearer())),
+                        File::Github(_) => Box::new(github::Client::new(account, bearer())),
+                        File::Resend(_) => Box::new(resend::Client::new(bearer())),
                     };
                     Ok(client)
                 });
                 (key.clone(), opened)
             })
             .collect();
-        Accounts { clients }
+        Accounts {
+            clients,
+            scope: self.scope(),
+        }
     }
 }
 
@@ -142,23 +147,24 @@ impl Accounts {
     }
 
     /// Lists what each account holds, the accounts at once, each within its bound: the kinds it
-    /// declares and those `provisions` holds of it, so a resource the cluster owns and the
-    /// listing lacks is gone.
+    /// declares or derives and those `provisions` holds of it, so a resource the cluster owns and
+    /// the listing lacks is gone.
     pub async fn read(&self, provisions: &Provisions) -> Held {
         let reads = self.clients.iter().map(|(key, client)| async move {
             let (provider, account) = key;
-            let owned: Vec<&Kind> = provisions
+            let declared = self.scope.get(key).into_iter().flatten();
+            let owned = provisions
                 .iter()
                 .map(|(resource, _)| resource)
                 .filter(|resource| {
                     resource.account == *account && resource.kind.provider() == *provider
                 })
-                .map(|resource| &resource.kind)
-                .collect();
+                .map(|resource| &resource.kind);
+            let scope: Vec<&Kind> = declared.chain(owned).collect();
             let read = async {
                 let listed = match client {
                     Err(message) => return Err(message.clone()),
-                    Ok(client) => client.read(&owned).await,
+                    Ok(client) => client.read(&scope).await,
                 };
                 listed.map_err(|failure| failure.message().to_owned())
             };

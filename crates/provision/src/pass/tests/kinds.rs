@@ -52,25 +52,29 @@ fn accounts(declaration: &Declaration, server: &MockServer) -> Accounts {
         .accounts
         .iter()
         .map(|(key, file)| {
+            let (_, account) = key;
             let client: Box<dyn DynProvider> = match file {
-                File::Cloudflare(file) => Box::new(cloudflare::Client::at(
-                    file,
+                File::Cloudflare(_) => Box::new(cloudflare::Client::at(
+                    account,
                     token(),
                     declaration.mark.clone(),
                     &format!("{uri}/cloudflare/"),
                 )),
-                File::Github(file) => {
-                    Box::new(github::Client::at(file, token(), &format!("{uri}/github/")))
-                }
-                File::Resend(file) => {
-                    Box::new(resend::Client::at(file, token(), &format!("{uri}/resend/")))
-                }
+                File::Github(_) => Box::new(github::Client::at(
+                    account,
+                    token(),
+                    &format!("{uri}/github/"),
+                )),
+                File::Resend(_) => Box::new(resend::Client::at(token(), &format!("{uri}/resend/"))),
                 File::Google(_) => panic!("these tests declare no Google account"),
             };
             (key.clone(), Ok(client))
         })
         .collect();
-    Accounts { clients }
+    Accounts {
+        clients,
+        scope: declaration.scope(),
+    }
 }
 
 /// Returns the plan's line of each resource that is not unchanged: `<resource> <word>`.
