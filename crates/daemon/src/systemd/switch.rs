@@ -35,7 +35,7 @@ use nix::{Profile, StorePath, System};
 use tokio::process::Command;
 use tracing::{info, warn};
 
-use super::{CURRENT_SYSTEM, SWITCH_UNIT, SYSTEM_PROFILE, UNIT};
+use super::{SWITCH_UNIT, UNIT};
 use crate::trial::{self, POLL, Phase, Trial};
 
 /// The longest `systemd-run` takes to start the switch, and `systemctl` to answer whether it
@@ -57,10 +57,10 @@ pub struct Switch {
     /// The toplevel of the system to switch to.
     system: StorePath,
     /// The system profile.
-    #[arg(long, default_value = SYSTEM_PROFILE)]
+    #[arg(long, default_value = Profile::SYSTEM)]
     profile: PathBuf,
     /// The link to the system the host runs.
-    #[arg(long, default_value = CURRENT_SYSTEM)]
+    #[arg(long, default_value = System::CURRENT)]
     current: PathBuf,
     /// The longest the system takes to reach the log once its process has started, in seconds.
     #[arg(long, default_value_t = 90)]

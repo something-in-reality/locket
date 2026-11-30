@@ -20,7 +20,10 @@
 //!   NAR.
 //! - [`FlakeRef::lock`] has nix lock a flake's inputs into its `flake.lock`, and
 //!   [`FlakeRef::update`] lock them again, as `nix flake lock` and `nix flake update` do.
-//! - [`Profile::set`] sets a profile to a store path, with `nix-env`.
+//! - [`Profile::set`] sets a profile to a store path with `nix-env`, and
+//!   [`Profile::set_command`] returns that command for a caller that runs it with another user's
+//!   privileges. [`Profile::SYSTEM`], [`System::CURRENT`] and [`System::BOOTED`] are the system's
+//!   profile and links.
 //! - [`Daemon::set_options`] sets the settings of a connection's operations, as `--builders`
 //!   names the machines a build may run on, and [`Config::show`] reads the platforms nix on this
 //!   machine builds for.
