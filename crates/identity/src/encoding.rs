@@ -16,11 +16,7 @@ use crate::error::{Error, Result};
 /// encoding at each version: [`Format::decode`] accepts only the bytes that version's `encode`
 /// writes for the value it decodes to.
 ///
-/// A belmont reads each format at its own version and the one before, as a Kubernetes component
-/// works with the release before its own. A format whose encoding changes keeps the type of the
-/// version before beside its own, itself a `Format`, and overrides
-/// [`Format::decode_previous`] and [`Format::encode_previous`] with the conversions between the
-/// two; [`Format::decode`] then reads both versions, and refuses every other by number.
+/// A belmont reads each format at its own version, and refuses every other by number.
 ///
 /// # Examples
 ///
@@ -65,44 +61,15 @@ pub trait Format: Serialize + DeserializeOwned {
         bytes
     }
 
-    /// Returns the encoding of `self` at the version before [`Format::VERSION`], which a belmont
-    /// one version older reads: what the value holds that the version before can state. A format
-    /// that keeps no version before writes its own.
-    fn encode_previous(&self) -> Vec<u8> {
-        self.encode()
-    }
-
-    /// Decodes `bytes`, which declare the version before [`Format::VERSION`], into the value this
-    /// version holds of them. A format that keeps no version before refuses them by the version
-    /// they declare.
-    ///
-    /// # Errors
-    ///
-    /// [`Error::Version`] from a format that keeps no version before, and what the version
-    /// before's own [`Format::decode`] refuses. Public as a trait member a format overrides.
-    fn decode_previous(bytes: &[u8]) -> Result<Self> {
-        let (index, _) =
-            postcard::take_from_bytes::<u32>(bytes).map_err(|source| Error::Decode {
-                format: Self::NAME,
-                source,
-            })?;
-        Err(Error::Version {
-            format: Self::NAME,
-            found: index.saturating_add(1),
-            expected: Self::VERSION,
-        })
-    }
-
-    /// Decodes the bytes [`Format::encode`] writes, and those of the version before through
-    /// [`Format::decode_previous`].
+    /// Decodes the bytes [`Format::encode`] writes.
     ///
     /// The re-encoding is compared in a zeroized buffer, since a credential's encoding holds a
     /// seed.
     ///
     /// # Errors
     ///
-    /// [`Error::Version`] when the bytes declare a version other than [`Format::VERSION`] and
-    /// the one before it that the format keeps, and [`Error::Decode`] when they fail to decode
+    /// [`Error::Version`] when the bytes declare a version other than [`Format::VERSION`], and
+    /// [`Error::Decode`] when they fail to decode
     /// or differ from the encoding of the value they decode to: trailing bytes and overlong
     /// varints.
     fn decode(bytes: &[u8]) -> Result<Self> {
@@ -112,9 +79,6 @@ pub trait Format: Serialize + DeserializeOwned {
         };
         let (index, value) = postcard::take_from_bytes::<u32>(bytes).map_err(refused)?;
         let found = index.saturating_add(1);
-        if Self::VERSION.checked_sub(1) == Some(found) {
-            return Self::decode_previous(bytes);
-        }
         if found != Self::VERSION {
             return Err(Error::Version {
                 format: Self::NAME,
@@ -160,78 +124,6 @@ mod tests {
         const VERSION: u32 = 2;
     }
 
-    /// [`Pair`]'s third version, which keeps the second beside it: a label more.
-    #[derive(Debug, PartialEq, Serialize, Deserialize)]
-    struct Labelled {
-        name: String,
-        count: u32,
-        flag: bool,
-        label: String,
-    }
-
-    impl Format for Labelled {
-        const NAME: &'static str = "a pair";
-        const VERSION: u32 = 3;
-
-        fn encode_previous(&self) -> Vec<u8> {
-            let previous = Triple {
-                name: self.name.clone(),
-                count: self.count,
-                flag: self.flag,
-            };
-            previous.encode()
-        }
-
-        fn decode_previous(bytes: &[u8]) -> Result<Self> {
-            let Triple { name, count, flag } = Triple::decode(bytes)?;
-            Ok(Labelled {
-                name,
-                count,
-                flag,
-                label: String::new(),
-            })
-        }
-    }
-
-    // A format that keeps its version before reads both, writes either, and refuses the version
-    // before that and the one after its own.
-    #[test]
-    fn format_reads_its_own_version_and_the_one_before() {
-        let labelled = Labelled {
-            name: "dev".into(),
-            count: 300,
-            flag: true,
-            label: "x".into(),
-        };
-        assert_eq!(labelled.encode(), b"\x02\x03dev\xac\x02\x01\x01x");
-        assert_eq!(
-            Labelled::decode(&labelled.encode()).expect("its own version"),
-            labelled
-        );
-        let previous = labelled.encode_previous();
-        assert_eq!(previous, b"\x01\x03dev\xac\x02\x01");
-        let read = Labelled::decode(&previous).expect("the version before");
-        assert_eq!(
-            read,
-            Labelled {
-                label: String::new(),
-                ..labelled
-            }
-        );
-        for (bytes, found) in [
-            (b"\x00\x03dev\xac\x02".as_slice(), 1),
-            (b"\x03\x03dev\xac\x02\x01\x01x", 4),
-        ] {
-            let refusal = Labelled::decode(bytes).expect_err("a version two away");
-            assert!(
-                matches!(refusal, Error::Version { found: version, expected: 3, .. } if version == found),
-                "{refusal}"
-            );
-        }
-        let refusal = Labelled::decode(b"\x01\x03dev\xac\x02\x01\x00").expect_err("trailing");
-        assert!(matches!(refusal, Error::Decode { .. }), "{refusal}");
-    }
-
     /// A format's versions as an enum of each, which postcard writes as the variant's index and
     /// then the value.
     #[derive(Serialize)]
@@ -266,8 +158,7 @@ mod tests {
         );
     }
 
-    // A version other than the format's own is refused by number, newer or older, by a format
-    // that keeps no version before.
+    // A version other than the format's own is refused by number, newer or older.
     #[test]
     fn other_version_is_refused_by_number() {
         let refusal = Pair::decode(b"\x01\x03dev\x01").expect_err("version 2");

@@ -18,18 +18,25 @@ pub struct Status {
     pub system: System,
     /// Whether the switch succeeded, or why it failed.
     pub result: Result<(), String>,
-    /// The version of the belmont the host runs.
+    /// The version of the belmont the host runs. Public for `tests/golden.rs`, which encodes a
+    /// status at a fixed version.
     pub belmont: Version,
 }
 
 impl Status {
-    /// Returns the status of `system` with `result`, as this belmont reports it.
+    /// Returns the status of `system` with `result`, as this belmont reports it: its version is
+    /// the workspace's, which every crate of a build shares.
+    ///
+    /// # Panics
+    ///
+    /// Never: cargo refuses a package version that is not a semantic version.
     #[must_use]
     pub fn new(system: System, result: Result<(), String>) -> Self {
         Status {
             system,
             result,
-            belmont: crate::version(),
+            belmont: Version::parse(env!("CARGO_PKG_VERSION"))
+                .expect("cargo's package version is a semver"),
         }
     }
 }

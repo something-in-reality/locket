@@ -138,13 +138,8 @@ as Kubernetes' `resourceVersion` does. Appends are at least once, so every fold 
   topology states for it; no host writes `declaration`. A payload defined outside `protocol` is
   therefore written through a host's log with no change to `protocol`.
 - Every persisted value is an `identity::Format`: a version, then postcard, decoded only from its
-  canonical bytes. A belmont reads each format at its own version and the one before. While any
-  host's newest `Status` reports an older belmont, `apply` writes its `Declaration` at the
-  version before; builders and hosts always write their own. Every format is at version 1, so
-  both encodings are the same bytes today.
-  - **If `refactor/r0` merges:** a belmont reads its own version alone, `encode_previous`,
-    `decode_previous`, `Writer::previous` and `Statuses::run_at_least` go, and `Status` keeps
-    reporting its belmont for the day a format first changes.
+  canonical bytes. A belmont reads each format at its own version alone. Each host's `Status`
+  reports the belmont it runs, for the day a format first changes.
 - A fold skips a record it cannot read and logs it at `error`, so one bad record stops no host.
 - Every decision over the log is a method of `protocol::Folds`, the view of the newest
   `Declaration` with the `deploy` and `status` folds: a host's target, the `Status` it owes, what

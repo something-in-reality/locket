@@ -26,22 +26,13 @@ impl Payload for Note {
     const TOPIC: &'static str = "note";
 }
 
-/// A note of the format version after [`Note`]'s, on [`Note`]'s topic: a text and a count,
-/// which keeps [`Note`] as its version before.
+/// A note of the format version after [`Note`]'s, on [`Note`]'s topic: a text and a count.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 struct Newer(String, u32);
 
 impl Format for Newer {
     const NAME: &'static str = "a newer note";
     const VERSION: u32 = 2;
-
-    fn encode_previous(&self) -> Vec<u8> {
-        Note(self.0.clone()).encode()
-    }
-
-    fn decode_previous(bytes: &[u8]) -> Result<Self, identity::Error> {
-        Note::decode(bytes).map(|Note(text)| Newer(text, 0))
-    }
 }
 
 impl Payload for Newer {
@@ -435,75 +426,6 @@ async fn payloads_appended_together_are_stored_in_order() {
         .chain(["first".into(), "second".into()])
         .collect();
     assert_eq!(texts(&folded.borrow()), expected);
-    router.shutdown().await.expect("the router stops");
-}
-
-// A cluster moves across a change of format. A host of the belmont before folds version 1, and
-// the belmont after writes version 2. While that host runs, the writer appends at the version
-// before, and both hosts fold each record. The host upgrades, folding version 2 from the topic's
-// first record: it reads the records of version 1 as version 2 holds them. The writer then
-// appends at its own version, which the upgraded host folds and a host still on the belmont
-// before skips.
-#[tokio::test(flavor = "multi_thread")]
-async fn host_on_the_version_before_follows_a_newer_writer_through_its_upgrade() {
-    let lookup = MemoryLookup::new();
-    let store = tempfile::tempdir().expect("a directory");
-    let (router, _server) = serve(key(1), &lookup, store.path(), |_, _| true).await;
-    let host = Log::new(endpoint(key(2), &lookup).await, log_host(1));
-    let process = Log::new(endpoint(key(3), &lookup).await, log_host(1));
-
-    let mut before = host
-        .fold(Vec::<Record<Note>>::push)
-        .await
-        .expect("the fold of the belmont before");
-    let mut writer = process.writer::<Newer>().previous();
-    let first = writer
-        .append(&Newer("first".into(), 7))
-        .await
-        .expect("an append at the version before");
-    before
-        .wait_for(|notes| texts(notes) == ["first"])
-        .await
-        .expect("the host on the version before follows");
-
-    let mut after = host
-        .fold(Vec::<Record<Newer>>::push)
-        .await
-        .expect("the fold of the upgraded host");
-    let read: Vec<Newer> = after
-        .borrow()
-        .iter()
-        .map(|record| record.payload.clone())
-        .collect();
-    assert_eq!(read, [Newer("first".into(), 0)]);
-    assert_eq!(after.borrow()[0].offset, first);
-
-    let mut writer = process.writer::<Newer>();
-    writer
-        .append(&Newer("second".into(), 7))
-        .await
-        .expect("an append at the writer's own version");
-    after
-        .wait_for(|notes| {
-            notes
-                .last()
-                .is_some_and(|note| note.payload == Newer("second".into(), 7))
-        })
-        .await
-        .expect("the upgraded host follows");
-    process
-        .writer::<Note>()
-        .append(&Note("third".into()))
-        .await
-        .expect("an append by a belmont of the version before");
-    before
-        .wait_for(|notes| texts(notes) == ["first", "third"])
-        .await
-        .expect("a host on the version before skips the newer record");
-    after
-        .wait_for(|notes| notes.len() == 3)
-        .await
-        .expect("the upgraded host reads the older writer");
     router.shutdown().await.expect("the router stops");
 }
 
