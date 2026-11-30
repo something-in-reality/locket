@@ -452,9 +452,9 @@ impl Daemon {
 
     /// Builds the output `output` of the derivation `drv_path`.
     ///
-    /// A build nix reports failed is [`Error::Build`]: each derivation that failed with its
-    /// status and nix's reason, the errors the daemon logged, among them each failed dependency's,
-    /// and the last lines of the build's log that name an error or a signal.
+    /// A build nix reports failed is [`Error::Build`], its log's message: the errors the daemon
+    /// logged, among them each failed dependency's, each derivation that failed with its status
+    /// and nix's reason, and the last lines of the build's log that name an error or a signal.
     pub(crate) async fn build_paths_with_results(
         &mut self,
         drv_path: &StorePath,
@@ -466,9 +466,9 @@ impl Daemon {
             .number(0);
         operation!(self, |stream| {
             request.write(&mut stream).await?;
-            let log = stderr(&mut stream).await?;
+            let mut log = stderr(&mut stream).await?;
             let results = wire::number(&mut stream).await?;
-            let mut failures = Vec::new();
+            let mut failed = false;
             for _ in 0..results {
                 let built = wire::string(&mut stream).await?;
                 let status = wire::number(&mut stream).await?;
@@ -495,16 +495,19 @@ impl Daemon {
                 }
                 if !status.succeeded() {
                     let status: &'static str = status.into();
-                    failures.push(format!("{built}: {status}: {message}"));
+                    failed = true;
+                    log.event(Event::Msg {
+                        level: ERROR,
+                        msg: format!("{built}: {status}: {}", message.trim_end()),
+                    });
                 }
             }
-            if failures.is_empty() {
-                Ok(())
-            } else {
-                failures.push(log.message());
+            if failed {
                 Err(Error::Build {
-                    message: failures.join("\n").trim_end().to_owned(),
+                    message: log.message(),
                 })
+            } else {
+                Ok(())
             }
         })
     }

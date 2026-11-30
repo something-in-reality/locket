@@ -279,7 +279,8 @@ async fn derivation_builds_through_the_daemon() {
         .await
         .expect_err("a failing builder");
     assert!(
-        matches!(&refusal, nix::Error::Build { message } if message.contains("permanent-failure")),
+        matches!(&refusal, nix::Error::Build { message }
+            if message.contains("permanent-failure") && !message.contains('\u{1b}')),
         "{refusal}"
     );
 }
