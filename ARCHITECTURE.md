@@ -137,7 +137,6 @@ as Kubernetes' `resourceVersion` does. Appends are at least once, so every fold 
 | `Deploy` | `deploy` | the builders | one build's result: the system's closure, or the error |
 | `Status` | `status` | every host | the system it runs or failed to switch to, and the belmont it runs |
 | `Diagnostic` | `diagnostic` | every host | one journal entry of belmont's units |
-| `Provision` | `provision` | a `belmont` the cluster's key signed | one change at a provider and its outcome |
 
 - The newest `Declaration` is the cluster's declaration, and its topology the one source of who
   may do what. One rule in `protocol` decides who writes a topic: `deploy` the builders, `status`
@@ -157,12 +156,12 @@ as Kubernetes' `resourceVersion` does. Appends are at least once, so every fold 
 
 ### Deploy by pull
 
-1. `belmont apply` is three typed steps. The **plan** reads and decides everything and changes
-   nothing: it evaluates each host's system to its derivation and prints one line per host
-   against the newest `Declaration`. The **answers** ask every question once. **Publish** then
-   switches the Mac, brings up absent guests, appends the `Declaration` conditional on the one
-   the plan read, serves each derivation's closure until an object host holds it, makes the
-   provider changes, and reports each host's build and switch as the records arrive.
+1. `belmont apply`'s machines section is three typed steps. The **plan** reads and decides
+   everything and changes nothing: it evaluates each host's system to its derivation and prints
+   one line per host against the newest `Declaration`. The **answers** ask every question once.
+   **Publish** then switches the Mac, brings up absent guests, appends the `Declaration`
+   conditional on the one the plan read, serves each derivation's closure until an object host
+   holds it, and reports each host's build and switch as the records arrive.
 2. Each builder follows the `declaration` topic, installs the derivation closure of each host
    assigned to it, builds the system, adds the system's closure to its blob store, and appends
    a `Deploy`.
@@ -193,23 +192,28 @@ host is one `sshd -i`. The OpenSSH that runs is the one in belmont's closure, co
 store, and no sshd listens on a port. Both SSH keys of a host derive from its seed, so a client
 holding the root seed knows each host's key by its name. A darwin host serves no exec.
 
-### Providers
+### Services
 
-A provider is a service whose API holds resources for the cluster, named as OpenTofu names it:
-`google`, `cloudflare`, `github`, `resend`, and `google-workspace` (OpenTofu's
-`googleworkspace`). `providers/<provider>/`, at the infra directory's root and shared by every
-cluster, holds its sealed `token.secret` and one directory per account: `default.toml` for the
-account's own settings, and one `<name>.toml` per thing in it. A host's `instance` table
-declares its Compute Engine instance. Only `belmont apply` opens a token; no host holds one.
+The owner's accounts at outside services are declared in `services/`, at the declaration's
+root, apart from every cluster. A provider is the company whose API holds an account, named as
+OpenTofu names it: `cloudflare`, `github`, `resend`, and `google-workspace` (OpenTofu's
+`googleworkspace`); an account is the owner's zone, organisation or domain there.
+`services/<provider>/` holds the provider's sealed `token.secret` and one directory per account:
+`default.toml` for the account's own settings, and one `<name>.toml` per thing in it. Only
+`belmont apply` opens a token; no host holds one.
 
-`apply` reads each account, plans each resource against what the cluster owns (the fold of
-`Provision` records) and what the provider holds, asks before it adopts, deletes or replaces,
-and then makes the changes in one order, appending a `Provision` before each call and again with
-its outcome. belmont writes the cluster's id on what it creates, so a cluster whose log is lost
-finds its own resources. Each provider's client implements one trait, `Provider`, and each kind
-states its rules once, as a `kind::Info`. Google Workspace's calls act as a user by domain-wide
-delegation: each token is a JWT bearer grant whose subject is the administrator or, for a user's
-send-as addresses, the user.
+belmont keeps no record of them. `apply`'s services section, which needs the root seed and
+`services/` alone, reads what each account holds and compares it with what is declared, each
+resource identified by its kind and name: declared and agreeing, nothing; differing, an update,
+or a replacement asked by name for a field only a new object takes; declared and not held, a
+creation; held and not declared, listed as undeclared and left alone unless the owner agrees to
+that one resource at the terminal or with `--delete <resource>`. A repository is archived, never
+deleted. The changes run in one order, through one trait, `Provider` (`read`, `create`,
+`update`, `delete`); each kind states its rules once, as a `kind::Info`. A failed or interrupted
+run is recovered by planning again. The machines and services sections of `apply` are
+independent: either may fail and the other runs. Google Workspace's calls act as a user by
+domain-wide delegation: each token is a JWT bearer grant whose subject is the administrator or,
+for a user's send-as addresses, the user.
 
 ## Code map
 
@@ -222,9 +226,9 @@ crates/nix/        the nix daemon's protocol, evaluation, flakes, profiles and t
 crates/log/        the log's client (writer and fold) and, under `server`, its service on fjall
 crates/object/     the blob store over iroh-blobs: fetch, per-consumer tags, pull only
 crates/protocol/   the records, the topology, admission, the relay preset, the folds and decisions
-crates/provision/  provider accounts, Provision, the plan and its questions, the pass, each provider
+crates/provision/  services/: the accounts, the plan and its questions, the pass, each provider
 crates/closure/    a nix closure as a hash sequence: added from nix's store, installed into it
-crates/lock/       the declaration: cluster.toml, the tree walk, cluster.lock, secrets, tokens
+crates/lock/       the declaration: cluster.toml, the tree walk, cluster.lock, secrets, services/
 crates/build/      the cluster's flake, evaluation, each host's configuration, images and disks
 crates/daemon/     `belmont daemon` and `belmont switch`: a NixOS host's process (Linux)
 bin/belmont/       the one program: the verbs, `apply`, the Mac (`darwin`, `bootstrap`,
@@ -251,8 +255,8 @@ Each is held by a gate of `nix flake check`, named by path, so the change that b
   `nix`; OpenSSH, `exec`; systemd's, the daemon's `systemd` module; `sudo` and the Linux builder,
   the binary's `darwin` and `linux_builder`. The `clippy-toml` check refuses a crate's
   `clippy.toml` that drops a rule of the root's.
-- **Only `belmont apply` opens a provider's token.** `clippy.toml` disallows
-  `lock::Declaration::accounts` everywhere else.
+- **Only `belmont apply` opens a provider's token.** `clippy.toml` disallows `lock::services`
+  everywhere else.
 - **Decisions are pure.** `crates/protocol/clippy.toml` refuses the four `now()` reads in
   `protocol`; `crates/protocol/tests/replay.rs` replays a recorded log through the decisions.
 - **Illegal states do not compile.** Each `crates/*/tests/ui` case is a program `trybuild`

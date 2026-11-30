@@ -53,7 +53,7 @@ question or `--dry-run` has changed nothing:
   each host's state version.
   A Mac is the darwin host its host name names. The plan holds a line for each host, dev as
   `new`, a guest this Mac creates, and the Mac's own line; dev holds the log and does not exist
-  yet, so the plan says the log did not answer, and the providers wait for the next `apply`.
+  yet, so the plan says the log did not answer. The services are planned beside the machines.
 - **The questions.** When the Mac's name names no host and one darwin host is declared, `apply`
   asks whether this Mac is that host, naming both, and goes on only on yes; without a terminal
   it refuses and says it asks at a terminal. A Mac whose name names its host is never asked.
@@ -93,9 +93,9 @@ belmont apply --update nixpkgs                   # nix flake update nixpkgs, the
 
 ```
 belmont                    each host: declared, progress, running
-belmont apply [--update [<name>...]] [--dry-run] [--delete <resource>...] [--replace <host>...]
-                           bring up what is absent, plan, publish, make the provider
-                           changes, switch this Mac, and report each build and switch
+belmont apply [--update [<name>...]] [--dry-run] [--delete <resource>...]
+                           bring up what is absent, plan and publish the machines and the
+                           services, switch this Mac, and report each build and switch
 belmont build <host>       enrol a NixOS host: a new machine's image, or a guest's disk
                            on its hypervisor
 belmont exec [<user>@]<host> [-- <command>]
@@ -208,26 +208,29 @@ certificate of a public authority. `belmont build` writes the URL into each host
 so the first `cluster.lock` pins it as it pins the log's host, and a declaration that names
 another relay afterwards is refused.
 
-## Providers
+## Services
 
-`belmont apply` also holds resources at outside services to the declaration: Google Compute
-Engine, Cloudflare, GitHub, Resend and Google Workspace. Each provider is a directory of
-`providers/` at the root of the infra directory, which every cluster shares;
-`clusters/<cluster>/providers/` is refused:
+`belmont apply` also holds your accounts at outside services to what `services/` declares, at
+the root of the infra directory, apart from every cluster: Cloudflare zones, GitHub owners,
+Resend domains and Google Workspace domains.
 
 ```
-providers/<provider>/token.secret            the provider's token, sealed by `belmont secret`
-providers/<provider>/<account>/default.toml  the account's own settings
-providers/<provider>/<account>/<name>.toml   one thing of the account
+services/<provider>/token.secret            the provider's token, sealed by `belmont secret`
+services/<provider>/<account>/default.toml  the account's own settings
+services/<provider>/<account>/<name>.toml   one thing of the account
 ```
 
-An account is a Google project, a Cloudflare zone, a GitHub owner, a Resend domain or a Google
-Workspace domain, whose `default.toml` names the administrator its service account acts as and
-whose other files are its users and groups. A host's `[hosts.<name>.instance.google]` table
-declares its Compute Engine instance. The plan prints a line for each resource that changes, and
-`apply` asks before it adopts, deletes or replaces one.
-`--replace <host>` replaces a host's instance, and without a terminal `--delete <resource>`, as
-the plan prints it, agrees to that one deletion.
+A Google Workspace domain's `default.toml` names the administrator its service account acts as,
+and its other files are its users and groups. belmont remembers nothing of them: each `apply`
+reads what each account holds and prints, per account, what is new, what changes with the fields
+that differ, and what is undeclared with what it holds, then one closing line. It creates and
+changes what is declared, and leaves an undeclared resource alone unless you agree to that one,
+asked by name at a terminal, or named with `--delete <resource>` as the plan prints it. A
+repository is archived, never deleted; deleting a Workspace user deletes its mailbox, and the
+question says so. The services and the machines are two sections of one `apply`: the services
+need only the root seed and `services/`, so they are planned with no cluster, with a log that
+does not answer, and on a Mac whose guest does not yet exist; a failure of either is reported and
+the other goes on, and the exit status says whether either failed.
 
 ## Concepts
 
@@ -236,8 +239,7 @@ the plan prints it, agrees to that one deletion.
 - **Roles.** The `log` host keeps the records, `object` hosts store closures, and `builder` hosts
   build the systems of their platform. Each is a NixOS host.
 - **Log.** Records by topic: `declaration` (what each host should run), `deploy` (a build's
-  result), `status` (what a host runs), `diagnostic` (belmont's journal) and `provision` (each
-  change at a provider). Hosts act on records
+  result), `status` (what a host runs) and `diagnostic` (belmont's journal). Hosts act on records
   alone, and admit only the hosts the newest declaration names and a `belmont` holding the
   cluster's key. Of two `apply` runs at once, the second is told the cluster moved, and appends
   nothing.
