@@ -21,7 +21,8 @@ use crate::error::Result;
 /// let root = Seed::<Root>::generate();
 /// let host = root.child(&"dev".parse()?).child(&"dev-3".parse()?);
 /// let keys = exec::Keys::from(&host);
-/// assert!(keys.host_public()?.starts_with("ssh-ed25519 "));
+/// let users = ["dyl".parse()?];
+/// let server = exec::Server::new(tempfile::tempdir()?.path().join("ssh"), &keys, &users)?;
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
 pub struct Keys {
@@ -42,10 +43,7 @@ impl Keys {
     /// Returns the host key's public half as one line of `known_hosts` after the host's name:
     /// `ssh-ed25519 <base64>`.
     ///
-    /// # Errors
-    ///
-    /// [`Error::Key`](crate::Error::Key) when the key fails to encode.
-    pub fn host_public(&self) -> Result<String> {
+    pub(crate) fn host_public(&self) -> Result<String> {
         Ok(self.host.public_key().to_openssh()?)
     }
 
