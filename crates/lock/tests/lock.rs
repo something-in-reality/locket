@@ -306,7 +306,7 @@ fn cases() -> Vec<Case> {
         edited(
             "a darwin host without nix-darwin",
             MANIFEST,
-            "nix-darwin    = \"github:nix-darwin/nix-darwin\"\n",
+            "nix-darwin = \"github:nix-darwin/nix-darwin\"\n",
             "",
             declared,
             "expected `nix-darwin` in [cluster], the nix-darwin that composes the darwin host \
