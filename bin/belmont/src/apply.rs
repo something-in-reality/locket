@@ -36,7 +36,7 @@ use protocol::{
     Build, Change, Closure, Declaration, Declarations, Deploy, Deploys, Diagnostic, Failure,
     Outcome, Progress, Statuses,
 };
-use provision::{Accounts, Answers, Entry, Event, Provision, Provisions, Removal, Settle};
+use provision::{Accounts, Answers, Entry, Event, Provision, Provisions, Resource, Settle};
 use tokio::sync::watch;
 use tokio::time::{Instant, sleep_until};
 
@@ -62,13 +62,13 @@ type Diagnostics = BTreeMap<EndpointId, Vec<Record<Diagnostic>>>;
 const INTERRUPTED: u8 = 130;
 
 /// What `apply` is told beside the declaration: the inputs it locks again, whether it stops at
-/// the plan, whether a removal deletes without a terminal to ask at, and the hosts whose instance
-/// it replaces.
+/// the plan, the resources whose deletion it agrees to without a terminal to ask at, as the plan
+/// prints them, and the hosts whose instance it replaces.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Options {
     pub(crate) update: Update,
     pub(crate) dry_run: bool,
-    pub(crate) delete: bool,
+    pub(crate) delete: BTreeSet<String>,
     pub(crate) replace: BTreeSet<Name>,
 }
 
@@ -180,14 +180,19 @@ pub(crate) async fn run(settings: &Settings, options: Options) -> Result<ExitCod
     }
     drop(stdout);
     if !resources.is_empty() {
-        let unchanged = resources
-            .iter()
-            .filter(|entry| entry.change == provision::Change::Unchanged)
-            .count();
+        let count = |change: provision::Change| {
+            resources
+                .iter()
+                .filter(|entry| entry.change == change)
+                .count()
+        };
+        let unchanged = count(provision::Change::Unchanged);
+        let unmanaged = count(provision::Change::Unmanaged);
         eprintln!(
-            "{} resources at the providers: {} change, {unchanged} unchanged",
+            "{} resources at the providers: {} change, {unchanged} unchanged, {unmanaged} \
+             unmanaged",
             resources.len(),
-            resources.len() - unchanged
+            resources.len() - unchanged - unmanaged
         );
     }
     if dry_run {
@@ -196,7 +201,7 @@ pub(crate) async fn run(settings: &Settings, options: Options) -> Result<ExitCod
     }
     let (declarations, statuses, provisions) = declarations.context("nothing was appended")?;
     adopt(&resources)?;
-    let removal = removal(&resources, delete)?;
+    let agreed = agreed(&resources, &delete)?;
     let settle = settle(&resources)?;
     let images = images(&resources, &cluster, &composition, &root, &mut daemon).await?;
     let hosts = declaration.topology().hosts();
@@ -280,7 +285,7 @@ pub(crate) async fn run(settings: &Settings, options: Options) -> Result<ExitCod
     let pass = accounts.pass(
         providers,
         &resources,
-        Answers { removal, settle },
+        Answers { agreed, settle },
         &images.1,
         append,
         report,
@@ -395,18 +400,14 @@ async fn answers(cluster: &Cluster, id: Id<Host>) -> bool {
 /// How many of an instance's last serial lines `apply` prints when its host never appeared.
 const SERIAL_LINES: usize = 40;
 
-/// Reads each account `accounts` opens, and returns the plan of
-/// `providers` against what `provisions` owns, with each host `replace` names replaced. Reads
-/// nothing when the declaration holds no account and the cluster owns nothing.
+/// Reads each account `accounts` opens, and returns the plan of `providers` against what
+/// `provisions` owns, with each host `replace` names replaced.
 async fn resources(
     accounts: &Accounts,
     providers: &provision::Declaration,
     provisions: &Provisions,
     replace: &BTreeSet<Name>,
 ) -> Result<Vec<Entry>> {
-    if providers.is_empty() && provisions.iter().next().is_none() {
-        return Ok(Vec::new());
-    }
     let held = accounts.read(provisions).await;
     let declared = providers.declared(provisions, &held, replace)?;
     Ok(provision::plan(&declared, provisions, &held))
@@ -430,29 +431,49 @@ fn ask(question: &str) -> Result<char> {
         .to_ascii_lowercase())
 }
 
-/// Returns the answer to the removal question of `plan`: asked at a terminal, `--delete`
-/// without one. A plan without removals deletes nothing.
-fn removal(plan: &[Entry], delete: bool) -> Result<Removal> {
-    let count = plan.iter().filter(|entry| entry.is_removal()).count();
-    if count == 0 {
-        return Ok(Removal::Delete);
+/// Returns the resources of `plan` whose question, [`Entry::asks`], is agreed to: each that
+/// `delete` names, and each other one asked per resource at a terminal. A removal may instead be
+/// orphaned; any other answer appends nothing.
+fn agreed(plan: &[Entry], delete: &BTreeSet<String>) -> Result<BTreeSet<Resource>> {
+    let asked: Vec<(&Entry, &str, String)> = plan
+        .iter()
+        .filter_map(|entry| Some((entry, entry.asks()?, entry.resource.to_string())))
+        .collect();
+    if let Some(unknown) = delete
+        .iter()
+        .find(|named| !asked.iter().any(|(.., resource)| resource == *named))
+    {
+        bail!(
+            "--delete names `{unknown}`, which the plan neither removes nor replaces; nothing was \
+             appended"
+        );
     }
-    if !terminal() {
-        return match delete {
-            true => Ok(Removal::Delete),
-            false => bail!(
-                "the plan removes {count} resources and standard input is no terminal; nothing was \
-                 appended; pass --delete"
-            ),
-        };
+    let mut agreed = BTreeSet::new();
+    for (entry, verb, resource) in asked {
+        if delete.contains(&resource) {
+            agreed.insert(entry.resource.clone());
+            continue;
+        }
+        if !terminal() {
+            bail!(
+                "the plan would {verb} {resource} and standard input is no terminal; nothing was \
+                 appended; pass --delete '{resource}' to agree"
+            );
+        }
+        let orphans = entry.is_removal();
+        let choices = if orphans { "[y/o/N]" } else { "[y/N]" };
+        match ask(&format!(
+            "{verb} {resource} ({})? {choices}",
+            entry.detail()
+        ))? {
+            'y' => {
+                agreed.insert(entry.resource.clone());
+            }
+            'o' if orphans => {}
+            _ => bail!("nothing was appended"),
+        }
     }
-    match ask(&format!(
-        "delete {count} resources, or orphan them? [d/o/N]"
-    ))? {
-        'd' => Ok(Removal::Delete),
-        'o' => Ok(Removal::Orphan),
-        _ => bail!("nothing was appended"),
-    }
+    Ok(agreed)
 }
 
 /// Asks, at a terminal, whether to adopt each resource `plan` finds held without the cluster's

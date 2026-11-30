@@ -263,18 +263,24 @@ impl Recorded {
     }
 }
 
-/// Runs the pass of `declaration`'s plan against `provisions` and `held`, answering `removal`.
+/// Runs the pass of `declaration`'s plan against `provisions` and `held`, agreeing to every
+/// question the plan asks when `agree` holds, and to none otherwise.
 async fn pass(
     accounts: &Accounts,
     declaration: &Declaration,
     provisions: &Provisions,
     held: &Held,
-    removal: Removal,
+    agree: bool,
 ) -> (Passed, Recorded) {
     let declared = declaration
         .declared(provisions, held, &BTreeSet::new())
         .expect("declared");
     let entries = plan(&declared, provisions, held);
+    let agreed = entries
+        .iter()
+        .filter(|entry| agree && entry.asks().is_some())
+        .map(|entry| entry.resource.clone())
+        .collect();
     let (_dir, images) = images();
     let mut recorded = Recorded::default();
     let mut provisions = Vec::new();
@@ -284,7 +290,7 @@ async fn pass(
             declaration,
             &entries,
             Answers {
-                removal,
+                agreed,
                 settle: Settle::Create,
             },
             &images,
@@ -470,14 +476,8 @@ async fn a_new_host_is_created_in_order_with_a_record_around_each_call() {
         ((Provider::Cloudflare, name("012")), Ok(Vec::new())),
     ]);
     let accounts = accounts(&declaration, &server);
-    let (passed, recorded) = pass(
-        &accounts,
-        &declaration,
-        &Provisions::default(),
-        &held,
-        Removal::Delete,
-    )
-    .await;
+    let (passed, recorded) =
+        pass(&accounts, &declaration, &Provisions::default(), &held, true).await;
     assert_eq!(passed.stopped, None);
     assert_eq!(passed.created, BTreeSet::from([name("cloud")]));
     assert_eq!(
@@ -577,8 +577,7 @@ async fn a_refused_change_stops_the_pass_at_its_step() {
             .retain(|listed| listed.kind.step() < 2);
     }
     let accounts = accounts(&declaration, &server);
-    let (passed, recorded) =
-        pass(&accounts, &declaration, &provisions, &held, Removal::Delete).await;
+    let (passed, recorded) = pass(&accounts, &declaration, &provisions, &held, true).await;
     assert_eq!(
         passed.stopped.as_deref(),
         Some("stopped at google firewall: cloudflare dns_record did not run")
@@ -641,8 +640,7 @@ async fn a_removal_deletes_the_address_last_or_orphans_everything() {
         .await;
     let (provisions, held) = owned();
     let deleting = accounts(&declaration, &server);
-    let (passed, recorded) =
-        pass(&deleting, &declaration, &provisions, &held, Removal::Delete).await;
+    let (passed, recorded) = pass(&deleting, &declaration, &provisions, &held, true).await;
     assert_eq!(passed, Passed::default());
     assert_eq!(
         recorded.lines(),
@@ -660,14 +658,7 @@ async fn a_removal_deletes_the_address_last_or_orphans_everything() {
 
     let quiet = MockServer::start().await;
     let orphaning = accounts(&declaration, &quiet);
-    let (_, recorded) = pass(
-        &orphaning,
-        &declaration,
-        &provisions,
-        &held,
-        Removal::Orphan,
-    )
-    .await;
+    let (_, recorded) = pass(&orphaning, &declaration, &provisions, &held, false).await;
     assert_eq!(recorded.provisions.len(), 4);
     assert!(
         recorded
@@ -715,8 +706,7 @@ async fn a_replacement_deletes_the_instance_before_it_creates_its_successor() {
     instance(&server, "us-west1-c", &mark).await;
     let (provisions, held) = owned();
     let accounts = accounts(&declaration, &server);
-    let (passed, recorded) =
-        pass(&accounts, &declaration, &provisions, &held, Removal::Delete).await;
+    let (passed, recorded) = pass(&accounts, &declaration, &provisions, &held, true).await;
     assert_eq!(passed.stopped, None);
     assert_eq!(
         recorded.lines(),
@@ -758,7 +748,8 @@ async fn a_replacement_deletes_the_instance_before_it_creates_its_successor() {
 }
 
 // The sweep deletes the staging a run left; the read lists each kind, read to the cluster's
-// resources with their fields and marks.
+// resources with their fields and marks; what neither the cluster's id marks nor the declaration
+// names is planned unmanaged.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_read_lists_each_kind_and_deletes_leftover_staging() {
     let server = MockServer::start().await;
@@ -896,10 +887,23 @@ async fn a_read_lists_each_kind_and_deletes_leftover_staging() {
         .declared(&Provisions::default(), &held, &BTreeSet::new())
         .expect("declared");
     let entries = plan(&declared, &Provisions::default(), &held);
+    let unmanaged: Vec<String> = entries
+        .iter()
+        .filter(|entry| entry.change == Change::Unmanaged)
+        .map(|entry| entry.resource.to_string())
+        .collect();
+    assert_eq!(
+        unmanaged,
+        [
+            "google/012/firewall/default-allow-ssh",
+            "cloudflare/012/dns_record/012.dev/A/www.012.dev 198.51.100.1",
+        ]
+    );
     assert!(
-        entries
-            .iter()
-            .all(|entry| matches!(entry.change, Change::Import { .. } | Change::Create { .. })),
+        entries.iter().all(|entry| matches!(
+            entry.change,
+            Change::Import { .. } | Change::Create { .. } | Change::Unmanaged
+        )),
         "{entries:?}"
     );
 }
@@ -933,14 +937,8 @@ async fn a_failed_wait_leaves_the_create_pending() {
         ((Provider::Cloudflare, name("012")), Ok(Vec::new())),
     ]);
     let accounts = accounts(&declaration, &server);
-    let (passed, recorded) = pass(
-        &accounts,
-        &declaration,
-        &Provisions::default(),
-        &held,
-        Removal::Delete,
-    )
-    .await;
+    let (passed, recorded) =
+        pass(&accounts, &declaration, &Provisions::default(), &held, true).await;
     assert!(passed.stopped.is_some());
     assert_eq!(
         recorded.lines(),
@@ -1002,8 +1000,7 @@ async fn a_machine_type_is_set_by_a_stop_and_a_start() {
     restart(&server, done("12")).await;
     let (provisions, held) = owned_with("machine-type", "e2-small");
     let accounts = accounts(&declaration, &server);
-    let (passed, recorded) =
-        pass(&accounts, &declaration, &provisions, &held, Removal::Delete).await;
+    let (passed, recorded) = pass(&accounts, &declaration, &provisions, &held, true).await;
     assert_eq!(passed.stopped, None);
     assert_eq!(passed.restarted, BTreeSet::from([name("cloud")]));
     assert_eq!(
@@ -1024,8 +1021,7 @@ async fn a_machine_type_that_fails_partway_says_the_instance_is_stopped() {
     restart(&server, ResponseTemplate::new(500)).await;
     let (provisions, held) = owned_with("machine-type", "e2-small");
     let accounts = accounts(&declaration, &server);
-    let (passed, recorded) =
-        pass(&accounts, &declaration, &provisions, &held, Removal::Delete).await;
+    let (passed, recorded) = pass(&accounts, &declaration, &provisions, &held, true).await;
     assert!(passed.stopped.is_some());
     assert_eq!(
         recorded.lines()[1],
@@ -1074,8 +1070,7 @@ async fn a_record_the_listing_lacks_is_recorded_gone_before_its_address() {
     let (provisions, mut held) = owned();
     held.insert((Provider::Cloudflare, name("012")), Ok(Vec::new()));
     let accounts = accounts(&declaration, &server);
-    let (passed, recorded) =
-        pass(&accounts, &declaration, &provisions, &held, Removal::Delete).await;
+    let (passed, recorded) = pass(&accounts, &declaration, &provisions, &held, true).await;
     assert_eq!(passed.stopped, None);
     let lines = recorded.lines();
     let record = lines
@@ -1154,8 +1149,7 @@ async fn an_address_is_kept_while_an_undeletable_record_may_point_at_it() {
         address.detail()
     );
     let accounts = accounts(&declaration, &server);
-    let (passed, recorded) =
-        pass(&accounts, &declaration, &provisions, &held, Removal::Delete).await;
+    let (passed, recorded) = pass(&accounts, &declaration, &provisions, &held, true).await;
     assert_eq!(
         passed.stopped.as_deref(),
         Some("stopped at google address deletion")

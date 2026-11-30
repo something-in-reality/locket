@@ -140,10 +140,16 @@ impl Kind {
         )
     }
 
-    /// Returns whether the provider deletes an object of this kind on request: each kind it
-    /// creates.
+    /// Returns whether belmont deletes an object of this kind on request: each kind the
+    /// provider creates, but a repository, which it archives.
     pub(crate) fn deletes(&self) -> bool {
-        self.creates()
+        self.creates() && !self.archives()
+    }
+
+    /// Returns whether belmont archives an object of this kind where it would delete one: a
+    /// repository.
+    pub(crate) fn archives(&self) -> bool {
+        matches!(self, Kind::Github(github::Kind::Repository { .. }))
     }
 
     /// Returns the position of the kind's step in [`ORDER`].
@@ -165,7 +171,7 @@ pub enum Action {
     /// Own a resource the provider holds: with no call when it bears the cluster's id, and with
     /// the call that writes the id where its kind holds one when it is adopted.
     Import,
-    /// Set the declared fields that differ.
+    /// Set the declared fields that differ, or archive a removed repository.
     Update,
     /// Delete the resource.
     Delete,
@@ -184,11 +190,8 @@ pub enum Outcome {
     Unknown(String),
 }
 
-/// Version 2 keys a DNS record by its content and adds GitHub's and Resend's kinds, and keeps no
-/// version before.
 impl Format for Provision {
     const NAME: &'static str = "a provision record";
-    const VERSION: u32 = 2;
 }
 
 impl Payload for Provision {

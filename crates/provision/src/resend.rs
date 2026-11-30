@@ -19,6 +19,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value as Json, json};
 
+use crate::api::Api;
 use crate::http::{self, Call, Failure};
 use crate::plan::{Fields, Listed};
 use crate::record::Kind as ResourceKind;
@@ -196,9 +197,13 @@ impl Client {
         }
         http::read(request.send().await, message).await
     }
+}
+
+impl Api for Client {
+    type Kind = Kind;
 
     /// Lists the account's domains.
-    pub(crate) async fn read(&self) -> Call<Vec<Listed>> {
+    async fn read(&self, _: &[&Kind]) -> Call<Vec<Listed>> {
         let domains: List<ResendDomain> = self.call(Method::GET, "domains", None).await?;
         Ok(domains
             .data
@@ -217,7 +222,7 @@ impl Client {
 
     /// Creates the domain `kind` in its declared region and returns its id. Resend verifies it
     /// once asked, after its records stand.
-    pub(crate) async fn create(&self, kind: &Kind, fields: &Fields<Json>) -> Call<String> {
+    async fn create(&self, kind: &Kind, fields: &Fields<Json>) -> Call<String> {
         let Kind::Domain { name } = kind;
         let region = fields.get(REGION).cloned().unwrap_or_default();
         let body = json!({ "name": name, "region": region });
@@ -227,7 +232,7 @@ impl Client {
 
     /// Asks Resend to verify the domain held as `id`, the one field an update sets, and returns
     /// its id.
-    pub(crate) async fn update(&self, _: &Kind, id: &str, fields: &Fields<Json>) -> Call<String> {
+    async fn update(&self, _: &Kind, id: &str, fields: &Fields<Json>) -> Call<String> {
         if fields.keys().any(|field| field != STATUS) {
             return Err(Failure::Refused(String::from(
                 "Resend changes no field of a domain but its verification",
@@ -240,7 +245,7 @@ impl Client {
     }
 
     /// Deletes the domain held as `id`.
-    pub(crate) async fn delete(&self, _: &Kind, id: &str) -> Call<String> {
+    async fn delete(&self, _: &Kind, id: &str) -> Call<String> {
         let _: Json = self
             .call(Method::DELETE, &format!("domains/{id}"), None)
             .await?;

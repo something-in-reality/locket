@@ -124,10 +124,11 @@ pub enum Change {
     /// Owned and held, with a declared field that only a new resource can take, or named by
     /// `--replace`: it is deleted, then created.
     Replace(Vec<Difference>),
-    /// No longer declared: it is deleted or orphaned, as the question answers.
+    /// No longer declared: it is deleted, or archived for a repository, or orphaned, as its
+    /// question answers.
     Remove {
         /// The provider's id; `None` when it can only be orphaned: its account is no longer
-        /// declared, or its kind is never deleted.
+        /// declared, or its kind exists only with its parent.
         id: Option<String>,
         /// Whether it bears the cluster's id and the log names no owner.
         unnamed: bool,
@@ -147,6 +148,9 @@ pub enum Change {
     /// Its account could not be read, or its kind exists only with its parent and the provider
     /// holds none: its step fails.
     Failed(String),
+    /// Held without the cluster's id, and neither declared nor owned: it is printed and left
+    /// alone.
+    Unmanaged,
 }
 
 /// One resource of the plan and its change, with its declaration when it is declared.
@@ -173,7 +177,7 @@ fn joined(differences: &[Difference]) -> String {
 
 impl Entry {
     /// Returns the word of the resource's line: `unchanged`, `import`, `adopt`, `new`,
-    /// `changes`, `removed`, `pending` or `failed`.
+    /// `changes`, `removed`, `pending`, `failed` or `unmanaged`.
     #[must_use]
     pub fn word(&self) -> &'static str {
         match self.change {
@@ -185,6 +189,7 @@ impl Entry {
             Change::Remove { .. } | Change::Forget { .. } => "removed",
             Change::Pending { .. } => "pending",
             Change::Failed(_) => "failed",
+            Change::Unmanaged => "unmanaged",
         }
     }
 
@@ -234,7 +239,7 @@ impl Entry {
             Change::Replace(changed) => {
                 format!("{}; {}", joined(changed), replace_effect(kind))
             }
-            Change::Remove { id: None, .. } if !kind.deletes() => {
+            Change::Remove { id: None, .. } if !kind.creates() => {
                 format!(
                     "the provider keeps a {}; it can only be orphaned",
                     kind.name()
@@ -253,13 +258,44 @@ impl Entry {
                  nothing at its name"
             ),
             Change::Failed(message) => message.clone(),
+            Change::Unmanaged => {
+                let fields = self.held.iter().flat_map(|held| &held.fields);
+                fields
+                    .map(|(field, value)| format!("{field}: {}", text(value)))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            }
         }
     }
 
-    /// Returns whether the plan asks before it removes this resource.
+    /// Returns whether the plan removes this resource: deletes, archives or orphans it.
     #[must_use]
     pub fn is_removal(&self) -> bool {
         matches!(self.change, Change::Remove { .. })
+    }
+
+    /// Returns what `apply` asks before this resource's change, per resource: `delete` or
+    /// `archive` for a removal the provider can take, and `replace` for a replacement that
+    /// `--replace` does not name. `None` when its change deletes nothing.
+    #[must_use]
+    pub fn asks(&self) -> Option<&'static str> {
+        let kind = &self.resource.kind;
+        let replaced = |differences: &[Difference]| {
+            differences
+                .iter()
+                .any(|difference| replaces(kind, &difference.field))
+        };
+        let named = self
+            .declared
+            .as_ref()
+            .is_some_and(|declared| declared.replace);
+        match &self.change {
+            Change::Remove { id: Some(_), .. } if kind.archives() => Some("archive"),
+            Change::Remove { id: Some(_), .. } => Some("delete"),
+            Change::Replace(_) if !named => Some("replace"),
+            Change::Adopt { differences, .. } if replaced(differences) => Some("replace"),
+            _ => None,
+        }
     }
 
     /// Returns whether the plan asks before it adopts this resource.
@@ -309,7 +345,9 @@ fn remove_effect(kind: &Kind) -> &'static str {
     match kind {
         Kind::Google(google::Kind::Instance { .. }) => "deletes the instance and its disk",
         Kind::Google(google::Kind::Address { .. }) => "releases the address",
-        Kind::Github(github::Kind::Repository { .. }) => "deletes the repository and its history",
+        Kind::Github(github::Kind::Repository { .. }) => {
+            "archives the repository, then ends the cluster's ownership of it"
+        }
         _ => "deletes it",
     }
 }
@@ -356,8 +394,9 @@ pub(crate) fn assigned(
 }
 
 /// Returns the plan: each resource `declared` names, `provisions` holds, or `held` holds with
-/// the cluster's id, with its change; creations and changes in the pass's order, then removals
-/// in reverse.
+/// the cluster's id or of a kind the provider creates, with its change; creations and changes in
+/// the pass's order, then removals in reverse. A held resource of a kind the provider creates,
+/// without the cluster's id, and neither declared nor owned, is [`Change::Unmanaged`].
 ///
 /// An owned resource is matched to what is held by its id, and any other by its name.
 #[must_use]
@@ -376,10 +415,12 @@ pub fn plan(
     let mut resources: BTreeSet<Resource> = declared.keys().cloned().collect();
     resources.extend(provisions.iter().map(|(resource, _)| resource.clone()));
     for ((_, account), listed) in held {
-        let marked = listed.iter().flatten().filter(|listed| listed.marked);
+        let seen = listed
+            .iter()
+            .flatten()
+            .filter(|listed| listed.marked || listed.kind.creates());
         resources.extend(
-            marked
-                .filter(|listed| !owned.contains(listed.id.as_str()))
+            seen.filter(|listed| !owned.contains(listed.id.as_str()))
                 .filter(|listed| {
                     !declared.keys().any(|resource| {
                         resource.account == *account && resource.kind.names(&listed.kind)
@@ -490,8 +531,9 @@ fn change<'a>(
             ))
         }
     };
+    let removes = resource.kind.deletes() || resource.kind.archives();
     let remove = |id: &str, unnamed: bool| Change::Remove {
-        id: resource.kind.deletes().then(|| id.to_owned()),
+        id: removes.then(|| id.to_owned()),
         unnamed,
     };
     let change = match (declared, state) {
@@ -531,7 +573,11 @@ fn change<'a>(
             offset: *offset,
             author: *author,
         },
-        (None, None) => remove(&at_name.filter(|listed| listed.marked)?.id, true),
+        (None, None) => match at_name? {
+            listed if listed.marked => remove(&listed.id, true),
+            listed if listed.kind.creates() => Change::Unmanaged,
+            _ => return None,
+        },
     };
     Some((change, by_id.or(at_name)))
 }
