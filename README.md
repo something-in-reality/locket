@@ -177,7 +177,9 @@ A host's configuration is `hosts/default`, `hosts/<class>`, `hosts/<class>/<name
 its `modules` lists, and its `users`. Each `.nix` file is `{ inputs?; nixos?; darwin?; }`: a
 module for each class it configures, and the flake inputs they read,
 `inputs.alt = "github:owner/alt";`, which each module receives as `inputs.alt`. What both classes
-share is one `let` binding given to both. A module installs the packages it lists.
+share is one `let` binding given to both. A module installs the packages it lists. A directory
+whose only `.nix` file is `default.nix` is one module, with its other files beside it; any other
+directory is a set of modules. `hosts/<class>` is always a set, since its directories are hosts'.
 
 ```
 hosts/default/         every host

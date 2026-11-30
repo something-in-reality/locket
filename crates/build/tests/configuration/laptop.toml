@@ -2,7 +2,7 @@ name = "laptop"
 platform = "aarch64-darwin"
 state-version = 6
 files-directory = "home"
-modules = ["hosts/default/time.nix", "hosts/darwin/dock.nix", "hosts/darwin/laptop/default.nix", "modules/apps/alt", "modules/shell/tmux.nix", "modules/shell/zsh", "users/sam/default.nix", "users/dyl/default.nix"]
+modules = ["hosts/default/time.nix", "hosts/darwin/dock.nix", "hosts/darwin/laptop", "modules/apps/alt", "modules/shell/tmux.nix", "modules/shell/zsh", "users/sam", "users/dyl"]
 users = ["sam", "dyl"]
 class = "darwin"
 
