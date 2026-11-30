@@ -1,16 +1,19 @@
-//! `cloudflare`: the DNS records, settings and bot management of the zones an account declares.
+//! `cloudflare`: the DNS records, settings and bot management of a zone.
 //!
-//! An account is `providers/cloudflare/<account>.toml`, which names its zones, and its token is
-//! an API token with Zone Read and DNS Write on them, and Zone Settings Write and Bot Management
-//! Write on a zone that declares either. A zone is found by its name; belmont creates and deletes
-//! no zone.
+//! An account is a zone, `providers/cloudflare/<zone>/`. Its `default.toml` holds the zone's
+//! settings and bot management, and each other `<name>.toml` a group of its records; a group's
+//! name is for people and is no part of a record's identity. The provider's token,
+//! `providers/cloudflare/token.secret`, is an API token with Zone Read and DNS Write on every
+//! zone, and Zone Settings Write and Bot Management Write on a zone that declares either. A zone
+//! is found by its name; belmont creates and deletes no zone.
 //!
 //! ```toml
-//! [zones."012.dev"]
+//! # providers/cloudflare/012.dev/default.toml
 //! settings = { ssl = "strict", always_use_https = "on" }
 //! bot-management = { fight_mode = false }
 //!
-//! [[zones."012.dev".records]]
+//! # providers/cloudflare/012.dev/mail.toml
+//! [[records]]
 //! type     = "MX"
 //! name     = "012.dev"
 //! content  = "aspmx.l.google.com"
@@ -167,26 +170,34 @@ fn keyed(r#type: &str, content: &str) -> Option<String> {
     (r#type != "CNAME").then(|| content.to_owned())
 }
 
-/// `providers/cloudflare/<account>.toml`.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields)]
+/// A zone: the records, settings and bot management its directory declares.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Account {
-    /// The zones, by name.
+    /// The zone, by name.
     pub(crate) zones: BTreeMap<String, Zone>,
 }
 
-/// `[zones."<zone>"]`: a zone, with the records, settings and bot management it declares.
+/// `<zone>/default.toml`: the zone's settings and bot management, with the records of its
+/// groups.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
 pub(crate) struct Zone {
-    /// The records.
-    #[serde(default)]
+    /// The records of every group.
+    #[serde(skip)]
     pub(crate) records: Vec<Record>,
     /// The settings, by Cloudflare's id, each with its value.
     #[serde(default)]
     pub(crate) settings: BTreeMap<String, Json>,
     /// The bot management's fields, by Cloudflare's names.
     pub(crate) bot_management: Option<BTreeMap<String, Json>>,
+}
+
+/// `<zone>/<name>.toml`: a group of the zone's records.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Group {
+    /// The records.
+    records: Vec<Record>,
 }
 
 /// A record's type.
@@ -206,7 +217,7 @@ pub(crate) enum Type {
     Txt,
 }
 
-/// `[[zones."<zone>".records]]`: a record, in Cloudflare's fields.
+/// `[[records]]`: a record, in Cloudflare's fields.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Record {
@@ -225,6 +236,19 @@ pub(crate) struct Record {
 }
 
 impl Account {
+    /// Returns the zone `name` declared by `zone`, holding the records of `groups`.
+    pub(crate) fn new(
+        name: &str,
+        mut zone: Zone,
+        groups: impl IntoIterator<Item = Group>,
+    ) -> Account {
+        zone.records
+            .extend(groups.into_iter().flat_map(|group| group.records));
+        Account {
+            zones: BTreeMap::from([(name.to_owned(), zone)]),
+        }
+    }
+
     /// Returns the account's error when a record's name is not lower case, ends in a dot, or
     /// lies outside its zone.
     pub(crate) fn validate(&self) -> Result<(), String> {
@@ -949,38 +973,52 @@ mod tests {
     use wiremock::matchers::{body_json, header, method, path, query_param};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
+    use std::collections::BTreeMap;
+
     use super::{
-        Account, Api, Client, Failure, Fields, Kind, Mark, ResourceKind, ResultInfo, agrees, text,
+        Account, Api, Client, Failure, Fields, Group, Kind, Mark, ResourceKind, ResultInfo, Zone,
+        agrees, text,
     };
 
     const TOKEN: &str = "cloudflare-test-token";
 
-    const ACCOUNT: &str = r#"
-        [zones."012.dev"]
+    const DEFAULT: &str = r#"
         settings = { ssl = "strict", browser_cache_ttl = 30, ciphers = ["ECDHE-ECDSA-AES128-GCM-SHA256"] }
         bot-management = { fight_mode = true, sbfm_likely_automated = "allow", ai_agents = { openai_agent = "block" } }
+    "#;
 
-        [[zones."012.dev".records]]
+    const WEB: &str = r#"
+        [[records]]
         type = "CNAME"
         name = "send.012.dev"
         content = "target.example.net"
 
-        [[zones."012.dev".records]]
+        [[records]]
+        type = "AAAA"
+        name = "v6.012.dev"
+        content = "2001:db8::1"
+    "#;
+
+    const MAIL: &str = r#"
+        [[records]]
         type = "TXT"
         name = "012.dev"
         content = "v=spf1 include:_spf.example.net -all"
 
-        [[zones."012.dev".records]]
-        type = "AAAA"
-        name = "v6.012.dev"
-        content = "2001:db8::1"
-
-        [[zones."012.dev".records]]
+        [[records]]
         type = "MX"
         name = "012.dev"
         content = "aspmx.l.google.com"
         priority = 0
     "#;
+
+    /// Returns the zone `012.dev` its `default.toml` and its groups' files declare.
+    fn account(default: &str, groups: &[&str]) -> Account {
+        let groups = groups
+            .iter()
+            .map(|group| toml::from_str::<Group>(group).expect("a group"));
+        Account::new("012.dev", toml::from_str(default).expect("a zone"), groups)
+    }
 
     fn mark() -> Mark {
         Mark::new(
@@ -991,7 +1029,7 @@ mod tests {
     }
 
     fn client(server: &MockServer) -> Client {
-        let account: Account = toml::from_str(ACCOUNT).expect("an account");
+        let account = account(DEFAULT, &[WEB, MAIL]);
         Client::at(
             &account,
             SecretString::from(TOKEN),
@@ -1107,7 +1145,9 @@ mod tests {
             .expect(1)
             .mount(&server)
             .await;
-        let account: Account = toml::from_str("[zones]").expect("an account");
+        let account = Account {
+            zones: BTreeMap::new(),
+        };
         let client = Client::at(
             &account,
             SecretString::from(TOKEN),
@@ -1687,7 +1727,7 @@ mod tests {
 
     #[test]
     fn a_record_is_keyed_by_its_content_except_a_cname() {
-        let account: Account = toml::from_str(ACCOUNT).expect("an account");
+        let account = account(DEFAULT, &[WEB, MAIL]);
         account.validate().expect("valid");
         let lines: Vec<String> = account
             .resources()
@@ -1700,8 +1740,8 @@ mod tests {
             lines,
             [
                 r#"dns_record/012.dev/CNAME/send.012.dev {"content":"target.example.net"}"#,
-                r#"dns_record/012.dev/TXT/012.dev v=spf1 include:_spf.example.net -all {}"#,
                 r#"dns_record/012.dev/AAAA/v6.012.dev 2001:db8::1 {}"#,
+                r#"dns_record/012.dev/TXT/012.dev v=spf1 include:_spf.example.net -all {}"#,
                 r#"dns_record/012.dev/MX/012.dev aspmx.l.google.com {"priority":0}"#,
                 r#"setting/012.dev/browser_cache_ttl {"value":30}"#,
                 r#"setting/012.dev/ciphers {"value":["ECDHE-ECDSA-AES128-GCM-SHA256"]}"#,
@@ -1714,23 +1754,17 @@ mod tests {
     #[test]
     fn a_record_outside_its_zone_or_in_upper_case_is_refused() {
         for name in ["mail.example.org", "Mail.012.dev", "mail.012.dev."] {
-            let account: Account = toml::from_str(&format!(
-                "[[zones.\"012.dev\".records]]\ntype = \"A\"\nname = \"{name}\"\ncontent = \"203.0.113.7\""
-            ))
-            .expect("an account");
-            assert!(account.validate().is_err(), "{name}");
+            let group =
+                format!("[[records]]\ntype = \"A\"\nname = \"{name}\"\ncontent = \"203.0.113.7\"");
+            assert!(account("", &[&group]).validate().is_err(), "{name}");
         }
-        assert!(
-            toml::from_str::<Account>(
-                "[[zones.\"012.dev\".records]]\ntype = \"A\"\nname = \"012.dev\"\ncontent = \"x\"\ncomment = \"c\""
-            )
-            .is_err()
-        );
-        assert!(
-            toml::from_str::<Account>(
-                "[[zones.\"012.dev\".records]]\ntype = \"SRV\"\nname = \"012.dev\"\ncontent = \"x\""
-            )
-            .is_err()
-        );
+        for group in [
+            "[[records]]\ntype = \"A\"\nname = \"012.dev\"\ncontent = \"x\"\ncomment = \"c\"",
+            "[[records]]\ntype = \"SRV\"\nname = \"012.dev\"\ncontent = \"x\"",
+            "[zones.\"012.dev\"]\nsettings = {}",
+        ] {
+            assert!(toml::from_str::<Group>(group).is_err(), "{group}");
+        }
+        assert!(toml::from_str::<Zone>("[[records]]\ntype = \"A\"").is_err());
     }
 }

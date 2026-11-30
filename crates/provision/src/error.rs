@@ -5,10 +5,10 @@ use std::path::PathBuf;
 /// What provisioning refuses or fails at.
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
-    /// An account's file breaks TOML or its provider's grammar.
+    /// A file of an account breaks TOML or its provider's grammar.
     #[error("parsing {}", path.display())]
     Toml {
-        /// The account's file, infra-relative.
+        /// The file, infra-relative.
         path: PathBuf,
         /// Where the grammar was left.
         source: toml::de::Error,
@@ -26,7 +26,7 @@ pub enum Error {
         /// What opening it refused.
         source: identity::Error,
     },
-    /// An account's token fails to read as its provider's credential.
+    /// A provider's token fails to read as its credential.
     #[error("reading the token {path}: {message}")]
     Token {
         /// The token's file, infra-relative.

@@ -33,7 +33,7 @@ pub struct Listed {
 
 /// What each account holds, by provider and account: every resource of the kinds belmont lists,
 /// or why the account could not be read.
-pub type Held = BTreeMap<(Provider, Name), Result<Vec<Listed>, String>>;
+pub type Held = BTreeMap<(Provider, String), Result<Vec<Listed>, String>>;
 
 /// A declared field's value.
 #[derive(Debug, Clone, PartialEq, Eq)]

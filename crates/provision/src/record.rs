@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 use std::fmt;
 
-use identity::{EndpointId, Format, Name};
+use identity::{EndpointId, Format};
 use log::{Offset, Payload, Record};
 use serde::{Deserialize, Serialize};
 
@@ -20,7 +20,7 @@ use crate::{cloudflare, github, google, resend};
 /// use provision::{Action, Kind, Outcome, Provision, Resource, google};
 ///
 /// let resource = Resource {
-///     account: "012".parse()?,
+///     account: "012".into(),
 ///     kind: Kind::Google(google::Kind::Firewall { name: "belmont-012-cloud".into() }),
 /// };
 /// let done = Provision {
@@ -46,8 +46,9 @@ pub struct Provision {
 /// its siblings by. The kind names the provider.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct Resource {
-    /// The account: its file's stem under `providers/<provider>/`.
-    pub account: Name,
+    /// The account: its directory's name under `providers/<provider>/`, lower-case DNS labels
+    /// joined by dots.
+    pub account: String,
     /// The kind and its name.
     pub kind: Kind,
 }

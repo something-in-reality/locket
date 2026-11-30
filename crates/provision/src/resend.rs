@@ -1,7 +1,8 @@
-//! `resend`: the sending domains an account declares, each verified.
+//! `resend`: a sending domain, verified.
 //!
-//! An account is `providers/resend/<account>.toml`, and its token is an API key with full
-//! access. A domain's region is fixed at its creation, so a change of it replaces the domain. A
+//! An account is a sending domain, `providers/resend/<domain>/`, whose `default.toml` holds the
+//! domain's fields. The provider's token, `providers/resend/token.secret`, is an API key with
+//! full access. A domain's region is fixed at its creation, so a change of it replaces the domain. A
 //! domain is held to `verified`: verification runs asynchronously at Resend, so a create asks
 //! for it once and returns, and an update of `status` asks again; neither waits for the result.
 //! Each listed domain carries the DNS records Resend names for it as the `records` field, with
@@ -14,11 +15,11 @@
 //! or record kind it does not list, which would fail the read of every domain of the account.
 //!
 //! ```toml
-//! [domains."012.dev"]
+//! # providers/resend/012.dev/default.toml
 //! region = "ap-northeast-1"
 //! ```
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use reqwest::Method;
@@ -90,16 +91,14 @@ pub(crate) fn replaces(kind: &Kind, field: &str) -> bool {
     matches!(kind, Kind::Domain { .. }) && field == REGION
 }
 
-/// `providers/resend/<account>.toml`.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields)]
+/// A sending domain, as its directory declares it.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Account {
-    /// The domains, by name.
-    #[serde(default)]
+    /// The domain, by name.
     pub(crate) domains: BTreeMap<String, Domain>,
 }
 
-/// `[domains."<domain>"]`.
+/// `<domain>/default.toml`.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Domain {
@@ -129,6 +128,13 @@ pub(crate) enum Region {
 }
 
 impl Account {
+    /// Returns the domain `name` declared by `domain`.
+    pub(crate) fn new(name: &str, domain: Domain) -> Account {
+        Account {
+            domains: BTreeMap::from([(name.to_owned(), domain)]),
+        }
+    }
+
     /// Returns the resources the account declares, each with its declared fields: its region,
     /// and that it is verified.
     pub(crate) fn resources(&self) -> Vec<(Kind, Fields<Json>)> {
@@ -145,7 +151,7 @@ impl Account {
     }
 }
 
-/// The list of domains, as Resend answers it: each domain's id.
+/// The list of domains, as Resend answers it: each domain's id and name.
 #[derive(Debug, Deserialize)]
 struct Listing {
     data: Vec<Summary>,
@@ -155,6 +161,7 @@ struct Listing {
 #[derive(Debug, Deserialize)]
 struct Summary {
     id: String,
+    name: String,
 }
 
 /// A domain, as Resend describes it by its id.
@@ -256,6 +263,7 @@ impl Described {
 pub(crate) struct Client {
     http: reqwest::Client,
     token: SecretString,
+    domains: BTreeSet<String>,
     api: String,
     sdk: Resend,
 }
@@ -309,13 +317,13 @@ where
 }
 
 impl Client {
-    /// Returns the client with `token`.
-    pub(crate) fn new(token: SecretString) -> Client {
-        Client::at(token, API)
+    /// Returns the client of `account` with `token`.
+    pub(crate) fn new(account: &Account, token: SecretString) -> Client {
+        Client::at(account, token, API)
     }
 
-    /// Returns the client against the API at `api`.
-    pub(crate) fn at(token: SecretString, api: &str) -> Client {
+    /// Returns the client of `account` against the API at `api`.
+    pub(crate) fn at(account: &Account, token: SecretString, api: &str) -> Client {
         let http = http::client();
         let api = format!("{}/", api.trim_end_matches('/'));
         let base = reqwest::Url::parse(&api).expect("the API's address is a URL");
@@ -326,6 +334,7 @@ impl Client {
         Client {
             http,
             token,
+            domains: account.domains.keys().cloned().collect(),
             api,
             sdk: Resend::with_config(config),
         }
@@ -358,12 +367,22 @@ impl Client {
 impl Api for Client {
     type Kind = Kind;
 
-    /// Lists the account's domains, each described by its id for its records. Resend answers a
-    /// list without `limit` whole.
-    async fn read(&self, _: &[&Kind]) -> Call<Vec<Listed>> {
+    /// Lists the domains the account declares and `owned`, each described by its id for its
+    /// records. Resend answers a list without `limit` whole.
+    async fn read(&self, owned: &[&Kind]) -> Call<Vec<Listed>> {
         let listing: Listing = self.call(Method::GET, "domains", None).await?;
+        let named = |name: &str| {
+            self.domains.contains(name)
+                || owned
+                    .iter()
+                    .any(|kind| matches!(kind, Kind::Domain { name: owned } if owned == name))
+        };
         let mut domains = Vec::with_capacity(listing.data.len());
-        for Summary { id } in listing.data {
+        for Summary { id, .. } in listing
+            .data
+            .into_iter()
+            .filter(|summary| named(&summary.name))
+        {
             let domain: Described = self
                 .call(Method::GET, &format!("domains/{id}"), None)
                 .await?;
@@ -419,7 +438,7 @@ mod tests {
     use wiremock::matchers::{body_partial_json, header, method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
-    use super::{Account, Client, Kind, Record, relative, replaces, unquoted};
+    use super::{Account, Client, Domain, Kind, Record, relative, replaces, unquoted};
     use crate::api::Api as _;
     use crate::http::Failure;
     use crate::plan::Fields;
@@ -427,7 +446,12 @@ mod tests {
     const TOKEN: &str = "re_test";
 
     fn client(server: &MockServer) -> Client {
-        Client::at(SecretString::from(TOKEN), &server.uri())
+        let domain = toml::from_str("region = \"eu-west-1\"").expect("a domain");
+        Client::at(
+            &Account::new("012.dev", domain),
+            SecretString::from(TOKEN),
+            &server.uri(),
+        )
     }
 
     fn domain(name: &str) -> Kind {
@@ -448,8 +472,8 @@ mod tests {
 
     #[test]
     fn a_domain_is_held_to_its_region_and_verified() {
-        let account: Account = toml::from_str("[domains.\"012.dev\"]\nregion = \"ap-northeast-1\"")
-            .expect("an account");
+        let domain = toml::from_str("region = \"ap-northeast-1\"").expect("a domain");
+        let account = Account::new("012.dev", domain);
         let lines: Vec<String> = account
             .resources()
             .iter()
@@ -461,8 +485,8 @@ mod tests {
             lines,
             [r#"domain/012.dev {"region":"ap-northeast-1","status":"verified"}"#]
         );
-        assert!(toml::from_str::<Account>("[domains.\"012.dev\"]\nregion = \"mars-1\"").is_err());
-        assert!(toml::from_str::<Account>("[keys.server]\ndomain = \"012.dev\"").is_err());
+        assert!(toml::from_str::<Domain>("region = \"mars-1\"").is_err());
+        assert!(toml::from_str::<Domain>("[keys.server]\ndomain = \"012.dev\"").is_err());
     }
 
     #[test]
@@ -491,8 +515,9 @@ mod tests {
         assert_eq!(record.normalised("012.dev").name, "links");
     }
 
-    // The list names the domains and each is described by its id, with its records normalised;
-    // a status and a record kind the SDK does not list are held as Resend states them.
+    // The list names the domains and each of the account's is described by its id, with its
+    // records normalised; a status and a record kind the SDK does not list are held as Resend
+    // states them; another account's domain is not read.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_domain_is_read_by_listing_and_by_id() {
         let server = MockServer::start().await;
@@ -502,7 +527,10 @@ mod tests {
             .and(header("authorization", bearer.as_str()))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
                 "object": "list", "has_more": false,
-                "data": [{ "id": "d-1", "name": "012.dev", "status": "temporary_failure" }],
+                "data": [
+                    { "id": "d-1", "name": "012.dev", "status": "temporary_failure" },
+                    { "id": "d-9", "name": "other.dev", "status": "verified" },
+                ],
             })))
             .expect(1)
             .mount(&server)

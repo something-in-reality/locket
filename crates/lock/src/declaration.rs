@@ -16,7 +16,7 @@ use crate::file::{self, Rekey};
 use crate::host::{Class, Declared, Host};
 use crate::manifest::{self, CLUSTERS, Manifest};
 use crate::resolution::{LOCK, Lock};
-use crate::secret::{PROVIDERS, SUFFIX, Secret, sealed_stem};
+use crate::secret::{DEFAULT, PROVIDERS, Secret, TOKEN};
 use crate::tree::{self, Imports};
 
 /// A cluster's declaration with its pinned identity: `cluster.toml` and `cluster.lock`, read
@@ -291,19 +291,22 @@ impl Manifest {
         Declaration::new(manifest, lock, root, &imports)
     }
 
-    /// Returns the cluster's provider accounts, read from `clusters/<name>/providers/`, each
-    /// `<provider>/<account>.toml` with its token `<account>.secret` sealed, and each NixOS
-    /// host's instance; `id` is the cluster's.
+    /// Returns the cluster's provider accounts, read from `clusters/<name>/providers/`: each
+    /// provider's directory holds its sealed token, `token.secret`, and its accounts, each a
+    /// directory of `default.toml` and one `<name>.toml` per thing; and each NixOS host's
+    /// instance; `id` is the cluster's.
     fn providers(&self, id: Id<identity::Cluster>) -> Result<provision::Declaration> {
         let dir = Path::new(CLUSTERS).join(self.name.as_str()).join(PROVIDERS);
         let refused = |path: &Path| {
             Error::declared(format!(
-                "expected {}/<provider>/<account>.toml and <account>.secret, found {}",
+                "expected {}/<provider>/{TOKEN} and <provider>/<account>/{DEFAULT}.toml with \
+                 <name>.toml beside it, found {}",
                 dir.display(),
                 path.display()
             ))
         };
-        let mut files = Vec::new();
+        let mut accounts = Vec::new();
+        let mut tokens = Vec::new();
         if let Some(object) = tree::within(&self.directory, &dir) {
             let FileSystemObject::Directory(providers) = object else {
                 return Err(refused(&dir));
@@ -315,32 +318,44 @@ impl Manifest {
                 else {
                     return Err(refused(&path));
                 };
-                for (file, object) in entries {
-                    let path = path.join(file);
-                    let FileSystemObject::Regular { contents, .. } = object else {
-                        return Err(refused(&path));
-                    };
-                    let file = file.to_str().ok_or_else(|| refused(&path))?;
-                    if let Some(account) = file.strip_suffix(".toml") {
-                        let text = std::str::from_utf8(contents).map_err(|_| refused(&path))?;
-                        let token = match entries
-                            .get(std::ffi::OsStr::new(&format!("{account}{SUFFIX}")))
-                        {
-                            Some(FileSystemObject::Regular { contents, .. }) => {
-                                Some(contents.as_slice())
+                for (name, object) in entries {
+                    let path = path.join(name);
+                    let name = name.to_str().ok_or_else(|| refused(&path))?;
+                    match object {
+                        FileSystemObject::Regular { contents, .. } if name == TOKEN => {
+                            tokens.push((provider, contents.as_slice()));
+                        }
+                        FileSystemObject::Directory(files) => {
+                            let mut default = None;
+                            let mut things = BTreeMap::new();
+                            for (file, object) in files {
+                                let path = path.join(file);
+                                let (Some(stem), FileSystemObject::Regular { contents, .. }) = (
+                                    file.to_str()
+                                        .and_then(|file| file.strip_suffix(".toml"))
+                                        .filter(|stem| !stem.is_empty()),
+                                    object,
+                                ) else {
+                                    return Err(refused(&path));
+                                };
+                                let text =
+                                    std::str::from_utf8(contents).map_err(|_| refused(&path))?;
+                                if stem == DEFAULT {
+                                    default = Some(text);
+                                } else {
+                                    things.insert(stem, text);
+                                }
                             }
-                            _ => None,
-                        };
-                        files.push(provision::Source {
-                            provider,
-                            account,
-                            text,
-                            token,
-                        });
-                    } else if sealed_stem(file).is_none_or(|account| {
-                        !entries.contains_key(std::ffi::OsStr::new(&format!("{account}.toml")))
-                    }) {
-                        return Err(refused(&path));
+                            let default = default
+                                .ok_or_else(|| refused(&path.join(format!("{DEFAULT}.toml"))))?;
+                            accounts.push(provision::Source {
+                                provider,
+                                account: name,
+                                default,
+                                files: things,
+                            });
+                        }
+                        _ => return Err(refused(&path)),
                     }
                 }
             }
@@ -352,7 +367,7 @@ impl Manifest {
             .filter_map(|(name, host)| Some((name.clone(), host.instance.clone()?)))
             .collect();
         Ok(provision::Declaration::new(
-            &self.name, id, files, instances,
+            &self.name, id, accounts, tokens, instances,
         )?)
     }
 

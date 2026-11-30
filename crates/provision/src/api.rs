@@ -15,7 +15,7 @@ pub(crate) trait Api {
     /// The provider's kind of resource.
     type Kind;
 
-    /// Lists every resource the account holds of the kinds its file declares, and of `owned`,
+    /// Lists every resource the account holds of the kinds its files declare, and of `owned`,
     /// the kinds the cluster owns or has begun to create in it, each with the fields its
     /// declaration states as the provider holds them. A resource owned and not listed is gone.
     async fn read(&self, owned: &[&Self::Kind]) -> Call<Vec<Listed>>;

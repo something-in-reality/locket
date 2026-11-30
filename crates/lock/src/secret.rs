@@ -20,10 +20,16 @@ pub(crate) const SUFFIX: &str = ".secret";
 
 /// The grammar of a secret's source, as a refusal names it.
 const GRAMMAR: &str = "a sealed managed file, `<programs|settings|users>/<name>/…/home/…/<file>.secret`, \
-     or a provider account's token, `clusters/<cluster>/providers/<provider>/<account>.secret`";
+     or a provider's token, `clusters/<cluster>/providers/<provider>/token.secret`";
 
-/// The directory of a cluster's provider accounts, within the cluster's.
+/// The directory of a cluster's providers, within the cluster's.
 pub(crate) const PROVIDERS: &str = "providers";
+
+/// A provider's sealed token, within the provider's directory.
+pub(crate) const TOKEN: &str = "token.secret";
+
+/// The stem of an account's own settings file, within the account's directory.
+pub(crate) const DEFAULT: &str = "default";
 
 /// Returns the name a sealed file's destination takes: `name` less `.secret`, when `name` ends in
 /// `.secret` after at least one character.
@@ -32,13 +38,13 @@ pub(crate) fn sealed_stem(name: &str) -> Option<&str> {
 }
 
 /// A secret: the infra-relative path of a sealed file in a `home/` tree,
-/// `<programs|settings|users>/<name>/…/home/…/<file>.secret`, or of a provider account's
-/// token, `clusters/<cluster>/providers/<provider>/<account>.secret`.
+/// `<programs|settings|users>/<name>/…/home/…/<file>.secret`, or of a provider's token,
+/// `clusters/<cluster>/providers/<provider>/token.secret`.
 ///
 /// `TryFrom<&Path>` and `FromStr` parse the path: plain names joined by `/`, and either an import
 /// under one of the three roots with a `home/` tree below it, or a cluster's
-/// `providers/` directory with a provider's directory below it; and a file named with the
-/// `.secret` suffix. The file holds the secret sealed under the root with the path as associated
+/// `providers/` directory with a provider's directory and its `token.secret` below it; and a file
+/// named with the `.secret` suffix. The file holds the secret sealed under the root with the path as associated
 /// data. A host reads the first kind; `belmont apply` alone opens the second.
 ///
 /// # Examples
@@ -133,9 +139,10 @@ impl TryFrom<&Path> for Secret {
             let named = [cluster, provider]
                 .iter()
                 .all(|name| name.parse::<Name>().is_ok());
-            return match sealed_stem(file).map(str::parse::<Name>) {
-                Some(Ok(_)) if named => Ok(Secret(names.join("/"))),
-                _ => Err(refused()),
+            return if named && *file == TOKEN {
+                Ok(Secret(names.join("/")))
+            } else {
+                Err(refused())
             };
         }
         let [top, import, below @ .., file] = names.as_slice() else {
@@ -183,7 +190,7 @@ mod tests {
             "settings/base/home/.config/token.secret",
             "programs/shell/zsh/home/.netrc.secret",
             "users/_build/home/key.secret",
-            "clusters/012/providers/google/012.secret",
+            "clusters/012/providers/google/token.secret",
         ] {
             let secret: Secret = source.parse().expect(source);
             assert_eq!(secret.to_string(), source);
@@ -201,10 +208,12 @@ mod tests {
             "users/dyl/home/../home/.netrc.secret",
             "./users/dyl/home/.netrc.secret",
             "clusters/dev/root/token.secret",
-            "clusters/dev/providers/google/012.toml",
-            "clusters/dev/providers/Google/012.secret",
-            "clusters/dev/providers/google/a/012.secret",
-            "clusters/dev/accounts/google/012.secret",
+            "clusters/dev/providers/google/012.secret",
+            "clusters/dev/providers/google/token.toml",
+            "clusters/dev/providers/Google/token.secret",
+            "clusters/dev/providers/google/012/token.secret",
+            "clusters/dev/providers/token.secret",
+            "clusters/dev/accounts/google/token.secret",
         ] {
             let refusal = source.parse::<Secret>().expect_err(source);
             assert!(

@@ -129,7 +129,7 @@ impl Client {
 /// The declared accounts, each with its token opened, or why it could not be.
 #[derive(Debug)]
 pub struct Accounts {
-    clients: BTreeMap<(Provider, Name), Result<Client, String>>,
+    clients: BTreeMap<(Provider, String), Result<Client, String>>,
 }
 
 /// The answers a person gave to the plan's questions.
@@ -178,17 +178,19 @@ pub struct Passed {
 }
 
 impl Declaration {
-    /// Opens each account's token under `root`. An account whose token is missing, fails to open
-    /// or fails to read as its provider's credential is held with why, and its step fails.
+    /// Opens each account's client with its provider's token, opened under `root`. An account
+    /// whose provider's token is missing, fails to open or fails to read as its provider's
+    /// credential is held with why, and its step fails.
     #[must_use]
     pub fn open(&self, root: &Seed<Root>) -> Accounts {
         let clients = self
             .accounts
             .iter()
-            .map(|(key, account)| {
+            .map(|(key, file)| {
+                let (provider, _) = key;
                 let opened = || -> Result<Client> {
-                    let path = &account.path;
-                    let sealed = account.token.as_ref().ok_or_else(|| {
+                    let path = self.token(*provider);
+                    let sealed = self.tokens.get(provider).ok_or_else(|| {
                         Error::declared(format!(
                             "expected the token {path}, found none; seal it with `belmont secret \
                              {path}`"
@@ -210,7 +212,7 @@ impl Declaration {
                     })?;
                     let mark = self.mark.clone();
                     let bearer = || SecretString::from(text.trim().to_owned());
-                    Ok(match &account.file {
+                    Ok(match file {
                         File::Google(file) => {
                             Client::Google(google::Client::new(file, text, mark).map_err(
                                 |message| Error::Token {
@@ -223,7 +225,7 @@ impl Declaration {
                             Client::Cloudflare(cloudflare::Client::new(file, bearer(), mark))
                         }
                         File::Github(file) => Client::Github(github::Client::new(file, bearer())),
-                        File::Resend(_) => Client::Resend(resend::Client::new(bearer())),
+                        File::Resend(file) => Client::Resend(resend::Client::new(file, bearer())),
                     })
                 };
                 (key.clone(), opened().map_err(|error| error.to_string()))
