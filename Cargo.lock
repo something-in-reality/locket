@@ -413,7 +413,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "belmont-nixos"
+name = "belmont-host"
 version = "0.61.0"
 dependencies = [
  "anyhow",

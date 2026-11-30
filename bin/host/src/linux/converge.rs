@@ -10,7 +10,7 @@
 //! an unconfirmed trial of the system it runs once a new fold of the log resolves, and appends the
 //! `Status` of the system the host runs once that system is committed. While a switch's unit runs
 //! it waits for it. It then reads `Deploys::switch` for the system the host has committed: when
-//! that names a system, it installs the system's closure, starts `belmont-nixos switch` as the
+//! that names a system, it installs the system's closure, starts `belmont-host switch` as the
 //! transient unit `belmont-switch.service`, and records the trial the unit waits for.
 
 use std::convert::Infallible;
@@ -461,7 +461,7 @@ fn reads_previous(toplevel: &Path) -> Result<bool> {
     Ok(!states.with_context(|| format!("reading {}", stated.display()))?)
 }
 
-/// Starts `belmont-nixos switch <system>` as the transient unit with `systemd_run`, as
+/// Starts `belmont-host switch <system>` as the transient unit with `systemd_run`, as
 /// `nixos-rebuild` starts `switch-to-configuration`, with this unit's `PATH` and state directory.
 /// systemd holds one unit of the name, so a switch under way refuses the next.
 async fn start(systemd_run: &Path, system: &System) -> Result<()> {

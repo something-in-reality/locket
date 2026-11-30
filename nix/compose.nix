@@ -11,7 +11,7 @@
 # managed files become tmpfiles rules; its emulated systems run under binfmt; and its `process`
 # table is services.belmont's, what the host's process reads: the process's users become normal
 # users, and its files, each a secret, become tmpfiles rules too. Every closure holds the
-# belmont-nixos of the belmont that evaluated it.
+# belmont-host of the belmont that evaluated it.
 #
 # A darwin host's nix-darwin pin is the nix-darwin that evaluates it, as nix-darwin's flake calls
 # its eval-config.nix; its users are accounts of the Mac with their homes below /Users; and its

@@ -1,4 +1,4 @@
-//! [`Switch`]: `belmont-nixos switch <system>`, the switch converge starts as a transient systemd
+//! [`Switch`]: `belmont-host switch <system>`, the switch converge starts as a transient systemd
 //! unit, so it outlives the restart of the process the activation may cause.
 //!
 //! A switch tries, then commits, and each step it takes rests on a record it read: the

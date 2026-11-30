@@ -93,7 +93,7 @@
             passthru = { inherit tests; };
           }
         );
-        belmont-nixos = binary "belmont-nixos" { };
+        belmont-host = binary "belmont-host" { };
       }
       // lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
         shpool = pkgs.callPackage ./nixos/shpool.nix { };
@@ -108,7 +108,7 @@
       };
 
       checks = {
-        inherit (config.packages) belmont belmont-nixos;
+        inherit (config.packages) belmont belmont-host;
         clippy = craneLib.cargoClippy (
           args
           // {

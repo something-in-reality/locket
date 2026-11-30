@@ -1,6 +1,6 @@
-//! belmont-nixos: a NixOS host's one belmont process.
+//! belmont-host: a NixOS host's one belmont process.
 //!
-//! `belmont-nixos serve` binds the host's one endpoint and serves its protocols on
+//! `belmont-host serve` binds the host's one endpoint and serves its protocols on
 //! one router: admission, whose `protocol::admission::Admission` is also the endpoint's hook;
 //! exec; and the log and the blob store on the hosts whose roles name them. It runs its tasks in
 //! one set: the journal's forwarder and converge on every host, the task that keeps the blob
@@ -23,6 +23,6 @@ fn main() -> anyhow::Result<()> {
 
 #[cfg(not(target_os = "linux"))]
 fn main() -> std::process::ExitCode {
-    eprintln!("belmont-nixos runs on Linux, as a NixOS host's process");
+    eprintln!("belmont-host runs on Linux, as a NixOS host's process");
     std::process::ExitCode::FAILURE
 }

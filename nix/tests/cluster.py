@@ -415,7 +415,7 @@ def observe_fetches() -> None:
     process = pid()
     events = (
         "info,noq_proto=error,iroh::protocol=error,object=debug,"
-        "iroh_util::connection_pool=debug,belmont_nixos::linux::blobs=debug"
+        "iroh_util::connection_pool=debug,belmont_host::linux::blobs=debug"
     )
     drop_in = (
         "export PATH=/run/current-system/sw/bin; mkdir -p /run/systemd/system/belmont.service.d"
@@ -501,7 +501,7 @@ def second_host() -> None:
     for guest in ["a", "b"]:
         count = "ls /proc/$(systemctl show --property=MainPID --value belmont)/fd | wc -l"
         descriptors = remote(f"root@{guest}", f"sh -c {shlex.quote(count)}").strip()
-        deployer.log(f"{guest}'s belmont-nixos holds {descriptors} file descriptors")
+        deployer.log(f"{guest}'s belmont-host holds {descriptors} file descriptors")
     ends = [f"={address('a')} ", f"={address('b')} "]
 
     def direct() -> bool:

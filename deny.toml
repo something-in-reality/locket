@@ -7,7 +7,7 @@
 # `log` alone, and only `lock` and `belmont` depend on it. `object` and `exec` depend on no crate
 # of the workspace, so neither is named among another crate's dependents, and `object`'s one
 # dependent below the binaries is `closure`, which only the binaries depend on: `protocol` links
-# no blob store. `belmont-nixos` is absent from `lock`'s and `build`'s: a running host reads no
+# no blob store. `belmont-host` is absent from `lock`'s and `build`'s: a running host reads no
 # declaration. A crate whose tests enable a feature of its own names itself.
 #
 # `nix` and `log` carry a version requirement, `name:requirement`, which the workspace's crate
@@ -18,14 +18,14 @@ all-features = true
 [bans]
 multiple-versions = "allow"
 deny = [
-  { crate = "identity", wrappers = ["log", "protocol", "provision", "closure", "lock", "build", "belmont", "belmont-nixos"] },
-  { crate = "nix:>=0.54", wrappers = ["protocol", "closure", "lock", "build", "belmont", "belmont-nixos"] },
-  { crate = "log:>=0.54", wrappers = ["log", "protocol", "provision", "belmont", "belmont-nixos"] },
-  { crate = "object", wrappers = ["closure", "belmont", "belmont-nixos"] },
-  { crate = "protocol", wrappers = ["closure", "lock", "build", "belmont", "belmont-nixos"] },
-  { crate = "closure", wrappers = ["belmont", "belmont-nixos"] },
+  { crate = "identity", wrappers = ["log", "protocol", "provision", "closure", "lock", "build", "belmont", "belmont-host"] },
+  { crate = "nix:>=0.54", wrappers = ["protocol", "closure", "lock", "build", "belmont", "belmont-host"] },
+  { crate = "log:>=0.54", wrappers = ["log", "protocol", "provision", "belmont", "belmont-host"] },
+  { crate = "object", wrappers = ["closure", "belmont", "belmont-host"] },
+  { crate = "protocol", wrappers = ["closure", "lock", "build", "belmont", "belmont-host"] },
+  { crate = "closure", wrappers = ["belmont", "belmont-host"] },
   { crate = "provision", wrappers = ["lock", "belmont"] },
   { crate = "lock", wrappers = ["build", "belmont"] },
   { crate = "build", wrappers = ["belmont"] },
-  { crate = "exec", wrappers = ["exec", "belmont", "belmont-nixos"] },
+  { crate = "exec", wrappers = ["exec", "belmont", "belmont-host"] },
 ]

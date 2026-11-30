@@ -198,7 +198,7 @@ users        = ["dyl"]
   unchanged directory by one belmont give the same systems.
 - The belmont pin is separate: `apply` sets it to the commit of the `belmont` that runs, fetched
   from where `[cluster] belmont` names; `--update` leaves it alone and refuses it as a name. The
-  `belmont-nixos` every system carries is therefore built from the belmont that parsed, resolved and
+  `belmont-host` every system carries is therefore built from the belmont that parsed, resolved and
   evaluated its declaration, and a cluster moves to a newer belmont when a newer `belmont` applies
   it. A `belmont` built from a tree without a commit pins its source's store path. `belmont build`
   refuses when its own pin is not the lock's.
@@ -305,7 +305,7 @@ users        = ["dyl"]
 - The `process` table is `protocol::process::Process`, what the host's process acts on: the
   users exec runs as, the managed files that hold a secret, and the roles the host holds. Rust
   writes it, the host's module writes the table as it is into the closure as the process's
-  `--config`, and the process reads it as the same type, so `belmont-nixos` links neither `lock`
+  `--config`, and the process reads it as the same type, so `belmont-host` links neither `lock`
   nor `build`. A change to a host's modules therefore leaves the process running. Nothing in a
   closure names the rest of the cluster: the topology reaches a host through the log, so adding
   a host rebuilds no other.
@@ -574,7 +574,7 @@ pub struct Record<T> {
 
 ## The host process
 
-- `belmont-nixos` is each NixOS host's one process. `belmont-nixos serve` reads its
+- `belmont-host` is each NixOS host's one process. `belmont-host serve` reads its
   configuration from `--config`, the paths it shares with the host's modules from `--secrets`
   and `--sessions`, and its credential from systemd, binds the host's endpoint,
   serves its protocols on one `iroh::protocol::Router`, and runs its tasks in one set. Each is
@@ -852,7 +852,7 @@ crates/lock/         the declaration, the tree walk, resolutions, secrets; `darw
 crates/build/        Cluster, the host's configuration, evaluation, images and disks; `darwin`
 crates/exec/         the exec protocol, its client, and `server`: commands and sessions
 bin/cli/             belmont
-bin/host/nixos/      belmont-nixos
+bin/host/            belmont-host
 nix/                 the workspace's flake module, lib.compose, the NixOS modules, the cluster test
 tests/cluster/       the cluster test's infra directory and its hosts' configurations
 ```
@@ -861,19 +861,19 @@ tests/cluster/       the cluster test's infra directory and its hosts' configura
   and `provision`, then `closure` and `lock`, then `build`, then `belmont`. `object` and `exec`
   depend on no crate of the workspace. `object` knows no nix and `nix` knows no iroh: `closure`
   is where the two meet, above `protocol`, whose records name a closure by a hash of its own,
-  and outside `build`, which `belmont-nixos` leaves out. Only the binaries depend on `closure`,
+  and outside `build`, which `belmont-host` leaves out. Only the binaries depend on `closure`,
   and only `closure` and the binaries on `object`, so removing the blob store changes no record.
-  `provision` depends on `identity` and `log` alone. `exec` and `belmont-nixos` depend on
+  `provision` depends on `identity` and `log` alone. `exec` and `belmont-host` depend on
   neither `lock` nor `build`.
 - An external tool has one owner. In what a host or `belmont` runs, only `nix` spawns a program
   of nix's or opens its daemon's socket, only `identity` touches a seed and seals, only
-  `provision` speaks to a provider's API, and only `belmont-nixos` speaks to systemd: its
+  `provision` speaks to a provider's API, and only `belmont-host` speaks to systemd: its
   credentials directory and state directory, `sd_notify`, `systemctl`, `systemd-run` and
   `journalctl`. `exec` spawns the programs a request runs. Tests of `belmont` and
-  `belmont-nixos` still prepare fixtures with `nix-instantiate`, `nix-store`, `nix-env` and
+  `belmont-host` still prepare fixtures with `nix-instantiate`, `nix-store`, `nix-env` and
   `nix`, each call expected by name.
 - The flake has one module, which builds the workspace with crane: the packages `belmont` and
-  `belmont-nixos`, the checks, the dev shell and the formatter. No crate holds nix.
+  `belmont-host`, the checks, the dev shell and the formatter. No crate holds nix.
 
 ## Conventions
 
@@ -985,7 +985,7 @@ tests/cluster/       the cluster test's infra directory and its hosts' configura
      is defined outside `protocol`, and `protocol`'s
      `topic_the_declaration_states_is_written_through_a_hosts_log`.
   2. *Dependencies point one way*: `deny.toml`'s order, which `cargo deny check bans` holds.
-  3. *A running host reads no declaration*: `deny.toml`, under which `belmont-nixos` links
+  3. *A running host reads no declaration*: `deny.toml`, under which `belmont-host` links
      neither `lock` nor `build`.
   4. *An external tool has one owner*: the spawn lint, `disallowed-methods` in `clippy.toml`,
      and the clippy check's test that each crate's `clippy.toml` restates the root's rules.
