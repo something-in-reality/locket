@@ -734,12 +734,13 @@ pub struct Record<T> {
   process exits when a task fails, and systemd restarts it, without a limit and without a reboot:
   the check runs once a boot, so the reboot is for a boot that fails. The unit's open-file limit is
   systemd's hard limit, which a blob store installing a closure of thousands of paths needs.
-- The daemon is the module `daemon` of the `belmont` binary, built on Linux alone, and names
-  neither `lock` nor `build`. `serve`, converge, the trial, the builder, the blob store's tags and
-  the secrets are one code path, and the module holds what binds it to systemd: the credential
-  and state directory systemd hands the unit, the journal as its subscriber and its diagnostics,
-  `sd_notify`, NixOS's links, and the switch's transient unit. The switch is the hidden
-  subcommand `belmont switch`.
+- The daemon is the crate `daemon`, built on Linux alone, whose `Command` the `belmont` binary
+  dispatches to; it depends on neither `lock`, `build` nor `provision`. Its modules are `serve`,
+  which binds the endpoint and spawns the tasks; `systemd`, what binds the process to systemd:
+  the credential and state directory systemd hands the unit, the journal as its subscriber and
+  its diagnostics, `sd_notify`, NixOS's links, and the switch's transient unit; `tasks`:
+  converge, the builder and the blob store's tags, with their backoff; and what they share: the
+  installer, the trial and the secrets. The switch is the hidden subcommand `belmont switch`.
 - A host stores what it derives. Each path its process writes, or has written for it, is a
   function of the log, of the host's closure or of what the host runs, but for two:
 
@@ -1052,19 +1053,20 @@ crates/closure/      a nix closure in the blob store, added from and installed i
 crates/lock/         the declaration, the tree walk, cluster.lock, secrets and provider tokens; no process
 crates/build/        the cluster's flake, Cluster, the builder choice, the host's configuration, evaluation, images and disks
 crates/exec/         OpenSSH over iroh: the keys a host's seed derives, sshd per stream, ssh's configuration and proxy
-bin/belmont/         belmont, the one program: the verbs, `apply`: its plan, its answers (`apply/answers`) and publish, `darwin`: `Mac`, the Mac a verb runs on as its darwin host, `bootstrap` and `linux_builder`: what `apply` brings up on a Mac, and `daemon`: each NixOS host's process
+crates/daemon/       each NixOS host's process, `belmont daemon`, and its switch; Linux alone
+bin/belmont/         belmont, the one program: the verbs, `apply`: its plan, its answers (`apply/answers`) and publish, `darwin`: `Mac`, the Mac a verb runs on as its darwin host, `bootstrap` and `linux_builder`: what `apply` brings up on a Mac, and the dispatch to `daemon`
 nix/                 the workspace's flake module, lib.compose, the NixOS module, the darwin guests, the cluster test
 tests/cluster/       the cluster test's infra directory and its hosts' configurations
 ```
 
 - Dependencies point one way: `identity`, then `nix`, then `log` and `object`, then `protocol`
-  and `provision`, then `closure` and `lock`, then `build`, then `belmont`. `object` depends on
+  and `provision`, then `closure` and `lock`, then `build` and `daemon`, then `belmont`. `object` depends on
   no crate of the workspace, and `exec` on `identity` alone. `object` knows no nix and `nix`
   knows no iroh: `closure` is where the two meet, above `protocol`, whose records name a closure by a hash of its own,
-  and outside `build`, which the daemon leaves out. Only the binary depends on `closure`, and
-  only `closure` and the binary on `object`, so removing the blob store changes no record.
-  `provision` depends on `identity` and `log` alone. `exec` depends on neither `lock` nor
-  `build`, and the binary's `daemon` module names neither.
+  and outside `build`, which the daemon leaves out. Only `daemon` and the binary depend on
+  `closure`, and only `closure`, `daemon` and the binary on `object`, so removing the blob store
+  changes no record. `provision` depends on `identity` and `log` alone. Neither `exec` nor
+  `daemon` depends on `lock`, `build` or `provision`.
 - An external tool has one owner. In what a host or `belmont` runs, only `nix` spawns a program
   of nix's or opens its daemon's socket, only `identity` touches a seed and seals, only
   `provision` speaks to a provider's API, and only the daemon speaks to systemd: its
@@ -1111,8 +1113,8 @@ tests/cluster/       the cluster test's infra directory and its hosts' configura
 - **Boundaries.** Two checks of `nix flake check` hold the code map. `cargo deny check bans`
   reads `deny.toml`, which names for each crate of the workspace the crates that depend on it,
   and fails on any other edge: dependencies point one way, `object` depends on no crate of the
-  workspace, and `exec` on `identity` alone. The same check holds the binary's `daemon` module
-  to naming neither `lock` nor `build`, so a running host reads no declaration. clippy's
+  workspace, `exec` on `identity` alone, and `daemon` on neither `lock`, `build` nor
+  `provision`, so a running host reads no declaration. clippy's
   `disallowed-methods`, in `clippy.toml`, refuses `Command::new` wherever no expectation
   stands: each allowed call carries `#[expect(clippy::disallowed_methods)]` with its reason on
   its own statement, and `clippy.toml` names the owners. An external tool has one owner. clippy
@@ -1181,8 +1183,8 @@ tests/cluster/       the cluster test's infra directory and its hosts' configura
      is defined outside `protocol`, and `protocol`'s
      `topic_the_declaration_states_is_written_through_a_hosts_log`.
   2. *Dependencies point one way*: `deny.toml`'s order, which `cargo deny check bans` holds.
-  3. *A running host reads no declaration*: the deny check, which holds the binary's `daemon`
-     module to naming neither `lock` nor `build`.
+  3. *A running host reads no declaration*: the deny check, which holds the crate `daemon` to
+     depending on neither `lock`, `build` nor `provision`.
   4. *An external tool has one owner*: the spawn lint, `disallowed-methods` in `clippy.toml`,
      and the clippy check's test that each crate's `clippy.toml` restates the root's rules.
   5. *One way to do each thing*: no check counts routes. The export gate and the compile-fail
@@ -1210,7 +1212,8 @@ tests/cluster/       the cluster test's infra directory and its hosts' configura
   12. *Failures are records*: the tests "Checks" names above, and the cluster test's end
       assertion, `quiet`, which holds `b` to name its log away and answering again.
   13. *A part can be deleted*: `deny.toml` holds it for `object`, which depends on no crate of
-      the workspace, and `exec`, which depends on `identity` alone and only the binary on it.
+      the workspace, and `exec`, which depends on `identity` alone and only `daemon` and the
+      binary on it.
       Nothing holds it for the builder, whose `Deploy` record and decisions are in `protocol` and whose result converge reads.
   14. *The system fits on one page*: the code map above, read on change.
 

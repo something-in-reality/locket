@@ -26,12 +26,12 @@ use tokio::signal::unix::Signal;
 use tokio::sync::watch;
 use tracing::{info, warn};
 
-use crate::daemon::Paths;
-use crate::daemon::backoff::Backoff;
-use crate::daemon::install::{self, Installer};
-use crate::daemon::serve::{daemon, folded};
-use crate::daemon::switch::Launcher;
-use crate::daemon::trial::{self, POLL, Phase, Trial};
+use super::backoff::Backoff;
+use super::{daemon, folded};
+use crate::install::{self, Installer};
+use crate::systemd::Paths;
+use crate::systemd::switch::Launcher;
+use crate::trial::{self, POLL, Phase, Trial};
 
 /// The converge task: this host, the paths it reads the host from, the switch's launcher, the
 /// state directory that records a switch's trial, its writer of `Status`, how it installs a

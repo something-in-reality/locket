@@ -32,6 +32,7 @@ all = { level = "warn", priority = -1 }
 [workspace.dependencies]
 build = { path = "crates/build" }
 closure = { path = "crates/closure" }
+daemon = { path = "crates/daemon" }
 exec = { path = "crates/exec" }
 identity = { path = "crates/identity" }
 lock = { path = "crates/lock" }

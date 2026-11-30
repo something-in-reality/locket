@@ -8,9 +8,9 @@
 #   crates/nix                           `nix`, `nix daemon --stdio` and `nix-env`: every program
 #                                        of nix's
 #   crates/exec                          OpenSSH's `sshd` and `ssh`, from belmont's closure
-#   bin/belmont/src/daemon/switch.rs     `sync`, `switch-to-configuration`, `systemctl`, and
+#   crates/daemon/src/systemd/switch.rs  `sync`, `switch-to-configuration`, `systemctl`, and
 #                                        `systemd-run`, which starts the switch
-#   bin/belmont/src/daemon/journal.rs    `journalctl`
+#   crates/daemon/src/systemd/journal.rs `journalctl`
 #   bin/belmont/src/darwin.rs            `sudo`, which sets a Mac's system profile and runs its
 #                                        system's `activate`
 #   bin/belmont/src/linux_builder.rs     nixpkgs' `run-nixos-vm`, which runs the Linux builder of
