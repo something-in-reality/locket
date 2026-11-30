@@ -5,7 +5,6 @@ pub type Result<T, E = Error> = std::result::Result<T, E>;
 
 /// What `exec` refuses.
 #[derive(Debug, thiserror::Error)]
-#[non_exhaustive]
 pub enum Error {
     /// Writing a file, or relaying a stream, failed.
     #[error("writing sshd's or ssh's files, or relaying the stream")]

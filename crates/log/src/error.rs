@@ -10,7 +10,6 @@ pub type Result<T, E = Error> = std::result::Result<T, E>;
 
 /// What `log` refuses.
 #[derive(Debug, thiserror::Error)]
-#[non_exhaustive]
 pub enum Error {
     /// The log refused an append or a subscription: an author outside a topic's writers, or a
     /// topic's name outside the log's bounds.
