@@ -52,15 +52,16 @@
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 
-mod api;
 pub mod cloudflare;
 mod declaration;
 mod error;
 pub mod github;
 pub mod google;
 mod http;
+mod kind;
 mod pass;
 mod plan;
+mod provider;
 mod record;
 pub mod resend;
 
