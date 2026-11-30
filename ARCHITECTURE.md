@@ -440,10 +440,11 @@ users      = ["dyl"]
   present skips all of it, and a dry run takes none of it.
 - When nix on the Mac builds nothing for the guests' platform (`nix::Config`: its `system`,
   `extra-platforms` and the machines of `builders`), the images build on a Linux builder
-  (`linux_builder`): nixpkgs' `darwin.linux-builder` of the cluster's nixpkgs, 6 GiB and 6 cores,
-  run under QEMU as the user, its disk, key and runner in `~/Library/Caches/belmont/linux-builder`.
-  The guest admits the ed25519 key the root seed derives (`Seed::ssh_builder_key`), written to
-  that directory at each start, through the profile's `keys` share, a store path; nix
+  (`linux_builder`): nixpkgs' `darwin.linux-builder` of the cluster's nixpkgs, 6 GiB, 6 cores
+  and a 40 GiB disk, run under QEMU as the user, its disk, key and runner in
+  `~/Library/Caches/belmont/linux-builder`. The guest admits the ed25519 key the root seed
+  derives (`Seed::ssh_builder_key`), written to that directory at each start, through the
+  profile's `keys` share, a store path; nix
   trusts the profile's fixed host key, stated in the machines entry. The builds go over a
   daemon connection whose `builders` setting names that entry (`Daemon::set_options`, the
   worker protocol's `SetOptions`, which a trusted user's `--builders` sends), so nix's

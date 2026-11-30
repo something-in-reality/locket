@@ -85,10 +85,11 @@ pub(crate) async fn guests(
         None
     } else {
         eprintln!(
-            "nix on this Mac builds no {platform}; starting a Linux builder, {} MiB and {} cores, \
-             from ~/{}",
+            "nix on this Mac builds no {platform}; starting a Linux builder, {} MiB, {} cores and a \
+             {} MiB disk, from ~/{}",
             linux_builder::MEMORY,
             linux_builder::CORES,
+            linux_builder::DISK,
             linux_builder::DIRECTORY
         );
         Some(LinuxBuilder::start(composition, root, mac.platform(), daemon).await?)

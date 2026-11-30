@@ -1,11 +1,11 @@
 //! [`LinuxBuilder`]: a Linux nix builder on a Mac, for the builds that bring up its guests.
 //!
-//! It is nixpkgs' `darwin.linux-builder` from the cluster's nixpkgs, sized by [`MEMORY`] and
-//! [`CORES`], run under QEMU as the user belmont runs as, headless. Its disk, which holds its
-//! store, its key and its runner live in [`DIRECTORY`] under the user's home, so a bring-up that
-//! failed starts again with the store it had. The guest admits the key the root seed derives
-//! ([`Seed::ssh_builder_key`]), written to that directory at each start, where the local nix daemon
-//! reads it; nix trusts the guest's host key, the one nixpkgs ships with the
+//! It is nixpkgs' `darwin.linux-builder` from the cluster's nixpkgs, sized by [`MEMORY`],
+//! [`CORES`] and [`DISK`], run under QEMU as the user belmont runs as, headless. Its disk, which
+//! holds its store, its key and its runner live in [`DIRECTORY`] under the user's home, so a
+//! bring-up that failed starts again with the store it had. The guest admits the key the root seed
+//! derives ([`Seed::ssh_builder_key`]), written to that directory at each start, where the local
+//! nix daemon reads it; nix trusts the guest's host key, the one nixpkgs ships with the
 //! profile, which the machines entry states. A connection to the daemon from
 //! [`LinuxBuilder::daemon`] names the guest in its `builders` setting, so its builds for Linux run
 //! there and nothing in nix's configuration changes. [`LinuxBuilder::stop`] stops QEMU by its
@@ -43,6 +43,11 @@ pub(crate) const MEMORY: u32 = 6144;
 /// The guest's cores, and the builds nix runs on it at once.
 pub(crate) const CORES: u32 = 6;
 
+/// The guest's disk in MiB, which holds its store: an image build peaks near four times the
+/// closure it writes, and a retry starts with the store the failed bring-up left. Below nix's
+/// `min-free` the guest's garbage collector deletes the inputs of the build that runs.
+pub(crate) const DISK: u32 = 40960;
+
 /// The port on the Mac's loopback QEMU forwards to the guest's sshd: the profile's default.
 const PORT: u16 = 31022;
 
@@ -67,7 +72,7 @@ const CONSOLE_LINES: usize = 20;
 /// The builder of the cluster's nixpkgs for `system`, the Mac's: a directory holding
 /// `run-nixos-vm`, QEMU's runner of the guest; `host-key`, the guest's public host key in base64,
 /// as a machines entry states it; and `system-features`, the guest's, separated by commas.
-const EXPRESSION: &str = r#"{ cluster, system, memory, cores, port }:
+const EXPRESSION: &str = r#"{ cluster, system, memory, cores, disk, port }:
 let
   pkgs = (builtins.getFlake cluster).inputs.nixpkgs.legacyPackages.${system};
   inherit (pkgs) lib;
@@ -76,6 +81,7 @@ let
       modules = [
         {
           virtualisation.darwin-builder.memorySize = lib.toInt memory;
+          virtualisation.darwin-builder.diskSize = lib.toInt disk;
           virtualisation.darwin-builder.hostPort = lib.toInt port;
           virtualisation.cores = lib.toInt cores;
         }
@@ -150,6 +156,7 @@ impl LinuxBuilder {
             .argstr("system", platform)
             .argstr("memory", MEMORY)
             .argstr("cores", CORES)
+            .argstr("disk", DISK)
             .argstr("port", PORT)
             .evaluate::<Runner>("builder")
             .await
