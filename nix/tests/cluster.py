@@ -415,7 +415,7 @@ def observe_fetches() -> None:
     process = pid()
     events = (
         "info,noq_proto=error,iroh::protocol=error,object=debug,"
-        "iroh_util::connection_pool=debug,belmont_host::linux::blobs=debug"
+        "iroh_util::connection_pool=debug,belmont_host::blobs=debug"
     )
     drop_in = (
         "export PATH=/run/current-system/sw/bin; mkdir -p /run/systemd/system/belmont.service.d"
