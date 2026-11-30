@@ -70,7 +70,7 @@ enum Command {
     Apply {
         /// Lock the named inputs of the cluster's flake again, as `nixpkgs` or a fragment's input;
         /// alone, every input
-        #[arg(long, value_name = "name", num_args = 0.., value_parser = input)]
+        #[arg(long, value_name = "name", num_args = 0..)]
         update: Option<Vec<InputName>>,
         /// Print the plan, and append nothing
         #[arg(long)]
@@ -130,12 +130,6 @@ enum Command {
     },
     #[command(flatten)]
     Daemon(daemon::Command),
-}
-
-/// Parses the name of an input `--update` locks again.
-fn input(text: &str) -> Result<InputName, String> {
-    text.parse()
-        .map_err(|error: ::build::Error| error.to_string())
 }
 
 /// What `belmont seed` does.

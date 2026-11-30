@@ -96,7 +96,7 @@ impl Settings {
     /// one: only `belmont seed new` writes a seed.
     pub(crate) fn root(&self) -> Result<Seed<Root>> {
         let path = self.seed()?;
-        Seed::<Root>::load(&path).map_err(|error| match error {
+        Seed::<Root>::read(&path).map_err(|error| match error {
             identity::Error::Io(error) if error.kind() == io::ErrorKind::NotFound => anyhow!(
                 "no root seed at {}; create one with `belmont seed new`",
                 path.display()

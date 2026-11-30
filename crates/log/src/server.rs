@@ -14,6 +14,7 @@ use iroh::endpoint::Connection;
 use iroh::protocol::{AcceptError, ProtocolHandler};
 use irpc::WithChannels;
 use tokio::sync::mpsc;
+use tokio::task::JoinSet;
 use tracing::{debug, warn};
 
 use crate::MAX_TOPIC;
@@ -264,15 +265,18 @@ fn refusal(topic: &str) -> Option<String> {
 
 impl ProtocolHandler for Server {
     /// Answers each request on `connection`, each on a task of its own, as the endpoint at its
-    /// other end, until the connection ends. A connection its peer left without closing, as
-    /// when the peer's process is killed or its machine sleeps, ends as a closed one does; a
-    /// request that fails to read on an open connection is logged and ends it.
+    /// other end, until the connection ends, which aborts the requests it left unanswered. A
+    /// connection its peer left without closing, as when the peer's process is killed or its
+    /// machine sleeps, ends as a closed one does; a request that fails to read on an open
+    /// connection is logged and ends it.
     async fn accept(&self, connection: Connection) -> Result<(), AcceptError> {
         let author = connection.remote_id();
         debug!(%author, "accepted a connection");
+        let mut handlers = JoinSet::new();
         loop {
+            while handlers.try_join_next().is_some() {}
             match irpc::rpc::read_request::<Protocol>(&connection).await {
-                Ok(Some(message)) => drop(tokio::spawn(self.clone().handle(author, message))),
+                Ok(Some(message)) => drop(handlers.spawn(self.clone().handle(author, message))),
                 Ok(None) => return Ok(()),
                 Err(error) if connection.close_reason().is_some() => {
                     debug!(%author, %error, "the connection ended");

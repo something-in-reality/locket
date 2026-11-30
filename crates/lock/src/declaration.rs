@@ -36,7 +36,7 @@ use crate::tree::{self, Imports};
 /// use identity::{Root, Seed};
 /// use lock::Declaration;
 ///
-/// let root = Seed::<Root>::load("root.seed")?;
+/// let root = Seed::<Root>::read("root.seed")?;
 /// let declaration = Declaration::open("infra/clusters/dev", &root)?;
 /// for host in declaration.hosts() {
 ///     println!("{} ({}): {} files", host.name(), host.platform(), host.files().len());
@@ -130,7 +130,7 @@ impl Declaration {
         &self.name
     }
 
-    /// Returns the cluster's id. Public for `tests/lock.rs`, which holds it to the root seed.
+    /// Returns the cluster's id.
     #[must_use]
     pub fn id(&self) -> Id<identity::Cluster> {
         self.id

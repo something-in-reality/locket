@@ -142,7 +142,7 @@ impl Tags {
                         self.reach
                     ));
                     if !std::mem::replace(logged, true) {
-                        warn!(error = format!("{error:#}"), "fetching a tagged closure");
+                        warn!(error = %format_args!("{error:#}"), "fetching a tagged closure");
                     }
                     failed = Some(error);
                     continue;
@@ -152,7 +152,7 @@ impl Tags {
                 }
                 Err(_) => anyhow::anyhow!("fetching closure {closure} outlasted {FETCH:?}"),
             };
-            warn!(error = format!("{error:#}"), "fetching a tagged closure");
+            warn!(error = %format_args!("{error:#}"), "fetching a tagged closure");
             failed = Some(error);
         }
         match (failed, waiting) {

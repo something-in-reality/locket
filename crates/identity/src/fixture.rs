@@ -11,12 +11,12 @@ pub(crate) const ROOT: &str = "000102030405060708090a0b0c0d0e0f10111213141516171
 /// The DNS label grammar as a proptest regex.
 pub(crate) const LABEL: &str = "[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?";
 
-/// Returns the known-answer root seed, read from a file through [`Seed::load`].
+/// Returns the known-answer root seed, read from a file through [`Seed::read`].
 pub(crate) fn known_root() -> Seed<Root> {
     let dir = tempfile::tempdir().expect("a temporary directory");
     let path = dir.path().join("root.seed");
     std::fs::write(&path, format!("{ROOT}\n")).expect("writing the root seed file");
-    Seed::load(&path).expect("the known-answer root seed")
+    Seed::read(&path).expect("the known-answer root seed")
 }
 
 /// Returns the seed of `bytes` at level `L`.

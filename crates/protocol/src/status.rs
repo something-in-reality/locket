@@ -18,8 +18,7 @@ pub struct Status {
     pub system: System,
     /// Whether the switch succeeded, or why it failed.
     pub result: Result<(), String>,
-    /// The version of the belmont the host runs. Public for `tests/golden.rs`, which encodes a
-    /// status at a fixed version.
+    /// The version of the belmont the host runs.
     pub belmont: Version,
 }
 

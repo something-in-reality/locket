@@ -24,9 +24,7 @@ pub(crate) type Fields<V> = BTreeMap<String, V>;
 pub struct Listed {
     /// Its kind and name.
     pub kind: Kind,
-    /// The provider's id of it, unique among the listed resources of its kind. `Listed`'s fields
-    /// are public for `tests/plan.rs`, which states what a provider holds as a provider's listing
-    /// answers it.
+    /// The provider's id of it, unique among the listed resources of its kind.
     pub id: String,
     /// The fields the declaration states, and those the provider assigns, as held.
     pub fields: Fields<Json>,

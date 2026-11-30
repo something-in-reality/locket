@@ -44,7 +44,7 @@ fn known_root() -> Seed<Root> {
     let dir = tempfile::tempdir().expect("a directory");
     let path = dir.path().join("root.seed");
     fs::write(&path, ROOT).expect("the root seed file");
-    Seed::load(&path).expect("the known-answer root")
+    Seed::read(&path).expect("the known-answer root")
 }
 
 // A refusal and its causes, as `tracing` renders one.

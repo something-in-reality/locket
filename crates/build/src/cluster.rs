@@ -185,7 +185,7 @@ pub(crate) mod tests {
         let path = dir.path().join("root.seed");
         let hex: String = (0u8..32).map(|byte| format!("{byte:02x}")).collect();
         fs::write(&path, hex).expect("the root seed file");
-        Seed::load(&path).expect("the known-answer root")
+        Seed::read(&path).expect("the known-answer root")
     }
 
     /// Copies the directory `from` into `to`.

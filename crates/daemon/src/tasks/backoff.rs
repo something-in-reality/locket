@@ -59,7 +59,7 @@ impl Backoff {
                     let wait = self.0.next().expect("the backoff has no limit");
                     warn!(
                         task,
-                        error = format!("{error:#}"),
+                        error = %format_args!("{error:#}"),
                         ?wait,
                         "the reconcile failed"
                     );

@@ -29,14 +29,11 @@ tokio = { workspace = true, features = ["macros", "rt", "sync", "time"] }
 tracing.workspace = true
 
 [dev-dependencies]
+# The integration test serves the log in process, and the compile-fail programs name its server.
+log = { path = ".", features = ["server"] }
 tempfile.workspace = true
 trybuild.workspace = true
 # The tests of the client's bound pause the clock.
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "test-util"] }
 # The events appends emit, counted.
 tracing-subscriber.workspace = true
-
-# The integration test serves the log in process.
-[[test]]
-name = "log"
-required-features = ["server"]

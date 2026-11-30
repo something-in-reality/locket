@@ -152,7 +152,7 @@ fn clusters() -> (Seed<Cluster>, Seed<Cluster>) {
     let dir = tempfile::tempdir().expect("a directory");
     let path = dir.path().join("root.seed");
     std::fs::write(&path, "07".repeat(32)).expect("the root seed");
-    let root = Seed::<Root>::load(&path).expect("the root");
+    let root = Seed::<Root>::read(&path).expect("the root");
     (
         root.child(&"dev".parse().expect("a name")),
         root.child(&"prod".parse().expect("a name")),

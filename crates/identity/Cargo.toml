@@ -22,6 +22,8 @@ hex.workspace = true
 iroh-base.workspace = true
 postcard.workspace = true
 serde.workspace = true
+# `Name` and `UserName` through their `Display` and `FromStr`.
+serde_with.workspace = true
 # The temporary file a file is written in before it is renamed to its path.
 tempfile.workspace = true
 thiserror.workspace = true

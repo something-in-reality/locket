@@ -17,11 +17,10 @@ use crate::store_path::StorePath;
 pub struct PathInfo {
     /// The path.
     pub store_path: StorePath,
-    /// The SHA-256 hash of its NAR. Public for `tests/daemon.rs`.
+    /// The SHA-256 hash of its NAR.
     pub nar_hash: NarHash,
-    /// The length of its NAR, in bytes. Public for `tests/daemon.rs`.
+    /// The length of its NAR, in bytes.
     pub nar_size: u64,
-    /// The paths it refers to, itself among them when it refers to itself. Public for
-    /// `tests/daemon.rs`.
+    /// The paths it refers to, itself among them when it refers to itself.
     pub references: BTreeSet<StorePath>,
 }

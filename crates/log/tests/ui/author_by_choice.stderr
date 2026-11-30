@@ -7,7 +7,7 @@ error[E0308]: mismatched types
   |            arguments to this method are incorrect
   |
 note: method defined here
- --> src/server/mod.rs
+ --> src/server.rs
   |
   |     pub fn client(&self, endpoint: &Endpoint) -> Log {
   |            ^^^^^^

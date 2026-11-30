@@ -118,7 +118,6 @@ impl Declaration {
     }
 
     /// Returns the build this declaration names for `host`.
-    /// Public for `tests/replay.rs`, which reads each host's target from the recorded log.
     #[must_use]
     pub fn build(&self, host: Id<Host>) -> Option<&Build> {
         self.builds.get(&host)

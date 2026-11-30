@@ -300,7 +300,7 @@ impl Converge {
         let Err(error) = trial::record(&self.state, &Trial::new(system.clone())) else {
             return Ok(());
         };
-        warn!(%system, error = format!("{error:#}"), "recording the trial");
+        warn!(%system, error = %format_args!("{error:#}"), "recording the trial");
         let unrecorded = format!("recording the trial of the switch: {error:#}");
         let failure = Status::new(system.clone(), Err(unrecorded));
         self.append(declaration, folds, &failure).await
