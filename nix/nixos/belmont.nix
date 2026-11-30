@@ -12,8 +12,8 @@
 # own: on a boot systemd counts, a process that fails to serve fails the check, which reboots the
 # host and leaves the boot unblessed, and after an entry's three boots systemd-boot boots the
 # generation before. The check runs once a boot, so after it a process that fails is restarted,
-# without a limit and without a reboot. exec.nix holds the sessions of the users the process runs
-# exec as.
+# without a limit and without a reboot. exec.nix holds what the process's sshd needs of the
+# system.
 {
   config,
   lib,
@@ -31,9 +31,6 @@ in
   ];
 
   config = lib.mkIf cfg.enable {
-    # On the tmpfs at /run, where exec.nix's tmpfiles rules create each user's directory on boot.
-    services.belmont.sessions = "/run/shpool";
-
     # The belmont the system carries, which a host that switches to the system reads from its
     # toplevel: it records the switch's trial at the version this belmont reads.
     environment.etc."belmont/version".text = pkgs.belmont.version;
@@ -63,7 +60,6 @@ in
           "${lib.getExe' pkgs.belmont "belmont"} daemon"
           "--config ${toml.generate "belmont.toml" cfg.process}"
           "--secrets ${cfg.secrets}"
-          "--sessions ${cfg.sessions}"
         ];
         ExecReload = "${pkgs.coreutils}/bin/kill -HUP $MAINPID";
         StateDirectory = "belmont";

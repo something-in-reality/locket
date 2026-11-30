@@ -32,9 +32,15 @@
           ../tests/cluster
         ];
       };
+      # The OpenSSH exec runs, `ssh` and `sshd`: built with its configuration directory in the
+      # store, where `pkgs.openssh` reads /etc/ssh. The `exec` crate names it at compile time, so
+      # it is in the closure of every build that links it.
+      openssh = pkgs.opensshPackages.openssh;
+
       commonArgs = {
         inherit src;
         strictDeps = true;
+        BELMONT_OPENSSH = openssh;
       };
       args = commonArgs // {
         cargoArtifacts = craneLib.buildDepsOnly commonArgs;
@@ -78,11 +84,8 @@
         };
       };
 
-      # The programs the tests run: nix and the session daemon.
-      tools = [
-        pkgs.nix
-        config.packages.shpool
-      ];
+      # The programs the tests run.
+      tools = [ pkgs.nix ];
     in
     {
       packages = {
@@ -96,10 +99,10 @@
             passthru = { inherit tests; };
           }
         );
-        shpool = pkgs.callPackage ./shpool.nix { };
       };
 
       devShells.default = pkgs.mkShell {
+        BELMONT_OPENSSH = openssh;
         packages = [
           (toolchain pkgs)
           pkgs.cargo-nextest
