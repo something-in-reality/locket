@@ -210,7 +210,7 @@ resource identified by its kind and name: declared and agreeing, nothing; differ
 each field shown as held and declared; declared and not held, a creation; held and not
 declared, listed as undeclared. A removal, a replacement (a field only a new object takes) and a
 change that destroys or discloses something (a repository's visibility) are asked by name, at
-the terminal or with `--delete <resource>`, and otherwise left as held. An element of a set, a
+the terminal or with `--yes <name>`, and otherwise left as held. An element of a set, a
 Workspace alias or group member, is a resource of its own, so one held and not declared is
 undeclared like any other. A name two held objects share is failed and both are left alone. A
 repository is archived, never deleted. The changes run account by account, in one order,
