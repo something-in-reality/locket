@@ -1,6 +1,7 @@
 # belmont
 
-belmont runs a cluster of NixOS hosts from one directory. You declare the hosts and run
+belmont runs a cluster of NixOS hosts and nix-darwin Macs from one directory. You declare the
+hosts and run
 `belmont apply`, which prints which hosts change, publishes, and reports as a builder in the
 cluster builds each changed system and each host pulls its own and switches to it. You reach any
 host by name over [iroh](https://iroh.computer). The design is
@@ -8,7 +9,8 @@ host by name over [iroh](https://iroh.computer). The design is
 
 ## What it does
 
-- **Declare** each host in one directory: its roles, NixOS modules, packages, users and files.
+- **Declare** each host in one directory: its roles, its NixOS or nix-darwin modules and the
+  flake inputs they read, packages, users and files, and the host a guest runs on.
 - **One root seed** derives every key; a new machine boots an image carrying its own credential.
 - **Secrets** are sealed in the directory under the root seed, rekeyed for each host that
   reads them as it is evaluated, and open into a tmpfs.
@@ -56,7 +58,7 @@ belmont apply --update nixpkgs                   # resolve the nixpkgs pin again
 belmont                    each host: declared, progress, running
 belmont apply [--update [<name>...]] [--dry-run]
                            plan, publish, and report each build and switch
-belmont build <host>       the image for a new machine
+belmont build <host>       the image for a new machine, or a darwin host's system
 belmont exec [[<user>@]<host> [-- <command>]]
 belmont read <topic> [--follow]
 belmont secret <path>      seal a secret from standard input
@@ -91,20 +93,31 @@ every host that changes runs its system
 # clusters/home/cluster.toml
 [cluster]
 nixpkgs       = "github:NixOS/nixpkgs/nixos-unstable"
+nix-darwin    = "github:nix-darwin/nix-darwin"
 belmont       = "github:012-dev/belmont"
 state-version = "26.11"
 
 [roles]
-log     = "server"
-object  = ["server"]
-builder = ["server"]
+log     = "laptop"
+object  = ["laptop", "server"]
+builder = ["laptop", "dev", "server"]
+
+[darwin.hosts]
+laptop = { architecture = "aarch64", features = ["git"], users = ["alice"] }
 
 [nixos.hosts]
 server = { architecture = "x86_64", settings = ["base"], users = ["alice"] }
-laptop = { architecture = "x86_64", features = ["git"], users = ["alice"] }
+dev    = { architecture = "aarch64", hypervisor = "laptop", memory = "12G", disk = "64G", users = ["alice"] }
 ```
 
-A host imports directories by name. Each `.nix` file holds `{ nixos = <NixOS module>; }`.
+A host is declared under its class: `[nixos.hosts]` for NixOS, `[darwin.hosts]` for a Mac that
+nix-darwin configures. Either holds roles. A builder builds the hosts of its own platform, and a
+NixOS builder builds another Linux platform under emulation. A NixOS host that names a
+`hypervisor`, with its `memory` and `disk`, is a guest of that host, which has its architecture.
+
+A host imports directories by name. Each `.nix` file holds its modules by class,
+`{ system = …; nixos = …; darwin = …; }`, and the flake inputs they read,
+`inputs.alt = "github:owner/alt";`, which each module receives as `inputs.alt`.
 
 ```
 features/<name>/   what a host does; a directory with at most default.nix also installs <name>
@@ -115,9 +128,10 @@ users/<name>/      a user, on each host that imports it
 ```
 
 `belmont` reads the directory as it stands, less what its ignore files exclude, and writes
-`cluster.lock` beside `cluster.toml`: the pins, the cluster's id, the log's host and the relay.
-It keeps every pin it holds; `belmont apply --update` resolves them again, and the belmont pin is
-always the belmont that applies. The log stays on the host the first `cluster.lock` names.
+`cluster.lock` beside `cluster.toml`: a pin of each input, `nixpkgs`, `nix-darwin` and `belmont`
+and each a fragment the hosts import states, the cluster's id, the log's host and the relay. It
+keeps every pin it holds; `belmont apply --update` resolves them again, `--update <name>` the
+named input's alone, and the belmont pin is always the belmont that applies. The log stays on the host the first `cluster.lock` names.
 
 Hosts and `belmont` find each other through iroh's relays, n0's by default, and then connect
 directly. A cluster that runs its own relay names it with `relay = "https://relay.example.org"`
