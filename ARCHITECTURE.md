@@ -836,9 +836,9 @@ pub struct Record<T> {
   A change of a deploy key's key or of a domain's region needs a new object.
 - An account's files declare its resources, and a host's `instance` table derives its own: the
   instance `belmont-<cluster>-<host>`; and with `hostname`, a static address of that name in the
-  zone's region, a firewall rule of that name that passes all ingress to the instance, and an
-  `A` record of the name in the declared zone it ends in, named without its content, which the
-  address assigns. The host's own firewall, which NixOS enables, states its ports. A darwin host
+  zone's region, which the instance takes as its external address, a firewall rule of that
+  name that passes all ingress to the instance, and an `A` record of the name in the declared
+  zone it ends in, named without its content, which the address assigns. The host's own firewall, which NixOS enables, states its ports. A darwin host
   has no instance, and neither has a host holding the log or an object store: replacing or
   removing its instance would delete the records that hold the cluster's ownership. Two
   declarations of one object are refused.
@@ -871,7 +871,7 @@ pub struct Record<T> {
   resource is `new`; one that exists only with its parent fails its step instead. Owned and
   held, it is `unchanged`, or `changes` with the declared fields that differ, an instance's
   machine type and that it runs among them, and a domain's verification; a field only a new
-  object takes, an instance's zone or boot disk, or `--replace <host>`, replaces it. Owned and
+  object takes, an instance's zone or address, or `--replace <host>`, replaces it. Owned and
   no longer declared, it is `removed`; gone from the provider, its deletion is recorded.
   Pending, it is confirmed when the provider holds it with the cluster's id, and otherwise
   `pending`, which a person settles: create it again, or forget it. Declared and held with the
@@ -916,10 +916,14 @@ pub struct Record<T> {
   is a resource. A change is recorded before it is asked, so the log's host is no instance
   `apply` creates.
 - `provision` owns the providers, each one module with its account's grammar, its kinds and
-  its client, and owns `Provision`, its fold and the plan's decision. Cloudflare's, GitHub's and
-  Resend's clients implement one interface, `api::Api`: `read` (every resource of the declared
-  and owned kinds, as `Listed`), `create`, `update`, `mark` and `delete`; the plan and the pass
-  reach them through nothing else. Google's client serves the instance lifecycle beside it. The
+  its client, and owns `Provision`, its fold and the plan's decision. Every provider's client
+  implements one trait, `provider::Provider`: `read` (every resource of the declared and owned
+  kinds, as `Listed`); `create`, `update`, `mark` and `delete`, each one call under the
+  `Provision` the pass appends around it, whose offset Google derives its request id from;
+  `replace`, which deletes what a resource replaces and then creates it, and which Google
+  overrides to stage an instance's image first; and `sweep`. A create returns the provider's id
+  and the fields it assigned, an address's IPv4 address, which the resources that take it
+  resolve. The pass reaches every provider through `provider::DynProvider` and nothing else. The
   wire is each provider's own client where one fits: GitHub's through `octocrab`, Resend's
   domains through `resend-rs` beside a `reqwest` read, Google's through its official crates,
   `google-cloud-compute-v1`, `google-cloud-storage` and `google-cloud-auth`, and Cloudflare's,
@@ -1020,7 +1024,7 @@ crates/nix/          store types, the daemon client, evaluation, nix's structure
 crates/log/          the writer and the fold; `server`: the irpc service over fjall
 crates/object/       the blob store: blobs and hash sequences, fetched, tagged and served
 crates/protocol/     the records, the topology, admission, the relay preset, the decisions, the process's configuration
-crates/provision/    provider accounts, Provision and its fold, the plan's decision, the pass; `google`, `cloudflare`, `github`, `resend`
+crates/provision/    provider accounts, Provision and its fold, the plan's decision, the `Provider` trait, the pass; `google`, `cloudflare`, `github`, `resend`
 crates/closure/      a nix closure in the blob store, added from and installed into nix's store
 crates/lock/         the declaration, the tree walk, the cluster's flake, cluster.lock, secrets
 crates/build/        Cluster, the host's configuration, evaluation, images and disks
