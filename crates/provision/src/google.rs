@@ -623,7 +623,7 @@ pub(crate) struct Client(Arc<Inner>);
 
 impl fmt::Debug for Client {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Client")
+        f.debug_struct("google::Client")
             .field("project", &self.0.project)
             .finish_non_exhaustive()
     }

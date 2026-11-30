@@ -1020,6 +1020,12 @@ async fn every_account_of_a_provider_opens_with_its_providers_token() {
             panic!("{account}: no refusal");
         };
         assert!(message.contains(PATH), "{account}: {message}");
-        assert!(matches!(opened.clients.get(&key), Some(Ok(_))), "{account}");
+        assert!(
+            matches!(
+                opened.clients.get(&key),
+                Some(Ok(client)) if format!("{client:?}").starts_with("github::Client")
+            ),
+            "{account}"
+        );
     }
 }

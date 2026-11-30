@@ -526,7 +526,7 @@ pub(crate) struct Client {
 
 impl fmt::Debug for Client {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Client")
+        f.debug_struct("github::Client")
             .field("owners", &self.owners.keys().collect::<Vec<_>>())
             .finish_non_exhaustive()
     }
