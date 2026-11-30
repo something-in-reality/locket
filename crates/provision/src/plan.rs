@@ -87,7 +87,8 @@ impl fmt::Display for Difference {
 pub enum Change {
     /// Declared and held, and every declared field agrees.
     Unchanged,
-    /// Declared, and not held: it is created with its declared fields.
+    /// Declared, and not held: it is created with these fields, its kind's defaults with the
+    /// declared fields over them, as the create sends them.
     Create(Fields<Json>),
     /// Declared and held as `held`, with declared fields that differ: they are set, a field whose
     /// change destroys or discloses something only once agreed to.
@@ -125,7 +126,7 @@ pub struct Entry {
 }
 
 /// Returns `differences` as a line shows them, joined by commas.
-fn joined<'a>(differences: impl IntoIterator<Item = &'a Difference>) -> String {
+pub(crate) fn joined<'a>(differences: impl IntoIterator<Item = &'a Difference>) -> String {
     differences
         .into_iter()
         .map(Difference::to_string)
@@ -389,7 +390,11 @@ fn shared(held: &[&Listed]) -> Failure {
 fn change(resource: &Resource, fields: &Fields<Json>, held: &[&Listed]) -> Change {
     let kind = &resource.kind;
     let held = match held {
-        [] if kind.creates() => return Change::Create(fields.clone()),
+        [] if kind.creates() => {
+            let mut created = kind.defaults();
+            created.extend(fields.clone());
+            return Change::Create(created);
+        }
         [] => {
             return Change::Failed(Failure::Refused(format!(
                 "the provider holds no {}, and creates none on request",
