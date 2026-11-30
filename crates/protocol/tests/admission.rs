@@ -183,7 +183,7 @@ fn declaration(server: Id<Host>, dev: Id<Host>, topics: &[(&str, &[&str])]) -> R
 }
 
 // No declaration names a host among the writers of `declaration`, which a signed process alone
-// writes. `provision` is a topic like any beyond the hosts' own: a host writes it once a signer's
+// writes. `model` is a topic like any beyond the hosts' own: a host writes it once a signer's
 // declaration names it, and no other host does.
 #[test]
 fn no_declaration_names_a_writer_of_declaration() {
@@ -209,11 +209,11 @@ fn no_declaration_names_a_writer_of_declaration() {
 
     let (cluster, _) = clusters();
     let admission = Admission::new(cluster.id());
-    let declared = declaration(server, dev, &[("provision", &["dev"])]);
+    let declared = declaration(server, dev, &[("model", &["dev"])]);
     let (_fold, declarations) = watch::channel(Some(declared));
     admission.set_declarations(declarations);
-    assert!(admission.writes(&EndpointId::from(dev), "provision"));
-    assert!(!admission.writes(&EndpointId::from(server), "provision"));
+    assert!(admission.writes(&EndpointId::from(dev), "model"));
+    assert!(!admission.writes(&EndpointId::from(server), "model"));
 }
 
 // Before any `Declaration`, a host admits a signed process alone, which writes every topic beyond
@@ -249,7 +249,7 @@ async fn hosts_are_admitted_by_the_declaration_and_processes_by_signature() {
     );
     assert!(reaches(client.endpoint(), host).await, "a signed process");
     assert!(admission.is_signed(&process));
-    let signed = [Declaration::TOPIC, "provision", "model"];
+    let signed = [Declaration::TOPIC, "model"];
     let hosts = [Status::TOPIC, Deploy::TOPIC, Diagnostic::TOPIC];
     for topic in signed {
         assert!(admission.writes(&process, topic), "{topic}");
@@ -277,7 +277,6 @@ async fn hosts_are_admitted_by_the_declaration_and_processes_by_signature() {
     assert!(!admission.writes(&dev, Deploy::TOPIC));
     assert!(admission.writes(&host, Deploy::TOPIC));
     assert!(!admission.writes(&dev, Declaration::TOPIC));
-    assert!(!admission.writes(&dev, "provision"));
     assert!(!admission.writes(&dev, "model"));
     for topic in signed {
         assert!(admission.writes(&process, topic), "{topic}");
