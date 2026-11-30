@@ -5,8 +5,11 @@
 //! span the operation runs in; a result is an event in its activity's span, at `info` for a line
 //! of a build's log and at `trace` otherwise; a message is an event at its own level; any other
 //! line is an event carrying the line.
+//!
+//! A [`Log`] keeps what a failure reports: the errors nix logged, the lines other programs wrote,
+//! and the last lines of a build's log that name an error or a signal.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::fmt;
 use std::io;
 use std::str::FromStr;
@@ -20,6 +23,13 @@ use crate::error::{Error, Result};
 
 /// The prefix of every event line.
 const PREFIX: &str = "@nix ";
+
+/// How many of a build's log lines naming an error or a signal a failure reports.
+const CAUSES: usize = 3;
+
+/// The words that mark a line of a build's log as carrying its error: a compiler's or a tool's
+/// `error`, and the `signal` that killed a process.
+const CAUSE: [&str; 2] = ["error", "signal"];
 
 /// One event of nix's structured log.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -171,6 +181,8 @@ pub(crate) struct Log {
     /// The error messages nix wrote, stripped of their styling, and the lines other programs
     /// wrote, in the order they arrived.
     reported: Vec<String>,
+    /// The last [`CAUSES`] lines of a build's log that name an error or a signal.
+    causes: VecDeque<String>,
 }
 
 impl Log {
@@ -180,6 +192,7 @@ impl Log {
             root: Span::current(),
             activities: HashMap::new(),
             reported: Vec::new(),
+            causes: VecDeque::new(),
         }
     }
 
@@ -192,10 +205,11 @@ impl Log {
         Ok(())
     }
 
-    /// Returns what a failure reports: the error messages nix wrote and the lines other programs
-    /// wrote, one per line.
+    /// Returns what a failure reports, one per line: the error messages nix wrote and the lines
+    /// other programs wrote, then the last lines of a build's log that name an error or a signal.
     pub(crate) fn message(&self) -> String {
-        self.reported.join("\n")
+        let lines = self.reported.iter().chain(&self.causes);
+        lines.map(String::as_str).collect::<Vec<_>>().join("\n")
     }
 
     /// Maps one line onto `tracing`.
@@ -236,6 +250,12 @@ impl Log {
                 ) = (kind, fields.as_slice())
                 {
                     info!(parent: span, "{line}");
+                    if CAUSE.iter().any(|word| line.contains(word)) {
+                        if self.causes.len() == CAUSES {
+                            self.causes.pop_front();
+                        }
+                        self.causes.push_back(line.clone());
+                    }
                 } else {
                     let result: &'static str = kind.into();
                     trace!(parent: span, result, ?fields);
