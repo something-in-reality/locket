@@ -18,6 +18,10 @@ lock::directory
 # test store.
 nix::test_utils::derivation
 nix::test_utils::system
+nix::test_utils::instantiate
+nix::test_utils::requisites
+nix::test_utils::held
+nix::test_utils::add
 nix::Daemon::spawn
 # A path's NAR hash and its parts, which `tests/daemon.rs` checks against the daemon's answers.
 nix::PathInfo.nar_hash
