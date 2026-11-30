@@ -17,6 +17,27 @@
 //! driver runs on the log's folds; and what those share: the closure installer, the trial and the secrets. The
 //! crate depends on neither `lock`, `build` nor `provision`, which `deny.toml` holds: a running
 //! host reads no declaration.
+//!
+//! # State
+//!
+//! Each path the process writes, or has written for it, is a function of the log, of the host's
+//! closure or of what the host runs, but for the journal's cursor and the trial, facts about the
+//! machine that no record states:
+//!
+//! | Path | Written by | A function of |
+//! |---|---|---|
+//! | `log/` in the state directory | the log's service | nothing: it is the source |
+//! | `blobs/` | the blob store | the closures the folds name for the host |
+//! | `builder/systems/<host>` | the builder | the hosts the newest `Declaration` assigns it |
+//! | `journal-cursor` | the forwarder | the journal: the last entry the log answered for |
+//! | `ssh/` | exec's server | the host's seed and the users it carries |
+//! | `trial` | converge, the switch and the confirming process | a switch under way |
+//! | the opened secrets, below `/run/belmont-secrets` | the process, at its start | the closure's rekeyed secrets and the host's seed |
+//! | the system profile and boot entries | the switch | the systems confirmed and committed |
+//!
+//! A host that loses its state directory loses only what it alone held: the forwarder sends its
+//! boot's journal again, the builder links each system it builds for the next `Declaration`, and
+//! a blob store fetches its closures again from the cluster's other stores.
 
 #[cfg(target_os = "linux")]
 mod install;
