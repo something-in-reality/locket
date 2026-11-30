@@ -1,20 +1,20 @@
 name = "a"
 platform = "x86_64-linux"
-state-version = "26.11"
+files-directory = "home"
 modules = ["hosts/nixos/hardware.nix", "hosts/nixos/a/substituter.nix", "users/tester/default.nix"]
 users = ["tester"]
-emulated-systems = []
 files = []
-guests = []
+class = "nixos"
+state-version = "26.11"
+emulated-systems = []
 
 [process]
 users = ["tester"]
 roles = ["log", "object", "builder"]
 
 [[process.files]]
-destination = "/home/tester/.token"
 owner = "tester"
-group = "users"
+path = ".token"
 
 [process.files.secret]
 sealed = "ACLWSEsDgwjsXAU92bLM0ShJDHM35/Cqhy+PLLAUhHoC7idK"

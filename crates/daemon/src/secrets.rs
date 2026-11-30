@@ -1,9 +1,10 @@
 //! The host's secrets: each secret rekeyed for the host among its managed files, opened with the
 //! host's seed into a new directory on `/run`, the tmpfs NixOS mounts, which one link then names,
-//! as agenix and sops-nix swap theirs. Each opened secret sits at its destination below the
-//! directory, owned by the file's owner and group and readable by its owner alone; `lib.compose`
-//! links the destination to it through the link, so every destination names an opened secret
-//! while the process restarts and opens them again.
+//! as agenix and sops-nix swap theirs. Each opened secret sits at `<owner>/<path>` below the
+//! directory, owned by its owner and the owner's group and readable by its owner alone; each
+//! `<owner>` directory is its owner's, mode 0500, so no other user lists the names below it;
+//! `lib.compose` links the path below the owner's home to it through the link, so every such path
+//! names an opened secret while the process restarts and opens them again.
 
 use std::fs::Permissions;
 use std::io::Write as _;
@@ -17,6 +18,9 @@ use protocol::process::{Content, File};
 /// The mode of an opened secret: read by its owner.
 const MODE: u32 = 0o400;
 
+/// The mode of an owner's directory: read and searched by its owner.
+const OWNER: u32 = 0o500;
+
 /// The prefix of a generation's directory, which tells it apart from the link beside it.
 const GENERATION: &str = ".tmp";
 
@@ -25,8 +29,8 @@ const GENERATION: &str = ".tmp";
 ///
 /// # Errors
 ///
-/// A secret that fails to open, an owner or group the host lacks, and the directories or the link
-/// failing to write.
+/// A secret that fails to open, an owner the host lacks, and the directories or the link failing to
+/// write.
 pub(crate) fn open(files: &[File], seed: &Seed<Host>, link: &Path) -> Result<()> {
     let generations = link.with_extension("d");
     fs_err::create_dir_all(&generations)?;
@@ -42,16 +46,16 @@ pub(crate) fn open(files: &[File], seed: &Seed<Host>, link: &Path) -> Result<()>
         };
         let plaintext = secret
             .open(seed)
-            .with_context(|| format!("opening the secret of {}", file.destination))?;
-        let path = file.destination.below(directory);
-        let parent = path.parent().unwrap_or(directory);
+            .with_context(|| format!("opening the secret of {file}"))?;
+        let owner = uzers::get_user_by_name(file.owner.as_str())
+            .with_context(|| format!("expected the user `{}` on the host", file.owner))?;
+        let (uid, gid) = (owner.uid(), owner.primary_group_id());
+        let owned = directory.join(file.owner.as_str());
+        let path = file.path.below(&owned);
+        let parent = path.parent().unwrap_or(&owned);
         fs_err::create_dir_all(parent)?;
-        let uid = uzers::get_user_by_name(&file.owner)
-            .with_context(|| format!("expected the user `{}` on the host", file.owner))?
-            .uid();
-        let gid = uzers::get_group_by_name(&file.group)
-            .with_context(|| format!("expected the group `{}` on the host", file.group))?
-            .gid();
+        chown(&owned, Some(uid), Some(gid))?;
+        fs_err::set_permissions(&owned, Permissions::from_mode(OWNER))?;
         let mut opened = tempfile::NamedTempFile::new_in(parent)?;
         opened.write_all(&plaintext)?;
         opened

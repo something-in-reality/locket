@@ -93,7 +93,6 @@ fn record() -> Resource {
     Resource {
         account: String::from("012.dev"),
         kind: Kind::Cloudflare(cloudflare::Kind::DnsRecord {
-            zone: "012.dev".into(),
             r#type: "A".into(),
             name: "cloud.012.dev".into(),
             content: None,
@@ -114,7 +113,6 @@ fn held(zone: &str, machine_type: &str) -> Vec<(Resource, Listed)> {
     };
     let mut record_listed = listed(&record(), "14", &[("content", "203.0.113.7")]);
     record_listed.kind = Kind::Cloudflare(cloudflare::Kind::DnsRecord {
-        zone: "012.dev".into(),
         r#type: "A".into(),
         name: "cloud.012.dev".into(),
         content: Some("203.0.113.7".into()),
@@ -134,6 +132,7 @@ fn held(zone: &str, machine_type: &str) -> Vec<(Resource, Listed)> {
                     ("zone", zone),
                     ("boot-disk-size", "30"),
                     ("status", "RUNNING"),
+                    ("address", "203.0.113.7"),
                 ],
             ),
         ),
@@ -242,8 +241,10 @@ fn a_new_host_plans_its_four_resources_in_order() {
             (
                 instance().to_string(),
                 "new",
-                String::from(
-                    "boot-disk-size: 30, machine-type: e2-micro, status: RUNNING, zone: us-west1-b"
+                format!(
+                    "address: the address of {}, boot-disk-size: 30, machine-type: e2-micro, \
+                     status: RUNNING, zone: us-west1-b",
+                    address()
                 )
             ),
             (
@@ -672,13 +673,12 @@ fn a_provision_encodes_as_its_golden_bytes() {
     );
     assert_eq!(
         provision.to_string(),
-        "cloudflare/012.dev/dns_record/012.dev/A/cloud.012.dev create abc"
+        "cloudflare/012.dev/dns_record/A/cloud.012.dev create abc"
     );
     assert_eq!(<Provision as log::Payload>::TOPIC, "provision");
 }
 
-const GOLDEN: &str =
-    "00073031322e6465760100073031322e64657601410d636c6f75642e3031322e6465760000010003616263";
+const GOLDEN: &str = "00073031322e646576010001410d636c6f75642e3031322e6465760000010003616263";
 
 // The marks: a record's comment and an address's description are `belmont` and the cluster's id
 // in lower-case base32; its 52 characters fit a Compute Engine label.

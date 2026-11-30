@@ -28,7 +28,7 @@ nix::Tree::store_path
 
 # protocol's queries whose callers are its own tests and replay, and the constructors serde reads
 # through.
-protocol::process::AbsolutePath::as_str
+protocol::process::RelativePath::as_str
 protocol::Declaration::build
 protocol::Folds::failure
 protocol::Roles::new

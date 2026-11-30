@@ -177,8 +177,7 @@ users      = ["dyl"]
   modules, users, home files and the service that runs each of its guests, and activates it on
   the Mac; it has no id, credential, role or process and is in no topology. `lock::Declaration`
   holds each host as one `lock::Host`, whose `lock::Class` is the one place the classes differ:
-  how the system is composed and activated, where a user's home is, and the group that owns a
-  managed file.
+  how the system is composed and activated.
 - A host imports, in this order: `hosts/default`, the files of `hosts/<class>`,
   `hosts/<class>/<name>`, each bundle its `modules` lists, a directory of `modules/`, and each
   user its `users` lists, a directory of `users/`. The directories of `hosts/` apply by position,
@@ -257,23 +256,25 @@ users      = ["dyl"]
   local nix of the Mac that activates it.
 - Secrets are sealed at rest. `belmont secret` seals plaintext under the root seed with its source
   path as associated data. As `belmont` opens the declaration, it opens each secret a host reads
-  and rekeys it: seals it again under that host's seed, with its source and destination as
-  associated data. A NixOS host's rekeyed secret is part of its system and is kept nowhere else;
-  equal inputs seal to equal bytes, so an unchanged secret leaves the system unchanged. The
-  host's process opens its rekeyed secrets into a new directory held in memory, each owned by its
-  user and readable by no one else, and swaps one link to that directory, so a secret stays
-  readable across a switch.
-- A managed file lies in the home of a user the host carries, and is hjem's file of that user:
+  and rekeys it: seals it again under that host's seed, with its source and its path below the
+  home, `~/<path>`, as associated data. A NixOS host's rekeyed secret is part of its system and
+  is kept nowhere else; equal inputs seal to equal bytes, so an unchanged secret leaves the
+  system unchanged. The host's process opens its rekeyed secrets into a new directory held in
+  memory, each at `<owner>/<path>`, owned by its user and that user's group as the system's
+  account data states them and readable by no one else, and swaps one link to that directory, so
+  a secret stays readable across a switch.
+- A managed file is its owner, a user the host carries, and its path below the owner's home, and
+  is hjem's file of that user, which hjem places below the home the system states for the user:
   a link to its copy in the nix store, or for a NixOS host's secret, to its opened secret below
   the link the process swaps. hjem's linker places the links, creates the directories on the way, moves a file
   it would replace aside, and removes a link infra no longer names: on NixOS through its systemd
   units at activation, on darwin through its launchd agent, which activation starts for each
   logged-in user. A file anywhere else is a module's, as `environment.etc` places one.
-- On a darwin host a user's home is `/Users/<name>`, and hjem requires infra to state
-  `system.primaryUser`. Its secrets are rekeyed under its seed as a NixOS host's are and are none
-  of its system's: `belmont apply` on the Mac, which holds the root seed and runs as the user who
-  owns them, opens each and writes it to its destination with mode 0600, the directories on the
-  way 0700. A secret of another user is refused, and nothing is written.
+- On a darwin host a user's home is `/Users/<name>` (`nix/shares.nix`), and hjem requires infra to
+  state `system.primaryUser`. Its secrets are rekeyed under its seed as a NixOS host's are and are
+  none of its system's: `belmont apply` on the Mac, which holds the root seed and runs as the user
+  who owns them, opens each and writes it below that user's home with mode 0600, the directories
+  on the way 0700. A secret of another user is refused, and nothing is written.
 - `belmont apply` reads the directory as it stands, leaving out what its ignore files exclude,
   and refuses a declaration that fails to parse, names a host that fails to evaluate, or names
   another host for the log than `cluster.lock` pins. It prints the plan, one line for each
@@ -284,7 +285,9 @@ users      = ["dyl"]
   "Providers" states. `--dry-run` stops there, having changed nothing.
 - `apply` then asks every question before it changes anything: whether the Mac is the one darwin
   host its name does not name, and the provider questions "Providers" states. A declined question
-  ends the run with nothing changed.
+  ends the run with nothing changed. The plan, its answers and the effects are three steps:
+  asking consumes the plan into its answers, and answers alone publish, so no effect runs
+  unasked.
 - On a Mac, `apply` then makes the Mac its darwin host, as "A darwin host on its Mac" states, and
   prints its line: running, or failed with the error, which ends the run with nothing appended;
   then it brings up each guest whose disk is absent. When the log did not answer the plan, as on
@@ -325,8 +328,8 @@ users      = ["dyl"]
   - `Image::stamp` copies the image with the host's credential in its ESP.
   - A `System` comes from its derivation alone: `Derivation::build` returns the one it built,
     `System::from(&Derivation<System>)` the one a record's derivation names, and
-    `System::from_link` the one a link names, as `/run/current-system` names the system the
-    machine runs. `Output::from_derivation` takes the derivation nix built, and
+    `System::from_link` the one a link names, as `System::CURRENT`, `/run/current-system`, names
+    the system the machine runs. `Output::from_derivation` takes the derivation nix built, and
     `Derivation::new` is `nix`'s own; a test makes either through `nix::test_utils`, behind the
     `test-utils` feature. serde reads both from a record, so the chain holds in a process and
     each record is trusted as its author wrote it.
@@ -341,26 +344,32 @@ users      = ["dyl"]
   store with `builtins.getFlake` and applies its `belmont`'s `lib.compose` to its locked inputs. It reads infra one module at a time, each module's store copy less the `home/` trees below it, whose files have store copies of their own, so a change outside what a host
   imports leaves the host's store path unchanged. Evaluation is pure and refuses
   import-from-derivation.
-- The host's platform decides its class, and each class has its evaluator: nixpkgs'
-  `nixos/lib/eval-config.nix` for a Linux platform, and nix-darwin's `eval-config.nix` for a
-  Darwin platform, given what nix-darwin's own flake states of a system evaluated from pinned
+- The host's platform decides its class, which the configuration states, and each class has its
+  evaluator: nixpkgs' `nixos/lib/eval-config.nix` for `nixos`, and nix-darwin's `eval-config.nix`
+  for `darwin`, given what nix-darwin's own flake states of a system evaluated from pinned
   sources. A fragment of infra is `{ inputs?; nixos?; darwin?; }`: a module for each class and
   its `inputs`; a host imports its class's, evaluated with the cluster's locked inputs as
-  `inputs` in its arguments, and any other key is refused. What both classes share is one `let`
-  binding given to both. The name, the platform, the package set, belmont's overlay, the users
-  and the `belmont` package every host carries are the same options in both classes.
+  `inputs` in its arguments, and any other key is refused. The name, the platform, the package
+  set, belmont's overlay and the `belmont` package every host carries are the same options in
+  both classes (`nix/configuration.nix`).
 - A darwin host's users are accounts the Mac has, and the composition states each one's home.
   nix-darwin's `system.stateVersion` is infra's to state, in a `darwin` module. A darwin system
   carries the belmont that evaluated it, which applies the next one.
 - Both classes set `nixpkgs.flake.source` to the locked nixpkgs, as `lib.nixosSystem` and
   nix-darwin's flake do, so the registry and `NIX_PATH` name it.
 - `services.belmont` is the NixOS host's process, and importing its module runs it as a systemd
-  unit. A darwin system runs its guests under `services.belmont.guests` and no process.
+  unit. A darwin system runs the guests `belmont.guests` lists and no process.
 - Rust resolves one configuration per host of either class, `build::Configuration`, and passes
-  it as TOML on standard input, which `lib.compose` reads with `builtins.fromTOML`: the host's
-  name, platform and state version, its modules, users and emulated systems, the managed files
-  that link to the store, its guests, a guest's shares and its hypervisor's users, and a NixOS
-  host's `process` table. Nix derives nothing. A path both Rust and nix use is defined in one and passed to the
+  it as TOML on standard input, which `lib.compose` reads with `builtins.fromTOML` as the value of
+  the option tree `belmont`: the host's name, class and platform, the name of the `home/` trees,
+  its modules, its users and the managed files that link to the store
+  (`nix/configuration.nix`); of a NixOS host its state version, emulated systems, the hypervisor
+  it runs on as a guest with that host's users and the folders it shares, and its `process` table
+  (`nix/nixos/configuration.nix`); of a darwin host its guests (`nix/darwin/configuration.nix`).
+  The module system checks each value against its option. Rust decides what the declaration
+  states: the class, the imports, the files and their owners. Nix decides what a system holds:
+  each user's home and group (`users.users`), the darwin homes, and the share tags and MAC
+  addresses derived from names. A path both Rust and nix use is defined in one and passed to the
   other: a guest's disk is `build::disk`, which the hypervisor's configuration carries. The base
   system is the composition of a configuration without a host.
 - The `process` table is `protocol::process::Process`, what the host's process acts on: the
@@ -394,7 +403,9 @@ users      = ["dyl"]
   holds the store, and every store operation goes through it. The `nix` command runs evaluation
   and locks the cluster's flake, in `belmont` alone. A host speaks only to its daemon, and its switch sets the
   system profile through `nix::Profile::set`, which runs `nix-env`, as `nixos-rebuild` does: of
-  nix's programs a host needs `nix-env` and no other.
+  nix's programs a host needs `nix-env` and no other. A Mac's switch runs the same command,
+  `Profile::set_command`, under `sudo`. The system's profile and links are `nix`'s:
+  `Profile::SYSTEM`, `System::CURRENT` and `System::BOOTED`.
 
 ## A darwin host on its Mac
 
@@ -405,7 +416,9 @@ users      = ["dyl"]
   terminal it refuses, naming `belmont build <host>`. A Mac whose name names its host is never
   asked, and from its first activation `belmont apply` on the Mac finds its host by name. On any other machine no darwin host is found, and `apply` changes no Mac:
   changing the Mac from a NixOS host is not built.
-- Both take one path, `darwin::switch`. It first writes the host's secrets: each is the user's
+- Both take one value, `darwin::Mac`, which holds the host and its seed, and refuses on any
+  machine but a Mac before anything is evaluated; and its one path, `Mac::switch`, given the
+  host's system. It first writes the host's secrets: each is the user's
   `belmont` runs as, opened with the host's seed, which the root seed derives, and written
   through a temporary file beside its destination with mode 0600. A secret of another user is
   refused before any is written. The destinations written are listed, one per line, in the
@@ -429,7 +442,8 @@ users      = ["dyl"]
   `extra-platforms` and the machines of `builders`), the images build on a Linux builder
   (`linux_builder`): nixpkgs' `darwin.linux-builder` of the cluster's nixpkgs, 6 GiB and 6 cores,
   run under QEMU as the user, its disk, key and runner in `~/Library/Caches/belmont/linux-builder`.
-  The guest admits a fresh ed25519 key through the profile's `keys` share, a store path; nix
+  The guest admits the ed25519 key the root seed derives (`Seed::ssh_builder_key`), written to
+  that directory at each start, through the profile's `keys` share, a store path; nix
   trusts the profile's fixed host key, stated in the machines entry. The builds go over a
   daemon connection whose `builders` setting names that entry (`Daemon::set_options`, the
   worker protocol's `SetOptions`, which a trusted user's `--builders` sends), so nix's
@@ -537,8 +551,9 @@ pub struct Record<T> {
   gives up a relayed path that carries no traffic, so past it the transport itself counts the
   log's host lost. An append the log answers nothing to within it ends with an error, as does a
   fold that receives none of its topic's history, and the log may hold an append that ends so.
-  `belmont` bounds each of its waits on a host by it, and a host's task its wait for a fold to
-  hold the record it appended. A fold that has resolved holds what it read and subscribes again
+  `belmont` waits on the log through the client's bound alone and bounds each connection to
+  another host by it, and a host's task bounds its wait for a fold to hold the record it
+  appended. A fold that has resolved holds what it read and subscribes again
   for as long as it is held. A client logs at `warn` once the log has answered none of its
   writers and folds for the bound, once for each outage and naming the log's host, and at `info`
   when the log answers again, so the journal holds both and the forwarder appends them once it
@@ -844,23 +859,26 @@ pub struct Record<T> {
   region = "ap-northeast-1"
   ```
 
-- A resource is one object a provider's API holds, of a kind the provider names: an
-  `instance`, an `address`, a `firewall`, a `dns_record`, a `setting`, a `bot_management`, an
-  `organization`, a `membership`, a `repository`, a `deploy_key`, a `domain`. It has a name,
-  declared fields that belmont holds it to, and assigned fields the provider sets: its id, an
-  address. A field the declaration leaves out is the provider's. A DNS record is named by its
-  type, name and content, and a CNAME, the one record at its name, by its type and name; belmont
-  compares a record's content, TTL, proxying and priority. A zone's setting and bot management
-  and an organization exist with their parent: the provider creates and deletes none on request.
-  A change of a deploy key's key or of a domain's region needs a new object.
+- A resource is one object a provider's API holds, of a kind the provider names: an `instance`, an
+  `address`, a `firewall`, a `dns_record`, a `setting`, a `bot_management`, an `organization`, a
+  `membership`, a `repository`, a `deploy_key`, a `domain`. It has a name, declared fields that
+  belmont holds it to, and assigned fields the provider sets: its id, an address. A field the
+  declaration leaves out is the provider's. A resource prints as
+  `<provider>/<account>/<kind>/<name>`, and its name holds nothing of its account: a record of a
+  zone is `cloudflare/012.dev/dns_record/A/cloud.012.dev`, a repository of an owner
+  `github/012-dev/repository/website`. A DNS record is named by its type, name and content, and a
+  CNAME, the one record at its name, by its type and name; belmont compares a record's content, TTL,
+  proxying and priority. A zone's setting and bot management and an organization exist with their
+  parent: the provider creates and deletes none on request. A change of a deploy key's key or of a
+  domain's region needs a new object.
 - An account's files declare its resources, and a host's `instance` table derives its own: the
   instance `belmont-<cluster>-<host>`; and with `hostname`, a static address of that name in the
-  zone's region, a firewall rule of that name that passes all ingress to the instance, and an
-  `A` record of the name in the declared zone it ends in, named without its content, which the
-  address assigns. The host's own firewall, which NixOS enables, states its ports. A darwin host
-  has no instance, and neither has a host holding the log or an object store: replacing or
-  removing its instance would delete the records that hold the cluster's ownership. Two
-  declarations of one object are refused.
+  zone's region, which the instance takes as its external address, a firewall rule of that name that
+  passes all ingress to the instance, and an `A` record of the name in the declared zone it ends in,
+  named without its content, which the address assigns. The host's own firewall, which NixOS
+  enables, states its ports. A darwin host has no instance, and neither has a host holding the log
+  or an object store: replacing or removing its instance would delete the records that hold the
+  cluster's ownership. Two declarations of one object are refused.
 
   ```toml
   [hosts.cloud.instance.google]
@@ -889,8 +907,8 @@ pub struct Record<T> {
   it, so an owned resource the listing lacks is gone. Declared and held by nobody, a
   resource is `new`; one that exists only with its parent fails its step instead. Owned and
   held, it is `unchanged`, or `changes` with the declared fields that differ, an instance's
-  machine type and that it runs among them, and a domain's verification; a field only a new
-  object takes, an instance's zone or boot disk, or `--replace <host>`, replaces it. Owned and
+  machine type, address and that it runs among them, and a domain's verification; a field only
+  a new object takes, an instance's zone, or `--replace <host>`, replaces it. Owned and
   no longer declared, it is `removed`; gone from the provider, its deletion is recorded.
   Pending, it is confirmed when the provider holds it with the cluster's id, and otherwise
   `pending`, which a person settles: create it again, or forget it. Declared and held with the
@@ -934,16 +952,23 @@ pub struct Record<T> {
   the `Declaration` before it asks a provider for a change, and no credential a provider mints
   is a resource. A change is recorded before it is asked, so the log's host is no instance
   `apply` creates.
-- `provision` owns the providers, each one module with its account's grammar, its kinds and
-  its client, and owns `Provision`, its fold and the plan's decision. Cloudflare's, GitHub's and
-  Resend's clients implement one interface, `api::Api`: `read` (every resource of the declared
-  and owned kinds, as `Listed`), `create`, `update`, `mark` and `delete`; the plan and the pass
-  reach them through nothing else. Google's client serves the instance lifecycle beside it. The
-  wire is each provider's own client where one fits: GitHub's through `octocrab`, Resend's
-  domains through `resend-rs` beside a `reqwest` read, Google's through its official crates,
-  `google-cloud-compute-v1`, `google-cloud-storage` and `google-cloud-auth`, and Cloudflare's,
-  which has no Rust client, over `reqwest`. Every client runs on rustls with ring. Removing a
-  provider is removing its module and its lines in `provision`.
+- `provision` owns the providers, each one module with its account's grammar, its kinds and its
+  client, and owns `Provision`, its fold and the plan's decision. Every provider's client implements
+  one trait, `provider::Provider`: `read` (every resource of the declared and owned kinds, as
+  `Listed`); `create`, `update`, `mark` and `delete`, each one call under the `Provision` the pass
+  appends around it, whose offset Google derives its request id from; `replace`, which deletes what
+  a resource replaces and then creates it, and which Google overrides to stage an instance's image
+  first; and `sweep`. A create returns the provider's id and the fields it assigned, an address's
+  IPv4 address, which the resources that take it resolve. The pass reaches every provider through
+  `provider::DynProvider` and nothing else. Each kind states once, in its provider's module, a
+  `kind::Info`: its step, whether it exists on request or with its parent, how it is removed
+  (deleted, deleted before its successor, or archived), the fields only a new object takes, the
+  kinds that may point at it, and what the plan prints of its changes; the pass's order and the
+  plan's rules derive from it. The wire is each provider's own client where one fits: GitHub's
+  through `octocrab`, Resend's domains through `resend-rs` beside a `reqwest` read, Google's through
+  its official crates, `google-cloud-compute-v1`, `google-cloud-storage` and `google-cloud-auth`,
+  and Cloudflare's, which has no Rust client, over `reqwest`. Every client runs on rustls with ring.
+  Removing a provider is removing its module and its lines in `provision`.
 
 ## Exec
 
@@ -966,13 +991,15 @@ pub struct Record<T> {
   the infra directory and the root seed by absolute path; `known_hosts`, each host's host key
   under its name, the only key ssh accepts for it; and `keys/<host>`, the user key each host
   authorizes. It then replaces itself with `ssh -F` of that configuration. `belmont proxy`
-  joins its standard streams to a stream of a connection to the host, which the cluster's key
-  admits as it admits any verb.
+  reads the root seed and `cluster.lock` alone (`lock::Lock`): it derives the host's id from the
+  cluster's name and the host's, binds on the relay the lock pins, and joins its standard streams
+  to a stream of a connection to the host, which the cluster's key admits as it admits any verb.
 - Keys derive from the seed, so none is generated, stored or copied by hand. A host's seed
   derives its SSH host key and the SSH user key its sshd authorizes, each under a BLAKE3 context
   of its own: the host derives both from its own seed, and a client from the root seed, so a
-  host is recognised by the key its name implies. Every `belmont` holding the root seed reaches
-  every host as root: the blast radius of the root seed, and of nothing below it.
+  host is recognised by the key its name implies. The root seed derives the key nix builds with
+  on a Mac's Linux builder. Every `belmont` holding the root seed reaches every host as root:
+  the blast radius of the root seed, and of nothing below it.
 - A session is sshd's: the user's login shell from the passwd database, a pseudo-terminal, and
   PAM's `sshd` service, whose logind session gives it `XDG_RUNTIME_DIR` and the user's manager.
   sshd's privilege separation user is `sshd`, which the NixOS module declares.
@@ -1039,14 +1066,14 @@ crates/nix/          store types, the daemon client, evaluation, nix's structure
 crates/log/          the writer and the fold; `server`: the irpc service over fjall
 crates/object/       the blob store: blobs and hash sequences, fetched, tagged and served
 crates/protocol/     the records, the topology, admission, the relay preset, the decisions, the process's configuration
-crates/provision/    provider accounts, Provision and its fold, the plan's decision, the pass; `google`, `cloudflare`, `github`, `resend`
+crates/provision/    provider accounts, Provision and its fold, the plan's decision, the `Provider` trait, the pass; `google`, `cloudflare`, `github`, `resend`
 crates/closure/      a nix closure in the blob store, added from and installed into nix's store
 crates/lock/         the declaration, the tree walk, cluster.lock, secrets and provider tokens; no process
 crates/build/        the cluster's flake, Cluster, the builder choice, the host's configuration, evaluation, images and disks
 crates/exec/         OpenSSH over iroh: the keys a host's seed derives, sshd per stream, ssh's configuration and proxy
 crates/daemon/       each NixOS host's process, `belmont daemon`, and its switch; Linux alone
-bin/belmont/         belmont, the one program: the verbs, `darwin`: a Mac made its darwin host, `bootstrap` and `linux_builder`: what `apply` brings up on a Mac, and the dispatch to `daemon`
-nix/                 the workspace's flake module, lib.compose, the NixOS module, the darwin guests, the cluster test
+bin/belmont/         belmont, the one program: the verbs, `apply`: its plan, its answers (`apply/answers`) and publish, `darwin`: `Mac`, the Mac a verb runs on as its darwin host, `bootstrap` and `linux_builder`: what `apply` brings up on a Mac, and the dispatch to `daemon`
+nix/                 the workspace's flake module, lib.compose, options.belmont, the NixOS modules, the darwin guests, the cluster test
 tests/cluster/       the cluster test's infra directory and its hosts' configurations
 ```
 
@@ -1062,9 +1089,11 @@ tests/cluster/       the cluster test's infra directory and its hosts' configura
   of nix's or opens its daemon's socket, only `identity` touches a seed and seals, only
   `provision` speaks to a provider's API, and only the daemon speaks to systemd: its
   credentials directory and state directory, `sd_notify`, `systemctl`, `systemd-run` and
-  `journalctl`. On a Mac, only `belmont`'s `darwin` runs `sudo`, for the system profile and the
-  system's `activate`, and only its `linux_builder` runs the Linux builder's `run-nixos-vm`. `exec` spawns OpenSSH's `sshd` and `ssh`. Tests of `belmont` still prepare fixtures with
-  `nix-instantiate`, `nix-store`, `nix-env` and `nix`, each call expected by name.
+  `journalctl`. On a Mac, only `belmont`'s `darwin` runs `sudo`, for the system profile, with
+  the command `nix` builds, and the system's `activate`, and only its `linux_builder` runs the
+  Linux builder's `run-nixos-vm`. `exec` spawns OpenSSH's `sshd` and `ssh`. Tests of `belmont`
+  still prepare fixtures with `nix-instantiate`, `nix-store`, `nix-env` and `nix`, each call
+  expected by name.
 - The flake has one module, which builds the workspace with crane: the package `belmont`, which
   every host installs, the checks, the dev shell and the formatter. No crate holds nix.
 

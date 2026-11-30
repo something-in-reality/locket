@@ -5,6 +5,7 @@
 //! host, and its relay. Reading spawns no process: it parses `cluster.toml`, walks the infra
 //! directory, and seals under the root seed.
 //!
+//! [`Lock::read`] reads `cluster.lock` alone, for a verb that reaches a host by its name.
 //! [`Secret::write`] seals a plaintext under the root at its source. [`Declaration::open`]
 //! derives every id, writes `cluster.lock` when it changed, and returns the [`Declaration`]: every
 //! [`Host`] of either [`Class`] resolved, with the modules its imports name, the
@@ -39,6 +40,6 @@ pub use declaration::Declaration;
 pub use error::{Error, Result};
 pub use host::{Class, Guest, Host};
 pub use manifest::{CLUSTERS, MANIFEST};
-pub use resolution::LOCK;
+pub use resolution::{LOCK, Lock};
 pub use secret::Secret;
-pub use tree::directory;
+pub use tree::{HOME, directory};

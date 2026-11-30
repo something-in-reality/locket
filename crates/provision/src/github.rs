@@ -40,9 +40,10 @@ use secrecy::SecretString;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value as Json, json};
 
-use crate::api::Api;
 use crate::http::{Call, Failure};
+use crate::kind::{self, Effects, Exists, Info, Removal, Step};
 use crate::plan::{Fields, Listed};
+use crate::provider::{Context, Done, Provider};
 use crate::record::Kind as ResourceKind;
 
 /// GitHub's REST API.
@@ -106,31 +107,25 @@ const STRATEGIES: [(&str, [&str; 2]); 2] = [
 ];
 
 /// A GitHub resource, with the names its owner tells it from its siblings by.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[derive(
+    Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, strum::IntoStaticStr,
+)]
+#[strum(serialize_all = "snake_case")]
 pub enum Kind {
-    /// An organization's settings.
-    Organization {
-        /// The organization's login.
-        login: String,
-    },
-    /// A user's membership of an organization.
+    /// The organization's settings.
+    Organization,
+    /// A user's membership of the organization.
     Membership {
-        /// The organization's login.
-        organization: String,
         /// The user's login.
         user: String,
     },
-    /// A repository.
+    /// A repository of the owner.
     Repository {
-        /// The owner's login.
-        owner: String,
         /// The repository's name.
         name: String,
     },
     /// A deploy key of a repository, by its title.
     DeployKey {
-        /// The owner's login.
-        owner: String,
         /// The repository's name.
         repository: String,
         /// The key's title.
@@ -138,57 +133,64 @@ pub enum Kind {
     },
 }
 
-impl Kind {
-    /// Returns the kind's name: `organization`, `membership`, `repository` or `deploy_key`.
-    pub(crate) fn name(&self) -> &'static str {
-        match self {
-            Kind::Organization { .. } => "organization",
-            Kind::Membership { .. } => "membership",
-            Kind::Repository { .. } => "repository",
-            Kind::DeployKey { .. } => "deploy_key",
+impl kind::Kind for Kind {
+    /// Returns whether `held`, the value of `field` GitHub holds, agrees with `declared`: a
+    /// deploy key by its type and base64, an organization's internal-repositories flag that its
+    /// plan does not hold, and any other value by equality.
+    fn agrees(&self, field: &str, held: Option<&Json>, declared: &Json) -> bool {
+        match (self, held) {
+            (Kind::DeployKey { .. }, Some(Json::String(held))) if field == "key" => {
+                match declared.as_str().and_then(key_tokens) {
+                    Some(declared) => key_tokens(held) == Some(declared),
+                    None => declared.as_str() == Some(held.as_str()),
+                }
+            }
+            (Kind::Organization, None) => field == INTERNAL,
+            (_, held) => held == Some(declared),
         }
     }
 
-    /// Returns the login of the owner the kind is under.
-    fn owner(&self) -> &str {
+    /// Returns what the plan and the pass know of the kind. An organization exists with its
+    /// owner; a repository is archived, never deleted; GitHub changes none of a deploy key's
+    /// fields.
+    fn info(&self) -> &'static Info {
+        const ORGANIZATION: Info = Info {
+            exists: Exists::WithParent,
+            ..Info::new(Step::Organization)
+        };
+        const MEMBERSHIP: Info = Info::new(Step::Membership);
+        const REPOSITORY: Info = Info {
+            exists: Exists::OnRequest(Removal::Archive),
+            effects: Effects {
+                remove: "archives the repository, then ends the cluster's ownership of it",
+                ..Effects::PLAIN
+            },
+            ..Info::new(Step::Repository)
+        };
+        const DEPLOY_KEY: Info = Info {
+            replaced_by: &["key", "read_only"],
+            ..Info::new(Step::DeployKey)
+        };
         match self {
-            Kind::Organization { login } => login,
-            Kind::Membership { organization, .. } => organization,
-            Kind::Repository { owner, .. } | Kind::DeployKey { owner, .. } => owner,
+            Kind::Organization => &ORGANIZATION,
+            Kind::Membership { .. } => &MEMBERSHIP,
+            Kind::Repository { .. } => &REPOSITORY,
+            Kind::DeployKey { .. } => &DEPLOY_KEY,
         }
     }
 }
 
 impl fmt::Display for Kind {
-    /// Writes `organization/<login>`, `membership/<organization>/<user>`,
-    /// `repository/<owner>/<name>` or `deploy_key/<owner>/<repository>/<title>`.
+    /// Writes `organization`, `membership/<user>`, `repository/<name>` or
+    /// `deploy_key/<repository>/<title>`.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Kind::Organization { login } => write!(f, "organization/{login}"),
-            Kind::Membership { organization, user } => {
-                write!(f, "membership/{organization}/{user}")
-            }
-            Kind::Repository { owner, name } => write!(f, "repository/{owner}/{name}"),
-            Kind::DeployKey {
-                owner,
-                repository,
-                title,
-            } => write!(f, "deploy_key/{owner}/{repository}/{title}"),
+            Kind::Organization => f.write_str("organization"),
+            Kind::Membership { user } => write!(f, "membership/{user}"),
+            Kind::Repository { name } => write!(f, "repository/{name}"),
+            Kind::DeployKey { repository, title } => write!(f, "deploy_key/{repository}/{title}"),
         }
     }
-}
-
-/// Returns whether a change of `field` of a resource of `kind` needs a new resource: GitHub
-/// changes none of a deploy key's fields.
-pub(crate) fn replaces(kind: &Kind, field: &str) -> bool {
-    matches!(kind, Kind::DeployKey { .. }) && matches!(field, "key" | "read_only")
-}
-
-/// An owner: the organization, members and repositories its directory declares.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Account {
-    /// The owner, by login.
-    pub(crate) owners: BTreeMap<String, Owner>,
 }
 
 /// `<login>/default.toml`: a user or an organization, with the repositories of its other files.
@@ -358,51 +360,36 @@ fn pick(object: &Json, names: &[&str]) -> Fields<Json> {
         .collect()
 }
 
-impl Account {
-    /// Returns the owner `login` declared by `owner`, holding `repositories`, each by name.
-    pub(crate) fn new(
-        login: &str,
-        mut owner: Owner,
+impl Owner {
+    /// Returns the owner holding `repositories`, each by name.
+    pub(crate) fn with(
+        mut self,
         repositories: impl IntoIterator<Item = (String, RepositoryTable)>,
-    ) -> Account {
-        owner.repositories.extend(repositories);
-        Account {
-            owners: BTreeMap::from([(login.to_owned(), owner)]),
-        }
+    ) -> Owner {
+        self.repositories.extend(repositories);
+        self
     }
 
-    /// Returns the resources the account declares, each with its declared fields.
+    /// Returns the resources the owner declares, each with its declared fields.
     pub(crate) fn resources(&self) -> Vec<(Kind, Fields<Json>)> {
         let mut resources = Vec::new();
-        for (login, owner) in &self.owners {
-            if let Some(organization) = &owner.organization {
-                let kind = Kind::Organization {
-                    login: login.clone(),
+        if let Some(organization) = &self.organization {
+            resources.push((Kind::Organization, fields(organization)));
+        }
+        for (user, member) in &self.members {
+            let kind = Kind::Membership { user: user.clone() };
+            resources.push((kind, fields(member)));
+        }
+        for (name, repository) in &self.repositories {
+            let kind = Kind::Repository { name: name.clone() };
+            let settings = repository.settings.over(&self.repository);
+            resources.push((kind, fields(&settings)));
+            for (title, key) in &repository.deploy_keys {
+                let kind = Kind::DeployKey {
+                    repository: name.clone(),
+                    title: title.clone(),
                 };
-                resources.push((kind, fields(organization)));
-            }
-            for (user, member) in &owner.members {
-                let kind = Kind::Membership {
-                    organization: login.clone(),
-                    user: user.clone(),
-                };
-                resources.push((kind, fields(member)));
-            }
-            for (name, repository) in &owner.repositories {
-                let kind = Kind::Repository {
-                    owner: login.clone(),
-                    name: name.clone(),
-                };
-                let settings = repository.settings.over(&owner.repository);
-                resources.push((kind, fields(&settings)));
-                for (title, key) in &repository.deploy_keys {
-                    let kind = Kind::DeployKey {
-                        owner: login.clone(),
-                        repository: name.clone(),
-                        title: title.clone(),
-                    };
-                    resources.push((kind, fields(key)));
-                }
+                resources.push((kind, fields(key)));
             }
         }
         resources
@@ -504,13 +491,13 @@ enum Verb {
 #[derive(Clone)]
 pub(crate) struct Client {
     crab: Octocrab,
-    owners: BTreeMap<String, Owner>,
+    login: String,
 }
 
 impl fmt::Debug for Client {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Client")
-            .field("owners", &self.owners.keys().collect::<Vec<_>>())
+        f.debug_struct("github::Client")
+            .field("login", &self.login)
             .finish_non_exhaustive()
     }
 }
@@ -545,9 +532,9 @@ fn is_enterprise(organization: &Json) -> bool {
 }
 
 /// Returns the fields of an organization belmont reads from `organization`, with `null` held as
-/// `""` and `false`. The internal-repositories flag exists on an enterprise plan only; off it,
-/// the flag holds what `declared` states, as nothing differs that GitHub could hold.
-fn organization_fields(organization: &Json, declared: Option<&Organization>) -> Fields<Json> {
+/// `""` and `false`. The internal-repositories flag exists on an enterprise plan only, and off
+/// it is not held.
+fn organization_fields(organization: &Json) -> Fields<Json> {
     let mut held = Fields::new();
     for name in ORGANIZATION_STRINGS {
         let value = organization[name].as_str().unwrap_or_default();
@@ -557,15 +544,10 @@ fn organization_fields(organization: &Json, declared: Option<&Organization>) -> 
         let value = organization[name].as_bool().unwrap_or_default();
         held.insert(String::from(name), Json::from(value));
     }
-    let internal = if is_enterprise(organization) {
-        organization[INTERNAL].as_bool()
-    } else {
-        declared.and_then(|declared| declared.members_can_create_internal_repositories)
-    };
-    held.insert(
-        String::from(INTERNAL),
-        Json::from(internal.unwrap_or_default()),
-    );
+    if is_enterprise(organization) {
+        let internal = organization[INTERNAL].as_bool().unwrap_or_default();
+        held.insert(String::from(INTERNAL), Json::from(internal));
+    }
     held
 }
 
@@ -638,14 +620,14 @@ impl Edit {
 }
 
 impl Client {
-    /// Returns the client of `account` with `token`.
-    pub(crate) fn new(account: &Account, token: SecretString) -> Client {
-        Client::at(account, token, API)
+    /// Returns the client of the owner `login` with `token`.
+    pub(crate) fn new(login: &str, token: SecretString) -> Client {
+        Client::at(login, token, API)
     }
 
-    /// Returns the client of `account` against the API at `api`. Requests are not retried: an
-    /// unanswered request is the pass's to record, and not the client's to repeat.
-    pub(crate) fn at(account: &Account, token: SecretString, api: &str) -> Client {
+    /// Returns the client of the owner `login` against the API at `api`. Requests are not
+    /// retried: an unanswered request is the pass's to record, and not the client's to repeat.
+    pub(crate) fn at(login: &str, token: SecretString, api: &str) -> Client {
         let crab = Octocrab::builder()
             .base_uri(api)
             .expect("an API address is a URI")
@@ -660,7 +642,7 @@ impl Client {
             .expect("a client of a rustls connector with the Mozilla roots builds");
         Client {
             crab,
-            owners: account.owners.clone(),
+            login: login.to_owned(),
         }
     }
 
@@ -722,30 +704,18 @@ impl Client {
         Ok(owner.r#type == "Organization")
     }
 
-    /// Returns the members of the organization `login`, listed by role, and those declared or
-    /// owned that the lists lack: an invitation not yet accepted is a membership, held as the
-    /// role it was sent with. A user is named as the declaration or the record spells it, in
-    /// whatever case GitHub lists it.
-    async fn members(&self, login: &str, owned: &[&Kind]) -> Reply<Vec<Listed>> {
+    /// Returns the members of the organization `login`, listed by role, and those `scope` names
+    /// that the lists lack: an invitation not yet accepted is a membership, held as the role it
+    /// was sent with. A user is named as `scope` spells it, in whatever case GitHub lists it.
+    async fn members(&self, login: &str, scope: &[&Kind]) -> Reply<Vec<Listed>> {
         let mut known: BTreeMap<String, &str> = BTreeMap::new();
-        if let Some(owner) = self.owners.get(login) {
-            known.extend(
-                owner
-                    .members
-                    .keys()
-                    .map(|user| (user.to_lowercase(), user.as_str())),
-            );
-        }
-        for kind in owned {
-            if let Kind::Membership { organization, user } = kind
-                && organization == login
-            {
+        for kind in scope {
+            if let Kind::Membership { user } = kind {
                 known.entry(user.to_lowercase()).or_insert(user.as_str());
             }
         }
         let listed = |user: &str, role: &Json| Listed {
             kind: ResourceKind::Github(Kind::Membership {
-                organization: login.to_owned(),
                 user: user.to_owned(),
             }),
             id: format!("{login}/{user}"),
@@ -778,33 +748,19 @@ impl Client {
         Ok(members)
     }
 
-    /// Returns the deploy keys of the repository `owner/name`, a declared key held as its
-    /// declaration states it when its type and base64 are the same.
+    /// Returns the deploy keys of the repository `owner/name`.
     async fn keys(&self, owner: &str, name: &str) -> Reply<Vec<Listed>> {
-        let declared = self
-            .owners
-            .get(owner)
-            .and_then(|owner| owner.repositories.get(name))
-            .map(|repository| &repository.deploy_keys);
         let mut keys = Vec::new();
         for key in self.list(&format!("repos/{owner}/{name}/keys")).await? {
             let (Some(title), Some(held)) = (key["title"].as_str(), key["key"].as_str()) else {
                 continue;
             };
-            let stated = declared
-                .and_then(|keys| keys.get(title))
-                .map(|declared| declared.key.as_str())
-                .filter(|stated| {
-                    key_tokens(stated).is_some() && key_tokens(stated) == key_tokens(held)
-                });
-            let text = match (stated, key_tokens(held)) {
-                (Some(stated), _) => stated.to_owned(),
-                (None, Some((kind, data))) => format!("{kind} {data}"),
-                (None, None) => held.trim().to_owned(),
+            let text = match key_tokens(held) {
+                Some((kind, data)) => format!("{kind} {data}"),
+                None => held.trim().to_owned(),
             };
             keys.push(Listed {
                 kind: ResourceKind::Github(Kind::DeployKey {
-                    owner: owner.to_owned(),
                     repository: name.to_owned(),
                     title: title.to_owned(),
                 }),
@@ -822,94 +778,66 @@ impl Client {
         Ok(keys)
     }
 
-    /// Returns what the account holds: see [`Api::read`].
-    async fn listing(&self, owned: &[&Kind]) -> Reply<Vec<Listed>> {
-        let mut owners: BTreeSet<&str> = self.owners.keys().map(String::as_str).collect();
-        owners.extend(owned.iter().map(|kind| kind.owner()));
-        let mut keyed: BTreeSet<(&str, &str)> = owned
+    /// Returns what the account holds: see [`Provider::read`].
+    async fn listing(&self, scope: &[&Kind]) -> Reply<Vec<Listed>> {
+        let login = self.login.as_str();
+        let keyed: BTreeSet<&str> = scope
             .iter()
             .filter_map(|kind| match kind {
-                Kind::DeployKey {
-                    owner, repository, ..
-                } => Some((owner.as_str(), repository.as_str())),
+                Kind::DeployKey { repository, .. } => Some(repository.as_str()),
                 _ => None,
             })
             .collect();
-        for (login, owner) in &self.owners {
-            keyed.extend(
-                owner
-                    .repositories
-                    .iter()
-                    .filter(|(_, repository)| !repository.deploy_keys.is_empty())
-                    .map(|(name, _)| (login.as_str(), name.as_str())),
-            );
-        }
         let mut listed = Vec::new();
-        let mut user: Option<String> = None;
-        for login in owners {
-            let declared = self.owners.get(login);
-            let Some(owner) = self.owner(login).await? else {
-                if declared.is_some() {
-                    return Err(Rejected::refused(format!(
-                        "GitHub holds no owner `{login}`"
-                    )));
-                }
+        let owner = self
+            .owner(login)
+            .await?
+            .ok_or_else(|| Rejected::refused(format!("GitHub holds no owner `{login}`")))?;
+        let repositories = if owner.r#type == "Organization" {
+            let organization = self.send(Verb::Get, &format!("orgs/{login}"), None).await?;
+            listed.push(Listed {
+                kind: ResourceKind::Github(Kind::Organization),
+                id: id_of(&organization)?,
+                fields: organization_fields(&organization),
+                marked: false,
+            });
+            listed.extend(self.members(login, scope).await?);
+            self.list(&format!("orgs/{login}/repos?type=all")).await?
+        } else {
+            let organization = scope
+                .iter()
+                .any(|kind| matches!(kind, Kind::Organization | Kind::Membership { .. }));
+            if organization {
+                return Err(Rejected::refused(format!(
+                    "`{login}` is a user, and settings and members are an organization's"
+                )));
+            }
+            let token = self.send(Verb::Get, "user", None).await?;
+            let user = token["login"].as_str().unwrap_or_default();
+            if user != owner.login {
+                return Err(Rejected::refused(format!(
+                    "the token is `{user}`'s, and lists no repositories of the user `{login}`"
+                )));
+            }
+            self.list("user/repos?affiliation=owner").await?
+        };
+        for repository in repositories {
+            if repository["owner"]["login"].as_str() != Some(login) {
+                continue;
+            }
+            let Some(name) = repository["name"].as_str() else {
                 continue;
             };
-            let repositories = if owner.r#type == "Organization" {
-                let organization = self.send(Verb::Get, &format!("orgs/{login}"), None).await?;
-                listed.push(Listed {
-                    kind: ResourceKind::Github(Kind::Organization {
-                        login: login.to_owned(),
-                    }),
-                    id: id_of(&organization)?,
-                    fields: organization_fields(
-                        &organization,
-                        declared.and_then(|owner| owner.organization.as_ref()),
-                    ),
-                    marked: false,
-                });
-                listed.extend(self.members(login, owned).await?);
-                self.list(&format!("orgs/{login}/repos?type=all")).await?
-            } else {
-                if declared
-                    .is_some_and(|owner| owner.organization.is_some() || !owner.members.is_empty())
-                {
-                    return Err(Rejected::refused(format!(
-                        "`{login}` is a user, and settings and members are an organization's"
-                    )));
-                }
-                if user.is_none() {
-                    let token = self.send(Verb::Get, "user", None).await?;
-                    user = Some(token["login"].as_str().unwrap_or_default().to_owned());
-                }
-                if user.as_deref() != Some(owner.login.as_str()) {
-                    return Err(Rejected::refused(format!(
-                        "the token is `{}`'s, and lists no repositories of the user `{login}`",
-                        user.unwrap_or_default()
-                    )));
-                }
-                self.list("user/repos?affiliation=owner").await?
-            };
-            for repository in repositories {
-                if repository["owner"]["login"].as_str() != Some(login) {
-                    continue;
-                }
-                let Some(name) = repository["name"].as_str() else {
-                    continue;
-                };
-                listed.push(Listed {
-                    kind: ResourceKind::Github(Kind::Repository {
-                        owner: login.to_owned(),
-                        name: name.to_owned(),
-                    }),
-                    id: id_of(&repository)?,
-                    fields: repository_fields(&repository),
-                    marked: false,
-                });
-                if keyed.contains(&(login, name)) {
-                    listed.extend(self.keys(login, name).await?);
-                }
+            listed.push(Listed {
+                kind: ResourceKind::Github(Kind::Repository {
+                    name: name.to_owned(),
+                }),
+                id: id_of(&repository)?,
+                fields: repository_fields(&repository),
+                marked: false,
+            });
+            if keyed.contains(name) {
+                listed.extend(self.keys(login, name).await?);
             }
         }
         Ok(listed)
@@ -1031,8 +959,9 @@ impl Client {
 
     /// Sets `fields` of `kind`, held as `id`, and returns its id.
     async fn change(&self, kind: &Kind, id: &str, fields: &Fields<Json>) -> Reply<String> {
+        let login = &self.login;
         match kind {
-            Kind::Organization { login } => {
+            Kind::Organization => {
                 let mut settings: Map<String, Json> = fields.clone().into_iter().collect();
                 if settings.contains_key(INTERNAL) {
                     let organization = self.send(Verb::Get, &format!("orgs/{login}"), None).await?;
@@ -1047,17 +976,17 @@ impl Client {
                 }
                 Ok(id.to_owned())
             }
-            Kind::Membership { organization, user } => {
+            Kind::Membership { user } => {
                 let body = Json::Object(fields.clone().into_iter().collect());
-                let route = format!("orgs/{organization}/memberships/{user}");
+                let route = format!("orgs/{login}/memberships/{user}");
                 self.send(Verb::Put, &route, Some(&body)).await?;
-                Ok(format!("{organization}/{user}"))
+                Ok(format!("{login}/{user}"))
             }
-            Kind::Repository { owner, name } => {
-                if !fields.contains_key("archived") && self.archived(owner, name).await? {
+            Kind::Repository { name } => {
+                if !fields.contains_key("archived") && self.archived(login, name).await? {
                     return Ok(id.to_owned());
                 }
-                self.edit(owner, name, fields).await?;
+                self.edit(login, name, fields).await?;
                 Ok(id.to_owned())
             }
             Kind::DeployKey { .. } => {
@@ -1067,67 +996,77 @@ impl Client {
     }
 }
 
-impl Api for Client {
+impl Provider for Client {
     type Kind = Kind;
 
-    /// Lists, for each owner the account declares or `owned` names, an organization's settings
-    /// and members, the owner's repositories, and the deploy keys of each repository that
-    /// declares or owns one. An owner only `owned` names that GitHub no longer holds holds
-    /// nothing.
-    async fn read(&self, owned: &[&Kind]) -> Call<Vec<Listed>> {
-        Ok(self.listing(owned).await?)
+    fn kind(kind: &ResourceKind) -> Option<&Kind> {
+        match kind {
+            ResourceKind::Github(kind) => Some(kind),
+            _ => None,
+        }
+    }
+
+    /// Lists an organization's settings and members, the owner's repositories, and the deploy
+    /// keys of each repository `scope` names a key of. An owner GitHub does not hold fails the
+    /// read.
+    async fn read(&self, scope: &[&Kind]) -> Call<Vec<Listed>> {
+        Ok(self.listing(scope).await?)
     }
 
     /// Creates `kind` with `fields` and returns its id. A repository is created private, then
     /// given its declared fields; an organization exists with its owner and is not created.
-    async fn create(&self, kind: &Kind, fields: &Fields<Json>) -> Call<String> {
+    async fn create(&self, _: &mut Context<'_>, kind: &Kind, fields: &Fields<Json>) -> Call<Done> {
         let id = match kind {
-            Kind::Organization { .. } => {
+            Kind::Organization => {
                 return Err(Failure::Refused(String::from(
                     "GitHub creates no organization on request",
                 )));
             }
             Kind::Membership { .. } => self.change(kind, "", fields).await?,
-            Kind::Repository { owner, name } => self.create_repository(owner, name, fields).await?,
-            Kind::DeployKey {
-                owner,
-                repository,
-                title,
-            } => {
+            Kind::Repository { name } => self.create_repository(&self.login, name, fields).await?,
+            Kind::DeployKey { repository, title } => {
                 let mut body = Json::Object(fields.clone().into_iter().collect());
                 body["title"] = Json::from(title.clone());
-                let route = format!("repos/{owner}/{repository}/keys");
+                let route = format!("repos/{}/{repository}/keys", self.login);
                 let created = self.send(Verb::Post, &route, Some(&body)).await?;
                 id_of(&created)?
             }
         };
-        Ok(id)
+        Ok(id.into())
     }
 
     /// Sets `fields` of `kind`, held as `id`, and returns its id. An archived repository is not
     /// edited, unless the fields archive or unarchive it.
-    async fn update(&self, kind: &Kind, id: &str, fields: &Fields<Json>) -> Call<String> {
-        Ok(self.change(kind, id, fields).await?)
+    async fn update(
+        &self,
+        _: &mut Context<'_>,
+        kind: &Kind,
+        id: &str,
+        fields: &Fields<Json>,
+    ) -> Call<Done> {
+        Ok(self.change(kind, id, fields).await?.into())
+    }
+
+    /// Writes nothing and returns `id`: GitHub's kinds hold no field for the cluster's id.
+    async fn mark(&self, _: &mut Context<'_>, _: &Kind, id: &str) -> Call<Done> {
+        Ok(id.to_owned().into())
     }
 
     /// Deletes `kind`, held as `id`: a membership, which cancels an invitation not yet accepted,
     /// or a deploy key. belmont deletes no organization, and archives a repository where it
     /// would delete one.
-    async fn delete(&self, kind: &Kind, id: &str) -> Call<String> {
+    async fn delete(&self, _: &mut Context<'_>, kind: &Kind, id: &str) -> Call<Done> {
+        let login = &self.login;
         let (route, status, text) = match kind {
-            Kind::Organization { .. } | Kind::Repository { .. } => {
+            Kind::Organization | Kind::Repository { .. } => {
                 return Err(Failure::Refused(format!(
                     "belmont deletes no {}",
-                    kind.name()
+                    <&str>::from(kind)
                 )));
             }
-            Kind::Membership { organization, user } => {
-                (format!("orgs/{organization}/memberships/{user}"), 404, "")
-            }
-            Kind::DeployKey {
-                owner, repository, ..
-            } => (
-                format!("repos/{owner}/{repository}/keys/{id}"),
+            Kind::Membership { user } => (format!("orgs/{login}/memberships/{user}"), 404, ""),
+            Kind::DeployKey { repository, .. } => (
+                format!("repos/{login}/{repository}/keys/{id}"),
                 403,
                 "archived",
             ),
@@ -1138,22 +1077,27 @@ impl Api for Client {
                 other?;
             }
         }
-        Ok(id.to_owned())
+        Ok(id.to_owned().into())
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use crate::kind::Kind as _;
     use secrecy::SecretString;
     use serde_json::{Value as Json, json};
     use wiremock::matchers::{any, body_json, header, method, path, query_param};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
-    use super::{Account, Client, Edit, Kind, Owner, RepositoryTable, key_tokens};
-    use crate::api::Api;
-    use crate::http::Failure;
+    use super::{Client, Edit, INTERNAL, Kind, Owner, RepositoryTable, key_tokens};
+    use crate::http::{Call, Failure};
     use crate::plan::{Fields, Listed};
+    use crate::provider::Provider as _;
+    use crate::provider::testing::context;
     use crate::record::Kind as ResourceKind;
+
+    /// An owner's login and its declaration.
+    type Account = (String, Owner);
 
     const TOKEN: &str = "ghp_token_that_names_nobody";
 
@@ -1164,17 +1108,25 @@ mod tests {
             let repository = toml::from_str(text).expect("a repository");
             ((*name).to_owned(), repository)
         });
-        Account::new(
-            login,
-            toml::from_str(default).expect("an owner"),
-            repositories,
-        )
+        let owner: Owner = toml::from_str(default).expect("an owner");
+        (login.to_owned(), owner.with(repositories))
     }
 
     /// The client of `account` against `server`.
     fn client(account: &Account, server: &MockServer) -> Client {
         let api = format!("{}/github/", server.uri());
-        Client::at(account, SecretString::from(TOKEN), &api)
+        Client::at(&account.0, SecretString::from(TOKEN), &api)
+    }
+
+    /// Reads `account` by `github`, with the kinds it declares.
+    async fn read(github: &Client, account: &Account) -> Call<Vec<Listed>> {
+        let kinds: Vec<Kind> = account
+            .1
+            .resources()
+            .into_iter()
+            .map(|(kind, _)| kind)
+            .collect();
+        github.read(&kinds.iter().collect::<Vec<_>>()).await
     }
 
     /// The fields `value` states.
@@ -1263,18 +1215,12 @@ mod tests {
         serve(server, "GET", "orgs/012-dev/repos", ok(json!([]))).await;
     }
 
-    fn repository(owner: &str, name: &str) -> Kind {
-        Kind::Repository {
-            owner: owner.into(),
-            name: name.into(),
-        }
+    fn repository(name: &str) -> Kind {
+        Kind::Repository { name: name.into() }
     }
 
     fn membership(user: &str) -> Kind {
-        Kind::Membership {
-            organization: "012-dev".into(),
-            user: user.into(),
-        }
+        Kind::Membership { user: user.into() }
     }
 
     // Every request names belmont among its agents (octocrab names itself too), the token and the
@@ -1301,11 +1247,13 @@ mod tests {
         let github = client(&account("someone", "", &[]), &server);
         let id = github
             .update(
-                &repository("someone", "notes"),
+                &mut context(),
+                &repository("notes"),
                 "5",
                 &given(json!({ "has_wiki": true })),
             )
-            .await;
+            .await
+            .map(|done| done.id);
         assert_eq!(id, Ok(String::from("5")));
     }
 
@@ -1321,7 +1269,12 @@ mod tests {
         let outcome = |name: &'static str| {
             let github = github.clone();
             let fields = fields.clone();
-            async move { github.update(&repository("o", name), "1", &fields).await }
+            async move {
+                github
+                    .update(&mut context(), &repository(name), "1", &fields)
+                    .await
+                    .map(|done| done.id)
+            }
         };
         assert_eq!(
             outcome("a").await,
@@ -1361,7 +1314,10 @@ mod tests {
             "allow_forking": false,
             "auto_init": true,
         }));
-        let id = github.create(&repository("012-dev", "x"), &fields).await;
+        let id = github
+            .create(&mut context(), &repository("x"), &fields)
+            .await
+            .map(|done| done.id);
         assert_eq!(id, Ok(String::from("22")));
         assert_eq!(
             calls(&server).await,
@@ -1405,8 +1361,9 @@ mod tests {
         serve_rest(&server, ok(json!({ "id": 31 }))).await;
         let github = client(&account("someone", "", &[]), &server);
         let id = github
-            .create(&repository("someone", "notes"), &Fields::new())
-            .await;
+            .create(&mut context(), &repository("notes"), &Fields::new())
+            .await
+            .map(|done| done.id);
         assert_eq!(id, Ok(String::from("31")));
         assert_eq!(
             calls(&server).await,
@@ -1503,7 +1460,10 @@ mod tests {
         serve(&server, "PATCH", "repos/o/r", ok(json!({ "id": 1 }))).await;
         let github = client(&account("o", "", &[]), &server);
         let fields = given(json!({ "visibility": "private", "allow_forking": true }));
-        let id = github.update(&repository("o", "r"), "1", &fields).await;
+        let id = github
+            .update(&mut context(), &repository("r"), "1", &fields)
+            .await
+            .map(|done| done.id);
         assert_eq!(id, Ok(String::from("1")));
         assert_eq!(
             calls(&server).await[1..],
@@ -1536,7 +1496,10 @@ mod tests {
         serve_rest(&server, ok(json!({ "id": 1, "archived": false }))).await;
         let github = client(&account("o", "", &[]), &server);
         let fields = given(json!({ "visibility": "public" }));
-        let id = github.update(&repository("o", "r"), "1", &fields).await;
+        let id = github
+            .update(&mut context(), &repository("r"), "1", &fields)
+            .await
+            .map(|done| done.id);
         assert_eq!(id, Ok(String::from("1")));
         let patches = calls(&server)
             .await
@@ -1560,7 +1523,10 @@ mod tests {
         serve_rest(&server, ok(json!({ "archived": false }))).await;
         let github = client(&account("o", "", &[]), &server);
         let fields = given(json!({ "visibility": "public" }));
-        let outcome = github.update(&repository("o", "r"), "1", &fields).await;
+        let outcome = github
+            .update(&mut context(), &repository("r"), "1", &fields)
+            .await
+            .map(|done| done.id);
         assert_eq!(
             outcome,
             Err(Failure::Refused(String::from("422: Validation Failed")))
@@ -1581,7 +1547,10 @@ mod tests {
         .await;
         let github = client(&account("o", "", &[]), &archived);
         let fields = given(json!({ "description": "d", "visibility": "private" }));
-        let id = github.update(&repository("o", "r"), "1", &fields).await;
+        let id = github
+            .update(&mut context(), &repository("r"), "1", &fields)
+            .await
+            .map(|done| done.id);
         assert_eq!(id, Ok(String::from("1")));
         assert_eq!(
             calls(&archived).await,
@@ -1593,8 +1562,9 @@ mod tests {
         let github = client(&account("o", "", &[]), &archiving);
         let fields = given(json!({ "archived": true, "description": "d", "topics": ["t"] }));
         github
-            .update(&repository("o", "r"), "1", &fields)
+            .update(&mut context(), &repository("r"), "1", &fields)
             .await
+            .map(|done| done.id)
             .expect("updated");
         assert_eq!(
             calls(&archiving).await,
@@ -1616,8 +1586,9 @@ mod tests {
         let github = client(&account("o", "", &[]), &unarchiving);
         let fields = given(json!({ "archived": false, "description": "d" }));
         github
-            .update(&repository("o", "r"), "1", &fields)
+            .update(&mut context(), &repository("r"), "1", &fields)
             .await
+            .map(|done| done.id)
             .expect("updated");
         assert_eq!(
             calls(&unarchiving).await,
@@ -1639,11 +1610,11 @@ mod tests {
     async fn no_repository_or_organization_is_deleted() {
         let server = MockServer::start().await;
         let github = client(&account("o", "", &[]), &server);
-        for kind in [
-            repository("o", "r"),
-            Kind::Organization { login: "o".into() },
-        ] {
-            let outcome = github.delete(&kind, "1").await;
+        for kind in [repository("r"), Kind::Organization] {
+            let outcome = github
+                .delete(&mut context(), &kind, "1")
+                .await
+                .map(|done| done.id);
             assert!(matches!(outcome, Err(Failure::Refused(_))), "{outcome:?}");
         }
         assert!(calls(&server).await.is_empty());
@@ -1677,13 +1648,15 @@ mod tests {
         .await;
         let github = client(&account("o", "", &[]), &server);
         let key = |repository: &str| Kind::DeployKey {
-            owner: "o".into(),
             repository: repository.into(),
             title: "deploy".into(),
         };
         let fields = given(json!({ "key": "ssh-ed25519 AAAA me@host", "read_only": true }));
         assert_eq!(
-            github.create(&key("open"), &fields).await,
+            github
+                .create(&mut context(), &key("open"), &fields)
+                .await
+                .map(|done| done.id),
             Ok(String::from("42"))
         );
         assert_eq!(
@@ -1694,15 +1667,21 @@ mod tests {
             )]
         );
         assert!(matches!(
-            github.update(&key("open"), "42", &fields).await,
+            github
+                .update(&mut context(), &key("open"), "42", &fields)
+                .await
+                .map(|done| done.id),
             Err(Failure::Refused(_))
         ));
         assert_eq!(
-            github.delete(&key("archived"), "41").await,
+            github
+                .delete(&mut context(), &key("archived"), "41")
+                .await
+                .map(|done| done.id),
             Ok(String::from("41"))
         );
         assert!(matches!(
-            github.delete(&key("open"), "41").await,
+            github.delete(&mut context(), &key("open"), "41").await.map(|done| done.id),
             Err(Failure::Refused(message)) if message.starts_with("403")
         ));
     }
@@ -1751,7 +1730,9 @@ mod tests {
             read_only = true
         "#;
         let github = client(&account("someone", "", &[("notes", notes)]), &server);
-        let listed = github.read(&[]).await.expect("read");
+        let listed = read(&github, &account("someone", "", &[("notes", notes)]))
+            .await
+            .expect("read");
         let keys: Vec<_> = held(&listed)
             .into_iter()
             .filter(|(name, _)| name.starts_with("deploy_key"))
@@ -1760,15 +1741,26 @@ mod tests {
             keys,
             [
                 (
-                    String::from("deploy_key/someone/notes/deploy 41"),
-                    json!({ "key": "ssh-ed25519   AAAA   me@host and more", "read_only": true })
+                    String::from("deploy_key/notes/deploy 41"),
+                    json!({ "key": "ssh-ed25519 AAAA", "read_only": true })
                 ),
                 (
-                    String::from("deploy_key/someone/notes/old 42"),
+                    String::from("deploy_key/notes/old 42"),
                     json!({ "key": "ssh-rsa BBBB", "read_only": false })
                 ),
             ]
         );
+        let key = Kind::DeployKey {
+            repository: "notes".into(),
+            title: "deploy".into(),
+        };
+        let held = json!("ssh-ed25519 AAAA");
+        assert!(key.agrees(
+            "key",
+            Some(&held),
+            &json!("ssh-ed25519   AAAA   me@host and more")
+        ));
+        assert!(!key.agrees("key", Some(&held), &json!("ssh-ed25519 BBBB")));
     }
 
     // Zero values and cleared strings are sent; the enterprise-only flag is sent on an
@@ -1778,16 +1770,17 @@ mod tests {
         let server = MockServer::start().await;
         serve_rest(&server, ok(json!({ "id": 7, "plan": { "name": "free" } }))).await;
         let github = client(&account("012-dev", "", &[]), &server);
-        let organization = Kind::Organization {
-            login: "012-dev".into(),
-        };
+        let organization = Kind::Organization;
         let fields = given(json!({
             "description": "",
             "blog": "",
             "has_repository_projects": false,
             "members_can_create_internal_repositories": true,
         }));
-        let id = github.update(&organization, "7", &fields).await;
+        let id = github
+            .update(&mut context(), &organization, "7", &fields)
+            .await
+            .map(|done| done.id);
         assert_eq!(id, Ok(String::from("7")));
         assert_eq!(
             calls(&server).await,
@@ -1805,8 +1798,9 @@ mod tests {
         let github = client(&account("012-dev", "", &[]), &off);
         let only = given(json!({ "members_can_create_internal_repositories": true }));
         github
-            .update(&organization, "7", &only)
+            .update(&mut context(), &organization, "7", &only)
             .await
+            .map(|done| done.id)
             .expect("updated");
         assert_eq!(
             calls(&off).await,
@@ -1821,8 +1815,9 @@ mod tests {
         .await;
         let github = client(&account("012-dev", "", &[]), &enterprise);
         github
-            .update(&organization, "7", &only)
+            .update(&mut context(), &organization, "7", &only)
             .await
+            .map(|done| done.id)
             .expect("updated");
         assert_eq!(
             calls(&enterprise).await[1],
@@ -1833,17 +1828,23 @@ mod tests {
         );
 
         assert!(matches!(
-            github.create(&organization, &Fields::new()).await,
+            github
+                .create(&mut context(), &organization, &Fields::new())
+                .await
+                .map(|done| done.id),
             Err(Failure::Refused(_))
         ));
         assert!(matches!(
-            github.delete(&organization, "7").await,
+            github
+                .delete(&mut context(), &organization, "7")
+                .await
+                .map(|done| done.id),
             Err(Failure::Refused(_))
         ));
     }
 
-    // GitHub's `null` is `""` and `false`; the enterprise-only flag off an enterprise plan holds
-    // what is declared.
+    // GitHub's `null` is `""` and `false`; the enterprise-only flag is not held off an
+    // enterprise plan, and agrees with what is declared.
     #[tokio::test(flavor = "multi_thread")]
     async fn an_organizations_null_fields_are_held_as_empty() {
         let server = MockServer::start().await;
@@ -1860,11 +1861,13 @@ mod tests {
         .await;
         let default = "[organization]\nmembers_can_create_internal_repositories = true";
         let github = client(&account("012-dev", default, &[]), &server);
-        let listed = github.read(&[]).await.expect("read");
+        let listed = read(&github, &account("012-dev", default, &[]))
+            .await
+            .expect("read");
         assert_eq!(
             held(&listed),
             [(
-                String::from("organization/012-dev 7"),
+                String::from("organization 7"),
                 json!({
                     "name": "012",
                     "billing_email": "",
@@ -1875,10 +1878,12 @@ mod tests {
                     "members_can_create_repositories": false,
                     "members_can_create_public_repositories": false,
                     "members_can_create_private_repositories": false,
-                    "members_can_create_internal_repositories": true,
                 })
             )]
         );
+        let organization = Kind::Organization;
+        assert!(organization.agrees(INTERNAL, None, &json!(true)));
+        assert!(!organization.agrees("blog", None, &json!("")));
     }
 
     // A role is put, which invites a user who is not a member; a pending invitation is a
@@ -1917,10 +1922,19 @@ mod tests {
         let github = client(&account("012-dev", "", &[]), &server);
         let fields = given(json!({ "role": "admin" }));
         for outcome in [
-            github.create(&membership("someone"), &fields).await,
             github
-                .update(&membership("someone"), "012-dev/someone", &fields)
-                .await,
+                .create(&mut context(), &membership("someone"), &fields)
+                .await
+                .map(|done| done.id),
+            github
+                .update(
+                    &mut context(),
+                    &membership("someone"),
+                    "012-dev/someone",
+                    &fields,
+                )
+                .await
+                .map(|done| done.id),
         ] {
             assert_eq!(outcome, Ok(String::from("012-dev/someone")));
         }
@@ -1933,16 +1947,23 @@ mod tests {
         );
         assert_eq!(
             github
-                .delete(&membership("someone"), "012-dev/someone")
-                .await,
+                .delete(&mut context(), &membership("someone"), "012-dev/someone")
+                .await
+                .map(|done| done.id),
             Ok(String::from("012-dev/someone"))
         );
         assert_eq!(
-            github.delete(&membership("gone"), "012-dev/gone").await,
+            github
+                .delete(&mut context(), &membership("gone"), "012-dev/gone")
+                .await
+                .map(|done| done.id),
             Ok(String::from("012-dev/gone"))
         );
         assert!(matches!(
-            github.delete(&membership("owner"), "012-dev/owner").await,
+            github
+                .delete(&mut context(), &membership("owner"), "012-dev/owner")
+                .await
+                .map(|done| done.id),
             Err(Failure::Refused(_))
         ));
     }
@@ -1983,7 +2004,9 @@ mod tests {
             role = "member"
         "#;
         let github = client(&account("012-dev", default, &[]), &server);
-        let listed = github.read(&[]).await.expect("read");
+        let listed = read(&github, &account("012-dev", default, &[]))
+            .await
+            .expect("read");
         let members: Vec<_> = held(&listed)
             .into_iter()
             .filter(|(name, _)| name.starts_with("membership"))
@@ -1992,19 +2015,19 @@ mod tests {
             members,
             [
                 (
-                    String::from("membership/012-dev/boss 012-dev/boss"),
+                    String::from("membership/boss 012-dev/boss"),
                     json!({ "role": "admin" })
                 ),
                 (
-                    String::from("membership/012-dev/Someone 012-dev/Someone"),
+                    String::from("membership/Someone 012-dev/Someone"),
                     json!({ "role": "member" })
                 ),
                 (
-                    String::from("membership/012-dev/Other 012-dev/Other"),
+                    String::from("membership/Other 012-dev/Other"),
                     json!({ "role": "member" })
                 ),
                 (
-                    String::from("membership/012-dev/Invited 012-dev/Invited"),
+                    String::from("membership/Invited 012-dev/Invited"),
                     json!({ "role": "member" })
                 ),
             ]
@@ -2065,11 +2088,13 @@ mod tests {
         )
         .await;
         let github = client(&account("someone", "", &[("notes", "")]), &server);
-        let listed = github.read(&[]).await.expect("read");
+        let listed = read(&github, &account("someone", "", &[("notes", "")]))
+            .await
+            .expect("read");
         assert_eq!(
             held(&listed),
             [(
-                String::from("repository/someone/notes 31"),
+                String::from("repository/notes 31"),
                 json!({ "description": "", "visibility": "private", "has_issues": true })
             )]
         );
@@ -2098,6 +2123,7 @@ mod tests {
         "#;
         let account = account("012-dev", default, &[("website", website)]);
         let lines: Vec<String> = account
+            .1
             .resources()
             .iter()
             .map(|(kind, fields)| {
@@ -2107,10 +2133,10 @@ mod tests {
         assert_eq!(
             lines,
             [
-                r#"organization/012-dev {"blog":"012.dev"}"#,
-                r#"membership/012-dev/someone {"role":"admin"}"#,
-                r#"repository/012-dev/website {"description":"012.dev","has_wiki":true,"visibility":"private"}"#,
-                r#"deploy_key/012-dev/website/deploy {"key":"ssh-ed25519 AAAA","read_only":true}"#,
+                r#"organization {"blog":"012.dev"}"#,
+                r#"membership/someone {"role":"admin"}"#,
+                r#"repository/website {"description":"012.dev","has_wiki":true,"visibility":"private"}"#,
+                r#"deploy_key/website/deploy {"key":"ssh-ed25519 AAAA","read_only":true}"#,
             ]
         );
     }

@@ -45,14 +45,20 @@ use tokio::time::Instant;
 
 use crate::Mark;
 use crate::http::{Call, Failure};
+use crate::kind::{self, Effects, Exists, Info, Removal, Step};
 use crate::plan::{Fields, Listed, Value};
+use crate::provider::{self, Context, Done, Made, Provider};
 use crate::record::Kind as ResourceKind;
 
 /// The longest Compute Engine name.
 pub(crate) const NAME_LENGTH: usize = 63;
 
-/// The field an address holds the IPv4 address it reserves in.
+/// The field an address holds the IPv4 address it reserves in, and an instance its external
+/// address in.
 pub(crate) const ADDRESS: &str = "address";
+
+/// The field an instance's create takes its staged image in.
+const IMAGE: &str = "image";
 
 /// The field of a firewall rule's policy.
 const INGRESS: &str = "ingress";
@@ -79,6 +85,9 @@ const OBJECT: &str = "disk.tar.gz";
 /// The URL prefix of an object as an image's raw disk names it.
 const STORAGE: &str = "https://storage.googleapis.com/";
 
+/// The name of an instance's access configuration, its external address.
+const NAT: &str = "External NAT";
+
 /// The priority of every firewall rule belmont creates.
 const PRIORITY: i32 = 1000;
 
@@ -86,7 +95,10 @@ const PRIORITY: i32 = 1000;
 const GIB: u64 = 1 << 30;
 
 /// A Compute Engine resource, with the name the project tells it from its siblings by.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[derive(
+    Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, strum::IntoStaticStr,
+)]
+#[strum(serialize_all = "snake_case")]
 pub enum Kind {
     /// A static external address of a region.
     Address {
@@ -107,13 +119,34 @@ pub enum Kind {
     },
 }
 
-impl Kind {
-    /// Returns the kind's name: `address`, `instance` or `firewall`.
-    pub(crate) fn name(&self) -> &'static str {
+impl kind::Kind for Kind {
+    /// Returns what the plan and the pass know of the kind. An address is released, and kept
+    /// while a record that may point at it can only be orphaned; an instance is deleted with its
+    /// disk before its successor is created, and replaced for a new zone.
+    fn info(&self) -> &'static Info {
+        const ADDRESS_INFO: Info = Info {
+            pointed_at_by: &[Step::DnsRecord],
+            effects: Effects {
+                remove: "releases the address",
+                ..Effects::PLAIN
+            },
+            ..Info::new(Step::Address)
+        };
+        const INSTANCE: Info = Info {
+            exists: Exists::OnRequest(Removal::DeleteFirst),
+            replaced_by: &["zone"],
+            effects: Effects {
+                update: Some("stops the instance, sets its machine type, and starts it"),
+                replace: "deletes the instance and its disk, then creates it",
+                remove: "deletes the instance and its disk",
+            },
+            ..Info::new(Step::Instance)
+        };
+        const FIREWALL: Info = Info::new(Step::Firewall);
         match self {
-            Kind::Address { .. } => "address",
-            Kind::Instance { .. } => "instance",
-            Kind::Firewall { .. } => "firewall",
+            Kind::Address { .. } => &ADDRESS_INFO,
+            Kind::Instance { .. } => &INSTANCE,
+            Kind::Firewall { .. } => &FIREWALL,
         }
     }
 }
@@ -166,9 +199,10 @@ pub(crate) fn region(zone: &str) -> Option<&str> {
 }
 
 impl Instance {
-    /// Returns the declared fields of the instance: its machine, and that it runs.
-    pub(crate) fn fields(&self) -> Fields<Value> {
-        Fields::from([
+    /// Returns the declared fields of the instance: its machine, that it runs, and `address`, the
+    /// external address of its host's `hostname`.
+    pub(crate) fn fields(&self, address: Option<Value>) -> Fields<Value> {
+        let mut fields = Fields::from([
             (
                 String::from("machine-type"),
                 Value::Known(Json::from(self.machine_type.clone())),
@@ -182,19 +216,58 @@ impl Instance {
                 Value::Known(Json::from(self.boot_disk_size.to_string())),
             ),
             (String::from("status"), Value::Known(Json::from("RUNNING"))),
-        ])
+        ]);
+        fields.extend(address.map(|address| (String::from(ADDRESS), address)));
+        fields
+    }
+}
+
+/// An instance's fields as its create and update take them: each declared field, the address
+/// resolved, and the image staged for it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub(crate) struct Machine {
+    machine_type: Option<String>,
+    zone: Option<String>,
+    boot_disk_size: Option<String>,
+    address: Option<String>,
+    image: Option<String>,
+}
+
+impl TryFrom<&Fields<Json>> for Machine {
+    type Error = Failure;
+
+    fn try_from(fields: &Fields<Json>) -> Call<Machine> {
+        let object = Json::Object(fields.clone().into_iter().collect());
+        serde_json::from_value(object)
+            .map_err(|error| Failure::Refused(format!("an instance's fields: {error}")))
+    }
+}
+
+impl Machine {
+    /// Returns the field `value` of `name`, or a refusal when the fields lack it.
+    fn required<'a>(value: Option<&'a String>, name: &str) -> Call<&'a str> {
+        value
+            .map(String::as_str)
+            .ok_or_else(|| Failure::Refused(format!("an instance's fields lack `{name}`")))
+    }
+
+    /// Returns the boot disk's size in GB, when the fields hold it.
+    fn boot_disk_size(&self) -> Call<Option<i64>> {
+        self.boot_disk_size
+            .as_deref()
+            .map(|size| {
+                size.parse().map_err(|_| {
+                    Failure::Refused(format!("expected a boot disk size in GB, found `{size}`"))
+                })
+            })
+            .transpose()
     }
 }
 
 /// Returns the declared fields of a firewall rule.
 pub(crate) fn firewall_fields() -> Fields<Value> {
     Fields::from([(String::from(INGRESS), Value::Known(Json::from(INGRESS_ALL)))])
-}
-
-/// Returns whether a change of `field` of a resource of `kind` needs a new resource: an
-/// instance's zone. A boot disk grows in place.
-pub(crate) fn replaces(kind: &Kind, field: &str) -> bool {
-    matches!(kind, Kind::Instance { .. }) && field == "zone"
 }
 
 /// Returns the last segment of a resource's URL, which Compute Engine gives a zone, a region
@@ -550,7 +623,7 @@ pub(crate) struct Client(Arc<Inner>);
 
 impl fmt::Debug for Client {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Client")
+        f.debug_struct("google::Client")
             .field("project", &self.0.project)
             .finish_non_exhaustive()
     }
@@ -746,7 +819,7 @@ impl Client {
     }
 
     /// Lists the instances, addresses and firewall rules of the project.
-    pub(crate) async fn read(&self) -> Call<Vec<Listed>> {
+    async fn list(&self) -> Call<Vec<Listed>> {
         let services = self.services().await?;
         let project = &self.0.project;
         let (instances, addresses, firewalls) = futures_util::try_join!(
@@ -810,6 +883,12 @@ impl Client {
             if let Some(size) = disk.and_then(|disk| disk.disk_size_gb) {
                 fields.insert(String::from("boot-disk-size"), Json::from(size.to_string()));
             }
+            let external = instance
+                .network_interfaces
+                .iter()
+                .flat_map(|interface| &interface.access_configs)
+                .find_map(|access| access.nat_ip.clone());
+            fields.extend(external.map(|address| (String::from(ADDRESS), Json::from(address))));
             Listed {
                 kind: ResourceKind::Google(Kind::Instance {
                     name: instance.name.clone().unwrap_or_default(),
@@ -856,7 +935,7 @@ impl Client {
 
     /// Deletes every image and bucket of the project that bears the cluster's label: staging a
     /// run left. Returns what it deleted.
-    pub(crate) async fn sweep(&self) -> Call<Vec<String>> {
+    async fn sweep_staging(&self) -> Call<Vec<String>> {
         let services = self.services().await?;
         let project = &self.0.project;
         let label = self.label();
@@ -902,27 +981,43 @@ impl Client {
     }
 
     /// Reserves the static address `name` in `region`, labels it with the cluster's mark, and
-    /// returns its id and the address.
-    pub(crate) async fn create_address(
-        &self,
-        region: &str,
-        name: &str,
-        request_id: &str,
-    ) -> Call<(String, String)> {
+    /// returns its id with the address assigned.
+    async fn create_address(&self, region: &str, name: &str, request_id: &str) -> Call<Done> {
         let services = self.services().await?;
-        let project = &self.0.project;
         let body = model::Address::new().set_name(name);
         self.operate(request_id, |id| {
             services
                 .addresses
                 .insert()
-                .set_project(project)
+                .set_project(&self.0.project)
                 .set_region(region)
                 .set_request_id(id)
                 .set_body(body.clone())
                 .poller()
         })
         .await?;
+        let address = self
+            .label_address(region, name, &request_id::derived(request_id, "labels"))
+            .await?;
+        Ok(Done {
+            id: address.id.unwrap_or_default().to_string(),
+            assigned: Fields::from([(
+                String::from(ADDRESS),
+                Json::from(address.address.unwrap_or_default()),
+            )]),
+        })
+    }
+
+    /// Adds the cluster's mark to the labels of the static address `name` in `region`, and
+    /// returns the address as read before.
+    async fn label_address(
+        &self,
+        region: &str,
+        name: &str,
+        request_id: &str,
+    ) -> Call<model::Address> {
+        let services = self.services().await?;
+        let project = &self.0.project;
         let address = services
             .addresses
             .get()
@@ -934,8 +1029,8 @@ impl Client {
             .map_err(unknown)?;
         let labels = model::RegionSetLabelsRequest::new()
             .set_or_clear_label_fingerprint(address.label_fingerprint.clone())
-            .set_labels([(Mark::LABEL, self.label())]);
-        self.operate(&request_id::derived(request_id, "labels"), |id| {
+            .set_labels(self.labels(&address.labels));
+        self.operate(request_id, |id| {
             services
                 .addresses
                 .set_labels()
@@ -947,19 +1042,64 @@ impl Client {
                 .poller()
         })
         .await?;
-        Ok((
-            address.id.unwrap_or_default().to_string(),
-            address.address.unwrap_or_default(),
-        ))
+        Ok(address)
+    }
+
+    /// Adds the cluster's mark to the labels of the instance `name` in `zone`, and returns its
+    /// id.
+    async fn label_instance(&self, zone: &str, name: &str, request_id: &str) -> Call<String> {
+        let services = self.services().await?;
+        let instance = self.instance(zone, name).await?;
+        let labels = model::InstancesSetLabelsRequest::new()
+            .set_or_clear_label_fingerprint(instance.label_fingerprint.clone())
+            .set_labels(self.labels(&instance.labels));
+        self.operate(request_id, |id| {
+            services
+                .instances
+                .set_labels()
+                .set_project(&self.0.project)
+                .set_zone(zone)
+                .set_instance(name)
+                .set_request_id(id)
+                .set_body(labels.clone())
+                .poller()
+        })
+        .await?;
+        Ok(instance.id.unwrap_or_default().to_string())
+    }
+
+    /// Writes the cluster's mark as the description of the firewall rule `name`, and returns its
+    /// id.
+    async fn describe_firewall(&self, name: &str, request_id: &str) -> Call<String> {
+        let services = self.services().await?;
+        let body = model::Firewall::new().set_description(self.0.mark.to_string());
+        let operation = self
+            .operate(request_id, |id| {
+                services
+                    .firewalls
+                    .patch()
+                    .set_project(&self.0.project)
+                    .set_firewall(name)
+                    .set_request_id(id)
+                    .set_body(body.clone())
+                    .poller()
+            })
+            .await?;
+        Ok(target(&operation))
+    }
+
+    /// Returns `held`, a resource's labels, with the cluster's mark among them.
+    fn labels(
+        &self,
+        held: &std::collections::HashMap<String, String>,
+    ) -> std::collections::HashMap<String, String> {
+        let mut labels = held.clone();
+        labels.insert(String::from(Mark::LABEL), self.label().to_owned());
+        labels
     }
 
     /// Releases the static address `name` in `region`, and succeeds when it is not there.
-    pub(crate) async fn delete_address(
-        &self,
-        region: &str,
-        name: &str,
-        request_id: &str,
-    ) -> Call<String> {
+    async fn delete_address(&self, region: &str, name: &str, request_id: &str) -> Call<String> {
         let services = self.services().await?;
         deleted(
             self.operate(request_id, |id| {
@@ -977,7 +1117,7 @@ impl Client {
     }
 
     /// Creates the firewall rule `name`, passing all ingress to the instances tagged `name`.
-    pub(crate) async fn create_firewall(&self, name: &str, request_id: &str) -> Call<String> {
+    async fn create_firewall(&self, name: &str, request_id: &str) -> Call<String> {
         let services = self.services().await?;
         let body = model::Firewall::new()
             .set_name(name)
@@ -1003,7 +1143,7 @@ impl Client {
     }
 
     /// Deletes the firewall rule `name`, and succeeds when it is not there.
-    pub(crate) async fn delete_firewall(&self, name: &str, request_id: &str) -> Call<String> {
+    async fn delete_firewall(&self, name: &str, request_id: &str) -> Call<String> {
         let services = self.services().await?;
         deleted(
             self.operate(request_id, |id| {
@@ -1023,12 +1163,7 @@ impl Client {
     /// temporary file beside it, uploads it to a bucket of a random name, makes the image, and
     /// deletes the upload, the bucket and the packed file. Returns the image, with each of the
     /// three whose deletion failed.
-    pub(crate) async fn stage(
-        &self,
-        raw: &Path,
-        image: &str,
-        region: &str,
-    ) -> (Call<Image>, Vec<String>) {
+    async fn stage(&self, raw: &Path, image: &str, region: &str) -> (Call<Image>, Vec<String>) {
         let packed = raw.with_extension("tar.gz");
         let (from, to) = (raw.to_owned(), packed.clone());
         let packing = tokio::task::spawn_blocking(move || pack(&from, &to)).await;
@@ -1167,7 +1302,7 @@ impl Client {
     }
 
     /// Deletes the image `image`, and succeeds when it is not there.
-    pub(crate) async fn delete_image(&self, image: &Image) -> Call<String> {
+    async fn delete_image(&self, image: &Image) -> Call<String> {
         let services = self.services().await?;
         deleted(
             self.operate(&request_id::image(&image.0, "delete"), |id| {
@@ -1183,30 +1318,29 @@ impl Client {
         )
     }
 
-    /// Creates the instance `name` of `instance` from `image`, tagged with its name, with the
-    /// static address `address` or else an ephemeral one, waits until it runs, and returns its
-    /// id.
-    pub(crate) async fn create_instance(
+    /// Creates the instance `name` of `machine` from its staged image, tagged with its name, with
+    /// its static address or else an ephemeral one, waits until it runs, and returns its id.
+    async fn create_instance(
         &self,
         name: &str,
-        instance: &Instance,
-        image: &Image,
-        address: Option<&str>,
+        machine: &Machine,
         request_id: &str,
     ) -> Call<String> {
         let services = self.services().await?;
-        let zone = &instance.zone;
+        let zone = Machine::required(machine.zone.as_ref(), "zone")?;
+        let machine_type = Machine::required(machine.machine_type.as_ref(), "machine-type")?;
+        let image = Machine::required(machine.image.as_ref(), IMAGE)?;
+        let size = machine.boot_disk_size()?.ok_or_else(|| {
+            Failure::Refused(String::from("an instance's fields lack `boot-disk-size`"))
+        })?;
         let project = &self.0.project;
         let access = model::AccessConfig::new()
             .set_type(model::access_config::Type::OneToOneNat)
-            .set_name("External NAT")
-            .set_or_clear_nat_ip(address);
+            .set_name(NAT)
+            .set_or_clear_nat_ip(machine.address.as_deref());
         let body = model::Instance::new()
             .set_name(name)
-            .set_machine_type(format!(
-                "zones/{zone}/machineTypes/{}",
-                instance.machine_type
-            ))
+            .set_machine_type(format!("zones/{zone}/machineTypes/{machine_type}"))
             .set_labels([(Mark::LABEL, self.label())])
             .set_tags(model::Tags::new().set_items([name]))
             .set_disks([model::AttachedDisk::new()
@@ -1214,8 +1348,8 @@ impl Client {
                 .set_auto_delete(true)
                 .set_initialize_params(
                     model::AttachedDiskInitializeParams::new()
-                        .set_source_image(format!("projects/{project}/global/images/{}", image.0))
-                        .set_disk_size_gb(i64::from(instance.boot_disk_size))
+                        .set_source_image(format!("projects/{project}/global/images/{image}"))
+                        .set_disk_size_gb(size)
                         .set_disk_type(format!("zones/{zone}/diskTypes/pd-standard")),
                 )])
             .set_network_interfaces([model::NetworkInterface::new()
@@ -1238,15 +1372,16 @@ impl Client {
         self.running(zone, name).await
     }
 
-    /// Brings the instance `name` in `zone` to `instance` and runs it: grows its boot disk in
-    /// place, and when its machine type differs stops it, sets the type and starts it. Each step
-    /// holds when repeated, so an instance a failure left stopped is finished by the next call.
-    /// Returns its id.
-    pub(crate) async fn update_instance(
+    /// Brings the instance `name` in `zone` to the fields `machine` holds and runs it: grows its
+    /// boot disk in place, when its machine type differs stops it, sets the type and starts it, and
+    /// for a new external address replaces its access configuration with one at the address. Each
+    /// step holds when repeated, so an instance a failure left stopped is finished by the next
+    /// call. Returns its id.
+    async fn update_instance(
         &self,
         zone: &str,
         name: &str,
-        instance: &Instance,
+        machine: &Machine,
         request_id: &str,
     ) -> Call<String> {
         let services = self.services().await?;
@@ -1254,8 +1389,7 @@ impl Client {
         let current = self.instance(zone, name).await?;
         let derived = |step: &str| request_id::derived(request_id, step);
         let boot = current.disks.iter().find(|disk| disk.boot == Some(true));
-        let wanted = i64::from(instance.boot_disk_size);
-        if let Some(boot) = boot {
+        if let (Some(boot), Some(wanted)) = (boot, machine.boot_disk_size()?) {
             let held = boot.disk_size_gb.unwrap_or_default();
             if wanted < held {
                 return Err(Failure::Refused(format!(
@@ -1279,8 +1413,11 @@ impl Client {
                 .await?;
             }
         }
-        let retyped =
-            last(current.machine_type.as_deref().unwrap_or_default()) != instance.machine_type;
+        let held = last(current.machine_type.as_deref().unwrap_or_default());
+        let retyped = machine
+            .machine_type
+            .as_deref()
+            .filter(|machine_type| *machine_type != held);
         let stopped = |reason: Stopped, step: &str| {
             let failure = Failure::from(reason);
             Failure::Unknown(format!(
@@ -1288,7 +1425,7 @@ impl Client {
                 failure.message()
             ))
         };
-        if retyped {
+        if let Some(machine_type) = retyped {
             self.operate(&derived("stop"), |id| {
                 services
                     .instances
@@ -1300,10 +1437,8 @@ impl Client {
                     .poller()
             })
             .await?;
-            let body = model::InstancesSetMachineTypeRequest::new().set_machine_type(format!(
-                "zones/{zone}/machineTypes/{}",
-                instance.machine_type
-            ));
+            let body = model::InstancesSetMachineTypeRequest::new()
+                .set_machine_type(format!("zones/{zone}/machineTypes/{machine_type}"));
             self.operate(&derived("set"), |id| {
                 services
                     .instances
@@ -1318,7 +1453,7 @@ impl Client {
             .await
             .map_err(|error| stopped(error, "setting the machine type"))?;
         }
-        if retyped || current.status != Some(model::instance::Status::Running) {
+        if retyped.is_some() || current.status != Some(model::instance::Status::Running) {
             self.operate(&derived("start"), |id| {
                 services
                     .instances
@@ -1332,16 +1467,57 @@ impl Client {
             .await
             .map_err(|error| stopped(error, "starting it"))?;
         }
+        if let Some(address) = machine.address.as_deref() {
+            let interface = current.network_interfaces.first();
+            let nic = interface
+                .and_then(|interface| interface.name.clone())
+                .unwrap_or_else(|| String::from("nic0"));
+            if let Some(held) = interface.and_then(|interface| interface.access_configs.first()) {
+                let config = held.name.as_deref().unwrap_or(NAT);
+                self.operate(&derived("unaddress"), |id| {
+                    services
+                        .instances
+                        .delete_access_config()
+                        .set_project(project)
+                        .set_zone(zone)
+                        .set_instance(name)
+                        .set_access_config(config)
+                        .set_network_interface(&nic)
+                        .set_request_id(id)
+                        .poller()
+                })
+                .await?;
+            }
+            let access = model::AccessConfig::new()
+                .set_type(model::access_config::Type::OneToOneNat)
+                .set_name(NAT)
+                .set_nat_ip(address);
+            self.operate(&derived("address"), |id| {
+                services
+                    .instances
+                    .add_access_config()
+                    .set_project(project)
+                    .set_zone(zone)
+                    .set_instance(name)
+                    .set_network_interface(&nic)
+                    .set_request_id(id)
+                    .set_body(access.clone())
+                    .poller()
+            })
+            .await
+            .map_err(|error| {
+                let failure = Failure::from(error);
+                Failure::Unknown(format!(
+                    "the instance has no external address; adding {address} failed: {}",
+                    failure.message()
+                ))
+            })?;
+        }
         self.running(zone, name).await
     }
 
     /// Deletes the instance `name` in `zone`, and its disk.
-    pub(crate) async fn delete_instance(
-        &self,
-        zone: &str,
-        name: &str,
-        request_id: &str,
-    ) -> Call<String> {
+    async fn delete_instance(&self, zone: &str, name: &str, request_id: &str) -> Call<String> {
         let services = self.services().await?;
         let operation = self
             .operate(request_id, |id| {
@@ -1358,8 +1534,8 @@ impl Client {
         Ok(target(&operation))
     }
 
-    /// Returns the instance's first serial port's output.
-    pub(crate) async fn serial_output(&self, zone: &str, name: &str) -> Call<String> {
+    /// Returns the first serial port's output of the instance `name` in `zone`.
+    async fn serial_port(&self, zone: &str, name: &str) -> Call<String> {
         let services = self.services().await?;
         let output = services
             .instances
@@ -1371,6 +1547,187 @@ impl Client {
             .send()
             .await?;
         Ok(output.contents.unwrap_or_default())
+    }
+}
+
+/// Returns the zone the instance of `cx` is held in.
+fn held_zone<'a>(cx: &Context<'a>) -> Call<&'a str> {
+    cx.held
+        .and_then(|held| held.fields.get("zone"))
+        .and_then(Json::as_str)
+        .ok_or_else(|| Failure::Refused(String::from("the instance's zone is not held")))
+}
+
+impl Client {
+    /// Stages the image of the instance `name`, declared with `fields`, from the stamped image of
+    /// `cx`'s host, reporting each part, and returns it, or `None` after reporting why it failed.
+    async fn staged(
+        &self,
+        cx: &mut Context<'_, ()>,
+        name: &str,
+        fields: &Fields<Json>,
+    ) -> Option<Image> {
+        let host = cx.host?;
+        let Some(raw) = cx.image else {
+            cx.note(format!("no stamped image of host `{host}` was given"));
+            return None;
+        };
+        let region = region(fields.get("zone")?.as_str()?)?;
+        let mut random = [0u8; 4];
+        getrandom::fill(&mut random).ok()?;
+        let image = format!("{name}-{}", data_encoding::HEXLOWER.encode(&random));
+        cx.note(format!(
+            "staging host `{host}`'s image as {image}: packing, uploading through a bucket, and \
+             importing"
+        ));
+        let (staged, left) = self.stage(raw, &image, region).await;
+        for left in left {
+            cx.leave(left);
+        }
+        match staged {
+            Ok(image) => {
+                cx.note(format!(
+                    "the image {} is ready; deleted the upload and its bucket",
+                    image.0
+                ));
+                Some(image)
+            }
+            Err(failure) => {
+                cx.note(format!("staging the image: {}", failure.message()));
+                None
+            }
+        }
+    }
+}
+
+impl Provider for Client {
+    type Kind = Kind;
+
+    fn kind(kind: &ResourceKind) -> Option<&Kind> {
+        match kind {
+            ResourceKind::Google(kind) => Some(kind),
+            _ => None,
+        }
+    }
+
+    /// Lists the project's instances, addresses and firewall rules.
+    async fn read(&self, _: &[&Kind]) -> Call<Vec<Listed>> {
+        self.list().await
+    }
+
+    /// Creates `kind` under the request id of `cx`'s record: an address, labelled with the
+    /// cluster's mark, which assigns its IPv4 address; a firewall rule; an instance from the image
+    /// `fields` names.
+    async fn create(&self, cx: &mut Context<'_>, kind: &Kind, fields: &Fields<Json>) -> Call<Done> {
+        let request_id = request_id(cx.offset, &cx.resource.to_string());
+        match kind {
+            Kind::Address { region, name } => self.create_address(region, name, &request_id).await,
+            Kind::Firewall { name } => self
+                .create_firewall(name, &request_id)
+                .await
+                .map(Done::from),
+            Kind::Instance { name } => self
+                .create_instance(name, &Machine::try_from(fields)?, &request_id)
+                .await
+                .map(Done::from),
+        }
+    }
+
+    /// Brings an instance to `fields` under the request id of `cx`'s record. An address and a
+    /// firewall rule hold no field to update.
+    async fn update(
+        &self,
+        cx: &mut Context<'_>,
+        kind: &Kind,
+        _: &str,
+        fields: &Fields<Json>,
+    ) -> Call<Done> {
+        let Kind::Instance { name } = kind else {
+            return Err(Failure::Refused(String::from(
+                "its kind holds no field to update",
+            )));
+        };
+        let request_id = request_id(cx.offset, &cx.resource.to_string());
+        let machine = Machine::try_from(fields)?;
+        self.update_instance(held_zone(cx)?, name, &machine, &request_id)
+            .await
+            .map(Done::from)
+    }
+
+    /// Writes the cluster's mark on `kind` under the request id of `cx`'s record: an address's
+    /// and an instance's label, and a firewall rule's description.
+    async fn mark(&self, cx: &mut Context<'_>, kind: &Kind, _: &str) -> Call<Done> {
+        let request_id = request_id(cx.offset, &cx.resource.to_string());
+        match kind {
+            Kind::Address { region, name } => self
+                .label_address(region, name, &request_id)
+                .await
+                .map(|address| Done::from(address.id.unwrap_or_default().to_string())),
+            Kind::Instance { name } => self
+                .label_instance(held_zone(cx)?, name, &request_id)
+                .await
+                .map(Done::from),
+            Kind::Firewall { name } => self
+                .describe_firewall(name, &request_id)
+                .await
+                .map(Done::from),
+        }
+    }
+
+    /// Deletes `kind` under the request id of `cx`'s record: an instance with its disk.
+    async fn delete(&self, cx: &mut Context<'_>, kind: &Kind, _: &str) -> Call<Done> {
+        let request_id = request_id(cx.offset, &cx.resource.to_string());
+        let deleted = match kind {
+            Kind::Instance { name } => {
+                self.delete_instance(held_zone(cx)?, name, &request_id)
+                    .await
+            }
+            Kind::Address { region, name } => self.delete_address(region, name, &request_id).await,
+            Kind::Firewall { name } => self.delete_firewall(name, &request_id).await,
+        };
+        deleted.map(Done::from)
+    }
+
+    /// Makes `kind` anew. An instance's image is staged from its host's stamped image before
+    /// either call, so a failed staging deletes nothing, and the image is deleted after them.
+    async fn replace(
+        &self,
+        cx: &mut Context<'_, ()>,
+        kind: &Kind,
+        id: Option<&str>,
+        fields: &Fields<Json>,
+    ) -> Made {
+        let Kind::Instance { name } = kind else {
+            return provider::replace(self, cx, kind, id, fields).await;
+        };
+        let Some(image) = self.staged(cx, name, fields).await else {
+            return Ok(Err(String::from("staging the image failed")));
+        };
+        let mut staged = fields.clone();
+        staged.insert(String::from(IMAGE), Json::from(image.0.clone()));
+        let made = provider::replace(self, cx, kind, id, &staged).await;
+        match self.delete_image(&image).await {
+            Ok(_) => cx.note(format!("deleted the image {}", image.0)),
+            Err(failure) => cx.leave(format!("the image {}: {}", image.0, failure.message())),
+        }
+        made
+    }
+
+    /// Deletes every image and bucket of the project that bears the cluster's label.
+    async fn sweep(&self) -> Call<Vec<String>> {
+        self.sweep_staging().await
+    }
+
+    /// Returns the output of an instance's first serial port, in its declared zone.
+    async fn serial_output(&self, kind: &Kind, fields: &Fields<Json>) -> Call<String> {
+        let Kind::Instance { name } = kind else {
+            return Err(Failure::Refused(String::from(
+                "only an instance has a serial port",
+            )));
+        };
+        let machine = Machine::try_from(fields)?;
+        self.serial_port(Machine::required(machine.zone.as_ref(), "zone")?, name)
+            .await
     }
 }
 
@@ -1519,6 +1876,7 @@ pub(crate) mod testing {
 
 #[cfg(test)]
 mod tests {
+    use crate::kind::Kind as _;
     use google_cloud_gax::error::rpc::Status;
     use serde_json::json;
     use wiremock::matchers::{body_partial_json, method, path, path_regex, query_param};
@@ -1570,12 +1928,13 @@ mod tests {
         }))
     }
 
-    fn declared(machine: &str, size: u32) -> Instance {
-        Instance {
-            machine_type: machine.to_owned(),
-            zone: String::from("us-west1-b"),
-            boot_disk_size: size,
-            hostname: None,
+    fn declared(machine: &str, size: u32) -> Machine {
+        Machine {
+            machine_type: Some(machine.to_owned()),
+            zone: Some(String::from("us-west1-b")),
+            boot_disk_size: Some(size.to_string()),
+            address: None,
+            image: None,
         }
     }
 
@@ -1632,9 +1991,10 @@ mod tests {
         let instance = Kind::Instance {
             name: String::from("belmont-012-cloud"),
         };
-        assert!(replaces(&instance, "zone"));
-        assert!(!replaces(&instance, "boot-disk-size"));
-        assert!(!replaces(&instance, "machine-type"));
+        let info = instance.info();
+        assert!(info.replaces("zone") && !info.replaces(ADDRESS));
+        assert!(!info.replaces("boot-disk-size"));
+        assert!(!info.replaces("machine-type"));
     }
 
     #[test]
@@ -1727,7 +2087,8 @@ mod tests {
             )
             .await
             .expect("created");
-        assert_eq!(created, (String::from("7"), String::from("203.0.113.7")));
+        assert_eq!(created.id, "7");
+        assert_eq!(created.assigned[ADDRESS], "203.0.113.7");
     }
 
     #[tokio::test]
@@ -1970,9 +2331,11 @@ mod tests {
         let id = client
             .create_instance(
                 "belmont-012-cloud",
-                &declared("e2-micro", 30),
-                &Image(String::from("img")),
-                Some("203.0.113.7"),
+                &Machine {
+                    address: Some(String::from("203.0.113.7")),
+                    image: Some(String::from("img")),
+                    ..declared("e2-micro", 30)
+                },
                 "11111111-1111-4111-8111-111111111111",
             )
             .await
@@ -2037,6 +2400,70 @@ mod tests {
             .await
             .expect_err("refused");
         assert!(matches!(failure, Failure::Refused(_)), "{failure:?}");
+    }
+
+    #[tokio::test]
+    async fn a_new_address_replaces_the_access_configuration_in_place() {
+        let server = MockServer::start().await;
+        let instances = format!("{PROJECT}/zones/us-west1-b/instances/belmont-012-cloud");
+        Mock::given(method("GET"))
+            .and(path(&instances))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "id": "12", "name": "belmont-012-cloud", "status": "RUNNING",
+                "machineType": format!("{PROJECT}/zones/us-west1-b/machineTypes/e2-micro"),
+                "networkInterfaces": [{ "name": "nic0", "accessConfigs": [
+                    { "name": "External NAT", "natIP": "203.0.113.7" },
+                ] }],
+            })))
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path(format!("{instances}/deleteAccessConfig")))
+            .and(query_param("accessConfig", "External NAT"))
+            .and(query_param("networkInterface", "nic0"))
+            .respond_with(done(12))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path(format!("{instances}/addAccessConfig")))
+            .and(query_param("networkInterface", "nic0"))
+            .and(body_partial_json(
+                json!({ "natIP": "203.0.113.9", "type": "ONE_TO_ONE_NAT" }),
+            ))
+            .respond_with(done(12))
+            .expect(1)
+            .mount(&server)
+            .await;
+        for step in ["stop", "start"] {
+            Mock::given(method("POST"))
+                .and(path(format!("{instances}/{step}")))
+                .respond_with(done(12))
+                .expect(0)
+                .mount(&server)
+                .await;
+        }
+        let (client, _) = client(&server, Buckets::default());
+        let machine = Machine {
+            address: Some(String::from("203.0.113.9")),
+            ..Machine::default()
+        };
+        client
+            .update_instance(
+                "us-west1-b",
+                "belmont-012-cloud",
+                &machine,
+                "11111111-1111-4111-8111-111111111111",
+            )
+            .await
+            .expect("readdressed");
+        let requests = server.received_requests().await.expect("recorded");
+        let order: Vec<&str> = requests
+            .iter()
+            .filter(|request| request.method.as_str() == "POST")
+            .map(|request| last(request.url.path()))
+            .collect();
+        assert_eq!(order, ["deleteAccessConfig", "addAccessConfig"]);
     }
 
     #[tokio::test]
@@ -2116,7 +2543,7 @@ mod tests {
             .mount(&server)
             .await;
         let (client, _) = client(&server, Buckets::default());
-        let held = client.read().await.expect("listed");
+        let held = client.list().await.expect("listed");
         assert_eq!(held.len(), 3);
         assert!(held.iter().all(|listed| listed.marked));
         let instance = &held[0];
@@ -2222,7 +2649,7 @@ mod tests {
                 .set_labels([(Mark::LABEL, "other")]),
         ]);
         let (client, stub) = client(&server, buckets);
-        let swept = client.sweep().await.expect("swept");
+        let swept = client.sweep_staging().await.expect("swept");
         assert_eq!(swept, ["image mine", "bucket belmont-a"]);
         assert!(
             stub.calls()

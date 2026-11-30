@@ -20,8 +20,6 @@ daemon.workspace = true
 exec.workspace = true
 fs-err.workspace = true
 futures-util.workspace = true
-# The seed of the Linux builder's key.
-getrandom.workspace = true
 identity.workspace = true
 iroh.workspace = true
 # The temporary tag that holds each closure `apply` adds until a store tags it.

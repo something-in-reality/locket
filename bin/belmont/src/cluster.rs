@@ -1,13 +1,13 @@
 //! [`Cluster`]: the cluster as `belmont` reaches it: its declaration, and this process's endpoint,
-//! bound under a fresh key that the cluster's key signs, which each host admits.
+//! bound under a fresh key that the cluster's key signs, which each host admits ([`bind`]).
 
 use std::fmt::Display;
 use std::future::Future;
 
-use anyhow::{Context as _, Result, anyhow};
-use identity::{EndpointId, Name, Root, Seed};
+use anyhow::{Context as _, Result};
+use identity::{EndpointId, Host, Id, Name, RelayUrl, Root, Seed};
 use iroh::Endpoint;
-use log::{ANSWER, Log, Offset, Record, Undecoded};
+use log::{Log, Offset, Record, Undecoded};
 use protocol::admission::Client;
 use protocol::{Declaration, Relay};
 
@@ -34,12 +34,12 @@ impl Cluster {
     /// presents the signature of the cluster's key `root` derives to each host before connecting
     /// to it, and admits the hosts the declaration names.
     pub(crate) async fn new(declaration: lock::Declaration, root: &Seed<Root>) -> Result<Cluster> {
-        let cluster = root.child(declaration.name());
-        let hosts = declaration.topology().hosts().values().copied();
-        let builder = Endpoint::builder(Relay::from(declaration.relay().cloned()));
-        let client = Client::bind(builder, &cluster, hosts.map(EndpointId::from))
-            .await
-            .context("binding this process's endpoint")?;
+        let client = bind(
+            &root.child(declaration.name()),
+            declaration.relay(),
+            declaration.topology().hosts().values().copied(),
+        )
+        .await?;
         Ok(Cluster {
             declaration,
             client,
@@ -69,12 +69,17 @@ impl Cluster {
     }
 }
 
-/// Awaits `future` for the log's bound, [`ANSWER`], which is `belmont`'s for every host, and
-/// refuses with `host` named when it takes longer.
-pub(crate) async fn answer<T>(host: impl Display, future: impl Future<Output = T>) -> Result<T> {
-    tokio::time::timeout(ANSWER, future)
+/// Binds this process's endpoint under a fresh key on `relay`, or n0's, presenting the signature
+/// of `cluster`'s key to each host before connecting to it, and admitting `hosts`.
+pub(crate) async fn bind(
+    cluster: &Seed<identity::Cluster>,
+    relay: Option<&RelayUrl>,
+    hosts: impl IntoIterator<Item = Id<Host>>,
+) -> Result<Client> {
+    let builder = Endpoint::builder(Relay::from(relay.cloned()));
+    Client::bind(builder, cluster, hosts.into_iter().map(EndpointId::from))
         .await
-        .map_err(|_| anyhow!("{host} did not answer within {} s", ANSWER.as_secs()))
+        .context("binding this process's endpoint")
 }
 
 /// The newest record of the `declaration` topic that this belmont skips, with why, while no
@@ -92,7 +97,7 @@ fn skipped(skipped: &mut Skipped, record: Record<Undecoded<Declaration>>) {
 /// belmont skips, with its offset and the reason: the hosts that read it act on it, and this
 /// process acts on the newest it reads. `host` names the log's host.
 pub(crate) async fn warn_skipped(log: &Log, host: impl Display) -> Result<()> {
-    let folded = answer(host, log.fold(skipped)).await??;
+    let folded = log.fold(skipped).await.with_context(|| host.to_string())?;
     if let Some((offset, reason)) = &*folded.borrow() {
         eprintln!(
             "the newest record of `declaration`, at offset {offset}, is skipped: {reason}; this \
@@ -110,18 +115,6 @@ mod tests {
     use identity::Format as _;
 
     use super::*;
-
-    // `belmont` waits for a host as long as the log's client waits for the log, and no longer.
-    #[tokio::test(start_paused = true)]
-    async fn answer_waits_the_logs_bound() {
-        let started = tokio::time::Instant::now();
-        let refused = answer("the log's host `a`", std::future::pending::<()>()).await;
-        assert_eq!(started.elapsed(), ANSWER);
-        let refused = refused
-            .expect_err("a host that does not answer")
-            .to_string();
-        assert_eq!(refused, "the log's host `a` did not answer within 30 s");
-    }
 
     // The newest record of the topic is the skipped one only while it fails to read: a
     // readable record after it leaves none, and a record that fails after a readable one is it.

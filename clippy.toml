@@ -6,7 +6,8 @@
 # One owner per external tool: a process is spawned only by the owner of its tool.
 #
 #   crates/nix                           `nix`, `nix daemon --stdio` and `nix-env`: every program
-#                                        of nix's
+#                                        of nix's, and the `nix-env` command darwin.rs runs under
+#                                        `sudo`
 #   crates/exec                          OpenSSH's `sshd` and `ssh`, from belmont's closure
 #   crates/daemon/src/systemd/switch.rs  `sync`, `switch-to-configuration`, `systemctl`, and
 #                                        `systemd-run`, which starts the switch

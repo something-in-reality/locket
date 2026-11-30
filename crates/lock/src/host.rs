@@ -11,8 +11,7 @@ use crate::error::Error;
 use crate::tree::{Import, RootName};
 
 /// The class of a host, as the module system names the modules its system evaluates, which the
-/// kernel of its platform decides. The class decides how its system is composed and activated,
-/// where a managed file lands and whom it belongs to.
+/// kernel of its platform decides. The class decides how its system is composed and activated.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Class {
     /// A NixOS host, on a Linux platform.
@@ -40,37 +39,49 @@ impl Class {
             Class::Darwin => "darwin",
         }
     }
-
-    /// Returns the directory that holds the users' homes.
-    pub(crate) fn homes(self) -> &'static str {
-        match self {
-            Class::Nixos => "/home",
-            Class::Darwin => "/Users",
-        }
-    }
-
-    /// Returns the group a user's files belong to.
-    pub(crate) fn users(self) -> &'static str {
-        match self {
-            Class::Nixos => "users",
-            Class::Darwin => "staff",
-        }
-    }
 }
 
 /// A host as `[hosts.<name>]` declares it.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(try_from = "Fields")]
 pub(crate) struct Declared {
-    /// The platform it states; a guest states none and takes its hypervisor's architecture.
-    pub(crate) system: Option<Platform>,
     /// The bundles of `modules/` it lists.
     pub(crate) modules: Vec<RootName>,
     pub(crate) users: Vec<UserName>,
-    /// The machine a provider runs for the host, a NixOS host's alone.
-    pub(crate) instance: Option<provision::Instance>,
-    /// The machine of the cluster the host runs on as a guest.
-    pub(crate) guest: Option<Guest>,
+    /// The machine that runs it.
+    pub(crate) machine: Machine,
+}
+
+/// The machine that runs a host.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Machine {
+    /// A machine of its own, of the platform it states, which a provider runs as `instance` when
+    /// the host states one.
+    Own {
+        system: Platform,
+        instance: Option<provision::Instance>,
+    },
+    /// A virtual machine on another host of the cluster, which runs that host's architecture on
+    /// Linux.
+    Guest(Guest),
+}
+
+impl Machine {
+    /// Returns the guest, when the machine is one.
+    pub(crate) fn guest(&self) -> Option<&Guest> {
+        match self {
+            Machine::Own { .. } => None,
+            Machine::Guest(guest) => Some(guest),
+        }
+    }
+
+    /// Returns the instance a provider runs for the host.
+    pub(crate) fn instance(&self) -> Option<&provision::Instance> {
+        match self {
+            Machine::Own { instance, .. } => instance.as_ref(),
+            Machine::Guest(_) => None,
+        }
+    }
 }
 
 /// A host's table as written, before its guest's keys are read together.
@@ -93,7 +104,8 @@ impl TryFrom<Fields> for Declared {
     type Error = Error;
 
     /// Reads `hypervisor`, `memory` and `disk` as one guest, which states all three or none, with
-    /// its `shares`; a guest states no `system`, and every other host states one.
+    /// its `shares`; a guest states neither `system` nor `instance`, and every other host states a
+    /// `system`.
     fn try_from(fields: Fields) -> Result<Self, Error> {
         let guest = match (fields.hypervisor, fields.memory, fields.disk) {
             (Some(hypervisor), Some(memory), Some(disk)) => Some(Guest {
@@ -126,27 +138,31 @@ impl TryFrom<Fields> for Declared {
                 )));
             }
         };
-        match (&guest, fields.system) {
-            (Some(_), Some(system)) => {
+        let machine = match (guest, fields.system, fields.instance) {
+            (Some(_), Some(system), _) => {
                 return Err(Error::declared(format!(
                     "expected no `system` on a guest, which runs its hypervisor's architecture \
                      on Linux, found `{system}`"
                 )));
             }
-            (None, None) => {
+            (Some(_), None, Some(_)) => {
+                return Err(Error::declared(
+                    "expected one machine, an instance or a hypervisor, found both",
+                ));
+            }
+            (Some(guest), None, None) => Machine::Guest(guest),
+            (None, Some(system), instance) => Machine::Own { system, instance },
+            (None, None, _) => {
                 return Err(Error::declared(
                     "expected `system`, the host's platform, on a host of its own machine, found \
                      none",
                 ));
             }
-            _ => {}
-        }
+        };
         Ok(Declared {
-            system: fields.system,
             modules: fields.modules,
             users: fields.users,
-            instance: fields.instance,
-            guest,
+            machine,
         })
     }
 }

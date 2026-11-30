@@ -50,11 +50,11 @@ pub(crate) enum File {
     /// `providers/google/<account>/`: a project.
     Google(google::Account),
     /// `providers/cloudflare/<zone>/`: a zone and its groups of records.
-    Cloudflare(cloudflare::Account),
+    Cloudflare(cloudflare::Zone),
     /// `providers/github/<login>/`: an owner and its repositories.
-    Github(github::Account),
+    Github(github::Owner),
     /// `providers/resend/<domain>/`: a sending domain.
-    Resend(resend::Account),
+    Resend(resend::Domain),
 }
 
 /// Returns `text`, the file `path`, parsed as `T`.
@@ -104,26 +104,22 @@ impl File {
             }
             Provider::Cloudflare => {
                 let groups = parse_each::<cloudflare::Group>(dir, &source.files)?;
-                let file = cloudflare::Account::new(
-                    source.account,
-                    parse(&default, source.default)?,
-                    groups.into_iter().map(|(_, group)| group),
-                );
-                file.validate()
+                let zone = parse::<cloudflare::Zone>(&default, source.default)?
+                    .with(groups.into_iter().map(|(_, group)| group));
+                zone.validate(source.account)
                     .map_err(|message| Error::declared(format!("{dir}/: {message}")))?;
-                File::Cloudflare(file)
+                File::Cloudflare(zone)
             }
-            Provider::Github => File::Github(github::Account::new(
-                source.account,
-                parse(&default, source.default)?,
-                parse_each::<github::RepositoryTable>(dir, &source.files)?,
-            )),
+            Provider::Github => File::Github(
+                parse::<github::Owner>(&default, source.default)?.with(parse_each::<
+                    github::RepositoryTable,
+                >(
+                    dir, &source.files
+                )?),
+            ),
             Provider::Resend => {
                 alone()?;
-                File::Resend(resend::Account::new(
-                    source.account,
-                    parse(&default, source.default)?,
-                ))
+                File::Resend(parse(&default, source.default)?)
             }
         })
     }
@@ -284,23 +280,15 @@ impl Declaration {
         }
     }
 
-    /// Returns the Cloudflare account and the zone `hostname`, the public name of `host`, ends
-    /// in: the longest of the declared zones it ends in.
-    fn zone(&self, host: &Name, hostname: &str) -> Result<(&String, &str)> {
-        let zones = self
-            .accounts
+    /// Returns the Cloudflare zone `hostname`, the public name of `host`, ends in: the longest
+    /// of the declared zones it ends in.
+    fn zone(&self, host: &Name, hostname: &str) -> Result<&String> {
+        self.accounts
             .iter()
-            .flat_map(|((_, name), file)| match file {
-                File::Cloudflare(file) => file
-                    .zones
-                    .keys()
-                    .map(|zone| (name, zone.as_str()))
-                    .collect(),
-                File::Google(_) | File::Github(_) | File::Resend(_) => Vec::new(),
-            });
-        zones
-            .filter(|(_, zone)| hostname == *zone || hostname.ends_with(&format!(".{zone}")))
-            .max_by_key(|(_, zone)| zone.len())
+            .filter(|(_, file)| matches!(file, File::Cloudflare(_)))
+            .map(|((_, zone), _)| zone)
+            .filter(|zone| *hostname == **zone || hostname.ends_with(&format!(".{zone}")))
+            .max_by_key(|zone| zone.len())
             .ok_or_else(|| {
                 Error::declared(format!(
                     "host `{host}`: expected `hostname` to end in a zone under \
@@ -309,10 +297,18 @@ impl Declaration {
             })
     }
 
-    /// Returns the cluster's name.
-    #[must_use]
-    pub(crate) fn cluster(&self) -> &Name {
-        &self.cluster
+    /// Returns the kinds each account declares or derives, by provider and account: what its
+    /// client reads beside the kinds the cluster owns in it.
+    pub(crate) fn scope(&self) -> BTreeMap<(Provider, String), Vec<Kind>> {
+        let declared = self
+            .declared(&Provisions::default(), &Held::new(), &BTreeSet::new())
+            .expect("a validated declaration declares its resources");
+        let mut scope: BTreeMap<(Provider, String), Vec<Kind>> = BTreeMap::new();
+        for resource in declared.into_keys() {
+            let key = (resource.kind.provider(), resource.account);
+            scope.entry(key).or_default().push(resource.kind);
+        }
+        scope
     }
 
     /// Returns whether the declaration holds no account.
@@ -321,9 +317,9 @@ impl Declaration {
         self.accounts.is_empty()
     }
 
-    /// Returns the resources the accounts' files declare and the hosts' instances derive, each
-    /// with its declared fields, by resource. A field another resource assigns, the address of an
-    /// `A` record, is the value `held` holds for the resource `provisions` owns, or
+    /// Returns the resources the accounts' files declare and the hosts' instances derive, each with
+    /// its declared fields, by resource. A field another resource assigns, the address of an `A`
+    /// record and of an instance, is the value `held` holds for the resource `provisions` owns, or
     /// [`Value::Assigned`] until that resource exists. Each host `replace` names has its instance
     /// replaced.
     ///
@@ -386,11 +382,12 @@ impl Declaration {
                 fields,
                 replace,
             };
-            insert(
-                resource(google::Kind::Instance { name: name.clone() }),
-                with(instance.fields(), replace.contains(host)),
-            )?;
+            let instance_resource = resource(google::Kind::Instance { name: name.clone() });
             let Some(hostname) = &instance.hostname else {
+                insert(
+                    instance_resource,
+                    with(instance.fields(None), replace.contains(host)),
+                )?;
                 continue;
             };
             let address = resource(google::Kind::Address {
@@ -399,18 +396,25 @@ impl Declaration {
                     .to_owned(),
                 name: name.clone(),
             });
-            insert(address.clone(), with(Fields::new(), false))?;
+            let assigned = plan::assigned(provisions, held, &address, google::ADDRESS).map_or_else(
+                || Value::Assigned(address.clone(), google::ADDRESS),
+                Value::Known,
+            );
+            insert(
+                instance_resource,
+                with(
+                    instance.fields(Some(assigned.clone())),
+                    replace.contains(host),
+                ),
+            )?;
+            insert(address, with(Fields::new(), false))?;
             insert(
                 resource(google::Kind::Firewall { name }),
                 with(google::firewall_fields(), false),
             )?;
-            let (dns, zone) = self.zone(host, hostname)?;
-            let content = plan::assigned(provisions, held, &address, google::ADDRESS)
-                .map_or_else(|| Value::Assigned(address.clone()), Value::Known);
             let record = Resource {
-                account: dns.clone(),
+                account: self.zone(host, hostname)?.clone(),
                 kind: Kind::Cloudflare(cloudflare::Kind::DnsRecord {
-                    zone: zone.to_owned(),
                     r#type: String::from("A"),
                     name: hostname.clone(),
                     content: None,
@@ -419,19 +423,11 @@ impl Declaration {
             insert(
                 record,
                 with(
-                    Fields::from([(String::from(cloudflare::CONTENT), content)]),
+                    Fields::from([(String::from(cloudflare::CONTENT), assigned)]),
                     false,
                 ),
             )?;
         }
         Ok(declared)
-    }
-
-    /// Returns `host`'s Compute Engine instance table.
-    pub(crate) fn google(&self, host: &Name) -> Option<&google::Instance> {
-        match self.instances.get(host) {
-            Some(Instance::Google(instance)) => Some(instance),
-            None => None,
-        }
     }
 }

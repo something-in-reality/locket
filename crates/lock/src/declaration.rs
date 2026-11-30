@@ -284,13 +284,8 @@ impl Manifest {
     pub(crate) fn lock(self, root: &Seed<Root>) -> Result<Declaration> {
         let cluster = root.child(&self.name);
         let locked = Lock::read(&self.dir)?;
-        if let Some(locked) = &locked
-            && locked.cluster != cluster.id()
-        {
-            return Err(Error::Root {
-                locked: locked.cluster,
-                derived: cluster.id(),
-            });
+        if let Some(locked) = &locked {
+            locked.verify(&cluster)?;
         }
         let imports = self.walk()?;
         let declared = self.document.roles.log();
@@ -406,7 +401,7 @@ impl Manifest {
             .document
             .hosts
             .iter()
-            .filter_map(|(name, host)| Some((name.clone(), host.instance.clone()?)))
+            .filter_map(|(name, host)| Some((name.clone(), host.machine.instance()?.clone())))
             .collect();
         Ok(provision::Declaration::new(
             &self.name, id, accounts, instances,
@@ -434,7 +429,7 @@ impl Manifest {
                 modules,
                 users: declared.users.clone(),
                 files,
-                guest: declared.guest.clone(),
+                guest: declared.machine.guest().cloned(),
             };
             Ok((name.clone(), host))
         });

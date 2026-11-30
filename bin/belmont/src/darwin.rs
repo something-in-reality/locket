@@ -1,15 +1,18 @@
-//! A darwin host on its Mac: the one path `belmont build <host>` and `belmont apply` take to make
-//! the Mac the host.
+//! A darwin host on its Mac: [`Mac`], the one value `belmont build <host>` and `belmont apply`
+//! take to make the Mac the host.
 //!
 //! The Mac is the darwin host the first label of its host name names, which the host's system
-//! sets ([`here`]). `belmont build <host>` makes the Mac that host whatever its name, so the first
+//! sets, or, while its name names none, the one darwin host declared ([`Mac::find`]); on any
+//! other machine there is none, and [`Mac::new`] refuses before anything is evaluated.
+//! `belmont build <host>` makes the Mac that host whatever its name ([`Mac::new`]), so the first
 //! activation needs no other step; from then on `belmont apply` on the Mac finds it by name.
-//! [`switch`] writes the host's secrets, each opened with the host's seed into its destination in
-//! its owner's home, mode 0600, as the user belmont runs as, who owns each of them, and removes
-//! each destination it wrote before that the declaration no longer names, as the user's manifest
-//! of written secrets lists them; then, when the system differs from the one the Mac runs, it
-//! builds the system with the local nix daemon and runs, through `sudo`, what `darwin-rebuild
-//! switch` runs: `nix-env --set` on the system profile, then the system's `activate`.
+//! [`Mac::switch`] writes the host's secrets, each opened with the host's seed into its
+//! destination in its owner's home, mode 0600, as the user belmont runs as, who owns each of them,
+//! and removes each destination it wrote before that the declaration no longer names, as the
+//! user's manifest of written secrets lists them; then, when the system differs from the one the
+//! Mac runs, it builds the system with the local nix daemon and runs, through `sudo`, what
+//! `darwin-rebuild switch` runs: `nix-env --set` on the system profile, the command
+//! [`Profile::set_command`] returns, then the system's `activate`.
 
 use std::collections::BTreeSet;
 use std::ffi::OsStr;
@@ -22,15 +25,11 @@ use std::process::Stdio;
 use anyhow::{Context as _, Result, bail};
 use identity::{Host, Name, Root, Seed};
 use lock::{Class, Declaration};
-use nix::{Daemon, Derivation, System};
+use nix::{Daemon, Derivation, Profile, System};
+use protocol::Change;
 use protocol::process::{Content, File};
 use tokio::process::Command;
-
-/// The profile nix-darwin's system is set in, which boot activates.
-const SYSTEM_PROFILE: &str = "/nix/var/nix/profiles/system";
-
-/// The link to the system the Mac runs, which nix-darwin's activation writes.
-const CURRENT_SYSTEM: &str = "/run/current-system";
+use uzers::os::unix::UserExt as _;
 
 /// The mode of a written secret: read and written by its owner.
 const SECRET: u32 = 0o600;
@@ -44,17 +43,151 @@ const STATE: &str = "Library/Application Support/belmont";
 /// The manifest of the secrets written for a cluster, below its directory in [`STATE`].
 const MANIFEST: &str = "secrets";
 
-/// Returns the darwin host of `declaration` this Mac is: the one the first label of its host name
-/// names, in any case. `None` on a Mac whose name names none, and on any machine but a Mac.
-pub(crate) fn here(declaration: &Declaration) -> Option<&lock::Host> {
-    if !cfg!(target_os = "macos") {
-        return None;
+/// This Mac as a darwin host of the cluster: the host and its seed.
+pub(crate) struct Mac<'a> {
+    declaration: &'a Declaration,
+    host: &'a lock::Host,
+    seed: Seed<Host>,
+}
+
+impl<'a> Mac<'a> {
+    /// Returns this Mac, whose host name is `nodename`, as the darwin host of `declaration` the
+    /// first label of `nodename` names, in any case, or, when it names none, as the one darwin
+    /// host declared. `None` when the declaration holds neither, and on any machine but a Mac.
+    pub(crate) fn find(
+        declaration: &'a Declaration,
+        root: &Seed<Root>,
+        nodename: &str,
+    ) -> Option<Mac<'a>> {
+        if !cfg!(target_os = "macos") {
+            return None;
+        }
+        let host = host_of(declaration, nodename)?;
+        Some(Mac::on(declaration, root, host))
     }
-    let nodename = nodename();
-    declaration
-        .hosts()
-        .filter(|host| host.class() == Class::Darwin)
-        .find(|host| names(&nodename, host.name()))
+
+    /// Returns this Mac as the darwin host `host` of `declaration`, whatever its host name, with
+    /// the host's seed, which `root` derives.
+    ///
+    /// # Errors
+    ///
+    /// Any machine but a Mac, where a darwin host's system neither builds nor activates.
+    pub(crate) fn new(
+        declaration: &'a Declaration,
+        root: &Seed<Root>,
+        host: &'a lock::Host,
+    ) -> Result<Mac<'a>> {
+        if !cfg!(target_os = "macos") {
+            bail!(
+                "host `{}` is a darwin host, whose system builds and activates on its Mac",
+                host.name()
+            );
+        }
+        Ok(Mac::on(declaration, root, host))
+    }
+
+    /// Returns the Mac as `host`, its seed derived from `root`.
+    fn on(declaration: &'a Declaration, root: &Seed<Root>, host: &'a lock::Host) -> Mac<'a> {
+        Mac {
+            declaration,
+            host,
+            seed: root.child(declaration.name()).child(host.name()),
+        }
+    }
+
+    /// Returns the host.
+    pub(crate) fn host(&self) -> &'a lock::Host {
+        self.host
+    }
+
+    /// Returns whether `nodename`, this Mac's host name, names the host.
+    pub(crate) fn named(&self, nodename: &str) -> bool {
+        names(nodename, self.host.name())
+    }
+
+    /// Evaluates the host's system through `composition`.
+    ///
+    /// # Errors
+    ///
+    /// The system failing to evaluate.
+    pub(crate) async fn system(
+        &self,
+        composition: &build::Cluster<'_>,
+    ) -> Result<Derivation<System>> {
+        composition
+            .system(self.host)
+            .await
+            .with_context(|| format!("evaluating the system of host `{}`", self.host.name()))
+    }
+
+    /// Returns the guests of the host, which run on this Mac.
+    pub(crate) fn guests(&self) -> impl Iterator<Item = &'a lock::Host> + use<'a> {
+        self.declaration.guests(self.host)
+    }
+
+    /// Makes this Mac the host: writes its secrets, opened with the host's seed, and when
+    /// `derivation`, the host's system, is other than the one the Mac runs, builds it through
+    /// `daemon` and activates it. Returns the system the Mac then runs.
+    ///
+    /// # Errors
+    ///
+    /// A secret owned by another user than this process's, or failing to open, write or remove,
+    /// in which case nothing is activated; the build failing; and `sudo` setting the profile or
+    /// activating failing.
+    pub(crate) async fn switch(
+        &self,
+        derivation: &Derivation<System>,
+        daemon: &mut Daemon,
+    ) -> Result<System> {
+        let user = uzers::get_user_by_uid(uzers::get_current_uid())
+            .context("expected this process's user, found none")?;
+        let manifest = user
+            .home_dir()
+            .join(STATE)
+            .join(self.declaration.name().as_str())
+            .join(MANIFEST);
+        secrets(self.host.files(), &self.seed, &user, &manifest)?;
+        let system = System::from(derivation);
+        if running().as_ref() == Some(&system) {
+            return Ok(system);
+        }
+        let link = tempfile::tempdir()?;
+        let system = derivation
+            .build(daemon, &link.path().join("system"))
+            .await
+            .with_context(|| format!("building the system of host `{}`", self.host.name()))?;
+        activate(&system).await?;
+        Ok(system)
+    }
+}
+
+/// Returns how `system` differs from the system this Mac runs: new before nix-darwin's first
+/// activation.
+pub(crate) fn change(system: &System) -> Change {
+    match running() {
+        None => Change::New,
+        Some(running) if running == *system => Change::Unchanged,
+        Some(_) => Change::Changes,
+    }
+}
+
+/// Returns the darwin host of `declaration` that `nodename` names, or, when it names none, the
+/// one darwin host declared.
+fn host_of<'a>(declaration: &'a Declaration, nodename: &str) -> Option<&'a lock::Host> {
+    let darwin = || {
+        declaration
+            .hosts()
+            .filter(|host| host.class() == Class::Darwin)
+    };
+    darwin()
+        .find(|host| names(nodename, host.name()))
+        .or_else(|| {
+            let mut darwin = darwin();
+            match (darwin.next(), darwin.next()) {
+                (Some(host), None) => Some(host),
+                _ => None,
+            }
+        })
 }
 
 /// Returns this machine's host name.
@@ -75,56 +208,19 @@ fn names(nodename: &str, name: &Name) -> bool {
 }
 
 /// Returns the system the Mac runs, or `None` before nix-darwin's first activation.
-pub(crate) fn running() -> Option<System> {
-    System::from_link(CURRENT_SYSTEM).ok()
+fn running() -> Option<System> {
+    System::from_link(System::CURRENT).ok()
 }
 
-/// Makes this Mac the darwin host `host` of `declaration`: writes its secrets, opened with the
-/// host's seed under `root`, and when `derivation`, the host's system, is other than the one the
-/// Mac runs, builds it through `daemon` and activates it. Returns the system the Mac then runs.
+/// Writes each secret among `files`, opened with `seed`, at its path below `user`'s home with mode
+/// 0600, creating the directories on the way with mode 0700, and records the destinations in
+/// `manifest`. Each is checked to be `user`'s before anything changes; each destination
+/// `manifest` lists and `files` no longer names is removed before the rest is written.
 ///
 /// # Errors
 ///
-/// A secret owned by another user than this process's, or failing to open, write or remove, in
-/// which case nothing is activated; the build failing; and `sudo` setting the profile or
-/// activating failing.
-pub(crate) async fn switch(
-    declaration: &Declaration,
-    host: &lock::Host,
-    root: &Seed<Root>,
-    derivation: &Derivation<System>,
-    daemon: &mut Daemon,
-) -> Result<System> {
-    let seed = root.child(declaration.name()).child(host.name());
-    let home = std::env::home_dir().context("expected the user's home, found none")?;
-    let manifest = home
-        .join(STATE)
-        .join(declaration.name().as_str())
-        .join(MANIFEST);
-    secrets(host.files(), &seed, &manifest)?;
-    let system = System::from(derivation);
-    if running().as_ref() == Some(&system) {
-        return Ok(system);
-    }
-    let link = tempfile::tempdir()?;
-    let system = derivation
-        .build(daemon, &link.path().join("system"))
-        .await
-        .with_context(|| format!("building the system of host `{}`", host.name()))?;
-    activate(&system).await?;
-    Ok(system)
-}
-
-/// Writes each secret among `files`, opened with `seed`, to its destination with mode 0600,
-/// creating the directories on the way with mode 0700, and records the destinations in
-/// `manifest`. Each is checked to be this process's user's before anything changes; each
-/// destination `manifest` lists and `files` no longer names is removed before the rest is written.
-///
-/// # Errors
-///
-/// A secret of another user, this process's user unknown, and a secret or the manifest failing to
-/// open, write or remove.
-fn secrets(files: &[File], seed: &Seed<Host>, manifest: &Path) -> Result<()> {
+/// A secret of another user, and a secret or the manifest failing to open, write or remove.
+fn secrets(files: &[File], seed: &Seed<Host>, user: &uzers::User, manifest: &Path) -> Result<()> {
     let secrets: Vec<_> = files
         .iter()
         .filter_map(|file| match &file.content {
@@ -132,20 +228,21 @@ fn secrets(files: &[File], seed: &Seed<Host>, manifest: &Path) -> Result<()> {
             Content::Source(_) => None,
         })
         .collect();
-    let user = uzers::get_current_username().context("expected this process's user, found none")?;
-    if let Some((file, _)) = secrets.iter().find(|(file, _)| user != file.owner.as_str()) {
+    let destination = |file: &File| file.path.below(user.home_dir());
+    if let Some((file, _)) = secrets
+        .iter()
+        .find(|(file, _)| user.name() != file.owner.as_str())
+    {
         bail!(
             "{} is a secret of `{}`, and belmont runs as `{}`: on a darwin host, belmont writes \
              the secrets of the user it runs as alone; nothing was written",
-            file.destination,
+            file,
             file.owner,
-            user.to_string_lossy()
+            user.name().to_string_lossy()
         );
     }
-    let destinations: BTreeSet<PathBuf> = secrets
-        .iter()
-        .map(|(file, _)| PathBuf::from(file.destination.as_str()))
-        .collect();
+    let destinations: BTreeSet<PathBuf> =
+        secrets.iter().map(|(file, _)| destination(file)).collect();
     for written in written(manifest)?.difference(&destinations) {
         match fs_err::remove_file(written) {
             Err(error) if error.kind() != io::ErrorKind::NotFound => {
@@ -157,8 +254,8 @@ fn secrets(files: &[File], seed: &Seed<Host>, manifest: &Path) -> Result<()> {
     for (file, secret) in secrets {
         let plaintext = secret
             .open(seed)
-            .with_context(|| format!("opening the secret of {}", file.destination))?;
-        let path = PathBuf::from(file.destination.as_str());
+            .with_context(|| format!("opening the secret of {file}"))?;
+        let path = destination(file);
         write(&path, &plaintext).with_context(|| format!("writing {}", path.display()))?;
     }
     let listed: String = destinations
@@ -200,30 +297,26 @@ fn write(path: &Path, contents: &[u8]) -> Result<()> {
 /// Runs, as root through `sudo`, what `darwin-rebuild switch` runs: sets the system profile to
 /// `system`, then runs the system's `activate`. sudo asks for the user's password at the terminal.
 async fn activate(system: &System) -> Result<()> {
-    let toplevel = PathBuf::from(system.store_path());
-    sudo(&[
-        OsStr::new("nix-env"),
-        OsStr::new("--profile"),
-        OsStr::new(SYSTEM_PROFILE),
-        OsStr::new("--set"),
-        toplevel.as_os_str(),
-    ])
-    .await
-    .with_context(|| format!("setting the system profile to {system}"))?;
-    sudo(&[toplevel.join("activate").as_os_str()])
+    let set = Profile::new(Profile::SYSTEM).set_command(system.store_path());
+    sudo(set.get_program(), set.get_args())
+        .await
+        .with_context(|| format!("setting the system profile to {system}"))?;
+    let activate = PathBuf::from(system.store_path()).join("activate");
+    sudo(activate.as_os_str(), [])
         .await
         .with_context(|| format!("activating {system}"))
 }
 
-/// Runs `command` as root through `sudo -H`, its standard streams this process's.
-async fn sudo(command: &[&OsStr]) -> Result<()> {
+/// Runs `program` with `args` as root through `sudo -H`, its standard streams this process's.
+async fn sudo<'a>(program: &OsStr, args: impl IntoIterator<Item = &'a OsStr>) -> Result<()> {
     #[expect(
         clippy::disallowed_methods,
         reason = "the darwin module alone runs sudo, which sets a Mac's profile and activates"
     )]
     let mut sudo = Command::new("sudo");
     sudo.arg("-H")
-        .args(command)
+        .arg(program)
+        .args(args)
         .stdin(Stdio::inherit())
         .kill_on_drop(true);
     let status = sudo.status().await.context("running sudo")?;
@@ -260,12 +353,84 @@ mod tests {
         fs_err::write(&own, "the user's").expect("the user's file");
         let manifest = dir.path().join("state/dev/secrets");
         write(&manifest, format!("{}\n", dropped.display()).as_bytes()).expect("a manifest");
-        let seed = Seed::<Root>::generate()
-            .child(&"dev".parse().expect("a name"))
-            .child(&"laptop".parse().expect("a name"));
-        secrets(&[], &seed, &manifest).expect("the secrets");
+        secrets(&[], &laptop(), &dyl(dir.path()), &manifest).expect("the secrets");
         assert!(!dropped.exists());
         assert!(own.exists());
+        assert_eq!(written(&manifest).expect("the manifest"), BTreeSet::new());
+    }
+
+    /// The user `dyl`, whose home is `home`.
+    fn dyl(home: &Path) -> uzers::User {
+        uzers::User::new(501, "dyl", 20).with_home_dir(home)
+    }
+
+    /// The seed of the darwin host `laptop`.
+    fn laptop() -> Seed<Host> {
+        Seed::<Root>::generate()
+            .child(&"dev".parse().expect("a name"))
+            .child(&"laptop".parse().expect("a name"))
+    }
+
+    /// A secret of `owner` at `path` below its home, holding `plaintext` sealed under `seed`.
+    fn secret(seed: &Seed<Host>, owner: &str, path: &str, plaintext: &[u8]) -> File {
+        let associated_data = [
+            "users/dyl/home/token.secret".to_owned(),
+            format!("~/{path}"),
+        ];
+        File {
+            owner: owner.parse().expect("a user name"),
+            path: path.to_owned().try_into().expect("a path"),
+            content: Content::Secret(protocol::process::RekeyedSecret {
+                sealed: seed.seal(&associated_data.each_ref().map(String::as_bytes), plaintext),
+                associated_data,
+            }),
+        }
+    }
+
+    // A secret of another user than belmont's is refused before anything is written: neither the
+    // secret nor the manifest.
+    #[test]
+    fn secret_of_another_user_is_refused_before_anything_is_written() {
+        let dir = tempfile::tempdir().expect("a directory");
+        let seed = laptop();
+        let manifest = dir.path().join("state/dev/secrets");
+        let files = [
+            secret(&seed, "dyl", ".config/token", b"dyl's"),
+            secret(&seed, "sam", ".config/token", b"sam's"),
+        ];
+        let refusal = secrets(&files, &seed, &dyl(dir.path()), &manifest).expect_err("sam's");
+        assert!(
+            refusal
+                .to_string()
+                .starts_with("~sam/.config/token is a secret of `sam`"),
+            "{refusal}"
+        );
+        assert!(!dir.path().join(".config").exists());
+        assert!(!manifest.exists());
+    }
+
+    // A written secret is listed in the manifest, and once the declaration drops it, removed.
+    #[test]
+    fn written_secret_is_removed_once_dropped() {
+        let dir = tempfile::tempdir().expect("a directory");
+        let seed = laptop();
+        let user = dyl(dir.path());
+        let manifest = dir.path().join("state/dev/secrets");
+        let path = dir.path().join(".config/token");
+        secrets(
+            &[secret(&seed, "dyl", ".config/token", b"opened")],
+            &seed,
+            &user,
+            &manifest,
+        )
+        .expect("the secret");
+        assert_eq!(fs_err::read(&path).expect("the secret"), b"opened");
+        assert_eq!(
+            written(&manifest).expect("the manifest"),
+            BTreeSet::from([path.clone()])
+        );
+        secrets(&[], &seed, &user, &manifest).expect("no secret");
+        assert!(!path.exists());
         assert_eq!(written(&manifest).expect("the manifest"), BTreeSet::new());
     }
 

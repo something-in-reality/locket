@@ -7,7 +7,9 @@ use std::fmt;
 use identity::{EndpointId, Format};
 use log::{Offset, Payload, Record};
 use serde::{Deserialize, Serialize};
+use serde_json::Value as Json;
 
+use crate::kind::{Exists, Info, Kind as _, Removal, Step};
 use crate::{cloudflare, github, google, resend};
 
 /// One change at a provider. A `belmont` process the cluster's key signed appends it before it
@@ -82,22 +84,6 @@ pub enum Provider {
     Resend,
 }
 
-/// Each kind of each provider, as `(provider, kind)`, in the order the pass creates them; it
-/// deletes them in the reverse order.
-pub(crate) const ORDER: [(Provider, &str); 11] = [
-    (Provider::Google, "address"),
-    (Provider::Google, "instance"),
-    (Provider::Google, "firewall"),
-    (Provider::Cloudflare, "dns_record"),
-    (Provider::Cloudflare, "setting"),
-    (Provider::Cloudflare, "bot_management"),
-    (Provider::Github, "organization"),
-    (Provider::Github, "membership"),
-    (Provider::Github, "repository"),
-    (Provider::Github, "deploy_key"),
-    (Provider::Resend, "domain"),
-];
-
 impl Kind {
     /// Returns the provider whose API holds the kind. Public for `tests/plan.rs`, which keys
     /// what each account holds by it.
@@ -114,10 +100,20 @@ impl Kind {
     /// Returns the kind's name, as its provider names it: `dns_record`, `repository`.
     pub(crate) fn name(&self) -> &'static str {
         match self {
-            Kind::Google(kind) => kind.name(),
-            Kind::Cloudflare(kind) => kind.name(),
-            Kind::Github(kind) => kind.name(),
-            Kind::Resend(kind) => kind.name(),
+            Kind::Google(kind) => kind.into(),
+            Kind::Cloudflare(kind) => kind.into(),
+            Kind::Github(kind) => kind.into(),
+            Kind::Resend(kind) => kind.into(),
+        }
+    }
+
+    /// Returns what the plan and the pass know of the kind, as its provider states it.
+    pub(crate) fn info(&self) -> &'static Info {
+        match self {
+            Kind::Google(kind) => kind.info(),
+            Kind::Cloudflare(kind) => kind.info(),
+            Kind::Github(kind) => kind.info(),
+            Kind::Resend(kind) => kind.info(),
         }
     }
 
@@ -130,36 +126,35 @@ impl Kind {
         }
     }
 
-    /// Returns whether the provider creates an object of this kind on request. A zone's setting,
-    /// its bot management and an organization exist with their parent.
+    /// Returns whether `held`, the value of `field` the provider holds, agrees with `declared`,
+    /// as the kind compares them.
+    pub(crate) fn agrees(&self, field: &str, held: Option<&Json>, declared: &Json) -> bool {
+        match self {
+            Kind::Google(kind) => kind.agrees(field, held, declared),
+            Kind::Cloudflare(kind) => kind.agrees(field, held, declared),
+            Kind::Github(kind) => kind.agrees(field, held, declared),
+            Kind::Resend(kind) => kind.agrees(field, held, declared),
+        }
+    }
+
+    /// Returns whether the provider creates an object of this kind on request.
     pub(crate) fn creates(&self) -> bool {
-        !matches!(
-            self,
-            Kind::Cloudflare(
-                cloudflare::Kind::Setting { .. } | cloudflare::Kind::BotManagement { .. }
-            ) | Kind::Github(github::Kind::Organization { .. })
-        )
+        matches!(self.info().exists, Exists::OnRequest(_))
     }
 
-    /// Returns whether belmont deletes an object of this kind on request: each kind the
-    /// provider creates, but a repository, which it archives.
-    pub(crate) fn deletes(&self) -> bool {
-        self.creates() && !self.archives()
-    }
-
-    /// Returns whether belmont archives an object of this kind where it would delete one: a
-    /// repository.
+    /// Returns whether belmont archives an object of this kind where it would delete one.
     pub(crate) fn archives(&self) -> bool {
-        matches!(self, Kind::Github(github::Kind::Repository { .. }))
+        self.info().exists == Exists::OnRequest(Removal::Archive)
     }
 
-    /// Returns the position of the kind's step in [`ORDER`].
-    pub(crate) fn step(&self) -> usize {
-        let kind = (self.provider(), self.name());
-        ORDER
-            .iter()
-            .position(|listed| *listed == kind)
-            .expect("ORDER holds every kind")
+    /// Returns whether the kind is a host's machine, which boots the host's stamped image.
+    pub(crate) fn boots(&self) -> bool {
+        matches!(self, Kind::Google(google::Kind::Instance { .. }))
+    }
+
+    /// Returns the kind's step.
+    pub(crate) fn step(&self) -> Step {
+        self.info().step
     }
 }
 

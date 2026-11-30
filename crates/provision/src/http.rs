@@ -2,6 +2,7 @@
 //! [`Outcome`]: a refusal for a status the provider sends of a request it read and declined, and
 //! an unknown outcome for a server's error, a timeout or a lost connection.
 
+use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -68,6 +69,16 @@ impl Failure {
     /// request's URL, which may name what only the token should.
     pub(crate) fn sent(error: reqwest::Error) -> Failure {
         Failure::Unknown(error.without_url().to_string())
+    }
+}
+
+impl fmt::Display for Failure {
+    /// Writes `refused: <message>` or `unknown: <message>`.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Failure::Refused(message) => write!(f, "refused: {message}"),
+            Failure::Unknown(message) => write!(f, "unknown: {message}"),
+        }
     }
 }
 

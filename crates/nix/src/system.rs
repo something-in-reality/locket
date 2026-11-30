@@ -15,12 +15,18 @@ use crate::store_path::StorePath;
 /// A system comes from its derivation: [`Derivation::build`] returns the one it built, and
 /// `From<&Derivation<System>>` the one a derivation names before it is built, as a record carries
 /// it. serde reads and writes one in a record, and [`System::from_link`] reads the one a link
-/// names, as `/run/current-system` names the system the machine runs.
+/// names, as [`System::CURRENT`] names the system the machine runs.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct System(StorePath);
 
 impl System {
+    /// The link to the system the machine runs, which activation writes on NixOS and nix-darwin.
+    pub const CURRENT: &'static str = "/run/current-system";
+
+    /// The link to the system a NixOS host booted.
+    pub const BOOTED: &'static str = "/run/booted-system";
+
     /// Returns the system the link at `path` resolves to, every link on the way followed as
     /// [`std::fs::canonicalize`] follows it.
     ///
