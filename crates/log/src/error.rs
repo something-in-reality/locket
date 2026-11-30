@@ -66,6 +66,20 @@ pub enum Error {
     },
 }
 
+impl Error {
+    /// Returns whether the log answered nothing within its bound: [`Error::TimedOut`].
+    #[must_use]
+    pub fn is_timeout(&self) -> bool {
+        matches!(self, Error::TimedOut { .. })
+    }
+
+    /// Returns whether the log refused the request: [`Error::Refused`].
+    #[must_use]
+    pub fn is_refused(&self) -> bool {
+        matches!(self, Error::Refused { .. })
+    }
+}
+
 #[cfg(feature = "server")]
 impl From<fjall::Error> for Error {
     fn from(error: fjall::Error) -> Self {

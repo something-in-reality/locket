@@ -165,8 +165,9 @@ impl Journal {
                 }
                 pending = &pending[stored..];
                 match appended.into_iter().nth(stored) {
-                    None | Some(Ok(_)) | Some(Err(log::Error::TimedOut { .. })) => {}
-                    Some(Err(log::Error::Refused { .. })) => declarations
+                    None | Some(Ok(_)) => {}
+                    Some(Err(error)) if error.is_timeout() => {}
+                    Some(Err(error)) if error.is_refused() => declarations
                         .changed()
                         .await
                         .context("the declaration fold ended")?,

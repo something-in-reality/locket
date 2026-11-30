@@ -305,21 +305,13 @@ impl Builder {
     }
 }
 
-/// Returns whether an installation that failed with `error` is tried again as it is: a provider
-/// was unreachable or none is named, the daemon's connection failed, or the installation
-/// outlasted its bound. Any other failure stands until the closure is published again: a
-/// provider that was reached lacks the closure, or the closure fails to read or to install.
+/// Returns whether an installation that failed with `error` is tried again as it is: a
+/// transient [`closure::Error`], or the installation outlasting its bound. Any other failure
+/// stands until the closure is published again.
 fn retries(error: &anyhow::Error) -> bool {
-    !matches!(
-        error.downcast_ref::<closure::Error>(),
-        Some(
-            closure::Error::Object(object::Error::Store(_))
-                | closure::Error::Fetch { .. }
-                | closure::Error::Metadata { .. }
-                | closure::Error::Layout { .. }
-                | closure::Error::Nix(nix::Error::Refused { .. } | nix::Error::Source(_))
-        )
-    )
+    error
+        .downcast_ref::<closure::Error>()
+        .is_none_or(closure::Error::is_transient)
 }
 
 #[cfg(test)]
