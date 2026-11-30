@@ -124,21 +124,20 @@ object  = ["laptop", "server"]
 builder = ["laptop", "dev", "server"]
 
 [hosts.laptop]
-system   = "aarch64-darwin"
-programs = ["git"]
-users    = ["alice"]
+system  = "aarch64-darwin"
+modules = ["dev"]
+users   = ["alice"]
 
 [hosts.server]
-system   = "x86_64-linux"
-settings = ["base"]
-users    = ["alice"]
+system = "x86_64-linux"
+users  = ["alice"]
 
 [hosts.dev]
 hypervisor = "laptop"
 memory     = "12GiB"
 disk       = "64GiB"
 shares     = ["code"]
-programs   = ["git"]
+modules    = ["dev"]
 users      = ["alice"]
 ```
 
@@ -148,17 +147,20 @@ builder builds another Linux platform under emulation. A host that names a `hype
 `memory` and `disk`, is a NixOS guest of that Mac, on its architecture, and states no `system`;
 `shares` names folders of the Mac's users' homes it mounts at the same path.
 
-A host imports directories by name. Each `.nix` file holds its modules by class,
-`{ generic = …; nixos = …; darwin = …; }`, and the flake inputs they read,
-`inputs.alt = "github:owner/alt";`, which each module receives as `inputs.alt`. A module installs
-the packages it lists.
+A host's configuration is `hosts/default`, `hosts/<class>`, `hosts/<class>/<name>`, the bundles
+its `modules` lists, and its `users`. Each `.nix` file is `{ inputs?; nixos?; darwin?; }`: a
+module for each class it configures, and the flake inputs they read,
+`inputs.alt = "github:owner/alt";`, which each module receives as `inputs.alt`. What both classes
+share is one `let` binding given to both. A module installs the packages it lists.
 
 ```
-programs/<name>/   what a host runs
-settings/<name>/   how a host is configured
-users/<name>/      a user, on each host that imports it
-.../home/          files managed in the home of each user the host carries
-*.secret           a file sealed by `belmont secret`
+hosts/default/         every host
+hosts/<class>/         every host of the class, `darwin` or `nixos`
+hosts/<class>/<name>/  that host alone
+modules/<bundle>/      the modules a host lists by bundle
+users/<name>/          a user, on each host that carries them
+.../home/              files managed in the home of each user the host carries
+*.secret               a file sealed by `belmont secret`
 ```
 
 `belmont` reads the directory as it stands, less what its ignore files exclude. `apply` and
