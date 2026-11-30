@@ -1,6 +1,6 @@
 name = "dev-3"
 platform = "aarch64-linux"
-home = "home"
+files-directory = "home"
 modules = ["hosts/default/time.nix", "hosts/nixos/firewall.nix", "hosts/nixos/openssh.nix", "hosts/nixos/tuning.nix", "hosts/nixos/dev-3/console.nix", "modules/shell/tmux.nix", "modules/shell/zsh", "users/dyl/default.nix"]
 users = ["dyl"]
 class = "nixos"

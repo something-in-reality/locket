@@ -35,7 +35,7 @@ in
           type = types.str;
           description = "The platform the system builds for.";
         };
-        home = mkOption {
+        files-directory = mkOption {
           type = types.str;
           description = "The name of the directories, at any depth of an import, that hold managed files rather than module source.";
         };

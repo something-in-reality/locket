@@ -27,7 +27,7 @@ pub fn disk(name: &Name) -> PathBuf {
 }
 
 /// What `lib.compose` reads of one host, the option tree `belmont`: its name, its platform, the
-/// name of the `home/` trees a module's store copy leaves out, its modules, its users, the files
+/// name of the directories of managed files, `home/`, which a module's store copy leaves out, its modules, its users, the files
 /// it links to their store copies, and its class with what that class alone reads. The cluster's
 /// inputs reach `lib.compose` from the cluster's flake.
 ///
@@ -42,8 +42,8 @@ pub(crate) struct Configuration {
     name: Option<Name>,
     /// The platform the system builds for.
     platform: Platform,
-    /// The name of the `home/` trees, which hold managed files rather than module source.
-    home: &'static str,
+    /// The name of the directories that hold managed files rather than module source, `home/`.
+    files_directory: &'static str,
     /// The infra modules the host's imports hold.
     modules: Vec<String>,
     /// The users the host carries.
@@ -143,7 +143,7 @@ impl Configuration {
         Configuration {
             name: Some(host.name().clone()),
             platform: host.platform(),
-            home: lock::HOME,
+            files_directory: lock::HOME,
             modules: host.modules().to_vec(),
             users: host.users().to_vec(),
             files,
@@ -157,7 +157,7 @@ impl Configuration {
         Configuration {
             name: None,
             platform,
-            home: lock::HOME,
+            files_directory: lock::HOME,
             modules: Vec::new(),
             users: Vec::new(),
             files: Vec::new(),

@@ -34,7 +34,7 @@ let
     builtins.path {
       path = "${infra}/${path}";
       name = "source";
-      filter = below: type: !(type == "directory" && baseNameOf below == host.home);
+      filter = below: type: !(type == "directory" && baseNameOf below == host.files-directory);
     };
 
   # The module at `path` of infra. A fragment is `{ inputs?; nixos?; darwin?; }`: the module for
@@ -65,7 +65,7 @@ let
   # owner's home: linked to its store copy or, for a secret, to the secret the host's process
   # opens at `<owner>/<path>` below the link `secrets`. The link names its source as stated, so a
   # secret's link follows each swap of `secrets`.
-  homes =
+  hjemFiles =
     files:
     { config, ... }:
     let
@@ -110,7 +110,7 @@ let
         self.inputs.hjem.nixosModules.default
         (import ./configuration.nix { inherit self; })
         configuration
-        (homes (config: config.belmont.files ++ config.belmont.process.files))
+        (hjemFiles (config: config.belmont.files ++ config.belmont.process.files))
         ./nixos/configuration.nix
       ]
       ++ map module host.modules;
@@ -128,7 +128,7 @@ let
           self.inputs.hjem.darwinModules.default
           (import ./configuration.nix { inherit self; })
           configuration
-          (homes (config: config.belmont.files))
+          (hjemFiles (config: config.belmont.files))
           ./darwin/configuration.nix
           {
             # What nix-darwin's flake states of a system it evaluates from pinned sources.

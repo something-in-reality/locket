@@ -272,16 +272,16 @@ pub(crate) struct ManagedFile {
     /// The file's infra-relative path.
     pub(crate) source: String,
     /// Its path below a home, a sealed file's suffix off.
-    pub(crate) destination: String,
+    pub(crate) path: String,
     /// Whether the source is sealed, a `.secret`.
     pub(crate) sealed: bool,
 }
 
 impl ManagedFile {
-    /// Returns the destination as the tree states it, `~/<path>`, the associated data a secret is
-    /// rekeyed with.
+    /// Returns the path as the tree states it, `~/<path>`, the associated data a secret is rekeyed
+    /// with.
     pub(crate) fn home(&self) -> String {
-        format!("~/{}", self.destination)
+        format!("~/{}", self.path)
     }
 }
 
@@ -387,21 +387,21 @@ fn named(path: &Path) -> Cow<'_, str> {
 }
 
 /// Returns every file the import manages, in walk order: a `home/` tree's, a sealed file's
-/// suffix off its destination.
+/// suffix off its path.
 fn managed_files(dir: &Path, files: &[File]) -> Vec<ManagedFile> {
     files
         .iter()
         .filter_map(|file| home_of(dir, &file.path).map(|below| (&file.path, below)))
         .map(|(path, below)| {
             let sealed = secret::sealed_stem(&named(path)).is_some();
-            let destination = if sealed {
+            let in_home = if sealed {
                 below.strip_suffix(secret::SUFFIX).unwrap_or(&below)
             } else {
                 &below
             };
             ManagedFile {
                 source: relative(path),
-                destination: destination.to_owned(),
+                path: in_home.to_owned(),
                 sealed,
             }
         })
@@ -710,7 +710,7 @@ mod tests {
     // A file lands at its position in its `home/` tree, wherever the tree sits, and a sealed
     // file's name loses its suffix; a file named `.secret` alone lands as it is.
     #[test]
-    fn destination_is_the_home_trees_position() {
+    fn path_is_the_home_trees_position() {
         let infra = tempfile::tempdir().expect("a directory");
         write(infra.path(), "hosts/default/git/home/.gitconfig", "[]\n");
         write(

@@ -39,7 +39,7 @@ pub(crate) fn files(
         let carriers = import.carriers(&declared.users);
         for managed in &contents.files {
             let source = managed.source.as_str();
-            let path = RelativePath::try_from(managed.destination.clone())?;
+            let path = RelativePath::try_from(managed.path.clone())?;
             for user in carriers {
                 if let Some(other) = sources.insert((user, path.clone()), source) {
                     return Err(Error::declared(format!(

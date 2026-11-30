@@ -17,7 +17,7 @@ use crate::host::Class;
 use crate::manifest::CLUSTERS;
 use crate::tree::{self, RootName};
 
-/// The suffix that marks a sealed source, which comes off its destination.
+/// The suffix that marks a sealed source, which comes off its path below a home.
 pub(crate) const SUFFIX: &str = ".secret";
 
 /// The grammar of a secret's source, as a refusal names it.
@@ -35,7 +35,7 @@ pub(crate) const TOKEN: &str = "token.secret";
 /// The stem of an account's own settings file, within the account's directory.
 pub(crate) const DEFAULT: &str = "default";
 
-/// Returns the name a sealed file's destination takes: `name` less `.secret`, when `name` ends in
+/// Returns the name a sealed file takes below a home: `name` less `.secret`, when `name` ends in
 /// `.secret` after at least one character.
 pub(crate) fn sealed_stem(name: &str) -> Option<&str> {
     name.strip_suffix(SUFFIX).filter(|stem| !stem.is_empty())
