@@ -185,6 +185,15 @@ users        = ["dyl"]
   12 GB and `12GiB` 12 GiB. The hypervisor's configuration names each of its guests with its
   memory and disk, which the composition turns into the service that runs it. A host has one
   machine: an instance and a hypervisor are not stated together.
+- On a darwin hypervisor each guest is a root launchd daemon running vfkit, which launchd starts
+  once the guest's disk exists, `/var/lib/belmont/guests/<name>/disk.raw`, the image
+  `belmont build <guest>` writes. The machine boots the disk through EFI, whose variables are
+  created anew at each start, since the disk alone decides what boots; it has every core, the
+  declared memory, Apple's NAT with a MAC derived from the guest's name, its console in
+  `console.log` beside the disk, and each of the hypervisor's users' homes over virtio-fs under
+  a tag that is the user's name, which the guest mounts at the same path, `/Users/<name>`. Before
+  vfkit starts, the disk grows to the declared size, and the guest's next boot grows the pool
+  into it.
 
 - A role held by one host is a string, and a role held by several is a list, so the file states
   each role's cardinality and the types hold it: `log` names one host, `object` names a set, and
@@ -301,10 +310,15 @@ users        = ["dyl"]
   name, the platform, the package set, belmont's overlay and the packages are the same options in
   both classes.
 - A darwin host's users are accounts the Mac has, and the composition states each one's home.
-  Its files that link to the store are placed by `system.activationScripts.postActivation`, the
-  hook nix-darwin's activation runs for a configuration's own commands: `install -d` for each
-  directory on the way, `ln` for the link. nix-darwin's `system.stateVersion` is infra's to
-  state, in a `darwin` module.
+  Its managed files, and its process's secrets, are placed by
+  `system.activationScripts.postActivation`, the hook nix-darwin's activation runs for a
+  configuration's own commands: `install -d` for each directory on the way, `ln` for the link to
+  the store copy or the opened secret. nix-darwin's `system.stateVersion` is infra's to state, in
+  a `darwin` module.
+- `services.belmont`'s options are the same in both classes. On NixOS the process is a systemd
+  unit; on darwin it is the root launchd daemon `org.nixos.belmont`, started at load and again
+  whenever it exits, reading its credential from `/etc/belmont/credential`, keeping its state in
+  `/var/lib/belmont` and its log in `/var/log/belmont.log`.
 - `belmont build <host>` of a darwin host builds its system through the local nix daemon, links
   it at `./<host>` as a garbage collector root, and prints the command that activates it on the
   Mac, as root: `nix-env --set` on the system profile, then the system's `activate`, which is
@@ -820,9 +834,12 @@ pub struct Record<T> {
   arguments reach no journal and no record.
 - A request runs as its user through the platform's switch from root: `runuser --user` on Linux,
   `sudo --user` on macOS. A command is `/bin/sh -l` executing the argument vector unparsed.
-- shpool holds the sessions, as each user's own service, a systemd unit on NixOS and a launchd
-  daemon on macOS, so a terminal keeps its own scrollback and keys, and a session survives a
-  restart of the host process. When a session's
+- shpool holds the sessions, as each user's own systemd service on NixOS, with its socket below
+  `/run/shpool`, and each user's own launchd daemon on darwin, with its socket below
+  `/var/lib/shpool`, since darwin clears `/run` at boot and activates at a switch alone. A
+  session's login shell on darwin reads nix-darwin's environment from `/etc/bashrc`. shpool
+  holds them so a terminal keeps its own scrollback and keys, and a session survives a restart
+  of the host process. When a session's
   connection ends and the session has not, as when its host's process restarts, a laptop
   sleeps or a network changes, the client connects and attaches the same session again: the host
   names the session it attached, and the client asks for it by name, taking it from a stale
@@ -890,7 +907,7 @@ crates/build/        Cluster, the host's configuration, evaluation, images and d
 crates/exec/         the exec protocol, its client, and `server`: commands and sessions
 bin/cli/             belmont
 bin/host/            belmont-host
-nix/                 the workspace's flake module, lib.compose, the NixOS modules, the cluster test
+nix/                 the workspace's flake module, lib.compose, the NixOS and darwin modules, the cluster test
 tests/cluster/       the cluster test's infra directory and its hosts' configurations
 ```
 

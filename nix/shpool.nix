@@ -22,6 +22,9 @@ rustPlatform.buildRustPackage (finalAttrs: {
 
   buildInputs = lib.optionals stdenv.hostPlatform.isLinux [ linux-pam ];
 
+  # libproc's build script runs bindgen on the SDK's <libproc.h> on darwin.
+  nativeBuildInputs = lib.optionals stdenv.hostPlatform.isDarwin [ rustPlatform.bindgenHook ];
+
   # Its tests reach systemd's and ssh's sockets, outside the build sandbox.
   doCheck = false;
 

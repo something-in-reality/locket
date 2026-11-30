@@ -16,7 +16,7 @@
 }:
 let
   cfg = config.services.belmont;
-  shpool = pkgs.callPackage ./shpool.nix { };
+  shpool = pkgs.callPackage ../shpool.nix { };
   toml = pkgs.formats.toml { };
   users = lib.unique (cfg.process.users ++ [ "root" ]);
   directory = user: "${cfg.sessions}/${user}";
