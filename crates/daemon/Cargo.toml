@@ -40,8 +40,7 @@ sd-notify.workspace = true
 serde.workspace = true
 # The journal's entries, as `journalctl --output=json` writes them.
 serde_json.workspace = true
-# The opened secrets, the trial and the journal's cursor, each written whole before it replaces
-# its path.
+# A generation's directory of opened secrets, and the unnamed file that tests the cursor's disk.
 tempfile.workspace = true
 tokio = { workspace = true, features = [
   "io-util",

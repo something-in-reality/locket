@@ -209,7 +209,7 @@ states its rules once, as a `kind::Info`.
 In dependency order; `deny.toml` holds it.
 
 ```
-crates/identity/   seeds, ids, names, sealing, the credential, the persisted Format
+crates/identity/   seeds, ids, names, sealing, the credential, the persisted Format, a file written whole
 crates/exec/       OpenSSH over iroh: the keys a seed derives, sshd per stream, ssh's configuration
 crates/nix/        the nix daemon's protocol, evaluation, flakes, profiles and the system's links
 crates/log/        the log's client (writer and fold) and, under `server`, its service on fjall

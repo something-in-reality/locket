@@ -205,14 +205,19 @@ impl Journal {
         }
     }
 
-    /// Writes `cursor` to a file beside the cursor's, or with none as many bytes as one holds,
-    /// and replaces the cursor's file with it when there is a cursor.
+    /// Writes `cursor` as the cursor's file, whole, or with none as many bytes as one holds to an
+    /// unnamed file in its directory.
     fn write(&self, cursor: Option<&str>) -> Result<()> {
-        let dir = self.cursor.parent().context("the cursor's directory")?;
-        let mut file = tempfile::NamedTempFile::new_in(dir)?;
-        file.write_all(cursor.map_or(&[0; 128][..], str::as_bytes))?;
-        if cursor.is_some() {
-            file.persist(&self.cursor)?;
+        match cursor {
+            Some(cursor) => {
+                identity::file::write(&self.cursor, 0o600, |file| {
+                    file.write_all(cursor.as_bytes())
+                })?;
+            }
+            None => {
+                let dir = self.cursor.parent().context("the cursor's directory")?;
+                tempfile::tempfile_in(dir)?.write_all(&[0; 128])?;
+            }
         }
         Ok(())
     }

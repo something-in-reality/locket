@@ -1,5 +1,6 @@
 //! The cluster's root of trust: the seed hierarchy, the cluster key's admission signature,
-//! sealing, the boot credential, and the workspace's one persisted encoding.
+//! sealing, the boot credential, the workspace's one persisted encoding, and the one way a file
+//! is written whole ([`file`]).
 //!
 //! One root [`Seed`] derives every persistent key, level by level ([`Root`], [`Cluster`],
 //! [`Host`]), each child by [`Name`]. Every seed has one ed25519 endpoint key, whose public half is
@@ -33,6 +34,7 @@
 mod credential;
 mod encoding;
 mod error;
+pub mod file;
 #[cfg(test)]
 mod fixture;
 mod id;

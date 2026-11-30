@@ -42,8 +42,8 @@ rustix = { workspace = true, features = ["process", "system"] }
 shlex.workspace = true
 # The Linux builder's key, in OpenSSH's format.
 ssh-key.workspace = true
-# The out-link that roots an image or a darwin system while `build` and `apply` use it, and a
-# darwin host's secrets, each written whole before it replaces its path.
+# The out-link that roots an image or a darwin system while `build` and `apply` use it, and the
+# stamped images `apply` creates machines from.
 tempfile.workspace = true
 tokio = { workspace = true, features = [
   "fs",

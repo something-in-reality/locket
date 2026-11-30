@@ -21,13 +21,12 @@ protocol.workspace = true
 serde.workspace = true
 # systemd-repart's description of a built image's partitions.
 serde_json.workspace = true
-# The file a disk is written to before it persists at its destination.
-tempfile.workspace = true
 thiserror.workspace = true
 # The host's configuration nix reads with `builtins.fromTOML`, and the modules whose inputs the
 # cluster's flake holds.
 toml.workspace = true
 
 [dev-dependencies]
+tempfile.workspace = true
 # The examples run stamping on the blocking pool; the flake's test locks one.
 tokio = { workspace = true, features = ["macros", "rt"] }

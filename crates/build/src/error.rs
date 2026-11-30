@@ -66,12 +66,4 @@ pub enum Error {
         /// What the FAT filesystem refused.
         source: std::io::Error,
     },
-    /// A written file failed to take its place at its destination, which a file may already hold.
-    #[error("persisting {}", .path.display())]
-    Persist {
-        /// The destination.
-        path: PathBuf,
-        /// What the operating system refused.
-        source: std::io::Error,
-    },
 }
