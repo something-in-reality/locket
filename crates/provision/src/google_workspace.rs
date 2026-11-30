@@ -361,7 +361,7 @@ fn message(body: &[u8]) -> Option<String> {
 #[serde(rename_all = "camelCase")]
 struct Page<T> {
     #[serde(
-        default,
+        default = "Vec::new",
         alias = "users",
         alias = "groups",
         alias = "members",
