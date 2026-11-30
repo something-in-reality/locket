@@ -284,8 +284,9 @@ users      = ["dyl"]
   "Providers" states. `--dry-run` stops there, having changed nothing.
 - `apply` then asks every question before it changes anything: whether the Mac is the one darwin
   host its name does not name, and the provider questions "Providers" states. A declined question
-  ends the run with nothing changed. The plan, its answers and the effects are three steps, each
-  a type made from the one before, so the plan changes nothing and no effect runs unasked.
+  ends the run with nothing changed. The plan, its answers and the effects are three steps:
+  asking consumes the plan into its answers, and answers alone publish, so no effect runs
+  unasked.
 - On a Mac, `apply` then makes the Mac its darwin host, as "A darwin host on its Mac" states, and
   prints its line: running, or failed with the error, which ends the run with nothing appended;
   then it brings up each guest whose disk is absent. When the log did not answer the plan, as on
@@ -1041,7 +1042,7 @@ crates/closure/      a nix closure in the blob store, added from and installed i
 crates/lock/         the declaration, the tree walk, the cluster's flake, cluster.lock, secrets
 crates/build/        Cluster, the host's configuration, evaluation, images and disks
 crates/exec/         OpenSSH over iroh: the keys a host's seed derives, sshd per stream, ssh's configuration and proxy
-bin/belmont/         belmont, the one program: the verbs, `apply`: its plan, answers and publish, `darwin`: `Mac`, the Mac a verb runs on as its darwin host, `bootstrap` and `linux_builder`: what `apply` brings up on a Mac, and `daemon`: each NixOS host's process
+bin/belmont/         belmont, the one program: the verbs, `apply`: its plan, its answers (`apply/answers`) and publish, `darwin`: `Mac`, the Mac a verb runs on as its darwin host, `bootstrap` and `linux_builder`: what `apply` brings up on a Mac, and `daemon`: each NixOS host's process
 nix/                 the workspace's flake module, lib.compose, the NixOS module, the darwin guests, the cluster test
 tests/cluster/       the cluster test's infra directory and its hosts' configurations
 ```
