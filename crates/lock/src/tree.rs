@@ -632,7 +632,10 @@ mod tests {
             Import::Class(Class::Darwin),
         ];
         let walked = walked(infra.path(), &imports).expect("the walk");
-        assert_eq!(walked[Import::Bundle(&firefox)].modules, ["modules/firefox"]);
+        assert_eq!(
+            walked[Import::Bundle(&firefox)].modules,
+            ["modules/firefox"]
+        );
         let user = &walked[Import::User(&dyl)];
         assert_eq!(user.modules, ["users/dyl"]);
         assert_eq!(user.files[0].source, "users/dyl/home/.config/token.secret");
