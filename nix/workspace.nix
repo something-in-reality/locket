@@ -78,6 +78,11 @@
 
       # The programs the tests run.
       tools = [ pkgs.nix ];
+
+      # The base system of this platform, as the checks compose it.
+      base = self.lib.compose (
+        lib.importTOML ../tests/cluster/configuration/base.toml // { platform = system; }
+      ) ../tests/cluster/infra { inherit (inputs) nixpkgs; };
     in
     {
       packages = {
@@ -177,10 +182,22 @@
         );
         # The base system of this platform, composed over the test cluster's infra from the
         # configuration build renders of it, with this flake's nixpkgs as the cluster's.
-        base =
-          (self.lib.compose (
-            lib.importTOML ../tests/cluster/configuration/base.toml // { platform = system; }
-          ) ../tests/cluster/infra { inherit (inputs) nixpkgs; }).config.system.build.toplevel;
+        base = base.config.system.build.toplevel;
+        # The configuration is read-only: a module that sets any of it, a role, a user, a file,
+        # fails to evaluate, and the base system evaluates without one.
+        configuration =
+          let
+            evaluates =
+              module:
+              (builtins.tryEval (
+                builtins.deepSeq (base.extendModules { modules = [ module ]; }).config.belmont true
+              )).success;
+          in
+          assert evaluates { };
+          assert !evaluates { belmont.process.roles = [ "log" ]; };
+          assert !evaluates { belmont.users = [ "mallory" ]; };
+          assert !evaluates { belmont.files = [ ]; };
+          pkgs.emptyFile;
       }
       // lib.optionalAttrs pkgs.stdenv.hostPlatform.isDarwin {
         # The darwin host of lock's fixture cluster on this platform, composed from the

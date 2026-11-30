@@ -1,4 +1,4 @@
-# options.belmont on a darwin host: the guests it runs, which guests.nix runs under launchd. Its
+# options.belmont on a darwin host, added to configuration.nix's submodule: the guests it runs, which guests.nix runs under launchd. Its
 # users are accounts of the Mac with their homes below /Users.
 { config, lib, ... }:
 let
@@ -6,34 +6,40 @@ let
   inherit (import ../shares.nix lib) home;
 in
 {
-  options.belmont.guests = mkOption {
-    type = types.listOf (
-      types.submodule {
-        options = {
-          name = mkOption {
-            type = types.str;
-            description = "The guest's host name.";
-          };
-          memory = mkOption {
-            type = types.ints.positive;
-            description = "The guest's memory in bytes.";
-          };
-          disk = mkOption {
-            type = types.ints.positive;
-            description = "The size of the guest's disk in bytes.";
-          };
-          image = mkOption {
-            type = types.str;
-            description = "The path of the disk the guest boots from, which `belmont build` writes.";
-          };
-          shares = mkOption {
-            type = types.listOf types.str;
-            description = "The folders below each of the host's users' homes the guest mounts.";
-          };
+  options.belmont = mkOption {
+    type = types.submodule {
+      options = {
+        guests = mkOption {
+          type = types.listOf (
+            types.submodule {
+              options = {
+                name = mkOption {
+                  type = types.str;
+                  description = "The guest's host name.";
+                };
+                memory = mkOption {
+                  type = types.ints.positive;
+                  description = "The guest's memory in bytes.";
+                };
+                disk = mkOption {
+                  type = types.ints.positive;
+                  description = "The size of the guest's disk in bytes.";
+                };
+                image = mkOption {
+                  type = types.str;
+                  description = "The path of the disk the guest boots from, which `belmont build` writes.";
+                };
+                shares = mkOption {
+                  type = types.listOf types.str;
+                  description = "The folders below each of the host's users' homes the guest mounts.";
+                };
+              };
+            }
+          );
+          description = "The guests the host runs as their hypervisor.";
         };
-      }
-    );
-    description = "The guests the host runs as their hypervisor.";
+      };
+    };
   };
 
   config.users.users = lib.genAttrs config.belmont.users (user: {
