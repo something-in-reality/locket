@@ -130,10 +130,12 @@ name = "send.012.dev"
 content = "send.example.net"
 "#;
 
-// A zone's records, settings and bot management: a record held without the mark is adopted with
-// its comment written and its TTL set; a missing record is created marked; a setting and the bot
-// management are adopted and set with no mark; a marked record no declaration names is deleted;
-// an unmarked record no declaration names is planned unmanaged and left alone.
+// A zone's records, settings and bot management: a record held without the mark is adopted with its
+// comment written and its TTL set; a CNAME held in another case with a trailing dot agrees with its
+// declaration through the plan's comparison, and is adopted with no update; a missing record is
+// created marked; a setting and the bot management are adopted and set with no mark; a marked
+// record no declaration names is deleted; an unmarked record no declaration names is planned
+// unmanaged and left alone.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_zone_is_adopted_and_brought_to_its_declaration() {
     let server = MockServer::start().await;
@@ -162,7 +164,7 @@ async fn a_zone_is_adopted_and_brought_to_its_declaration() {
                 { "id": "mx-1", "type": "MX", "name": "012.dev", "content": "aspmx.l.google.com",
                   "priority": 1, "ttl": 300, "proxied": false, "comment": null },
                 { "id": "cname-1", "type": "CNAME", "name": "send.012.dev",
-                  "content": "send.example.net", "ttl": 1, "proxied": false },
+                  "content": "Send.Example.NET.", "ttl": 1, "proxied": false },
                 { "id": "www-1", "type": "A", "name": "www.012.dev", "content": "198.51.100.1",
                   "ttl": 1, "proxied": true, "comment": "someone else's" },
                 { "id": "old-1", "type": "TXT", "name": "old.012.dev", "content": "\"stale\"",
