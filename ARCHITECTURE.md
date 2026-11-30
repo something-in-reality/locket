@@ -98,7 +98,8 @@ once, where it is written.
   imaged before version 4 is imaged again.
 - A NixOS host's credential is a plain file at the root of its ESP, `/boot/belmont`, which the
   host's unit loads with `LoadCredential=`. The ESP mounts with `umask=0077`, and the credential
-  never enters the nix store. A darwin host's credential is minted alike, under the root seed.
+  never enters the nix store. A darwin host's credential is minted alike, under the root seed,
+  and installed at enrolment as `/etc/belmont/credential`, owned by root with mode 0400.
 - A host admits two kinds of endpoint, and closes every other connection. It admits a host the
   newest `Declaration` names. And it admits a `belmont` process that holds the cluster's key:
   the process binds a fresh endpoint key, and on the admission protocol, which a host accepts
@@ -194,6 +195,14 @@ users        = ["dyl"]
   a tag that is the user's name, which the guest mounts at the same path, `/Users/<name>`. Before
   vfkit starts, the disk grows to the declared size, and the guest's next boot grows the pool
   into it.
+- A guest's disk is `/var/lib/belmont/guests/<name>.raw` on its hypervisor: the image
+  `belmont build <guest>` writes, extended to the declared `disk`, into which the guest's
+  systemd-repart grows its pool. `belmont apply`, run on the hypervisor, writes each guest's disk
+  that is missing, before it appends; it knows the hypervisor by the first label of the
+  machine's host name, which the composition sets to the host's name. It never replaces a disk:
+  `--replace <guest>` deletes it and writes it again, and the guest runs from the new disk at its
+  next start. The directory is root's and the group `admin`'s, mode 0770, so an administrator
+  writes a disk without root.
 
 - A role held by one host is a string, and a role held by several is a list, so the file states
   each role's cardinality and the types hold it: `log` names one host, `object` names a set, and
@@ -319,11 +328,14 @@ users        = ["dyl"]
   unit; on darwin it is the root launchd daemon `org.nixos.belmont`, started at load and again
   whenever it exits, reading its credential from `/etc/belmont/credential`, keeping its state in
   `/var/lib/belmont` and its log in `/var/log/belmont.log`.
-- `belmont build <host>` of a darwin host builds its system through the local nix daemon, links
-  it at `./<host>` as a garbage collector root, and prints the command that activates it on the
-  Mac, as root: `nix-env --set` on the system profile, then the system's `activate`, which is
-  what nix-darwin's `darwin-rebuild switch` runs once it has built a system. belmont runs
-  neither, and holds no privilege on the Mac.
+- `belmont build <host>` of a darwin host is its enrolment. It builds the system through the
+  local nix daemon, links it at `./<host>` as a garbage collector root, writes the host's
+  credential to `./<host>.credential` with mode 0600, and prints one root command,
+  `sudo -H sh -c '…'`, that installs the credential at `/etc/belmont/credential`, creates
+  `/var/lib/belmont` (mode 0711) and its `guests` directory, sets the system profile with
+  `nix-env --set` and runs the system's `activate`, which is what nix-darwin's
+  `darwin-rebuild switch` runs once it has built a system. belmont runs none of it and holds no
+  privilege on the Mac; from then on the host process converges the Mac.
 - Rust resolves one configuration per host of either class, `build::Configuration`, and passes
   it as TOML on standard input, which `lib.compose` reads with `builtins.fromTOML`: the host's
   name, platform, nixpkgs and nix-darwin pins and state version, its modules, packages and
@@ -852,7 +864,8 @@ belmont                    each host: declared, progress, running
 belmont apply [--update [<name>...]] [--dry-run] [--delete] [--replace <host>...]
                            plan, publish, make the provider changes, and report each build
                            and switch
-belmont build <host>       the image for a new machine, or a darwin host's system
+belmont build <host>       enrol a host: a new machine's image, or a Mac's system and
+                           the root command that activates it
 belmont exec [[<user>@]<host> [-- <command>]]
 belmont read <topic> [--follow]
 belmont secret <path>      seal a secret from standard input
@@ -861,7 +874,8 @@ belmont seed new           create the root seed
 
 - The declaration is the current directory, or where `--infra` or `BELMONT_INFRA` names. The
   root seed's path is `--seed`, or `BELMONT_SEED`, with no default; `belmont seed new` writes
-  there and refuses to overwrite, and a verb that needs the seed without either names both. With
+  there and refuses to overwrite, and a verb that needs the seed without either names both. A
+  seed missing at its path is refused with `belmont seed new` named; no other verb writes one. With
   one cluster declared no cluster is named; otherwise `--cluster` or `BELMONT_CLUSTER` names it.
 - `belmont` shows, for each host the newest `Declaration` names, the system it declares, the
   host's progress toward it (pending, built, running, or failed with the error's first line), and
