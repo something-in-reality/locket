@@ -236,6 +236,18 @@ impl Declaration {
 }
 
 impl Accounts {
+    /// Returns each account whose provider's token is missing or fails to open, with why.
+    pub fn unopened(&self) -> impl Iterator<Item = (Provider, &str, &str)> {
+        self.clients
+            .iter()
+            .filter_map(|((provider, account), client)| {
+                client
+                    .as_ref()
+                    .err()
+                    .map(|why| (*provider, account.as_str(), why.as_str()))
+            })
+    }
+
     /// Lists what each account holds, the accounts at once, each within its bound: the kinds it
     /// declares and those `provisions` holds of it, so a resource the cluster owns and the
     /// listing lacks is gone.

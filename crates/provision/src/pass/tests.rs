@@ -1167,3 +1167,28 @@ async fn an_address_is_kept_while_an_undeletable_record_may_point_at_it() {
             .any(|line| line.ends_with("dns_record/012.dev/A/cloud.012.dev orphan"))
     );
 }
+
+// An account whose provider's token is missing is unopened, naming the token to seal; reading
+// it calls no API.
+#[test]
+fn an_account_without_its_token_is_unopened() {
+    let accounts = declaration(None).open(&Seed::<Root>::generate());
+    let unopened: Vec<(Provider, &str, &str)> = accounts.unopened().collect();
+    assert_eq!(
+        unopened,
+        [
+            (
+                Provider::Google,
+                "012",
+                "expected the token clusters/012/providers/google/token.secret, found none; seal \
+                 it with `belmont secret clusters/012/providers/google/token.secret`"
+            ),
+            (
+                Provider::Cloudflare,
+                "012.dev",
+                "expected the token clusters/012/providers/cloudflare/token.secret, found none; \
+                 seal it with `belmont secret clusters/012/providers/cloudflare/token.secret`"
+            ),
+        ]
+    );
+}

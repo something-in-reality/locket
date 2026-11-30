@@ -161,7 +161,18 @@ pub(crate) async fn run(settings: &Settings, options: Options) -> Result<ExitCod
             let provisions = provisions.borrow().clone();
             resources(&accounts, providers, &provisions, &replace).await?
         }
-        Err(_) => Vec::new(),
+        Err(_) => {
+            if !providers.is_empty() {
+                eprintln!(
+                    "the providers are not planned: the plan reads what the cluster owns from \
+                     {log_host}"
+                );
+            }
+            for (provider, account, why) in accounts.unopened() {
+                eprintln!("{provider}/{account}: {why}");
+            }
+            Vec::new()
+        }
     };
     let plan = record.plan(newest.as_ref().map(|newest| &newest.payload));
     let mut planned: Vec<(&Name, Change, String)> = plan
