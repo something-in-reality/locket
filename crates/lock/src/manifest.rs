@@ -112,17 +112,29 @@ impl Document {
         let cluster = &self.cluster;
         let named = |name: &str, reference: &FlakeRef| {
             let name = name.parse::<InputName>();
-            (name.expect("a key of [cluster] is an input's name"), reference.clone())
+            (
+                name.expect("a key of [cluster] is an input's name"),
+                reference.clone(),
+            )
         };
         [named(InputName::NIXPKGS, &cluster.nixpkgs)]
             .into_iter()
-            .chain(cluster.nix_darwin.iter().map(|reference| named(InputName::NIX_DARWIN, reference)))
+            .chain(
+                cluster
+                    .nix_darwin
+                    .iter()
+                    .map(|reference| named(InputName::NIX_DARWIN, reference)),
+            )
             .chain([named(InputName::BELMONT, &cluster.belmont)])
     }
 
     /// Returns each host the declaration holds, of both classes, by name, with its class.
     pub(crate) fn hosts(&self) -> impl Iterator<Item = (&Name, Class, &Declared)> {
-        let nixos = self.nixos.hosts.iter().map(|(name, host)| (name, Class::Nixos, host));
+        let nixos = self
+            .nixos
+            .hosts
+            .iter()
+            .map(|(name, host)| (name, Class::Nixos, host));
         let darwin = self.darwin.hosts.iter();
         nixos.chain(darwin.map(|(name, host)| (name, Class::Darwin, host)))
     }
@@ -159,14 +171,22 @@ impl Document {
 
     /// Holds the relations the types cannot state alone.
     fn validate(&self) -> Result<()> {
-        if let Some(host) = self.darwin.hosts.keys().find(|host| self.nixos.hosts.contains_key(*host))
+        if let Some(host) = self
+            .darwin
+            .hosts
+            .keys()
+            .find(|host| self.nixos.hosts.contains_key(*host))
         {
             return Err(Error::declared(format!(
                 "expected each host in one of [nixos.hosts] and [darwin.hosts], found `{host}` in \
                  both"
             )));
         }
-        if let Some((role, host)) = self.roles.iter().find(|(_, host)| self.host(host).is_none()) {
+        if let Some((role, host)) = self
+            .roles
+            .iter()
+            .find(|(_, host)| self.host(host).is_none())
+        {
             return Err(Error::declared(format!(
                 "role `{role}` names host `{host}`, which neither [nixos.hosts] nor \
                  [darwin.hosts] declares"
@@ -414,8 +434,10 @@ mod tests {
             let platform = document.platform(&name(host));
             builder(&document.roles, platform, |name| document.platform(name)).cloned()
         };
-        let document = parse(&with_darwin("log = \"laptop\"\nbuilder = [\"laptop\", \"a\"]"))
-            .expect("the declaration");
+        let document = parse(&with_darwin(
+            "log = \"laptop\"\nbuilder = [\"laptop\", \"a\"]",
+        ))
+        .expect("the declaration");
         assert_eq!(assigned(&document, "laptop"), Some(name("laptop")));
         assert_eq!(assigned(&document, "a"), Some(name("a")));
         assert_eq!(assigned(&document, "b"), Some(name("a")));
@@ -424,13 +446,22 @@ mod tests {
             document.emulated_systems(&name("a")),
             BTreeSet::from([Platform::X86_64Linux])
         );
-        let document =
-            parse(&with_darwin("log = \"laptop\"\nbuilder = [\"laptop\"]")).expect("the declaration");
+        let document = parse(&with_darwin("log = \"laptop\"\nbuilder = [\"laptop\"]"))
+            .expect("the declaration");
         assert_eq!(assigned(&document, "b"), None);
-        let document = parse(&with_darwin("log = \"a\"\nbuilder = [\"a\"]")).expect("the declaration");
+        let document =
+            parse(&with_darwin("log = \"a\"\nbuilder = [\"a\"]")).expect("the declaration");
         assert_eq!(assigned(&document, "laptop"), None);
-        assert!(document.emulated_systems(&name("a")).contains(&Platform::X86_64Linux));
-        assert!(!document.emulated_systems(&name("a")).contains(&Platform::Aarch64Darwin));
+        assert!(
+            document
+                .emulated_systems(&name("a"))
+                .contains(&Platform::X86_64Linux)
+        );
+        assert!(
+            !document
+                .emulated_systems(&name("a"))
+                .contains(&Platform::Aarch64Darwin)
+        );
     }
 
     // A guest states its hypervisor, memory and disk together, on a NixOS host, and runs on
@@ -485,8 +516,8 @@ mod tests {
             let refusal = chain(&parse(&guest(keys)).expect_err(keys));
             assert!(refusal.contains(named), "{keys}: {refusal}");
         }
-        let darwin = with_darwin("log = \"a\"")
-            + "hypervisor = \"a\"\nmemory = \"1G\"\ndisk = \"1G\"\n";
+        let darwin =
+            with_darwin("log = \"a\"") + "hypervisor = \"a\"\nmemory = \"1G\"\ndisk = \"1G\"\n";
         let refusal = chain(&parse(&darwin).expect_err("a darwin guest"));
         assert!(
             refusal.contains("darwin host `laptop`: expected a hypervisor on a NixOS host alone"),

@@ -1,11 +1,11 @@
 //! `belmont build <host>`: the image a new machine for a NixOS host boots, stamped with its
 //! credential, or a darwin host's system.
 
-use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result, bail};
 use identity::{Name, Root, Seed};
+use lock::{Class, Update};
 use nix::Daemon;
 
 use crate::pin;
@@ -14,13 +14,13 @@ use crate::settings::Settings;
 /// The profile nix-darwin activates a Mac's system from.
 const SYSTEM_PROFILE: &str = "/nix/var/nix/profiles/system";
 
-/// Builds what the declaration gives `host` through the local nix daemon and its remote builders:
-/// a NixOS host's image, as [`image`] writes it, or a darwin host's system, as [`darwin`] links
-/// it. Refuses when this belmont is other than the one `cluster.lock` pins, which evaluates the
-/// declaration.
+/// Builds what the declaration gives `host` through the local nix daemon and its remote builders,
+/// by the host's class: a NixOS host's image, as [`image`] writes it, or a darwin host's system,
+/// as [`darwin`] links it. Refuses when this belmont is other than the one `cluster.lock` pins,
+/// which evaluates the declaration.
 pub(crate) async fn run(settings: &Settings, host: &Name) -> Result<()> {
     let root = settings.root()?;
-    let declaration = settings.declaration(&root, &BTreeSet::new()).await?;
+    let declaration = settings.declaration(&root, &Update::default()).await?;
     let pinned = &declaration.belmont().locked;
     match pin::belmont(&declaration.belmont().reference) {
         Some(own) if own.locked == *pinned => {}
@@ -35,15 +35,12 @@ pub(crate) async fn run(settings: &Settings, host: &Name) -> Result<()> {
              {pinned}; build with `nix run '{pinned}#belmont' -- build {host}`"
         ),
     }
-    let darwin_host = declaration
-        .darwin_hosts()
-        .find(|declared| declared.name() == host)
-        .cloned();
-    let path = PathBuf::from(match darwin_host {
-        Some(_) => host.to_string(),
-        None => format!("{host}.raw"),
+    let class = declaration.host(host)?.class();
+    let path = PathBuf::from(match class {
+        Class::Darwin => host.to_string(),
+        Class::Nixos => format!("{host}.raw"),
     });
-    if darwin_host.is_none() && path.exists() {
+    if class == Class::Nixos && path.exists() {
         bail!("{} exists; move it away to build another", path.display());
     }
     let mut daemon = Daemon::connect()
@@ -52,9 +49,9 @@ pub(crate) async fn run(settings: &Settings, host: &Name) -> Result<()> {
     let cluster = build::Cluster::new(&mut daemon, &declaration)
         .await
         .context("adding the infra directory to the nix store")?;
-    match darwin_host {
-        Some(declared) => darwin(&cluster, &declared, &mut daemon, &path).await,
-        None => image(&cluster, &root, host, &mut daemon, path).await,
+    match class {
+        Class::Darwin => darwin(&cluster, host, &mut daemon, &path).await,
+        Class::Nixos => image(&cluster, &root, host, &mut daemon, path).await,
     }
 }
 
@@ -96,35 +93,18 @@ async fn image(
     Ok(())
 }
 
-/// Returns the line that says the darwin host `host` places none of the `secrets` its imports
-/// hold, when they hold one: secrets are for NixOS hosts, which hold a seed to open them.
-pub(crate) fn secrets_left_out(host: &Name, secrets: usize) -> Option<String> {
-    let secrets = match secrets {
-        0 => return None,
-        1 => String::from("1 secret is"),
-        secrets => format!("{secrets} secrets are"),
-    };
-    Some(format!(
-        "`{host}` is a darwin host: {secrets} not placed there; secrets are for NixOS hosts"
-    ))
-}
-
-/// Builds the system `cluster` gives the darwin host `host`, links it at `path` as a garbage
+/// Builds the system `cluster` gives the darwin host `name`, links it at `path` as a garbage
 /// collector root, and prints the command that activates it on the Mac: what nix-darwin's
-/// `darwin-rebuild switch` runs once it has built a system. Standard error names the secrets the
-/// host leaves out ([`secrets_left_out`]).
+/// `darwin-rebuild switch` runs once it has built a system.
 async fn darwin(
     cluster: &build::Cluster<'_>,
-    host: &lock::darwin::Host,
+    name: &Name,
     daemon: &mut Daemon,
     path: &Path,
 ) -> Result<()> {
-    let name = host.name();
-    if let Some(left_out) = secrets_left_out(name, host.secrets().len()) {
-        eprintln!("{left_out}");
-    }
+    let host = cluster.declaration().host(name)?;
     let system = cluster
-        .darwin_system(host)
+        .system(host)
         .await
         .with_context(|| format!("evaluating the system of host `{name}`"))?
         .build(daemon, path)
@@ -139,31 +119,4 @@ async fn darwin(
          sudo {system}/activate"
     );
     Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    // A darwin host whose imports hold no secret says nothing; one that leaves secrets out is
-    // named with how many.
-    #[test]
-    fn secrets_left_out_names_the_host_and_how_many() {
-        let laptop: Name = "laptop".parse().expect("a name");
-        assert_eq!(secrets_left_out(&laptop, 0), None);
-        assert_eq!(
-            secrets_left_out(&laptop, 1).as_deref(),
-            Some(
-                "`laptop` is a darwin host: 1 secret is not placed there; secrets are for NixOS \
-                 hosts"
-            )
-        );
-        assert_eq!(
-            secrets_left_out(&laptop, 3).as_deref(),
-            Some(
-                "`laptop` is a darwin host: 3 secrets are not placed there; secrets are for \
-                 NixOS hosts"
-            )
-        );
-    }
 }

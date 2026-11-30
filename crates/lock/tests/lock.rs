@@ -165,14 +165,10 @@ async fn update(
     calls: &RefCell<Vec<String>>,
 ) -> lock::Result<Declaration> {
     Manifest::open(dir.join("clusters/dev"))?
-        .lock(
-            &known_root(),
-            update,
-            async |_, reference: &FlakeRef| {
-                calls.borrow_mut().push(reference.to_string());
-                Ok(pinned(&reference.to_string()))
-            },
-        )
+        .lock(&known_root(), update, async |_, reference: &FlakeRef| {
+            calls.borrow_mut().push(reference.to_string());
+            Ok(pinned(&reference.to_string()))
+        })
         .await
 }
 
@@ -205,7 +201,9 @@ async fn committed_fixture_is_what_authoring_writes() {
             .expect("a secret");
     }
     let calls = RefCell::default();
-    update(dir.path(), &Update::default(), &calls).await.expect("the lock");
+    update(dir.path(), &Update::default(), &calls)
+        .await
+        .expect("the lock");
     assert_eq!(calls.into_inner(), [ALT, BELMONT, NIX_DARWIN, NIXPKGS]);
     assert!(!dir.path().join("clusters/dev/secrets").exists());
     if std::env::var_os("BLESS").is_some() {
@@ -244,7 +242,9 @@ async fn locking_again_keeps_pins_and_writes_nothing_new() {
     let dir = fixture_copy();
     let before = authored_files(dir.path());
     let calls = RefCell::default();
-    let declaration = update(dir.path(), &Update::default(), &calls).await.expect("the lock");
+    let declaration = update(dir.path(), &Update::default(), &calls)
+        .await
+        .expect("the lock");
     assert_eq!(calls.into_inner(), Vec::<String>::new());
     assert_eq!(authored_files(dir.path()), before);
     let again = update(dir.path(), &Update::default(), &RefCell::default())
@@ -344,7 +344,9 @@ async fn fragment_states_its_inputs_and_its_hosts_hold_them() {
     })
     .await;
     assert!(
-        refusal.to_string().contains("in `clusters/dev/cluster.toml` and"),
+        refusal
+            .to_string()
+            .contains("in `clusters/dev/cluster.toml` and"),
         "{refusal}"
     );
 }
@@ -413,7 +415,9 @@ async fn removed_pin_resolves_again_alone() {
     let before = authored_files(dir.path());
     rewrite(dir.path(), LOCKFILE, |text| without_pin(&text, "nixpkgs"));
     let calls = RefCell::default();
-    update(dir.path(), &Update::default(), &calls).await.expect("the lock");
+    update(dir.path(), &Update::default(), &calls)
+        .await
+        .expect("the lock");
     assert_eq!(calls.into_inner(), [NIXPKGS]);
     assert_eq!(authored_files(dir.path()), before);
 }
@@ -1088,7 +1092,10 @@ async fn new_machine_boots_its_own_image_when_no_host_could_build_or_serve_it() 
 async fn each_condition_alone_boots_the_host_its_own_image() {
     let log = (r#"log     = "laptop""#, r#"log     = "dev-5""#);
     let object = (OBJECT, r#"object  = ["laptop", "local-server", "dev-5"]"#);
-    let builder = (BUILDER, r#"builder = ["laptop", "dev-5", "dev-3", "local-server"]"#);
+    let builder = (
+        BUILDER,
+        r#"builder = ["laptop", "dev-5", "dev-3", "local-server"]"#,
+    );
     for (from, to) in [log, object, builder] {
         assert!(own_image("dev-5", from, to).await, "{to}");
     }

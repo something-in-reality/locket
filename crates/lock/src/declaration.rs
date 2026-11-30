@@ -80,7 +80,9 @@ impl Declaration {
             |name| cluster.child(name).id(),
             |modules| {
                 let stated = inputs.of(modules).into_iter();
-                stated.map(|name| (name.clone(), lock.pins[name].clone())).collect()
+                stated
+                    .map(|name| (name.clone(), lock.pins[name].clone()))
+                    .collect()
             },
             |host, source, associated_data| {
                 if !plaintexts.contains_key(source) {
@@ -300,7 +302,9 @@ impl Manifest {
         let imports = self.walk()?;
         let inputs = self.inputs(&imports).await?;
         if let Update::Named(names) = update
-            && let Some(name) = names.iter().find(|name| !inputs.declared.contains_key(*name))
+            && let Some(name) = names
+                .iter()
+                .find(|name| !inputs.declared.contains_key(*name))
         {
             return Err(Error::declared(format!(
                 "expected an input the declaration names to update, found `{name}`"
@@ -441,8 +445,7 @@ impl Manifest {
         let resolved = self.document.hosts().map(|(name, class, declared)| {
             let mut rekey =
                 |source: &str, associated_data: [&str; 2]| rekey(name, source, associated_data);
-            let (modules, packages, files) =
-                composed(name, class, declared, imports, &mut rekey)?;
+            let (modules, packages, files) = composed(name, class, declared, imports, &mut rekey)?;
             let host = Host {
                 name: name.clone(),
                 id: id(name),

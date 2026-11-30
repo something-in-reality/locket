@@ -21,11 +21,9 @@ mod settings;
 use std::io;
 use std::process::ExitCode;
 
-use std::collections::BTreeSet;
-
 use clap::{Parser, Subcommand};
 use identity::Name;
-use lock::PinName;
+use lock::{InputName, Update};
 
 use crate::exec::Target;
 use crate::settings::Settings;
@@ -62,9 +60,9 @@ enum Command {
         override_usage = "belmont apply [--update [<name>...]] [--dry-run] [--delete] [--replace <host>...]"
     )]
     Apply {
-        /// Resolve the named pins of [cluster] again, `nixpkgs` or `nix-darwin`; alone, every pin
+        /// Resolve the named inputs' pins again, as `nixpkgs` or a fragment's input; alone, every pin
         #[arg(long, value_name = "name", num_args = 0.., value_parser = updated)]
-        update: Option<Vec<PinName>>,
+        update: Option<Vec<InputName>>,
         /// Print the plan, and append nothing
         #[arg(long)]
         dry_run: bool,
@@ -114,15 +112,18 @@ enum Command {
     },
 }
 
-/// Parses a pin `--update` resolves again. The belmont pin is the commit of the `belmont` that
-/// runs, so `--update` refuses it.
-fn updated(text: &str) -> Result<PinName, String> {
-    match text.parse::<PinName>().map_err(|error| error.to_string())? {
-        PinName::Belmont => Err(String::from(
+/// Parses the name of an input whose pin `--update` resolves again. The belmont pin is the commit
+/// of the `belmont` that runs, so `--update` refuses it.
+fn updated(text: &str) -> Result<InputName, String> {
+    let name = text
+        .parse::<InputName>()
+        .map_err(|error| error.to_string())?;
+    if name.as_str() == InputName::BELMONT {
+        return Err(String::from(
             "the belmont pin is the commit of the `belmont` that runs: a newer `belmont` moves it",
-        )),
-        name => Ok(name),
+        ));
     }
+    Ok(name)
 }
 
 /// What `belmont seed` does.
@@ -164,12 +165,9 @@ async fn run(arguments: Arguments) -> anyhow::Result<ExitCode> {
             replace,
         }) => {
             let update = match update {
-                Some(names) if names.is_empty() => PinName::ALL
-                    .into_iter()
-                    .filter(|name| *name != PinName::Belmont)
-                    .collect(),
-                Some(names) => names.into_iter().collect(),
-                None => BTreeSet::new(),
+                Some(names) if names.is_empty() => Update::Every,
+                Some(names) => Update::Named(names.into_iter().collect()),
+                None => Update::default(),
             };
             let options = apply::Options {
                 update,
@@ -232,26 +230,27 @@ mod tests {
         assert_eq!(apply(&["apply"]), (None, false));
         assert_eq!(apply(&["apply", "--dry-run"]), (None, true));
         assert_eq!(apply(&["apply", "--update"]), (Some(Vec::new()), false));
+        let names = |names: &[&str]| {
+            let names = names
+                .iter()
+                .map(|name| name.parse().expect("an input's name"));
+            Some(names.collect::<Vec<InputName>>())
+        };
         assert_eq!(
             apply(&["apply", "--update", "nixpkgs", "--dry-run"]),
-            (Some(vec![PinName::Nixpkgs]), true)
+            (names(&["nixpkgs"]), true)
         );
         assert_eq!(
-            apply(&["apply", "--update", "nixpkgs", "nix-darwin"]),
-            (Some(vec![PinName::Nixpkgs, PinName::NixDarwin]), false)
+            apply(&["apply", "--update", "nixpkgs", "alt"]),
+            (names(&["nixpkgs", "alt"]), false)
         );
         let refused = parse(&["apply", "--update", "nixpkgs", "belmont"]).expect_err("belmont");
         assert!(
             refused.to_string().contains("the `belmont` that runs"),
             "{refused}"
         );
-        let refused = parse(&["apply", "--update", "state-version"]).expect_err("no pin");
-        assert!(
-            refused
-                .to_string()
-                .contains("`nixpkgs`, `nix-darwin` or `belmont`"),
-            "{refused}"
-        );
+        let refused = parse(&["apply", "--update", "a.b"]).expect_err("no input's name");
+        assert!(refused.to_string().contains("an input's name"), "{refused}");
         assert!(parse(&["apply", "dev"]).is_err());
         let Some(Command::Apply {
             delete, replace, ..

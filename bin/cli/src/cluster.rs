@@ -1,7 +1,6 @@
 //! [`Cluster`]: the cluster as `belmont` reaches it: its declaration, and this process's endpoint,
 //! bound under a fresh key that the cluster's key signs, which each host admits.
 
-use std::collections::BTreeSet;
 use std::fmt::Display;
 use std::future::Future;
 
@@ -27,7 +26,9 @@ impl Cluster {
     /// `cluster.lock` lacks, then binds as [`Cluster::new`] binds.
     pub(crate) async fn open(settings: &Settings) -> Result<Cluster> {
         let root = settings.root()?;
-        let declaration = settings.declaration(&root, &BTreeSet::new()).await?;
+        let declaration = settings
+            .declaration(&root, &lock::Update::default())
+            .await?;
         Cluster::new(declaration, &root).await
     }
 
