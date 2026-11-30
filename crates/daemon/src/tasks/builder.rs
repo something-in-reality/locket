@@ -93,7 +93,11 @@ impl Builder {
     /// # Errors
     ///
     /// A fold ending.
-    pub(crate) async fn run(mut self, installer: Installer, mut folds: Folds) -> Result<Infallible> {
+    pub(crate) async fn run(
+        mut self,
+        installer: Installer,
+        mut folds: Folds,
+    ) -> Result<Infallible> {
         let mut backoff = Backoff::default();
         backoff
             .run("builder", &mut folds, async |folds: &mut Folds| {
@@ -127,7 +131,9 @@ impl Builder {
         let builder = self.host;
         let unbuilt = folds.read(&declaration, |folds| {
             let unbuilt = folds.unbuilt(builder).into_iter();
-            unbuilt.map(|(host, build)| (host, build.clone())).collect::<Vec<_>>()
+            unbuilt
+                .map(|(host, build)| (host, build.clone()))
+                .collect::<Vec<_>>()
         });
         let providers: Vec<EndpointId> = install::providers(&declaration)
             .chain([declaration.author])

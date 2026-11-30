@@ -764,7 +764,9 @@ impl Client {
     async fn edit(&self, name: &str, fields: &Fields<Json>) -> Reply<()> {
         let route = format!("repos/{}/{name}", self.login);
         let mut settings: Map<String, Json> = fields.clone().into_iter().collect();
-        let archived = settings.remove("archived").and_then(|value| value.as_bool());
+        let archived = settings
+            .remove("archived")
+            .and_then(|value| value.as_bool());
         let visibility = settings.remove("visibility");
         if archived == Some(false) {
             self.patch(&route, &json!({ "archived": false })).await?;
@@ -802,9 +804,19 @@ impl Client {
     async fn create_repository(&self, name: &str, fields: &Fields<Json>) -> Reply<String> {
         let login = self.login.as_str();
         let created = if self.is_organization(login).await? {
-            self.crab.orgs(login).create_repo(name).private(true).send().await?
+            self.crab
+                .orgs(login)
+                .create_repo(name)
+                .private(true)
+                .send()
+                .await?
         } else {
-            self.crab.current().create_repo(name).private(true).send().await?
+            self.crab
+                .current()
+                .create_repo(name)
+                .private(true)
+                .send()
+                .await?
         };
         self.edit(name, fields).await?;
         Ok(created.id.to_string())
@@ -828,7 +840,12 @@ impl Client {
             .unwrap_or_default();
         let created = self.writable(repository, async || -> Reply<_> {
             let keys = self.crab.repos(self.login.as_str(), repository);
-            Ok(keys.keys().create(title, key).read_only(read_only).send().await?)
+            Ok(keys
+                .keys()
+                .create(title, key)
+                .read_only(read_only)
+                .send()
+                .await?)
         });
         Ok(created.await?.id.to_string())
     }

@@ -263,9 +263,7 @@ async fn pass(
     held: &Held,
     agree: bool,
 ) -> (Passed, Recorded) {
-    let declared = declaration
-        .declared(&BTreeSet::new())
-        .expect("declared");
+    let declared = declaration.declared(&BTreeSet::new()).expect("declared");
     let plan = Plan::new(&declared, provisions, held);
     let agreed = plan
         .questions()
@@ -995,9 +993,7 @@ async fn a_read_lists_each_kind_and_deletes_leftover_staging() {
         matches!(&records[0].kind, Kind::Cloudflare(cloudflare::Kind::DnsRecord { name, .. }) if name == "cloud.012.dev")
     );
     assert!(records[0].marked && !records[1].marked);
-    let declared = declaration
-        .declared(&BTreeSet::new())
-        .expect("declared");
+    let declared = declaration.declared(&BTreeSet::new()).expect("declared");
     let plan = Plan::new(&declared, &Provisions::default(), &held);
     let entries = plan.entries();
     let unmanaged: Vec<String> = entries
@@ -1154,9 +1150,7 @@ async fn a_machine_type_that_fails_partway_says_the_instance_is_stopped() {
          the machine type failed: 403: PERMISSION_DENIED: no"
     );
     let (provisions, held) = owned_with("status", "TERMINATED");
-    let declared = declaration
-        .declared(&BTreeSet::new())
-        .expect("declared");
+    let declared = declaration.declared(&BTreeSet::new()).expect("declared");
     let plan = Plan::new(&declared, &provisions, &held);
     let entries = plan.entries();
     let instance = entries
@@ -1256,9 +1250,7 @@ async fn an_address_is_kept_while_an_undeletable_record_may_point_at_it() {
         .await;
     let (provisions, mut held) = owned();
     held.remove(&(Provider::Cloudflare, String::from("012.dev")));
-    let declared = declaration
-        .declared(&BTreeSet::new())
-        .expect("declared");
+    let declared = declaration.declared(&BTreeSet::new()).expect("declared");
     let plan = Plan::new(&declared, &provisions, &held);
     let entries = plan.entries();
     let address = entries

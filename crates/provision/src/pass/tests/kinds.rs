@@ -83,9 +83,7 @@ fn accounts(declaration: &Declaration, server: &MockServer) -> Accounts {
 
 /// Returns the plan's line of each resource that is not unchanged: `<resource> <word>`.
 fn words(declaration: &Declaration, provisions: &Provisions, held: &Held) -> Vec<String> {
-    let declared = declaration
-        .declared(&BTreeSet::new())
-        .expect("declared");
+    let declared = declaration.declared(&BTreeSet::new()).expect("declared");
     Plan::new(&declared, provisions, held)
         .entries()
         .iter()
@@ -323,9 +321,7 @@ fn a_setting_the_zone_lacks_fails() {
         (crate::record::Provider::Cloudflare, String::from("012.dev")),
         Ok(Vec::new()),
     )]);
-    let declared = declaration
-        .declared(&BTreeSet::new())
-        .expect("declared");
+    let declared = declaration.declared(&BTreeSet::new()).expect("declared");
     let plan = Plan::new(&declared, &Provisions::default(), &held);
     let entries = plan.entries();
     assert_eq!(entries.len(), 1);
@@ -464,11 +460,9 @@ async fn owners_are_adopted_and_brought_to_their_declaration() {
     Mock::given(method("POST"))
         .and(path("/github/orgs/012-dev/repos"))
         .and(body_json(json!({ "name": "fresh", "private": true })))
-        .respond_with(
-            ResponseTemplate::new(201).set_body_json(json!({
-                "id": 22, "name": "fresh", "url": "https://api.github.com/repos/012-dev/fresh",
-            })),
-        )
+        .respond_with(ResponseTemplate::new(201).set_body_json(json!({
+            "id": 22, "name": "fresh", "url": "https://api.github.com/repos/012-dev/fresh",
+        })))
         .expect(1)
         .mount(&server)
         .await;
@@ -651,9 +645,7 @@ async fn a_removed_repository_is_archived_or_orphaned_and_never_deleted() {
         removed_repository(&server, archives).await;
         let accounts = accounts(&declaration, &server);
         let held = accounts.read(&provisions).await;
-        let declared = declaration
-            .declared(&BTreeSet::new())
-            .expect("declared");
+        let declared = declaration.declared(&BTreeSet::new()).expect("declared");
         let plan = Plan::new(&declared, &provisions, &held);
         let entries = plan.entries();
         assert_eq!(entries.len(), 1, "{entries:?}");
@@ -751,10 +743,12 @@ async fn an_empty_cluster_plans_nothing_and_calls_no_provider() {
     let provisions = Provisions::default();
     let held = accounts.read(&provisions).await;
     assert!(held.is_empty(), "{held:?}");
-    let declared = declaration
-        .declared(&BTreeSet::new())
-        .expect("declared");
-    assert!(Plan::new(&declared, &provisions, &held).entries().is_empty());
+    let declared = declaration.declared(&BTreeSet::new()).expect("declared");
+    assert!(
+        Plan::new(&declared, &provisions, &held)
+            .entries()
+            .is_empty()
+    );
     let requests = server.received_requests().await.expect("requests recorded");
     assert!(requests.is_empty(), "{requests:?}");
 }
@@ -824,9 +818,7 @@ async fn domains_are_adopted_created_and_verified() {
     let accounts = accounts(&declaration, &server);
     let provisions = Provisions::default();
     let held = accounts.read(&provisions).await;
-    let declared = declaration
-        .declared(&BTreeSet::new())
-        .expect("declared");
+    let declared = declaration.declared(&BTreeSet::new()).expect("declared");
     let plan = Plan::new(&declared, &provisions, &held);
     let entries = plan.entries();
     assert_eq!(entries[0].word(), "adopt");
