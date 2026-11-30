@@ -93,6 +93,11 @@ impl Services {
         )
     }
 
+    /// Returns whether a provider or an account could not be read.
+    pub(super) fn unread(&self) -> bool {
+        !self.plan.unread().is_empty()
+    }
+
     /// Asks each question of the plan once, by its resource's name: at a terminal, whether to
     /// remove each undeclared resource and to replace each resource that needs it; a resource
     /// `delete` names is agreed to without asking. A question not agreed to leaves its resource

@@ -230,7 +230,8 @@ changes what is declared, and leaves an undeclared resource alone unless you agr
 asked by name at a terminal, or named with `--delete <resource>` as the plan prints it. A
 repository is archived, never deleted; deleting a Workspace user deletes its mailbox, and the
 question says so. The services and the machines are two sections of one `apply`: the services
-need only the root seed and `services/`, so they are planned with no cluster, with a log that
+need only the root seed and `services/`, so they are planned with no cluster declared (the
+machines section then says so and is empty), with a log that
 does not answer, and on a Mac whose guest does not yet exist; a failure of either is reported and
 the other goes on, and the exit status says whether either failed.
 

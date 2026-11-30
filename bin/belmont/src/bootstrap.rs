@@ -23,8 +23,8 @@ use crate::settings::Settings;
 ///
 /// # Errors
 ///
-/// The seed's path unnamed, a seed missing where no cluster is declared or beside a
-/// `cluster.lock`, and the seed failing to read or to write.
+/// The seed's path unnamed, the clusters failing to read, a seed missing where no cluster is
+/// declared or beside a `cluster.lock`, and the seed failing to read or to write.
 pub(crate) fn root(settings: &Settings) -> Result<Seed<Root>> {
     let path = settings.seed()?;
     if path
@@ -33,7 +33,7 @@ pub(crate) fn root(settings: &Settings) -> Result<Seed<Root>> {
     {
         return settings.root();
     }
-    let Ok((name, dir)) = settings.cluster() else {
+    let Some((name, dir)) = settings.declared()? else {
         return settings.root();
     };
     let lock = dir.join(lock::LOCK);

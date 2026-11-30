@@ -51,6 +51,7 @@ use futures_util::future::{join_all, select_ok, try_join_all};
 use identity::{EndpointId, Host, Id, Name, Root, Seed};
 use iroh::protocol::Router;
 use iroh_blobs::api::TempTag;
+use lock::CLUSTERS;
 use log::{Log, Offset, Record};
 use nix::{Daemon, Derivation, FlakeRef, System};
 use object::Store;
@@ -102,8 +103,9 @@ pub(crate) struct Options {
 }
 
 /// Applies the declaration `settings` names: plans both sections, prints them, and unless
-/// `options` names a dry run, asks and publishes each. Returns the run's exit code: a failure
-/// unless both sections succeed.
+/// `options` names a dry run, asks and publishes each. An infra directory that declares no
+/// cluster has an empty machines section. Returns the run's exit code: a failure unless both
+/// sections succeed.
 ///
 /// # Errors
 ///
@@ -117,7 +119,8 @@ pub(crate) async fn run(settings: &Settings, options: Options) -> Result<ExitCod
     let root = bootstrap::root(settings)?;
     let services = Services::plan(&settings.infra, &root).await;
     let (cluster, belmont, mut daemon) = match open(settings, &root).await {
-        Ok(opened) => opened,
+        Ok(Some(opened)) => opened,
+        Ok(None) => return Ok(sections(Ok(None), services, dry_run, &delete).await),
         Err(error) => return Ok(sections(Err(error), services, dry_run, &delete).await),
     };
     let applied = cluster.close_after(async {
@@ -139,21 +142,28 @@ pub(crate) async fn run(settings: &Settings, options: Options) -> Result<ExitCod
         let machines = Context::new(&cluster, &composition, &root, &mut daemon)
             .await
             .context("nothing was appended");
-        sections(machines, services, dry_run, &delete).await
+        sections(machines.map(Some), services, dry_run, &delete).await
     });
     Ok(applied.await)
 }
 
 /// Opens the cluster `settings` names under `root`: its declaration, the belmont its flake
-/// locks, the local nix daemon, and the cluster's endpoint.
-async fn open(settings: &Settings, root: &Seed<Root>) -> Result<(Cluster, FlakeRef, Daemon)> {
+/// locks, the local nix daemon, and the cluster's endpoint; `None` when the infra directory
+/// declares no cluster.
+async fn open(
+    settings: &Settings,
+    root: &Seed<Root>,
+) -> Result<Option<(Cluster, FlakeRef, Daemon)>> {
+    if settings.declared()?.is_none() {
+        return Ok(None);
+    }
     let declaration = settings.declaration(root)?;
     let belmont = locked::belmont(declaration.belmont())?;
     let daemon = Daemon::connect()
         .await
         .context("connecting to the local nix daemon")?;
     let cluster = Cluster::new(declaration, root).await?;
-    Ok((cluster, belmont, daemon))
+    Ok(Some((cluster, belmont, daemon)))
 }
 
 /// Returns `result`'s value, or reports its error as `section`'s and sets `failed`.
@@ -166,13 +176,14 @@ fn reported<T>(section: &str, result: Result<T>, failed: &mut bool) -> Option<T>
         .ok()
 }
 
-/// Prints the plans of `machines` and `services`, each its section's or why it has none, and
+/// Prints the plans of `machines`, `None` when no cluster is declared, and `services`, each its
+/// section's or why it has none, and
 /// unless `dry_run` asks each section's questions, `delete` agreeing to the removals it names,
 /// and publishes the services, then the machines. A failure of one section is reported and the
 /// other runs on. Returns the run's exit code: the machines' when it is a failure, as an
 /// interrupt's, and otherwise a failure when either section failed.
 async fn sections(
-    machines: Result<(Plan, Context<'_>)>,
+    machines: Result<Option<(Plan, Context<'_>)>>,
     services: Result<Services>,
     dry_run: bool,
     delete: &BTreeSet<String>,
@@ -180,6 +191,10 @@ async fn sections(
     let mut failed = false;
     let machines = reported("machines", machines, &mut failed);
     let services = reported("services", services, &mut failed);
+    if let Some(None) = machines {
+        eprintln!("machines: no cluster is declared in {CLUSTERS}/");
+    }
+    let machines = machines.flatten();
     if let Some((plan, _)) = &machines {
         eprintln!("{}", plan.header());
         print!("{plan}");
@@ -187,6 +202,7 @@ async fn sections(
     if let Some(services) = &services {
         print!("{services}");
         eprintln!("{}", services.summary());
+        failed |= services.unread();
     }
     if dry_run {
         eprintln!("dry run: nothing changed");
@@ -1402,6 +1418,35 @@ mod tests {
         }
     }
 
+    // An infra directory that declares no cluster has an empty machines section: `apply` plans
+    // and publishes the services alone and succeeds, a dry run too; a provider it cannot read
+    // fails the run.
+    #[tokio::test]
+    async fn no_cluster_declared_is_an_empty_machines_section() {
+        let infra = tempfile::tempdir().expect("a directory");
+        let seed = infra.path().join("seed");
+        let hex: String = (0u8..32).map(|byte| format!("{byte:02x}")).collect();
+        fs_err::write(&seed, hex).expect("the known-answer seed");
+        let settings = Settings {
+            infra: infra.path().to_owned(),
+            seed: Some(seed),
+            cluster: None,
+        };
+        for dry_run in [true, false] {
+            let options = Options {
+                dry_run,
+                ..Options::default()
+            };
+            let code = run(&settings, options).await.expect("a run");
+            assert_eq!(code, ExitCode::SUCCESS, "dry run: {dry_run}");
+        }
+        let zone = infra.path().join("services/cloudflare/012.dev");
+        fs_err::create_dir_all(&zone).expect("an account");
+        fs_err::write(zone.join("default.toml"), "").expect("its settings");
+        let code = run(&settings, Options::default()).await.expect("a run");
+        assert_eq!(code, ExitCode::FAILURE);
+    }
+
     // A belmont built outside the flake has no locked reference for the cluster's flake: the
     // machines section refuses before anything is evaluated and writes neither flake.nix nor
     // cluster.lock, the services section runs, and the run fails.
@@ -1425,7 +1470,7 @@ mod tests {
             ..Options::default()
         };
         let root = settings.root().expect("the seed");
-        let Err(refused) = open(&settings, &root).await else {
+        let Err(refused) = open(&settings, &root).await.map(|opened| opened.is_some()) else {
             panic!("no locked reference");
         };
         assert!(
