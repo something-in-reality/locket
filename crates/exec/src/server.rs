@@ -138,7 +138,7 @@ impl ProtocolHandler for Server {
 }
 
 /// Returns the `sshd_config` of a server whose files are in `directory`, admitting `users` and
-/// root by the authorized user key alone.
+/// root by the authorized user key alone, and accepting the client's `COLORTERM`.
 fn sshd_config(directory: &Path, users: &[UserName]) -> String {
     let allowed = std::iter::once("root").chain(users.iter().map(UserName::as_str));
     let lines = [
@@ -154,6 +154,7 @@ fn sshd_config(directory: &Path, users: &[UserName]) -> String {
         format!("AllowUsers {}", allowed.collect::<Vec<_>>().join(" ")),
         format!("ModuliFile {OPENSSH}/etc/ssh/moduli"),
         "Subsystem sftp internal-sftp".to_owned(),
+        "AcceptEnv COLORTERM".to_owned(),
         "PrintMotd no".to_owned(),
         "UsePAM yes".to_owned(),
     ];
@@ -166,7 +167,8 @@ mod tests {
 
     use super::*;
 
-    // The configuration names the server's own files, the users and root, and publickey alone.
+    // The configuration names the server's own files, the users and root, publickey alone, and
+    // the client's `COLORTERM`.
     #[test]
     fn config_names_its_files_and_users() {
         let users = ["dyl".parse::<UserName>().expect("a user")];
@@ -177,6 +179,7 @@ mod tests {
             "AuthenticationMethods publickey\n",
             "AllowUsers root dyl\n",
             "Subsystem sftp internal-sftp\n",
+            "AcceptEnv COLORTERM\n",
             "UsePAM yes\n",
         ] {
             assert!(config.contains(expected), "{expected}: {config}");

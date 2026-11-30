@@ -124,7 +124,8 @@ impl Client {
     }
 }
 
-/// Returns the `config` of a client whose files are in `directory`, for the hosts `names`.
+/// Returns the `config` of a client whose files are in `directory`, for the hosts `names`, sending
+/// the terminal's `COLORTERM`.
 fn ssh_config(directory: &Path, proxy: &str, names: &[&str]) -> String {
     let file = |name: &str| format!("\"{}\"", directory.join(name).display());
     [
@@ -137,6 +138,7 @@ fn ssh_config(directory: &Path, proxy: &str, names: &[&str]) -> String {
         "\tStrictHostKeyChecking yes".to_owned(),
         "\tUpdateHostKeys no".to_owned(),
         "\tCheckHostIP no".to_owned(),
+        "\tSendEnv COLORTERM".to_owned(),
     ]
     .iter()
     .map(|line| format!("{line}\n"))
@@ -186,8 +188,8 @@ mod tests {
 
     use super::*;
 
-    // The configuration names every host, its proxy with the host's name, and the client's own
-    // files alone.
+    // The configuration names every host, its proxy with the host's name, the client's own files
+    // alone, and sends `COLORTERM`.
     #[test]
     fn config_names_its_hosts_and_files() {
         let config = ssh_config(
@@ -203,7 +205,8 @@ mod tests {
              \tGlobalKnownHostsFile none\n\
              \tStrictHostKeyChecking yes\n\
              \tUpdateHostKeys no\n\
-             \tCheckHostIP no\n";
+             \tCheckHostIP no\n\
+             \tSendEnv COLORTERM\n";
         assert_eq!(config, expected);
     }
 
