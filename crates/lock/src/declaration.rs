@@ -15,8 +15,8 @@ use zeroize::Zeroizing;
 use crate::error::{Error, Result};
 use crate::file::{self, Rekey};
 use crate::host::{Class, Declared, Host};
+use crate::lock::{LOCK, Lock, StateVersion};
 use crate::manifest::Manifest;
-use crate::resolution::{LOCK, Lock, StateVersion};
 use crate::secret::Secret;
 use crate::tree::Imports;
 
