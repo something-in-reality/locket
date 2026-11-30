@@ -573,11 +573,6 @@ pub struct Record<T> {
   after the cluster has moved to the belmont that brings it. A fold logs and skips a record of
   any other version, so a host that missed two versions reads no newer `Declaration`, and is
   re-imaged.
-- 0.59 and 0.60 are one break, and the rule holds from the first real machine. 0.59 changed
-  every cluster's and host's id and its credential reads no version before it, so every host is
-  imaged again across it, and no machine ran belmont before. The formats 0.60 changes move with
-  that break: a `Declaration` is version 3, whose builds are keyed by host ids and whose
-  topology states the writers of other topics, and no version 2 is kept beside it.
 - A switch is started by the belmont that was running and confirmed by the belmont its target
   carries, so the trial the two share is a format of its own, at version 1. A change of what a
   persisted value means changes its version as a change of its bytes does.
@@ -968,8 +963,7 @@ belmont daemon --config <path> --secrets <path>
 ## Later
 
 Each returns as its own designed addition, in this order of intent. Its research is under
-`~/notes/transcripts/001/claude/agents/106-research-*.md`, and its last built form is belmont
-0.44.0.
+`~/notes/transcripts/001/claude/agents/106-research-*.md`.
 
 - Embedded hosts.
 - Apps: WebAssembly components whose topics are typed by their own WIT, validated before they
