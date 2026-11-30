@@ -1,0 +1,95 @@
+# The guests a darwin host runs, each a NixOS host of the cluster in a virtual machine of vfkit.
+#
+# Each guest gets the root launchd daemon `belmont-guest-<name>`, which launchd starts once the
+# guest's disk exists and starts again whenever vfkit exits. The guest's directory is
+# /var/lib/belmont/guests/<name>, below the host process's state directory: `disk.raw`, the image
+# `belmont build <guest>` writes, which `belmont apply` places there; `efi-variables`, the
+# firmware's variables, created anew at each start, since the disk alone decides what boots; and
+# `console.log`, the guest's console. Before vfkit starts, the disk grows to the guest's declared
+# size, and systemd-repart grows the pool into it on the guest's next boot. The machine has every
+# core of the host, the guest's memory, the disk over virtio-blk, Apple's NAT with a MAC derived
+# from the guest's name, and each of the host's users' homes over virtio-fs, under a tag that is
+# the user's name. vfkit stops the guest on SIGTERM, which launchd sends when it unloads the daemon.
+{
+  config,
+  lib,
+  pkgs,
+  ...
+}:
+let
+  cfg = config.services.belmont;
+
+  # A locally administered unicast MAC: 02, then the first five bytes of the name's SHA-256.
+  mac =
+    name:
+    let
+      digest = builtins.hashString "sha256" name;
+    in
+    lib.concatStringsSep ":" (
+      [ "02" ] ++ map (octet: builtins.substring (2 * octet) 2 digest) (lib.range 0 4)
+    );
+
+  daemon =
+    guest:
+    let
+      directory = "/var/lib/belmont/guests/${guest.name}";
+      disk = "${directory}/disk.raw";
+    in
+    lib.nameValuePair "belmont-guest-${guest.name}" {
+      script = ''
+        ${lib.getExe' pkgs.coreutils "truncate"} --size='>${toString guest.disk}' ${disk}
+        exec ${lib.getExe' pkgs.vfkit "vfkit"} --cpus "$(/usr/sbin/sysctl -n hw.ncpu)" ${
+          lib.escapeShellArgs (
+            [
+              "--memory"
+              (toString (guest.memory / 1048576))
+              "--bootloader"
+              "efi,variable-store=${directory}/efi-variables,create"
+              "--device"
+              "virtio-blk,path=${disk}"
+              "--device"
+              "virtio-net,nat,mac=${mac guest.name}"
+              "--device"
+              "virtio-serial,logFilePath=${directory}/console.log"
+            ]
+            ++ lib.concatMap (user: [
+              "--device"
+              "virtio-fs,sharedDir=/Users/${user},mountTag=${user}"
+            ]) cfg.process.users
+          )
+        }
+      '';
+      serviceConfig = {
+        KeepAlive.PathState.${disk} = true;
+        StandardErrorPath = "/var/log/belmont-guest-${guest.name}.log";
+      };
+    };
+in
+{
+  options.services.belmont.guests = lib.mkOption {
+    type = lib.types.listOf (
+      lib.types.submodule {
+        options = {
+          name = lib.mkOption {
+            type = lib.types.str;
+            description = "The guest's host name.";
+          };
+          memory = lib.mkOption {
+            type = lib.types.ints.positive;
+            description = "The guest's memory in bytes.";
+          };
+          disk = lib.mkOption {
+            type = lib.types.ints.positive;
+            description = "The size of the guest's disk in bytes.";
+          };
+        };
+      }
+    );
+    readOnly = true;
+    description = "The guests the host runs as their hypervisor.";
+  };
+
+  config = lib.mkIf cfg.enable {
+    launchd.daemons = lib.listToAttrs (map daemon cfg.guests);
+  };
+}
