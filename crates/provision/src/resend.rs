@@ -534,7 +534,12 @@ mod tests {
         let listed = client(&server).read(&[]).await.expect("a read");
         assert_eq!(listed.len(), 1);
         assert_eq!(listed[0].id, "d-1");
-        assert_eq!(listed[0].kind.to_string(), "resend/domain/012.dev");
+        assert_eq!(
+            listed[0].kind,
+            crate::Kind::Resend(Kind::Domain {
+                name: "012.dev".into()
+            })
+        );
         assert!(!listed[0].marked);
         assert_eq!(
             serde_json::to_value(&listed[0].fields).expect("json"),
