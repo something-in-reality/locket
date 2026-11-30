@@ -95,7 +95,7 @@ belmont apply --update nixpkgs                   # nix flake update nixpkgs, the
 
 ```
 belmont                    each host: declared, progress, running
-belmont apply [--update [<name>...]] [--dry-run] [--delete <resource>...]
+belmont apply [--update [<name>...]] [--dry-run] [--yes <name>...]
                            bring up what is absent, plan and publish the machines and the
                            services, switch this Mac, and report each build and switch
 belmont build <host>       enrol a NixOS host: a new machine's image, or a guest's disk
@@ -230,8 +230,8 @@ reads what each account holds and prints, per account, what is new, what changes
 that differ, and what is undeclared with what it holds, then one closing line. It creates and
 changes what is declared. It asks by name, at a terminal, before it removes an undeclared
 resource, replaces one, or makes a change that destroys or discloses something, as a
-repository's visibility; `--delete <resource>`, as the plan prints it, agrees without a
-terminal, and what is not agreed to is left as it is. A Workspace user's alias or a group's member
+repository's visibility; `--yes <name>`, the resource as the plan prints it, answers yes without
+a terminal, and what is not agreed to is left as it is. A Workspace user's alias or a group's member
 that is not declared is undeclared like any other resource. A repository is archived, never
 deleted; deleting a Workspace user deletes its mailbox, and the question says so. The services and the machines are two sections of one `apply`: the services
 need only the root seed and `services/`, so they are planned with no cluster declared (the

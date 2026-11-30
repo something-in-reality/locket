@@ -266,7 +266,7 @@ async fn a_zone_is_brought_to_its_declaration() {
         passed.expect("the pass");
         let mut expected = vec![
             "cloudflare/012.dev/dns_record/MX/012.dev aspmx.l.google.com updated ttl: 3600",
-            "cloudflare/012.dev/dns_record/TXT/012.dev \"v=spf1 -all\" created ",
+            "cloudflare/012.dev/dns_record/TXT/012.dev \"v=spf1 -all\" created proxied: false, ttl: 1",
             "cloudflare/012.dev/setting/ssl updated value: strict",
             "cloudflare/012.dev/bot_management updated fight_mode: false",
         ];
@@ -778,7 +778,11 @@ async fn a_domain_in_another_region_is_replaced_only_when_agreed() {
     passed.expect("the pass");
     assert_eq!(
         lines,
-        ["resend/mail.012.dev/domain created region: us-east-1, status: verified"]
+        [
+            "resend/012.dev/domain left as held: region: us-east-1 -> ap-northeast-1, status: \
+             pending -> verified",
+            "resend/mail.012.dev/domain created region: us-east-1, status: verified",
+        ]
     );
 }
 
@@ -843,8 +847,9 @@ async fn a_failure_stops_its_own_account_alone() {
     );
 }
 
-// A field whose change destroys or discloses something is set only once agreed to; the other
-// fields that differ are set without asking.
+// A field whose change destroys or discloses something is set only once agreed to, with the
+// other fields that differ; not agreed to, the resource is left as held, every field of it, and
+// the pass says so.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_asked_field_is_set_only_when_agreed() {
     let declaration = declaration(&[(
@@ -853,10 +858,7 @@ async fn an_asked_field_is_set_only_when_agreed() {
         "[repository]\nvisibility = \"private\"",
         &[("website", "description = \"012.dev\"")],
     )]);
-    for (agree, body) in [
-        (false, json!({ "description": "012.dev" })),
-        (true, json!({ "description": "012.dev" })),
-    ] {
+    for agree in [false, true] {
         let server = MockServer::start().await;
         Mock::given(method("GET"))
             .and(path("/github/users/012-dev"))
@@ -883,20 +885,18 @@ async fn an_asked_field_is_set_only_when_agreed() {
             }])))
             .mount(&server)
             .await;
-        Mock::given(method("PATCH"))
-            .and(path("/github/repos/012-dev/website"))
-            .and(body_json(body))
-            .respond_with(ok(json!({ "id": 21 })))
-            .expect(1)
-            .mount(&server)
-            .await;
-        Mock::given(method("PATCH"))
-            .and(path("/github/repos/012-dev/website"))
-            .and(body_json(json!({ "visibility": "private" })))
-            .respond_with(ok(json!({ "id": 21 })))
-            .expect(u64::from(agree))
-            .mount(&server)
-            .await;
+        for body in [
+            json!({ "description": "012.dev" }),
+            json!({ "visibility": "private" }),
+        ] {
+            Mock::given(method("PATCH"))
+                .and(path("/github/repos/012-dev/website"))
+                .and(body_json(body))
+                .respond_with(ok(json!({ "id": 21 })))
+                .expect(u64::from(agree))
+                .mount(&server)
+                .await;
+        }
         let accounts = accounts(&declaration, &server);
         let plan = accounts.plan().await;
         let questions: Vec<String> = plan
@@ -906,15 +906,12 @@ async fn an_asked_field_is_set_only_when_agreed() {
         assert_eq!(questions, ["change github/012-dev/repository/website"]);
         let (passed, lines) = pass(&accounts, &plan, agree).await;
         passed.expect("the pass");
-        let set = if agree {
-            "description: 012.dev, visibility: private"
+        let line = if agree {
+            "updated description: 012.dev, visibility: private"
         } else {
-            "description: 012.dev"
+            "left as held: description: old -> 012.dev, visibility: public -> private"
         };
-        assert_eq!(
-            lines,
-            [format!("github/012-dev/repository/website updated {set}")]
-        );
+        assert_eq!(lines, [format!("github/012-dev/repository/website {line}")]);
     }
 }
 

@@ -4,7 +4,7 @@
 //! The pass makes each account's changes on their own: one step for each kind in the order of
 //! [`Step`](crate::kind::Step), creating, updating and replacing, then one for each kind in
 //! reverse, deleting and archiving, each replacement, asked update and removal only once agreed
-//! to. Each change is one or two calls through the account's [`DynProvider`]. A change that
+//! to; a resource whose question is not agreed to is left as held. Each change is one or two calls through the account's [`DynProvider`]. A change that
 //! fails stops its account, and an account whose plan holds a failure makes no change; the
 //! other accounts go on, and the next plan reads what the accounts then hold.
 
@@ -20,7 +20,7 @@ use crate::declaration::{Declaration, File};
 use crate::error::{Error, Result};
 use crate::http::{Call, Failure};
 use crate::kind::{ARCHIVED, Phase};
-use crate::plan::{Change, Entry, Fields, Held, Plan, shown};
+use crate::plan::{Change, Entry, Fields, Held, Plan, joined, shown};
 use crate::provider::DynProvider;
 use crate::resource::{Provider, Resource};
 use crate::{cloudflare, github, google_workspace, resend};
@@ -204,8 +204,9 @@ impl Accounts {
         }
     }
 
-    /// Makes `entry`'s change through its account's client, its replacement, asked fields or
-    /// removal only when `agreed`, and reports it.
+    /// Makes `entry`'s change through its account's client, a replacement, an update that asks
+    /// or a removal only when `agreed`, and reports it. An update or a replacement not agreed to
+    /// leaves the resource as held, every field of it, and says so.
     async fn change(
         &self,
         entry: &Entry,
@@ -221,21 +222,26 @@ impl Accounts {
                 report(resource, "created", shown(fields));
                 Ok(())
             }
+            Change::Update { differences, .. } | Change::Replace { differences, .. }
+                if !agreed && entry.question().is_some() =>
+            {
+                report(
+                    resource,
+                    "left",
+                    format!("as held: {}", joined(differences)),
+                );
+                Ok(())
+            }
             Change::Update { held, differences } => {
-                let info = kind.info();
                 let fields: Fields<Json> = differences
                     .iter()
-                    .filter(|difference| agreed || !info.asks(&difference.field))
                     .map(|difference| (difference.field.clone(), difference.declared.clone()))
                     .collect();
-                if fields.is_empty() {
-                    return Ok(());
-                }
                 self.client(resource)?.update(kind, held, &fields).await?;
                 report(resource, "updated", shown(&fields));
                 Ok(())
             }
-            Change::Replace { held, fields, .. } if agreed => {
+            Change::Replace { held, fields, .. } => {
                 let client = self.client(resource)?;
                 client.delete(kind, &held.id).await?;
                 report(resource, "deleted", held.id.clone());
@@ -254,7 +260,7 @@ impl Accounts {
                 report(resource, "deleted", held.id.clone());
                 Ok(())
             }
-            Change::Unchanged | Change::Replace { .. } | Change::Undeclared(_) => Ok(()),
+            Change::Unchanged | Change::Undeclared(_) => Ok(()),
         }
     }
 

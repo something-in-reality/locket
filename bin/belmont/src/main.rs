@@ -39,7 +39,7 @@ use crate::settings::Settings;
     version,
     about = "Declared clusters of NixOS hosts and Macs",
     override_usage = "belmont                    each host: declared, progress, running
-       belmont apply [--update [<name>...]] [--dry-run] [--delete <resource>...]
+       belmont apply [--update [<name>...]] [--dry-run] [--yes <name>...]
                                   plan and publish the machines and the services, switch this Mac,
                                   and report each build and switch
        belmont build <host>       enrol a NixOS host: a new machine's image, or a guest's disk
@@ -66,7 +66,7 @@ enum Command {
     /// plan and publish the machines and the services, switch this Mac, and report each build and
     /// switch
     #[command(
-        override_usage = "belmont apply [--update [<name>...]] [--dry-run] [--delete <resource>...]"
+        override_usage = "belmont apply [--update [<name>...]] [--dry-run] [--yes <name>...]"
     )]
     Apply {
         /// Lock the named inputs of the cluster's flake again, as `nixpkgs` or a fragment's input;
@@ -76,11 +76,11 @@ enum Command {
         /// Print the plan, and append nothing
         #[arg(long)]
         dry_run: bool,
-        /// Agree to the question the plan asks of the resource, as the plan prints it: its
-        /// deletion (a repository's archiving), its replacement, or a change that destroys or
-        /// discloses something
-        #[arg(long, value_name = "resource")]
-        delete: Vec<String>,
+        /// Answer yes to the question the plan asks of the resource it names, as the plan prints
+        /// it: its deletion (a repository's archiving), its replacement, or a change that
+        /// destroys or discloses something; repeated, one name each
+        #[arg(long, value_name = "name")]
+        yes: Vec<String>,
     },
     /// enrol a NixOS host: a new machine's image, or a guest's disk on its hypervisor
     Build {
@@ -170,7 +170,7 @@ async fn run(arguments: Arguments) -> anyhow::Result<ExitCode> {
         Some(Command::Apply {
             update,
             dry_run,
-            delete,
+            yes,
         }) => {
             let update = match update {
                 Some(names) if names.is_empty() => Update::Every,
@@ -180,7 +180,7 @@ async fn run(arguments: Arguments) -> anyhow::Result<ExitCode> {
             let options = apply::Options {
                 update,
                 dry_run,
-                delete: delete.into_iter().collect(),
+                yes: yes.into_iter().collect(),
             };
             return apply::run(settings, options).await;
         }
@@ -256,17 +256,17 @@ mod tests {
         let refused = parse(&["apply", "--update", "a.b"]).expect_err("no input's name");
         assert!(refused.to_string().contains("an input's name"), "{refused}");
         assert!(parse(&["apply", "dev"]).is_err());
-        let Some(Command::Apply { delete, .. }) = command(&[
+        let Some(Command::Apply { yes, .. }) = command(&[
             "apply",
-            "--delete",
+            "--yes",
             "github/012-dev/repository/notes",
-            "--delete",
+            "--yes",
             "cloudflare/012.dev/dns_record/A/old.012.dev 192.0.2.1",
         ]) else {
             panic!("expected apply");
         };
         assert_eq!(
-            delete,
+            yes,
             [
                 "github/012-dev/repository/notes",
                 "cloudflare/012.dev/dns_record/A/old.012.dev 192.0.2.1"

@@ -1,4 +1,4 @@
-//! `belmont apply [--update [<name>...]] [--dry-run] [--delete <resource>...]`: two independent
+//! `belmont apply [--update [<name>...]] [--dry-run] [--yes <name>...]`: two independent
 //! sections, the machines and the services, each planned, printed, asked and published; a
 //! failure of one is reported and the other runs on, and the exit status says whether either
 //! failed.
@@ -100,7 +100,7 @@ const INTERRUPTED: u8 = 130;
 pub(crate) struct Options {
     pub(crate) update: Update,
     pub(crate) dry_run: bool,
-    pub(crate) delete: BTreeSet<String>,
+    pub(crate) yes: BTreeSet<String>,
 }
 
 impl Options {
@@ -158,7 +158,7 @@ pub(crate) async fn run(settings: &Settings, options: Options) -> Result<ExitCod
     let Options {
         update,
         dry_run,
-        delete,
+        yes,
     } = options;
     let written = settings.declared().ok().flatten().map(|(_, dir)| {
         let before = written(&dir);
@@ -169,10 +169,10 @@ pub(crate) async fn run(settings: &Settings, options: Options) -> Result<ExitCod
     let (cluster, belmont, mut daemon) = match open(settings, &root).await {
         Ok(Some(opened)) => opened,
         Ok(None) => {
-            return Ok(sections(Ok(None), services().await, &written, dry_run, &delete).await);
+            return Ok(sections(Ok(None), services().await, &written, dry_run, &yes).await);
         }
         Err(error) => {
-            return Ok(sections(Err(error), services().await, &written, dry_run, &delete).await);
+            return Ok(sections(Err(error), services().await, &written, dry_run, &yes).await);
         }
     };
     let applied = cluster.close_after(async {
@@ -190,7 +190,7 @@ pub(crate) async fn run(settings: &Settings, options: Options) -> Result<ExitCod
         let composition = match composition {
             Ok(composition) => composition,
             Err(error) => {
-                return sections(Err(error), services().await, &written, dry_run, &delete).await;
+                return sections(Err(error), services().await, &written, dry_run, &yes).await;
             }
         };
         let machines = Context::new(&cluster, &composition, &root, &mut daemon)
@@ -201,7 +201,7 @@ pub(crate) async fn run(settings: &Settings, options: Options) -> Result<ExitCod
             services().await,
             &written,
             dry_run,
-            &delete,
+            &yes,
         )
         .await
     });
@@ -238,10 +238,10 @@ fn reported<T>(section: &str, result: Result<T>, failed: &mut bool) -> Option<T>
 }
 
 /// Prints the plans of `machines`, `None` when no cluster is declared, and `services`, each its
-/// section's or why it has none; a dry run refuses a `delete` that names nothing the plan asks
+/// section's or why it has none; a dry run refuses a `yes` that names nothing the plan asks
 /// of and names each file of [`WRITTEN`] that differs from `written`, the cluster's directory
 /// with the files before the run; and
-/// unless `dry_run` asks each section's questions, `delete` agreeing to the removals it names,
+/// unless `dry_run` asks each section's questions, `yes` answering yes to the questions it names,
 /// and publishes the services, then the machines. A failure of one section is reported and the
 /// other runs on. Returns the run's exit code: the machines' when it is a failure, as an
 /// interrupt's, and otherwise a failure when either section failed.
@@ -250,7 +250,7 @@ async fn sections(
     services: Result<Services>,
     written: &Option<(PathBuf, [Option<Vec<u8>>; 3])>,
     dry_run: bool,
-    delete: &BTreeSet<String>,
+    yes: &BTreeSet<String>,
 ) -> ExitCode {
     let mut failed = false;
     let machines = reported("machines", machines, &mut failed);
@@ -270,7 +270,7 @@ async fn sections(
     }
     if dry_run {
         if let Some(services) = &services {
-            reported("services", services.named(delete), &mut failed);
+            reported("services", services.named(yes), &mut failed);
         }
         let line = match written {
             Some((dir, before)) => dry_run_line(before, &self::written(dir)),
@@ -287,7 +287,7 @@ async fn sections(
         reported("machines", plan.ask(), &mut failed).map(|answers| (answers, context))
     });
     let services =
-        services.and_then(|services| reported("services", services.ask(delete), &mut failed));
+        services.and_then(|services| reported("services", services.ask(yes), &mut failed));
     if let Some(services) = services {
         reported("services", services.publish().await, &mut failed);
     }
@@ -1508,7 +1508,7 @@ mod tests {
     }
 
     // An infra directory that declares no cluster has an empty machines section: `apply` plans
-    // and publishes the services alone and succeeds, a dry run too; a dry run's `--delete` that
+    // and publishes the services alone and succeeds, a dry run too; a dry run's `--yes` that
     // names nothing the plan asks of, and a provider it cannot read, fail the run.
     #[tokio::test]
     async fn no_cluster_declared_is_an_empty_machines_section() {
@@ -1531,14 +1531,14 @@ mod tests {
         }
         let unknown = Options {
             dry_run: true,
-            delete: BTreeSet::from([String::from("github/012-dev/repository/notes")]),
+            yes: BTreeSet::from([String::from("github/012-dev/repository/notes")]),
             ..Options::default()
         };
         let code = run(&settings, unknown).await.expect("a run");
         assert_eq!(
             code,
             ExitCode::FAILURE,
-            "a dry run refuses a --delete of nothing asked"
+            "a dry run refuses a --yes of nothing asked"
         );
         let zone = infra.path().join("services/cloudflare/012.dev");
         fs_err::create_dir_all(&zone).expect("an account");

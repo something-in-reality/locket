@@ -346,7 +346,10 @@ fn an_unread_provider_or_account_is_named_once_and_plans_nothing() {
             (String::from("github/012-dev"), refused),
         ]
     );
-    assert_eq!(lines(&plan), ["github/someone/repository/notes new "]);
+    assert_eq!(
+        lines(&plan),
+        ["github/someone/repository/notes new visibility: private"]
+    );
 }
 
 // Creations and changes run in the kinds' order, and removals after them in reverse.

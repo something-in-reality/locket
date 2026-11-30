@@ -98,49 +98,47 @@ impl Services {
         !self.plan.unread().is_empty()
     }
 
-    /// Refuses each name of `delete` that names no resource the plan asks of.
+    /// Refuses each name of `yes` that names no resource the plan asks of.
     ///
     /// # Errors
     ///
-    /// `delete` naming a resource the plan asks nothing of.
-    pub(super) fn named(&self, delete: &BTreeSet<String>) -> Result<()> {
+    /// `yes` naming a resource the plan asks nothing of.
+    pub(super) fn named(&self, yes: &BTreeSet<String>) -> Result<()> {
         let asked: BTreeSet<String> = self
             .plan
             .questions()
             .map(|question| question.resource().to_string())
             .collect();
-        if let Some(unknown) = delete.difference(&asked).next() {
-            bail!(
-                "--delete names `{unknown}`, of which the plan asks nothing; nothing was changed"
-            );
+        if let Some(unknown) = yes.difference(&asked).next() {
+            bail!("--yes names `{unknown}`, of which the plan asks nothing; nothing was changed");
         }
         Ok(())
     }
 
     /// Asks each question of the plan once, by its resource's name: whether to remove each
     /// undeclared resource, to replace each resource that needs it, and to make each change that
-    /// destroys or discloses something. A resource `delete` names is agreed to, and the question
+    /// destroys or discloses something. A question of a resource `yes` names is answered yes, and the
     /// with what agreeing does is printed; any other is asked at a terminal. A question not agreed
     /// to leaves its resource as it is held.
     ///
     /// # Errors
     ///
-    /// `delete` naming a resource the plan asks nothing of, and the terminal failing to read.
-    pub(super) fn ask(self, delete: &BTreeSet<String>) -> Result<Agreed> {
-        self.named(delete)?;
+    /// `yes` naming a resource the plan asks nothing of, and the terminal failing to read.
+    pub(super) fn ask(self, yes: &BTreeSet<String>) -> Result<Agreed> {
+        self.named(yes)?;
         let mut agreed = BTreeSet::new();
         for question in self.plan.questions() {
             let resource = question.resource();
             let detail = question.detail();
-            let agree = if delete.contains(&resource.to_string()) {
-                eprintln!("{question} ({detail}): agreed by --delete");
+            let agree = if yes.contains(&resource.to_string()) {
+                eprintln!("{question} ({detail}): answered yes by --yes");
                 true
             } else if terminal() {
                 ask(&format!("{question} ({detail})? [y/N]"))? == 'y'
             } else {
                 eprintln!(
                     "left as it is: {question}; standard input is no terminal to ask at; pass \
-                     --delete '{resource}' to agree"
+                     --yes '{resource}' to answer yes"
                 );
                 false
             };
@@ -262,7 +260,8 @@ mod tests {
             services.to_string(),
             "cloudflare                         failed      expected the secret \
              services/cloudflare/token.secret, found none\n\
-             github/012-dev/repository/notes    new         description: Notes\n\
+             github/012-dev/repository/notes    new         description: Notes, visibility: \
+             private\n\
              github/012-dev/repository/old      undeclared  archived: false, description: retired\n\
              github/012-dev/repository/website  changes     description: old -> 012.dev\n"
         );
