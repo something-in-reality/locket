@@ -344,7 +344,7 @@ async fn sshd() -> bool {
         let mut stream = TcpStream::connect((Ipv4Addr::LOCALHOST, PORT)).await?;
         let mut banner = [0; 8];
         stream.read_exact(&mut banner).await?;
-        Ok::<_, std::io::Error>(banner)
+        Ok::<_, io::Error>(banner)
     };
     matches!(timeout(POLL, answer).await, Ok(Ok(banner)) if banner == *b"SSH-2.0-")
 }
