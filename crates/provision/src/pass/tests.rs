@@ -57,7 +57,7 @@ fn declaration(zone: Option<&str>) -> Declaration {
             files: BTreeMap::new(),
         },
     ];
-    Declaration::new(&name("012"), id, sources, [], instances).expect("the declaration")
+    Declaration::new(&name("012"), id, sources, instances).expect("the declaration")
 }
 
 /// The accounts of `declaration`, against the APIs `server` serves.
@@ -1235,7 +1235,7 @@ async fn an_address_is_kept_while_an_undeletable_record_may_point_at_it() {
         files: BTreeMap::new(),
     }];
     let declaration =
-        Declaration::new(&name("012"), id, google_only, [], BTreeMap::new()).expect("declared");
+        Declaration::new(&name("012"), id, google_only, BTreeMap::new()).expect("declared");
     for url in [
         format!("{PROJECT}/zones/us-west1-b/instances/belmont-012-cloud"),
         format!("{PROJECT}/global/firewalls/belmont-012-cloud"),
@@ -1291,27 +1291,16 @@ async fn an_address_is_kept_while_an_undeletable_record_may_point_at_it() {
     );
 }
 
-// An account whose provider's token is missing is unopened, naming the token to seal; reading
-// it calls no API.
+// An account whose provider's token fails to open is unopened, holding why the token failed.
 #[test]
 fn an_account_without_its_token_is_unopened() {
-    let accounts = declaration(None).open(&Seed::<Root>::generate());
+    let accounts = declaration(None).open(|provider| Err(format!("no {provider} token")));
     let unopened: Vec<(Provider, &str, &str)> = accounts.unopened().collect();
     assert_eq!(
         unopened,
         [
-            (
-                Provider::Google,
-                "012",
-                "expected the token clusters/012/providers/google/token.secret, found none; seal \
-                 it with `belmont secret clusters/012/providers/google/token.secret`"
-            ),
-            (
-                Provider::Cloudflare,
-                "012.dev",
-                "expected the token clusters/012/providers/cloudflare/token.secret, found none; \
-                 seal it with `belmont secret clusters/012/providers/cloudflare/token.secret`"
-            ),
+            (Provider::Google, "012", "no google token"),
+            (Provider::Cloudflare, "012.dev", "no cloudflare token"),
         ]
     );
 }

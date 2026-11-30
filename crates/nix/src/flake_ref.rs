@@ -43,14 +43,6 @@ impl FlakeRef {
         run(&mut command, &[]).await?;
         Ok(())
     }
-
-    /// Returns the reference to the flake in the subdirectory `dir` of the tree this reference
-    /// names, as nix's `dir` attribute states it.
-    #[must_use]
-    pub fn dir(&self, dir: &str) -> Self {
-        let separator = if self.0.contains('?') { '&' } else { '?' };
-        FlakeRef(format!("{}{separator}dir={dir}", self.0))
-    }
 }
 
 impl From<String> for FlakeRef {
@@ -73,24 +65,5 @@ impl From<&Tree> for FlakeRef {
 impl fmt::Display for FlakeRef {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&self.0)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn dir_is_an_attribute_of_the_reference() {
-        let tree = FlakeRef::from(String::from("path:/nix/store/x-source?narHash=sha256-A="));
-        assert_eq!(
-            tree.dir("clusters/dev").to_string(),
-            "path:/nix/store/x-source?narHash=sha256-A=&dir=clusters/dev"
-        );
-        let bare = FlakeRef::from(String::from("path:/infra"));
-        assert_eq!(
-            bare.dir("clusters/dev").to_string(),
-            "path:/infra?dir=clusters/dev"
-        );
     }
 }

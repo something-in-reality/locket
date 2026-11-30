@@ -9,8 +9,8 @@
 //! instance, and with `hostname`, a static address, a firewall rule that passes all ingress to the
 //! instance, and an `A` record in the declared zone the name ends in.
 //!
-//! [`Declaration`] holds the accounts and each host's [`Instance`], with every token sealed.
-//! [`Declaration::open`] opens the tokens under the root seed into [`Accounts`], whose
+//! [`Declaration`] holds the accounts and each host's [`Instance`]. [`Declaration::open`] takes
+//! each provider's token, which `lock` opens under the root seed, into [`Accounts`], whose
 //! [`Accounts::read`] lists each kind the accounts hold. [`plan`] decides each resource's
 //! [`Change`] from what is declared, what the cluster owns (the fold of [`Provision`] records,
 //! [`Provisions`]) and what the providers hold; an object held without the cluster's id is
@@ -41,7 +41,6 @@
 //!         default: "project = \"belmont-012\"",
 //!         files: BTreeMap::new(),
 //!     }],
-//!     [],
 //!     BTreeMap::from([("cloud".parse()?, instance)]),
 //! )?;
 //! let held = Held::from([((Provider::Google, String::from("012")), Ok(Vec::new()))]);
