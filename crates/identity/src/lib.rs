@@ -3,7 +3,8 @@
 //!
 //! One root [`Seed`] derives every persistent key, level by level ([`Root`], [`Cluster`],
 //! [`Host`]), each child by [`Name`]. Every seed has one ed25519 endpoint key, whose public half is
-//! its [`Id`], and one AES-256-SIV sealing key. Sealing is symmetric: a seed opens what was sealed
+//! its [`Id`], and one AES-256-SIV sealing key; a host's seed also derives its SSH host key and
+//! the SSH user key its sshd authorizes. Sealing is symmetric: a seed opens what was sealed
 //! to it, so whoever derives a seed opens what it opens, and authority flows down the hierarchy.
 //! The cluster seed signs the endpoint id of each `belmont` process ([`Seed::sign`]), and the
 //! cluster's id verifies the signature ([`Id::verify`]). A [`Credential`] carries a host's seed

@@ -19,8 +19,9 @@ host by name over [iroh](https://iroh.computer). The design is
   records why.
 - **Observe** a change as `belmont apply` reports it, each host's declared and running system
   with `belmont`, and the log with `belmont read`.
-- **Reach any host** by name with `belmont exec`, over iroh, as a user or as root. A terminal
-  session survives a dropped connection and a switch.
+- **Reach any host** by name with `belmont exec`: OpenSSH over iroh, as a user or as root, with
+  no sshd listening on any port. Plain `ssh` reaches the same hosts with
+  `Include ~/.ssh/belmont/*/config` in `~/.ssh/config`.
 
 ## A first cluster
 
@@ -43,7 +44,7 @@ belmont build dev                   # dev's disk, at the path laptop's guest dae
 belmont apply --dry-run             # the plan
 belmont apply                       # publishes, then each host's build and switch
 belmont                             # each host: declared, progress, running
-belmont exec dev                    # a shell on the guest, which runs no sshd
+belmont exec dev                    # a shell on the guest, over iroh
 ```
 
 The first `build` writes `flake.nix` and `flake.lock` beside `cluster.toml`, the cluster's
@@ -62,7 +63,8 @@ its system from the cluster once `belmont apply` declares it. Every later change
 `belmont apply`, or `belmont apply --dry-run` to see the plan alone.
 
 ```sh
-belmont exec server                              # a shell, or the session left detached
+belmont exec server                              # a login shell
+scp notes.txt server:                            # plain ssh tools, once ~/.ssh/config includes belmont's
 belmont exec root@server -- journalctl -u belmont
 belmont read diagnostic --follow                 # belmont's journal on every host
 belmont secret users/alice/home/.netrc.secret < netrc   # the next apply delivers it
@@ -78,11 +80,12 @@ belmont apply [--update [<name>...]] [--dry-run] [--delete] [--replace <host>...
                            and switch
 belmont build <host>       enrol a host: a new machine's image, or a Mac's system and
                            the root command that activates it
-belmont exec [[<user>@]<host> [-- <command>]]
+belmont exec [<user>@]<host> [-- <command>]
+                           ssh to a host, through iroh
 belmont read <topic> [--follow]
 belmont secret <path>      seal a secret from standard input
 belmont seed new           create the root seed
-belmont daemon --config <path> --secrets <path> --sessions <path>
+belmont daemon --config <path> --secrets <path>
                            a host's process, which its service manager runs
 ```
 
@@ -200,8 +203,8 @@ Pre-1.0: the declaration, the records and the CLI still change. The cluster test
 x86_64 guests from belmont's own images, on a network with no route out that holds a relay and a
 binary cache, and drives them through `belmont`: the images; the first boot; a plan, publish and
 deploy, interrupted while a host is pending; a secret read on a host; a second host found
-through the relay and converging from the base image over a direct path; commands and sessions
-as a user and as root; a planned change converging while a session survives; a secret's change;
+through the relay and converging from the base image over a direct path; commands and a login
+shell over ssh as a user and as root; a planned change converging; a secret's change;
 two broken systems reported failed, switched back and tried once, each in the diagnostics;
 reboots; a host's state directory emptied; a crash during a switch; and the boot loader falling
 back from a system that fails at boot. Not yet exercised: NAT between hosts and a connection that

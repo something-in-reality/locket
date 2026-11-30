@@ -1,7 +1,7 @@
 //! [`serve`]: the host process's protocol handlers and tasks, on either platform.
 
 use std::convert::Infallible;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::Duration;
 
 use anyhow::{Context as _, Result, bail};
@@ -59,13 +59,13 @@ pub(crate) async fn folded<S>(
 ///
 /// The process reads its credential and its state directory from the platform, binds the host's
 /// endpoint on the relay its credential holds, or n0's, with its [`Admission`] as the hook,
-/// serves admission, exec over the shpool sockets below `sessions`, and the log and the blob
-/// store when its roles name them, on one router, opens its secrets below the link `secrets`, and
+/// serves admission, exec, whose sshd reads the files it writes below `ssh` in the state directory,
+/// and the log and the blob store when its roles name them, on one router, opens its secrets below the link `secrets`, and
 /// tells its service manager it is ready. It then folds the `declaration`, `deploy` and `status`
 /// topics ([`fold`]), hands the declaration fold to its admission, and runs the platform's
 /// diagnostics and converge, on a host with a blob store the task that keeps its tags, and on a
 /// builder the builder, each a task of one set.
-pub(crate) async fn serve(config: &Path, secrets: &Path, sessions: PathBuf) -> Result<()> {
+pub(crate) async fn serve(config: &Path, secrets: &Path) -> Result<()> {
     let process: Process = fs_err::read_to_string(config)?.parse().with_context(|| {
         format!(
             "reading {} as the process's configuration",
@@ -108,16 +108,10 @@ pub(crate) async fn serve(config: &Path, secrets: &Path, sessions: PathBuf) -> R
         None
     };
 
-    let signed = admission.clone();
-    let users = process.users.iter().map(|user| user.as_str().to_owned());
-    router = router.accept(
-        exec::ALPN,
-        exec::server::Server::new(
-            move |endpoint| signed.is_signed(endpoint),
-            users.collect(),
-            sessions,
-        ),
-    );
+    let keys = exec::Keys::from(credential.seed());
+    let ssh = exec::Server::new(state.join("ssh"), &keys, &process.users)
+        .context("writing the files exec's sshd reads")?;
+    router = router.accept(exec::ALPN, ssh);
 
     let router = router.spawn();
     info!(id = %endpoint.id(), roles = ?process.roles, "serving");

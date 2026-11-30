@@ -6,8 +6,9 @@
 # plist unchanged; nix-darwin reloads a daemon whose plist changes, and a switch otherwise reloads
 # the process with SIGHUP. The process reads its credential from /etc/belmont/credential, keeps its
 # state in /var/lib/belmont, opens the host's secrets below `secrets`' directory on a RAM disk, and
-# logs to macOS's unified log, which rotates it. exec.nix holds the sessions of the users the
-# process runs exec as, and guests.nix the guests the host runs.
+# logs to macOS's unified log, which rotates it. exec needs nothing of the composition on darwin:
+# sshd's privilege separation user `sshd` is macOS's `_sshd`, and its chroot /var/empty.
+# guests.nix holds the guests the host runs.
 {
   config,
   lib,
@@ -24,14 +25,10 @@ in
 {
   imports = [
     ../belmont.nix
-    ./exec.nix
     ./guests.nix
   ];
 
   config = {
-    # On disk, since /run is cleared at boot; exec.nix's activation creates each user's directory.
-    services.belmont.sessions = "/var/lib/shpool";
-
     # The belmont the system carries, which a host that switches to the system reads from its
     # toplevel: it records the switch at the version this belmont reads.
     environment.etc."belmont/version".text = package.version;
@@ -44,11 +41,9 @@ in
         (toml.generate "belmont.toml" cfg.process)
         "--secrets"
         cfg.secrets
-        "--sessions"
-        cfg.sessions
       ];
       # nix-env for the switch's system profile; launchctl, hdiutil, newfs_hfs and mount from
-      # macOS's own directories; and sudo, which exec runs another user's program through.
+      # macOS's own directories.
       path = [
         config.nix.package
         "/usr/bin"

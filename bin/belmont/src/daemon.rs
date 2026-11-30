@@ -2,7 +2,8 @@
 //! launchd.
 //!
 //! The daemon binds the host's one endpoint and serves its protocols on one router: admission,
-//! whose `protocol::admission::Admission` is also the endpoint's hook; exec; and the log and the
+//! whose `protocol::admission::Admission` is also the endpoint's hook; exec, OpenSSH's `sshd -i` on
+//! each of its streams; and the log and the
 //! blob store on the hosts whose roles name them. It runs its tasks in one set: the platform's
 //! diagnostics and converge on every host, the task that keeps the blob store's tags beside a
 //! blob store, and the builder on a builder. Each task decides from the log's folds through
@@ -57,7 +58,7 @@ const EVENTS: &str = "info,noq_proto=error,iroh::protocol=error";
 #[derive(Debug, Subcommand)]
 pub(crate) enum Command {
     /// a host's process, which its service manager runs
-    #[command(override_usage = "belmont daemon --config <path> --secrets <path> --sessions <path>")]
+    #[command(override_usage = "belmont daemon --config <path> --secrets <path>")]
     Daemon {
         /// The process's configuration, as TOML
         #[arg(long, value_name = "path")]
@@ -66,9 +67,6 @@ pub(crate) enum Command {
         /// destination links through
         #[arg(long, value_name = "path")]
         secrets: PathBuf,
-        /// The directory that holds each user's shpool socket: `services.belmont.sessions`
-        #[arg(long, value_name = "path")]
-        sessions: PathBuf,
     },
     /// switch the host to a system, and back on failure
     #[command(hide = true)]
@@ -85,11 +83,7 @@ impl Command {
         let filter = std::env::var("RUST_LOG").unwrap_or_else(|_| EVENTS.to_owned());
         platform::subscriber(EnvFilter::new(filter))?;
         match self {
-            Command::Daemon {
-                config,
-                secrets,
-                sessions,
-            } => serve::serve(&config, &secrets, sessions).await,
+            Command::Daemon { config, secrets } => serve::serve(&config, &secrets).await,
             Command::Switch(switch) => switch.run().await,
         }
     }

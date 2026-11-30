@@ -1,383 +1,244 @@
-//! [`Client`]: a host's exec, reached over iroh. Each request opens a connection of its own, whose
-//! short idle timeout bounds how long a vanished client holds a session attached; a session whose
-//! connection ends is attached again on a new one.
+//! [`Client`]: OpenSSH's client configuration for one cluster's hosts, and the `ssh` that reads it;
+//! [`proxy`]: the `ProxyCommand` that carries ssh's connection to a host over iroh.
 
-use std::convert::Infallible;
-use std::fs::File;
-use std::io;
-use std::os::fd::AsFd;
-use std::time::Duration;
+use std::fmt::Write as _;
+use std::path::{Path, PathBuf};
+use std::process::Command;
 
-use backon::{BackoffBuilder as _, ExponentialBuilder};
-use bytes::Bytes;
-use futures_util::stream;
-use iroh::endpoint::{ConnectError, ConnectOptions, Connection, QuicTransportConfig};
-use iroh::{Endpoint, EndpointId};
-use irpc::channel::mpsc;
-use rustix::termios::{OptionalActions, Termios};
-use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _};
-use tokio::signal::unix::{Signal, SignalKind, signal};
-use tokio_util::io::StreamReader;
+use identity::{EndpointId, Name};
+use iroh::Endpoint;
+use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt as _};
 
-use crate::ALPN;
-use crate::error::{Error, Result};
-use crate::protocol::{Command, Exec, Input, List, Output, Protocol, Session, Size, Status};
+use crate::error::Result;
+use crate::keys::Keys;
+use crate::{program, write};
 
-/// How many messages a stream buffers in process.
-const BUFFER: usize = 64;
+/// The configuration file in a client's directory.
+const CONFIG: &str = "config";
 
-/// The size of one read from stdin or the terminal.
-const CHUNK: usize = 16 * 1024;
+/// The known hosts file in a client's directory.
+const KNOWN_HOSTS: &str = "known_hosts";
 
-/// How long a connection lives without a packet from the host.
-const IDLE_TIMEOUT: Duration = Duration::from_secs(5);
+/// The directory of the user keys in a client's directory, one file per host by its name.
+const KEYS: &str = "keys";
 
-/// How often the client sends a packet on an idle connection.
-const KEEP_ALIVE: Duration = Duration::from_secs(1);
-
-/// The first wait before a session whose connection ended is attached again; each wait after
-/// doubles, up to 8 s.
-const AGAIN: Duration = Duration::from_millis(250);
-
-/// How long a session whose connection ended is attached again before the client gives up.
-const AGAIN_WITHIN: Duration = Duration::from_secs(300);
-
-/// The waits before each attach of a session whose connection ended.
-const AGAIN_BACKOFF: ExponentialBuilder = ExponentialBuilder::new()
-    .with_min_delay(AGAIN)
-    .with_max_delay(Duration::from_secs(8))
-    .with_total_delay(Some(AGAIN_WITHIN))
-    .without_max_times();
-
-/// The `TERM` a session starts with when the client's own is unset or empty.
-const TERM: &str = "xterm-256color";
-
-/// A host's exec: its endpoint id, dialled with this endpoint on [`ALPN`].
+/// OpenSSH's client configuration for one cluster's hosts, in a directory of its own: `config`,
+/// one `Host` block naming every host; `known_hosts`, each host's host key under its name; and
+/// `keys/<host>`, the user key each host authorizes.
 ///
-/// Each method opens a connection for its request and closes it when it returns or is dropped,
-/// so the host hangs up a command, or detaches a session, as soon as the client leaves.
+/// `config` connects to a host through the `ProxyCommand` it was written with, which reaches the
+/// host by its name, `%n`, and accepts that host's key alone. Plain `ssh` reads it through one
+/// line of `~/.ssh/config`, `Include <directory>/config`, and [`Client::ssh`] runs the `ssh` of
+/// belmont's closure with it alone.
 ///
 /// # Examples
 ///
-/// The `belmont` command running an argument vector, wired to its standard streams:
-///
 /// ```no_run
-/// use std::process::ExitCode;
+/// use identity::{Root, Seed};
 ///
-/// use exec::Client;
-/// use iroh::{Endpoint, EndpointId};
-///
-/// # async fn run(endpoint: Endpoint, host: EndpointId) -> exec::Result<ExitCode> {
-/// let client = Client::new(endpoint, host);
-/// let argv = vec!["uname".to_owned(), "-a".to_owned()];
-/// let status = client
-///     .run("root", argv, std::io::stdin(), tokio::io::stdout(), tokio::io::stderr())
-///     .await?;
-/// Ok(ExitCode::from(status))
+/// # fn run(root: &Seed<Root>) -> exec::Result<()> {
+/// let cluster = root.child(&"dev".parse().expect("a name"));
+/// let name = "dev-3".parse().expect("a name");
+/// let keys = exec::Keys::from(&cluster.child(&name));
+/// let proxy = "belmont --infra /home/dyl/infra --seed /home/dyl/root.seed proxy %n";
+/// let client = exec::Client::write("/home/dyl/.ssh/belmont/dev", proxy, [(&name, keys)])?;
+/// let status = client.ssh("dyl@dev-3", &["uname".to_owned(), "-a".to_owned()])?.status()?;
+/// # Ok(())
 /// # }
 /// ```
 #[derive(Debug, Clone)]
 pub struct Client {
-    endpoint: Endpoint,
-    host: EndpointId,
+    config: PathBuf,
 }
 
 impl Client {
-    /// Returns the client of `host`'s exec, dialled with `endpoint`.
-    #[must_use]
-    pub fn new(endpoint: Endpoint, host: EndpointId) -> Client {
-        Client { endpoint, host }
-    }
-
-    /// Runs `argv` on the host as `user`, in the user's login environment, and returns its exit
-    /// status. The host executes the vector as given, without parsing it.
-    ///
-    /// The command reads `stdin`, then its end; its stdout and stderr reach `stdout` and `stderr`.
-    /// `stdin` is read on a thread of its own, as tokio's documentation recommends for standard
-    /// input: the status returns once the command exits, and the runtime shuts down without
-    /// waiting for a read that never ends. Dropping the future hangs up the command.
+    /// Writes the configuration of `hosts` into `directory`, each with its name and its keys, and
+    /// returns the client that reads it. `proxy` is the `ProxyCommand`, run by the user's shell,
+    /// with `%n` for the host's name. The directory and the keys are the user's alone.
     ///
     /// # Errors
     ///
-    /// [`Error::Refused`] when the host refuses: `user` is neither one it declares nor root, or the
-    /// program fails to start. [`Error::Connect`] and [`Error::Connection`] when the host is
-    /// unreachable or closes the connection, as it does for an endpoint it does not answer.
-    /// [`Error::Io`] when a local stream fails.
-    pub async fn run(
-        &self,
-        user: &str,
-        argv: Vec<String>,
-        stdin: impl io::Read + Send + 'static,
-        stdout: impl AsyncWrite + Unpin,
-        stderr: impl AsyncWrite + Unpin,
-    ) -> Result<Status> {
-        let (connection, client) = self.connect().await?;
-        let request = Exec {
-            user: user.to_owned(),
-            command: Command::Run(argv),
-        };
-        let (inputs, outputs) = client.bidi_streaming(request, BUFFER, BUFFER).await?;
-        let mut named = None;
-        let receiving = receive(outputs, stdout, stderr, &mut named);
-        tokio::pin!(receiving);
-        let status = tokio::select! {
-            status = &mut receiving => status,
-            Err(error) = send(&inputs, reader(stdin)) => match error {
-                // The host closed its end of the input, and its output holds the reason.
-                Error::Connection(_) => receiving.await,
-                error => Err(error),
-            },
-        };
-        connection.close(0u32.into(), b"");
-        status
+    /// [`Error::Io`](crate::Error::Io) when a file fails to write, and
+    /// [`Error::Key`](crate::Error::Key) when a key fails to encode.
+    pub fn write<'a>(
+        directory: impl Into<PathBuf>,
+        proxy: &str,
+        hosts: impl IntoIterator<Item = (&'a Name, Keys)>,
+    ) -> Result<Client> {
+        use std::fs::{DirBuilder, Permissions};
+        use std::os::unix::fs::{DirBuilderExt as _, PermissionsExt as _};
+
+        let directory = directory.into();
+        let keys = directory.join(KEYS);
+        DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&keys)?;
+        fs_err::set_permissions(&directory, Permissions::from_mode(0o700))?;
+        let mut names = Vec::new();
+        let mut known_hosts = String::new();
+        for (name, host) in hosts {
+            write(
+                &keys.join(name.as_str()),
+                host.user_private()?.as_bytes(),
+                0o600,
+            )?;
+            writeln!(known_hosts, "{name} {}", host.host_public()?)
+                .expect("a String takes every write");
+            names.push(name.as_str());
+        }
+        write(&directory.join(KNOWN_HOSTS), known_hosts.as_bytes(), 0o600)?;
+        let config = directory.join(CONFIG);
+        write(
+            &config,
+            ssh_config(&directory, proxy, &names).as_bytes(),
+            0o600,
+        )?;
+        Ok(Client { config })
     }
 
-    /// Opens `user`'s login shell on the host in `terminal`, held by a session, and returns the
-    /// shell's exit status once it exits.
-    ///
-    /// The session is the most recently detached of the user's sessions, else a new one; a
-    /// session another terminal holds is never taken over. When the connection ends and the
-    /// session has not, as when the host's process restarts, a laptop sleeps or a network
-    /// changes, the client connects and attaches the same session again, on a doubling backoff
-    /// from [`AGAIN`] for at most [`AGAIN_WITHIN`], and writes one line to the terminal saying
-    /// so. The terminal is in raw mode until the method returns or its future is dropped, and
-    /// each `SIGWINCH` the process receives sends the terminal's new size. The session starts
-    /// with the process's `TERM`. Dropping the future detaches the session, which keeps running.
+    /// Returns the `ssh` of belmont's closure reading this configuration alone, connecting to
+    /// `destination`, `<host>` or `<user>@<host>`, and running `argv` there, each word quoted so
+    /// the remote shell executes the vector as given. An empty `argv` opens the user's login
+    /// shell in a terminal when standard input is one.
     ///
     /// # Errors
     ///
-    /// [`Error::Refused`] when the host refuses: `user` is neither one it declares nor root, the
-    /// user's shpool is not running, or the session ended while detached. [`Error::Connect`] and
-    /// [`Error::Connection`] as for [`Client::run`], before the session is attached, or once the
-    /// backoff gives up. [`Error::Io`] when `terminal` is no terminal or fails, and when its input
-    /// ends, as a terminal's does when it hangs up, which detaches the session.
-    pub async fn session(&self, user: &str, terminal: impl AsFd) -> Result<Status> {
-        let terminal = File::from(terminal.as_fd().try_clone_to_owned()?);
-        let term = std::env::var("TERM")
-            .ok()
-            .filter(|term| !term.is_empty())
-            .unwrap_or_else(|| TERM.to_owned());
-        let mut window = signal(SignalKind::window_change())?;
-        let _raw = RawMode::enable(&terminal)?;
-        let mut input = reader(terminal.try_clone()?);
-        let mut output = tokio::fs::File::from_std(terminal.try_clone()?);
-        let mut name = None;
-        let mut backoff = AGAIN_BACKOFF.build();
-        loop {
-            let size = Size::from(rustix::termios::tcgetwinsize(&terminal)?);
-            let request = Exec {
-                user: user.to_owned(),
-                command: Command::Session {
-                    size,
-                    term: term.clone(),
-                    name: name.clone(),
-                },
-            };
-            let mut named = None;
-            let attached = self
-                .attach(
-                    request,
-                    &terminal,
-                    &mut window,
-                    &mut input,
-                    &mut output,
-                    &mut named,
-                )
-                .await;
-            if named.is_some() {
-                name = named;
-                backoff = AGAIN_BACKOFF.build();
-            }
-            let error = match attached {
-                Ok(status) => return Ok(status),
-                Err(error) if error.is_lost() => error,
-                Err(error) => return Err(error),
-            };
-            let (Some(session), Some(delay)) = (&name, backoff.next()) else {
-                return Err(error);
-            };
-            let line = format!(
-                "\r\nbelmont: the connection to the host ended; attaching session `{session}` \
-                 again\r\n"
-            );
-            output.write_all(line.as_bytes()).await?;
-            output.flush().await?;
-            tokio::time::sleep(delay).await;
+    /// [`Error::Quote`](crate::Error::Quote) when a word of `argv` holds a NUL byte.
+    pub fn ssh(&self, destination: &str, argv: &[String]) -> Result<Command> {
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "exec runs the ssh of belmont's closure"
+        )]
+        let mut command = Command::new(program("ssh"));
+        // `--` ends ssh's options, so the destination and the command are read as given.
+        command
+            .arg("-F")
+            .arg(&self.config)
+            .arg("--")
+            .arg(destination);
+        if !argv.is_empty() {
+            command.arg(shlex::try_join(argv.iter().map(String::as_str))?);
+        }
+        Ok(command)
+    }
+}
+
+/// Returns the `config` of a client whose files are in `directory`, for the hosts `names`.
+fn ssh_config(directory: &Path, proxy: &str, names: &[&str]) -> String {
+    let file = |name: &str| format!("\"{}\"", directory.join(name).display());
+    [
+        format!("Host {}", names.join(" ")),
+        format!("\tProxyCommand {proxy}"),
+        format!("\tIdentityFile {}", file(&format!("{KEYS}/%n"))),
+        "\tIdentitiesOnly yes".to_owned(),
+        format!("\tUserKnownHostsFile {}", file(KNOWN_HOSTS)),
+        "\tGlobalKnownHostsFile none".to_owned(),
+        "\tStrictHostKeyChecking yes".to_owned(),
+        "\tUpdateHostKeys no".to_owned(),
+        "\tCheckHostIP no".to_owned(),
+    ]
+    .iter()
+    .map(|line| format!("{line}\n"))
+    .collect()
+}
+
+/// Joins `input` and `output`, a `ProxyCommand`'s standard streams, to a stream of a connection to
+/// `host` on [`ALPN`](crate::ALPN), opened with `endpoint`, and returns once the host has ended
+/// its side, as it does when its sshd exits. The end of `input` ends the client's side.
+///
+/// # Errors
+///
+/// [`Error::Connect`](crate::Error::Connect) and [`Error::Connection`](crate::Error::Connection)
+/// when the host is unreachable or the connection fails, and [`Error::Io`](crate::Error::Io) when
+/// a stream fails.
+pub async fn proxy(
+    endpoint: &Endpoint,
+    host: EndpointId,
+    mut input: impl AsyncRead + Unpin,
+    mut output: impl AsyncWrite + Unpin,
+) -> Result<()> {
+    let connection = endpoint.connect(host, crate::ALPN).await?;
+    let (mut send, mut recv) = connection.open_bi().await?;
+    let upstream = async {
+        tokio::io::copy(&mut input, &mut send).await?;
+        send.shutdown().await
+    };
+    let downstream = async {
+        tokio::io::copy(&mut recv, &mut output).await?;
+        output.flush().await
+    };
+    tokio::pin!(downstream);
+    tokio::select! {
+        received = &mut downstream => received?,
+        sent = upstream => {
+            sent?;
+            downstream.await?;
         }
     }
-
-    /// Sends `request`, a session's, on a new connection and relays `terminal` to it until the
-    /// shell exits, which returns its status, or the connection or the terminal fails, which
-    /// returns the error. The session's name, once the host sends it, is set in `named`.
-    async fn attach(
-        &self,
-        request: Exec,
-        terminal: &File,
-        window: &mut Signal,
-        input: &mut (impl AsyncRead + Unpin),
-        output: &mut tokio::fs::File,
-        named: &mut Option<String>,
-    ) -> Result<Status> {
-        let (connection, client) = self.connect().await?;
-        let (inputs, outputs) = client.bidi_streaming(request, BUFFER, BUFFER).await?;
-        let resizes = async {
-            while window.recv().await.is_some() {
-                let size = Size::from(rustix::termios::tcgetwinsize(terminal)?);
-                inputs
-                    .send(Input::Resize(size))
-                    .await
-                    .map_err(irpc::Error::from)?;
-            }
-            std::future::pending::<Result<Infallible>>().await
-        };
-        let receiving = receive(outputs, output, tokio::io::sink(), named);
-        tokio::pin!(receiving);
-        let status = tokio::select! {
-            status = &mut receiving => status,
-            sent = send(&inputs, input) => match sent {
-                Ok(()) => Err(Error::Io(io::Error::new(
-                    io::ErrorKind::UnexpectedEof,
-                    "the terminal closed, which detaches the session",
-                ))),
-                // The host closed its end of the input, and its output holds the reason.
-                Err(Error::Connection(_)) => receiving.await,
-                Err(error) => Err(error),
-            },
-            Err(error) = resizes => Err(error),
-        };
-        connection.close(0u32.into(), b"");
-        status
-    }
-
-    /// Returns `user`'s sessions on the host.
-    ///
-    /// # Errors
-    ///
-    /// [`Error::Refused`] when the host refuses: `user` is neither one it declares nor root, or the
-    /// user's shpool is not running. [`Error::Connect`] and [`Error::Connection`] as for
-    /// [`Client::run`].
-    pub async fn list(&self, user: &str) -> Result<Vec<Session>> {
-        let (connection, client) = self.connect().await?;
-        let sessions = client.rpc(List {
-            user: user.to_owned(),
-        });
-        let sessions = sessions.await;
-        connection.close(0u32.into(), b"");
-        sessions?.map_err(|reason| Error::Refused { reason })
-    }
-
-    /// Opens a connection to the host with a short idle timeout, and the irpc client on it.
-    async fn connect(&self) -> Result<(Connection, irpc::Client<Protocol>)> {
-        let transport = QuicTransportConfig::builder()
-            .keep_alive_interval(KEEP_ALIVE)
-            .max_idle_timeout(Some(
-                IDLE_TIMEOUT.try_into().expect("5 s is a QUIC idle timeout"),
-            ))
-            .build();
-        let options = ConnectOptions::new().with_transport_config(transport);
-        let connecting = self
-            .endpoint
-            .connect_with_opts(self.host, ALPN, options)
-            .await
-            .map_err(ConnectError::from)?;
-        let connection = connecting.await.map_err(ConnectError::from)?;
-        let client = irpc::Client::boxed(connection.clone());
-        Ok((connection, client))
-    }
+    connection.close(0u32.into(), b"");
+    Ok(())
 }
 
-/// Writes each output to `stdout` or `stderr` until the exit status, which it returns, and sets
-/// the name of the session the host attached in `named`.
-async fn receive(
-    mut outputs: mpsc::Receiver<Output>,
-    mut stdout: impl AsyncWrite + Unpin,
-    mut stderr: impl AsyncWrite + Unpin,
-    named: &mut Option<String>,
-) -> Result<Status> {
-    loop {
-        let output = outputs.recv().await.map_err(irpc::Error::from)?;
-        match output {
-            Some(Output::Stdout(bytes)) => {
-                stdout.write_all(&bytes).await?;
-                stdout.flush().await?;
-            }
-            Some(Output::Stderr(bytes)) => {
-                stderr.write_all(&bytes).await?;
-                stderr.flush().await?;
-            }
-            Some(Output::Exit(status)) => return Ok(status),
-            Some(Output::Refused(reason)) => return Err(Error::Refused { reason }),
-            Some(Output::Session(name)) => *named = Some(name),
-            None => {
-                return Err(Error::Protocol {
-                    expected: "the command's exit status",
-                    found: "the end of the stream",
-                });
-            }
-        }
+#[cfg(test)]
+mod tests {
+    use identity::{Root, Seed};
+
+    use super::*;
+
+    // The configuration names every host, its proxy with the host's name, and the client's own
+    // files alone.
+    #[test]
+    fn config_names_its_hosts_and_files() {
+        let config = ssh_config(
+            Path::new("/home/dyl/.ssh/belmont/dev"),
+            "belmont proxy %n",
+            &["dev-3", "laptop"],
+        );
+        let expected = "Host dev-3 laptop\n\
+             \tProxyCommand belmont proxy %n\n\
+             \tIdentityFile \"/home/dyl/.ssh/belmont/dev/keys/%n\"\n\
+             \tIdentitiesOnly yes\n\
+             \tUserKnownHostsFile \"/home/dyl/.ssh/belmont/dev/known_hosts\"\n\
+             \tGlobalKnownHostsFile none\n\
+             \tStrictHostKeyChecking yes\n\
+             \tUpdateHostKeys no\n\
+             \tCheckHostIP no\n";
+        assert_eq!(config, expected);
     }
-}
 
-/// Sends what `stdin` yields, then [`Input::Eof`], and returns. The stream stays open while
-/// `inputs` lives, since its end tells the host the client left.
-async fn send(inputs: &mpsc::Sender<Input>, mut stdin: impl AsyncRead + Unpin) -> Result<()> {
-    let mut buffer = vec![0; CHUNK];
-    loop {
-        let read = stdin.read(&mut buffer).await?;
-        let input = match read {
-            0 => Input::Eof,
-            read => Input::Stdin(buffer[..read].to_vec()),
-        };
-        inputs.send(input).await.map_err(irpc::Error::from)?;
-        if read == 0 {
-            return Ok(());
-        }
-    }
-}
+    // The client writes each host's user key, and its host key under its name, for the user
+    // alone, and quotes each word of a command.
+    #[test]
+    fn write_holds_each_hosts_keys_and_ssh_quotes_the_command() {
+        let cluster = Seed::<Root>::generate().child(&"dev".parse().expect("a name"));
+        let names: Vec<Name> = ["dev-3", "laptop"]
+            .iter()
+            .map(|name| name.parse().expect("a name"))
+            .collect();
+        let directory = tempfile::tempdir().expect("a directory");
+        let hosts = names
+            .iter()
+            .map(|name| (name, Keys::from(&cluster.child(name))));
+        let client = Client::write(directory.path(), "belmont proxy %n", hosts).expect("a client");
 
-/// Returns what `input` yields, read on a thread of its own: a blocking read is never cancelled,
-/// and the thread ends with the input's end, the reader's drop, or the process.
-fn reader(mut input: impl io::Read + Send + 'static) -> impl AsyncRead + Unpin {
-    let (sender, mut chunks) = tokio::sync::mpsc::channel(BUFFER);
-    std::thread::spawn(move || {
-        let mut buffer = vec![0; CHUNK];
-        while let Ok(read @ 1..) = input.read(&mut buffer) {
-            if sender
-                .blocking_send(Bytes::copy_from_slice(&buffer[..read]))
-                .is_err()
-            {
-                break;
-            }
-        }
-    });
-    let chunks = stream::poll_fn(move |context| {
-        chunks
-            .poll_recv(context)
-            .map(|chunk| chunk.map(Ok::<_, io::Error>))
-    });
-    StreamReader::new(chunks)
-}
+        let known_hosts =
+            std::fs::read_to_string(directory.path().join(KNOWN_HOSTS)).expect("known hosts");
+        let laptop = Keys::from(&cluster.child(&names[1]));
+        let line = format!("laptop {}", laptop.host_public().expect("a line"));
+        assert!(
+            known_hosts.lines().any(|known| known == line),
+            "{known_hosts}"
+        );
+        let key =
+            std::fs::read_to_string(directory.path().join(KEYS).join("laptop")).expect("a key");
+        assert_eq!(key, *laptop.user_private().expect("a key"));
 
-/// A terminal in raw mode, restored to its original mode on drop.
-#[derive(Debug)]
-struct RawMode<'a> {
-    terminal: &'a File,
-    original: Termios,
-}
-
-impl<'a> RawMode<'a> {
-    /// Puts `terminal` in raw mode.
-    fn enable(terminal: &'a File) -> Result<RawMode<'a>> {
-        let original = rustix::termios::tcgetattr(terminal)?;
-        let mut raw = original.clone();
-        raw.make_raw();
-        rustix::termios::tcsetattr(terminal, OptionalActions::Now, &raw)?;
-        Ok(RawMode { terminal, original })
-    }
-}
-
-impl Drop for RawMode<'_> {
-    fn drop(&mut self) {
-        rustix::termios::tcsetattr(self.terminal, OptionalActions::Now, &self.original).ok();
+        let argv = ["sh".to_owned(), "-c".to_owned(), "echo $HOME".to_owned()];
+        let ssh = client.ssh("dyl@laptop", &argv).expect("a command");
+        let arguments: Vec<_> = ssh.get_args().collect();
+        assert_eq!(arguments[2..], ["--", "dyl@laptop", "sh -c 'echo $HOME'"]);
+        let nul = ["a\0b".to_owned()];
+        assert!(client.ssh("laptop", &nul).is_err());
     }
 }

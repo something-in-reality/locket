@@ -51,8 +51,8 @@ feature that cannot be given one waits.
    credential and activates its system. When the system the newest `Declaration` names for it is built and is not the one
    it runs, it installs the closure, tries the system, keeps it once it is confirmed, and
    appends `Status`.
-8. `belmont exec` runs a command or opens a session on any host. Sessions outlive their
-   connection.
+8. `belmont exec` is OpenSSH's `ssh` to any host, over iroh: a command, or the user's login
+   shell.
 
 A running host understands records and derivations, and nothing else of a declaration. The files
 of a declaration are read only by the `belmont` that applies it: a declaration is evaluated
@@ -113,8 +113,9 @@ once, where it is written.
   its handshakes: the host closes it after five seconds, one endpoint holds 4 open, and the host
   256.
 - Each host holds one `protocol::admission::Admission`: the newest `Declaration`'s topology and the
-  processes whose signature it holds. The endpoint's hook, the log's service and exec all ask
-  it, so each admits exactly what the others do.
+  processes whose signature it holds. The endpoint's hook and the log's service ask it, so each
+  admits exactly what the other does; exec's connections are those the hook admits, and sshd
+  authenticates each user.
 - A `belmont` process admits the hosts its declaration names, so a blob store can fetch from it.
 - Authorship is the authenticated connection. The log stamps each record's author from it, and a
   topic admits only its writers. Records carry no signatures. The log's host reaches its own log
@@ -616,7 +617,7 @@ pub struct Record<T> {
   port causes, and the state machine of each path it gives up on. A peer that leaves is an
   ordinary end of its connection: `belmont` closes its endpoint as each verb ends, and the log's
   and exec's handlers end as on a closed connection when a peer left without closing, as a killed
-  process or a sleeping machine does. A request that fails to read on an open connection is the
+  process or a sleeping machine does. sshd logs each login to the process's standard error. A request that fails to read on an open connection is the
   handler's warning. The warnings and errors belmont itself adds are the ones a person acts on:
   a host whose log has gone unanswered for the log's bound, once for each outage; a record a fold
   skips; a reconcile that failed; a switch going back; and a forwarder that a cursor failing to
@@ -628,8 +629,7 @@ pub struct Record<T> {
 
 - `belmont daemon` is each host's one process, on NixOS and on macOS, a subcommand of the one
   program `belmont`, as `nix daemon` is nix's. It reads its configuration from `--config`, the
-  paths it shares with the host's modules from `--secrets` and `--sessions`, which the class's
-  module passes, and its credential and state directory from the platform, binds the host's
+  path it shares with the host's modules from `--secrets`, which the class's module passes, and its credential and state directory from the platform, binds the host's
   endpoint, serves its protocols on one `iroh::protocol::Router`, and runs its tasks in one set.
   Each is an iroh `ProtocolHandler`, a future, or both; belmont adds no trait of its own.
 - Every host serves admission and exec, converges, and on NixOS forwards its journal. A host
@@ -895,30 +895,40 @@ pub struct Record<T> {
 
 ## Exec
 
-- `belmont exec <host> -- <command>` runs the argument vector on the host in the user's home,
-  with its input and output piped and its exit status returned. It ends with its connection.
-- `belmont exec <host>` opens the user's login shell in a terminal as a session. A session
-  outlives its connection: `belmont exec <host>` attaches to the most recently detached session
-  when there is one and starts a new one otherwise. `belmont exec` alone lists each host's
-  sessions.
-- The wire is typed streams over one iroh connection: a request that starts a command or attaches
-  a session, input and terminal sizes one way, output and the exit status the other. Exec answers
-  a `belmont` process the cluster's key signed, and no other endpoint.
-- A session runs as a unix user the host declares, or root: the client's own user name unless it
-  names another, as `user@host`.
-- exec logs each request as its user and whether it is a command or a session. A command's
-  arguments reach no journal and no record.
-- A request runs as its user through the platform's switch from root: `runuser --user` on Linux,
-  `sudo --user` on macOS. A command is `/bin/sh -l` executing the argument vector unparsed.
-- shpool holds the sessions, as each user's own systemd service on NixOS, with its socket below
-  `/run/shpool`, and each user's own launchd daemon on darwin, with its socket below
-  `/var/lib/shpool`, since darwin clears `/run` at boot and activates at a switch alone. A
-  session's login shell on darwin reads nix-darwin's environment from `/etc/bashrc`. shpool
-  holds them so a terminal keeps its own scrollback and keys, and a session survives a restart
-  of the host process. When a session's connection ends and the session has not, as when its
-  host's process restarts, a laptop sleeps or a network changes, the client connects and attaches the same session again: the host
-  names the session it attached, and the client asks for it by name, taking it from a stale
-  terminal, on a doubling backoff for up to five minutes, saying so in one line.
+- `belmont exec [<user>@]<host> [-- <command>]` is OpenSSH's `ssh` to the host: the command's
+  words, each quoted so the remote shell executes the vector as given, with its standard streams
+  and exit status; or, with no command, the user's login shell in a terminal. The user is the
+  client's own unless it names another. Plain `ssh <host>` does the same with one line of
+  `~/.ssh/config`, `Include ~/.ssh/belmont/*/config`. Sessions that outlive their client are the
+  user's own tool's, declared as any package.
+- Exec is OpenSSH behind iroh, and the OpenSSH that runs is the one in belmont's closure,
+  `opensshPackages.openssh`, whose configuration directory is in the store: it reads nothing
+  under `/etc/ssh`, and no sshd listens on any port.
+- A host's process serves exec's ALPN: each connection's first stream is the standard input and
+  output of one `sshd -i`, inetd mode, with the configuration the process writes to
+  `<state>/ssh/sshd_config` beside the host key and the authorized user key. sshd authenticates
+  by that user key alone, for the users the host carries and root, and logs to the process's
+  standard error.
+- `belmont exec` writes the client's configuration to `~/.ssh/belmont/<cluster>/`: one `Host`
+  block naming every host of the cluster, its `ProxyCommand` the hidden `belmont proxy %n`, with
+  the infra directory and the root seed by absolute path; `known_hosts`, each host's host key
+  under its name, the only key ssh accepts for it; and `keys/<host>`, the user key each host
+  authorizes. It then replaces itself with `ssh -F` of that configuration. `belmont proxy`
+  joins its standard streams to a stream of a connection to the host, which the cluster's key
+  admits as it admits any verb.
+- Keys derive from the seed, so none is generated, stored or copied by hand. A host's seed
+  derives its SSH host key and the SSH user key its sshd authorizes, each under a BLAKE3 context
+  of its own: the host derives both from its own seed, and a client from the root seed, so a
+  host is recognised by the key its name implies. Every `belmont` holding the root seed reaches
+  every host as root: the blast radius of the root seed, and of nothing below it.
+- A session is sshd's: the user's login shell from the passwd database, a pseudo-terminal, and
+  on NixOS PAM's `sshd` service, whose logind session gives it `XDG_RUNTIME_DIR` and the user's
+  manager. On macOS, belmont's OpenSSH has no PAM, so a session is sshd's own login: a utmpx
+  record, the user's groups and login shell, in launchd's system domain, outside the user's
+  GUI session. sshd's privilege separation user is NixOS's `sshd`, which the NixOS module
+  declares, and macOS's `_sshd`, whose record also names it `sshd`.
+- A session lives as long as its connection, which the host's process carries: a restart of the
+  process ends it.
 
 ## CLI
 
@@ -930,11 +940,12 @@ belmont apply [--update [<name>...]] [--dry-run] [--delete] [--replace <host>...
 belmont build <host>       enrol a host: a new machine's image, a guest's disk on its
                            hypervisor, or a Mac's system and the root command that
                            activates it
-belmont exec [[<user>@]<host> [-- <command>]]
+belmont exec [<user>@]<host> [-- <command>]
+                           ssh to a host, through iroh
 belmont read <topic> [--follow]
 belmont secret <path>      seal a secret from standard input
 belmont seed new           create the root seed
-belmont daemon --config <path> --secrets <path> --sessions <path>
+belmont daemon --config <path> --secrets <path>
                            a host's process, which its service manager runs
 ```
 
@@ -981,16 +992,16 @@ crates/provision/    provider accounts, Provision and its fold, the plan's decis
 crates/closure/      a nix closure in the blob store, added from and installed into nix's store
 crates/lock/         the declaration, the tree walk, the cluster's flake, cluster.lock, secrets
 crates/build/        Cluster, the host's configuration, evaluation, images and disks
-crates/exec/         the exec protocol, its client, and `server`: commands and sessions
+crates/exec/         OpenSSH over iroh: the keys a host's seed derives, sshd per stream, ssh's configuration and proxy
 bin/belmont/         belmont, the one program: the verbs, and `daemon`: each host's process
 nix/                 the workspace's flake module, lib.compose, the NixOS and darwin modules, the cluster test
 tests/cluster/       the cluster test's infra directory and its hosts' configurations
 ```
 
 - Dependencies point one way: `identity`, then `nix`, then `log` and `object`, then `protocol`
-  and `provision`, then `closure` and `lock`, then `build`, then `belmont`. `object` and `exec`
-  depend on no crate of the workspace. `object` knows no nix and `nix` knows no iroh: `closure`
-  is where the two meet, above `protocol`, whose records name a closure by a hash of its own,
+  and `provision`, then `closure` and `lock`, then `build`, then `belmont`. `object` depends on
+  no crate of the workspace, and `exec` on `identity` alone. `object` knows no nix and `nix`
+  knows no iroh: `closure` is where the two meet, above `protocol`, whose records name a closure by a hash of its own,
   and outside `build`, which the daemon leaves out. Only the binary depends on `closure`, and
   only `closure` and the binary on `object`, so removing the blob store changes no record.
   `provision` depends on `identity` and `log` alone. `exec` depends on neither `lock` nor
@@ -1000,7 +1011,7 @@ tests/cluster/       the cluster test's infra directory and its hosts' configura
   `provision` speaks to a provider's API, and only the daemon speaks to systemd: its
   credentials directory and state directory, `sd_notify`, `systemctl`, `systemd-run` and
   `journalctl`; and to macOS's `launchctl`, `hdiutil`, `newfs_hfs` and `mount`. `exec` spawns
-  the programs a request runs. Tests of `belmont` still prepare fixtures with
+  OpenSSH's `sshd` and `ssh`. Tests of `belmont` still prepare fixtures with
   `nix-instantiate`, `nix-store`, `nix-env` and `nix`, each call expected by name.
 - The flake has one module, which builds the workspace with crane: the package `belmont`, which
   every host installs, the checks, the dev shell and the formatter. No crate holds nix.
@@ -1040,9 +1051,9 @@ tests/cluster/       the cluster test's infra directory and its hosts' configura
 - **Lints.** `clippy::all` is denied; `unsafe_code` is forbidden.
 - **Boundaries.** Two checks of `nix flake check` hold the code map. `cargo deny check bans`
   reads `deny.toml`, which names for each crate of the workspace the crates that depend on it,
-  and fails on any other edge: dependencies point one way, and `object` and `exec` depend on no
-  crate of the workspace. The same check holds the binary's `daemon` module to naming neither
-  `lock` nor `build`, so a running host reads no declaration. clippy's
+  and fails on any other edge: dependencies point one way, `object` depends on no crate of the
+  workspace, and `exec` on `identity` alone. The same check holds the binary's `daemon` module
+  to naming neither `lock` nor `build`, so a running host reads no declaration. clippy's
   `disallowed-methods`, in `clippy.toml`, refuses `Command::new` wherever no expectation
   stands: each allowed call carries `#[expect(clippy::disallowed_methods)]` with its reason on
   its own statement, and `clippy.toml` names the owners. An external tool has one owner. clippy
@@ -1050,8 +1061,7 @@ tests/cluster/       the cluster test's infra directory and its hosts' configura
   rules, and the check refuses one that lacks any.
   `object`'s integration test is its second consumer, a 300 MiB file published, fetched,
   reopened and exported between two stores with no nix in its tree; its unit tests hold that a
-  tagged blob outlives the collector and an untagged one does not. `exec`'s test runs between
-  two bare iroh endpoints.
+  tagged blob outlives the collector and an untagged one does not.
 - **Tests.** A unit test where logic warrants one, an integration test per crate over its real
   behaviour, a golden test for every persisted format and every decision, and one cluster test.
   `nix flake check` is the gate, at every commit. A test the sandbox cannot run is ignored with
@@ -1112,7 +1122,7 @@ tests/cluster/       the cluster test's infra directory and its hosts' configura
 - **The fourteen tests.** The owner's tests of the design, each kept by a check in the gate
   where one can be:
   1. *A lower crate serves a consumer it was not written for*: `object`'s `tests/store.rs`,
-     `exec`'s `tests/exec.rs` between bare endpoints, `log`'s `tests/log.rs`, whose topic `note`
+     `log`'s `tests/log.rs`, whose topic `note`
      is defined outside `protocol`, and `protocol`'s
      `topic_the_declaration_states_is_written_through_a_hosts_log`.
   2. *Dependencies point one way*: `deny.toml`'s order, which `cargo deny check bans` holds.
@@ -1121,9 +1131,9 @@ tests/cluster/       the cluster test's infra directory and its hosts' configura
   4. *An external tool has one owner*: the spawn lint, `disallowed-methods` in `clippy.toml`,
      and the clippy check's test that each crate's `clippy.toml` restates the root's rules.
   5. *One way to do each thing*: no check counts routes. The export gate and the compile-fail
-     cases remove some second routes; the rest is review. Two are known: `exec` names a host
-     by its endpoint id where `log` takes an `Id<Host>`, and `Declaration::build` sits beside
-     `builds`.
+     cases remove some second routes; the rest is review. Two are known: `exec::proxy` names a
+     host by its endpoint id where `log` takes an `Id<Host>`, and `Declaration::build` sits
+     beside `builds`.
   6. *Deep modules*: no check measures depth. The export gate, `nix/exports.py` with
      `nix/exports.allowed`, runs on Linux and refuses one thing: an export that no other crate
      uses and the allowed list does not name. An export with a single caller passes it, and
@@ -1144,9 +1154,9 @@ tests/cluster/       the cluster test's infra directory and its hosts' configura
       `crates/protocol/clippy.toml`, which refuses a clock read.
   12. *Failures are records*: the tests "Checks" names above, and the cluster test's end
       assertion, `quiet`, which holds `b` to name its log away and answering again.
-  13. *A part can be deleted*: `deny.toml` holds it for the two leaves, `object` and `exec`,
-      which depend on no crate of the workspace. Nothing holds it for the builder, whose
-      `Deploy` record and decisions are in `protocol` and whose result converge reads.
+  13. *A part can be deleted*: `deny.toml` holds it for `object`, which depends on no crate of
+      the workspace, and `exec`, which depends on `identity` alone and only the binary on it.
+      Nothing holds it for the builder, whose `Deploy` record and decisions are in `protocol` and whose result converge reads.
   14. *The system fits on one page*: the code map above, read on change.
 
   Four exceptions are decisions. A host runs `nix-env` to set its profile, as `nixos-rebuild`
