@@ -929,31 +929,47 @@ fn providers_are_read_from_the_clusters_directory() {
     }
 }
 
-// Each account's client opens with its provider's token, sealed under the root at its path; an
-// account whose provider's token is missing holds why, naming the token to seal.
+// Each account's client opens with its provider's token, sealed under the root at its path: a
+// Cloudflare token opens into a client, and a Google token that is no service account's key is
+// refused by Google's reader. An account whose provider's token is missing holds why, naming the
+// token to seal.
 #[tokio::test(flavor = "multi_thread")]
 async fn accounts_open_with_their_providers_token() {
     let dir = fixture_copy();
     with_providers(dir.path());
-    let declaration = open(dir.path()).expect("the declaration");
-    #[expect(clippy::disallowed_methods, reason = "the test opens the accounts")]
-    let accounts = declaration.accounts(&known_root());
-    let unopened: Vec<_> = accounts.unopened().collect();
-    let why = |provider| {
-        unopened
-            .iter()
-            .find(|(unopened, ..)| *unopened == provider)
-            .map(|(.., why)| *why)
+    let unopened = |dir: &Path| {
+        let declaration = open(dir).expect("the declaration");
+        #[expect(clippy::disallowed_methods, reason = "the test opens the accounts")]
+        let accounts = declaration.accounts(&known_root());
+        accounts
+            .unopened()
+            .map(|(provider, account, why)| (provider, account.to_owned(), why.to_owned()))
+            .collect::<Vec<_>>()
     };
-    let path = "clusters/dev/providers/cloudflare/token.secret";
-    let missing =
-        format!("expected the secret {path}, found none; seal it with `belmont secret {path}`");
-    assert_eq!(why(provision::Provider::Cloudflare), Some(missing.as_str()));
-    let google = why(provision::Provider::Google);
-    assert!(
-        google.is_none_or(|why| why.starts_with("reading the google token: ")),
-        "{google:?}"
+    let seal = |path: &str, plaintext: &[u8]| {
+        let token: Secret = path.parse().expect("a token's path");
+        token
+            .write(&known_root(), dir.path(), plaintext)
+            .expect("the sealed token");
+    };
+    let google = "clusters/dev/providers/google/token.secret";
+    let cloudflare = "clusters/dev/providers/cloudflare/token.secret";
+    seal(google, b"not a key");
+    let not_a_key = (
+        provision::Provider::Google,
+        String::from("dev"),
+        String::from("reading the google token: expected a service account's key as JSON"),
     );
+    let missing = (
+        provision::Provider::Cloudflare,
+        String::from("012.dev"),
+        format!(
+            "expected the secret {cloudflare}, found none; seal it with `belmont secret {cloudflare}`"
+        ),
+    );
+    assert_eq!(unopened(dir.path()), [not_a_key.clone(), missing]);
+    seal(cloudflare, b"a cloudflare token\n");
+    assert_eq!(unopened(dir.path()), [not_a_key]);
 
     let refusal = refused("a token of no provider's", |dir| {
         with_providers(dir);
