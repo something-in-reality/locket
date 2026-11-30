@@ -2,30 +2,30 @@
 //! switch, in three steps, each a type consumed to make the next, so publishing an unasked plan
 //! cannot be written.
 //!
-//! - [`Plan`]: everything read and decided, nothing changed. It reads the root seed, or creates
-//!   it for a cluster yet to be locked ([`bootstrap::root`]); opens the declaration, with the
-//!   cluster's flake locked, this belmont its belmont and the inputs `--update` names locked
-//!   again; evaluates the system of every host of the cluster to its derivation and adds the
-//!   derivation's closure to a store in memory, and on a Mac the system of the darwin host the
-//!   Mac is ([`Mac::find`]); and prints one line per host against the newest `Declaration` the
-//!   log holds, each guest of the Mac whose disk is absent as new, and the Mac's against the
-//!   system it runs. A dry run ends there.
-//! - [`Plan::ask`] → [`Answers`]: every question asked once, whether the Mac is the one darwin host its name does
-//!   not name and what the provider changes adopt, delete and settle; a declined one ends the run
-//!   with nothing changed. An `Answers` owns the plan it answers, and [`Plan::ask`] alone makes
-//!   one.
-//! - [`Answers::publish`]: the effects. It makes the Mac its host ([`Mac::switch`]), brings up each
-//!   absent guest ([`bootstrap::guests`]), and reads the log again when it did not answer the
-//!   plan, as on a first run, whose log lives in a guest yet to exist. Then it serves the
-//!   closures and appends a `Declaration` conditional on the one the plan read; an error before
-//!   the append says nothing was appended. Then it waits until an object host holds every closure
-//!   the record names, makes the provider changes, and follows the `deploy`, `status` and
-//!   `diagnostic` topics, printing each change of a host's [`Progress`] until every host it waits
-//!   for runs its system or has failed, or until nothing has been heard for [`QUIET`]. A failed
-//!   build's line holds the last lines its builder forwarded before the build's `Deploy`. It
-//!   waits for each host the plan names changed or new, and each unchanged host that runs another
-//!   system than its own as the plan is read; a diagnostic from one of them or from its builder is
-//!   heard.
+//! - [`Context::new`] → [`Plan`] and [`Context`]: what was decided, and what acting on it
+//!   takes; nothing changed. It reads the root seed, or creates it for a cluster yet to be locked
+//!   ([`bootstrap::root`]); opens the declaration, with the cluster's flake locked, this belmont
+//!   its belmont and the inputs `--update` names locked again; evaluates the system of every host
+//!   of the cluster to its derivation and adds the derivation's closure to a store in memory, and
+//!   on a Mac the system of the darwin host the Mac is ([`Mac::find`]). The plan prints one line
+//!   per host against the newest `Declaration` the log holds, each guest of the Mac whose disk is
+//!   absent as new, and the Mac's against the system it runs. A dry run ends there.
+//! - [`Plan::ask`] → [`Answers`]: every question asked once, whether the Mac is the one darwin
+//!   host its name does not name and what the provider changes adopt, delete and settle; a
+//!   declined one ends the run with nothing changed. An `Answers` owns the plan it answers, and
+//!   [`Plan::ask`] alone makes one.
+//! - [`Answers::publish`], through the [`Context`]: the effects. It makes the Mac its host
+//!   ([`Mac::switch`]), brings up each absent guest ([`bootstrap::guests`]), and reads the log
+//!   again when it did not answer the plan, as on a first run, whose log lives in a guest yet to
+//!   exist. Then it serves the closures and appends a `Declaration` conditional on the one the
+//!   plan read; an error before the append says nothing was appended. Then it waits until an
+//!   object host holds every closure the record names, makes the provider changes, and follows
+//!   the `deploy`, `status` and `diagnostic` topics, printing each change of a host's
+//!   [`Progress`] until every host it waits for runs its system or has failed, or until nothing
+//!   has been heard for [`QUIET`]. A failed build's line holds the last lines its builder
+//!   forwarded before the build's `Deploy`. It waits for each host the plan names changed or new,
+//!   and each unchanged host that runs another system than its own as the plan is read; a
+//!   diagnostic from one of them or from its builder is heard.
 //!
 //! Standard output holds one line per host and event, `<host> <word> <detail>` in columns, so a
 //! program reads it with `awk`; standard error holds what the run does between them.
@@ -112,15 +112,20 @@ pub(crate) async fn run(settings: &Settings, options: Options) -> Result<ExitCod
             let composition = build::Cluster::new(&mut daemon, &cluster.declaration)
                 .await
                 .context("adding the infra directory to the nix store")?;
-            let plan = Plan::new(&cluster, &composition, &root, &replace, &mut daemon)
-                .await
-                .context("nothing was appended")?;
-            plan.print()?;
+            let (plan, context) =
+                Context::new(&cluster, &composition, &root, &replace, &mut daemon)
+                    .await
+                    .context("nothing was appended")?;
+            eprintln!("{}", plan.header());
+            write!(io::stdout().lock(), "{plan}")?;
+            if let Some(count) = plan.count() {
+                eprintln!("{count}");
+            }
             if dry_run {
                 eprintln!("dry run: nothing changed");
                 return Ok(ExitCode::SUCCESS);
             }
-            plan.ask(&delete)?.publish(&mut daemon).await
+            plan.ask(&delete)?.publish(context, &mut daemon).await
         })
         .await
 }
@@ -141,32 +146,171 @@ async fn fold(log: &Log) -> log::Result<Folded> {
     Ok((declarations, statuses, provisions))
 }
 
-/// What `apply` reads and decides before it changes anything: the `Declaration` it appends, the
-/// closures it serves, this Mac and its absent guests, the log's folds when the log answered,
-/// and the provider plan.
-struct Plan<'a> {
+/// What a plan is read against, as its first line says.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Against {
+    /// Nothing: the log did not answer.
+    Nothing,
+    /// The newest `Declaration` the log holds, or none.
+    Newest(Option<Record<Declaration>>),
+}
+
+impl Against {
+    /// Returns the newest `Declaration` the log holds, when it answered and holds one.
+    fn newest(&self) -> Option<&Record<Declaration>> {
+        match self {
+            Against::Nothing | Against::Newest(None) => None,
+            Against::Newest(Some(newest)) => Some(newest),
+        }
+    }
+}
+
+/// What `apply` decided before it changes anything: the `Declaration` it appends and what it is
+/// read against, this Mac's darwin host and its change, the guests this Mac creates, and the
+/// provider changes. Its `Display` is the plan's lines on standard output; [`Plan::header`] and
+/// [`Plan::count`] are its lines on standard error.
+#[derive(Debug)]
+struct Plan {
+    /// The cluster's name.
+    cluster: Name,
+    /// The name of the log's host.
+    log: Name,
+    against: Against,
+    record: Declaration,
+    /// This Mac's darwin host, how its system differs from the one the Mac runs, and the system.
+    mac: Option<(Name, Change, System)>,
+    /// This Mac's host name, when it names no declared host and the Mac is taken for the one
+    /// darwin host declared, which [`Plan::ask`] confirms.
+    unnamed: Option<String>,
+    /// The guests of this Mac whose disk is absent, which it creates.
+    guests: BTreeSet<Name>,
+    resources: Vec<Entry>,
+}
+
+impl Plan {
+    /// Returns the line of each host: each NixOS host's against the newest `Declaration`, each
+    /// guest this Mac creates as new, and this Mac's against the system it runs.
+    fn hosts(&self) -> Vec<(Name, Change, String)> {
+        let newest = self.against.newest().map(|newest| &newest.payload);
+        let hosts = self
+            .record
+            .plan(newest)
+            .into_iter()
+            .map(|(host, _, change, system)| {
+                if self.guests.contains(&host) {
+                    let system = format!("{system} (a guest this Mac creates)");
+                    (host, Change::New, system)
+                } else {
+                    (host, change, system.to_string())
+                }
+            });
+        let mac = self
+            .mac
+            .iter()
+            .map(|(host, change, system)| (host.clone(), *change, system.to_string()));
+        hosts.chain(mac).collect()
+    }
+
+    /// Returns the columns of every line `apply` prints: its hosts' and its resources'.
+    fn columns(&self) -> Columns {
+        let hosts = self.hosts();
+        let resources: Vec<String> = self
+            .resources
+            .iter()
+            .map(|entry| entry.resource.to_string())
+            .collect();
+        columns(
+            hosts
+                .iter()
+                .map(|(host, ..)| host.as_str())
+                .chain(resources.iter().map(String::as_str)),
+        )
+    }
+
+    /// Returns the plan's first line: the cluster, its count of hosts, and what the plan is read
+    /// against.
+    fn header(&self) -> String {
+        let against = match &self.against {
+            Against::Nothing => format!(
+                "against nothing: the log's host `{}` did not answer within {} s",
+                self.log,
+                log::ANSWER.as_secs()
+            ),
+            Against::Newest(None) => String::from("against no declaration: the log holds none"),
+            Against::Newest(Some(newest)) => format!(
+                "against declaration {} of {:.0}",
+                newest.offset, newest.time
+            ),
+        };
+        let hosts = self.hosts().len();
+        format!("cluster `{}`, {hosts} hosts, {against}", self.cluster)
+    }
+
+    /// Returns how many of the resources at the providers change, are unchanged and are
+    /// unmanaged; `None` when the plan holds none.
+    fn count(&self) -> Option<String> {
+        let resources = &self.resources;
+        if resources.is_empty() {
+            return None;
+        }
+        let count = |change: provision::Change| {
+            resources
+                .iter()
+                .filter(|entry| entry.change == change)
+                .count()
+        };
+        let unchanged = count(provision::Change::Unchanged);
+        let unmanaged = count(provision::Change::Unmanaged);
+        Some(format!(
+            "{} resources at the providers: {} change, {unchanged} unchanged, {unmanaged} \
+             unmanaged",
+            resources.len(),
+            resources.len() - unchanged - unmanaged
+        ))
+    }
+}
+
+impl Display for Plan {
+    /// Writes each host's line and each resource's that changes, one per line, in columns.
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let columns = self.columns();
+        for (host, change, system) in self.hosts() {
+            writeln!(formatter, "{}", line(&columns, &host, change, system))?;
+        }
+        for entry in self
+            .resources
+            .iter()
+            .filter(|entry| entry.change != provision::Change::Unchanged)
+        {
+            let subject = entry.resource.to_string();
+            let line = line(&columns, &subject, entry.word(), entry.detail());
+            writeln!(formatter, "{line}")?;
+        }
+        Ok(())
+    }
+}
+
+/// What `apply` acts through once its plan is answered: the cluster and its log, the
+/// composition, the root seed, the closures held in memory, this Mac with its system's
+/// derivation, the log's folds when the log answered the plan, and the provider accounts.
+struct Context<'a> {
     cluster: &'a Cluster,
     composition: &'a build::Cluster<'a>,
     root: &'a Seed<Root>,
     store: Store,
     held: Vec<TempTag>,
-    record: Declaration,
-    nodename: String,
     mac: Option<(Mac<'a>, Derivation<System>)>,
-    absent: Vec<&'a lock::Host>,
     log: Log,
-    log_host: String,
     folded: Option<Folded>,
-    newest: Option<Record<Declaration>>,
     accounts: Accounts,
-    resources: Vec<Entry>,
 }
 
-impl<'a> Plan<'a> {
+impl<'a> Context<'a> {
     /// Evaluates every host of `cluster` through `composition` and adds its closure to a store in
     /// memory, finds this Mac and its guests whose disk is absent, folds the log, and reads each
     /// provider account under `root` against what the cluster owns, with each host `replace`
-    /// names replaced. A log that does not answer leaves the providers unplanned.
+    /// names replaced; returns the plan decided and what acting on it takes. A log that does not
+    /// answer leaves the providers unplanned.
     ///
     /// # Errors
     ///
@@ -178,7 +322,7 @@ impl<'a> Plan<'a> {
         root: &'a Seed<Root>,
         replace: &BTreeSet<Name>,
         daemon: &mut Daemon,
-    ) -> Result<Plan<'a>> {
+    ) -> Result<(Plan, Context<'a>)> {
         let declaration = &cluster.declaration;
         let store = Store::memory(cluster.endpoint());
         let mut builds = BTreeMap::new();
@@ -215,17 +359,17 @@ impl<'a> Plan<'a> {
                  <host>` makes it one"
             );
         }
-        let absent = mac
+        let guests = mac
             .iter()
             .flat_map(|(mac, _)| mac.guests())
             .filter(|guest| !build::disk(guest.name()).exists())
+            .map(|guest| guest.name().clone())
             .collect();
 
         let (log, log_host) = cluster.log();
-        let log_host = format!("the log's host `{log_host}`");
         let folded = fold(&log).await.ok();
         if folded.is_some() {
-            warn_skipped(&log, &log_host).await?;
+            warn_skipped(&log, format!("the log's host `{log_host}`")).await?;
         }
         let providers = declaration.providers();
         #[expect(clippy::disallowed_methods, reason = "apply reads the accounts")]
@@ -239,7 +383,7 @@ impl<'a> Plan<'a> {
                 if !providers.is_empty() {
                     eprintln!(
                         "the providers are not planned: the plan reads what the cluster owns \
-                         from {log_host}; the next `belmont apply` plans them"
+                         from the log's host `{log_host}`; the next `belmont apply` plans them"
                     );
                 }
                 for (provider, account, why) in accounts.unopened() {
@@ -248,165 +392,76 @@ impl<'a> Plan<'a> {
                 Vec::new()
             }
         };
-        let newest = folded
-            .as_ref()
-            .and_then(|(declarations, ..)| declarations.borrow().clone());
-        Ok(Plan {
+        let against = match &folded {
+            Some((declarations, ..)) => Against::Newest(declarations.borrow().clone()),
+            None => Against::Nothing,
+        };
+        let plan = Plan {
+            cluster: declaration.name().clone(),
+            log: log_host,
+            against,
+            record,
+            mac: mac.as_ref().map(|(mac, derivation)| {
+                let system = System::from(derivation);
+                (mac.host().name().clone(), darwin::change(&system), system)
+            }),
+            unnamed: mac
+                .as_ref()
+                .filter(|(mac, _)| !mac.named(&nodename))
+                .map(|_| nodename.clone()),
+            guests,
+            resources,
+        };
+        let context = Context {
             cluster,
             composition,
             root,
             store,
             held,
-            record,
-            nodename,
             mac,
-            absent,
             log,
-            log_host,
             folded,
-            newest,
             accounts,
-            resources,
-        })
-    }
-
-    /// Returns the line of each host: each NixOS host's against the newest `Declaration`, each
-    /// absent guest's as new, and this Mac's against the system it runs.
-    fn hosts(&self) -> Vec<(Name, Change, String)> {
-        let newest = self.newest.as_ref().map(|newest| &newest.payload);
-        let absent = |host: &Name| self.absent.iter().any(|guest| guest.name() == host);
-        let guests = self
-            .record
-            .plan(newest)
-            .into_iter()
-            .map(|(host, _, change, system)| {
-                if absent(&host) {
-                    (
-                        host,
-                        Change::New,
-                        format!("{system} (a guest this Mac creates)"),
-                    )
-                } else {
-                    (host, change, system.to_string())
-                }
-            });
-        let mac = self.mac.iter().map(|(mac, derivation)| {
-            let system = System::from(derivation);
-            let change = darwin::change(&system);
-            (mac.host().name().clone(), change, system.to_string())
-        });
-        guests.chain(mac).collect()
-    }
-
-    /// Returns the columns of every line `apply` prints: its hosts' and its resources'.
-    fn columns(&self) -> Columns {
-        let hosts = self.hosts();
-        let resources: Vec<String> = self
-            .resources
-            .iter()
-            .map(|entry| entry.resource.to_string())
-            .collect();
-        columns(
-            hosts
-                .iter()
-                .map(|(host, ..)| host.as_str())
-                .chain(resources.iter().map(String::as_str)),
-        )
-    }
-
-    /// Prints the plan: on standard error the cluster and what the plan is read against, on
-    /// standard output each host's line and each resource's that changes, and on standard error
-    /// how many resources change.
-    fn print(&self) -> Result<()> {
-        let hosts = self.hosts();
-        let columns = self.columns();
-        let against = match (&self.folded, &self.newest) {
-            (None, _) => format!(
-                "against nothing: {} did not answer within {} s",
-                self.log_host,
-                log::ANSWER.as_secs()
-            ),
-            (Some(_), None) => String::from("against no declaration: the log holds none"),
-            (Some(_), Some(newest)) => format!(
-                "against declaration {} of {:.0}",
-                newest.offset, newest.time
-            ),
         };
-        eprintln!(
-            "cluster `{}`, {} hosts, {against}",
-            self.cluster.declaration.name(),
-            hosts.len()
-        );
-        let mut stdout = io::stdout().lock();
-        for (host, change, system) in &hosts {
-            writeln!(stdout, "{}", line(&columns, host, change, system))?;
-        }
-        for entry in self
-            .resources
-            .iter()
-            .filter(|entry| entry.change != provision::Change::Unchanged)
-        {
-            let subject = entry.resource.to_string();
-            writeln!(
-                stdout,
-                "{}",
-                line(&columns, &subject, entry.word(), entry.detail())
-            )?;
-        }
-        drop(stdout);
-        let resources = &self.resources;
-        if !resources.is_empty() {
-            let count = |change: provision::Change| {
-                resources
-                    .iter()
-                    .filter(|entry| entry.change == change)
-                    .count()
-            };
-            let unchanged = count(provision::Change::Unchanged);
-            let unmanaged = count(provision::Change::Unmanaged);
-            eprintln!(
-                "{} resources at the providers: {} change, {unchanged} unchanged, {unmanaged} \
-                 unmanaged",
-                resources.len(),
-                resources.len() - unchanged - unmanaged
-            );
-        }
-        Ok(())
+        Ok((plan, context))
     }
 }
 
-impl Answers<'_> {
-    /// Makes the plan's changes as its answers agree to them: switches this Mac and brings up
-    /// its absent guests, reads the log again when the plan could not, builds each image a
-    /// provider change creates an instance from, and appends the `Declaration`; then waits until
-    /// an object host holds its closures, makes the provider changes, follows the cluster, and
-    /// returns the run's exit code.
+impl Answers {
+    /// Makes the plan's changes as its answers agree to them, through `context`: switches this
+    /// Mac and brings up the guests it creates, reads the log again when the plan could not,
+    /// builds each image a provider change creates an instance from, and appends the
+    /// `Declaration`; then waits until an object host holds its closures, makes the provider
+    /// changes, follows the cluster, and returns the run's exit code.
     ///
     /// # Errors
     ///
     /// Any step before the append, with nothing appended; the append refused; and, with the
     /// declaration standing, no object host taking the closures and the provider pass failing.
-    async fn publish(self, daemon: &mut Daemon) -> Result<ExitCode> {
+    async fn publish(self, context: Context<'_>, daemon: &mut Daemon) -> Result<ExitCode> {
         let (plan, answered) = self.into_parts();
         let columns = plan.columns();
-        let Plan {
+        let log_host = format!("the log's host `{}`", plan.log);
+        let Context {
             cluster,
             composition,
             root,
             store,
             held,
-            record,
-            nodename: _,
             mac,
-            absent,
             log,
-            log_host,
             folded,
-            newest,
             accounts,
+        } = context;
+        let Plan {
+            record,
+            against,
+            guests,
             resources,
+            ..
         } = plan;
-        let plan = record.plan(newest.as_ref().map(|newest| &newest.payload));
+        let newest = against.newest();
+        let plan = record.plan(newest.map(|newest| &newest.payload));
         let ((declarations, statuses, provisions), images, object_hosts) = async {
             if let Some((mac, derivation)) = &mac {
                 let host = mac.host();
@@ -421,7 +476,11 @@ impl Answers<'_> {
                         return Err(error);
                     }
                 }
-                bootstrap::guests(cluster, composition, root, host, &absent, daemon).await?;
+                let guests = guests
+                    .iter()
+                    .map(|guest| cluster.declaration.host(guest))
+                    .collect::<Result<Vec<_>, _>>()?;
+                bootstrap::guests(cluster, composition, root, host, &guests, daemon).await?;
             }
             let folded = match folded {
                 Some(folded) => folded,
@@ -457,7 +516,7 @@ impl Answers<'_> {
             .spawn();
         let builds = record.builds().values();
         let closures: BTreeSet<Closure> = builds.map(|build| build.closure).collect();
-        let planned = newest.as_ref().map(|newest| newest.offset);
+        let planned = newest.map(|newest| newest.offset);
         let mut writer = log.writer().after(planned);
         let belmont = protocol::version();
         if !statuses
@@ -1173,13 +1232,25 @@ mod tests {
         Declaration::new(topology, builds).expect("a declaration")
     }
 
-    /// Returns the plan of `declared` against `newest` as `apply` prints it.
-    fn printed(declared: &[(&str, u8)], newest: Option<&Declaration>) -> Vec<String> {
-        let plan = declaration(declared).plan(newest);
-        let columns = columns(plan.iter().map(|(host, ..)| host.as_str()));
-        plan.iter()
-            .map(|(host, _, change, system)| line(&columns, host, change, system))
-            .collect()
+    /// The plan of `declared` against `against`, in cluster `dev` whose log `a` holds, with no
+    /// Mac, guest or resource.
+    fn plan(declared: &[(&str, u8)], against: Against) -> Plan {
+        Plan {
+            cluster: name("dev"),
+            log: name("a"),
+            against,
+            record: declaration(declared),
+            mac: None,
+            unnamed: None,
+            guests: BTreeSet::new(),
+            resources: Vec::new(),
+        }
+    }
+
+    /// Returns `plan` as `apply` prints it: its header, its lines, and its count of resources.
+    fn printed(plan: &Plan) -> (String, Vec<String>, Option<String>) {
+        let lines = plan.to_string().lines().map(str::to_owned).collect();
+        (plan.header(), lines, plan.count())
     }
 
     // Against a recorded declaration of `a`, `b` and `old`, a declaration that keeps `a`, changes
@@ -1187,21 +1258,80 @@ mod tests {
     // names, each naming the system; against no declaration every host is new.
     #[test]
     fn plan_is_one_line_per_host_against_the_logs_declaration() {
-        let newest = declaration(&[("a", 1), ("b", 1), ("old", 1)]);
+        let newest = record(9, PROCESS, declaration(&[("a", 1), ("b", 1), ("old", 1)]));
+        let time = format!("{:.0}", newest.time);
         let declared = [("a", 1), ("b", 2), ("client", 1)];
+        let against = Against::Newest(Some(newest));
         assert_eq!(
-            printed(&declared, Some(&newest)),
+            printed(&plan(&declared, against)),
+            (
+                format!("cluster `dev`, 4 hosts, against declaration 9 of {time}"),
+                vec![
+                    format!("a       unchanged  {}", system("a", 1)),
+                    format!("b       changes    {}", system("b", 2)),
+                    format!("client  new        {}", system("client", 1)),
+                    format!("old     removed    {}", system("old", 1)),
+                ],
+                None,
+            )
+        );
+        assert_eq!(
+            printed(&plan(&declared[..1], Against::Newest(None))),
+            (
+                String::from("cluster `dev`, 1 hosts, against no declaration: the log holds none"),
+                vec![format!("a  new        {}", system("a", 1))],
+                None,
+            )
+        );
+    }
+
+    // A first run on a Mac whose host name names no host: the log, in a guest yet to exist, does
+    // not answer, so the plan is against nothing; the guest `a` is one this Mac creates; the Mac's
+    // line is new; and the plan asks whether the Mac is host `laptop`.
+    #[test]
+    fn first_run_plans_against_nothing_and_asks_whether_the_mac_is_its_host() {
+        let laptop = name("laptop");
+        let first = Plan {
+            mac: Some((laptop.clone(), Change::New, system("laptop", 1))),
+            unnamed: Some(String::from("studio.local")),
+            guests: BTreeSet::from([name("a")]),
+            ..plan(&[("a", 1)], Against::Nothing)
+        };
+        assert_eq!(
+            printed(&first),
+            (
+                String::from(
+                    "cluster `dev`, 2 hosts, against nothing: the log's host `a` did not answer \
+                     within 30 s"
+                ),
+                vec![
+                    format!(
+                        "a       new        {} (a guest this Mac creates)",
+                        system("a", 1)
+                    ),
+                    format!("laptop  new        {}", system("laptop", 1)),
+                ],
+                None,
+            )
+        );
+        assert_eq!(first.confirms(), Some(("studio.local", &laptop)));
+    }
+
+    // A Mac its host name names is never asked; its line reads against the system it runs.
+    #[test]
+    fn named_mac_is_not_asked() {
+        let named = Plan {
+            mac: Some((name("laptop"), Change::Unchanged, system("laptop", 1))),
+            ..plan(&[("a", 1)], Against::Newest(None))
+        };
+        assert_eq!(
+            printed(&named).1,
             [
-                format!("a       unchanged  {}", system("a", 1)),
-                format!("b       changes    {}", system("b", 2)),
-                format!("client  new        {}", system("client", 1)),
-                format!("old     removed    {}", system("old", 1)),
+                format!("a       new        {}", system("a", 1)),
+                format!("laptop  unchanged  {}", system("laptop", 1)),
             ]
         );
-        assert_eq!(
-            printed(&declared[..1], None),
-            [format!("a  new        {}", system("a", 1))]
-        );
+        assert_eq!(named.confirms(), None);
     }
 
     fn record<T>(offset: u64, author: &str, payload: T) -> Record<T> {

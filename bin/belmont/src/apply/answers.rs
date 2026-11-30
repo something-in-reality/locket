@@ -13,12 +13,20 @@ use super::Plan;
 
 /// A [`Plan`] with the answers to every question it asks: what the provider pass agrees to and
 /// how it settles creates without an outcome.
-pub(super) struct Answers<'a> {
-    plan: Plan<'a>,
+pub(super) struct Answers {
+    plan: Plan,
     answered: provision::Answers,
 }
 
-impl<'a> Plan<'a> {
+impl Plan {
+    /// Returns what the plan asks of this Mac: its host name, which names no declared host, and
+    /// the one darwin host declared, which the Mac is taken for once the answer is yes.
+    pub(super) fn confirms(&self) -> Option<(&str, &Name)> {
+        let nodename = self.unnamed.as_deref()?;
+        let (host, ..) = self.mac.as_ref()?;
+        Some((nodename, host))
+    }
+
     /// Asks each question of the plan once, in order: whether this Mac, whose host name names no
     /// declared host, is the one darwin host declared; whether to adopt the resources held
     /// without the cluster's id; each removal and replacement `delete` does not agree to; and how
@@ -28,13 +36,9 @@ impl<'a> Plan<'a> {
     ///
     /// A question declined, or asked without a terminal to ask at, and `delete` naming a
     /// resource the plan neither removes nor replaces.
-    pub(super) fn ask(self, delete: &BTreeSet<String>) -> Result<Answers<'a>> {
-        if let Some((mac, _)) = self
-            .mac
-            .as_ref()
-            .filter(|(mac, _)| !mac.named(&self.nodename))
-        {
-            confirm(&self.nodename, mac.host().name())?;
+    pub(super) fn ask(self, delete: &BTreeSet<String>) -> Result<Answers> {
+        if let Some((nodename, host)) = self.confirms() {
+            confirm(nodename, host)?;
         }
         adopt(&self.resources)?;
         let agreed = agreed(&self.resources, delete)?;
@@ -46,9 +50,9 @@ impl<'a> Plan<'a> {
     }
 }
 
-impl<'a> Answers<'a> {
+impl Answers {
     /// Returns the plan and its answers.
-    pub(super) fn into_parts(self) -> (Plan<'a>, provision::Answers) {
+    pub(super) fn into_parts(self) -> (Plan, provision::Answers) {
         (self.plan, self.answered)
     }
 }
