@@ -240,12 +240,13 @@ impl Recorded {
         provisions
     }
 
-    /// Asserts no record and no event names either token.
+    /// Asserts no record and no event names the token.
     fn names_no_token(&self) {
         let text = format!("{:?} {:?} {:?}", self.lines(), self.events, self.provisions);
-        for token in [CLOUDFLARE_TOKEN] {
-            assert!(!text.contains(token), "{token} in {text}");
-        }
+        assert!(
+            !text.contains(CLOUDFLARE_TOKEN),
+            "{CLOUDFLARE_TOKEN} in {text}"
+        );
     }
 }
 
