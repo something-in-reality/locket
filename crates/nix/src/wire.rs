@@ -13,14 +13,28 @@ use crate::store_path::StorePath;
 /// The length of a frame a framed stream carries, and of a read from the daemon.
 pub(crate) const FRAME: usize = 64 * 1024;
 
+/// The operations this client asks the daemon for, by their numbers in the protocol.
+#[derive(Debug, Clone, Copy)]
+#[repr(u64)]
+pub(crate) enum Op {
+    AddToStore = 7,
+    AddTempRoot = 11,
+    SetOptions = 19,
+    AddIndirectRoot = 12,
+    QueryPathInfo = 26,
+    NarFromPath = 38,
+    AddToStoreNar = 39,
+    BuildPathsWithResults = 46,
+}
+
 /// A request as the protocol encodes it, built in memory and written at once.
 #[derive(Debug, Default)]
 pub(crate) struct Request(Vec<u8>);
 
 impl Request {
     /// Returns the request of operation `op`.
-    pub(crate) fn new(op: u64) -> Self {
-        Request::default().number(op)
+    pub(crate) fn new(op: Op) -> Self {
+        Request::default().number(op as u64)
     }
 
     /// Appends a number.
@@ -152,7 +166,9 @@ mod tests {
     // A string is its length, its bytes and zeroes to eight bytes, and reads back without them.
     #[tokio::test]
     async fn string_is_padded_to_eight_bytes() {
-        let request = Request::new(26).bytes("/nix/store").strings(["", "ab"]);
+        let request = Request::new(Op::QueryPathInfo)
+            .bytes("/nix/store")
+            .strings(["", "ab"]);
         assert_eq!(
             hex::encode(&request.0),
             "1a00000000000000\

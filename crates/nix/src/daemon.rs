@@ -20,7 +20,7 @@ use crate::log::{ActivityType, Event, Field, Log, ResultType};
 use crate::nar_hash::NarHash;
 use crate::path_info::PathInfo;
 use crate::store_path::StorePath;
-use crate::wire::{self, Request};
+use crate::wire::{self, Op, Request};
 
 /// The daemon's socket.
 const SOCKET: &str = "/nix/var/nix/daemon-socket/socket";
@@ -70,20 +70,6 @@ const VERBOSE_BUILD: u64 = 0;
 
 /// The content addressing of a tree: its NAR, hashed with SHA-256.
 const RECURSIVE_SHA256: &str = "fixed:r:sha256";
-
-/// The operations this client asks the daemon for, by their numbers in the protocol.
-#[derive(Debug, Clone, Copy)]
-#[repr(u64)]
-enum Op {
-    AddToStore = 7,
-    AddTempRoot = 11,
-    SetOptions = 19,
-    AddIndirectRoot = 12,
-    QueryPathInfo = 26,
-    NarFromPath = 38,
-    AddToStoreNar = 39,
-    BuildPathsWithResults = 46,
-}
 
 /// How a build ended, by the number the protocol writes and the name nix gives each.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, FromRepr, IntoStaticStr)]
@@ -287,7 +273,7 @@ impl Daemon {
     /// answer.
     pub async fn query_path_info(&mut self, store_path: &StorePath) -> Result<Option<PathInfo>> {
         operation!(self, |stream| {
-            Request::new(Op::QueryPathInfo as u64)
+            Request::new(Op::QueryPathInfo)
                 .bytes(store_path.to_string())
                 .write(&mut stream)
                 .await?;
@@ -317,7 +303,7 @@ impl Daemon {
         mut sink: impl AsyncWrite + Unpin,
     ) -> Result<()> {
         let found: Result<()> = operation!(self, |stream| {
-            Request::new(Op::NarFromPath as u64)
+            Request::new(Op::NarFromPath)
                 .bytes(path_info.store_path.to_string())
                 .write(&mut stream)
                 .await?;
@@ -376,7 +362,7 @@ impl Daemon {
                 store_path: path_info.store_path.clone(),
             });
         }
-        let request = Request::new(Op::AddToStoreNar as u64)
+        let request = Request::new(Op::AddToStoreNar)
             .bytes(path_info.store_path.to_string()) // path
             .bytes("") // deriver
             .bytes(hex::encode(path_info.nar_hash.as_bytes())) // narHash
@@ -399,7 +385,7 @@ impl Daemon {
     /// [`Error::Daemon`], [`Error::Protocol`] and [`Error::Refused`] when the daemon fails to
     /// answer.
     pub async fn add_temp_root(&mut self, store_path: &StorePath) -> Result<()> {
-        let request = Request::new(Op::AddTempRoot as u64).bytes(store_path.to_string());
+        let request = Request::new(Op::AddTempRoot).bytes(store_path.to_string());
         operation!(self, |stream| acknowledged(&mut stream, request).await)
     }
 
@@ -426,7 +412,7 @@ impl Daemon {
             });
         }
         let jobs = std::thread::available_parallelism().map_or(1, |jobs| jobs.get() as u64);
-        let request = Request::new(Op::SetOptions as u64)
+        let request = Request::new(Op::SetOptions)
             .number(0) // keepFailed
             .number(0) // keepGoing
             .number(0) // tryFallback
@@ -453,7 +439,7 @@ impl Daemon {
     /// Adds `nar` to the store as the path `name`, addressed by the SHA-256 hash of the NAR, and
     /// returns what the store records of it.
     pub(crate) async fn add_to_store(&mut self, name: &str, nar: &[u8]) -> Result<PathInfo> {
-        let request = Request::new(Op::AddToStore as u64)
+        let request = Request::new(Op::AddToStore)
             .bytes(name) // name
             .bytes(RECURSIVE_SHA256) // camStr
             .strings::<[&str; 0]>([]) // refs
@@ -476,7 +462,7 @@ impl Daemon {
         output: &str,
     ) -> Result<()> {
         // The output as the protocol names one, `<drv>!<output>`, built in the normal mode.
-        let request = Request::new(Op::BuildPathsWithResults as u64)
+        let request = Request::new(Op::BuildPathsWithResults)
             .strings([format!("{drv_path}!{output}")])
             .number(0);
         operation!(self, |stream| {
@@ -527,8 +513,7 @@ impl Daemon {
     /// Registers the link at `link`, an absolute path, as a garbage collector root while it points
     /// into the store.
     pub(crate) async fn add_indirect_root(&mut self, link: &Path) -> Result<()> {
-        let request =
-            Request::new(Op::AddIndirectRoot as u64).bytes(link.as_os_str().as_encoded_bytes());
+        let request = Request::new(Op::AddIndirectRoot).bytes(link.as_os_str().as_encoded_bytes());
         operation!(self, |stream| acknowledged(&mut stream, request).await)
     }
 }
@@ -773,7 +758,7 @@ mod tests {
             .expect("the settings");
         let jobs = std::thread::available_parallelism().map_or(1, |jobs| jobs.get() as u64);
         let mut expected = Vec::new();
-        Request::new(19)
+        Request::new(Op::SetOptions)
             .number(0)
             .number(0)
             .number(0)

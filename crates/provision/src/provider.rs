@@ -159,7 +159,7 @@ impl<'a> Context<'a, ()> {
         let made = call(&mut cx).await;
         provision.outcome = Some(match &made {
             Ok(done) => Outcome::Done(done.id.clone()),
-            Err(failure) => failure.clone().outcome(),
+            Err(failure) => Outcome::from(failure.clone()),
         });
         self.journal.append(&provision).await?;
         made.map_err(Stop::Failed)

@@ -262,12 +262,12 @@ impl Declaration {
     }
 
     /// Returns the one account of `provider`, which `host`'s instance needs.
-    fn account(&self, provider: Provider, host: &Name) -> Result<&String> {
+    fn account(&self, provider: Provider, host: &Name) -> Result<&str> {
         let mut accounts = self
             .accounts
             .keys()
             .filter(|(of, _)| *of == provider)
-            .map(|(_, name)| name);
+            .map(|(_, name)| name.as_str());
         match (accounts.next(), accounts.next()) {
             (Some(account), None) => Ok(account),
             (None, _) => Err(Error::declared(format!(
@@ -281,12 +281,12 @@ impl Declaration {
 
     /// Returns the Cloudflare zone `hostname`, the public name of `host`, ends in: the longest
     /// of the declared zones it ends in.
-    fn zone(&self, host: &Name, hostname: &str) -> Result<&String> {
+    fn zone(&self, host: &Name, hostname: &str) -> Result<&str> {
         self.accounts
             .iter()
             .filter(|(_, file)| matches!(file, File::Cloudflare(_)))
-            .map(|((_, zone), _)| zone)
-            .filter(|zone| *hostname == **zone || hostname.ends_with(&format!(".{zone}")))
+            .map(|((_, zone), _)| zone.as_str())
+            .filter(|zone| hostname == *zone || hostname.ends_with(&format!(".{zone}")))
             .max_by_key(|zone| zone.len())
             .ok_or_else(|| {
                 Error::declared(format!(
@@ -351,7 +351,7 @@ impl Declaration {
         for ((_, account), file) in &self.accounts {
             for (kind, fields) in file.resources() {
                 let resource = Resource {
-                    account: account.clone(),
+                    account: account.to_owned(),
                     kind,
                 };
                 let with = Declared {
@@ -364,10 +364,10 @@ impl Declaration {
         }
         for (host, instance) in &self.instances {
             let Instance::Google(instance) = instance;
-            let account = self.account(Provider::Google, host)?.clone();
+            let account = self.account(Provider::Google, host)?;
             let name = google::name(&self.cluster, host);
             let resource = |kind| Resource {
-                account: account.clone(),
+                account: account.to_owned(),
                 kind: Kind::Google(kind),
             };
             let with = |fields, replace| Declared {
@@ -403,7 +403,7 @@ impl Declaration {
                 with(google::firewall_fields(), false),
             )?;
             let record = Resource {
-                account: self.zone(host, hostname)?.clone(),
+                account: self.zone(host, hostname)?.to_owned(),
                 kind: Kind::Cloudflare(cloudflare::Kind::DnsRecord {
                     r#type: String::from("A"),
                     name: hostname.clone(),

@@ -53,15 +53,17 @@ pub enum Failure {
     Unknown(String),
 }
 
-impl Failure {
+impl From<Failure> for Outcome {
     /// Returns the outcome a `Provision` records of the failure.
-    pub(crate) fn outcome(self) -> Outcome {
-        match self {
+    fn from(failure: Failure) -> Outcome {
+        match failure {
             Failure::Refused(message) => Outcome::Refused(message),
             Failure::Unknown(message) => Outcome::Unknown(message),
         }
     }
+}
 
+impl Failure {
     /// Returns the failure's message.
     #[must_use]
     pub fn message(&self) -> &str {
