@@ -16,3 +16,6 @@ result-*
 
 # macOS Finder
 .DS_Store
+
+# Key material
+*.key
