@@ -345,7 +345,7 @@ users      = ["dyl"]
 - A darwin host's users are accounts the Mac has, and the composition states each one's home.
   nix-darwin's `system.stateVersion` is infra's to state, in a `darwin` module. A darwin system
   carries the belmont that evaluated it, which applies the next one.
-- Both classes set `nixpkgs.flake.source` to the nixpkgs pin, as `lib.nixosSystem` and
+- Both classes set `nixpkgs.flake.source` to the locked nixpkgs, as `lib.nixosSystem` and
   nix-darwin's flake do, so the registry and `NIX_PATH` name it.
 - `services.belmont` is the NixOS host's process, and importing its module runs it as a systemd
   unit. A darwin system runs its guests under `services.belmont.guests` and no process.

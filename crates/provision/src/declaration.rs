@@ -17,7 +17,7 @@ use crate::{Mark, cloudflare, github, google, resend};
 /// A host's `instance` table: the machine a provider runs for it.
 ///
 /// ```toml
-/// [nixos.hosts.cloud.instance.google]
+/// [hosts.cloud.instance.google]
 /// machine-type   = "e2-micro"
 /// zone           = "us-west1-b"
 /// boot-disk-size = 30
