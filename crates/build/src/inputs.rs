@@ -91,7 +91,7 @@ impl fmt::Display for InputName {
     }
 }
 
-/// The inputs [`Cluster::new`](crate::Cluster::new) has nix lock again beside those `flake.lock` lacks, as
+/// The inputs [`Flake::new`](crate::Flake::new) has nix lock again beside those `flake.lock` lacks, as
 /// `nix flake update` takes them: every input, or the inputs it names.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Update {
@@ -355,7 +355,7 @@ mod tests {
     use std::fs;
 
     use super::*;
-    use crate::cluster::tests::{copy, fixture, known_root};
+    use crate::flake::tests::{copy, fixture, known_root};
 
     // A `.nix` file states its inputs beside its modules, and the cluster's flake.nix holds them
     // with `[cluster]`'s, each following the cluster's inputs it declares; nix locks it into

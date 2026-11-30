@@ -64,11 +64,11 @@ async fn composition<'a>(
     settings: &Settings,
     declaration: &'a lock::Declaration,
     belmont: &FlakeRef,
-) -> Result<(Daemon, build::Cluster<'a>)> {
+) -> Result<(Daemon, build::Flake<'a>)> {
     let mut daemon = Daemon::connect()
         .await
         .context("connecting to the local nix daemon")?;
-    let cluster = build::Cluster::new(
+    let cluster = build::Flake::new(
         &mut daemon,
         declaration,
         &settings.infra,
@@ -85,7 +85,7 @@ async fn composition<'a>(
 /// Builds the image `cluster` gives the NixOS host `host`, writes it with the host's credential
 /// to `path`, through a temporary file in its directory, and returns the image's store path.
 pub(crate) async fn image(
-    cluster: &build::Cluster<'_>,
+    cluster: &build::Flake<'_>,
     root: &Seed<Root>,
     host: &Name,
     daemon: &mut Daemon,

@@ -176,7 +176,7 @@ pub(crate) async fn run(settings: &Settings, options: Options) -> Result<ExitCod
         }
     };
     let applied = cluster.close_after(async {
-        let composition = build::Cluster::new(
+        let composition = build::Flake::new(
             &mut daemon,
             &cluster.declaration,
             &settings.infra,
@@ -420,7 +420,7 @@ impl Display for Plan {
 /// with its system's derivation, and the log's folds when the log answered the plan.
 struct Context<'a> {
     cluster: &'a Cluster,
-    composition: &'a build::Cluster<'a>,
+    composition: &'a build::Flake<'a>,
     root: &'a Seed<Root>,
     daemon: &'a mut Daemon,
     store: Store,
@@ -441,7 +441,7 @@ impl<'a> Context<'a> {
     /// skipped declarations.
     async fn new(
         cluster: &'a Cluster,
-        composition: &'a build::Cluster<'a>,
+        composition: &'a build::Flake<'a>,
         root: &'a Seed<Root>,
         daemon: &'a mut Daemon,
     ) -> Result<(Plan, Context<'a>)> {

@@ -1,4 +1,4 @@
-//! [`Cluster`]: an opened declaration's infra directory and its locked flake in the store, with
+//! [`Flake`]: an opened declaration's infra directory and its locked flake in the store, with
 //! each host's state version, ready to evaluate each host's system and image with the inputs the
 //! flake locks.
 
@@ -41,9 +41,10 @@ const TOPLEVEL: &str = "config.system.build.toplevel";
 /// The attribute of a composed system its disk image is.
 const IMAGE: &str = "config.system.build.image";
 
-/// A cluster ready to evaluate: the [`Declaration`] it borrows, the infra directory it was read
-/// from as a tree in the store, the cluster's `flake.nix` and `flake.lock` as a tree of their
-/// own, each pinned by its NAR hash, and each host's state version as `cluster.lock` records it.
+/// A cluster's flake ready to evaluate: the [`Declaration`] it borrows, the infra directory it
+/// was read from as a tree in the store, the cluster's `flake.nix` and `flake.lock` as a tree of
+/// their own, each pinned by its NAR hash, and each host's state version as `cluster.lock`
+/// records it.
 ///
 /// Every output evaluates one constant expression: the cluster's belmont's `lib.compose` over a
 /// host's configuration, infra's tree and the cluster's locked inputs. Evaluation is pure and
@@ -58,29 +59,29 @@ const IMAGE: &str = "config.system.build.image";
 /// ```no_run
 /// use std::path::Path;
 ///
-/// use build::{Cluster, Update};
+/// use build::{Flake, Update};
 /// use nix::{Daemon, FlakeRef};
 ///
 /// # async fn evaluate(declaration: lock::Declaration, belmont: FlakeRef) -> build::Result<()> {
 /// let mut daemon = Daemon::connect().await?;
 /// let infra = Path::new("infra");
-/// let cluster = Cluster::new(&mut daemon, &declaration, infra, &belmont, &Update::default()).await?;
+/// let flake = Flake::new(&mut daemon, &declaration, infra, &belmont, &Update::default()).await?;
 /// for host in declaration.hosts() {
-///     let derivation = cluster.system(host).await?;
+///     let derivation = flake.system(host).await?;
 ///     println!("{} {}", host.name(), derivation.drv_path());
 /// }
 /// # Ok(())
 /// # }
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Cluster<'a> {
+pub struct Flake<'a> {
     declaration: &'a Declaration,
     infra: Tree,
     flake: Tree,
     state_versions: BTreeMap<Name, StateVersion>,
 }
 
-impl<'a> Cluster<'a> {
+impl<'a> Flake<'a> {
     /// Derives and locks the cluster's flake in the infra directory `infra`, which `declaration`
     /// was read from, with `belmont` as its belmont and the inputs `update` names locked again,
     /// adds the infra directory `declaration` was read with and the flake to the store through
@@ -107,7 +108,7 @@ impl<'a> Cluster<'a> {
         )
         .await?;
         let state_versions = state_versions(declaration, infra, &FlakeRef::from(&flake)).await?;
-        Ok(Cluster {
+        Ok(Flake {
             declaration,
             infra: Tree::add(daemon, declaration.directory()).await?,
             flake,
@@ -158,7 +159,7 @@ impl<'a> Cluster<'a> {
 
     /// Evaluates the image a new machine for `host` boots: its own image when
     /// [`boots_own_image`](crate::boots_own_image) says so, and otherwise the base image of its
-    /// platform and state version, which [`Cluster::base_image`] evaluates.
+    /// platform and state version, which [`Flake::base_image`] evaluates.
     ///
     /// # Errors
     ///
@@ -177,7 +178,7 @@ impl<'a> Cluster<'a> {
     /// # Panics
     ///
     /// Panics when `host` is no host of the declaration, every one of which
-    /// [`Cluster::new`] records.
+    /// [`Flake::new`] records.
     fn state_version(&self, host: &Host) -> &StateVersion {
         &self.state_versions[host.name()]
     }
@@ -190,7 +191,7 @@ impl<'a> Cluster<'a> {
     /// Returns the reference to the cluster's flake in the store, whose inputs are the ones every
     /// evaluation reads.
     #[must_use]
-    pub fn flake(&self) -> FlakeRef {
+    pub fn reference(&self) -> FlakeRef {
         FlakeRef::from(&self.flake)
     }
 
@@ -202,7 +203,7 @@ impl<'a> Cluster<'a> {
     ) -> Result<Derivation<T>> {
         let expression = Expression::new(COMPOSE)
             .argstr("infra", FlakeRef::from(&self.infra))
-            .argstr("cluster", self.flake())
+            .argstr("cluster", self.reference())
             .arg_from_stdin("host", configuration.to_string());
         Ok(expression.evaluate(attribute).await?)
     }

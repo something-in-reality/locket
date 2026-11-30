@@ -53,7 +53,7 @@ mod tests {
     use std::fs;
 
     use super::*;
-    use crate::cluster::tests::{copy, fixture, fixture_declaration, known_root};
+    use crate::flake::tests::{copy, fixture, fixture_declaration, known_root};
 
     fn name(text: &str) -> Name {
         text.parse().expect("a name")

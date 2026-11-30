@@ -85,7 +85,7 @@ impl<'a> Mac<'a> {
     /// The system failing to evaluate.
     pub(crate) async fn system(
         &self,
-        composition: &build::Cluster<'_>,
+        composition: &build::Flake<'_>,
     ) -> Result<Derivation<System>> {
         composition
             .system(self.host)

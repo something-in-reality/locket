@@ -206,7 +206,7 @@ mod tests {
     use lock::Secret;
 
     use super::*;
-    use crate::cluster::tests::{copy, fixture_declaration, known_root};
+    use crate::flake::tests::{copy, fixture_declaration, known_root};
 
     /// The renderings of lock's fixture cluster.
     fn here() -> PathBuf {

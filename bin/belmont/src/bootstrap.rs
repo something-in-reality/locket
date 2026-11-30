@@ -84,7 +84,7 @@ pub(crate) fn root(settings: &Settings, seeding: Seeding) -> Result<Seed<Root>> 
 /// for the ten minutes [`answers`] waits.
 pub(crate) async fn guests(
     cluster: &Cluster,
-    composition: &build::Cluster<'_>,
+    composition: &build::Flake<'_>,
     root: &Seed<Root>,
     mac: &lock::Host,
     absent: &[&lock::Host],
@@ -137,7 +137,7 @@ pub(crate) async fn guests(
 /// Builds the image of each of `guests` and writes it as the guest's disk, through `daemon`, or
 /// through a connection that names `builder` when one runs.
 async fn images(
-    composition: &build::Cluster<'_>,
+    composition: &build::Flake<'_>,
     root: &Seed<Root>,
     guests: &[&lock::Host],
     builder: Option<&LinuxBuilder>,

@@ -34,7 +34,7 @@ struct Partition {
 /// A composed system's disk image, built: `system.build.image` in the store, with its ESP's
 /// bounds, read from systemd-repart's description when the image is built.
 ///
-/// [`Cluster::boot_image`](crate::Cluster::boot_image) evaluates one, the host's own or the
+/// [`Flake::boot_image`](crate::Flake::boot_image) evaluates one, the host's own or the
 /// base image of its platform, and
 /// [`Derivation::build`](nix::Derivation::build) builds it. [`Image::stamp`] copies it with a
 /// host's credential.
@@ -46,16 +46,16 @@ struct Partition {
 /// ```no_run
 /// use std::path::Path;
 ///
-/// use build::Cluster;
+/// use build::Flake;
 ///
 /// # async fn disk(
-/// #     cluster: &Cluster<'_>,
+/// #     flake: &Flake<'_>,
 /// #     host: &lock::Host,
 /// #     credential: identity::Credential,
 /// #     dir: &Path,
 /// #     daemon: &mut nix::Daemon,
 /// # ) -> Result<(), Box<dyn std::error::Error>> {
-/// let image = cluster
+/// let image = flake
 ///     .boot_image(host)
 ///     .await?
 ///     .build(daemon, &dir.join("base"))
@@ -66,7 +66,7 @@ struct Partition {
 /// # }
 /// ```
 ///
-/// Public as the output of [`Cluster::boot_image`](crate::Cluster::boot_image)'s derivation,
+/// Public as the output of [`Flake::boot_image`](crate::Flake::boot_image)'s derivation,
 /// which callers hold by inference.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Image {
