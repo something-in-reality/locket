@@ -2,9 +2,9 @@
 # holds the log, an object store and a builder of its own platform, beside a host of another
 # architecture holding an object store and a builder and a host holding no role.
 #
-# hosts/default applies to every host, hosts/darwin and hosts/nixos to every host of their class,
-# and hosts/darwin/laptop and hosts/nixos/dev-3 to that host alone. hosts/default holds a home
-# tree every user lands; hosts/nixos/tuning a sealed home file. A host lists bundles of modules/:
+# hosts/default applies to every host, the files of hosts/darwin and hosts/nixos to every host of
+# their class, and hosts/darwin/laptop and hosts/nixos/dev-3 to that host alone. hosts/default
+# holds a home tree every user lands; hosts/nixos/dev-3 a sealed home file. A host lists bundles of modules/:
 # `apps`, holding a module that states a flake input, and `shell`, holding a fragment and a leaf
 # subtree with a home file. Each user has a home tree, and `dyl` a sealed file of their own.
 # tests/lock.rs holds cluster.lock and the secrets to be what authoring writes from this tree

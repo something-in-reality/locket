@@ -2,20 +2,21 @@
 # which compose lists in services.belmont.guests.
 #
 # Each guest gets the root launchd daemon `belmont-guest-<name>`, which launchd starts once the
-# guest's disk exists and starts again whenever vfkit exits. The guest's directory holds `image`,
-# the disk the configuration names, which `belmont build <guest>` writes; activation creates the
-# directory, root's and the group `admin`'s, mode 0770, and the two above it, mode 0711, so an
-# administrator's `belmont build` writes the disk without root; `efi-variables`, the firmware's variables, created anew at each
-# start, since the disk alone decides what boots; `console.log`, the guest's console, which vfkit
-# truncates at each start; and `vfkit.sock`, vfkit's REST interface. Before vfkit starts, each
-# shared folder missing on the host is created for its user, and the disk grows to the guest's
-# declared size, which systemd-repart grows the pool into on the guest's next boot. The machine
-# has every core of the host, the guest's memory, the disk over virtio-blk, Apple's NAT with a MAC
-# derived from the guest's name, a virtio-rng entropy source, and each of the guest's shares of
-# the home of each of its users, the host's, over virtio-fs, under ../shares.nix's tag. On SIGTERM, which
-# launchd sends when it unloads the daemon, the script asks vfkit for the guest's ACPI power-off
-# and waits for vfkit to exit; vfkit receives no signal, since its own SIGTERM handler forces the
-# machine off after 5 s.
+# guest's disk exists and starts again whenever vfkit exits. The guest's directory holds
+# `disk.raw`, the disk the option `image` names, which `belmont build <guest>` and `belmont apply`
+# write; activation creates the directory, root's and the group `admin`'s, mode 0770, and the two
+# above it, mode 0711, so an administrator's belmont writes the disk without root;
+# `efi-variables`, the firmware's variables, created anew at each start, since the disk alone
+# decides what boots; `console.log`, the guest's console, which vfkit truncates at each start;
+# and `vfkit.sock`, vfkit's REST interface. Before vfkit starts, each shared folder missing on the
+# host is created for its user, and the disk grows to the guest's declared size, which
+# systemd-repart grows the pool into on the guest's next boot. The machine has every core of the
+# host, the guest's memory, the disk over virtio-blk, Apple's NAT with a MAC derived from the
+# guest's name, a virtio-rng entropy source, and each of the guest's shares of the home of each
+# of its users, the host's, over virtio-fs, under ../shares.nix's tag. On SIGTERM, which launchd
+# sends when it unloads the daemon, the script asks vfkit for the guest's ACPI power-off and waits
+# for vfkit to exit; vfkit receives no signal, since its own SIGTERM handler forces the machine
+# off after 5 s.
 {
   config,
   lib,

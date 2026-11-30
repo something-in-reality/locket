@@ -43,7 +43,7 @@ mod tests {
     const NAR_HASH: &str = "sha256-xGE8dfzjbWHHBekBW4Vol8kArlK65oTCSG/bVNcyYDc=";
 
     #[test]
-    fn a_revision_pins_the_reference_and_none_pins_the_source() {
+    fn a_revision_locks_the_reference_and_none_locks_the_source() {
         let reference = FlakeRef::from(String::from("github:012-dev/belmont"));
         assert_eq!(
             locked(&reference, Some("8d70653a"), SOURCE, NAR_HASH).to_string(),
