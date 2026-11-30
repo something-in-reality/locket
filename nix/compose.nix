@@ -19,21 +19,21 @@ let
       filter = below: type: !(type == "directory" && baseNameOf below == host.files-directory);
     };
 
-  # The module at `path` of infra, one of the configuration's `modules`, which `lock` lists:
-  # hosts/default, hosts/<class>, hosts/<class>/<name>, the host's bundles, and its users. A
-  # fragment is `{ inputs?; nixos?; darwin?; }`: the module for NixOS hosts, the module for darwin
-  # hosts, and its `inputs`, which belmont writes into the cluster's flake and each module receives
-  # as `inputs`. The host's class imports its own; any other key is refused by name.
+  # The module at `path` of infra, one of the configuration's `modules`, which `declaration`
+  # lists: hosts/default, hosts/<class>, hosts/<class>/<name>, the host's modules, and its users. A
+  # `.nix` file is `{ inputs?; nixos?; darwin?; }`: the module for NixOS hosts, the module for
+  # darwin hosts, and its `inputs`, which belmont writes into the cluster's flake and each module
+  # receives as `inputs`. The host's class imports its own; any other key is refused by name.
   module =
     path:
     let
-      fragment = import (source path);
-      others = lib.subtractLists [ "nixos" "darwin" "inputs" ] (lib.attrNames fragment);
+      file = import (source path);
+      others = lib.subtractLists [ "nixos" "darwin" "inputs" ] (lib.attrNames file);
     in
     if others != [ ] then
       throw "infra's `${path}` states ${lib.concatStringsSep ", " others} beside its modules `nixos` and `darwin` and its `inputs`"
     else
-      lib.setDefaultModuleLocation path (fragment.${class} or { });
+      lib.setDefaultModuleLocation path (file.${class} or { });
 
   # Each of `files` as hjem's, under its owner, one of the host's users, at its path below the
   # owner's home: linked to its store copy or, for a secret, to the secret the host's process

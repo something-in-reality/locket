@@ -24,7 +24,7 @@ pub const CLUSTERS: &str = "clusters";
 ///
 /// It names the nixpkgs the hosts build from, the nix-darwin its darwin hosts compose with,
 /// where belmont is fetched from, the relay its endpoints use when it runs one, each role with the hosts that hold it, and each host with its
-/// platform, the bundles of `modules/` it lists, and its users. [`Manifest::lock`] resolves it
+/// platform, the modules of `modules/` it lists, and its users. [`Manifest::lock`] resolves it
 /// into a [`Declaration`](crate::Declaration).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Manifest {
@@ -77,7 +77,7 @@ impl Document {
         }
     }
 
-    /// Returns the NixOS hosts: the hosts of the cluster, which the topology names.
+    /// Returns the NixOS hosts, which the topology names.
     pub(crate) fn nixos(&self) -> impl Iterator<Item = &Name> {
         self.hosts
             .keys()
@@ -131,13 +131,13 @@ impl Document {
             )));
         }
         for (host, declared) in &self.hosts {
-            let bundles = declared
+            let modules = declared
                 .modules
                 .iter()
                 .map(|name| ("modules", name.as_str()));
             let users = declared.users.iter().map(|user| ("users", user.as_str()));
             let mut seen = BTreeSet::new();
-            if let Some((key, twice)) = bundles.chain(users).find(|named| !seen.insert(*named)) {
+            if let Some((key, twice)) = modules.chain(users).find(|named| !seen.insert(*named)) {
                 return Err(Error::declared(format!(
                     "host `{host}`: expected each name once in {key}, found `{twice}` twice"
                 )));
@@ -440,7 +440,7 @@ mod tests {
             (
                 "system = \"aarch64-linux\"",
                 "system = \"aarch64-linux\"\nmodules = [\"apps/alt\"]",
-                "a bundle's name, a directory of modules/",
+                "a module's name, a directory of modules/",
             ),
             (
                 "system = \"aarch64-linux\"",

@@ -44,7 +44,7 @@ impl Services {
     /// `services/` failing to read, or an account's files breaking their provider's grammar.
     pub(super) async fn plan(infra: &Path, root: &Seed<Root>) -> Result<Services> {
         #[expect(clippy::disallowed_methods, reason = "apply reads the accounts")]
-        let accounts = lock::services(infra, root)
+        let accounts = declaration::services(infra, root)
             .with_context(|| format!("reading {}", infra.join(SERVICES).display()))?;
         let plan = accounts.plan().await;
         Ok(Services { accounts, plan })

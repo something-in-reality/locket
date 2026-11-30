@@ -81,7 +81,7 @@ let
     ((formats.toml { }).generate "toml" { }).inputDerivation
   ];
 
-  # A host of the cluster: a guest that boots the disk `belmont build` wrote for it, from UEFI
+  # A NixOS host: a guest that boots the disk `belmont build` wrote for it, from UEFI
   # firmware, with its own store and one interface, on the LAN. Nothing of the node's own NixOS
   # configuration reaches the guest.
   host = memory: cores: {

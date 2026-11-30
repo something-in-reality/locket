@@ -1,5 +1,5 @@
 //! [`Topology`]: the cluster's hosts, the [`Roles`] they hold and the hosts that write each
-//! [`Topic`], as a `Declaration` carries them, and what they decide: the hosts of the cluster, the
+//! [`Topic`], as a `Declaration` carries them, and what they decide: the NixOS hosts, the
 //! providers of blobs, and the writers of each topic. [`Writers`] fixes the writers of the hosts'
 //! own records.
 

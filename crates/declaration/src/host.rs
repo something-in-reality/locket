@@ -1,4 +1,4 @@
-//! A host: what `cluster.toml` declares of it (its platform, the bundles of modules it lists, its
+//! A host: what `cluster.toml` declares of it (its platform, the modules it lists, its
 //! users, the machine that runs it), its [`Class`], and [`Host`], what it resolves to.
 
 use bytesize::ByteSize;
@@ -8,7 +8,7 @@ use protocol::process::File;
 use serde::Deserialize;
 
 use crate::error::Error;
-use crate::tree::{Import, RootName};
+use crate::tree::{Import, ModuleName};
 
 /// The class of a host, as the module system names the modules its system evaluates, which the
 /// kernel of its platform decides. The class decides how its system is composed and activated.
@@ -46,8 +46,8 @@ impl Class {
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(try_from = "Fields")]
 pub(crate) struct Declared {
-    /// The bundles of `modules/` it lists.
-    pub(crate) modules: Vec<RootName>,
+    /// The modules of `modules/` it lists.
+    pub(crate) modules: Vec<ModuleName>,
     pub(crate) users: Vec<UserName>,
     /// The machine that runs it.
     pub(crate) machine: Machine,
@@ -58,8 +58,8 @@ pub(crate) struct Declared {
 pub(crate) enum Machine {
     /// A machine of its own, of the platform it states.
     Own { system: Platform },
-    /// A virtual machine on another host of the cluster, which runs that host's architecture on
-    /// Linux.
+    /// A virtual machine on another host the cluster declares, which runs that host's
+    /// architecture on Linux.
     Guest(Guest),
 }
 
@@ -79,7 +79,7 @@ impl Machine {
 struct Fields {
     system: Option<Platform>,
     #[serde(default)]
-    modules: Vec<RootName>,
+    modules: Vec<ModuleName>,
     #[serde(default)]
     users: Vec<UserName>,
     hypervisor: Option<Name>,
@@ -181,7 +181,7 @@ impl TryFrom<String> for Share {
     }
 }
 
-/// A guest: a NixOS host that runs as a virtual machine on another host of the cluster, its
+/// A guest: a NixOS host that runs as a virtual machine on another host the cluster declares, its
 /// hypervisor, with the memory and the disk it is given, every core of the hypervisor, and the
 /// folders, each a path relative to home, it shares with the hypervisor.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -220,7 +220,7 @@ impl Guest {
 
 impl Declared {
     /// Returns every directory the host `name`, of `class`, imports, in the order its files
-    /// apply: `hosts/default`, `hosts/<class>`, `hosts/<class>/<name>`, the bundles it lists,
+    /// apply: `hosts/default`, `hosts/<class>`, `hosts/<class>/<name>`, the modules it lists,
     /// then its users.
     pub(crate) fn imports<'a>(
         &'a self,
@@ -233,14 +233,14 @@ impl Declared {
             Import::Host(class, name),
         ]
         .into_iter()
-        .chain(self.modules.iter().map(Import::Bundle))
+        .chain(self.modules.iter().map(Import::Module))
         .chain(self.users.iter().map(Import::User))
     }
 }
 
 /// A host the declaration composes, of either class, resolved: its name, what it builds for,
 /// what its imports compose, its users, and the hypervisor it runs on as a
-/// guest. A NixOS host is a host of the cluster: the topology names it by its id and holds the
+/// guest. The topology names a NixOS host by its id and holds the
 /// roles it holds. A darwin host is a Mac whose system belmont composes and activates, and is in
 /// no topology.
 ///
@@ -275,7 +275,7 @@ impl Host {
         Class::from(self.platform)
     }
 
-    /// Returns the `.nix` fragments its imports hold, infra-relative, in import order.
+    /// Returns the `.nix` files its imports hold, infra-relative, in import order.
     #[must_use]
     pub fn modules(&self) -> &[String] {
         &self.modules

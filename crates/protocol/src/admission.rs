@@ -63,7 +63,7 @@ type Connections = Arc<Mutex<BTreeMap<EndpointId, usize>>>;
 /// connections, and the admission connections that have presented no signature.
 ///
 /// It answers every question of who may do what on the host: the endpoint's hook admits an
-/// endpoint (`Admission::admits`), the log's service asks whether an author writes a topic
+/// endpoint (`Admission::admits`), the log's server asks whether an author writes a topic
 /// ([`Admission::writes`]), and exec whether a caller is a signed process
 /// ([`Admission::is_signed`]). It is the endpoint's [`EndpointHooks`] and the
 /// [`ProtocolHandler`] of [`ALPN`]. Clones share one state.
@@ -108,8 +108,8 @@ struct State {
 }
 
 impl Admission {
-    /// Returns the admission of a host of the cluster `cluster`, which admits signed processes
-    /// alone until its declaration fold is set.
+    /// Returns the admission of a NixOS host in the cluster `cluster`, which admits signed
+    /// processes alone until its declaration fold is set.
     #[must_use]
     pub fn new(cluster: Id<Cluster>) -> Self {
         Admission(Arc::new(State {

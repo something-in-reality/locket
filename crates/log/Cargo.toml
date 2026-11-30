@@ -10,7 +10,7 @@ publish.workspace = true
 workspace = true
 
 [features]
-# The log's service: each append authorized over iroh, and the store in fjall.
+# The log's server: each append authorized over iroh, and the store in fjall.
 server = ["dep:fjall", "dep:getrandom"]
 
 [dependencies]

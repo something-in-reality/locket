@@ -15,8 +15,8 @@ use zeroize::Zeroizing;
 use crate::error::{Error, Result};
 use crate::file::{self, Rekey};
 use crate::host::{Class, Declared, Host};
+use crate::lock::{LOCK, Lock, StateVersion};
 use crate::manifest::Manifest;
-use crate::resolution::{LOCK, Lock, StateVersion};
 use crate::secret::Secret;
 use crate::tree::Imports;
 
@@ -26,21 +26,21 @@ use crate::tree::Imports;
 /// A `Declaration` exists only if the declaration parses, its tree walks, every host composes, and
 /// `cluster.lock` holds to it: an id for the cluster and the log's host. Each [`Host`], of either
 /// class, holds what it composes and each secret it reads as a secret rekeyed under the host's
-/// seed. The topology names every NixOS host by its id: those are the hosts of the cluster. A
-/// darwin host is in no topology. [`Declaration::open`] returns one.
+/// seed. The topology names every NixOS host by its id; a darwin host is in no topology.
+/// [`Declaration::open`] returns one.
 ///
 /// # Examples
 ///
 /// ```no_run
 /// use identity::{Root, Seed};
-/// use lock::Declaration;
+/// use declaration::Declaration;
 ///
 /// let root = Seed::<Root>::read("root.seed")?;
 /// let declaration = Declaration::open("infra/clusters/dev", &root)?;
 /// for host in declaration.hosts() {
 ///     println!("{} ({}): {} files", host.name(), host.platform(), host.files().len());
 /// }
-/// # Ok::<(), lock::Error>(())
+/// # Ok::<(), declaration::Error>(())
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Declaration {
@@ -103,7 +103,7 @@ impl Declaration {
             .nixos()
             .map(|name| (name.clone(), cluster.child(name).id()))
             .collect();
-        // The topics the declaration's features own, each with the hosts that write it.
+        // The declaration states no topic beyond the hosts' own records, and so no host writes one.
         let topics = BTreeMap::<Topic, BTreeSet<Name>>::new();
         let cluster = &document.cluster;
         Ok(Declaration {
@@ -255,7 +255,7 @@ impl Declaration {
     /// # Errors
     ///
     /// [`Error::Root`] when `root` is other than the root `cluster.lock` was written under, and
-    /// [`Error::Declared`] when `host` is a darwin host, which is no host of the cluster.
+    /// [`Error::Declared`] when `host` is a darwin host.
     pub fn credential(&self, root: &Seed<Root>, host: &Host) -> Result<Credential> {
         if host.class() == Class::Darwin {
             return Err(Error::declared(format!(

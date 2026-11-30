@@ -3,7 +3,7 @@
 
 use std::collections::BTreeSet;
 
-use lock::{Class, Declaration, Host};
+use declaration::{Class, Declaration, Host};
 use nix::Platform;
 use protocol::Role;
 
@@ -53,7 +53,7 @@ mod tests {
     use std::fs;
 
     use super::*;
-    use crate::cluster::tests::{copy, fixture, fixture_declaration, known_root};
+    use crate::flake::tests::{copy, fixture, fixture_declaration, known_root};
 
     fn name(text: &str) -> Name {
         text.parse().expect("a name")
@@ -134,7 +134,7 @@ mod tests {
         assert_eq!(builder(&declaration, host("dev-5")), Some(host("dev-3")));
     }
 
-    /// Returns whether `host` boots its own image in a copy of lock's fixture whose
+    /// Returns whether `host` boots its own image in a copy of declaration's fixture whose
     /// `cluster.toml` has `from` replaced by `to`, locked afresh.
     fn own_image(host: &str, from: &str, to: &str) -> bool {
         let infra = tempfile::tempdir().expect("a directory");

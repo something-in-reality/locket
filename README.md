@@ -175,7 +175,7 @@ of its own platform, and another Linux platform under emulation. A host that nam
 carries that user and mounts each at the same path relative to home, so the Mac's `~/code` is the
 guest's `~/code`.
 
-A host's configuration is `hosts/default`, `hosts/<class>`, `hosts/<class>/<name>`, the bundles
+A host's configuration is `hosts/default`, `hosts/<class>`, `hosts/<class>/<name>`, the modules
 its `modules` lists, and its `users`. Each `.nix` file is `{ inputs?; nixos?; darwin?; }`: a
 module for each class it configures, and the flake inputs they read,
 `inputs.alt = "github:owner/alt";`, which each module receives as `inputs.alt`. What both classes
@@ -187,7 +187,7 @@ directory is a set of modules. `hosts/<class>` is always a set, since its direct
 hosts/default/         every host
 hosts/<class>/*.nix    every host of the class, `darwin` or `nixos`
 hosts/<class>/<name>/  that host alone; each directory of hosts/<class>/ names a declared host
-modules/<bundle>/      the modules a host lists by bundle
+modules/<module>/      the modules a host lists
 users/<name>/          a user, on each host that carries them
 .../home/              files managed in the home of each user the host carries
 *.secret               a file sealed by `belmont secret`
@@ -221,7 +221,7 @@ Resend domains and Google Workspace domains.
 ```
 services/<provider>/token.secret            the provider's token, sealed by `belmont secret`
 services/<provider>/<account>/default.toml  the account's own settings
-services/<provider>/<account>/<name>.toml   one thing of the account
+services/<provider>/<account>/<name>.toml   one resource of the account
 ```
 
 A Google Workspace domain's `default.toml` names the administrator its service account acts as,

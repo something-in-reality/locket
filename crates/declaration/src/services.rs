@@ -1,5 +1,5 @@
-//! [`services`]: the owner's accounts, read from `services/` at the declaration's root, with each
-//! provider's token opened under the root seed. No cluster is read.
+//! [`services`]: the owner's accounts, read from `services/` at the infra directory's root, with
+//! each provider's token opened under the root seed. No cluster is read.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -13,10 +13,10 @@ use crate::error::{Error, Result};
 use crate::secret::{DEFAULT, Secret, TOKEN};
 use crate::tree;
 
-/// Reads the accounts `services/` declares in the declaration at `infra`, less what its ignore
+/// Reads the accounts `services/` declares in the infra directory `infra`, less what its ignore
 /// files exclude, and opens each provider's client with its token, `services/<provider>/
 /// token.secret`, opened under `root`. Each provider's directory holds its token and its accounts,
-/// each a directory of `default.toml` and one `<name>.toml` per thing. A declaration without
+/// each a directory of `default.toml` and one `<name>.toml` per resource. A declaration without
 /// `services/` declares no account. A provider whose token is missing, fails to open or fails to
 /// read as text is held with why.
 ///
@@ -60,7 +60,7 @@ pub fn services(infra: impl AsRef<Path>, root: &Seed<Root>) -> Result<provision:
                     FileSystemObject::Regular { .. } if name == TOKEN => {}
                     FileSystemObject::Directory(files) => {
                         let mut default = None;
-                        let mut things = BTreeMap::new();
+                        let mut resources = BTreeMap::new();
                         for (file, object) in files {
                             let path = path.join(file);
                             let (Some(stem), FileSystemObject::Regular { contents, .. }) = (
@@ -75,7 +75,7 @@ pub fn services(infra: impl AsRef<Path>, root: &Seed<Root>) -> Result<provision:
                             if stem == DEFAULT {
                                 default = Some(text);
                             } else {
-                                things.insert(stem, text);
+                                resources.insert(stem, text);
                             }
                         }
                         let default = default
@@ -84,7 +84,7 @@ pub fn services(infra: impl AsRef<Path>, root: &Seed<Root>) -> Result<provision:
                             provider,
                             account: name,
                             default,
-                            files: things,
+                            files: resources,
                         });
                     }
                     _ => return Err(refused(&path)),

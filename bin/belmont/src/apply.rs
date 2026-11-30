@@ -13,7 +13,7 @@
 //! - [`Context::new`] → [`Plan`] and [`Context`]: what was decided, and what acting on it
 //!   takes; nothing changed. It opens the declaration, with the cluster's flake locked, this
 //!   belmont its belmont and the inputs `--update` names locked again; evaluates the system of
-//!   every host of the cluster to its derivation and adds the derivation's closure to a store in
+//!   every NixOS host to its derivation and adds the derivation's closure to a store in
 //!   memory, and on a Mac the system of the darwin host the Mac is ([`Mac::find`]). The plan
 //!   prints one line per host against the newest `Declaration` the log holds, each guest of the
 //!   Mac whose disk is absent as new, and the Mac's against the system it runs. A dry run ends
@@ -48,11 +48,11 @@ use std::time::Duration;
 
 use anyhow::{Context as _, Result, anyhow, bail};
 use build::Update;
+use declaration::CLUSTERS;
 use futures_util::future::{join_all, select_ok, try_join_all};
 use identity::{EndpointId, Host, Id, Name, Root, Seed};
 use iroh::protocol::Router;
 use iroh_blobs::api::TempTag;
-use lock::CLUSTERS;
 use log::{Log, Offset, Record};
 use nix::{Daemon, Derivation, FlakeRef, System};
 use object::Store;
@@ -117,7 +117,7 @@ impl Options {
 
 /// The files a run writes beside `cluster.toml` when they change: the cluster's flake, its lock,
 /// and `cluster.lock`.
-const WRITTEN: [&str; 3] = [build::FLAKE, build::FLAKE_LOCK, lock::LOCK];
+const WRITTEN: [&str; 3] = [build::FLAKE, build::FLAKE_LOCK, declaration::LOCK];
 
 /// Returns the bytes of each of [`WRITTEN`] in `dir`, `None` for one that is absent.
 fn written(dir: &Path) -> [Option<Vec<u8>>; 3] {
@@ -176,7 +176,7 @@ pub(crate) async fn run(settings: &Settings, options: Options) -> Result<ExitCod
         }
     };
     let applied = cluster.close_after(async {
-        let composition = build::Cluster::new(
+        let flake = build::Flake::new(
             &mut daemon,
             &cluster.declaration,
             &settings.infra,
@@ -187,13 +187,13 @@ pub(crate) async fn run(settings: &Settings, options: Options) -> Result<ExitCod
         .context(
             "locking the cluster's flake and adding it and the infra directory to the nix store",
         );
-        let composition = match composition {
-            Ok(composition) => composition,
+        let flake = match flake {
+            Ok(flake) => flake,
             Err(error) => {
                 return sections(Err(error), services().await, &written, dry_run, &yes).await;
             }
         };
-        let machines = Context::new(&cluster, &composition, &root, &mut daemon)
+        let machines = Context::new(&cluster, &flake, &root, &mut daemon)
             .await
             .context("nothing was appended");
         sections(
@@ -416,11 +416,11 @@ impl Display for Plan {
 }
 
 /// What the machines section acts through once its plan is answered: the cluster and its log,
-/// the composition, the root seed, the local nix daemon, the closures held in memory, this Mac
+/// the flake, the root seed, the local nix daemon, the closures held in memory, this Mac
 /// with its system's derivation, and the log's folds when the log answered the plan.
 struct Context<'a> {
     cluster: &'a Cluster,
-    composition: &'a build::Cluster<'a>,
+    flake: &'a build::Flake<'a>,
     root: &'a Seed<Root>,
     daemon: &'a mut Daemon,
     store: Store,
@@ -431,7 +431,7 @@ struct Context<'a> {
 }
 
 impl<'a> Context<'a> {
-    /// Evaluates every host of `cluster` through `composition` and `daemon` and adds its closure
+    /// Evaluates every host of `cluster` through `flake` and `daemon` and adds its closure
     /// to a store in memory, finds this Mac and its guests whose disk is absent, and folds the
     /// log; returns the plan decided and what acting on it takes.
     ///
@@ -441,7 +441,7 @@ impl<'a> Context<'a> {
     /// skipped declarations.
     async fn new(
         cluster: &'a Cluster,
-        composition: &'a build::Cluster<'a>,
+        flake: &'a build::Flake<'a>,
         root: &'a Seed<Root>,
         daemon: &'a mut Daemon,
     ) -> Result<(Plan, Context<'a>)> {
@@ -453,10 +453,7 @@ impl<'a> Context<'a> {
         for (host, &id) in ids {
             let evaluating = || format!("evaluating host `{host}`");
             let declared = declaration.host(host)?;
-            let derivation = composition
-                .system(declared)
-                .await
-                .with_context(evaluating)?;
+            let derivation = flake.system(declared).await.with_context(evaluating)?;
             let builder = build::builder(declaration, declared).map(|builder| ids[builder.name()]);
             let (build, tag) = add(&store, derivation, builder, daemon)
                 .await
@@ -468,7 +465,7 @@ impl<'a> Context<'a> {
         let nodename = darwin::nodename();
         let mac = match Mac::find(declaration, root, &nodename) {
             Some(mac) => {
-                let derivation = mac.system(composition).await?;
+                let derivation = mac.system(flake).await?;
                 Some((mac, derivation))
             }
             None => None,
@@ -512,7 +509,7 @@ impl<'a> Context<'a> {
         };
         let context = Context {
             cluster,
-            composition,
+            flake,
             root,
             daemon,
             store,
@@ -541,7 +538,7 @@ impl Answers {
         let log_host = format!("the log's host `{}`", plan.log);
         let Context {
             cluster,
-            composition,
+            flake,
             root,
             daemon,
             store,
@@ -576,7 +573,7 @@ impl Answers {
                     .iter()
                     .map(|guest| cluster.declaration.host(guest))
                     .collect::<Result<Vec<_>, _>>()?;
-                bootstrap::guests(cluster, composition, root, host, &guests, daemon).await?;
+                bootstrap::guests(cluster, flake, root, host, &guests, daemon).await?;
             }
             let folded = match folded {
                 Some(folded) => folded,
@@ -998,7 +995,7 @@ mod tests {
             "dry run: nothing changed"
         );
         fs_err::write(dir.path().join(build::FLAKE_LOCK), "{}").expect("a flake.lock");
-        fs_err::write(dir.path().join(lock::LOCK), "version = 1\n").expect("a cluster.lock");
+        fs_err::write(dir.path().join(declaration::LOCK), "version = 1\n").expect("a cluster.lock");
         assert_eq!(
             dry_run_line(&before, &written(dir.path())),
             "dry run: no host or account changed; wrote flake.lock, cluster.lock"
@@ -1554,7 +1551,8 @@ mod tests {
     async fn a_belmont_without_a_locked_reference_refuses_and_writes_nothing() {
         let infra = tempfile::tempdir().expect("a directory");
         let dir = infra.path().join("clusters/dev");
-        let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../crates/lock/tests/fixture");
+        let fixture =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../crates/declaration/tests/fixture");
         copy(&fixture, infra.path());
         let locked = fs_err::read_to_string(dir.join("cluster.lock")).expect("the fixture's lock");
         let seed = infra.path().join("seed");

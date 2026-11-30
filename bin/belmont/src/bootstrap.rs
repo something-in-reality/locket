@@ -47,7 +47,7 @@ pub(crate) fn root(settings: &Settings, seeding: Seeding) -> Result<Seed<Root>> 
     let Some((name, dir)) = settings.declared()? else {
         return settings.root();
     };
-    let lock = dir.join(lock::LOCK);
+    let lock = dir.join(declaration::LOCK);
     if lock
         .try_exists()
         .with_context(|| format!("reading {}", lock.display()))?
@@ -84,10 +84,10 @@ pub(crate) fn root(settings: &Settings, seeding: Seeding) -> Result<Seed<Root>> 
 /// for the ten minutes [`answers`] waits.
 pub(crate) async fn guests(
     cluster: &Cluster,
-    composition: &build::Cluster<'_>,
+    flake: &build::Flake<'_>,
     root: &Seed<Root>,
-    mac: &lock::Host,
-    absent: &[&lock::Host],
+    mac: &declaration::Host,
+    absent: &[&declaration::Host],
     daemon: &mut Daemon,
 ) -> Result<()> {
     if absent.is_empty() {
@@ -109,9 +109,9 @@ pub(crate) async fn guests(
             linux_builder::DISK,
             linux_builder::DIRECTORY
         );
-        Some(LinuxBuilder::start(composition, root, mac.platform(), daemon).await?)
+        Some(LinuxBuilder::start(flake, root, mac.platform(), daemon).await?)
     };
-    let written = images(composition, root, absent, builder.as_ref(), daemon).await;
+    let written = images(flake, root, absent, builder.as_ref(), daemon).await;
     if let Some(builder) = builder {
         builder.stop().await?;
         eprintln!("stopped the Linux builder");
@@ -137,9 +137,9 @@ pub(crate) async fn guests(
 /// Builds the image of each of `guests` and writes it as the guest's disk, through `daemon`, or
 /// through a connection that names `builder` when one runs.
 async fn images(
-    composition: &build::Cluster<'_>,
+    flake: &build::Flake<'_>,
     root: &Seed<Root>,
-    guests: &[&lock::Host],
+    guests: &[&declaration::Host],
     builder: Option<&LinuxBuilder>,
     daemon: &mut Daemon,
 ) -> Result<()> {
@@ -153,8 +153,7 @@ async fn images(
     };
     for guest in guests {
         let path = build::disk(guest.name());
-        let built =
-            crate::build::image(composition, root, guest.name(), daemon, path.clone()).await?;
+        let built = crate::build::image(flake, root, guest.name(), daemon, path.clone()).await?;
         eprintln!(
             "wrote {}: host `{}`'s disk, {built}",
             path.display(),
@@ -182,7 +181,8 @@ mod tests {
     #[test]
     fn first_apply_creates_the_seed() {
         let infra = tempfile::tempdir().expect("a directory");
-        fs_err::create_dir_all(infra.path().join(lock::CLUSTERS).join("dev")).expect("a cluster");
+        fs_err::create_dir_all(infra.path().join(declaration::CLUSTERS).join("dev"))
+            .expect("a cluster");
         let path = infra.path().join("seeds/root.seed");
         let created = root(&settings(infra.path(), &path), Seeding::Create).expect("a fresh seed");
         assert!(path.exists());
@@ -194,7 +194,8 @@ mod tests {
     #[test]
     fn dry_run_creates_no_seed() {
         let infra = tempfile::tempdir().expect("a directory");
-        fs_err::create_dir_all(infra.path().join(lock::CLUSTERS).join("dev")).expect("a cluster");
+        fs_err::create_dir_all(infra.path().join(declaration::CLUSTERS).join("dev"))
+            .expect("a cluster");
         let path = infra.path().join("root.seed");
         let refused = root(&settings(infra.path(), &path), Seeding::Refuse).expect_err("no seed");
         assert_eq!(
@@ -211,9 +212,9 @@ mod tests {
     #[test]
     fn locked_cluster_without_its_seed_is_refused() {
         let infra = tempfile::tempdir().expect("a directory");
-        let cluster = infra.path().join(lock::CLUSTERS).join("dev");
+        let cluster = infra.path().join(declaration::CLUSTERS).join("dev");
         fs_err::create_dir_all(&cluster).expect("a cluster");
-        fs_err::write(cluster.join(lock::LOCK), "").expect("a cluster.lock");
+        fs_err::write(cluster.join(declaration::LOCK), "").expect("a cluster.lock");
         let path = infra.path().join("root.seed");
         let refused = root(&settings(infra.path(), &path), Seeding::Create).expect_err("no seed");
         assert!(refused.to_string().contains("--seed"), "{refused}");

@@ -10,7 +10,7 @@ use protocol::{
     Build, Closure, Declaration, Deploy, Diagnostic, Priority, Roles, Status, Topology, Version,
 };
 
-/// The toplevel of lock's fixture host `dev-3`, as this cycle's evaluation gave it.
+/// The toplevel of declaration's fixture host `dev-3`, as this cycle's evaluation gave it.
 const SYSTEM: &str = "/nix/store/zcc3z2y8968rngbmsmwl6lbcpbwhplmg-nixos-system-dev-3-26.11pre-git";
 
 /// The derivation of [`SYSTEM`].

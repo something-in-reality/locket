@@ -1,4 +1,4 @@
-# The guests a darwin host runs, as belmont.guests lists them: each a NixOS host of the cluster in
+# The guests a darwin host runs, as belmont.guests lists them: each a NixOS host in
 # a virtual machine of vfkit, run by the launchd daemon `belmont-guest-<name>` as the host's primary
 # user, `system.primaryUser`.
 {

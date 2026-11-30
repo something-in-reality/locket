@@ -1,4 +1,4 @@
-//! lock: the one reader of a cluster's declaration, and of the owner's accounts beside it.
+//! declaration: the one reader of a cluster's declaration, and of the owner's accounts beside it.
 //!
 //! A cluster is `clusters/<name>/cluster.toml`, the declaration its owner writes, and
 //! `clusters/<name>/cluster.lock`, its pinned identity and what each host was first installed
@@ -17,26 +17,26 @@
 //! topology. [`Declaration::record`] records the state version of each host new to
 //! `cluster.lock`, which the caller evaluates from the cluster's pinned inputs.
 //!
-//! [`services`] reads `services/` at the declaration's root, which no cluster holds, and opens
+//! [`services`] reads `services/` at the infra directory's root, which no cluster holds, and opens
 //! each provider's sealed token under the root seed.
 //!
 //! # Examples
 //!
 //! ```no_run
 //! use identity::{Root, Seed};
-//! use lock::Declaration;
+//! use declaration::Declaration;
 //!
 //! let root = Seed::<Root>::read("root.seed")?;
 //! let declaration = Declaration::open("infra/clusters/dev", &root)?;
-//! # Ok::<(), lock::Error>(())
+//! # Ok::<(), declaration::Error>(())
 //! ```
 
 mod declaration;
 mod error;
 mod file;
 mod host;
+mod lock;
 mod manifest;
-mod resolution;
 mod secret;
 mod services;
 mod tree;
@@ -44,8 +44,8 @@ mod tree;
 pub use declaration::Declaration;
 pub use error::{Error, Result};
 pub use host::{Class, Guest, Host};
+pub use lock::{LOCK, Lock, StateVersion};
 pub use manifest::{CLUSTERS, MANIFEST};
-pub use resolution::{LOCK, Lock, StateVersion};
 pub use secret::Secret;
 pub use services::services;
 pub use tree::{HOME, directory};

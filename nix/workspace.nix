@@ -29,7 +29,7 @@
           ./exports.allowed
           ../crates/nix/tests
           ../crates/build/tests
-          ../crates/lock/tests
+          ../crates/declaration/tests
           ../tests/cluster
         ];
       };
@@ -155,8 +155,8 @@
         doctest = craneLib.cargoDocTest args;
         # The code map's order: deny.toml names, for each crate of the workspace, the crates that
         # may depend on it. A ban that matches no crate reports its wrappers unused, and fails. A
-        # running host reads no declaration: `daemon` is a dependent of neither `lock`, `build`
-        # nor `provision`.
+        # running host reads no declaration: `daemon` is a dependent of neither `declaration`,
+        # `build` nor `provision`.
         deny = craneLib.cargoDeny (
           commonArgs
           // {
@@ -209,13 +209,13 @@
           pkgs.emptyFile;
       }
       // lib.optionalAttrs hostPlatform.isDarwin {
-        # The darwin host of lock's fixture cluster on this platform, composed from the
+        # The darwin host of declaration's fixture cluster on this platform, composed from the
         # configuration build renders of it, with this flake's nixpkgs and nix-darwin as the
         # cluster's.
         darwin =
           (self.lib.compose (
             lib.importTOML ../crates/build/tests/configuration/laptop.toml // { platform = system; }
-          ) ../crates/lock/tests/fixture { inherit (inputs) nixpkgs nix-darwin; })
+          ) ../crates/declaration/tests/fixture { inherit (inputs) nixpkgs nix-darwin; })
           .config.system.build.toplevel;
       };
 
@@ -226,8 +226,8 @@
           enable = true;
           package = craneLib.rustfmt;
         };
-        # The lock crate's fixture: its bytes are hashed into the lock committed beside it.
-        settings.global.excludes = [ "crates/lock/tests/fixture/**" ];
+        # The declaration crate's fixture: its bytes are hashed into the lock committed beside it.
+        settings.global.excludes = [ "crates/declaration/tests/fixture/**" ];
       };
     };
 }

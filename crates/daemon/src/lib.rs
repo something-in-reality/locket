@@ -15,7 +15,7 @@
 //! NixOS: the credential, the state directory, `sd_notify`, the journal, NixOS's links and the
 //! switch; `tasks`, converge, the builder and the blob store's tags, each a reconcile that one
 //! driver runs on the log's folds; and what those share: the closure installer, the trial and the secrets. The
-//! crate depends on neither `lock`, `build` nor `provision`, which `deny.toml` holds: a running
+//! crate depends on neither `declaration`, `build` nor `provision`, which `deny.toml` holds: a running
 //! host reads no declaration.
 //!
 //! # State
@@ -26,7 +26,7 @@
 //!
 //! | Path | Written by | A function of |
 //! |---|---|---|
-//! | `log/` in the state directory | the log's service | nothing: it is the source |
+//! | `log/` in the state directory | the log's server | nothing: it is the source |
 //! | `blobs/` | the blob store | the closures the folds name for the host |
 //! | `builder/systems/<host>` | the builder | the hosts the newest `Declaration` assigns it |
 //! | `journal-cursor` | the forwarder | the journal: the last entry the log answered for |

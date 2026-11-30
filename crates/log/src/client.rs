@@ -1,4 +1,4 @@
-//! [`Log`]: a log service's client, reached over iroh. A [`Writer`] appends to one topic, each
+//! [`Log`]: a log server's client, reached over iroh. A [`Writer`] appends to one topic, each
 //! append conditional on the topic's newest record once [`Writer::after`] names it, and a fold
 //! keeps a value of one topic current.
 //!
@@ -47,7 +47,7 @@ const BACKOFF: ExponentialBuilder = ExponentialBuilder::new()
     .with_max_delay(Duration::from_secs(30))
     .without_max_times();
 
-/// A log service's client: its endpoint id, dialled with this endpoint on the log's ALPN.
+/// A log server's client: its endpoint id, dialled with this endpoint on the log's ALPN.
 ///
 /// # Examples
 ///
@@ -87,7 +87,7 @@ pub struct Log {
 }
 
 impl Log {
-    /// Returns the client of the log service on the host `log`, dialled with `endpoint`.
+    /// Returns the client of the log server on the host `log`, dialled with `endpoint`.
     #[must_use]
     pub fn new(endpoint: Endpoint, log: Id<Host>) -> Log {
         let log = EndpointId::from(log);

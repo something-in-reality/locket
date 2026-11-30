@@ -17,7 +17,7 @@ use crate::settings::Settings;
 /// which holds its endpoint.
 #[derive(Debug)]
 pub(crate) struct Cluster {
-    pub(crate) declaration: lock::Declaration,
+    pub(crate) declaration: declaration::Declaration,
     client: Client,
 }
 
@@ -33,7 +33,10 @@ impl Cluster {
     /// Binds an endpoint under a fresh key, on the relay the declaration states or n0's, which
     /// presents the signature of the cluster's key `root` derives to each host before connecting
     /// to it, and admits the hosts the declaration names.
-    pub(crate) async fn new(declaration: lock::Declaration, root: &Seed<Root>) -> Result<Cluster> {
+    pub(crate) async fn new(
+        declaration: declaration::Declaration,
+        root: &Seed<Root>,
+    ) -> Result<Cluster> {
         let client = bind(
             &root.child(declaration.name()),
             declaration.relay(),

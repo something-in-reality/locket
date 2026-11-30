@@ -264,13 +264,13 @@ pub(crate) struct Domain {
     admin: String,
     /// The users and groups, by the local part of their address.
     #[serde(skip)]
-    things: BTreeMap<String, Thing>,
+    resources: BTreeMap<String, Resource>,
 }
 
 /// `<domain>/<name>.toml`: a `[user]` or a `[group]`.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase", deny_unknown_fields)]
-pub(crate) enum Thing {
+pub(crate) enum Resource {
     /// A user.
     User(User),
     /// A group.
@@ -324,18 +324,21 @@ pub(crate) struct Group {
 }
 
 impl Domain {
-    /// Returns the domain holding `things`, each by the local part of its address.
-    pub(crate) fn with(mut self, things: impl IntoIterator<Item = (String, Thing)>) -> Domain {
-        self.things.extend(things);
+    /// Returns the domain holding `resources`, each by the local part of its address.
+    pub(crate) fn with(
+        mut self,
+        resources: impl IntoIterator<Item = (String, Resource)>,
+    ) -> Domain {
+        self.resources.extend(resources);
         self
     }
 
     /// Returns the resources the domain declares, each with its declared fields.
     pub(crate) fn resources(&self) -> Vec<(Kind, Fields<Json>)> {
         let mut resources = Vec::new();
-        for (name, thing) in &self.things {
-            match thing {
-                Thing::User(user) => {
+        for (name, resource) in &self.resources {
+            match resource {
+                Resource::User(user) => {
                     resources.push((Kind::User { name: name.clone() }, fields(user)));
                     resources.extend(user.aliases.iter().map(|address| {
                         let kind = Kind::Alias {
@@ -352,7 +355,7 @@ impl Domain {
                         (kind, fields(send_as))
                     }));
                 }
-                Thing::Group(group) => {
+                Resource::Group(group) => {
                     resources.push((Kind::Group { name: name.clone() }, fields(group)));
                     resources.extend(group.members.iter().map(|address| {
                         let kind = Kind::Member {
@@ -1080,7 +1083,7 @@ mod tests {
     use wiremock::matchers::{body_partial_json, body_string_contains, method, path, query_param};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
-    use super::{Client, Domain, Kind, Route, Thing};
+    use super::{Client, Domain, Kind, Resource, Route};
     use crate::kind::Kind as _;
     use crate::plan::{Fields, Listed};
     use crate::provider::Provider as _;
@@ -1146,12 +1149,12 @@ mod tests {
     #[test]
     fn a_domain_declares_its_users_send_as_addresses_and_groups() {
         let domain: Domain = toml::from_str("admin = \"admin@012.dev\"").expect("a domain");
-        let user: Thing = toml::from_str(
+        let user: Resource = toml::from_str(
             "[user]\ngivenName = \"Some\"\naliases = [\"Hello@012.dev\"]\n\
              [user.send-as.\"Hello@012.dev\"]\ntreatAsAlias = true\n",
         )
         .expect("a user");
-        let group: Thing = toml::from_str(
+        let group: Resource = toml::from_str(
             "[group]\nname = \"Team\"\nmembers = [\"someone@012.dev\"]\n\
              [group.settings]\nwhoCanJoin = \"INVITED_CAN_JOIN\"\n",
         )
@@ -1177,8 +1180,8 @@ mod tests {
                 r#"member/team/someone@012.dev {}"#,
             ]
         );
-        assert!(toml::from_str::<Thing>("[user]\npassword = \"x\"").is_err());
-        assert!(toml::from_str::<Thing>("[project]\nname = \"x\"").is_err());
+        assert!(toml::from_str::<Resource>("[user]\npassword = \"x\"").is_err());
+        assert!(toml::from_str::<Resource>("[project]\nname = \"x\"").is_err());
         assert!(toml::from_str::<Domain>("admin = \"a@012.dev\"\ncustomer = \"x\"").is_err());
     }
 

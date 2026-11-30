@@ -41,8 +41,8 @@ SECRET = "modules/reader/home/greeting.secret"
 # datagrams that open and keep a path, and less than a NixOS system.
 CLOSURE = 16 << 20
 
-# `b`'s bundles, to which each bad change adds one.
-BUNDLES = ["reader"]
+# `b`'s modules, to which each bad change adds one.
+MODULES = ["reader"]
 
 # The spans of the log's offsets over which `b` tried a bad system: each checkpoint that
 # declares one.
@@ -273,12 +273,12 @@ def failed(host: str, reason: str) -> str:
 
 
 def refused(setting: str, reason: str) -> str:
-    """Adds the bundle `setting` to `b`'s bundles, applies, and declares its bundles again
+    """Adds the module `setting` to `b`'s modules, applies, and declares its modules again
     for the next `apply`; requires `apply` to report `b`'s failed switch, whose error holds
     `reason`, and exit 1. Returns the line of `b`'s failed `Status`."""
-    declare("b", "modules", BUNDLES + [setting])
+    declare("b", "modules", MODULES + [setting])
     status, out, err = run("apply", CONVERGE)
-    declare("b", "modules", BUNDLES)
+    declare("b", "modules", MODULES)
     reported = any(
         line.split()[:3] == ["b", "failed", "switch:"] and reason in line
         for line in out.splitlines()
@@ -535,7 +535,7 @@ def change() -> None:
         "echo '{ nixos = { pkgs, ... }: { environment.systemPackages = [ pkgs.hello ]; }; }'"
         " > /home/tester/infra/modules/hello/default.nix",
     )
-    declare("b", "modules", BUNDLES + ["hello"])
+    declare("b", "modules", MODULES + ["hello"])
     declared = belmont("read declaration")
     plan = belmont("apply --dry-run")
     assert lines(plan, "a unchanged", "b changes"), (
@@ -776,9 +776,9 @@ def fallback() -> None:
     the generation before, whose process appends the failed `Status` and logs that it reported
     the fallback. The repaired declaration finds `b` running."""
     good, since = hosts()["b"][3], newest_diagnostic()
-    declare("b", "modules", BUNDLES + ["fragile"])
+    declare("b", "modules", MODULES + ["fragile"])
     report = belmont("apply", CONVERGE)
-    declare("b", "modules", BUNDLES)
+    declare("b", "modules", MODULES)
     assert lines(report, "b running"), (
         f"expected apply to report b running the fragile system, found {report}"
     )

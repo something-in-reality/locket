@@ -14,7 +14,7 @@ use zeroize::Zeroizing;
 
 use crate::error::{Error, Result};
 use crate::host::Class;
-use crate::tree::{self, RootName};
+use crate::tree::{self, ModuleName};
 
 /// The suffix that marks a sealed source, which comes off its path below a home.
 pub(crate) const SUFFIX: &str = ".secret";
@@ -22,7 +22,7 @@ pub(crate) const SUFFIX: &str = ".secret";
 /// The grammar of a secret's source, as a refusal names it.
 const GRAMMAR: &str = "a sealed managed file, \
      `hosts/<default|darwin|nixos>/…/home/…/<file>.secret`, \
-     `modules/<bundle>/…/home/…/<file>.secret` or `users/<user>/…/home/…/<file>.secret`, or a \
+     `modules/<module>/…/home/…/<file>.secret` or `users/<user>/…/home/…/<file>.secret`, or a \
      provider's token, `services/<provider>/token.secret`";
 
 /// A provider's sealed token, within the provider's directory.
@@ -38,7 +38,7 @@ pub(crate) fn sealed_stem(name: &str) -> Option<&str> {
 }
 
 /// A secret: the infra-relative path of a sealed file in a `home/` tree below
-/// `hosts/<default|darwin|nixos>`, `modules/<bundle>` or `users/<user>`, or of a provider's
+/// `hosts/<default|darwin|nixos>`, `modules/<module>` or `users/<user>`, or of a provider's
 /// token, `services/<provider>/token.secret`.
 ///
 /// `TryFrom<&Path>` and `FromStr` parse the path: plain names joined by `/`, and either a
@@ -51,7 +51,7 @@ pub(crate) fn sealed_stem(name: &str) -> Option<&str> {
 ///
 /// ```
 /// use identity::{Root, Seed};
-/// use lock::Secret;
+/// use declaration::Secret;
 ///
 /// let workdir = tempfile::tempdir()?;
 /// let secret: Secret = "users/dyl/home/.netrc.secret".parse()?;
@@ -155,7 +155,7 @@ impl TryFrom<&Path> for Secret {
             tree::Root::Hosts => {
                 [tree::DEFAULT, Class::Darwin.as_str(), Class::Nixos.as_str()].contains(import)
             }
-            tree::Root::Modules => RootName::try_from((*import).to_owned()).is_ok(),
+            tree::Root::Modules => ModuleName::try_from((*import).to_owned()).is_ok(),
             tree::Root::Users => import.parse::<UserName>().is_ok(),
         };
         let in_tree = below.contains(&tree::HOME);

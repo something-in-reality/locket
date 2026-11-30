@@ -1,8 +1,8 @@
-//! `belmont exec [<user>@]<host> [-- <command>]`: OpenSSH's `ssh` to a host of the cluster, a
-//! NixOS host the topology names; and `belmont proxy <host>`, the `ProxyCommand` its connection
-//! runs through. A darwin host is no host of the cluster and serves no exec.
+//! `belmont exec [<user>@]<host> [-- <command>]`: OpenSSH's `ssh` to a NixOS host, which
+//! the topology names; and `belmont proxy <host>`, the `ProxyCommand` its connection runs
+//! through. A darwin host serves no exec.
 //!
-//! `exec` opens the declaration, writes the client's configuration for every host of the cluster
+//! `exec` opens the declaration, writes the client's configuration for every NixOS host
 //! to `~/.ssh/belmont/<cluster>/`, each host's keys derived from the root seed, then replaces
 //! itself with the `ssh` of belmont's closure reading it. Plain `ssh` reads the same
 //! configuration through `Include ~/.ssh/belmont/*/config` in `~/.ssh/config`. `proxy` reads
@@ -47,7 +47,7 @@ impl FromStr for Target {
     }
 }
 
-/// Writes the client's configuration for every host of the cluster, then replaces this process
+/// Writes the client's configuration for every NixOS host, then replaces this process
 /// with `ssh` to the target, running `command` there, or the user's login shell when it is empty.
 /// Returns only the reason `ssh` failed to start.
 pub(crate) async fn run(
@@ -77,16 +77,16 @@ pub(crate) async fn run(
 }
 
 /// Joins this process's standard streams to a connection to `host`'s exec: the `ProxyCommand` of
-/// the configuration [`run`] writes, which names the hosts of the cluster alone. Reads the root
+/// the configuration [`run`] writes, which names the NixOS hosts alone. Reads the root
 /// seed and `cluster.lock`, which [`run`] wrote, and derives the host's id. Returns once either
 /// side has ended its stream, as the host does when its sshd exits, and closes the endpoint.
 pub(crate) async fn proxy(settings: &Settings, host: &Name) -> Result<()> {
     let root = settings.root()?;
     let (name, dir) = settings.cluster()?;
-    let pinned = lock::Lock::read(&dir)?.with_context(|| {
+    let pinned = declaration::Lock::read(&dir)?.with_context(|| {
         format!(
             "expected {}, found none; `belmont exec` writes it",
-            dir.join(lock::LOCK).display()
+            dir.join(declaration::LOCK).display()
         )
     })?;
     let cluster = root.child(&name);
@@ -109,23 +109,19 @@ fn threaded(mut input: impl io::Read + Send + 'static) -> io::Result<UnixStream>
     UnixStream::from_std(reader)
 }
 
-/// Returns the id of `host`, a host of the cluster `declaration` declares.
+/// Returns the id of `host`, a NixOS host `declaration` declares.
 ///
 /// # Errors
 ///
 /// The declaration declaring no such host, or declaring it a darwin host, which serves no exec.
-fn id(declaration: &lock::Declaration, host: &Name) -> Result<Id<Host>> {
+fn id(declaration: &declaration::Declaration, host: &Name) -> Result<Id<Host>> {
     declaration.host(host)?;
     declaration
         .topology()
         .hosts()
         .get(host)
         .copied()
-        .with_context(|| {
-            format!(
-                "host `{host}` is a darwin host, which is no host of the cluster and serves no exec"
-            )
-        })
+        .with_context(|| format!("host `{host}` is a darwin host, which serves no exec"))
 }
 
 /// Returns the directory of the cluster `name`'s client configuration: `~/.ssh/belmont/<name>`.

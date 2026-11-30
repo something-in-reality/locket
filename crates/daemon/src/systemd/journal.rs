@@ -18,7 +18,7 @@
 //! cluster reads why this host's journal has gone quiet; a restart while the cursor still fails
 //! to save appends it again.
 //! An entry longer than [`ENTRY`] is skipped and logged in its place. Forwarding logs nothing
-//! else per entry, and neither does the log's service per append, so the topic holds what belmont
+//! else per entry, and neither does the log's server per append, so the topic holds what belmont
 //! logs and nothing it causes itself.
 
 use std::collections::BTreeMap;

@@ -2,6 +2,11 @@
 # nix/exports.py fails on an export no other crate uses that this file lacks, and on an entry
 # another crate now uses.
 
+# declaration's integration test holds the cluster's id to the root seed; the tree walk is its own
+# doc example.
+declaration::Declaration::id
+declaration::directory
+
 # Members of identity's sealed traits, which identity alone implements and reads.
 identity::Level::NAME
 identity::Parent::Child
@@ -11,11 +16,6 @@ identity::Seed::generate
 # A key's raw bytes, as iroh's `PublicKey::as_bytes`; the daemon's builder test names a closure by
 # them.
 identity::Id::as_bytes
-
-# lock's integration test holds the cluster's id to the root seed; the tree walk is its own
-# doc example.
-lock::Declaration::id
-lock::directory
 
 # nix's fixtures for other crates' tests, behind the `test-utils` feature, and the daemon of a
 # test store.
