@@ -8,9 +8,11 @@
 #   crates/nix                           `nix`, `nix daemon --stdio` and `nix-env`: every program
 #                                        of nix's
 #   crates/exec/src/server/user.rs       `runuser`, and the program a request runs as its user
-#   bin/host/nixos/src/linux/switch.rs   `sync`, `switch-to-configuration`, `systemctl`
-#   bin/host/nixos/src/linux/converge.rs `systemd-run`, and `systemctl` for whether the switch runs
-#   bin/host/nixos/src/linux/journal.rs  `journalctl`
+#   bin/host/src/linux/switch.rs         `sync`, `switch-to-configuration`, `systemctl`
+#   bin/host/src/linux/converge.rs       `systemd-run`, and `systemctl` for whether the switch runs
+#   bin/host/src/linux/journal.rs        `journalctl`
+#   bin/host/src/darwin/switch.rs        `activate`, `launchctl`, and the host binary's own switch
+#   bin/host/src/darwin/ramdisk.rs       `hdiutil`, `newfs_hfs`, `mount`
 #
 # A test spawns the program it drives, and prepares a fixture with nix's own tools on a test
 # store.

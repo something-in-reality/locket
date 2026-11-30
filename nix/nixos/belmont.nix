@@ -57,7 +57,7 @@ in
   config = lib.mkIf cfg.enable {
     # The belmont the system carries, which a host that switches to the system reads from its
     # toplevel: it records the switch's trial at the version this belmont reads.
-    environment.etc."belmont/version".text = pkgs.belmont-nixos.version;
+    environment.etc."belmont/version".text = pkgs.belmont-host.version;
 
     systemd.services.belmont = {
       description = "belmont";
@@ -81,7 +81,7 @@ in
         LimitNOFILE = 524288;
         Type = "notify";
         ExecStart = lib.concatStringsSep " " [
-          "${pkgs.belmont-nixos}/bin/belmont-nixos serve"
+          "${pkgs.belmont-host}/bin/belmont-host serve"
           "--config ${toml.generate "belmont.toml" cfg.process}"
           "--secrets ${cfg.secrets}"
           "--sessions ${cfg.sessions}"

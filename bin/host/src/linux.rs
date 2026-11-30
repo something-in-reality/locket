@@ -7,7 +7,6 @@ mod builder;
 mod converge;
 mod install;
 mod journal;
-mod secrets;
 mod switch;
 mod trial;
 
@@ -36,6 +35,8 @@ use tracing_subscriber::prelude::*;
 
 use install::Installer;
 
+use crate::secrets;
+
 /// The host process's unit, `services.belmont`'s.
 const UNIT: &str = "belmont.service";
 
@@ -50,6 +51,16 @@ const BOOTED_SYSTEM: &str = "/run/booted-system";
 
 /// The system profile, which names the boot loader's default.
 const SYSTEM_PROFILE: &str = "/nix/var/nix/profiles/system";
+
+/// Creates `path` on `/run`, the tmpfs NixOS mounts, which holds it in memory.
+///
+/// # Errors
+///
+/// The directory failing to be created.
+pub(crate) fn memory_directory(path: &Path) -> Result<()> {
+    fs_err::create_dir_all(path)?;
+    Ok(())
+}
 
 /// The longest the nix daemon takes to accept a connection or answer a query.
 const DAEMON: Duration = Duration::from_mins(1);
