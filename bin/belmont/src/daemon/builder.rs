@@ -6,10 +6,9 @@
 //! `Deploys::unbuilt` names for this builder. For each host it installs the
 //! derivation's closure unless the store holds the system already, builds the derivation rooted
 //! at an out-link in the state directory, adds the system's closure to the blob store, and appends
-//! a `Deploy`. A failed build appends a `Deploy` holding the error once the platform's diagnostics
-//! have forwarded the build's log, or after [`FORWARDED`] without it, so on the log a failed
-//! build's output precedes its `Deploy` unless the forwarder is that far behind; on a platform
-//! that forwards no diagnostics, at once.
+//! a `Deploy`. A failed build appends a `Deploy` holding the error once the journal's forwarder
+//! has forwarded the build's log, or after [`FORWARDED`] without it, so on the log a failed
+//! build's output precedes its `Deploy` unless the forwarder is that far behind.
 //! So does a derivation's closure that fails to install from the providers that were reached,
 //! and a built system the blob store fails to take, and an out-link that fails to write. Any
 //! other failure, of the daemon's connection, of reaching a provider or of the log, fails the
@@ -49,8 +48,7 @@ const FORWARDED: Duration = Duration::from_secs(30);
 
 /// A builder: its host, its directory, the blob store its closures enter, its writer of `Deploy`,
 /// the temporary tag holding each host's newest closure until the store tags it, each `Deploy`
-/// the log is yet to take, and the journal time of the newest entry the forwarder has forwarded,
-/// on a platform that forwards its diagnostics.
+/// the log is yet to take, and the journal time of the newest entry the forwarder has forwarded.
 #[derive(Debug)]
 pub(crate) struct Builder {
     host: Id<Host>,
@@ -59,13 +57,13 @@ pub(crate) struct Builder {
     writer: Writer<Deploy>,
     tags: BTreeMap<Id<Host>, TempTag>,
     pending: BTreeMap<Id<Host>, Deploy>,
-    forwarded: Option<watch::Receiver<Timestamp>>,
+    forwarded: watch::Receiver<Timestamp>,
 }
 
 impl Builder {
     /// Returns the builder `host`, keeping its out-links below `state`, adding closures to `store`,
-    /// appending to `log`, and reading from `forwarded` how far the platform's diagnostics have
-    /// come, when it forwards them.
+    /// appending to `log`, and reading from `forwarded` how far the journal's forwarder has
+    /// come.
     ///
     /// # Errors
     ///
@@ -75,7 +73,7 @@ impl Builder {
         state: &Path,
         store: Store,
         log: &Log,
-        forwarded: Option<watch::Receiver<Timestamp>>,
+        forwarded: watch::Receiver<Timestamp>,
     ) -> Result<Builder> {
         let dir = state.join("builder");
         fs_err::create_dir_all(dir.join("systems"))?;
@@ -179,12 +177,9 @@ impl Builder {
                 Err(error) => {
                     let failed = Timestamp::now();
                     warn!(%host, %error, "building");
-                    if let Some(forwarded) = &mut self.forwarded {
-                        let forwarded = forwarded.wait_for(|forwarded| *forwarded >= failed);
-                        if tokio::time::timeout(FORWARDED, forwarded).await.is_err() {
-                            let yet = "the build's output is yet to be forwarded";
-                            warn!(%host, bound = ?FORWARDED, "{yet}");
-                        }
+                    let forwarded = self.forwarded.wait_for(|forwarded| *forwarded >= failed);
+                    if tokio::time::timeout(FORWARDED, forwarded).await.is_err() {
+                        warn!(%host, bound = ?FORWARDED, "the build's output is yet to be forwarded");
                     }
                     Err(error)
                 }
@@ -501,8 +496,9 @@ mod tests {
             Server::open(state.path().join("log"), |_: &EndpointId, _: &str| true).expect("a log");
         let builder_endpoint = endpoint(1, &MemoryLookup::new()).await;
         let log = server.client(&builder_endpoint);
+        let (_, forwarded) = watch::channel(Timestamp::MAX);
         let store = Store::memory(&builder_endpoint);
-        let task = Builder::new(builder, state.path(), store, &log, None).expect("a builder");
+        let task = Builder::new(builder, state.path(), store, &log, forwarded).expect("a builder");
         let systems = state.path().join("builder/systems");
         let linked = || -> BTreeSet<String> {
             let entries = fs_err::read_dir(&systems).expect("the out-links");
@@ -570,8 +566,10 @@ mod tests {
             author: builder.into(),
             payload,
         };
+        let (_, forwarded) = watch::channel(Timestamp::MAX);
         let store = Store::memory(&builder_endpoint);
-        let mut task = Builder::new(builder, state.path(), store, &log, None).expect("a builder");
+        let mut task =
+            Builder::new(builder, state.path(), store, &log, forwarded).expect("a builder");
         let mut deploys = log.fold(Deploys::insert).await.expect("the fold");
         assert_eq!(deploys.borrow().unbuilt(&declaration, builder).len(), 1);
 
@@ -644,7 +642,9 @@ mod tests {
         let log = server.client(&builder_endpoint);
         let store = Store::memory(&builder_endpoint);
         let installer = Installer::new(builder_endpoint, Some(store.clone()));
-        let mut task = Builder::new(builder, state.path(), store, &log, None).expect("a builder");
+        let (_, forwarded) = watch::channel(Timestamp::MAX);
+        let mut task =
+            Builder::new(builder, state.path(), store, &log, forwarded).expect("a builder");
         let deploys = log.fold(Deploys::insert).await.expect("the fold");
 
         let superseding = async {
@@ -792,7 +792,9 @@ mod tests {
         let log = server.client(&builder_endpoint);
         let store = Store::memory(&builder_endpoint);
         let installer = Installer::new(builder_endpoint, Some(store.clone()));
-        let mut task = Builder::new(builder, state.path(), store, &log, None).expect("a builder");
+        let (_, forwarded) = watch::channel(Timestamp::MAX);
+        let mut task =
+            Builder::new(builder, state.path(), store, &log, forwarded).expect("a builder");
         authorized.store(true, Ordering::SeqCst);
         let mut records = log
             .fold(Vec::<Record<Deploy>>::push)

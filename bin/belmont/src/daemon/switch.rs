@@ -36,7 +36,6 @@ use tokio::process::Command;
 use tracing::{info, warn};
 
 use super::{CURRENT_SYSTEM, SWITCH_UNIT, SYSTEM_PROFILE, UNIT};
-use crate::daemon::converge;
 use crate::daemon::trial::{self, POLL, Phase, Trial};
 
 /// The longest `systemd-run` takes to start the switch, and `systemctl` to answer whether it
@@ -189,8 +188,9 @@ impl Launcher {
     }
 }
 
-impl converge::Switch for Launcher {
-    fn new(state: PathBuf) -> Self {
+impl Launcher {
+    /// Returns the launcher of the switch whose trial the state directory `state` holds.
+    pub(crate) fn new(state: PathBuf) -> Self {
         Launcher {
             state,
             systemd_run: "systemd-run".into(),
@@ -205,7 +205,7 @@ impl converge::Switch for Launcher {
     /// # Errors
     ///
     /// `systemd-run` failing, and outlasting [`START`].
-    async fn start(&self, system: &System) -> Result<()> {
+    pub(crate) async fn start(&self, system: &System) -> Result<()> {
         let program = std::env::current_exe().context("locating this program")?;
         #[expect(
             clippy::disallowed_methods,
@@ -239,7 +239,7 @@ impl converge::Switch for Launcher {
     /// # Errors
     ///
     /// `systemctl` failing to run, and outlasting [`START`].
-    async fn running(&self) -> Result<bool> {
+    pub(crate) async fn running(&self) -> Result<bool> {
         #[expect(
             clippy::disallowed_methods,
             reason = "the host binary alone speaks to systemd, and asks it whether the switch runs"

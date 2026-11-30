@@ -1,10 +1,9 @@
 //! The host's secrets: each secret rekeyed for the host among its managed files, opened with the
-//! host's seed into a new directory held in memory, which one link then names, as agenix and
-//! sops-nix swap theirs. The platform holds the directories in memory
-//! (`platform::memory_directory`): a tmpfs on Linux, a RAM disk on macOS. Each opened secret sits
-//! at its destination below the directory, owned by the file's owner and group and readable by
-//! its owner alone; `lib.compose` links the destination to it through the link, so every
-//! destination names an opened secret while the process restarts and opens them again.
+//! host's seed into a new directory on `/run`, the tmpfs NixOS mounts, which one link then names,
+//! as agenix and sops-nix swap theirs. Each opened secret sits at its destination below the
+//! directory, owned by the file's owner and group and readable by its owner alone; `lib.compose`
+//! links the destination to it through the link, so every destination names an opened secret
+//! while the process restarts and opens them again.
 
 use std::fs::Permissions;
 use std::io::Write as _;
@@ -18,20 +17,19 @@ use protocol::process::{Content, File};
 /// The mode of an opened secret: read by its owner.
 const MODE: u32 = 0o400;
 
-/// The prefix of a generation's directory, which tells it apart from what the filesystem keeps
-/// beside it, as an HFS volume's `.fseventsd`.
+/// The prefix of a generation's directory, which tells it apart from the link beside it.
 const GENERATION: &str = ".tmp";
 
-/// Opens each secret among `files` with `seed` into a new directory below `<link>.d`, which the
-/// platform holds in memory, points `link` at it, and removes every other generation there.
+/// Opens each secret among `files` with `seed` into a new directory below `<link>.d`, in memory,
+/// points `link` at it, and removes every other generation there.
 ///
 /// # Errors
 ///
-/// A secret that fails to open, an owner or group the host lacks, the directory in memory failing
-/// to be held, and the directories or the link failing to write.
+/// A secret that fails to open, an owner or group the host lacks, and the directories or the link
+/// failing to write.
 pub(crate) fn open(files: &[File], seed: &Seed<Host>, link: &Path) -> Result<()> {
     let generations = link.with_extension("d");
-    crate::daemon::platform::memory_directory(&generations)?;
+    fs_err::create_dir_all(&generations)?;
     let directory = tempfile::Builder::new()
         .prefix(GENERATION)
         .permissions(Permissions::from_mode(0o755))

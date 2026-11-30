@@ -439,7 +439,6 @@ dependencies = [
  "exec",
  "fs-err",
  "futures-util",
- "hex",
  "identity",
  "iroh",
  "iroh-blobs",

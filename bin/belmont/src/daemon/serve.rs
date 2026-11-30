@@ -1,4 +1,4 @@
-//! [`serve`]: the host process's protocol handlers and tasks, on either platform.
+//! [`serve`]: the host process's protocol handlers and tasks.
 
 use std::convert::Infallible;
 use std::path::Path;
@@ -20,7 +20,7 @@ use tokio::task::JoinSet;
 use tracing::info;
 
 use crate::daemon::install::Installer;
-use crate::daemon::{blobs, builder, converge, platform, secrets};
+use crate::daemon::{blobs, builder, converge, secrets};
 
 /// The longest the nix daemon takes to accept a connection or answer a query.
 pub(crate) const DAEMON: Duration = Duration::from_mins(1);
@@ -57,13 +57,13 @@ pub(crate) async fn folded<S>(
 /// Runs the host until its service manager stops the process or a task fails or panics, then
 /// shuts the router down, which closes the blob store.
 ///
-/// The process reads its credential and its state directory from the platform, binds the host's
+/// The process reads its credential and its state directory from systemd, binds the host's
 /// endpoint on the relay its credential holds, or n0's, with its [`Admission`] as the hook,
 /// serves admission, exec, whose sshd reads the files it writes below `ssh` in the state directory,
 /// and the log and the blob store when its roles name them, on one router, opens its secrets below the link `secrets`, and
 /// tells its service manager it is ready. It then folds the `declaration`, `deploy` and `status`
-/// topics ([`fold`]), hands the declaration fold to its admission, and runs the platform's
-/// diagnostics and converge, on a host with a blob store the task that keeps its tags, and on a
+/// topics ([`fold`]), hands the declaration fold to its admission, and runs the journal's
+/// forwarder and converge, on a host with a blob store the task that keeps its tags, and on a
 /// builder the builder, each a task of one set.
 pub(crate) async fn serve(config: &Path, secrets: &Path) -> Result<()> {
     let process: Process = fs_err::read_to_string(config)?.parse().with_context(|| {
@@ -72,8 +72,8 @@ pub(crate) async fn serve(config: &Path, secrets: &Path) -> Result<()> {
             config.display()
         )
     })?;
-    let credential = platform::credential()?;
-    let state = platform::state()?;
+    let credential = super::credential()?;
+    let state = super::state()?;
     let host = credential.seed().id();
     let admission = Admission::new(credential.cluster());
 
@@ -119,7 +119,7 @@ pub(crate) async fn serve(config: &Path, secrets: &Path) -> Result<()> {
     let tasks = async {
         secrets::open(&process.files, credential.seed(), secrets)?;
         let hangups = signal(SignalKind::hangup()).context("handling SIGHUP")?;
-        platform::ready()?;
+        super::ready()?;
 
         let declarations = fold(&log, Declaration::newest).await?;
         admission.set_declarations(declarations.clone());
@@ -128,14 +128,14 @@ pub(crate) async fn serve(config: &Path, secrets: &Path) -> Result<()> {
         let installer = Installer::new(endpoint.clone(), store.clone());
 
         let mut tasks: JoinSet<Result<Infallible>> = JoinSet::new();
-        let forwarded = platform::diagnostics(&mut tasks, &log, &state, &declarations);
+        let forwarded = super::diagnostics(&mut tasks, &log, &state, &declarations);
         if let Some(server) = server {
             tasks.spawn(async move {
                 server.closed().await;
                 bail!("the log's store stopped writing after a failed commit")
             });
         }
-        let paths = platform::Paths::default();
+        let paths = super::Paths::default();
         let converge =
             converge::Converge::new(host, &log, installer.clone(), state.clone(), paths)?;
         tasks.spawn(converge.run(

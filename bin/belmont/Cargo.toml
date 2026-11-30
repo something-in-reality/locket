@@ -9,8 +9,6 @@ workspace = true
 
 [dependencies]
 anyhow.workspace = true
-# The daemon's waits after a failed reconcile.
-backon.workspace = true
 # The image a new machine boots, and the systems `apply` evaluates.
 build.workspace = true
 clap.workspace = true
@@ -21,12 +19,10 @@ closure.workspace = true
 exec.workspace = true
 fs-err.workspace = true
 futures-util.workspace = true
-hex.workspace = true
 identity.workspace = true
 iroh.workspace = true
 # The temporary tag that holds each closure `apply` or a builder adds until a store tags it.
 iroh-blobs.workspace = true
-jiff.workspace = true
 lock.workspace = true
 # The log, and its service on the log's host.
 log = { workspace = true, features = ["server"] }
@@ -37,8 +33,6 @@ object.workspace = true
 protocol.workspace = true
 # The provider changes `apply` makes, and the `provision` topic `read` prints.
 provision.workspace = true
-# The daemon's trial format.
-serde.workspace = true
 # The root command `build` prints for a darwin host, its words quoted for the shell.
 shlex.workspace = true
 # The out-link that roots an image while `build` stamps it; the daemon's opened secrets, trial
@@ -50,7 +44,13 @@ tracing-subscriber.workspace = true
 uzers.workspace = true
 zeroize.workspace = true
 
+# The daemon, which runs on Linux alone.
 [target.'cfg(target_os = "linux")'.dependencies]
+# The daemon's waits after a failed reconcile.
+backon.workspace = true
+jiff.workspace = true
+# The daemon's trial format.
+serde.workspace = true
 sd-notify.workspace = true
 # The journal's entries, as `journalctl --output=json` writes them.
 serde_json.workspace = true

@@ -4,13 +4,14 @@
 //! verbs share what they reach the cluster with, each built once: the [`Settings`] the command
 //! line or the environment names, through which every verb opens its declaration, and
 //! `cluster::Cluster`: the declaration, and this process's endpoint, which the cluster's key
-//! admits to each host, and through it the cluster's log. `belmont daemon` is the process a
-//! host's service manager runs, and the module [`daemon`] holds it.
+//! admits to each host, and through it the cluster's log. `belmont daemon`, on Linux alone,
+//! is the process systemd runs on a NixOS host, and the module `daemon` holds it.
 
 mod apply;
 mod build;
 mod cluster;
 mod columns;
+#[cfg(target_os = "linux")]
 mod daemon;
 mod exec;
 mod hosts;
@@ -49,7 +50,7 @@ use crate::settings::Settings;
        belmont secret <path>      seal a secret from standard input
        belmont seed new           create the root seed
        belmont daemon --config <path> --secrets <path>
-                                  a host's process, which its service manager runs",
+                                  a NixOS host's process, which systemd runs",
     help_template = "{about}\n\n{usage-heading} {usage}\n\nOptions:\n{options}"
 )]
 struct Arguments {
@@ -128,6 +129,7 @@ enum Command {
         #[command(subcommand)]
         command: Seed,
     },
+    #[cfg(target_os = "linux")]
     #[command(flatten)]
     Daemon(daemon::Command),
 }
@@ -148,8 +150,12 @@ enum Seed {
 async fn main() -> ExitCode {
     let arguments = Arguments::parse();
     // A verb's errors reach the terminal through `run`'s result, and `RUST_LOG` turns on the
-    // libraries' events; the daemon's events reach the platform's log through its own subscriber.
-    if !matches!(arguments.command, Some(Command::Daemon(_))) {
+    // libraries' events; the daemon's events reach the journal through its own subscriber.
+    #[cfg(target_os = "linux")]
+    let daemon = matches!(arguments.command, Some(Command::Daemon(_)));
+    #[cfg(not(target_os = "linux"))]
+    let daemon = false;
+    if !daemon {
         let filter = tracing_subscriber::EnvFilter::builder()
             .with_default_directive(tracing_subscriber::filter::LevelFilter::OFF.into())
             .from_env_lossy();
@@ -200,6 +206,7 @@ async fn run(arguments: Arguments) -> anyhow::Result<ExitCode> {
         Some(Command::Read { topic, follow }) => read::run(settings, topic, follow).await?,
         Some(Command::Secret { path }) => secret::run(settings, &path)?,
         Some(Command::Seed { command: Seed::New }) => seed::run(settings)?,
+        #[cfg(target_os = "linux")]
         Some(Command::Daemon(command)) => command.run().await?,
     }
     Ok(ExitCode::SUCCESS)
@@ -366,6 +373,7 @@ mod tests {
         assert!(parse(&["secret", "users/dyl/.netrc"]).is_err());
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn daemon_takes_its_paths() {
         let Some(Command::Daemon(daemon::Command::Daemon { config, secrets })) =
