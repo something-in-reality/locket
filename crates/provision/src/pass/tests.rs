@@ -231,7 +231,9 @@ async fn a_zone_is_brought_to_its_declaration() {
             .await;
         Mock::given(method("PUT"))
             .and(path("/cloudflare/zones/zone-1/bot_management"))
-            .and(body_json(json!({ "fight_mode": false })))
+            .and(body_json(
+                json!({ "fight_mode": false, "enable_js": false }),
+            ))
             .respond_with(answer(json!({ "fight_mode": false })))
             .expect(1)
             .mount(&server)
@@ -769,20 +771,151 @@ async fn a_domain_in_another_region_is_replaced_only_when_agreed() {
 
     let declined = MockServer::start().await;
     domains(&declined).await;
+    created(&declined, "mail.012.dev", "us-east-1", "d-3").await;
     let accounts = self::accounts(&declaration, &declined);
     let plan = accounts.plan().await;
     let (passed, lines) = pass(&accounts, &plan, false).await;
+    passed.expect("the pass");
+    assert_eq!(
+        lines,
+        ["resend/mail.012.dev/domain created region: us-east-1, status: verified"]
+    );
+}
+
+// Each account's changes are its own: a change that fails stops its account at its step, and an
+// account whose plan holds a failure makes no change; the other accounts' changes are made.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failure_stops_its_own_account_alone() {
+    let declaration = declaration(&[
+        DOMAINS[0],
+        DOMAINS[1],
+        (
+            "cloudflare",
+            "012.dev",
+            "settings = { no_such_setting = \"on\" }",
+            &[],
+        ),
+    ]);
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/resend/domains"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(json!({ "object": "list", "data": [] })),
+        )
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/resend/domains"))
+        .and(body_partial_json(json!({ "name": "012.dev" })))
+        .respond_with(ResponseTemplate::new(403).set_body_json(json!({
+            "statusCode": 403, "name": "restricted_api_key", "message": "restricted",
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    created(&server, "mail.012.dev", "us-east-1", "d-3").await;
+    Mock::given(method("GET"))
+        .and(path("/cloudflare/zones"))
+        .respond_with(answer(json!([{ "id": "zone-1", "name": "012.dev" }])))
+        .mount(&server)
+        .await;
+    for list in ["dns_records", "settings"] {
+        Mock::given(method("GET"))
+            .and(path(format!("/cloudflare/zones/zone-1/{list}")))
+            .respond_with(answer(json!([])))
+            .mount(&server)
+            .await;
+    }
+    let accounts = accounts(&declaration, &server);
+    let plan = accounts.plan().await;
+    let (passed, lines) = pass(&accounts, &plan, true).await;
     assert_eq!(
         passed.expect_err("stopped").to_string(),
-        "stopped at resend domain"
+        "stopped: cloudflare/012.dev before any change, as its plan holds a failure; \
+         resend/012.dev at resend domain"
     );
     assert_eq!(
         lines,
         [
-            "resend/012.dev/domain failed refused: its replacement deletes it; agree at a terminal \
-          or with --delete 'resend/012.dev/domain'"
+            "resend/012.dev/domain failed refused: 403: restricted",
+            "resend/mail.012.dev/domain created region: us-east-1, status: verified",
         ]
     );
+}
+
+// A field whose change destroys or discloses something is set only once agreed to; the other
+// fields that differ are set without asking.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_asked_field_is_set_only_when_agreed() {
+    let declaration = declaration(&[(
+        "github",
+        "012-dev",
+        "[repository]\nvisibility = \"private\"",
+        &[("website", "description = \"012.dev\"")],
+    )]);
+    for (agree, body) in [
+        (false, json!({ "description": "012.dev" })),
+        (true, json!({ "description": "012.dev" })),
+    ] {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/github/users/012-dev"))
+            .respond_with(ok(
+                json!({ "login": "012-dev", "id": 7, "type": "Organization" }),
+            ))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/github/orgs/012-dev"))
+            .respond_with(ok(json!({ "login": "012-dev", "id": 7 })))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/github/orgs/012-dev/members"))
+            .respond_with(ok(json!([])))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/github/orgs/012-dev/repos"))
+            .respond_with(ok(json!([{
+                "id": 21, "name": "website", "owner": { "login": "012-dev" },
+                "description": "old", "visibility": "public", "archived": false,
+            }])))
+            .mount(&server)
+            .await;
+        Mock::given(method("PATCH"))
+            .and(path("/github/repos/012-dev/website"))
+            .and(body_json(body))
+            .respond_with(ok(json!({ "id": 21 })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("PATCH"))
+            .and(path("/github/repos/012-dev/website"))
+            .and(body_json(json!({ "visibility": "private" })))
+            .respond_with(ok(json!({ "id": 21 })))
+            .expect(u64::from(agree))
+            .mount(&server)
+            .await;
+        let accounts = accounts(&declaration, &server);
+        let plan = accounts.plan().await;
+        let questions: Vec<String> = plan
+            .questions()
+            .map(|question| question.to_string())
+            .collect();
+        assert_eq!(questions, ["change github/012-dev/repository/website"]);
+        let (passed, lines) = pass(&accounts, &plan, agree).await;
+        passed.expect("the pass");
+        let set = if agree {
+            "description: 012.dev, visibility: private"
+        } else {
+            "description: 012.dev"
+        };
+        assert_eq!(
+            lines,
+            [format!("github/012-dev/repository/website updated {set}")]
+        );
+    }
 }
 
 // Two declarations of one object are refused: one record declared twice, or one record declared

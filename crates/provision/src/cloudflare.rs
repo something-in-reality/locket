@@ -30,17 +30,15 @@
 //! AAAA up to address notation, a setting's value as JSON, and a bot management field the zone's
 //! plan does not hold as agreeing. A record is changed by overwriting it whole, so its comment
 //! and tags are kept; a proxied record's TTL is 1. A setting is patched with its typed value and
-//! never deleted; bot management is written in part. A request is sent again, twice, on 408,
-//! 409, 429 and 5xx, after the response's `Retry-After`.
+//! never deleted; bot management is put whole, the held configuration with the declared fields
+//! laid over it. A request is sent again as [`http::again`] says.
 
 use std::collections::BTreeMap;
 use std::fmt;
 use std::net::Ipv6Addr;
-use std::time::Duration;
 
-use backon::{ExponentialBuilder, Retryable as _};
-use reqwest::header::{AUTHORIZATION, HeaderMap, RETRY_AFTER};
-use reqwest::{Method, StatusCode};
+use reqwest::Method;
+use reqwest::header::AUTHORIZATION;
 use secrecy::{ExposeSecret as _, SecretString};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
@@ -58,22 +56,14 @@ const API: &str = "https://api.cloudflare.com/client/v4/";
 /// The field a record holds its content in.
 pub(crate) const CONTENT: &str = "content";
 
+/// The field that says whether Cloudflare proxies a record's name.
+const PROXIED: &str = "proxied";
+
 /// The field a setting holds its value in.
 const VALUE: &str = "value";
 
 /// How many objects one page of a list holds.
 const PER_PAGE: u32 = 100;
-
-/// How a request is sent again: twice, after half a second doubled per attempt up to eight
-/// seconds, with jitter.
-const RETRY: ExponentialBuilder = ExponentialBuilder::new()
-    .with_min_delay(Duration::from_millis(500))
-    .with_max_delay(Duration::from_secs(8))
-    .with_max_times(2)
-    .with_jitter();
-
-/// The longest `Retry-After` a retry honours.
-const RETRY_AFTER_CEILING: Duration = Duration::from_secs(60);
 
 /// A Cloudflare resource, with the name the zone tells it from its siblings by.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, strum::IntoStaticStr)]
@@ -99,9 +89,13 @@ pub enum Kind {
 
 impl kind::Kind for Kind {
     /// Returns what the plan and the pass know of the kind. A setting and bot management exist
-    /// with their zone.
+    /// with their zone; a record's proxying is asked, as unproxying it discloses its origin's
+    /// address.
     fn info(&self) -> &'static Info {
-        const DNS_RECORD: Info = Info::new(Step::DnsRecord);
+        const DNS_RECORD: Info = Info {
+            asked: &[PROXIED],
+            ..Info::new(Step::DnsRecord)
+        };
         const SETTING: Info = Info {
             exists: Exists::WithParent,
             ..Info::new(Step::Setting)
@@ -282,7 +276,7 @@ impl Zone {
             }
             let optional = [
                 ("ttl", record.ttl.map(Json::from)),
-                ("proxied", record.proxied.map(Json::from)),
+                (PROXIED, record.proxied.map(Json::from)),
                 ("priority", record.priority.map(Json::from)),
             ];
             fields.extend(
@@ -490,34 +484,6 @@ fn object(fields: &Fields<Json>) -> Json {
     Json::Object(fields.clone().into_iter().collect())
 }
 
-/// Returns whether a response of `status` with `headers` is sent again: `x-should-retry` decides
-/// when present, otherwise 408, 409, 429 and every server error.
-fn should_retry(status: StatusCode, headers: &HeaderMap) -> bool {
-    match headers.get("x-should-retry").and_then(|v| v.to_str().ok()) {
-        Some("true") => true,
-        Some("false") => false,
-        _ => matches!(status.as_u16(), 408 | 409 | 429) || status.is_server_error(),
-    }
-}
-
-/// Returns the `Retry-After` seconds `headers` name, at most [`RETRY_AFTER_CEILING`].
-fn retry_after(headers: &HeaderMap) -> Option<Duration> {
-    headers
-        .get(RETRY_AFTER)
-        .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.trim().parse::<f64>().ok())
-        .filter(|seconds| seconds.is_finite() && *seconds >= 0.0)
-        .map(|seconds| Duration::from_secs_f64(seconds).min(RETRY_AFTER_CEILING))
-}
-
-/// A request's attempt that did not answer it: a response [`should_retry`] names, a lost
-/// connection, or a request that could not be made.
-enum Unanswered {
-    Again(reqwest::Response),
-    Lost(reqwest::Error),
-    Unsent(Failure),
-}
-
 /// Sets a proxied record's TTL to automatic, and refuses a proxied record whose declared TTL is
 /// another: Cloudflare controls a proxied record's TTL.
 fn automatic_when_proxied(body: &mut Json, fields: &Fields<Json>) -> Call<()> {
@@ -564,7 +530,8 @@ fn overwrite(current: Json, fields: &Fields<Json>) -> Call<Json> {
     Ok(body)
 }
 
-/// The fields of bot management's answer that the zone's plan assigns and a write does not take.
+/// The fields of bot management's answer that Cloudflare's reference names read-only, which a
+/// write does not take.
 const BOT_ASSIGNED: [&str; 2] = ["using_latest_model", "stale_zone_configuration"];
 
 impl Client {
@@ -608,10 +575,8 @@ impl Client {
         })
     }
 
-    /// Sends `method` to `path` with `body` and reads the answer's result as `T`, with the
-    /// answer's paging. A response `should_retry` names and a lost connection (but a POST's, which
-    /// may have been served) are sent again as [`RETRY`] says, after the response's
-    /// `Retry-After` when it names one.
+    /// Sends `method` to `path` with `body`, again as [`http::again`] says, and reads the
+    /// answer's result as `T`, with the answer's paging.
     async fn call<T: DeserializeOwned>(
         &self,
         method: Method,
@@ -619,38 +584,8 @@ impl Client {
         query: &[(&str, String)],
         body: Option<&Json>,
     ) -> Call<(T, ResultInfo)> {
-        let method = &method;
-        let send = move || async move {
-            let request = self
-                .request(method, path, query, body)
-                .map_err(Unanswered::Unsent)?;
-            match request.send().await {
-                Ok(response) if should_retry(response.status(), response.headers()) => {
-                    Err(Unanswered::Again(response))
-                }
-                Ok(response) => Ok(response),
-                Err(error) => Err(Unanswered::Lost(error)),
-            }
-        };
-        let sent = send
-            .retry(RETRY)
-            .when(|unanswered| match unanswered {
-                Unanswered::Again(_) => true,
-                Unanswered::Lost(_) => *method != Method::POST,
-                Unanswered::Unsent(_) => false,
-            })
-            .adjust(|unanswered, backoff| match unanswered {
-                Unanswered::Again(response) => {
-                    backoff.map(|backoff| retry_after(response.headers()).unwrap_or(backoff))
-                }
-                _ => backoff,
-            })
-            .await;
-        let sent = match sent {
-            Ok(response) | Err(Unanswered::Again(response)) => Ok(response),
-            Err(Unanswered::Lost(error)) => Err(error),
-            Err(Unanswered::Unsent(failure)) => return Err(failure),
-        };
+        let request = self.request(&method, path, query, body)?;
+        let sent = http::send(&method, request).await;
         let answer: Answer<T> = http::read(sent, message).await?;
         Ok((answer.result, answer.result_info.unwrap_or_default()))
     }
@@ -719,7 +654,7 @@ impl Client {
                     Fields::from([(String::from(CONTENT), Json::from(content.clone()))]);
                 let optional = [
                     ("ttl", record.ttl.map(Json::from)),
-                    ("proxied", record.proxied.map(Json::from)),
+                    (PROXIED, record.proxied.map(Json::from)),
                     ("priority", record.priority.map(Json::from)),
                 ];
                 fields.extend(
@@ -839,8 +774,9 @@ impl Provider for Client {
     }
 
     /// Sets `fields` of `kind`, held as `held`. A record is overwritten whole: read, `fields`
-    /// laid over it, written back. A setting is patched with its value, and bot management
-    /// written with `fields`, which it takes in part.
+    /// laid over it, written back. A setting is patched with its value. Bot management is put
+    /// whole, as its reference leaves open whether a field the body omits keeps its value: the
+    /// configuration held, `fields` laid over it, less the read-only fields.
     async fn update(&self, kind: &Kind, held: &Listed, fields: &Fields<Json>) -> Call<()> {
         let zone = self.zone_id().await?;
         let id = &held.id;
@@ -862,8 +798,10 @@ impl Provider for Client {
                     .await?;
             }
             Kind::BotManagement => {
-                let writable: Fields<Json> = fields
+                let writable: Fields<Json> = held
+                    .fields
                     .iter()
+                    .chain(fields)
                     .filter(|(field, _)| !BOT_ASSIGNED.contains(&field.as_str()))
                     .map(|(field, value)| (field.clone(), value.clone()))
                     .collect();
@@ -1402,6 +1340,8 @@ mod tests {
     }
 
     #[tokio::test]
+    // A conflict is sent again and a refusal is not; a create answered with a server error is
+    // not sent again, as it may have been made.
     async fn a_conflict_retries_and_a_refusal_does_not() {
         let server = MockServer::start().await;
         Mock::given(method("GET"))
@@ -1425,13 +1365,17 @@ mod tests {
         assert!(read(&client(&server), DEFAULT).await.is_err());
 
         let server = MockServer::start().await;
-        Mock::given(method("GET"))
-            .and(path("/zones"))
-            .respond_with(failure(500, 1, "no").insert_header("x-should-retry", "false"))
+        zone(&server).await;
+        Mock::given(method("POST"))
+            .and(path("/zones/z1/dns_records"))
+            .respond_with(failure(500, 1, "no").insert_header("retry-after", "0"))
             .expect(1)
             .mount(&server)
             .await;
-        assert!(read(&client(&server), DEFAULT).await.is_err());
+        let created = client(&server)
+            .create(&kind("A", "a.012.dev", Some("192.0.2.1")), &Fields::new())
+            .await;
+        assert!(matches!(created, Err(Failure::Unknown(_))), "{created:?}");
     }
 
     #[tokio::test]
@@ -1553,8 +1497,10 @@ mod tests {
         assert!(!agrees("ssl", json!("strict")));
     }
 
+    // Bot management is put whole: the held configuration, which keeps every field the
+    // declaration leaves out, with the declared fields over it, less the read-only fields.
     #[tokio::test]
-    async fn bot_management_is_put_and_a_plan_limited_field_is_no_drift() {
+    async fn bot_management_is_put_whole_and_a_plan_limited_field_is_no_drift() {
         let server = MockServer::start().await;
         zone(&server).await;
         Mock::given(method("GET"))
@@ -1579,7 +1525,10 @@ mod tests {
             .await;
         Mock::given(method("PUT"))
             .and(path("/zones/z1/bot_management"))
-            .and(body_json(json!({ "fight_mode": true })))
+            .and(body_json(json!({
+                "fight_mode": true, "enable_js": true,
+                "ai_agents": { "openai_agent": "block", "muse": "disabled" },
+            })))
             .respond_with(answer(json!({ "fight_mode": true })))
             .expect(1)
             .mount(&server)
@@ -1599,11 +1548,7 @@ mod tests {
         assert!(agrees("ai_agents", json!({ "openai_agent": "block" })));
         assert!(!agrees("fight_mode", json!(true)));
         client
-            .update(
-                &kind,
-                &listed("z1"),
-                &fields(json!({ "fight_mode": true, "using_latest_model": true })),
-            )
+            .update(&kind, bot, &fields(json!({ "fight_mode": true })))
             .await
             .expect("put");
     }

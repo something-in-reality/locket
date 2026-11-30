@@ -35,15 +35,21 @@ pub(crate) enum Step {
     /// Resend's domains.
     #[strum(to_string = "resend domain")]
     Domain,
-    /// Google Workspace's users, with their aliases.
+    /// Google Workspace's users.
     #[strum(to_string = "google-workspace user")]
     User,
+    /// Google Workspace's aliases of a user.
+    #[strum(to_string = "google-workspace alias")]
+    Alias,
     /// Google Workspace's send-as addresses of a user.
     #[strum(to_string = "google-workspace send_as")]
     SendAs,
-    /// Google Workspace's groups, with their members and settings.
+    /// Google Workspace's groups, with their settings.
     #[strum(to_string = "google-workspace group")]
     Group,
+    /// Google Workspace's members of a group.
+    #[strum(to_string = "google-workspace member")]
+    Member,
 }
 
 /// When the pass makes a change: in its kind's step, or in that step's deletion, which runs after
@@ -116,6 +122,8 @@ pub(crate) struct Info {
     pub(crate) exists: Exists,
     /// The fields only a new object takes.
     pub(crate) replaced_by: &'static [&'static str],
+    /// The fields whose change destroys or discloses something, set only once agreed to by name.
+    pub(crate) asked: &'static [&'static str],
     /// What a change does, as the plan prints it.
     pub(crate) effects: Effects,
 }
@@ -128,6 +136,7 @@ impl Info {
             step,
             exists: Exists::OnRequest(Removal::Delete),
             replaced_by: &[],
+            asked: &[],
             effects: Effects::PLAIN,
         }
     }
@@ -135,6 +144,11 @@ impl Info {
     /// Returns whether a change of `field` needs a new object.
     pub(crate) fn replaces(&self, field: &str) -> bool {
         self.replaced_by.contains(&field)
+    }
+
+    /// Returns whether a change of `field` destroys or discloses something.
+    pub(crate) fn asks(&self, field: &str) -> bool {
+        self.asked.contains(&field)
     }
 }
 

@@ -1,5 +1,5 @@
-//! `google_workspace`: a Google Workspace domain's users with their aliases, the users' send-as
-//! addresses, and the domain's groups with their members and settings.
+//! `google_workspace`: a Google Workspace domain's users, their aliases and send-as addresses,
+//! and the domain's groups with their settings and members.
 //!
 //! An account is a domain of a Workspace customer, `services/google-workspace/<domain>/`, which
 //! the customer holds before belmont reads it: a domain it does not hold fails the account's
@@ -16,9 +16,10 @@
 //! with the key; its service account credential has no subject. The APIs are called over
 //! belmont's `reqwest` client.
 //!
-//! Fields are Google's names, and a field the declaration leaves out is Google's. A user's
-//! aliases and a group's members are compared as sets of addresses in lower case; a group's
-//! settings by the settings declared. belmont never sets a known password or reads one: Google
+//! Fields are Google's names, and a field the declaration leaves out is Google's. Each alias of a
+//! user and each member of a group is a resource of its own, named by its address in lower case,
+//! so one held and not declared is undeclared like any other; a group's settings are compared by
+//! the settings declared. Names and addresses match in any case, as Google's do. belmont never sets a known password or reads one: Google
 //! takes a password with each new user, so a user belmont creates gets 192 random bits nobody
 //! holds and must change at its first sign-in, after an administrator resets it.
 //!
@@ -48,7 +49,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use backon::{ExponentialBuilder, Retryable as _};
 use data_encoding::BASE64URL_NOPAD;
 use google_cloud_auth::credentials::service_account;
 use google_cloud_auth::signer::Signer;
@@ -60,7 +60,7 @@ use serde_json::{Map, Value as Json, json};
 use tokio::sync::Mutex;
 
 use crate::http::{self, Call, Failure};
-use crate::kind::{self, Effects, Info, Step};
+use crate::kind::{self, Effects, Info, Kind as _, Step};
 use crate::plan::{Fields, Listed, fields};
 use crate::provider::Provider;
 use crate::resource::Kind as ResourceKind;
@@ -100,33 +100,31 @@ const MARGIN: Duration = Duration::from_secs(60);
 const USERS_PAGE: &str = "500";
 const GROUPS_PAGE: &str = "200";
 
-/// The retry of a 429 or a server error, and of a lost connection but a POST's.
-const RETRY: ExponentialBuilder = ExponentialBuilder::new()
-    .with_min_delay(Duration::from_millis(500))
-    .with_max_delay(Duration::from_secs(8))
-    .with_max_times(3)
-    .with_jitter();
-
-/// A user's fields: its given and family names, organisational unit and aliases.
+/// A user's fields: its given and family names and organisational unit.
 const GIVEN_NAME: &str = "givenName";
 const FAMILY_NAME: &str = "familyName";
 const ORG_UNIT: &str = "orgUnitPath";
-const ALIASES: &str = "aliases";
 
-/// A group's fields: its name, description, members and settings.
+/// A group's fields: its name, description and settings.
 const NAME: &str = "name";
 const DESCRIPTION: &str = "description";
-const MEMBERS: &str = "members";
 const GROUP_SETTINGS: &str = "settings";
 
 /// A Google Workspace resource of the account's domain, by the local part of its address.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, strum::IntoStaticStr)]
 #[strum(serialize_all = "snake_case")]
 pub enum Kind {
-    /// A user, with its aliases.
+    /// A user.
     User {
         /// The local part of the user's primary address.
         name: String,
+    },
+    /// An alias of a user: another address its mail arrives at.
+    Alias {
+        /// The local part of the user's primary address.
+        user: String,
+        /// The address, in lower case.
+        address: String,
     },
     /// A send-as address of a user.
     SendAs {
@@ -135,16 +133,23 @@ pub enum Kind {
         /// The address, in lower case.
         address: String,
     },
-    /// A group, with its members and settings.
+    /// A group, with its settings.
     Group {
         /// The local part of the group's address.
         name: String,
+    },
+    /// A member of a group.
+    Member {
+        /// The local part of the group's address.
+        group: String,
+        /// The member's address, in lower case.
+        address: String,
     },
 }
 
 impl kind::Kind for Kind {
     /// Returns what the plan and the pass know of the kind. A user's removal deletes its mailbox
-    /// and files.
+    /// and files; a group's settings say who may read and join it, so their change is asked.
     fn info(&self) -> &'static Info {
         const USER: Info = Info {
             effects: Effects {
@@ -155,27 +160,76 @@ impl kind::Kind for Kind {
             },
             ..Info::new(Step::User)
         };
+        const ALIAS: Info = Info {
+            effects: Effects {
+                remove: "deletes the alias; mail to it is refused",
+                ..Effects::PLAIN
+            },
+            ..Info::new(Step::Alias)
+        };
         const SEND_AS: Info = Info::new(Step::SendAs);
         const GROUP: Info = Info {
+            asked: &[GROUP_SETTINGS],
             effects: Effects {
                 remove: "deletes the group with its conversations",
                 ..Effects::PLAIN
             },
             ..Info::new(Step::Group)
         };
+        const MEMBER: Info = Info {
+            effects: Effects {
+                remove: "removes the member from the group",
+                ..Effects::PLAIN
+            },
+            ..Info::new(Step::Member)
+        };
         match self {
             Kind::User { .. } => &USER,
+            Kind::Alias { .. } => &ALIAS,
             Kind::SendAs { .. } => &SEND_AS,
             Kind::Group { .. } => &GROUP,
+            Kind::Member { .. } => &MEMBER,
         }
     }
 
-    /// Returns whether `held`, the value of `field` Google holds, agrees with `declared`: aliases
-    /// and members as sets of addresses in lower case, settings by each setting declared, and any
-    /// other value by equality.
+    /// Returns whether `self` names `listed`: their names agree in any case, as Google's do.
+    fn names(&self, listed: &Kind) -> bool {
+        let same = |a: &str, b: &str| a.eq_ignore_ascii_case(b);
+        match (self, listed) {
+            (Kind::User { name }, Kind::User { name: other })
+            | (Kind::Group { name }, Kind::Group { name: other }) => same(name, other),
+            (
+                Kind::Alias { user, address },
+                Kind::Alias {
+                    user: other,
+                    address: held,
+                },
+            )
+            | (
+                Kind::SendAs { user, address },
+                Kind::SendAs {
+                    user: other,
+                    address: held,
+                },
+            )
+            | (
+                Kind::Member {
+                    group: user,
+                    address,
+                },
+                Kind::Member {
+                    group: other,
+                    address: held,
+                },
+            ) => same(user, other) && same(address, held),
+            _ => false,
+        }
+    }
+
+    /// Returns whether `held`, the value of `field` Google holds, agrees with `declared`: settings
+    /// by each setting declared, and any other value by equality.
     fn agrees(&self, field: &str, held: Option<&Json>, declared: &Json) -> bool {
         match (field, held) {
-            (ALIASES | MEMBERS, Some(held)) => addresses(Some(held)) == addresses(Some(declared)),
             (GROUP_SETTINGS, Some(Json::Object(held))) => {
                 declared.as_object().is_some_and(|declared| {
                     declared
@@ -189,12 +243,15 @@ impl kind::Kind for Kind {
 }
 
 impl fmt::Display for Kind {
-    /// Writes `user/<name>`, `send_as/<user>/<address>` or `group/<name>`.
+    /// Writes `user/<name>`, `alias/<user>/<address>`, `send_as/<user>/<address>`,
+    /// `group/<name>` or `member/<group>/<address>`.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Kind::User { name } => write!(f, "user/{name}"),
+            Kind::Alias { user, address } => write!(f, "alias/{user}/{address}"),
             Kind::SendAs { user, address } => write!(f, "send_as/{user}/{address}"),
             Kind::Group { name } => write!(f, "group/{name}"),
+            Kind::Member { group, address } => write!(f, "member/{group}/{address}"),
         }
     }
 }
@@ -230,8 +287,9 @@ pub(crate) struct User {
     family_name: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     org_unit_path: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    aliases: Option<BTreeSet<String>>,
+    /// The aliases, each a resource of its own.
+    #[serde(default, skip_serializing)]
+    aliases: BTreeSet<String>,
     /// The send-as addresses, by address.
     #[serde(rename = "send-as", default, skip_serializing)]
     send_as: BTreeMap<String, SendAs>,
@@ -258,8 +316,9 @@ pub(crate) struct Group {
     name: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     description: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    members: Option<BTreeSet<String>>,
+    /// The members' addresses, each a resource of its own.
+    #[serde(default, skip_serializing)]
+    members: BTreeSet<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     settings: Option<BTreeMap<String, String>>,
 }
@@ -278,6 +337,13 @@ impl Domain {
             match thing {
                 Thing::User(user) => {
                     resources.push((Kind::User { name: name.clone() }, fields(user)));
+                    resources.extend(user.aliases.iter().map(|address| {
+                        let kind = Kind::Alias {
+                            user: name.clone(),
+                            address: address.to_lowercase(),
+                        };
+                        (kind, Fields::new())
+                    }));
                     resources.extend(user.send_as.iter().map(|(address, send_as)| {
                         let kind = Kind::SendAs {
                             user: name.clone(),
@@ -288,28 +354,18 @@ impl Domain {
                 }
                 Thing::Group(group) => {
                     resources.push((Kind::Group { name: name.clone() }, fields(group)));
+                    resources.extend(group.members.iter().map(|address| {
+                        let kind = Kind::Member {
+                            group: name.clone(),
+                            address: address.to_lowercase(),
+                        };
+                        (kind, Fields::new())
+                    }));
                 }
             }
         }
         resources
     }
-}
-
-/// Returns the addresses of `value`, an array of strings, in lower case.
-fn addresses(value: Option<&Json>) -> BTreeSet<String> {
-    value
-        .and_then(Json::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(Json::as_str)
-        .map(str::to_lowercase)
-        .collect()
-}
-
-/// Returns `addresses` in lower case, in order, as an array.
-fn sorted(addresses: impl IntoIterator<Item = String>) -> Json {
-    let set: BTreeSet<String> = addresses.into_iter().map(|a| a.to_lowercase()).collect();
-    Json::from(set.into_iter().collect::<Vec<_>>())
 }
 
 /// Returns the members of `fields` that `names` names, as an object.
@@ -395,12 +451,20 @@ struct GoogleName {
 
 impl GoogleUser {
     /// Returns the user's fields as the plan holds them.
-    fn fields(self) -> Fields<Json> {
+    fn fields(&self) -> Fields<Json> {
         Fields::from([
-            (String::from(GIVEN_NAME), Json::from(self.name.given_name)),
-            (String::from(FAMILY_NAME), Json::from(self.name.family_name)),
-            (String::from(ORG_UNIT), Json::from(self.org_unit_path)),
-            (String::from(ALIASES), sorted(self.aliases)),
+            (
+                String::from(GIVEN_NAME),
+                Json::from(self.name.given_name.as_str()),
+            ),
+            (
+                String::from(FAMILY_NAME),
+                Json::from(self.name.family_name.as_str()),
+            ),
+            (
+                String::from(ORG_UNIT),
+                Json::from(self.org_unit_path.as_str()),
+            ),
         ])
     }
 }
@@ -457,12 +521,6 @@ impl GoogleSendAs {
         ]);
         listed(kind, self.send_as_email, fields)
     }
-}
-
-/// The id of what a create made.
-#[derive(Debug, Deserialize)]
-struct Created {
-    id: String,
 }
 
 /// Returns every scope the admin console delegates to the service account, joined by commas as
@@ -526,12 +584,6 @@ impl Route {
 struct Token {
     authorization: HeaderValue,
     until: Instant,
-}
-
-/// A request's attempt that did not answer it: a 429 or a server error, or a lost connection.
-enum Unanswered {
-    Again(reqwest::Response),
-    Lost(reqwest::Error),
 }
 
 /// One account's client: the domain, the administrator, the key's signer with its client id, and
@@ -703,9 +755,8 @@ impl Client {
         })
     }
 
-    /// Sends `method` to `url` with `query` and `body` under `authorization`, and reads the
-    /// answer as `T`. A 429, a server error and a lost connection (but a POST's, which may have
-    /// been served) are sent again as [`RETRY`] says.
+    /// Sends `method` to `url` with `query` and `body` under `authorization`, again as
+    /// [`http::again`] says, and reads the answer as `T`.
     async fn call<T: DeserializeOwned>(
         &self,
         method: &Method,
@@ -714,38 +765,16 @@ impl Client {
         body: Option<&Json>,
         authorization: &HeaderValue,
     ) -> Call<T> {
-        let send = move || async move {
-            let request = self
-                .http
-                .request(method.clone(), url)
-                .query(query)
-                .header(AUTHORIZATION, authorization.clone());
-            let request = match body {
-                Some(body) => request.json(body),
-                None => request,
-            };
-            match request.send().await {
-                Ok(response)
-                    if response.status().as_u16() == 429 || response.status().is_server_error() =>
-                {
-                    Err(Unanswered::Again(response))
-                }
-                Ok(response) => Ok(response),
-                Err(error) => Err(Unanswered::Lost(error)),
-            }
+        let request = self
+            .http
+            .request(method.clone(), url)
+            .query(query)
+            .header(AUTHORIZATION, authorization.clone());
+        let request = match body {
+            Some(body) => request.json(body),
+            None => request,
         };
-        let sent = send
-            .retry(RETRY)
-            .when(|unanswered| match unanswered {
-                Unanswered::Again(_) => true,
-                Unanswered::Lost(_) => *method != Method::POST,
-            })
-            .await;
-        let sent = match sent {
-            Ok(response) | Err(Unanswered::Again(response)) => Ok(response),
-            Err(Unanswered::Lost(error)) => Err(error),
-        };
-        http::read(sent, message).await
+        http::read(http::send(method, request).await, message).await
     }
 
     /// Returns every item of the list at `url` with `query`, page by page.
@@ -774,49 +803,8 @@ impl Client {
         }
     }
 
-    /// Makes the collection at `url` hold the addresses `declared`, from `held`: adds each it
-    /// lacks as `{ <field>: <address> }` and deletes each it holds beyond them.
-    async fn set(
-        &self,
-        authorization: &HeaderValue,
-        url: &str,
-        field: &str,
-        declared: &BTreeSet<String>,
-        held: &BTreeSet<String>,
-    ) -> Call<()> {
-        for address in declared.difference(held) {
-            let body = Json::Object(Map::from_iter([(
-                field.to_owned(),
-                Json::from(address.as_str()),
-            )]));
-            let _: Json = self
-                .call(&Method::POST, url, &[], Some(&body), authorization)
-                .await?;
-        }
-        for address in held.difference(declared) {
-            let url = format!("{url}/{address}");
-            let _: Json = self
-                .call(&Method::DELETE, &url, &[], None, authorization)
-                .await?;
-        }
-        Ok(())
-    }
-
-    /// Sets the members and the settings of the group `name`, held as `id` with the members
-    /// `held`, where `fields` declares them.
-    async fn group(
-        &self,
-        admin: &HeaderValue,
-        name: &str,
-        id: &str,
-        fields: &Fields<Json>,
-        held: &BTreeSet<String>,
-    ) -> Call<()> {
-        if let Some(members) = fields.get(MEMBERS) {
-            let url = format!("{}groups/{id}/members", self.route.directory);
-            let declared = addresses(Some(members));
-            self.set(admin, &url, "email", &declared, held).await?;
-        }
+    /// Sets the settings of the group `name` where `fields` declares them.
+    async fn settings(&self, admin: &HeaderValue, name: &str, fields: &Fields<Json>) -> Call<()> {
         if let Some(settings) = fields.get(GROUP_SETTINGS) {
             let url = format!("{}{}", self.route.settings, self.address(name));
             let _: Json = self
@@ -846,35 +834,41 @@ impl Client {
             .collect())
     }
 
-    /// Returns the group's fields as the plan holds them: its name and description, and with
-    /// `whole` its members and settings.
-    async fn group_fields(
+    /// Lists the group `name`, held as `group`: its name and description, and with `whole` its
+    /// settings and each of its members.
+    async fn group(
         &self,
         admin: &HeaderValue,
-        group: &GoogleGroup,
+        name: String,
+        group: GoogleGroup,
         whole: bool,
-    ) -> Call<Fields<Json>> {
+    ) -> Call<Vec<Listed>> {
         let mut fields = Fields::from([
-            (String::from(NAME), Json::from(group.name.as_str())),
-            (
-                String::from(DESCRIPTION),
-                Json::from(group.description.as_str()),
-            ),
+            (String::from(NAME), Json::from(group.name)),
+            (String::from(DESCRIPTION), Json::from(group.description)),
         ]);
+        let mut held = Vec::new();
         if whole {
             let url = format!("{}groups/{}/members", self.route.directory, group.id);
             let members: Vec<GoogleMember> = self
                 .list(&url, &[("maxResults", GROUPS_PAGE)], admin)
                 .await?;
-            let members = sorted(members.into_iter().filter_map(|member| member.email));
-            fields.insert(String::from(MEMBERS), members);
+            held.extend(members.into_iter().filter_map(|member| {
+                let address = member.email?.to_lowercase();
+                let kind = Kind::Member {
+                    group: name.clone(),
+                    address: address.clone(),
+                };
+                Some(listed(kind, address, Fields::new()))
+            }));
             let url = format!("{}{}", self.route.settings, group.email);
             let settings: Json = self
                 .call(&Method::GET, &url, &[("alt", "json")], None, admin)
                 .await?;
             fields.insert(String::from(GROUP_SETTINGS), settings);
         }
-        Ok(fields)
+        held.push(listed(Kind::Group { name }, group.id, fields));
+        Ok(held)
     }
 }
 
@@ -888,11 +882,12 @@ impl Provider for Client {
         }
     }
 
-    /// Lists the domain's users and groups, the send-as addresses of each listed user `scope`
-    /// names one of, and the members and settings of each group `scope` names.
+    /// Lists the domain's users and groups; the aliases and the send-as addresses of each user
+    /// `scope` names, and the settings and members of each group `scope` names.
     async fn read(&self, scope: &[&Kind]) -> Call<Vec<Listed>> {
         let admin = self.admin().await?;
         let domain = self.domain.as_str();
+        let named = |kind: &Kind| scope.iter().any(|declared| declared.names(kind));
         let mut held = Vec::new();
         let url = format!("{}users", self.route.directory);
         let query = [
@@ -905,14 +900,24 @@ impl Provider for Client {
             let Some(name) = self.local(&user.primary_email) else {
                 continue;
             };
-            let sends = scope
-                .iter()
-                .any(|kind| matches!(kind, Kind::SendAs { user: owner, .. } if *owner == name));
+            let kind = Kind::User { name: name.clone() };
+            if named(&kind) {
+                held.extend(user.aliases.iter().map(|alias| {
+                    let address = alias.to_lowercase();
+                    let kind = Kind::Alias {
+                        user: name.clone(),
+                        address: address.clone(),
+                    };
+                    listed(kind, address, Fields::new())
+                }));
+            }
+            let sends = scope.iter().any(
+                |kind| matches!(kind, Kind::SendAs { user: owner, .. } if owner.eq_ignore_ascii_case(&name)),
+            );
             if sends {
                 held.extend(self.send_as(&name).await?);
             }
-            let id = user.id.clone();
-            held.push(listed(Kind::User { name }, id, user.fields()));
+            held.push(listed(kind, user.id.clone(), user.fields()));
         }
         let url = format!("{}groups", self.route.directory);
         let query = [("domain", domain), ("maxResults", GROUPS_PAGE)];
@@ -921,38 +926,38 @@ impl Provider for Client {
             let Some(name) = self.local(&group.email) else {
                 continue;
             };
-            let kind = Kind::Group { name };
-            let fields = self
-                .group_fields(&admin, &group, scope.contains(&&kind))
-                .await?;
-            held.push(listed(kind, group.id, fields));
+            let whole = named(&Kind::Group { name: name.clone() });
+            held.extend(self.group(&admin, name, group, whole).await?);
         }
         Ok(held)
     }
 
     /// Creates `kind` with `fields`. A user takes a random password it must change at its first
-    /// sign-in; its aliases, and a group's members and settings, follow the create, and one
-    /// Google refuses fails the create, which the next plan holds as an update.
+    /// sign-in; a group's settings follow its create, and settings Google refuses fail the
+    /// create, which the next plan holds as an update.
     async fn create(&self, kind: &Kind, fields: &Fields<Json>) -> Call<()> {
         match kind {
             Kind::User { name } => {
                 let admin = self.admin().await?;
-                let address = self.address(name);
                 let mut body = user_body(fields);
-                body.insert(String::from("primaryEmail"), Json::from(address.as_str()));
+                body.insert(String::from("primaryEmail"), Json::from(self.address(name)));
                 body.insert(String::from("password"), Json::from(password()?));
                 body.insert(String::from("changePasswordAtNextLogin"), Json::from(true));
                 let url = format!("{}users", self.route.directory);
-                let created: Created = self
+                let _: Json = self
                     .call(&Method::POST, &url, &[], Some(&Json::Object(body)), &admin)
                     .await?;
-                let url = format!("{}users/{}/aliases", self.route.directory, created.id);
-                let aliases = addresses(fields.get(ALIASES));
-                self.set(&admin, &url, "alias", &aliases, &BTreeSet::new())
-                    .await
-                    .map_err(|failure| {
-                        failure.context(&format!("{address} is created; its aliases"))
-                    })
+            }
+            Kind::Alias { user, address } => {
+                let url = format!(
+                    "{}users/{}/aliases",
+                    self.route.directory,
+                    self.address(user)
+                );
+                let body = json!({ "alias": address });
+                let _: Json = self
+                    .call(&Method::POST, &url, &[], Some(&body), &self.admin().await?)
+                    .await?;
             }
             Kind::SendAs { user, address } => {
                 let authorization = self.token(&self.address(user), GMAIL_SCOPES).await?;
@@ -967,7 +972,6 @@ impl Provider for Client {
                         &authorization,
                     )
                     .await?;
-                Ok(())
             }
             Kind::Group { name } => {
                 let admin = self.admin().await?;
@@ -975,39 +979,43 @@ impl Provider for Client {
                 let mut body = pick(fields, &[NAME, DESCRIPTION]);
                 body.insert(String::from("email"), Json::from(address.as_str()));
                 let url = format!("{}groups", self.route.directory);
-                let created: Created = self
+                let _: Json = self
                     .call(&Method::POST, &url, &[], Some(&Json::Object(body)), &admin)
                     .await?;
-                self.group(&admin, name, &created.id, fields, &BTreeSet::new())
+                self.settings(&admin, name, fields)
                     .await
                     .map_err(|failure| {
-                        failure.context(&format!("{address} is created; its members and settings"))
-                    })
+                        failure.context(&format!("{address} is created; its settings"))
+                    })?;
+            }
+            Kind::Member { group, address } => {
+                let url = format!(
+                    "{}groups/{}/members",
+                    self.route.directory,
+                    self.address(group)
+                );
+                let body = json!({ "email": address });
+                let _: Json = self
+                    .call(&Method::POST, &url, &[], Some(&body), &self.admin().await?)
+                    .await?;
             }
         }
+        Ok(())
     }
 
-    /// Sets `fields` of `kind`, held as `held`: a user's names and unit, then its aliases as a
-    /// set against those held; a send-as address's fields; a group's name and description, then
-    /// its members as a set against those held, and its declared settings.
+    /// Sets `fields` of `kind`, held as `held`: a user's names and unit; a send-as address's
+    /// fields; a group's name and description, and its declared settings. An alias and a member
+    /// hold no field.
     async fn update(&self, kind: &Kind, held: &Listed, fields: &Fields<Json>) -> Call<()> {
         let id = &held.id;
-        let held = |field: &str| addresses(held.fields.get(field));
         match kind {
             Kind::User { .. } => {
-                let admin = self.admin().await?;
                 let body = user_body(fields);
                 if !body.is_empty() {
                     let url = format!("{}users/{id}", self.route.directory);
                     let body = Json::Object(body);
                     let _: Json = self
-                        .call(&Method::PATCH, &url, &[], Some(&body), &admin)
-                        .await?;
-                }
-                if let Some(aliases) = fields.get(ALIASES) {
-                    let url = format!("{}users/{id}/aliases", self.route.directory);
-                    let declared = addresses(Some(aliases));
-                    self.set(&admin, &url, "alias", &declared, &held(ALIASES))
+                        .call(&Method::PATCH, &url, &[], Some(&body), &self.admin().await?)
                         .await?;
                 }
             }
@@ -1029,26 +1037,31 @@ impl Provider for Client {
                         .call(&Method::PATCH, &url, &[], Some(&body), &admin)
                         .await?;
                 }
-                self.group(&admin, name, id, fields, &held(MEMBERS)).await?;
+                self.settings(&admin, name, fields).await?;
             }
+            Kind::Alias { .. } | Kind::Member { .. } => {}
         }
         Ok(())
     }
 
-    /// Deletes `kind`, held as `id`: a user with its mailbox, a send-as address, or a group.
+    /// Deletes `kind`, held as `id`: a user with its mailbox, an alias, a send-as address, a
+    /// group, or a member of a group.
     async fn delete(&self, kind: &Kind, id: &str) -> Call<()> {
+        let directory = &self.route.directory;
         let (authorization, url) = match kind {
-            Kind::User { .. } => (
+            Kind::User { .. } => (self.admin().await?, format!("{directory}users/{id}")),
+            Kind::Alias { user, .. } => (
                 self.admin().await?,
-                format!("{}users/{id}", self.route.directory),
+                format!("{directory}users/{}/aliases/{id}", self.address(user)),
             ),
             Kind::SendAs { user, .. } => (
                 self.token(&self.address(user), GMAIL_SCOPES).await?,
                 format!("{}/{id}", self.route.send_as),
             ),
-            Kind::Group { .. } => (
+            Kind::Group { .. } => (self.admin().await?, format!("{directory}groups/{id}")),
+            Kind::Member { group, .. } => (
                 self.admin().await?,
-                format!("{}groups/{id}", self.route.directory),
+                format!("{directory}groups/{}/members/{id}", self.address(group)),
             ),
         };
         let _: Json = self
@@ -1157,9 +1170,11 @@ mod tests {
         assert_eq!(
             lines,
             [
-                r#"user/someone {"aliases":["Hello@012.dev"],"givenName":"Some"}"#,
+                r#"user/someone {"givenName":"Some"}"#,
+                r#"alias/someone/hello@012.dev {}"#,
                 r#"send_as/someone/hello@012.dev {"treatAsAlias":true}"#,
-                r#"group/team {"members":["someone@012.dev"],"name":"Team","settings":{"whoCanJoin":"INVITED_CAN_JOIN"}}"#,
+                r#"group/team {"name":"Team","settings":{"whoCanJoin":"INVITED_CAN_JOIN"}}"#,
+                r#"member/team/someone@012.dev {}"#,
             ]
         );
         assert!(toml::from_str::<Thing>("[user]\npassword = \"x\"").is_err());
@@ -1167,18 +1182,22 @@ mod tests {
         assert!(toml::from_str::<Domain>("admin = \"a@012.dev\"\ncustomer = \"x\"").is_err());
     }
 
+    // Names and addresses match in any case; settings agree by those declared.
     #[test]
-    fn addresses_agree_as_sets_and_settings_by_those_declared() {
-        let user = Kind::User {
-            name: String::from("someone"),
+    fn names_match_in_any_case_and_settings_by_those_declared() {
+        let user = |name: &str| Kind::User {
+            name: String::from(name),
         };
+        let alias = |address: &str| Kind::Alias {
+            user: String::from("someone"),
+            address: String::from(address),
+        };
+        assert!(user("Someone").names(&user("someone")));
+        assert!(alias("Hello@012.dev").names(&alias("hello@012.dev")));
+        assert!(!alias("hi@012.dev").names(&alias("hello@012.dev")));
         let group = Kind::Group {
             name: String::from("team"),
         };
-        let held = json!(["b@012.dev", "a@012.dev"]);
-        assert!(user.agrees("aliases", Some(&held), &json!(["A@012.dev", "b@012.dev"])));
-        assert!(!user.agrees("aliases", Some(&held), &json!(["a@012.dev"])));
-        assert!(group.agrees("members", Some(&held), &json!(["a@012.dev", "b@012.dev"])));
         let settings = json!({ "whoCanJoin": "INVITED_CAN_JOIN", "isArchived": "false" });
         assert!(group.agrees(
             "settings",
@@ -1190,7 +1209,8 @@ mod tests {
             Some(&settings),
             &json!({ "isArchived": "true" })
         ));
-        assert!(user.agrees("givenName", Some(&json!("Some")), &json!("Some")));
+        assert!(group.info().asks("settings"));
+        assert!(user("someone").agrees("givenName", Some(&json!("Some")), &json!("Some")));
     }
 
     #[test]
@@ -1202,8 +1222,9 @@ mod tests {
         assert!(user.info().replaced_by.is_empty());
     }
 
-    // The read lists the domain's users and groups as the administrator, a scoped user's send-as
-    // addresses as that user, and a scoped group's members and settings.
+    // The read lists the domain's users and groups as the administrator, a scoped user's aliases,
+    // its send-as addresses as that user, and a scoped group's members and settings; a user or
+    // group out of scope is listed alone.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_domain_is_read_with_its_scoped_send_as_members_and_settings() {
         let server = MockServer::start().await;
@@ -1271,8 +1292,11 @@ mod tests {
         let team = Kind::Group {
             name: String::from("team"),
         };
+        let someone = Kind::User {
+            name: String::from("Someone"),
+        };
         let listed = client(&server)
-            .read(&[&send_as, &team])
+            .read(&[&someone, &send_as, &team])
             .await
             .expect("a read");
         let held: BTreeMap<String, Json> = listed
@@ -1289,7 +1313,7 @@ mod tests {
             )
             .collect();
         let line = |kind: Kind, id: &str| format!("{:?} {id}", crate::Kind::GoogleWorkspace(kind));
-        assert_eq!(held.len(), 5);
+        assert_eq!(held.len(), 7);
         assert_eq!(
             held[&line(send_as.clone(), "hello@012.dev")],
             json!({ "displayName": "012", "replyToAddress": "", "treatAsAlias": true })
@@ -1301,12 +1325,21 @@ mod tests {
                 },
                 "1"
             )],
-            json!({ "givenName": "Some", "familyName": "One", "orgUnitPath": "/",
-                    "aliases": ["hello@012.dev"] })
+            json!({ "givenName": "Some", "familyName": "One", "orgUnitPath": "/" })
         );
+        let alias = Kind::Alias {
+            user: String::from("someone"),
+            address: String::from("hello@012.dev"),
+        };
+        assert_eq!(held[&line(alias, "hello@012.dev")], json!({}));
+        let member = Kind::Member {
+            group: String::from("team"),
+            address: String::from("someone@012.dev"),
+        };
+        assert_eq!(held[&line(member, "someone@012.dev")], json!({}));
         assert_eq!(
-            held[&line(team, "g1")]["members"],
-            json!(["someone@012.dev"])
+            held[&line(team, "g1")]["settings"]["whoCanJoin"],
+            json!("INVITED_CAN_JOIN")
         );
         assert_eq!(
             held[&line(
@@ -1328,9 +1361,10 @@ mod tests {
         assert_eq!(grants, 2);
     }
 
-    // A created user takes a random password it changes at its first sign-in, then its aliases.
+    // A created user takes a random password it changes at its first sign-in; an alias and a
+    // member are each created and deleted by their address.
     #[tokio::test(flavor = "multi_thread")]
-    async fn a_user_is_created_with_a_random_password_then_its_aliases() {
+    async fn a_user_is_created_with_a_random_password_and_an_alias_and_a_member_alone() {
         let server = MockServer::start().await;
         tokens(&server).await;
         Mock::given(method("POST"))
@@ -1345,21 +1379,38 @@ mod tests {
             .mount(&server)
             .await;
         Mock::given(method("POST"))
-            .and(path("/admin/directory/v1/users/1/aliases"))
+            .and(path("/admin/directory/v1/users/someone@012.dev/aliases"))
+            .and(body_partial_json(json!({ "alias": "hello@012.dev" })))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "alias": "x" })))
-            .expect(2)
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("DELETE"))
+            .and(path(
+                "/admin/directory/v1/groups/team@012.dev/members/a@012.dev",
+            ))
+            .respond_with(ResponseTemplate::new(204))
+            .expect(1)
             .mount(&server)
             .await;
         let client = client(&server);
         let kind = Kind::User {
             name: String::from("someone"),
         };
-        let fields = given(json!({
-            "givenName": "Some", "familyName": "One", "aliases": ["hello@012.dev"],
-        }));
+        let fields = given(json!({ "givenName": "Some", "familyName": "One" }));
         for _ in 0..2 {
             assert_eq!(client.create(&kind, &fields).await, Ok(()));
         }
+        let alias = Kind::Alias {
+            user: String::from("someone"),
+            address: String::from("hello@012.dev"),
+        };
+        assert_eq!(client.create(&alias, &Fields::new()).await, Ok(()));
+        let member = Kind::Member {
+            group: String::from("team"),
+            address: String::from("a@012.dev"),
+        };
+        assert_eq!(client.delete(&member, "a@012.dev").await, Ok(()));
         let requests = requests(&server).await;
         let passwords: Vec<&str> = requests
             .iter()
@@ -1369,31 +1420,13 @@ mod tests {
         assert_eq!(passwords.len(), 2);
         assert!(passwords.iter().all(|password| password.len() == 32));
         assert_ne!(passwords[0], passwords[1]);
-        assert!(
-            requests
-                .iter()
-                .any(|(_, path, body)| path.ends_with("/aliases")
-                    && *body == json!({ "alias": "hello@012.dev" }))
-        );
     }
 
-    // A group's members are set as a set against those held, and its settings patched.
+    // A group's settings are patched with those declared.
     #[tokio::test(flavor = "multi_thread")]
-    async fn a_groups_members_are_set_as_a_set() {
+    async fn a_groups_settings_are_patched() {
         let server = MockServer::start().await;
         tokens(&server).await;
-        Mock::given(method("POST"))
-            .and(path("/admin/directory/v1/groups/g1/members"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "id": "m" })))
-            .expect(1)
-            .mount(&server)
-            .await;
-        Mock::given(method("DELETE"))
-            .and(path("/admin/directory/v1/groups/g1/members/a@012.dev"))
-            .respond_with(ResponseTemplate::new(204))
-            .expect(1)
-            .mount(&server)
-            .await;
         Mock::given(method("PATCH"))
             .and(path("/groups/v1/groups/team@012.dev"))
             .and(body_partial_json(
@@ -1409,24 +1442,11 @@ mod tests {
         let held = Listed {
             kind: crate::Kind::GoogleWorkspace(kind.clone()),
             id: String::from("g1"),
-            fields: given(json!({ "members": ["a@012.dev", "b@012.dev"] })),
+            fields: Fields::new(),
         };
-        let fields = given(json!({
-            "members": ["B@012.dev", "c@012.dev"],
-            "settings": { "whoCanJoin": "INVITED_CAN_JOIN" },
-        }));
-        let done = client(&server).update(&kind, &held, &fields).await;
-        assert_eq!(done, Ok(()));
-        let requests = requests(&server).await;
-        assert_eq!(
-            requests[0],
-            (
-                String::from("POST"),
-                String::from("/admin/directory/v1/groups/g1/members"),
-                json!({ "email": "c@012.dev" })
-            )
-        );
-        assert_eq!(requests.len(), 3);
+        let fields = given(json!({ "settings": { "whoCanJoin": "INVITED_CAN_JOIN" } }));
+        assert_eq!(client(&server).update(&kind, &held, &fields).await, Ok(()));
+        assert_eq!(requests(&server).await.len(), 1);
     }
 
     // A refusal of the token endpoint names the subject and Google's error, and a client without

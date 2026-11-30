@@ -1,11 +1,12 @@
 //! [`Accounts`]: the declared accounts with their clients, which read what each account holds
 //! and make the plan's changes in one pass.
 //!
-//! The pass runs one step for each kind in the order of [`Step`](crate::kind::Step), creating,
-//! updating and replacing, then one for each kind in reverse, deleting and archiving what was
-//! agreed to: Cloudflare's, GitHub's, Resend's and Google Workspace's kinds, then their
-//! deletions. Each change is one or two calls through the account's [`DynProvider`]. The first
-//! change that fails stops the pass; the next plan reads what the accounts then hold.
+//! The pass makes each account's changes on their own: one step for each kind in the order of
+//! [`Step`](crate::kind::Step), creating, updating and replacing, then one for each kind in
+//! reverse, deleting and archiving, each replacement, asked update and removal only once agreed
+//! to. Each change is one or two calls through the account's [`DynProvider`]. A change that
+//! fails stops its account, and an account whose plan holds a failure makes no change; the
+//! other accounts go on, and the next plan reads what the accounts then hold.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Bound::{Excluded, Unbounded};
@@ -136,73 +137,105 @@ impl Accounts {
         Plan::new(&self.declaration.resources, &self.read().await)
     }
 
-    /// Makes the changes of `plan`, each replacement and removal only when `agreed` names its
-    /// resource, and reports each change made as its resource, its word (`created`, `updated`,
-    /// `deleted`, `archived` or `failed`) and its detail.
+    /// Makes the changes of `plan`, account by account, each replacement, asked update and
+    /// removal only when `agreed` names its resource, and reports each change made as its
+    /// resource, its word (`created`, `updated`, `deleted`, `archived` or `failed`) and its
+    /// detail.
     ///
     /// # Errors
     ///
-    /// [`Error::Stopped`] when a change fails: the pass stops at its step.
+    /// [`Error::Stopped`] naming each account whose plan holds a failure, which makes no change,
+    /// and each whose change failed, which stops at that change's step.
     pub async fn pass(
         &self,
         plan: &Plan,
         agreed: &BTreeSet<Resource>,
         mut report: impl FnMut(&Resource, &'static str, String),
     ) -> Result<()> {
-        let mut phases: BTreeMap<Phase, Vec<&Entry>> = BTreeMap::new();
+        type Phases<'a> = BTreeMap<Phase, Vec<&'a Entry>>;
+        let mut accounts: BTreeMap<(Provider, &str), Phases<'_>> = BTreeMap::new();
         for entry in plan {
+            let key = (
+                entry.resource.kind.provider(),
+                entry.resource.account.as_str(),
+            );
+            let phases = accounts.entry(key).or_default();
             phases.entry(entry.phase()).or_default().push(entry);
         }
-        for (phase, entries) in &phases {
-            for entry in entries {
-                let failure = match self.change(entry, agreed, &mut report).await {
-                    Ok(()) => continue,
-                    Err(failure) => failure,
-                };
-                report(&entry.resource, "failed", failure.to_string());
-                let rest = phases
-                    .range((Excluded(*phase), Unbounded))
-                    .map(|(phase, _)| phase.to_string())
-                    .collect();
-                return Err(Error::Stopped {
-                    step: phase.to_string(),
-                    rest,
-                });
+        let mut stopped = Vec::new();
+        for ((provider, account), phases) in &accounts {
+            let entries = phases.values().flatten();
+            if entries
+                .clone()
+                .any(|entry| matches!(entry.change, Change::Failed(_)))
+            {
+                stopped.push(format!(
+                    "{provider}/{account} before any change, as its plan holds a failure"
+                ));
+                continue;
+            }
+            'phases: for (phase, entries) in phases {
+                for entry in entries {
+                    let agreed = agreed.contains(&entry.resource);
+                    let Err(failure) = self.change(entry, agreed, &mut report).await else {
+                        continue;
+                    };
+                    report(&entry.resource, "failed", failure.to_string());
+                    let rest: Vec<String> = phases
+                        .range((Excluded(*phase), Unbounded))
+                        .map(|(phase, _)| phase.to_string())
+                        .collect();
+                    stopped.push(if rest.is_empty() {
+                        format!("{provider}/{account} at {phase}")
+                    } else {
+                        format!(
+                            "{provider}/{account} at {phase}: {} did not run",
+                            rest.join(", ")
+                        )
+                    });
+                    break 'phases;
+                }
             }
         }
-        Ok(())
+        if stopped.is_empty() {
+            Ok(())
+        } else {
+            Err(Error::Stopped(stopped))
+        }
     }
 
-    /// Makes `entry`'s change through its account's client, as `agreed` agrees to it, and
-    /// reports it.
+    /// Makes `entry`'s change through its account's client, its replacement, asked fields or
+    /// removal only when `agreed`, and reports it.
     async fn change(
         &self,
         entry: &Entry,
-        agreed: &BTreeSet<Resource>,
+        agreed: bool,
         report: &mut impl FnMut(&Resource, &'static str, String),
     ) -> Call<()> {
         let resource = &entry.resource;
         let kind = &resource.kind;
-        let agreed = agreed.contains(resource);
-        let declared = entry.declared.as_ref();
-        let held = entry.held.as_ref();
-        match (&entry.change, declared, held) {
-            (Change::Failed(failure), ..) => Err(failure.clone()),
-            (Change::Create, Some(fields), _) => {
+        match &entry.change {
+            Change::Failed(failure) => Err(failure.clone()),
+            Change::Create(fields) => {
                 self.client(resource)?.create(kind, fields).await?;
                 report(resource, "created", shown(fields));
                 Ok(())
             }
-            (Change::Update(differences), _, Some(held)) => {
+            Change::Update { held, differences } => {
+                let info = kind.info();
                 let fields: Fields<Json> = differences
                     .iter()
+                    .filter(|difference| agreed || !info.asks(&difference.field))
                     .map(|difference| (difference.field.clone(), difference.declared.clone()))
                     .collect();
+                if fields.is_empty() {
+                    return Ok(());
+                }
                 self.client(resource)?.update(kind, held, &fields).await?;
                 report(resource, "updated", shown(&fields));
                 Ok(())
             }
-            (Change::Replace(_), Some(fields), Some(held)) if agreed => {
+            Change::Replace { held, fields, .. } if agreed => {
                 let client = self.client(resource)?;
                 client.delete(kind, &held.id).await?;
                 report(resource, "deleted", held.id.clone());
@@ -210,24 +243,18 @@ impl Accounts {
                 report(resource, "created", shown(fields));
                 Ok(())
             }
-            (Change::Replace(_), ..) => Err(Failure::Refused(format!(
-                "its replacement deletes it; agree at a terminal or with --delete '{resource}'"
-            ))),
-            (Change::Undeclared, _, Some(held)) if agreed && kind.archives() => {
+            Change::Undeclared(held) if agreed && kind.archives() => {
                 let archived = Fields::from([(String::from(ARCHIVED), Json::Bool(true))]);
                 self.client(resource)?.update(kind, held, &archived).await?;
                 report(resource, "archived", held.id.clone());
                 Ok(())
             }
-            (Change::Undeclared, _, Some(held)) if agreed => {
+            Change::Undeclared(held) if agreed => {
                 self.client(resource)?.delete(kind, &held.id).await?;
                 report(resource, "deleted", held.id.clone());
                 Ok(())
             }
-            (Change::Unchanged | Change::Undeclared, ..) => Ok(()),
-            (Change::Create | Change::Update(_), ..) => Err(Failure::Refused(String::from(
-                "the plan holds no declaration or held object of it",
-            ))),
+            Change::Unchanged | Change::Replace { .. } | Change::Undeclared(_) => Ok(()),
         }
     }
 

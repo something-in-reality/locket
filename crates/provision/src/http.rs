@@ -1,12 +1,14 @@
 //! The HTTP client every provider module calls its API with, its bounds and agent, which
-//! octocrab's client takes too, and how an answer becomes a [`Failure`]: a refusal for a status
-//! the provider sends of a request it read and declined, and an unknown outcome for a server's
-//! error, a timeout or a lost connection.
+//! octocrab's client takes too; the one rule of what is sent again ([`again`], [`send`]); and how
+//! an answer becomes a [`Failure`]: a refusal for a status the provider sends of a request it read
+//! and declined, and an unknown outcome for a server's error, a timeout or a lost connection.
 
 use std::sync::{Arc, Once};
 use std::time::Duration;
 
-use reqwest::Response;
+use backon::{ExponentialBuilder, Retryable as _};
+use reqwest::header::RETRY_AFTER;
+use reqwest::{Method, RequestBuilder, Response};
 use serde::de::DeserializeOwned;
 
 /// How long one request has to be answered.
@@ -36,6 +38,82 @@ pub(crate) fn client() -> reqwest::Client {
         .timeout(REQUEST)
         .build()
         .expect("a client of a preconfigured rustls backend builds")
+}
+
+/// How a request is sent again: twice, after half a second doubled per attempt up to eight
+/// seconds, with jitter.
+pub(crate) const RETRY: ExponentialBuilder = ExponentialBuilder::new()
+    .with_min_delay(Duration::from_millis(500))
+    .with_max_delay(Duration::from_secs(8))
+    .with_max_times(2)
+    .with_jitter();
+
+/// The longest `Retry-After` a retry honours.
+const RETRY_AFTER_CEILING: Duration = Duration::from_secs(60);
+
+/// Returns whether a request of `method` is sent again after its answer of `status`, or after
+/// its connection was lost (`None`): after a rate limit always, as the provider made nothing;
+/// after a timeout, a conflict, a server error or a lost connection only when `method` repeats
+/// safely, which every method but `POST`, a create, does. A create is not sent again: the next
+/// plan finds what it made.
+pub(crate) fn again(method: &Method, status: Option<u16>) -> bool {
+    let repeats = *method != Method::POST;
+    match status {
+        Some(429) => true,
+        Some(408 | 409) | None => repeats,
+        Some(status) => status >= 500 && repeats,
+    }
+}
+
+/// A request's attempt that [`again`] sends again: its answer, or its lost connection.
+enum Unanswered {
+    Again(Response),
+    Lost(reqwest::Error),
+}
+
+/// Sends `request`, of `method`, and again as [`RETRY`] and [`again`] say, after the answer's
+/// `Retry-After` when it names one; returns the last answer.
+pub(crate) async fn send(
+    method: &Method,
+    request: RequestBuilder,
+) -> Result<Response, reqwest::Error> {
+    let attempt = || async {
+        let request = request
+            .try_clone()
+            .expect("a request of a JSON body clones");
+        match request.send().await {
+            Ok(response) if again(method, Some(response.status().as_u16())) => {
+                Err(Unanswered::Again(response))
+            }
+            Ok(response) => Ok(response),
+            Err(error) => Err(Unanswered::Lost(error)),
+        }
+    };
+    let sent = attempt
+        .retry(RETRY)
+        .when(|unanswered| match unanswered {
+            Unanswered::Again(_) => true,
+            Unanswered::Lost(_) => again(method, None),
+        })
+        .adjust(|unanswered, backoff| match unanswered {
+            Unanswered::Again(response) => backoff.map(|backoff| {
+                let after = response
+                    .headers()
+                    .get(RETRY_AFTER)
+                    .and_then(|value| value.to_str().ok())
+                    .and_then(|value| value.trim().parse::<f64>().ok())
+                    .filter(|seconds| seconds.is_finite() && *seconds >= 0.0);
+                after.map_or(backoff, |seconds| {
+                    Duration::from_secs_f64(seconds).min(RETRY_AFTER_CEILING)
+                })
+            }),
+            Unanswered::Lost(_) => backoff,
+        })
+        .await;
+    match sent {
+        Ok(response) | Err(Unanswered::Again(response)) => Ok(response),
+        Err(Unanswered::Lost(error)) => Err(error),
+    }
 }
 
 /// Installs ring as rustls's default crypto provider once: a service account key's signing

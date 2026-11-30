@@ -49,69 +49,213 @@ fn user(name: &str) -> Resource {
     }
 }
 
-/// Returns what `012.dev` holds: each of `users`, held as declared with two aliases.
-fn users(users: &[&str]) -> Held {
-    let listed = users
-        .iter()
-        .enumerate()
-        .map(|(index, name)| Listed {
-            kind: user(name).kind,
-            id: index.to_string(),
-            fields: fields(json!({
-                "givenName": "Some", "familyName": "One", "orgUnitPath": "/",
-                "aliases": ["hello@012.dev", "hi@012.dev"],
-            })),
-        })
-        .collect();
-    let accounts = BTreeMap::from([(String::from("012.dev"), Ok(listed))]);
+/// Returns the Workspace alias `address` of the user `someone` of `012.dev`.
+fn alias(address: &str) -> Resource {
+    Resource {
+        account: String::from("012.dev"),
+        kind: Kind::GoogleWorkspace(google_workspace::Kind::Alias {
+            user: String::from("someone"),
+            address: address.to_owned(),
+        }),
+    }
+}
+
+/// Returns what `012.dev` holds: each of `users`, held as declared, and the aliases `aliases`
+/// of `someone`.
+fn users(users: &[&str], aliases: &[&str]) -> Held {
+    let users = users.iter().enumerate().map(|(index, name)| Listed {
+        kind: user(name).kind,
+        id: index.to_string(),
+        fields: fields(json!({ "givenName": "Some", "familyName": "One", "orgUnitPath": "/" })),
+    });
+    let aliases = aliases.iter().map(|address| Listed {
+        kind: alias(address).kind,
+        id: (*address).to_owned(),
+        fields: BTreeMap::new(),
+    });
+    let accounts = BTreeMap::from([(String::from("012.dev"), Ok(users.chain(aliases).collect()))]);
     Held::from([(Provider::GoogleWorkspace, Ok(accounts))])
 }
 
-// A declared user Google holds is compared with its declaration, its aliases as a set in any
-// case and order, and is never created over; an undeclared user is listed with what it holds and
-// asked of by name, the question saying its mailbox is deleted with it.
+// A declared user Google holds is compared with its declaration and never created over; each of
+// its aliases is a resource, matched in any case: a declared alias held is unchanged, one not
+// held is new and asks nothing, and one held and not declared is undeclared, asked by name. An
+// undeclared user is listed with what it holds and asked of by name, the question saying its
+// mailbox is deleted with it.
 #[test]
-fn a_workspace_user_is_compared_and_deleted_only_when_asked_by_name() {
-    let held = users(&["someone", "other"]);
+fn a_workspace_user_and_its_aliases_are_compared_and_deleted_only_when_asked_by_name() {
+    let held = users(&["someone", "other"], &["hello@012.dev", "old@012.dev"]);
     let declaration = workspace(&[(
         "someone",
-        "[user]\ngivenName = \"Some\"\naliases = [\"Hi@012.dev\", \"hello@012.dev\"]",
+        "[user]\ngivenName = \"Some\"\naliases = [\"Hello@012.dev\", \"hi@012.dev\"]",
     )]);
     let plan = Plan::new(declaration.resources(), &held);
     assert_eq!(
         lines(&plan),
         [
             format!("{} unchanged ", user("someone")),
+            format!("{} unchanged ", alias("hello@012.dev")),
+            format!("{} new ", alias("hi@012.dev")),
+            format!("{} undeclared ", alias("old@012.dev")),
             format!(
-                "{} undeclared aliases: [\"hello@012.dev\",\"hi@012.dev\"], familyName: One, \
-                 givenName: Some, orgUnitPath: /",
+                "{} undeclared familyName: One, givenName: Some, orgUnitPath: /",
                 user("other")
             ),
         ]
     );
-    let [question] = plan.questions().collect::<Vec<_>>()[..] else {
-        panic!("one question");
-    };
-    assert_eq!(question.to_string(), format!("delete {}", user("other")));
-    assert!(
-        question.detail().contains("mailbox"),
-        "{}",
-        question.detail()
+    let asked: Vec<(String, String)> = plan
+        .questions()
+        .map(|question| (question.to_string(), question.detail()))
+        .collect();
+    assert_eq!(
+        asked,
+        [
+            (
+                format!("delete {}", alias("old@012.dev")),
+                String::from("deletes the alias; mail to it is refused")
+            ),
+            (
+                format!("delete {}", user("other")),
+                String::from(
+                    "deletes the user with its mailbox and files; the admin console restores it \
+                     within 20 days"
+                )
+            ),
+        ]
     );
 
     let renamed = workspace(&[("someone", "[user]\ngivenName = \"Someone\"")]);
     let plan = Plan::new(renamed.resources(), &held);
-    assert!(matches!(plan.entries()[0].change, Change::Update(_)));
+    assert!(matches!(plan.entries()[0].change, Change::Update { .. }));
     assert_eq!(
         lines(&plan)[0],
         format!("{} changes givenName: Some -> Someone", user("someone"))
     );
 
     let new = workspace(&[("fresh", "[user]\ngivenName = \"Fresh\"")]);
-    let plan = Plan::new(new.resources(), &users(&[]));
+    let plan = Plan::new(new.resources(), &users(&[], &[]));
     assert_eq!(
         lines(&plan),
         [format!("{} new givenName: Fresh", user("fresh"))]
+    );
+    assert!(questions(&plan).is_empty());
+}
+
+/// Returns what the GitHub owner `012-dev` holds: `listed`.
+fn owner(listed: Vec<Listed>) -> Held {
+    let accounts = BTreeMap::from([(String::from("012-dev"), Ok(listed))]);
+    Held::from([(Provider::Github, Ok(accounts))])
+}
+
+/// Returns a GitHub object of `kind` held as `id` with `fields`.
+fn github(kind: github::Kind, id: &str, fields: Json) -> Listed {
+    Listed {
+        kind: Kind::Github(kind),
+        id: id.to_owned(),
+        fields: self::fields(fields),
+    }
+}
+
+// A repository's visibility, whose change detaches its forks or discloses it, is asked by name,
+// its line showing it as held and declared beside every other field that differs; a repository
+// named in another case is the one held.
+#[test]
+fn a_visibility_change_is_asked_by_name() {
+    let declaration = Declaration::new([Source {
+        provider: "github",
+        account: "012-dev",
+        default: "[repository]\nvisibility = \"private\"",
+        files: BTreeMap::from([("Website", "description = \"012.dev\"")]),
+    }])
+    .expect("the declaration");
+    let website = github::Kind::Repository {
+        name: "website".into(),
+    };
+    let held = owner(vec![github(
+        website,
+        "21",
+        json!({ "visibility": "public", "description": "old" }),
+    )]);
+    let plan = Plan::new(declaration.resources(), &held);
+    assert_eq!(
+        lines(&plan),
+        [
+            "github/012-dev/repository/Website changes description: old -> 012.dev, visibility: \
+             public -> private"
+        ]
+    );
+    let asked: Vec<(String, String)> = plan
+        .questions()
+        .map(|question| (question.to_string(), question.detail()))
+        .collect();
+    assert_eq!(
+        asked,
+        [(
+            String::from("change github/012-dev/repository/Website"),
+            String::from("visibility: public -> private")
+        )]
+    );
+}
+
+// Two held objects of one name, as two deploy keys of one title, are never one resource: the
+// name fails, naming both, and asks nothing, declared or not.
+#[test]
+fn two_objects_of_one_name_are_a_failure_and_ask_nothing() {
+    let key = |id: &str| {
+        github(
+            github::Kind::DeployKey {
+                repository: "belmont".into(),
+                title: "deploy".into(),
+            },
+            id,
+            json!({ "key": "ssh-ed25519 AAAA", "read_only": true }),
+        )
+    };
+    let undeclared = Declaration::new([Source {
+        provider: "github",
+        account: "012-dev",
+        default: "",
+        files: BTreeMap::new(),
+    }])
+    .expect("the declaration");
+    let plan = Plan::new(undeclared.resources(), &owner(vec![key("41"), key("42")]));
+    assert_eq!(
+        lines(&plan),
+        [
+            "github/012-dev/deploy_key/belmont/deploy failed 2 objects share this name, held as 41, \
+          42; each is left alone"
+        ]
+    );
+    assert!(questions(&plan).is_empty());
+    let declared = Declaration::new([Source {
+        provider: "github",
+        account: "012-dev",
+        default: "",
+        files: BTreeMap::from([(
+            "belmont",
+            "[deploy-keys.deploy]\nkey = \"ssh-ed25519 BBBB\"\nread_only = true",
+        )]),
+    }])
+    .expect("the declaration");
+    let held = owner(vec![
+        key("41"),
+        key("42"),
+        github(
+            github::Kind::Repository {
+                name: "belmont".into(),
+            },
+            "7",
+            json!({}),
+        ),
+    ]);
+    let plan = Plan::new(declared.resources(), &held);
+    assert!(
+        lines(&plan).contains(&String::from(
+            "github/012-dev/deploy_key/belmont/deploy failed 2 objects share this name, held as \
+             41, 42; each is left alone"
+        )),
+        "{:?}",
+        lines(&plan)
     );
     assert!(questions(&plan).is_empty());
 }
@@ -137,7 +281,7 @@ fn a_field_only_a_new_object_takes_asks_to_replace() {
         Held::from([(Provider::Resend, Ok(accounts))])
     };
     let moved = Plan::new(declaration.resources(), &held("us-east-1"));
-    assert!(matches!(moved.entries()[0].change, Change::Replace(_)));
+    assert!(matches!(moved.entries()[0].change, Change::Replace { .. }));
     assert_eq!(questions(&moved), ["replace resend/012.dev/domain"]);
     let pending = Plan::new(declaration.resources(), &held("ap-northeast-1"));
     assert_eq!(

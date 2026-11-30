@@ -80,11 +80,14 @@ impl Kind {
     }
 
     /// Returns whether `self`, a declared kind, names `listed`, a kind a provider's listing
-    /// holds: they are equal, or `self` is a DNS record whose key leaves out the content.
+    /// holds, as its provider matches names.
     pub(crate) fn names(&self, listed: &Kind) -> bool {
         match (self, listed) {
             (Kind::Cloudflare(kind), Kind::Cloudflare(listed)) => kind.names(listed),
-            _ => self == listed,
+            (Kind::Github(kind), Kind::Github(listed)) => kind.names(listed),
+            (Kind::Resend(kind), Kind::Resend(listed)) => kind.names(listed),
+            (Kind::GoogleWorkspace(kind), Kind::GoogleWorkspace(listed)) => kind.names(listed),
+            _ => false,
         }
     }
 

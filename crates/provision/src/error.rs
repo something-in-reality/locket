@@ -24,23 +24,10 @@ pub enum Error {
         /// What the provider's credential refused, with nothing of the token.
         source: Box<dyn std::error::Error + Send + Sync>,
     },
-    /// A change failed, and the pass stopped at its step: the later steps did not run.
-    #[error("stopped at {step}{}", did_not_run(.rest))]
-    Stopped {
-        /// The step the failed change is of.
-        step: String,
-        /// The steps after it, which did not run.
-        rest: Vec<String>,
-    },
-}
-
-/// Returns the steps `rest` as the stop names them: `: <step>, <step> did not run`, or nothing.
-fn did_not_run(rest: &[String]) -> String {
-    if rest.is_empty() {
-        String::new()
-    } else {
-        format!(": {} did not run", rest.join(", "))
-    }
+    /// The changes of each account named stopped: before any change, as its plan holds a
+    /// failure, or at the step of a change that failed. Every other account's changes were made.
+    #[error("stopped: {}", .0.join("; "))]
+    Stopped(Vec<String>),
 }
 
 /// A provisioning result.
