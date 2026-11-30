@@ -14,8 +14,8 @@
 # A NixOS host's closure holds the host process of the belmont that evaluated it. A darwin host's
 # `nix-darwin` is the nix-darwin that evaluates it, as nix-darwin's flake calls its
 # eval-config.nix, and its system carries the belmont that evaluated it, which activates the system
-# and writes the host's secrets. Its system.stateVersion and system.primaryUser, which hjem's
-# launchd agent requires, are infra's.
+# and writes the host's secrets. Its system.primaryUser, which hjem's launchd agent requires, is
+# infra's.
 #
 # TOML has no null, so the base system's configuration omits its name. Infra is read one file at
 # a time, so the system changes only with the files its configuration names.

@@ -16,7 +16,7 @@ use std::fs::OpenOptions;
 use std::io::{self, Read as _};
 use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::Path;
-use std::sync::{Arc, Once};
+use std::sync::Arc;
 use std::time::Duration;
 
 use flate2::Compression;
@@ -44,7 +44,7 @@ use tokio::sync::OnceCell;
 use tokio::time::Instant;
 
 use crate::Mark;
-use crate::http::{Call, Failure};
+use crate::http::{Call, Failure, install_ring};
 use crate::kind::{self, Effects, Exists, Info, Removal, Step};
 use crate::plan::{Fields, Listed, Value};
 use crate::provider::{self, Context, Done, Made, Provider};
@@ -586,15 +586,6 @@ impl Route {
             },
         }
     }
-}
-
-/// Installs ring as rustls's default crypto provider once: the clients and the key's signing
-/// take it.
-fn install_ring() {
-    static RING: Once = Once::new();
-    RING.call_once(|| {
-        let _ = rustls::crypto::ring::default_provider().install_default();
-    });
 }
 
 /// The clients of one account's services.

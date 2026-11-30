@@ -1,8 +1,9 @@
 //! lock: the one reader of a cluster's declaration.
 //!
 //! A cluster is `clusters/<name>/cluster.toml`, the declaration its owner writes, and
-//! `clusters/<name>/cluster.lock`, its pinned identity: the id of the cluster, the id of the log's
-//! host, and its relay. Reading spawns no process: it parses `cluster.toml`, walks the infra
+//! `clusters/<name>/cluster.lock`, its pinned identity and what each host was first installed
+//! with: the id of the cluster, the id of the log's host, its relay, and each host's
+//! [`StateVersion`]. Reading spawns no process: it parses `cluster.toml`, walks the infra
 //! directory, and seals under the root seed.
 //!
 //! [`Lock::read`] reads `cluster.lock` alone, for a verb that reaches a host by its name.
@@ -14,7 +15,8 @@
 //! [`Declaration::accounts`] opens; and the infra directory as the store holds it, which
 //! [`directory`] reads. The declaration's topology holds every NixOS host, the hosts of the
 //! cluster, and its roles; a darwin host is a Mac belmont composes and activates, and is in no
-//! topology.
+//! topology. [`Declaration::record`] records the state version of each host new to
+//! `cluster.lock`, which the caller evaluates from the cluster's pinned inputs.
 //!
 //! # Examples
 //!
@@ -40,6 +42,6 @@ pub use declaration::Declaration;
 pub use error::{Error, Result};
 pub use host::{Class, Guest, Host};
 pub use manifest::{CLUSTERS, MANIFEST};
-pub use resolution::{LOCK, Lock};
+pub use resolution::{LOCK, Lock, StateVersion};
 pub use secret::Secret;
 pub use tree::{HOME, directory};

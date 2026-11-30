@@ -1,9 +1,10 @@
-# options.belmont on NixOS, added to configuration.nix's submodule: the release the host's state
-# follows, its system.stateVersion; the platforms it builds for under binfmt; the hypervisor it
-# runs on as a guest, whose shares it mounts; and `process`, what the host's process reads, which
-# belmont.nix writes as its `--config`, whose fields beyond the secrets' owners and paths are
-# protocol::process::Process's. Its users are normal users with homes. The options' types read no
-# `pkgs`, which nixpkgs.hostPlatform derives from them.
+# options.belmont on NixOS, added to configuration.nix's submodule: the NixOS release the host was
+# first installed with, its system.stateVersion, which cluster.lock records; the platforms it
+# builds for under binfmt; the hypervisor it runs on as a guest, whose shares it mounts; and
+# `process`, what the host's process reads, which belmont.nix writes as its `--config`, whose
+# fields beyond the secrets' owners and paths are protocol::process::Process's. Its users are
+# normal users with homes. The options' types read no `pkgs`, which nixpkgs.hostPlatform derives
+# from them.
 { config, lib, ... }:
 let
   inherit (lib) mkOption types;
@@ -16,7 +17,7 @@ in
       options = {
         state-version = mkOption {
           type = types.str;
-          description = "The NixOS release the host's state follows.";
+          description = "The NixOS release the host was first installed with, as cluster.lock records it.";
         };
         emulated-systems = mkOption {
           type = types.listOf types.str;

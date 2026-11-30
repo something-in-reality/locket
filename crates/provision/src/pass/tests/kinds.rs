@@ -71,7 +71,9 @@ fn accounts(declaration: &Declaration, server: &MockServer) -> Accounts {
                     token(),
                     &format!("{uri}/resend/"),
                 )),
-                File::Google(_) => panic!("these tests declare no Google account"),
+                File::Google(_) | File::GoogleWorkspace(_) => {
+                    panic!("these tests declare no Google or Google Workspace account")
+                }
             };
             (key.clone(), Ok(client))
         })

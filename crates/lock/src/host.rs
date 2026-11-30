@@ -33,7 +33,8 @@ impl From<Platform> for Class {
 
 impl Class {
     /// Returns the class's name, as the module system and `hosts/<class>` spell it.
-    pub(crate) fn as_str(self) -> &'static str {
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
         match self {
             Class::Nixos => "nixos",
             Class::Darwin => "darwin",

@@ -4,8 +4,8 @@
 //! The pass first records what needs no call: confirmations, imports, deletions already done at the
 //! provider, and orphanings. Then it runs one step for each kind in the order of
 //! [`Step`](crate::kind::Step), creating, adopting, updating and replacing, then one for each kind
-//! in reverse, deleting: addresses, instances, firewall rules, Cloudflare's, GitHub's and Resend's
-//! kinds, then their deletions back to the firewall rules' and the addresses'. A host's machine is
+//! in reverse, deleting: addresses, instances, firewall rules, Cloudflare's, GitHub's, Resend's and
+//! Google Workspace's kinds, then their deletions back to the firewall rules' and the addresses'. A host's machine is
 //! deleted in its own step, before its successor is created. So a record stands only over an
 //! address that stands, and one host's seed runs on one machine. Each call appends its `Provision`,
 //! is made through the account's [`DynProvider`], and appends the outcome. The first change that
@@ -30,7 +30,7 @@ use crate::kind::{Exists, Phase, Removal};
 use crate::plan::{Change, Difference, Entry, Fields, Held, Plan, Question, Value, text};
 use crate::provider::{Context, Done, DynProvider, Journal, Made, Stop};
 use crate::record::{Action, Kind, Outcome, Provider, Provision, Provisions, Resource};
-use crate::{cloudflare, github, google, resend};
+use crate::{cloudflare, github, google, google_workspace, resend};
 
 /// How long an account has to answer its listing.
 const READ: Duration = Duration::from_secs(60);
@@ -120,6 +120,10 @@ impl Declaration {
                         }
                         File::Github(_) => Box::new(github::Client::new(account, bearer())),
                         File::Resend(_) => Box::new(resend::Client::new(account, bearer())),
+                        File::GoogleWorkspace(file) => Box::new(
+                            google_workspace::Client::new(account, file, text)
+                                .map_err(|error| refused(&error))?,
+                        ),
                     };
                     Ok(client)
                 });

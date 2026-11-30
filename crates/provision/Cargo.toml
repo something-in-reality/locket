@@ -28,6 +28,7 @@ reqwest = { version = "0.13", default-features = false, features = [
   "rustls-no-provider",
   "json",
   "query",
+  "form",
   "stream",
   "http2",
 ] }
@@ -46,7 +47,7 @@ octocrab = { version = "0.54.9", default-features = false, features = [
 http = "1"
 # Resend's SDK over belmont's own `reqwest` client: rustls on ring, not its default native TLS.
 resend-rs = { version = "0.38", default-features = false }
-# Google's official clients. Default features are off: their `default-rustls-provider` and
+# Google's official clients, and the signer of a Google Workspace token's assertion. Default features are off: their `default-rustls-provider` and
 # `default-idtoken-backend` select aws-lc-rs, and `google::Client` installs ring as rustls's
 # default provider instead. The service account key's credentials:
 google-cloud-auth = { version = "1.19", default-features = false }
@@ -83,5 +84,7 @@ strum.workspace = true
 [dev-dependencies]
 # A provider's API served on loopback, each exchange stated as the provider documents it.
 wiremock = "0.6.5"
+# The signature a test's signer of a Google Workspace assertion returns.
+bytes = "1"
 tempfile.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }

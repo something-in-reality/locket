@@ -1,4 +1,4 @@
-//! [`Declaration`]: a cluster's provider accounts, read from `providers/<provider>/<account>/`,
+//! [`Declaration`]: the provider accounts, read from `providers/<provider>/<account>/`,
 //! and its hosts' [`Instance`] tables, held to each other, and the resources they declare and
 //! derive.
 
@@ -12,7 +12,7 @@ use serde::de::DeserializeOwned;
 use crate::error::{Error, Result};
 use crate::plan::{Fields, Value};
 use crate::record::{Kind, Provider, Resource};
-use crate::{Mark, cloudflare, github, google, resend};
+use crate::{Mark, cloudflare, github, google, google_workspace, resend};
 
 /// A host's `instance` table: the machine a provider runs for it.
 ///
@@ -55,6 +55,8 @@ pub(crate) enum File {
     Github(github::Owner),
     /// `providers/resend/<domain>/`: a sending domain.
     Resend(resend::Domain),
+    /// `providers/google-workspace/<domain>/`: a Workspace domain, its users and its groups.
+    GoogleWorkspace(google_workspace::Domain),
 }
 
 /// Returns `text`, the file `path`, parsed as `T`.
@@ -120,6 +122,12 @@ impl File {
                 alone()?;
                 File::Resend(parse(&default, source.default)?)
             }
+            Provider::GoogleWorkspace => {
+                File::GoogleWorkspace(
+                    parse::<google_workspace::Domain>(&default, source.default)?
+                        .with(parse_each::<google_workspace::Thing>(dir, &source.files)?),
+                )
+            }
         })
     }
 
@@ -149,11 +157,16 @@ impl File {
                 .into_iter()
                 .map(|(kind, fields)| known((Kind::Resend(kind), fields)))
                 .collect(),
+            File::GoogleWorkspace(file) => file
+                .resources()
+                .into_iter()
+                .map(|(kind, fields)| known((Kind::GoogleWorkspace(kind), fields)))
+                .collect(),
         }
     }
 }
 
-/// A cluster's provider accounts and its hosts' instances.
+/// The provider accounts and a cluster's hosts' instances.
 ///
 /// A `Declaration` exists only if every account's files parse as its provider's grammar, every
 /// account's name is lower-case DNS labels joined by dots, every instance names a provider with
@@ -201,15 +214,15 @@ impl Declaration {
         let provider = |name: &str| {
             name.parse::<Provider>().map_err(|_| {
                 Error::declared(format!(
-                    "expected a provider of `google`, `cloudflare`, `github` or `resend` under \
-                     clusters/{cluster}/providers/, found `{name}`"
+                    "expected a provider of `google`, `cloudflare`, `github`, `resend` or \
+                     `google-workspace` under providers/, found `{name}`"
                 ))
             })
         };
         let mut parsed = BTreeMap::new();
         for source in accounts {
             let provider = provider(source.provider)?;
-            let dir = format!("clusters/{cluster}/providers/{provider}/{}", source.account);
+            let dir = format!("providers/{provider}/{}", source.account);
             if !labels(source.account) {
                 return Err(Error::declared(format!(
                     "{dir}/: expected an account's name as lower-case DNS labels joined by dots"

@@ -13,7 +13,7 @@ use tokio::time::Instant;
 use tracing::{debug, warn};
 
 use super::Folds;
-use super::backoff::Backoff;
+use super::backoff::{Backoff, Reconcile};
 use crate::install;
 
 /// The prefix of the tags this task keeps: a closure's tag is `closure/<hash>`. The store's other
@@ -68,42 +68,7 @@ impl Tags {
     ///
     /// A fold ending.
     pub(crate) async fn run(mut self, mut folds: Folds) -> Result<Infallible> {
-        let mut backoff = Backoff::default();
-        backoff
-            .run("tags", &mut folds, async |folds: &mut Folds| {
-                self.reconcile(folds).await
-            })
-            .await
-    }
-
-    /// Tags exactly the closures the folds name for this host ([`protocol::Folds::tags`]) under
-    /// [`PREFIX`], then fetches each the store lacks from the providers and from the author of
-    /// the newest `Declaration`. While a closure waits for its first provider
-    /// ([`Fetched::Waiting`]), it reads the folds, tags and fetches again after a backoff's wait.
-    async fn reconcile(&mut self, folds: &Folds) -> Result<()> {
-        let mut waits = Backoff::default();
-        loop {
-            let (closures, providers) = match folds.declaration() {
-                Some(declaration) => {
-                    let providers = install::providers(&declaration).chain([declaration.author]);
-                    let host = self.host;
-                    let closures = folds.read(&declaration, |folds| folds.tags(host));
-                    (closures, providers.collect::<Vec<_>>())
-                }
-                None => (BTreeSet::new(), Vec::new()),
-            };
-            tokio::time::timeout(
-                TAG,
-                self.store
-                    .tag(&PREFIX, closures.iter().copied().map(closure::content)),
-            )
-            .await
-            .with_context(|| format!("tagging the closures outlasted {TAG:?}"))??;
-            match self.fetch(&closures, &providers).await? {
-                Fetched::All => return Ok(()),
-                Fetched::Waiting => waits.wait().await,
-            }
-        }
+        Backoff::default().run(&mut self, &mut folds).await
     }
 
     /// Fetches each of `closures` the store lacks from `providers`. A closure no provider sends
@@ -159,6 +124,40 @@ impl Tags {
             (Some(error), _) => Err(error),
             (None, true) => Ok(Fetched::Waiting),
             (None, false) => Ok(Fetched::All),
+        }
+    }
+}
+
+impl Reconcile for Tags {
+    const TASK: &'static str = "tags";
+
+    /// Tags exactly the closures the folds name for this host ([`protocol::Folds::tags`]) under
+    /// [`PREFIX`], then fetches each the store lacks from the providers and from the author of
+    /// the newest `Declaration`. While a closure waits for its first provider
+    /// ([`Fetched::Waiting`]), it reads the folds, tags and fetches again after a backoff's wait.
+    async fn reconcile(&mut self, folds: &mut Folds) -> Result<()> {
+        let mut waits = Backoff::default();
+        loop {
+            let (closures, providers) = match folds.declaration() {
+                Some(declaration) => {
+                    let providers = install::providers(&declaration).chain([declaration.author]);
+                    let host = self.host;
+                    let closures = folds.read(&declaration, |folds| folds.tags(host));
+                    (closures, providers.collect::<Vec<_>>())
+                }
+                None => (BTreeSet::new(), Vec::new()),
+            };
+            tokio::time::timeout(
+                TAG,
+                self.store
+                    .tag(&PREFIX, closures.iter().copied().map(closure::content)),
+            )
+            .await
+            .with_context(|| format!("tagging the closures outlasted {TAG:?}"))??;
+            match self.fetch(&closures, &providers).await? {
+                Fetched::All => return Ok(()),
+                Fetched::Waiting => waits.wait().await,
+            }
         }
     }
 }
@@ -332,8 +331,8 @@ mod tests {
         let (_declared, declarations) = watch::channel(None);
         let (_deployed, deploys) = watch::channel(Deploys::default());
         let (_reported, statuses) = watch::channel(Statuses::default());
-        let folds = Folds::new(declarations, deploys, statuses);
-        tags.reconcile(&folds).await.expect("the reconcile");
+        let mut folds = Folds::new(declarations, deploys, statuses);
+        tags.reconcile(&mut folds).await.expect("the reconcile");
 
         let mut names = Vec::new();
         let mut listed = store.tags().list().await.expect("the tags");

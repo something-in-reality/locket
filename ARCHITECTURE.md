@@ -36,10 +36,9 @@ The infra directory holds one or more clusters, each `clusters/<name>/cluster.to
 
 ```toml
 [cluster]
-nixpkgs       = "github:NixOS/nixpkgs/nixos-unstable"
-nix-darwin    = "github:nix-darwin/nix-darwin"
-belmont       = "github:012-dev/belmont"
-state-version = "26.11"
+nixpkgs    = "github:NixOS/nixpkgs/nixos-unstable"
+nix-darwin = "github:nix-darwin/nix-darwin"
+belmont    = "github:012-dev/belmont"
 
 [roles]
 log     = "dev"
@@ -66,8 +65,13 @@ users      = ["dyl"]
   lists. Each `.nix` file is `{ inputs?; nixos?; darwin?; }`. A `home/` directory holds files
   placed in each user's home; a `.secret` file is sealed.
 - Roles name NixOS hosts: `log` one host, `object` a set, `builder` an ordered list.
-- `cluster.lock`, beside it, pins the cluster's id, the log's host and the relay. The first lock
-  writes it; a declaration that moves the log or the relay is refused.
+- `cluster.lock`, beside it, pins the cluster's id, the log's host and the relay, and records
+  each host's `system.stateVersion`. The first lock writes it; a declaration that moves the log
+  or the relay is refused. `build`, once nix has locked the flake, evaluates the newest state
+  version of each class a host new to `cluster.lock` is of (nixpkgs' `lib.trivial.release`,
+  nix-darwin's `system.maxStateVersion`) and hands it to `Declaration::record`, which writes it;
+  a recorded host keeps its value across pin updates, and a host the declaration drops leaves
+  the file. compose sets `system.stateVersion` from it on both classes.
 - `lock` is the one reader of a declaration: it parses `cluster.toml`, walks the tree, and seals
   each secret again for the hosts that read it, and spawns no process. `build` derives the
   cluster's `flake.nix` (the inputs `[cluster]` and the fragments state), has nix lock it, and
@@ -192,17 +196,20 @@ holding the root seed knows each host's key by its name. A darwin host serves no
 ### Providers
 
 A provider is a service whose API holds resources for the cluster, named as OpenTofu names it:
-`google`, `cloudflare`, `github`, `resend`. `clusters/<cluster>/providers/<provider>/` holds its
-sealed `token.secret` and one directory per account: `default.toml` for the account's own
-settings, and one `<name>.toml` per thing in it. A host's `instance` table declares its Compute
-Engine instance. Only `belmont apply` opens a token; no host holds one.
+`google`, `cloudflare`, `github`, `resend`, and `google-workspace` (OpenTofu's
+`googleworkspace`). `providers/<provider>/`, at the infra directory's root and shared by every
+cluster, holds its sealed `token.secret` and one directory per account: `default.toml` for the
+account's own settings, and one `<name>.toml` per thing in it. A host's `instance` table
+declares its Compute Engine instance. Only `belmont apply` opens a token; no host holds one.
 
 `apply` reads each account, plans each resource against what the cluster owns (the fold of
 `Provision` records) and what the provider holds, asks before it adopts, deletes or replaces,
 and then makes the changes in one order, appending a `Provision` before each call and again with
 its outcome. belmont writes the cluster's id on what it creates, so a cluster whose log is lost
 finds its own resources. Each provider's client implements one trait, `Provider`, and each kind
-states its rules once, as a `kind::Info`.
+states its rules once, as a `kind::Info`. Google Workspace's calls act as a user by domain-wide
+delegation: each token is a JWT bearer grant whose subject is the administrator or, for a user's
+send-as addresses, the user.
 
 ## Code map
 

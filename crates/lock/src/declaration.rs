@@ -1,6 +1,7 @@
 //! [`Declaration`]: a cluster's declaration and its pinned identity, read together, held to each
 //! other, and resolved onto every host under the root seed. [`Declaration::open`] writes
-//! `cluster.lock` when it changed, and opens the declaration.
+//! `cluster.lock` when it changed, and opens the declaration; [`Declaration::record`] records the
+//! state version of each host new to `cluster.lock`.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -17,7 +18,7 @@ use crate::error::{Error, Result};
 use crate::file::{self, Rekey};
 use crate::host::{Class, Declared, Host};
 use crate::manifest::{CLUSTERS, Manifest};
-use crate::resolution::{LOCK, Lock};
+use crate::resolution::{LOCK, Lock, StateVersion};
 use crate::secret::{DEFAULT, PROVIDERS, Secret, TOKEN};
 use crate::tree::{self, Imports};
 
@@ -51,8 +52,8 @@ pub struct Declaration {
     nixpkgs: FlakeRef,
     nix_darwin: Option<FlakeRef>,
     belmont: FlakeRef,
-    state_version: String,
     relay: Option<RelayUrl>,
+    state_versions: BTreeMap<Name, StateVersion>,
     topology: Topology,
     hosts: BTreeMap<Name, Host>,
     providers: provision::Declaration,
@@ -65,7 +66,8 @@ impl Declaration {
     /// and returns the cluster with every host resolved.
     ///
     /// Every id derives from `root`. The log's host and the relay are the ones the first lock
-    /// pins. Each secret a host reads is opened under `root` and sealed under the host's seed as
+    /// pins. `cluster.lock` keeps the state version of each host the declaration declares and
+    /// drops the others', so a host removed and declared again is new to it. Each secret a host reads is opened under `root` and sealed under the host's seed as
     /// the host resolves; sealing is deterministic, so an unchanged secret seals to unchanged
     /// bytes.
     ///
@@ -113,8 +115,8 @@ impl Declaration {
             nixpkgs: cluster.nixpkgs.clone(),
             nix_darwin: cluster.nix_darwin.clone(),
             belmont: cluster.belmont.clone(),
-            state_version: cluster.state_version.clone(),
             relay: lock.relay.clone(),
+            state_versions: lock.hosts,
             topology: Topology::new(ids, document.roles.clone(), topics)?,
             name: manifest.name,
             id: lock.cluster,
@@ -155,10 +157,48 @@ impl Declaration {
         &self.belmont
     }
 
-    /// Returns the NixOS release the NixOS hosts' state follows, their `system.stateVersion`.
+    /// Returns the state version `cluster.lock` records for `host`, or `None` for a host new to
+    /// it, which [`Declaration::record`] records.
     #[must_use]
-    pub fn state_version(&self) -> &str {
-        &self.state_version
+    pub fn state_version(&self, host: &Host) -> Option<&StateVersion> {
+        self.state_versions.get(&host.name)
+    }
+
+    /// Records in `cluster.lock`, in the cluster's directory `dir`, the state version `newest`
+    /// returns for the class of each host new to it, and returns every host's state version by
+    /// its name. A host's state version is recorded once: the release its class's module system
+    /// stated when the host first appeared, which its system keeps.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Io`] when `cluster.lock` fails to write.
+    pub fn record(
+        &self,
+        dir: impl AsRef<Path>,
+        mut newest: impl FnMut(Class) -> StateVersion,
+    ) -> Result<BTreeMap<Name, StateVersion>> {
+        let hosts: BTreeMap<Name, StateVersion> = self
+            .hosts
+            .values()
+            .map(|host| {
+                let version = self
+                    .state_version(host)
+                    .cloned()
+                    .unwrap_or_else(|| newest(host.class()));
+                (host.name.clone(), version)
+            })
+            .collect();
+        if hosts != self.state_versions {
+            let lock = Lock {
+                cluster: self.id,
+                log: self.log,
+                relay: self.relay.clone(),
+                hosts,
+            };
+            fs_err::write(dir.as_ref().join(LOCK), lock.to_string())?;
+            return Ok(lock.hosts);
+        }
+        Ok(hosts)
     }
 
     /// Returns the relay the cluster's endpoints use, as `cluster.lock` pins it, or `None` for
@@ -201,14 +241,14 @@ impl Declaration {
         })
     }
 
-    /// Returns the cluster's provider accounts and each host's instance.
+    /// Returns the provider accounts and each host's instance.
     #[must_use]
     pub fn providers(&self) -> &provision::Declaration {
         &self.providers
     }
 
     /// Opens each provider account's client with its provider's token,
-    /// `clusters/<name>/providers/<provider>/token.secret`, opened under `root`. An account whose
+    /// `providers/<provider>/token.secret`, opened under `root`. An account whose
     /// provider's token is missing, fails to open or fails to read as text is held with why.
     #[must_use]
     pub fn accounts(&self, root: &Seed<Root>) -> provision::Accounts {
@@ -217,7 +257,7 @@ impl Declaration {
 
     /// Opens `provider`'s token under `root`.
     fn token(&self, root: &Seed<Root>, provider: Provider) -> Result<SecretString> {
-        let secret = Secret::token(&self.name, provider);
+        let secret = Secret::token(provider);
         let opened = secret.open(root, &self.directory)?;
         let text = std::str::from_utf8(&opened).map_err(|_| {
             Error::declared(format!(
@@ -304,10 +344,17 @@ impl Manifest {
                 declared: relay,
             });
         }
+        let hosts = locked
+            .iter()
+            .flat_map(|locked| &locked.hosts)
+            .filter(|(host, _)| self.document.hosts.contains_key(*host))
+            .map(|(host, version)| (host.clone(), version.clone()))
+            .collect();
         let lock = Lock {
             cluster: cluster.id(),
             log,
             relay,
+            hosts,
         };
         if locked.as_ref() != Some(&lock) {
             fs_err::write(self.dir.join(LOCK), lock.to_string())?;
@@ -315,12 +362,21 @@ impl Manifest {
         Declaration::new(self, lock, root, &imports)
     }
 
-    /// Returns the cluster's provider accounts, read from `clusters/<name>/providers/`: each
-    /// provider's directory holds its sealed token, `token.secret`, which
-    /// [`Declaration::accounts`] opens, and its accounts, each a directory of `default.toml` and
-    /// one `<name>.toml` per thing; and each NixOS host's instance; `id` is the cluster's.
+    /// Returns the provider accounts every cluster of the infra directory shares, read from
+    /// `providers/` at its root: each provider's directory holds its sealed token,
+    /// `token.secret`, which [`Declaration::accounts`] opens, and its accounts, each a directory
+    /// of `default.toml` and one `<name>.toml` per thing; and each NixOS host's instance; `id` is
+    /// the cluster's. A `providers/` directory within the cluster's is refused.
     fn providers(&self, id: Id<identity::Cluster>) -> Result<provision::Declaration> {
-        let dir = Path::new(CLUSTERS).join(self.name.as_str()).join(PROVIDERS);
+        let stray = Path::new(CLUSTERS).join(self.name.as_str()).join(PROVIDERS);
+        if tree::within(&self.directory, &stray).is_some() {
+            return Err(Error::declared(format!(
+                "expected the provider accounts at {PROVIDERS}/, the infra directory's root, \
+                 which every cluster shares, found {}/",
+                stray.display()
+            )));
+        }
+        let dir = Path::new(PROVIDERS);
         let refused = |path: &Path| {
             Error::declared(format!(
                 "expected {}/<provider>/{TOKEN} and <provider>/<account>/{DEFAULT}.toml with \
@@ -330,9 +386,9 @@ impl Manifest {
             ))
         };
         let mut accounts = Vec::new();
-        if let Some(object) = tree::within(&self.directory, &dir) {
+        if let Some(object) = tree::within(&self.directory, dir) {
             let FileSystemObject::Directory(providers) = object else {
-                return Err(refused(&dir));
+                return Err(refused(dir));
             };
             for (provider, object) in providers {
                 let path = dir.join(provider);

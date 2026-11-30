@@ -8,6 +8,7 @@ use std::slice;
 
 use identity::{EndpointId, Name};
 use log::Offset;
+use serde::Serialize;
 use serde_json::Value as Json;
 
 use crate::declaration::Declared;
@@ -18,6 +19,14 @@ use crate::record::{Kind, Provider, Provisions, Resource, State};
 /// A resource's fields by name: belmont's spelling for a field it defines, and the provider's
 /// for the provider's own.
 pub(crate) type Fields<V> = BTreeMap<String, V>;
+
+/// Returns `value`'s fields: the members of the object it serializes as.
+pub(crate) fn fields(value: &impl Serialize) -> Fields<Json> {
+    match serde_json::to_value(value) {
+        Ok(Json::Object(object)) => object.into_iter().collect(),
+        _ => Fields::new(),
+    }
+}
 
 /// One resource a provider holds, as one list of its kind returns it.
 #[derive(Debug, Clone, PartialEq, Eq)]

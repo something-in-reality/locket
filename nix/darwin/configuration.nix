@@ -1,15 +1,21 @@
-# options.belmont on a darwin host, added to configuration.nix's submodule: the guests it runs,
-# which guests.nix runs under launchd. Its users are accounts of the Mac with their homes below
-# /Users.
+# options.belmont on a darwin host, added to configuration.nix's submodule: the nix-darwin state
+# version the host was first installed with, its system.stateVersion, which cluster.lock records;
+# and the guests it runs, which guests.nix runs under launchd. Its users are accounts of the Mac
+# with their homes below /Users.
 { config, lib, ... }:
 let
   inherit (lib) mkOption types;
   inherit (import ../shares.nix lib) home;
+  cfg = config.belmont;
 in
 {
   options.belmont = mkOption {
     type = types.submodule {
       options = {
+        state-version = mkOption {
+          type = types.ints.positive;
+          description = "The nix-darwin state version the host was first installed with, as cluster.lock records it.";
+        };
         guests = mkOption {
           type = types.listOf (
             types.submodule {
@@ -47,7 +53,10 @@ in
     };
   };
 
-  config.users.users = lib.genAttrs config.belmont.users (user: {
-    home = home user;
-  });
+  config = {
+    system.stateVersion = cfg.state-version;
+    users.users = lib.genAttrs cfg.users (user: {
+      home = home user;
+    });
+  };
 }

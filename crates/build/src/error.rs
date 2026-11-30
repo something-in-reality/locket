@@ -1,5 +1,5 @@
 //! The crate's error: the fragments stating inputs the cluster's flake cannot hold, nix failing to
-//! evaluate, lock or answer, a `flake.lock` other than nix writes, a built image departing from the layout image.nix writes, and a disk
+//! evaluate, lock or answer, `cluster.lock` failing to record, a `flake.lock` other than nix writes, a built image departing from the layout image.nix writes, and a disk
 //! failing to write.
 
 use std::path::PathBuf;
@@ -33,6 +33,9 @@ pub enum Error {
     /// nix refused.
     #[error(transparent)]
     Nix(#[from] nix::Error),
+    /// `cluster.lock` failed to record the state versions of the hosts new to it.
+    #[error("recording the state versions of the hosts new to cluster.lock")]
+    Record(#[source] lock::Error),
     /// The cluster's `flake.lock` fails to parse as the lock file nix writes.
     #[error("reading {} as nix's lock file", .path.display())]
     Lock {

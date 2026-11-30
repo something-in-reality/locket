@@ -23,8 +23,7 @@ pub const CLUSTERS: &str = "clusters";
 /// sits in as [`directory`](crate::directory) reads it.
 ///
 /// It names the nixpkgs the hosts build from, the nix-darwin its darwin hosts compose with,
-/// where belmont is fetched from, the NixOS release the NixOS hosts' state follows, the relay its
-/// endpoints use when it runs one, each role with the hosts that hold it, and each host with its
+/// where belmont is fetched from, the relay its endpoints use when it runs one, each role with the hosts that hold it, and each host with its
 /// platform, the bundles of `modules/` it lists, and its users. [`Manifest::lock`] resolves it
 /// into a [`Declaration`](crate::Declaration).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -59,8 +58,6 @@ pub(crate) struct Cluster {
     pub(crate) nix_darwin: Option<FlakeRef>,
     /// The flake reference belmont's commits are fetched from, without a revision.
     pub(crate) belmont: FlakeRef,
-    /// The NixOS release the NixOS hosts' state follows, their `system.stateVersion`.
-    pub(crate) state_version: String,
     /// The URL of the relay the cluster's endpoints use; n0's relays without it.
     pub(crate) relay: Option<RelayUrl>,
 }
@@ -272,7 +269,6 @@ mod tests {
             [cluster]
             nixpkgs = "github:NixOS/nixpkgs/nixos-unstable"
             belmont = "github:012-dev/belmont"
-            state-version = "26.11"
             [roles]
             {roles}
             [hosts.a]
@@ -328,8 +324,8 @@ mod tests {
     // `with` and a darwin host `laptop` on aarch64, with the nix-darwin that composes it.
     fn with_darwin(roles: &str) -> String {
         with(roles).replacen(
-            "state-version",
-            "nix-darwin = \"github:nix-darwin/nix-darwin\"\n            state-version",
+            "belmont =",
+            "nix-darwin = \"github:nix-darwin/nix-darwin\"\n            belmont =",
             1,
         ) + "[hosts.laptop]\nsystem = \"aarch64-darwin\"\n"
     }
@@ -484,9 +480,14 @@ mod tests {
         let base = with("log = \"a\"");
         for (from, to, named) in [
             (
-                "state-version",
-                "repositories = 1\nstate-version",
+                "[roles]",
+                "repositories = 1\n[roles]",
                 "unknown field `repositories`",
+            ),
+            (
+                "[roles]",
+                "state-version = \"26.11\"\n[roles]",
+                "unknown field `state-version`",
             ),
             (
                 "belmont = \"github:012-dev/belmont\"",
@@ -539,8 +540,8 @@ mod tests {
                 "unknown field `nixos`",
             ),
             (
-                "state-version",
-                "relay = \"relay.example.org\"\nstate-version",
+                "[roles]",
+                "relay = \"relay.example.org\"\n[roles]",
                 "relative URL without a base",
             ),
         ] {
@@ -556,8 +557,8 @@ mod tests {
         let base = with("log = \"a\"");
         assert_eq!(parse(&base).expect("the declaration").cluster.relay, None);
         let text = base.replacen(
-            "state-version",
-            "relay = \"https://relay.example.org\"\nstate-version",
+            "[roles]",
+            "relay = \"https://relay.example.org\"\n[roles]",
             1,
         );
         let relay = parse(&text).expect("the declaration").cluster.relay;

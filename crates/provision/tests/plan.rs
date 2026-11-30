@@ -7,7 +7,7 @@ use identity::{Format as _, Name};
 use log::{Offset, Record};
 use provision::{
     Action, Change, Declaration, Failure, Held, Kind, Listed, Outcome, Plan, Provider, Provision,
-    Provisions, Resource, Source, State, cloudflare, google,
+    Provisions, Resource, Source, State, cloudflare, google, google_workspace,
 };
 
 /// The cluster `012`'s id.
@@ -570,6 +570,99 @@ fn the_plan_asks_each_question_once() {
     );
 }
 
+/// Returns the declaration of the Workspace domain `012.dev` with `files`.
+fn workspace(files: &[(&str, &str)]) -> Declaration {
+    Declaration::new(
+        &name("012"),
+        cluster(),
+        [Source {
+            provider: "google-workspace",
+            account: "012.dev",
+            default: "admin = \"someone@012.dev\"",
+            files: files.iter().copied().collect(),
+        }],
+        BTreeMap::new(),
+    )
+    .expect("the declaration")
+}
+
+/// Returns the Workspace user `name` of `012.dev`.
+fn user(name: &str) -> Resource {
+    Resource {
+        account: String::from("012.dev"),
+        kind: Kind::GoogleWorkspace(google_workspace::Kind::User {
+            name: name.to_owned(),
+        }),
+    }
+}
+
+// A declared user Google holds is adopted, never created over, its aliases compared as a set; an
+// owned user no longer declared is deleted only when asked, and its line says the mailbox goes.
+#[test]
+fn a_workspace_user_is_adopted_and_deleted_only_when_asked() {
+    let someone = user("someone");
+    let listed = |resource: &Resource, id: &str| Listed {
+        kind: resource.kind.clone(),
+        id: id.to_owned(),
+        fields: serde_json::from_value(serde_json::json!({
+            "givenName": "Some", "familyName": "One", "orgUnitPath": "/",
+            "aliases": ["hello@012.dev", "hi@012.dev"],
+        }))
+        .expect("fields"),
+        marked: false,
+    };
+    let held = Held::from([(
+        (Provider::GoogleWorkspace, String::from("012.dev")),
+        Ok(vec![listed(&someone, "1"), listed(&user("other"), "2")]),
+    )]);
+    let declaration = workspace(&[(
+        "someone",
+        "[user]\ngivenName = \"Some\"\naliases = [\"Hi@012.dev\", \"hello@012.dev\"]",
+    )]);
+    let declared = declaration.declared(&BTreeSet::new()).expect("declared");
+    let adopted = Plan::new(&declared, &Provisions::default(), &held);
+    assert_eq!(
+        questions(&adopted),
+        ["adopt 1 resources the providers hold without the cluster's id"]
+    );
+    let mut lines = plan(&declaration, &Provisions::default(), &held, &[]);
+    lines.sort();
+    assert_eq!(
+        lines,
+        [
+            (
+                String::from("google-workspace/012.dev/user/other"),
+                "unmanaged",
+                String::from(
+                    "aliases: [\"hello@012.dev\",\"hi@012.dev\"], familyName: One, givenName: \
+                     Some, orgUnitPath: /"
+                ),
+            ),
+            (
+                someone.to_string(),
+                "adopt",
+                String::from("1 is held without the cluster's id"),
+            ),
+        ]
+    );
+
+    let owned = fold(&[(
+        someone.clone(),
+        Action::Create,
+        Some(Outcome::Done(String::from("1"))),
+    )]);
+    let removed = workspace(&[]).declared(&BTreeSet::new()).expect("declared");
+    let removal = Plan::new(&removed, &owned, &held);
+    assert_eq!(questions(&removal), [format!("delete {someone}")]);
+    let line = removal
+        .entries()
+        .iter()
+        .find(|entry| entry.resource == someone)
+        .expect("the user's line")
+        .detail();
+    assert!(line.contains("mailbox"), "{line}");
+}
+
 // An account that cannot be read fails each of its resources; an owned resource of an account
 // no longer declared can only be orphaned.
 #[test]
@@ -785,7 +878,7 @@ fn a_declaration_refuses_what_its_relations_forbid() {
                 ..google.clone()
             }],
             None,
-            "parsing clusters/012/providers/google/012/default.toml",
+            "parsing providers/google/012/default.toml",
         ),
         (
             vec![Source {
