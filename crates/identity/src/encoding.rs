@@ -73,17 +73,22 @@ pub trait Format: Serialize + DeserializeOwned {
     }
 
     /// Decodes `bytes`, which declare the version before [`Format::VERSION`], into the value this
-    /// version holds of them. A format that keeps no version before refuses them.
+    /// version holds of them. A format that keeps no version before refuses them by the version
+    /// they declare.
     ///
     /// # Errors
     ///
     /// [`Error::Version`] from a format that keeps no version before, and what the version
     /// before's own [`Format::decode`] refuses. Public as a trait member a format overrides.
     fn decode_previous(bytes: &[u8]) -> Result<Self> {
-        let _ = bytes;
+        let (index, _) =
+            postcard::take_from_bytes::<u32>(bytes).map_err(|source| Error::Decode {
+                format: Self::NAME,
+                source,
+            })?;
         Err(Error::Version {
             format: Self::NAME,
-            found: Self::VERSION - 1,
+            found: index.saturating_add(1),
             expected: Self::VERSION,
         })
     }
@@ -107,7 +112,7 @@ pub trait Format: Serialize + DeserializeOwned {
         };
         let (index, value) = postcard::take_from_bytes::<u32>(bytes).map_err(refused)?;
         let found = index.saturating_add(1);
-        if found.checked_add(1) == Some(Self::VERSION) {
+        if Self::VERSION.checked_sub(1) == Some(found) {
             return Self::decode_previous(bytes);
         }
         if found != Self::VERSION {
