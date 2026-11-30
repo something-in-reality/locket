@@ -8,8 +8,6 @@ identity::Parent::Child
 identity::Parent::CONTEXT
 # The seed of the doc examples of identity and of the crates above it.
 identity::Seed::generate
-# The format's version window: a format after its first overrides it, as log's test format does.
-identity::Format::decode_previous
 
 # lock's integration test holds the cluster's id to the root seed; the tree walk is its own
 # doc example.
@@ -33,6 +31,8 @@ protocol::process::RelativePath::as_str
 protocol::Folds::failure
 protocol::Roles::new
 protocol::admission::Admission::is_signed
+# The belmont a host reports, which protocol's golden test writes at a fixed version.
+protocol::Status.belmont
 
 # A provider's listing and the fold's query, which provision's integration test builds and
 # reads as a provider and a reader of the `provision` topic would.

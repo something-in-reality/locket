@@ -529,20 +529,7 @@ impl Answers {
         let builds = record.builds().values();
         let closures: BTreeSet<Closure> = builds.map(|build| build.closure).collect();
         let planned = newest.map(|newest| newest.offset);
-        let mut writer = log.writer().after(planned);
-        let belmont = protocol::version();
-        if !statuses
-            .borrow()
-            .run_at_least(hosts.values().copied(), &belmont)
-        {
-            if record.encode_previous() != record.encode() {
-                eprintln!(
-                    "a host has yet to report belmont {belmont}; the declaration is appended at \
-                     the version the belmont before reads"
-                );
-            }
-            writer = writer.previous();
-        }
+        let writer = log.writer().after(planned);
         let appended = writer.append(&record).await.map_err(|error| match error {
             log::Error::Conflict { found, .. } => anyhow!(
                 "the log holds declaration {found}, appended since this plan read {}; run \
