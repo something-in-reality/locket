@@ -9,7 +9,7 @@
 #
 # One opener of a provider's token: `belmont apply`, where it reads the accounts.
 disallowed-methods = [
-  { path = "lock::Declaration::accounts", allow-invalid = true, reason = "only `belmont apply` opens a provider's token; see clippy.toml" },
+  { path = "lock::services", allow-invalid = true, reason = "only `belmont apply` opens a provider's token; see clippy.toml" },
   { path = "std::process::Command::new", reason = "a process is spawned by the owner of its program, under an `#[expect]` naming it" },
   { path = "tokio::process::Command::new", reason = "a process is spawned by the owner of its program, under an `#[expect]` naming it" },
 ]

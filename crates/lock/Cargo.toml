@@ -18,7 +18,7 @@ fs-err.workspace = true
 identity.workspace = true
 # The topology a `Declaration` record carries.
 protocol.workspace = true
-# The provider accounts and each host's instance, whose tokens `apply` alone opens.
+# The owner's accounts of `services/`, whose tokens `apply` alone opens.
 provision.workspace = true
 # A provider's opened token, redacted from `Debug`.
 secrecy.workspace = true

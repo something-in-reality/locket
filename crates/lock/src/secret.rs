@@ -1,8 +1,7 @@
 //! [`Secret`]: a secret sealed under the root at its source, a file in a `home/` tree or a
 //! provider's token. `belmont secret` writes one with [`Secret::write`];
 //! [`Declaration::open`](crate::Declaration::open) opens each one a host reads to rekey it for
-//! that host, and [`Declaration::accounts`](crate::Declaration::accounts) opens each provider's
-//! token.
+//! that host, and [`services`](crate::services) opens each provider's token.
 
 use std::fmt;
 use std::path::{Component, Path};
@@ -10,6 +9,7 @@ use std::str::FromStr;
 
 use identity::{Format as _, Name, Root, Sealed, Seed, UserName};
 use nix::FileSystemObject;
+use provision::SERVICES;
 use zeroize::Zeroizing;
 
 use crate::error::{Error, Result};
@@ -23,10 +23,7 @@ pub(crate) const SUFFIX: &str = ".secret";
 const GRAMMAR: &str = "a sealed managed file, \
      `hosts/<default|darwin|nixos>/…/home/…/<file>.secret`, \
      `modules/<bundle>/…/home/…/<file>.secret` or `users/<user>/…/home/…/<file>.secret`, or a \
-     provider's token, `providers/<provider>/token.secret`";
-
-/// The directory of the provider accounts every cluster shares, at the infra directory's root.
-pub(crate) const PROVIDERS: &str = "providers";
+     provider's token, `services/<provider>/token.secret`";
 
 /// A provider's sealed token, within the provider's directory.
 pub(crate) const TOKEN: &str = "token.secret";
@@ -42,10 +39,10 @@ pub(crate) fn sealed_stem(name: &str) -> Option<&str> {
 
 /// A secret: the infra-relative path of a sealed file in a `home/` tree below
 /// `hosts/<default|darwin|nixos>`, `modules/<bundle>` or `users/<user>`, or of a provider's
-/// token, `providers/<provider>/token.secret`.
+/// token, `services/<provider>/token.secret`.
 ///
 /// `TryFrom<&Path>` and `FromStr` parse the path: plain names joined by `/`, and either a
-/// directory of `hosts/`, `modules/` or `users/` with a `home/` tree below it, or `providers/`
+/// directory of `hosts/`, `modules/` or `users/` with a `home/` tree below it, or `services/`
 /// with a provider's directory and its `token.secret` below it; and a file
 /// named with the `.secret` suffix. The file holds the secret sealed under the root with the path
 /// as associated data. A host reads the first kind; `belmont apply` alone opens the second.
@@ -88,9 +85,9 @@ impl Secret {
         Ok(())
     }
 
-    /// Returns the token of `provider`, `providers/<provider>/token.secret`.
+    /// Returns the token of `provider`, `services/<provider>/token.secret`.
     pub(crate) fn token(provider: impl fmt::Display) -> Self {
-        Secret(format!("{PROVIDERS}/{provider}/{TOKEN}"))
+        Secret(format!("{SERVICES}/{provider}/{TOKEN}"))
     }
 
     /// Opens the secret's file within `infra`, the infra directory, under `root`, with its path
@@ -144,7 +141,7 @@ impl TryFrom<&Path> for Secret {
             })
             .collect::<Option<Vec<&str>>>()
             .ok_or_else(refused)?;
-        if let [PROVIDERS, provider, file] = names.as_slice() {
+        if let [SERVICES, provider, file] = names.as_slice() {
             return if provider.parse::<Name>().is_ok() && *file == TOKEN {
                 Ok(Secret(names.join("/")))
             } else {
@@ -198,7 +195,7 @@ mod tests {
             "hosts/nixos/dev/home/.config/token.secret",
             "modules/shell/zsh/home/.netrc.secret",
             "users/_build/home/key.secret",
-            "providers/google/token.secret",
+            "services/cloudflare/token.secret",
         ] {
             let secret: Secret = source.parse().expect(source);
             assert_eq!(secret.to_string(), source);
@@ -219,12 +216,12 @@ mod tests {
             "users/dyl/home/../home/.netrc.secret",
             "./users/dyl/home/.netrc.secret",
             "clusters/dev/root/token.secret",
-            "providers/google/012.secret",
-            "providers/google/token.toml",
-            "providers/Google/token.secret",
-            "providers/google/012/token.secret",
-            "providers/token.secret",
-            "clusters/dev/providers/google/token.secret",
+            "services/cloudflare/012.secret",
+            "services/cloudflare/token.toml",
+            "services/Cloudflare/token.secret",
+            "services/cloudflare/012/token.secret",
+            "services/token.secret",
+            "providers/cloudflare/token.secret",
             "accounts/google/token.secret",
         ] {
             let refusal = source.parse::<Secret>().expect_err(source);
