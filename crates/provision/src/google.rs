@@ -1373,9 +1373,10 @@ impl Client {
     }
 
     /// Brings the instance `name` in `zone` to the fields `machine` holds and runs it: grows its
-    /// boot disk in place, when its machine type differs stops it, sets the type and starts it,
-    /// and for a new external address replaces its access configuration with one at the address. Each step holds when repeated, so an instance a failure left stopped is finished by the
-    /// next call. Returns its id.
+    /// boot disk in place, when its machine type differs stops it, sets the type and starts it, and
+    /// for a new external address replaces its access configuration with one at the address. Each
+    /// step holds when repeated, so an instance a failure left stopped is finished by the next
+    /// call. Returns its id.
     async fn update_instance(
         &self,
         zone: &str,

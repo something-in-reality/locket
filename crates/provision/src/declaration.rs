@@ -331,10 +331,10 @@ impl Declaration {
         self.accounts.is_empty()
     }
 
-    /// Returns the resources the accounts' files declare and the hosts' instances derive, each
-    /// with its declared fields, by resource. A field another resource assigns, the address of an
-    /// `A` record and of an instance, is the value `held` holds for the resource `provisions`
-    /// owns, or [`Value::Assigned`] until that resource exists. Each host `replace` names has its instance
+    /// Returns the resources the accounts' files declare and the hosts' instances derive, each with
+    /// its declared fields, by resource. A field another resource assigns, the address of an `A`
+    /// record and of an instance, is the value `held` holds for the resource `provisions` owns, or
+    /// [`Value::Assigned`] until that resource exists. Each host `replace` names has its instance
     /// replaced.
     ///
     /// # Errors

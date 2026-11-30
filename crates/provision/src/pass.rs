@@ -1,15 +1,15 @@
 //! [`Accounts`]: the declared accounts with their tokens opened, which read what each account
 //! holds and make the plan's changes in one pass.
 //!
-//! The pass first records what needs no call: confirmations, imports, deletions already done at
-//! the provider, and orphanings. Then it runs one step for each kind in the order of
-//! [`Step`](crate::kind::Step), creating, adopting, updating and replacing, then one for each
-//! kind in reverse, deleting: addresses, instances, firewall rules, Cloudflare's, GitHub's and
-//! Resend's kinds, then their deletions back to the firewall rules' and the addresses'. A host's
-//! machine is deleted in its own step, before its successor is created. So a record stands only over an address that
-//! stands, and one host's seed runs on one machine. Each call appends its `Provision`, is made
-//! through the account's [`DynProvider`], and appends the outcome. The first change that fails
-//! stops the pass.
+//! The pass first records what needs no call: confirmations, imports, deletions already done at the
+//! provider, and orphanings. Then it runs one step for each kind in the order of
+//! [`Step`](crate::kind::Step), creating, adopting, updating and replacing, then one for each kind
+//! in reverse, deleting: addresses, instances, firewall rules, Cloudflare's, GitHub's and Resend's
+//! kinds, then their deletions back to the firewall rules' and the addresses'. A host's machine is
+//! deleted in its own step, before its successor is created. So a record stands only over an
+//! address that stands, and one host's seed runs on one machine. Each call appends its `Provision`,
+//! is made through the account's [`DynProvider`], and appends the outcome. The first change that
+//! fails stops the pass.
 
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
