@@ -917,7 +917,8 @@ pub struct Record<T> {
   owned, and of a kind the provider creates, it is `unmanaged`: printed with what it holds and
   left alone, so a zone's stray records and an owner's undeclared repositories stay visible. A
   cluster that declares no account and owns nothing reads nothing and plans nothing.
-- A plan asks before anything is appended. Adopting, once for every adoption: the cluster owns
+- A plan asks before anything is appended; its questions are `provision::Question`s, which the
+  plan derives and `apply` asks in order. Adopting, once for every adoption: the cluster owns
   each such resource, `apply` writes the cluster's id on it where its kind holds one, and sets
   the declared fields that differ; no answer ends `apply`, and without a terminal `apply` ends.
   Every change that would delete is asked per resource, naming it: a removal, `delete`, or for a
@@ -926,8 +927,10 @@ pub struct Record<T> {
   including an adoption whose difference needs a new object, answered yes or no. Without a
   terminal, `--delete <resource>`, as the plan prints it, agrees to that one, and any other
   question ends `apply`. A repository is archived, never deleted: belmont sets `archived`, then
-  orphans it, and GitHub's client refuses a repository's deletion. A resource whose account is
-  no longer declared, or whose kind exists only with its parent, can only be orphaned.
+  orphans it, and GitHub's client refuses a repository's deletion. A change GitHub refuses
+  because the repository is archived, of its fields or its deploy keys, is made between an
+  unarchive and an archive. A resource whose account is no longer declared, or whose kind exists
+  only with its parent, can only be orphaned.
 - `apply` appends the `Declaration`, then makes the changes as steps in one order: addresses;
   instances, each deletion before a creation; firewall rules; DNS records; zone settings; bot
   management; organizations; memberships; repositories; deploy keys; domains; then the
@@ -965,9 +968,12 @@ pub struct Record<T> {
   (deleted, deleted before its successor, or archived), the fields only a new object takes, the
   kinds that may point at it, and what the plan prints of its changes; the pass's order and the
   plan's rules derive from it. The wire is each provider's own client where one fits: GitHub's
-  through `octocrab`, Resend's domains through `resend-rs` beside a `reqwest` read, Google's through
-  its official crates, `google-cloud-compute-v1`, `google-cloud-storage` and `google-cloud-auth`,
-  and Cloudflare's, which has no Rust client, over `reqwest`. Every client runs on rustls with ring.
+  through `octocrab`, its typed calls where it has them and its generic ones for a PATCH;
+  Resend's through `resend-rs`, its list of domains read as JSON through the SDK's `send_raw`,
+  whose typed `Domain` refuses a status it does not list; Google's through its official crates,
+  `google-cloud-compute-v1`, `google-cloud-storage` and `google-cloud-auth`; and Cloudflare's,
+  which has no Rust client, over `reqwest`, retried with `backon`. Every client runs on rustls
+  with ring.
   Removing a provider is removing its module and its lines in `provision`.
 
 ## Exec
@@ -1066,7 +1072,7 @@ crates/nix/          store types, the daemon client, evaluation, nix's structure
 crates/log/          the writer and the fold; `server`: the irpc service over fjall
 crates/object/       the blob store: blobs and hash sequences, fetched, tagged and served
 crates/protocol/     the records, the topology, admission, the relay preset, the decisions, the process's configuration
-crates/provision/    provider accounts, Provision and its fold, the plan's decision, the `Provider` trait, the pass; `google`, `cloudflare`, `github`, `resend`
+crates/provision/    provider accounts, Provision and its fold, the Plan and its questions, the `Provider` trait, the pass; `google`, `cloudflare`, `github`, `resend`
 crates/closure/      a nix closure in the blob store, added from and installed into nix's store
 crates/lock/         the declaration, the tree walk, cluster.lock, secrets and provider tokens; no process
 crates/build/        the cluster's flake, Cluster, the builder choice, the host's configuration, evaluation, images and disks

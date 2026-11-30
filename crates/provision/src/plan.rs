@@ -1,9 +1,10 @@
-//! [`plan`]: the decision, one pure function from what is declared, what the cluster owns and
-//! what the providers hold to each resource's [`Change`].
+//! [`Plan`]: the decision, made by one pure function from what is declared, what the cluster owns
+//! and what the providers hold, of each resource's [`Change`], and the [`Question`]s it asks.
 
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
+use std::slice;
 
 use identity::{EndpointId, Name};
 use log::Offset;
@@ -269,12 +270,6 @@ impl Entry {
         }
     }
 
-    /// Returns whether the plan removes this resource: deletes, archives or orphans it.
-    #[must_use]
-    pub fn is_removal(&self) -> bool {
-        matches!(self.change, Change::Remove { .. })
-    }
-
     /// Returns whether an adoption's differences include a field only a new resource takes.
     pub(crate) fn replaced(&self) -> bool {
         match &self.change {
@@ -285,29 +280,19 @@ impl Entry {
         }
     }
 
-    /// Returns what `apply` asks before this resource's change, per resource: `delete` or
-    /// `archive` for a removal the provider can take, and `replace` for a replacement that
-    /// `--replace` does not name. `None` when its change deletes nothing.
-    #[must_use]
-    pub fn asks(&self) -> Option<&'static str> {
-        let kind = &self.resource.kind;
+    /// Returns the question asked of this resource alone: whether to remove a resource the
+    /// provider can remove, and whether to replace one that `--replace` does not name.
+    pub(crate) fn question(&self) -> Option<Question<'_>> {
         let named = self
             .declared
             .as_ref()
             .is_some_and(|declared| declared.replace);
         match &self.change {
-            Change::Remove { id: Some(_), .. } if kind.archives() => Some("archive"),
-            Change::Remove { id: Some(_), .. } => Some("delete"),
-            Change::Replace(_) if !named => Some("replace"),
-            Change::Adopt { .. } if self.replaced() => Some("replace"),
+            Change::Remove { id: Some(_), .. } => Some(Question::Remove(self)),
+            Change::Replace(_) if !named => Some(Question::Replace(self)),
+            Change::Adopt { .. } if self.replaced() => Some(Question::Replace(self)),
             _ => None,
         }
-    }
-
-    /// Returns whether the plan asks before it adopts this resource.
-    #[must_use]
-    pub fn is_adoption(&self) -> bool {
-        matches!(self.change, Change::Adopt { .. })
     }
 
     /// Returns the host whose machine this resource is.
@@ -319,8 +304,7 @@ impl Entry {
     }
 
     /// Returns the host whose machine the pass creates from an image: one new or replaced.
-    #[must_use]
-    pub fn image(&self) -> Option<&Name> {
+    fn image(&self) -> Option<&Name> {
         let creates = matches!(self.change, Change::Create { .. } | Change::Replace(_));
         self.machine().filter(|_| creates)
     }
@@ -354,7 +338,7 @@ fn find<'a>(provisions: &Provisions, held: &'a Held, resource: &Resource) -> Opt
 }
 
 /// Returns the value `held` holds of `field` of `resource`, as [`find`] finds it.
-pub(crate) fn assigned(
+fn assigned(
     provisions: &Provisions,
     held: &Held,
     resource: &Resource,
@@ -363,87 +347,201 @@ pub(crate) fn assigned(
     find(provisions, held, resource)?.fields.get(field).cloned()
 }
 
-/// Returns the plan: each resource `declared` names, `provisions` holds, or `held` holds with
-/// the cluster's id or of a kind the provider creates, with its change; creations and changes in
-/// the pass's order, then removals in reverse. A held resource of a kind the provider creates,
+/// A question the plan asks before its pass, whose answer is part of the pass's
+/// [`Answers`](crate::Answers). Its `Display` is the question: `adopt 2 resources the providers
+/// hold without the cluster's id`, `delete <resource>`, `archive <resource>`, `replace
+/// <resource>`, `3 creates have no outcome`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Question<'a> {
+    /// Whether to adopt the resources held at their names without the cluster's id: every
+    /// [`Change::Adopt`] of the plan, as many as it holds.
+    Adopt(usize),
+    /// Whether to remove the entry's resource, as its kind removes it, or orphan it.
+    Remove(&'a Entry),
+    /// Whether to delete the entry's resource and create it again.
+    Replace(&'a Entry),
+    /// Whether to create again each declared resource of a [`Change::Pending`], or forget every
+    /// pending create: as many as the plan holds.
+    Settle(usize),
+}
+
+impl Question<'_> {
+    /// Returns the resource a question of one resource names.
+    #[must_use]
+    pub fn resource(&self) -> Option<&Resource> {
+        match self {
+            Question::Remove(entry) | Question::Replace(entry) => Some(&entry.resource),
+            Question::Adopt(_) | Question::Settle(_) => None,
+        }
+    }
+}
+
+impl fmt::Display for Question<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Question::Adopt(count) => write!(
+                f,
+                "adopt {count} resources the providers hold without the cluster's id"
+            ),
+            Question::Remove(entry) if entry.resource.kind.archives() => {
+                write!(f, "archive {}", entry.resource)
+            }
+            Question::Remove(entry) => write!(f, "delete {}", entry.resource),
+            Question::Replace(entry) => write!(f, "replace {}", entry.resource),
+            Question::Settle(count) => write!(f, "{count} creates have no outcome"),
+        }
+    }
+}
+
+/// The plan: each resource `declared` names, `provisions` holds, or `held` holds with the
+/// cluster's id or of a kind the provider creates, with its change; creations and changes in the
+/// pass's order, then removals in reverse. A held resource of a kind the provider creates,
 /// without the cluster's id, and neither declared nor owned, is [`Change::Unmanaged`].
-///
-/// An owned resource is matched to what is held by its id, and any other by its name.
-#[must_use]
-pub fn plan(
-    declared: &BTreeMap<Resource, Declared>,
-    provisions: &Provisions,
-    held: &Held,
-) -> Vec<Entry> {
-    let owned: BTreeSet<&str> = provisions
-        .iter()
-        .filter_map(|(_, state)| match state {
-            State::Owned(id) => Some(id.as_str()),
-            State::Pending { .. } => None,
-        })
-        .collect();
-    let mut resources: BTreeSet<Resource> = declared.keys().cloned().collect();
-    resources.extend(provisions.iter().map(|(resource, _)| resource.clone()));
-    for ((_, account), listed) in held {
-        let seen = listed
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Plan {
+    entries: Vec<Entry>,
+}
+
+impl Plan {
+    /// Returns the plan of `declared` against `provisions` and `held`. An owned resource is
+    /// matched to what is held by its id, and any other by its name. A declared field another
+    /// resource assigns is the value `held` holds of that resource, or stays
+    /// [`Value::Assigned`] until the pass creates it.
+    #[must_use]
+    pub fn new(
+        declared: &BTreeMap<Resource, Declared>,
+        provisions: &Provisions,
+        held: &Held,
+    ) -> Plan {
+        let declared: BTreeMap<Resource, Declared> = declared
             .iter()
-            .flatten()
-            .filter(|listed| listed.marked || listed.kind.creates());
-        resources.extend(
-            seen.filter(|listed| !owned.contains(listed.id.as_str()))
-                .filter(|listed| {
-                    !declared.keys().any(|resource| {
-                        resource.account == *account && resource.kind.names(&listed.kind)
+            .map(|(resource, declared)| {
+                let fields = declared
+                    .fields
+                    .iter()
+                    .map(|(field, value)| {
+                        let value = match value {
+                            Value::Assigned(by, of) => assigned(provisions, held, by, of)
+                                .map_or_else(|| value.clone(), Value::Known),
+                            Value::Known(_) => value.clone(),
+                        };
+                        (field.clone(), value)
                     })
-                })
-                .map(|listed| Resource {
-                    account: account.clone(),
-                    kind: listed.kind.clone(),
-                }),
-        );
-    }
-    let mut entries: Vec<Entry> = resources
-        .into_iter()
-        .filter_map(|resource| {
-            let declaration = declared.get(&resource);
-            let (change, listed) = change(&resource, declaration, provisions, held)?;
-            Some(Entry {
-                resource,
-                change,
-                declared: declaration.cloned(),
-                held: listed.cloned(),
+                    .collect();
+                let declared = Declared {
+                    fields,
+                    ..declared.clone()
+                };
+                (resource.clone(), declared)
             })
-        })
-        .collect();
-    let orphaned: Vec<(Step, String)> = entries
-        .iter()
-        .filter(|entry| matches!(entry.change, Change::Remove { id: None, .. }))
-        .map(|entry| (entry.resource.kind.step(), entry.resource.to_string()))
-        .collect();
-    for entry in &mut entries {
-        let pointing: Vec<&str> = orphaned
-            .iter()
-            .filter(|(step, _)| entry.resource.kind.info().pointed_at_by.contains(step))
-            .map(|(_, resource)| resource.as_str())
             .collect();
-        if !pointing.is_empty() && matches!(entry.change, Change::Remove { id: Some(_), .. }) {
-            entry.change = Change::Failed(format!(
-                "kept: {} may point at it, and its account is no longer declared to delete it",
-                pointing.join(", ")
-            ));
+        let owned: BTreeSet<&str> = provisions
+            .iter()
+            .filter_map(|(_, state)| match state {
+                State::Owned(id) => Some(id.as_str()),
+                State::Pending { .. } => None,
+            })
+            .collect();
+        let mut resources: BTreeSet<Resource> = declared.keys().cloned().collect();
+        resources.extend(provisions.iter().map(|(resource, _)| resource.clone()));
+        for ((_, account), listed) in held {
+            let seen = listed
+                .iter()
+                .flatten()
+                .filter(|listed| listed.marked || listed.kind.creates());
+            resources.extend(
+                seen.filter(|listed| !owned.contains(listed.id.as_str()))
+                    .filter(|listed| {
+                        !declared.keys().any(|resource| {
+                            resource.account == *account && resource.kind.names(&listed.kind)
+                        })
+                    })
+                    .map(|listed| Resource {
+                        account: account.clone(),
+                        kind: listed.kind.clone(),
+                    }),
+            );
         }
+        let mut entries: Vec<Entry> = resources
+            .into_iter()
+            .filter_map(|resource| {
+                let declaration = declared.get(&resource);
+                let (change, listed) = change(&resource, declaration, provisions, held)?;
+                Some(Entry {
+                    resource,
+                    change,
+                    declared: declaration.cloned(),
+                    held: listed.cloned(),
+                })
+            })
+            .collect();
+        let orphaned: Vec<(Step, String)> = entries
+            .iter()
+            .filter(|entry| matches!(entry.change, Change::Remove { id: None, .. }))
+            .map(|entry| (entry.resource.kind.step(), entry.resource.to_string()))
+            .collect();
+        for entry in &mut entries {
+            let pointing: Vec<&str> = orphaned
+                .iter()
+                .filter(|(step, _)| entry.resource.kind.info().pointed_at_by.contains(step))
+                .map(|(_, resource)| resource.as_str())
+                .collect();
+            if !pointing.is_empty() && matches!(entry.change, Change::Remove { id: Some(_), .. }) {
+                entry.change = Change::Failed(format!(
+                    "kept: {} may point at it, and its account is no longer declared to delete it",
+                    pointing.join(", ")
+                ));
+            }
+        }
+        entries.sort_by_key(|entry| {
+            let step = entry.resource.kind.step();
+            let removal = matches!(entry.change, Change::Remove { .. } | Change::Forget { .. })
+                || (entry.declared.is_none() && matches!(entry.change, Change::Failed(_)));
+            if removal {
+                Phase::Deletion(Reverse(step))
+            } else {
+                Phase::Step(step)
+            }
+        });
+        Plan { entries }
     }
-    entries.sort_by_key(|entry| {
-        let step = entry.resource.kind.step();
-        let removal = matches!(entry.change, Change::Remove { .. } | Change::Forget { .. })
-            || (entry.declared.is_none() && matches!(entry.change, Change::Failed(_)));
-        if removal {
-            Phase::Deletion(Reverse(step))
-        } else {
-            Phase::Step(step)
-        }
-    });
-    entries
+
+    /// Returns each resource with its change, in the pass's order.
+    #[must_use]
+    pub fn entries(&self) -> &[Entry] {
+        &self.entries
+    }
+
+    /// Returns each question the plan asks, in order: whether to adopt, each removal and
+    /// replacement, and how to settle the pending creates.
+    pub fn questions(&self) -> impl Iterator<Item = Question<'_>> {
+        let count = |of: fn(&Change) -> bool| {
+            let count = self.entries.iter().filter(|entry| of(&entry.change)).count();
+            (count > 0).then_some(count)
+        };
+        let adopt = count(|change| matches!(change, Change::Adopt { .. }));
+        let settle = count(|change| matches!(change, Change::Pending { .. }));
+        let adopt = adopt.map(Question::Adopt);
+        let settle = settle.map(Question::Settle);
+        adopt
+            .into_iter()
+            .chain(self.entries.iter().filter_map(Entry::question))
+            .chain(settle)
+    }
+
+    /// Returns each host whose machine the pass creates from its image: one new or replaced.
+    pub fn images(&self) -> impl Iterator<Item = &Name> {
+        self.entries.iter().filter_map(Entry::image)
+    }
+}
+
+impl<'a> IntoIterator for &'a Plan {
+    type Item = &'a Entry;
+    type IntoIter = slice::Iter<'a, Entry>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.entries.iter()
+    }
 }
 
 /// Returns `resource`'s change with what the provider holds of it, or `None` when it is neither

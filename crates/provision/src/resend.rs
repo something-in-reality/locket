@@ -5,14 +5,13 @@
 //! full access. A domain's region is fixed at its creation, so a change of it replaces the domain. A
 //! domain is held to `verified`: verification runs asynchronously at Resend, so a create asks
 //! for it once and returns, and an update of `status` asks again; neither waits for the result.
-//! Each listed domain carries the DNS records Resend names for it as the `records` field, with
-//! names relative to the domain and TXT values unquoted; the zone declares the records itself.
 //! Resend holds no free field for the cluster's id on a domain.
 //!
-//! Create, verify and delete go through the `resend-rs` client, which retries a rate-limited
-//! call as the SDK advises. Reads go through belmont's own `reqwest` client: the SDK's `Domain`
-//! omits `tracking_subdomain`, and its closed `DomainStatus` and record types reject a status
-//! or record kind it does not list, which would fail the read of every domain of the account.
+//! Every call goes through the `resend-rs` client, which retries a rate-limited call as the SDK
+//! advises. The list of domains is read through the SDK's `send_raw` as JSON, holding a domain's
+//! status and region as Resend states them: the SDK's `Domain` has a closed `DomainStatus`, which
+//! lacks Resend's `temporary_failure`, so its typed list fails the read of every domain of the
+//! account while one domain is in that status.
 //!
 //! ```toml
 //! # providers/resend/012.dev/default.toml
@@ -21,12 +20,10 @@
 
 use std::fmt;
 
-use reqwest::Method;
 use resend_rs::rate_limit::{RetryOptions, send_with_retry_opts};
 use resend_rs::types::{CreateDomainOptions, Region as Wire, VerifyDomainOptions};
 use resend_rs::{Config, Error, Resend};
 use secrecy::{ExposeSecret as _, SecretString};
-use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value as Json;
 
@@ -44,15 +41,6 @@ const REGION: &str = "region";
 
 /// The field a domain holds its verification in.
 const STATUS: &str = "status";
-
-/// The field a domain holds its DNS records in.
-const RECORDS: &str = "records";
-
-/// The field a domain holds its tracking subdomain in, when it has one.
-const TRACKING_SUBDOMAIN: &str = "tracking_subdomain";
-
-/// The field a domain holds its sending and receiving capabilities in.
-const CAPABILITIES: &str = "capabilities";
 
 /// The status of a verified domain.
 const VERIFIED: &str = "verified";
@@ -135,120 +123,40 @@ impl Domain {
     }
 }
 
-/// The list of domains, as Resend answers it: each domain's id and name.
+/// The list of domains, as Resend answers it.
 #[derive(Debug, Deserialize)]
 struct Listing {
     data: Vec<Summary>,
 }
 
-/// A domain in the list.
+/// A domain in the list: its id, name, status and region.
 #[derive(Debug, Deserialize)]
 struct Summary {
     id: String,
     name: String,
-}
-
-/// A domain, as Resend describes it by its id.
-#[derive(Debug, Deserialize)]
-struct Described {
-    id: String,
-    name: String,
     status: String,
     region: String,
-    #[serde(default)]
-    records: Vec<Record>,
-    tracking_subdomain: Option<String>,
-    capabilities: Option<Json>,
 }
 
-/// One DNS record Resend names for a domain.
-#[derive(Debug, Serialize, Deserialize)]
-struct Record {
-    record: String,
-    #[serde(rename = "type")]
-    kind: String,
-    #[serde(default)]
-    name: String,
-    #[serde(default)]
-    value: String,
-    ttl: Option<String>,
-    #[serde(default)]
-    status: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    priority: Option<i32>,
-}
-
-/// Returns `name` relative to `domain`: `@` for the domain itself, and the label before it for a
-/// name Resend writes in full.
-fn relative(name: &str, domain: &str) -> String {
-    match name.strip_suffix(domain) {
-        Some("") => String::from("@"),
-        Some(label) if label.ends_with('.') => label.trim_end_matches('.').to_owned(),
-        _ if name.is_empty() => String::from("@"),
-        _ => name.to_owned(),
-    }
-}
-
-/// Returns `value` without the quotes Resend puts around some TXT values.
-fn unquoted(value: &str) -> &str {
-    value
-        .strip_prefix('"')
-        .and_then(|value| value.strip_suffix('"'))
-        .unwrap_or(value)
-}
-
-impl Record {
-    /// Returns the record as the plan shows it, named relative to `domain`.
-    fn normalised(self, domain: &str) -> Record {
-        Record {
-            name: relative(&self.name, domain),
-            value: unquoted(&self.value).to_owned(),
-            ..self
-        }
-    }
-}
-
-impl Described {
-    /// Returns the domain as the plan holds it: its region and status, its records, and its
-    /// tracking subdomain and capabilities where Resend states them.
+impl Summary {
+    /// Returns the domain as the plan holds it: its region and status.
     fn listed(self) -> Listed {
-        let records = self
-            .records
-            .into_iter()
-            .map(|record| record.normalised(&self.name))
-            .map(|record| serde_json::to_value(record).unwrap_or_default())
-            .collect::<Vec<_>>();
-        let mut fields = Fields::from([
-            (String::from(REGION), Json::from(self.region)),
-            (String::from(STATUS), Json::from(self.status)),
-            (String::from(RECORDS), Json::from(records)),
-        ]);
-        let stated = [
-            (TRACKING_SUBDOMAIN, self.tracking_subdomain.map(Json::from)),
-            (CAPABILITIES, self.capabilities),
-        ];
-        fields.extend(
-            stated
-                .into_iter()
-                .filter_map(|(field, value)| Some((String::from(field), value?))),
-        );
         Listed {
             kind: ResourceKind::Resend(Kind::Domain),
             id: self.id,
-            fields,
+            fields: Fields::from([
+                (String::from(REGION), Json::from(self.region)),
+                (String::from(STATUS), Json::from(self.status)),
+            ]),
             marked: false,
         }
     }
 }
 
-/// One account's client: its token, belmont's `reqwest` client for reads, and the SDK's over the
-/// same client for writes.
+/// One account's client: its domain and the SDK over belmont's `reqwest` client.
 #[derive(Clone)]
 pub(crate) struct Client {
-    http: reqwest::Client,
-    token: SecretString,
     domain: String,
-    api: String,
     sdk: Resend,
 }
 
@@ -258,12 +166,6 @@ impl fmt::Debug for Client {
             .field("domain", &self.domain)
             .finish_non_exhaustive()
     }
-}
-
-/// Returns the message of a Resend error body.
-fn message(body: &[u8]) -> Option<String> {
-    let body: Json = serde_json::from_slice(body).ok()?;
-    body["message"].as_str().map(str::to_owned)
 }
 
 /// Returns the failure of a non-success `status` with `message`: a refusal for a client error,
@@ -310,43 +212,15 @@ impl Client {
 
     /// Returns the client of the domain `domain` against the API at `api`.
     pub(crate) fn at(domain: &str, token: SecretString, api: &str) -> Client {
-        let http = http::client();
-        let api = format!("{}/", api.trim_end_matches('/'));
-        let base = reqwest::Url::parse(&api).expect("the API's address is a URL");
+        let base = reqwest::Url::parse(api).expect("the API's address is a URL");
         let config = Config::builder(token.expose_secret())
             .base_url(base)
-            .client(http.clone())
+            .client(http::client())
             .build();
         Client {
-            http,
-            token,
             domain: domain.to_owned(),
-            api,
             sdk: Resend::with_config(config),
         }
-    }
-
-    /// Sends `method` to `path` with `body`, and reads the answer as `T`.
-    async fn call<T: DeserializeOwned>(
-        &self,
-        method: Method,
-        path: &str,
-        body: Option<&Json>,
-    ) -> Call<T> {
-        let mut authorization = reqwest::header::HeaderValue::try_from(format!(
-            "Bearer {}",
-            self.token.expose_secret()
-        ))
-        .map_err(|_| Failure::Refused(String::from("the token is no header value")))?;
-        authorization.set_sensitive(true);
-        let mut request = self
-            .http
-            .request(method, format!("{}{path}", self.api))
-            .header(reqwest::header::AUTHORIZATION, authorization);
-        if let Some(body) = body {
-            request = request.json(body);
-        }
-        http::read(request.send().await, message).await
     }
 }
 
@@ -360,22 +234,26 @@ impl Provider for Client {
         }
     }
 
-    /// Lists the account's domain, described by its id for its records. Resend answers a list
-    /// without `limit` whole.
+    /// Lists the account's domain. Resend answers a list without `limit` whole.
     async fn read(&self, _: &[&Kind]) -> Call<Vec<Listed>> {
-        let listing: Listing = self.call(Method::GET, "domains", None).await?;
-        let mut domains = Vec::with_capacity(1);
-        for Summary { id, .. } in listing
-            .data
+        let listing = retried(|| {
+            self.sdk.send_raw(
+                reqwest::Method::GET,
+                "/domains",
+                None::<()>,
+                None::<()>,
+                None,
+            )
+        })
+        .await?;
+        let Listing { data } = serde_json::from_value(listing).map_err(|error| {
+            Failure::Unknown(format!("reading the list of domains: {error}"))
+        })?;
+        Ok(data
             .into_iter()
             .filter(|summary| summary.name == self.domain)
-        {
-            let domain: Described = self
-                .call(Method::GET, &format!("domains/{id}"), None)
-                .await?;
-            domains.push(domain.listed());
-        }
-        Ok(domains)
+            .map(Summary::listed)
+            .collect())
     }
 
     /// Creates the domain `kind` in its declared region, asks Resend to verify it, and returns
@@ -438,7 +316,7 @@ mod tests {
     use wiremock::matchers::{body_partial_json, header, method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
-    use super::{Client, Domain, Kind, Record, relative, unquoted};
+    use super::{Client, Domain, Kind};
     use crate::http::Failure;
     use crate::plan::Fields;
     use crate::provider::Provider as _;
@@ -484,31 +362,10 @@ mod tests {
         assert!(!Kind::Domain.info().replaces("status"));
     }
 
-    #[test]
-    fn names_are_relative_and_txt_values_unquoted() {
-        assert_eq!(relative("links.012.dev", "012.dev"), "links");
-        assert_eq!(relative("012.dev", "012.dev"), "@");
-        assert_eq!(relative("", "012.dev"), "@");
-        assert_eq!(relative("send", "012.dev"), "send");
-        assert_eq!(relative("x012.dev", "012.dev"), "x012.dev");
-        assert_eq!(
-            unquoted("\"v=spf1 include:amazonses.com ~all\""),
-            "v=spf1 include:amazonses.com ~all"
-        );
-        assert_eq!(unquoted("p=MIG"), "p=MIG");
-        let record: Record = serde_json::from_value(json!({
-            "record": "Tracking", "type": "CNAME", "name": "links.012.dev",
-            "value": "links1.resend-dns.com", "ttl": "Auto", "status": "verified",
-        }))
-        .expect("a record");
-        assert_eq!(record.normalised("012.dev").name, "links");
-    }
-
-    // The list names the domains and each of the account's is described by its id, with its
-    // records normalised; a status and a record kind the SDK does not list are held as Resend
-    // states them; another account's domain is not read.
+    // One list of the domains holds the account's region and status as Resend states them,
+    // including a status the SDK's `DomainStatus` lacks; another account's domain is not read.
     #[tokio::test(flavor = "multi_thread")]
-    async fn a_domain_is_read_by_listing_and_by_id() {
+    async fn a_domain_is_read_from_the_list() {
         let server = MockServer::start().await;
         let bearer = format!("Bearer {TOKEN}");
         Mock::given(method("GET"))
@@ -517,31 +374,11 @@ mod tests {
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
                 "object": "list", "has_more": false,
                 "data": [
-                    { "id": "d-1", "name": "012.dev", "status": "temporary_failure" },
-                    { "id": "d-9", "name": "other.dev", "status": "verified" },
-                ],
-            })))
-            .expect(1)
-            .mount(&server)
-            .await;
-        Mock::given(method("GET"))
-            .and(path("/domains/d-1"))
-            .and(header("authorization", bearer.as_str()))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "object": "domain", "id": "d-1", "name": "012.dev",
-                "status": "temporary_failure", "region": "eu-west-1",
-                "tracking_subdomain": "links",
-                "capabilities": { "sending": "enabled", "receiving": "disabled" },
-                "records": [
-                    { "record": "SPF", "name": "send", "type": "TXT", "ttl": "Auto",
-                      "status": "verified", "value": "\"v=spf1 include:amazonses.com ~all\"" },
-                    { "record": "SPF", "name": "send", "type": "MX", "ttl": "Auto",
-                      "status": "verified", "priority": 10,
-                      "value": "feedback-smtp.eu-west-1.amazonses.com" },
-                    { "record": "Tracking", "name": "links.012.dev", "type": "CNAME",
-                      "ttl": "Auto", "status": "pending", "value": "links1.resend-dns.com" },
-                    { "record": "TrackingCAA", "name": "", "type": "CAA", "ttl": "Auto",
-                      "status": "pending", "value": "0 issue \"amazon.com\"" },
+                    { "id": "d-1", "name": "012.dev", "status": "temporary_failure",
+                      "region": "eu-west-1", "created_at": "2026-01-01 00:00:00.000000+00",
+                      "capabilities": { "sending": "enabled", "receiving": "disabled" } },
+                    { "id": "d-9", "name": "other.dev", "status": "verified",
+                      "region": "us-east-1", "created_at": "2026-01-01 00:00:00.000000+00" },
                 ],
             })))
             .expect(1)
@@ -555,23 +392,7 @@ mod tests {
         assert!(!listed[0].marked);
         assert_eq!(
             serde_json::to_value(&listed[0].fields).expect("json"),
-            json!({
-                "region": "eu-west-1",
-                "status": "temporary_failure",
-                "tracking_subdomain": "links",
-                "capabilities": { "sending": "enabled", "receiving": "disabled" },
-                "records": [
-                    { "record": "SPF", "type": "TXT", "name": "send", "ttl": "Auto",
-                      "status": "verified", "value": "v=spf1 include:amazonses.com ~all" },
-                    { "record": "SPF", "type": "MX", "name": "send", "ttl": "Auto",
-                      "status": "verified", "priority": 10,
-                      "value": "feedback-smtp.eu-west-1.amazonses.com" },
-                    { "record": "Tracking", "type": "CNAME", "name": "links", "ttl": "Auto",
-                      "status": "pending", "value": "links1.resend-dns.com" },
-                    { "record": "TrackingCAA", "type": "CAA", "name": "@", "ttl": "Auto",
-                      "status": "pending", "value": "0 issue \"amazon.com\"" },
-                ],
-            })
+            json!({ "region": "eu-west-1", "status": "temporary_failure" })
         );
     }
 

@@ -36,8 +36,9 @@
 use std::collections::BTreeMap;
 use std::fmt;
 use std::net::Ipv6Addr;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
+use backon::{ExponentialBuilder, Retryable as _};
 use reqwest::header::{AUTHORIZATION, HeaderMap, RETRY_AFTER};
 use reqwest::{Method, StatusCode};
 use secrecy::{ExposeSecret as _, SecretString};
@@ -64,11 +65,13 @@ const VALUE: &str = "value";
 /// How many objects one page of a list holds.
 const PER_PAGE: u32 = 100;
 
-/// How many times a request is sent again after its first attempt.
-const RETRIES: u32 = 2;
-
-/// The longest a retry waits when the response names no `Retry-After`.
-const BACKOFF_CEILING: Duration = Duration::from_secs(8);
+/// How a request is sent again: twice, after half a second doubled per attempt up to eight
+/// seconds, with jitter.
+const RETRY: ExponentialBuilder = ExponentialBuilder::new()
+    .with_min_delay(Duration::from_millis(500))
+    .with_max_delay(Duration::from_secs(8))
+    .with_max_times(2)
+    .with_jitter();
 
 /// The longest `Retry-After` a retry honours.
 const RETRY_AFTER_CEILING: Duration = Duration::from_secs(60);
@@ -503,27 +506,22 @@ fn should_retry(status: StatusCode, headers: &HeaderMap) -> bool {
     }
 }
 
-/// Returns how long to wait before attempt `attempt + 1`: the `Retry-After` seconds when the
-/// response names them, otherwise half a second doubled per attempt up to eight seconds, less up
-/// to a quarter of it.
-fn delay(headers: Option<&HeaderMap>, attempt: u32) -> Duration {
-    let named = headers
-        .and_then(|headers| headers.get(RETRY_AFTER))
+/// Returns the `Retry-After` seconds `headers` name, at most [`RETRY_AFTER_CEILING`].
+fn retry_after(headers: &HeaderMap) -> Option<Duration> {
+    headers
+        .get(RETRY_AFTER)
         .and_then(|value| value.to_str().ok())
         .and_then(|value| value.trim().parse::<f64>().ok())
         .filter(|seconds| seconds.is_finite() && *seconds >= 0.0)
-        .map(|seconds| Duration::from_secs_f64(seconds).min(RETRY_AFTER_CEILING));
-    named.unwrap_or_else(|| {
-        let base = Duration::from_millis(500u64 << attempt.min(8)).min(BACKOFF_CEILING);
-        let quarter = u64::try_from(base.as_nanos() / 4)
-            .unwrap_or(u64::MAX)
-            .max(1);
-        let jitter = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |elapsed| u64::from(elapsed.subsec_nanos()))
-            % quarter;
-        base - Duration::from_nanos(jitter)
-    })
+        .map(|seconds| Duration::from_secs_f64(seconds).min(RETRY_AFTER_CEILING))
+}
+
+/// A request's attempt that did not answer it: a response [`should_retry`] names, a lost
+/// connection, or a request that could not be made.
+enum Unanswered {
+    Again(reqwest::Response),
+    Lost(reqwest::Error),
+    Unsent(Failure),
 }
 
 /// Sets a proxied record's TTL to automatic, and refuses a proxied record whose declared TTL is
@@ -619,7 +617,8 @@ impl Client {
 
     /// Sends `method` to `path` with `body` and reads the answer's result as `T`, with the
     /// answer's paging. A response `should_retry` names and a lost connection (but a POST's, which
-    /// may have been served) are sent again up to `RETRIES` times, after `delay`.
+    /// may have been served) are sent again as [`RETRY`] says, after the response's
+    /// `Retry-After` when it names one.
     async fn call<T: DeserializeOwned>(
         &self,
         method: Method,
@@ -627,22 +626,40 @@ impl Client {
         query: &[(&str, String)],
         body: Option<&Json>,
     ) -> Call<(T, ResultInfo)> {
-        let mut attempt = 0;
-        loop {
-            let sent = self.request(&method, path, query, body)?.send().await;
-            let again = attempt < RETRIES
-                && match &sent {
-                    Ok(response) => should_retry(response.status(), response.headers()),
-                    Err(_) => method != Method::POST,
-                };
-            if !again {
-                let answer: Answer<T> = http::read(sent, message).await?;
-                return Ok((answer.result, answer.result_info.unwrap_or_default()));
+        let method = &method;
+        let send = move || async move {
+            let request = self
+                .request(method, path, query, body)
+                .map_err(Unanswered::Unsent)?;
+            match request.send().await {
+                Ok(response) if should_retry(response.status(), response.headers()) => {
+                    Err(Unanswered::Again(response))
+                }
+                Ok(response) => Ok(response),
+                Err(error) => Err(Unanswered::Lost(error)),
             }
-            let headers = sent.ok().map(|response| response.headers().clone());
-            tokio::time::sleep(delay(headers.as_ref(), attempt)).await;
-            attempt += 1;
-        }
+        };
+        let sent = send
+            .retry(RETRY)
+            .when(|unanswered| match unanswered {
+                Unanswered::Again(_) => true,
+                Unanswered::Lost(_) => *method != Method::POST,
+                Unanswered::Unsent(_) => false,
+            })
+            .adjust(|unanswered, backoff| match unanswered {
+                Unanswered::Again(response) => {
+                    backoff.map(|backoff| retry_after(response.headers()).unwrap_or(backoff))
+                }
+                _ => backoff,
+            })
+            .await;
+        let sent = match sent {
+            Ok(response) | Err(Unanswered::Again(response)) => Ok(response),
+            Err(Unanswered::Lost(error)) => Err(error),
+            Err(Unanswered::Unsent(failure)) => return Err(failure),
+        };
+        let answer: Answer<T> = http::read(sent, message).await?;
+        Ok((answer.result, answer.result_info.unwrap_or_default()))
     }
 
     /// Returns every object of the list at `path`, page by page, until a page is empty or the

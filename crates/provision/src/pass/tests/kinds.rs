@@ -2,7 +2,7 @@
 //! served on loopback: each object held without the cluster's id is adopted, marked where its
 //! kind holds the id, and brought to its declaration.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use secrecy::SecretString;
 use serde_json::json;
@@ -16,7 +16,7 @@ use crate::plan::{Change, Held};
 use crate::provider::DynProvider;
 use crate::provider::testing::context;
 use crate::record::Provisions;
-use crate::{Declaration, Source, cloudflare, github, plan, resend};
+use crate::{Declaration, Plan, Source, cloudflare, github, resend};
 
 const TOKEN: &str = "provider-test-token";
 
@@ -77,16 +77,17 @@ fn accounts(declaration: &Declaration, server: &MockServer) -> Accounts {
         .collect();
     Accounts {
         clients,
-        scope: declaration.scope(),
+        declaration: declaration.clone(),
     }
 }
 
 /// Returns the plan's line of each resource that is not unchanged: `<resource> <word>`.
 fn words(declaration: &Declaration, provisions: &Provisions, held: &Held) -> Vec<String> {
     let declared = declaration
-        .declared(provisions, held, &Default::default())
+        .declared(&BTreeSet::new())
         .expect("declared");
-    plan(&declared, provisions, held)
+    Plan::new(&declared, provisions, held)
+        .entries()
         .iter()
         .filter(|entry| entry.change != Change::Unchanged)
         .map(|entry| format!("{} {}", entry.resource, entry.word()))
@@ -323,9 +324,10 @@ fn a_setting_the_zone_lacks_fails() {
         Ok(Vec::new()),
     )]);
     let declared = declaration
-        .declared(&Provisions::default(), &held, &Default::default())
+        .declared(&BTreeSet::new())
         .expect("declared");
-    let entries = plan(&declared, &Provisions::default(), &held);
+    let plan = Plan::new(&declared, &Provisions::default(), &held);
+    let entries = plan.entries();
     assert_eq!(entries.len(), 1);
     assert_eq!(entries[0].word(), "failed");
 }
@@ -437,9 +439,11 @@ async fn owners_are_adopted_and_brought_to_their_declaration() {
         .await;
     Mock::given(method("GET"))
         .and(path("/github/repos/someone/notes/keys"))
-        .respond_with(ok(json!([
-            { "id": 41, "title": "read", "key": "ssh-ed25519 AAAA", "read_only": true },
-        ])))
+        .respond_with(ok(json!([{
+            "id": 41, "title": "read", "key": "ssh-ed25519 AAAA", "read_only": true,
+            "verified": true, "url": "https://api.github.com/repos/someone/notes/keys/41",
+            "created_at": "2026-01-01T00:00:00Z",
+        }])))
         .expect(1)
         .mount(&server)
         .await;
@@ -461,7 +465,9 @@ async fn owners_are_adopted_and_brought_to_their_declaration() {
         .and(path("/github/orgs/012-dev/repos"))
         .and(body_json(json!({ "name": "fresh", "private": true })))
         .respond_with(
-            ResponseTemplate::new(201).set_body_json(json!({ "id": 22, "name": "fresh" })),
+            ResponseTemplate::new(201).set_body_json(json!({
+                "id": 22, "name": "fresh", "url": "https://api.github.com/repos/012-dev/fresh",
+            })),
         )
         .expect(1)
         .mount(&server)
@@ -486,6 +492,8 @@ async fn owners_are_adopted_and_brought_to_their_declaration() {
         ))
         .respond_with(ResponseTemplate::new(201).set_body_json(json!({
             "id": 42, "title": "read", "key": "ssh-ed25519 BBBB", "read_only": true,
+            "verified": true, "url": "https://api.github.com/repos/someone/notes/keys/42",
+            "created_at": "2026-01-01T00:00:00Z",
         })))
         .expect(1)
         .mount(&server)
@@ -644,13 +652,19 @@ async fn a_removed_repository_is_archived_or_orphaned_and_never_deleted() {
         let accounts = accounts(&declaration, &server);
         let held = accounts.read(&provisions).await;
         let declared = declaration
-            .declared(&provisions, &held, &Default::default())
+            .declared(&BTreeSet::new())
             .expect("declared");
-        let entries = plan(&declared, &provisions, &held);
+        let plan = Plan::new(&declared, &provisions, &held);
+        let entries = plan.entries();
         assert_eq!(entries.len(), 1, "{entries:?}");
         assert_eq!(entries[0].resource, repository);
         assert_eq!(entries[0].word(), "removed");
-        assert_eq!(entries[0].asks(), Some("archive"));
+        assert_eq!(
+            plan.questions()
+                .map(|question| question.to_string())
+                .collect::<Vec<_>>(),
+            [format!("archive {repository}")]
+        );
         assert_eq!(
             entries[0].detail(),
             "archives the repository, then ends the cluster's ownership of it"
@@ -686,8 +700,8 @@ async fn githubs_client_deletes_no_repository() {
     );
 }
 
-// An account reads its own domain alone: owned and held as declared, it is unchanged, and
-// another domain the token reaches is neither read nor planned.
+// An account reads its own domain from one list: owned and held as declared, it is unchanged,
+// and another domain the token reaches is not planned.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_account_reads_its_own_domain_alone() {
     let server = MockServer::start().await;
@@ -702,15 +716,6 @@ async fn an_account_reads_its_own_domain_alone() {
                 { "id": "d-3", "name": "other.dev", "status": "verified", "region": "us-east-1",
                   "created_at": "2026-01-01T00:00:00.000Z" },
             ],
-        })))
-        .expect(1)
-        .mount(&server)
-        .await;
-    Mock::given(method("GET"))
-        .and(path("/resend/domains/d-1"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-            "object": "domain", "id": "d-1", "name": "012.dev", "status": "verified",
-            "region": "us-east-1", "records": [],
         })))
         .expect(1)
         .mount(&server)
@@ -747,9 +752,9 @@ async fn an_empty_cluster_plans_nothing_and_calls_no_provider() {
     let held = accounts.read(&provisions).await;
     assert!(held.is_empty(), "{held:?}");
     let declared = declaration
-        .declared(&provisions, &held, &Default::default())
+        .declared(&BTreeSet::new())
         .expect("declared");
-    assert!(plan(&declared, &provisions, &held).is_empty());
+    assert!(Plan::new(&declared, &provisions, &held).entries().is_empty());
     let requests = server.received_requests().await.expect("requests recorded");
     assert!(requests.is_empty(), "{requests:?}");
 }
@@ -778,15 +783,6 @@ async fn domains_are_adopted_created_and_verified() {
             }],
         })))
         .expect(2)
-        .mount(&server)
-        .await;
-    Mock::given(method("GET"))
-        .and(path("/resend/domains/d-1"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-            "object": "domain", "id": "d-1", "name": "012.dev", "status": "pending",
-            "region": "us-east-1", "records": [],
-        })))
-        .expect(1)
         .mount(&server)
         .await;
     Mock::given(method("DELETE"))
@@ -829,9 +825,10 @@ async fn domains_are_adopted_created_and_verified() {
     let provisions = Provisions::default();
     let held = accounts.read(&provisions).await;
     let declared = declaration
-        .declared(&provisions, &held, &Default::default())
+        .declared(&BTreeSet::new())
         .expect("declared");
-    let entries = plan(&declared, &provisions, &held);
+    let plan = Plan::new(&declared, &provisions, &held);
+    let entries = plan.entries();
     assert_eq!(entries[0].word(), "adopt");
     assert_eq!(
         entries[0].detail(),
@@ -868,20 +865,6 @@ async fn domains_are_adopted_created_and_verified() {
         .expect(2)
         .mount(&verifying)
         .await;
-    for (id, name, status, region) in [
-        ("d-2", "012.dev", "not_started", "ap-northeast-1"),
-        ("d-3", "mail.012.dev", "verified", "us-east-1"),
-    ] {
-        Mock::given(method("GET"))
-            .and(path(format!("/resend/domains/{id}")))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "object": "domain", "id": id, "name": name, "status": status,
-                "region": region, "records": [],
-            })))
-            .expect(1)
-            .mount(&verifying)
-            .await;
-    }
     Mock::given(method("POST"))
         .and(path("/resend/domains/d-2/verify"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({

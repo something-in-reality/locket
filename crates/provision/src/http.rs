@@ -1,6 +1,7 @@
-//! The HTTP client every provider module calls its API with, and how an answer becomes an
-//! [`Outcome`]: a refusal for a status the provider sends of a request it read and declined, and
-//! an unknown outcome for a server's error, a timeout or a lost connection.
+//! The HTTP client every provider module calls its API with, its bounds and agent, which
+//! octocrab's client takes too, and how an answer becomes an [`Outcome`]: a refusal for a status
+//! the provider sends of a request it read and declined, and an unknown outcome for a server's
+//! error, a timeout or a lost connection.
 
 use std::fmt;
 use std::sync::Arc;
@@ -12,13 +13,13 @@ use serde::de::DeserializeOwned;
 use crate::record::Outcome;
 
 /// How long one request has to be answered.
-const REQUEST: Duration = Duration::from_secs(60);
+pub(crate) const REQUEST: Duration = Duration::from_secs(60);
 
 /// How long one request has to connect.
-const CONNECT: Duration = Duration::from_secs(15);
+pub(crate) const CONNECT: Duration = Duration::from_secs(15);
 
 /// The `User-Agent` every request names, which GitHub and Resend require.
-const USER_AGENT: &str = concat!("belmont/", env!("CARGO_PKG_VERSION"));
+pub(crate) const AGENT: &str = concat!("belmont/", env!("CARGO_PKG_VERSION"));
 
 /// Returns the client every provider's calls go through: rustls on ring with the Mozilla roots,
 /// each request bounded and naming belmont as its agent.
@@ -33,7 +34,7 @@ pub(crate) fn client() -> reqwest::Client {
     .with_no_client_auth();
     reqwest::Client::builder()
         .tls_backend_preconfigured(tls)
-        .user_agent(USER_AGENT)
+        .user_agent(AGENT)
         .connect_timeout(CONNECT)
         .timeout(REQUEST)
         .build()

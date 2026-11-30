@@ -14,7 +14,7 @@ use crate::declaration::Instance;
 use crate::kind::Step;
 use crate::plan::Listed;
 use crate::record::{Provisions, State};
-use crate::{Declaration, Source, plan};
+use crate::{Declaration, Plan, Source};
 use google_cloud_storage::model::Bucket;
 
 mod kinds;
@@ -99,7 +99,7 @@ fn accounts_with(
                 Ok(Box::new(cloudflare) as Box<dyn DynProvider>),
             ),
         ]),
-        scope: declaration.scope(),
+        declaration: declaration.clone(),
     };
     (accounts, stub)
 }
@@ -264,13 +264,13 @@ async fn pass(
     agree: bool,
 ) -> (Passed, Recorded) {
     let declared = declaration
-        .declared(provisions, held, &BTreeSet::new())
+        .declared(&BTreeSet::new())
         .expect("declared");
-    let entries = plan(&declared, provisions, held);
-    let agreed = entries
-        .iter()
-        .filter(|entry| agree && entry.asks().is_some())
-        .map(|entry| entry.resource.clone())
+    let plan = Plan::new(&declared, provisions, held);
+    let agreed = plan
+        .questions()
+        .filter(|_| agree)
+        .filter_map(|question| question.resource().cloned())
         .collect();
     let (_dir, images) = images();
     let mut recorded = Recorded::default();
@@ -278,7 +278,7 @@ async fn pass(
     let mut events = Vec::new();
     let passed = accounts
         .pass(
-            &entries,
+            &plan,
             Answers {
                 agreed,
                 settle: Settle::Create,
@@ -996,9 +996,10 @@ async fn a_read_lists_each_kind_and_deletes_leftover_staging() {
     );
     assert!(records[0].marked && !records[1].marked);
     let declared = declaration
-        .declared(&Provisions::default(), &held, &BTreeSet::new())
+        .declared(&BTreeSet::new())
         .expect("declared");
-    let entries = plan(&declared, &Provisions::default(), &held);
+    let plan = Plan::new(&declared, &Provisions::default(), &held);
+    let entries = plan.entries();
     let unmanaged: Vec<String> = entries
         .iter()
         .filter(|entry| entry.change == Change::Unmanaged)
@@ -1154,9 +1155,10 @@ async fn a_machine_type_that_fails_partway_says_the_instance_is_stopped() {
     );
     let (provisions, held) = owned_with("status", "TERMINATED");
     let declared = declaration
-        .declared(&provisions, &held, &BTreeSet::new())
+        .declared(&BTreeSet::new())
         .expect("declared");
-    let entries = plan(&declared, &provisions, &held);
+    let plan = Plan::new(&declared, &provisions, &held);
+    let entries = plan.entries();
     let instance = entries
         .iter()
         .find(|entry| {
@@ -1255,9 +1257,10 @@ async fn an_address_is_kept_while_an_undeletable_record_may_point_at_it() {
     let (provisions, mut held) = owned();
     held.remove(&(Provider::Cloudflare, String::from("012.dev")));
     let declared = declaration
-        .declared(&provisions, &held, &BTreeSet::new())
+        .declared(&BTreeSet::new())
         .expect("declared");
-    let entries = plan(&declared, &provisions, &held);
+    let plan = Plan::new(&declared, &provisions, &held);
+    let entries = plan.entries();
     let address = entries
         .iter()
         .find(|entry| {

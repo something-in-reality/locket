@@ -851,19 +851,7 @@ fn providers_are_read_from_the_clusters_directory() {
     let declaration = open(dir.path()).expect("the declaration");
     let providers = declaration.providers();
     assert!(!providers.is_empty());
-    let held = provision::Held::from([
-        (
-            (provision::Provider::Google, String::from("dev")),
-            Ok(Vec::new()),
-        ),
-        (
-            (provision::Provider::Cloudflare, String::from("012.dev")),
-            Ok(Vec::new()),
-        ),
-    ]);
-    let declared = providers
-        .declared(&provision::Provisions::default(), &held, &BTreeSet::new())
-        .expect("declared");
+    let declared = providers.declared(&BTreeSet::new()).expect("declared");
     let names: Vec<String> = declared.keys().map(ToString::to_string).collect();
     assert_eq!(
         names,

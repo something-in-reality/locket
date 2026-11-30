@@ -10,8 +10,8 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 
 use crate::error::{Error, Result};
-use crate::plan::{self, Fields, Held, Value};
-use crate::record::{Kind, Provider, Provisions, Resource};
+use crate::plan::{Fields, Value};
+use crate::record::{Kind, Provider, Resource};
 use crate::{Mark, cloudflare, github, google, resend};
 
 /// A host's `instance` table: the machine a provider runs for it.
@@ -258,7 +258,7 @@ impl Declaration {
                 self.zone(host, hostname)?;
             }
         }
-        self.declared(&Provisions::default(), &Held::new(), &BTreeSet::new())?;
+        self.declared(&BTreeSet::new())?;
         Ok(())
     }
 
@@ -301,7 +301,7 @@ impl Declaration {
     /// client reads beside the kinds the cluster owns in it.
     pub(crate) fn scope(&self) -> BTreeMap<(Provider, String), Vec<Kind>> {
         let declared = self
-            .declared(&Provisions::default(), &Held::new(), &BTreeSet::new())
+            .declared(&BTreeSet::new())
             .expect("a validated declaration declares its resources");
         let mut scope: BTreeMap<(Provider, String), Vec<Kind>> = BTreeMap::new();
         for resource in declared.into_keys() {
@@ -319,20 +319,14 @@ impl Declaration {
 
     /// Returns the resources the accounts' files declare and the hosts' instances derive, each with
     /// its declared fields, by resource. A field another resource assigns, the address of an `A`
-    /// record and of an instance, is the value `held` holds for the resource `provisions` owns, or
-    /// [`Value::Assigned`] until that resource exists. Each host `replace` names has its instance
-    /// replaced.
+    /// record and of an instance, is [`Value::Assigned`], which the plan resolves. Each host
+    /// `replace` names has its instance replaced.
     ///
     /// # Errors
     ///
     /// [`Error::Declared`] when `replace` names a host without an instance, or two resources
     /// name one object.
-    pub fn declared(
-        &self,
-        provisions: &Provisions,
-        held: &Held,
-        replace: &BTreeSet<Name>,
-    ) -> Result<BTreeMap<Resource, Declared>> {
+    pub fn declared(&self, replace: &BTreeSet<Name>) -> Result<BTreeMap<Resource, Declared>> {
         if let Some(host) = replace
             .iter()
             .find(|host| !self.instances.contains_key(*host))
@@ -396,10 +390,7 @@ impl Declaration {
                     .to_owned(),
                 name: name.clone(),
             });
-            let assigned = plan::assigned(provisions, held, &address, google::ADDRESS).map_or_else(
-                || Value::Assigned(address.clone(), google::ADDRESS),
-                Value::Known,
-            );
+            let assigned = Value::Assigned(address.clone(), google::ADDRESS);
             insert(
                 instance_resource,
                 with(

@@ -26,7 +26,7 @@ use serde_json::Value as Json;
 use crate::declaration::{Declaration, File};
 use crate::error::{Error, Result};
 use crate::kind::{Exists, Phase, Removal};
-use crate::plan::{Change, Difference, Entry, Fields, Held, Value, text};
+use crate::plan::{Change, Difference, Entry, Fields, Held, Plan, Question, Value, text};
 use crate::provider::{Context, Done, DynProvider, Journal, Made};
 use crate::record::{Action, Kind, Outcome, Provider, Provision, Provisions, Resource};
 use crate::{cloudflare, github, google, resend};
@@ -34,22 +34,22 @@ use crate::{cloudflare, github, google, resend};
 /// How long an account has to answer its listing.
 const READ: Duration = Duration::from_secs(60);
 
-/// The declared accounts, each with its token opened, or why it could not be.
+/// The declared accounts, each with its token opened, or why it could not be, and the
+/// declaration they hold.
 #[derive(Debug)]
 pub struct Accounts {
     clients: BTreeMap<(Provider, String), Result<Box<dyn DynProvider>, String>>,
-    /// The kinds each account declares or derives.
-    scope: BTreeMap<(Provider, String), Vec<Kind>>,
+    declaration: Declaration,
 }
 
 /// The answers a person gave to the plan's questions.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Answers {
-    /// Each resource whose question, [`Entry::asks`], was agreed to: a removal deleted, or
-    /// archived for a repository, and a replacement deleted and created again. Any other removal
-    /// is orphaned, and any other replacement fails its step.
+    /// Each resource whose [`Question`] was agreed to: a removal deleted, or archived for a
+    /// repository, and a replacement deleted and created again. Any other removal is orphaned,
+    /// and any other replacement fails its step.
     pub agreed: BTreeSet<Resource>,
-    /// The pending creates' question's.
+    /// The answer to [`Question::Settle`].
     pub settle: Settle,
 }
 
@@ -128,7 +128,7 @@ impl Declaration {
             .collect();
         Accounts {
             clients,
-            scope: self.scope(),
+            declaration: self.clone(),
         }
     }
 }
@@ -150,9 +150,10 @@ impl Accounts {
     /// declares or derives and those `provisions` holds of it, so a resource the cluster owns and
     /// the listing lacks is gone.
     pub async fn read(&self, provisions: &Provisions) -> Held {
+        let scope = &self.declaration.scope();
         let reads = self.clients.iter().map(|(key, client)| async move {
             let (provider, account) = key;
-            let declared = self.scope.get(key).into_iter().flatten();
+            let declared = scope.get(key).into_iter().flatten();
             let owned = provisions
                 .iter()
                 .map(|(resource, _)| resource)
@@ -174,6 +175,18 @@ impl Accounts {
             (key.clone(), read)
         });
         join_all(reads).await.into_iter().collect()
+    }
+
+    /// Reads each account against what `provisions` owns, and returns the plan of the declaration,
+    /// with each host `replace` names replaced.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Declared`] when `replace` names a host without an instance.
+    pub async fn plan(&self, provisions: &Provisions, replace: &BTreeSet<Name>) -> Result<Plan> {
+        let declared = self.declaration.declared(replace)?;
+        let held = self.read(provisions).await;
+        Ok(Plan::new(&declared, provisions, &held))
     }
 
     /// Deletes the staging a run left in each account: a Google project's images and buckets
@@ -213,20 +226,16 @@ impl Accounts {
         }
     }
 
-    /// Returns the last `lines` lines of the first serial port of `host`'s machine, as
-    /// `declaration` declares it.
+    /// Returns the last `lines` lines of the first serial port of `host`'s machine, as the
+    /// declaration declares it.
     ///
     /// # Errors
     ///
     /// The provider's refusal, or why it did not answer, when the output cannot be read.
-    pub async fn serial_output(
-        &self,
-        declaration: &Declaration,
-        host: &Name,
-        lines: usize,
-    ) -> Result<String, String> {
-        let declared = declaration
-            .declared(&Provisions::default(), &Held::new(), &BTreeSet::new())
+    pub async fn serial_output(&self, host: &Name, lines: usize) -> Result<String, String> {
+        let declared = self
+            .declaration
+            .declared(&BTreeSet::new())
             .map_err(|error| error.to_string())?;
         let (resource, declared) = declared
             .iter()
@@ -261,7 +270,7 @@ impl Accounts {
     /// What `append` returns when an append fails; the pass stops there.
     pub async fn pass(
         &self,
-        plan: &[Entry],
+        plan: &Plan,
         answers: Answers,
         images: &BTreeMap<Name, PathBuf>,
         append: impl AsyncFnMut(&Provision) -> Result<Offset>,
@@ -321,7 +330,7 @@ impl Accounts {
             }
         }
         for entries in phases.values_mut() {
-            entries.sort_by_key(|entry| !entry.is_removal());
+            entries.sort_by_key(|entry| !matches!(entry.change, Change::Remove { .. }));
         }
         let mut stopped = None;
         'phases: for (phase, entries) in &phases {
@@ -396,8 +405,9 @@ impl Entry {
 }
 
 /// Returns the fields each resource of `plan` holds as the plan is made.
-fn assigned(plan: &[Entry]) -> BTreeMap<Resource, Fields<Json>> {
-    plan.iter()
+fn assigned(plan: &Plan) -> BTreeMap<Resource, Fields<Json>> {
+    plan.entries()
+        .iter()
         .filter_map(|entry| Some((entry.resource.clone(), entry.held.as_ref()?.fields.clone())))
         .collect()
 }
@@ -470,7 +480,8 @@ impl<J: Journal> Pass<'_, J> {
     /// it, and reports it. Returns the failure's message when the change failed.
     async fn change(&mut self, entry: &Entry) -> Result<Result<(), String>> {
         let resource = &entry.resource;
-        if entry.asks() == Some("replace") && !self.agreed.contains(resource) {
+        let replace = matches!(entry.question(), Some(Question::Replace(_)));
+        if replace && !self.agreed.contains(resource) {
             return Ok(Err(String::from(
                 "its replacement deletes it, and was not agreed to",
             )));
