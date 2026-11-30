@@ -29,6 +29,17 @@ reqwest = { version = "0.13", default-features = false, features = [
 ] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 webpki-roots = "1"
+# GitHub's REST API: octocrab on rustls with ring and the Mozilla roots. `jwt` is off, which would
+# pull aws-lc-rs. `http` names the headers octocrab is configured with.
+octocrab = { version = "0.54.9", default-features = false, features = [
+  "default-client",
+  "rustls",
+  "rustls-ring",
+  "rustls-webpki-tokio",
+  "retry",
+  "timeout",
+] }
+http = "1"
 # Google's token exchange: a service account key for an hour's access token.
 gcp_auth = "0.12.7"
 # A token in memory, redacted from `Debug`.
