@@ -189,7 +189,7 @@ users/<name>/          a user, on each host that carries them
 `belmont` reads the directory as it stands, less what its ignore files exclude. `apply` and
 `build` write `flake.nix` beside `cluster.toml`, holding the cluster's inputs alone, `nixpkgs`,
 `nix-darwin`, `belmont` and each input a module the hosts import states, each following the
-cluster's inputs of the same names, and nix locks it into `flake.lock`; `belmont apply --update`
+cluster's inputs of the same names that it declares, and nix locks it into `flake.lock`; `belmont apply --update`
 is `nix flake update`, and its `belmont` is always the belmont that runs. `cluster.lock` holds the
 cluster's id, the log's host and the relay, and the log stays on the host the first one names.
 

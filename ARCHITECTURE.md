@@ -237,9 +237,11 @@ users      = ["dyl"]
 - The cluster's inputs are a flake. `build::Cluster::new` derives `flake.nix` beside
   `cluster.toml`, holding inputs alone: `nixpkgs`, `nix-darwin`, `belmont`, and each input a
   fragment the hosts import states, which one evaluation of nix over the infra directory on disk
-  reads. Every input's own input of the name of a cluster input follows the cluster's: each
-  cluster input follows those before it, and each fragment's input follows all three. nix
-  locks it into `flake.lock` beside it, keeping every input the lock holds; `belmont apply
+  reads. Every input's own input of the name of a cluster input follows the cluster's, where
+  `flake.lock` shows the input declares it: a cluster input may follow those before it, and a
+  fragment's input all three. nix locks it into `flake.lock` beside it, keeping every input the
+  lock holds; when the lock nix writes shows other follows than the flake it locked, as for an
+  input new to it, `flake.nix` is written and locked again; `belmont apply
   --update` is `nix flake update`, and `belmont apply --update <name>` locks the inputs it
   names. An input no fragment states any longer leaves `flake.nix`, and nix drops it from
   `flake.lock`. The files are written where nixd, `nix repl` and `nix flake` read them as any

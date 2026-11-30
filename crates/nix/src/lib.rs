@@ -19,7 +19,8 @@
 //! - [`Daemon::nar_from_path`] and [`Daemon::add_to_store_nar`] carry a path between stores as its
 //!   NAR.
 //! - [`FlakeRef::lock`] has nix lock a flake's inputs into its `flake.lock`, and
-//!   [`FlakeRef::update`] lock them again, as `nix flake lock` and `nix flake update` do.
+//!   [`FlakeRef::update`] lock them again, as `nix flake lock` and `nix flake update` do;
+//!   [`LockFile::inputs`] reads from `flake.lock` the inputs each input declares.
 //! - [`Profile::set`] sets a profile to a store path with `nix-env`, and
 //!   [`Profile::set_command`] returns that command for a caller that runs it with another user's
 //!   privileges. [`Profile::SYSTEM`], [`System::CURRENT`] and [`System::BOOTED`] are the system's
@@ -72,6 +73,7 @@ mod error;
 mod expression;
 mod file_system_object;
 mod flake_ref;
+mod lock_file;
 mod log;
 mod nar_hash;
 mod path_info;
@@ -91,6 +93,7 @@ pub use error::{Error, Result};
 pub use expression::Expression;
 pub use file_system_object::FileSystemObject;
 pub use flake_ref::FlakeRef;
+pub use lock_file::LockFile;
 pub use nar_hash::NarHash;
 pub use path_info::PathInfo;
 pub use platform::Platform;
