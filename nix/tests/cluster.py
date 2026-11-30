@@ -145,8 +145,8 @@ terminals = 0
 
 def terminal(target: str) -> str:
     """Starts `belmont exec <target>` under `script`, which gives it a pseudo-terminal, waits for
-    the terminal to show the session, and returns the name `spawn` knows it by. What is written
-    to /home/tester/<name>.in is typed into it."""
+    the terminal to show the login shell, and returns the name `spawn` knows it by. What is
+    written to /home/tester/<name>.in is typed into it."""
     global terminals
     name = f"terminal-{terminals}"
     terminals += 1
@@ -163,27 +163,14 @@ def terminal(target: str) -> str:
 
 
 def typed(name: str, line: str, shown: str) -> str:
-    """Types `line` into the terminal `name`, waits for it to show `shown`, kills the client,
-    which detaches the session, and returns what the terminal showed."""
+    """Types `line` into the terminal `name`, waits for it to show `shown`, kills the client, and
+    returns what the terminal showed."""
     deployer.succeed(f"printf '%s\\n' {shlex.quote(line)} > /home/tester/{name}.in")
     deployer.wait_until_succeeds(
         f"grep -q -F {shlex.quote(shown)} /home/tester/{name}.out", timeout=COMMAND
     )
     signal(name, "KILL")
     return output(name)
-
-
-def attached(target: str) -> None:
-    """Waits until `belmont exec` lists `target`'s session as detached, attaches to it, and
-    requires the state an earlier session set."""
-    user, host = target.split("@")
-
-    def detached() -> bool:
-        listed = belmont("exec", user=user).splitlines()
-        return any(line.startswith(f"{host} ") and line.endswith(" detached") for line in listed)
-
-    eventually(f"a detached session of {target}", detached, COMMAND)
-    typed(terminal(target), "echo state=$STATE", "state=kept-42")
 
 
 def sample(guest: str) -> str:
@@ -521,10 +508,9 @@ def second_host() -> None:
 
 
 def commands_and_sessions() -> None:
-    """Checkpoint 5: `exec`: a command with its streams and exit status, as the user and as root;
-    a session in a terminal, detached by killing the client, listed, and attached again with its
-    state; then two `belmont` processes holding root's sessions on `b` at once, each under its
-    own endpoint."""
+    """Checkpoint 5: `exec`, ssh through iroh: a command with its streams, its words as given and
+    its exit status, as the user and as root, each in a logind session; and the user's login
+    shell in a terminal."""
     script = shlex.quote('read line; echo "out:$line"; echo err >&2; exit 7')
     status, out, err = run(f"exec {USER}@b -- sh -c {script}", stdin="hello\n")
     assert (status, out, err) == (7, "out:hello\n", "err\n"), (
@@ -533,28 +519,17 @@ def commands_and_sessions() -> None:
     for user in [USER, "root"]:
         whoami = remote(f"{user}@b", "whoami").strip()
         assert whoami == user, f"expected {user}, found {whoami}"
-    for user in [USER, "root"]:
-        kept = "export STATE=kept-$((6 * 7)); echo exported-$STATE"
-        typed(terminal(f"{user}@b"), kept, "exported-kept-42")
-        attached(f"{user}@b")
-    one, two = terminal("root@b"), terminal("root@b")
-    typed(one, "echo one-$((1 + 1))", "one-2")
-    typed(two, "echo two-$((2 + 2))", "two-4")
+        uid = remote(f"{user}@b", "id -u").strip()
+        runtime = remote(f"{user}@b", "sh -c 'echo $XDG_RUNTIME_DIR'").strip()
+        assert runtime == f"/run/user/{uid}", f"expected a logind session, found {runtime!r}"
+    typed(terminal(f"{USER}@b"), "echo shell-$((6 * 7))", "shell-42")
 
 
 def change() -> None:
     """Checkpoint 6: a package added to `b`: `apply --dry-run` plans `b` changed and appends
-    nothing; `apply` plans it again, reports `b` built and running, and exits 0, while a client
-    holds `b`'s session and `a` builds without evaluating. The held session keeps its state
-    across the switch, and when the switch restarted `b`'s process, its client attached it again
-    by itself and said so. `a` keeps its system."""
+    nothing; `apply` plans it again, reports `b` built and running, and exits 0, while `a` builds
+    without evaluating. `a` keeps its system."""
     before = hosts()
-
-    def pid() -> str:
-        return remote("root@b", "systemctl show -P MainPID belmont").strip()
-
-    process = pid()
-    held = terminal(f"{USER}@b")
     deployer.succeed(
         "mkdir /home/tester/infra/features/hello",
         "touch /home/tester/infra/features/hello/default.nix",
@@ -569,16 +544,9 @@ def change() -> None:
     sampler = sample("a")
     report = belmont("apply", CONVERGE)
     assert lines(report, "a unchanged", "b changes", "b built", "b running"), report
-    restarted = pid() != process
-    shown = typed(held, "echo held-$STATE", "held-kept-42")
-    assert not restarted or "attaching session `" in shown, (
-        "expected the client to attach the session again after b's process restarted, "
-        f"found {shown!r}"
-    )
     evaluated_nothing(sampler)
     hello = remote(f"{USER}@b", "hello")
     assert "Hello, world!" in hello, f"expected hello's greeting, found {hello}"
-    attached(f"{USER}@b")
     after = hosts()
     assert after["a"][3:] == before["a"][3:], (
         f"expected a to keep its system and its `Status`, found {before['a']} before and "
