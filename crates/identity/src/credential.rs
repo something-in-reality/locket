@@ -76,12 +76,8 @@ struct Persisted<'a> {
     contents: Cow<'a, Contents>,
 }
 
-/// Version 4 has version 3's shape and keeps no version before: a version 3 credential names the
-/// cluster's and the log's ids as keys derived before each level had its own contexts, which no
-/// seed derives now.
 impl Format for Persisted<'_> {
     const NAME: &'static str = "a credential";
-    const VERSION: u32 = 4;
 }
 
 impl Credential {
@@ -231,11 +227,11 @@ mod tests {
     // Ed25519 implementations: the version, the host seed, the names, the cluster's id, the id of
     // the log's host, then the relay.
     const KNOWN: [&str; 2] = [
-        "03017ff809cce0b0cfcb2ebd5f94d649e73813d45917df89ca7d3d394cc407d4a003646576056465762d33\
+        "00017ff809cce0b0cfcb2ebd5f94d649e73813d45917df89ca7d3d394cc407d4a003646576056465762d33\
          208de09e6948c8f7d7bfe39eec074c41ccb4e248aead2e7b68c5a4923bb4d80b\
          9f0d2e549fc723b164b3c05c01a596407725b4ba9090fed7e96c1650be296f93\
          011a68747470733a2f2f72656c61792e6578616d706c652e6f72672f",
-        "03017ff809cce0b0cfcb2ebd5f94d649e73813d45917df89ca7d3d394cc407d4a003646576056465762d33\
+        "00017ff809cce0b0cfcb2ebd5f94d649e73813d45917df89ca7d3d394cc407d4a003646576056465762d33\
          208de09e6948c8f7d7bfe39eec074c41ccb4e248aead2e7b68c5a4923bb4d80b\
          9f0d2e549fc723b164b3c05c01a596407725b4ba9090fed7e96c1650be296f93\
          00",
@@ -282,25 +278,6 @@ mod tests {
                 relay.map(|_| "https://relay.example.org/")
             );
         }
-    }
-
-    // A version 3 credential, whose ids derive under the contexts before, is refused by number.
-    #[test]
-    fn credential_of_the_version_before_is_refused() {
-        let mut bytes = known(None).1.to_bytes().to_vec();
-        bytes[0] = 2;
-        let refusal = Credential::try_from(bytes.as_slice()).expect_err("version 3");
-        assert!(
-            matches!(
-                refusal,
-                Error::Version {
-                    found: 3,
-                    expected: 4,
-                    ..
-                }
-            ),
-            "{refusal}"
-        );
     }
 
     // Each host reads its credential back from bytes, as at boot, and opens the copy its cluster

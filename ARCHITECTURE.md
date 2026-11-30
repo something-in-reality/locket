@@ -91,15 +91,7 @@ once, where it is written.
   host's seed. A credential is trusted as read, as an SSH host key is: whoever can write a
   host's ESP holds that host.
 - A credential is written once, when `belmont build` stamps its host's image, and no host
-  rewrites it: it stays at the version of the belmont that imaged the host, which the next
-  version's belmont reads as the version before. A belmont two versions of the credential on
-  refuses it, so its `belmont.service` fails to start when the host tries that system, the
-  switch goes back, and the host stays on the system it ran and reports the failed switch
-  until it is imaged again. A change of the credential's format therefore strands no host,
-  with one exception: version 4 has version 3's shape and reads no version before it. Each
-  level's keys now derive under contexts of their own, so every cluster's and host's id
-  changed, and a version 3 credential names a cluster and a log that no seed derives: a host
-  imaged before version 4 is imaged again.
+  rewrites it.
 - A NixOS host's credential is a plain file at the root of its ESP, `/boot/belmont`, which the
   host's unit loads with `LoadCredential=`. The ESP mounts with `umask=0077`, and the credential
   never enters the nix store. A darwin host has no credential.
