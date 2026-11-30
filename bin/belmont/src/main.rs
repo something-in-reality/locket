@@ -120,7 +120,7 @@ enum Command {
     Secret {
         /// The secret's path in the infra directory, ending in `.secret`
         #[arg(value_name = "path")]
-        path: ::lock::Secret,
+        path: ::declaration::Secret,
     },
     /// the root seed
     Seed {

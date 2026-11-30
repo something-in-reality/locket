@@ -5,10 +5,10 @@ use std::path::PathBuf;
 
 use identity::{Cluster, Id, Name, RelayUrl};
 
-/// The result of a `lock` operation.
+/// The result of a `declaration` operation.
 pub type Result<T, E = Error> = std::result::Result<T, E>;
 
-/// What `lock` refuses.
+/// What `declaration` refuses.
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     /// A file failed to read or write.

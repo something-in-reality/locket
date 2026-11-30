@@ -477,7 +477,7 @@ fn relative(path: &Path) -> String {
 /// let infra = tempfile::tempdir()?;
 /// std::fs::write(infra.path().join(".gitignore"), "result\n")?;
 /// std::fs::write(infra.path().join("result"), "built")?;
-/// let FileSystemObject::Directory(entries) = lock::directory(infra.path())? else {
+/// let FileSystemObject::Directory(entries) = declaration::directory(infra.path())? else {
 ///     unreachable!("a directory reads as one");
 /// };
 /// assert_eq!(entries.keys().collect::<Vec<_>>(), [".gitignore"]);

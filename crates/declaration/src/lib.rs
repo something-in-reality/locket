@@ -1,4 +1,4 @@
-//! lock: the one reader of a cluster's declaration, and of the owner's accounts beside it.
+//! declaration: the one reader of a cluster's declaration, and of the owner's accounts beside it.
 //!
 //! A cluster is `clusters/<name>/cluster.toml`, the declaration its owner writes, and
 //! `clusters/<name>/cluster.lock`, its pinned identity and what each host was first installed
@@ -24,11 +24,11 @@
 //!
 //! ```no_run
 //! use identity::{Root, Seed};
-//! use lock::Declaration;
+//! use declaration::Declaration;
 //!
 //! let root = Seed::<Root>::read("root.seed")?;
 //! let declaration = Declaration::open("infra/clusters/dev", &root)?;
-//! # Ok::<(), lock::Error>(())
+//! # Ok::<(), declaration::Error>(())
 //! ```
 
 mod declaration;

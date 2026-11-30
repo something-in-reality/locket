@@ -3,7 +3,7 @@
 use std::io::Read as _;
 
 use anyhow::{Context as _, Result};
-use lock::Secret;
+use declaration::Secret;
 use zeroize::Zeroizing;
 
 use crate::settings::Settings;

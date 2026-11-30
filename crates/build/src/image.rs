@@ -50,7 +50,7 @@ struct Partition {
 ///
 /// # async fn disk(
 /// #     flake: &Flake<'_>,
-/// #     host: &lock::Host,
+/// #     host: &declaration::Host,
 /// #     credential: identity::Credential,
 /// #     dir: &Path,
 /// #     daemon: &mut nix::Daemon,

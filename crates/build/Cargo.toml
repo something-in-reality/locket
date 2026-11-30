@@ -10,11 +10,11 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+declaration.workspace = true
 fatfs.workspace = true
 fs-err.workspace = true
 fscommon.workspace = true
 identity.workspace = true
-lock.workspace = true
 nix.workspace = true
 # The process's configuration a host's configuration holds, and the roles that choose a builder.
 protocol.workspace = true

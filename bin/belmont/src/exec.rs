@@ -83,10 +83,10 @@ pub(crate) async fn run(
 pub(crate) async fn proxy(settings: &Settings, host: &Name) -> Result<()> {
     let root = settings.root()?;
     let (name, dir) = settings.cluster()?;
-    let pinned = lock::Lock::read(&dir)?.with_context(|| {
+    let pinned = declaration::Lock::read(&dir)?.with_context(|| {
         format!(
             "expected {}, found none; `belmont exec` writes it",
-            dir.join(lock::LOCK).display()
+            dir.join(declaration::LOCK).display()
         )
     })?;
     let cluster = root.child(&name);
@@ -114,7 +114,7 @@ fn threaded(mut input: impl io::Read + Send + 'static) -> io::Result<UnixStream>
 /// # Errors
 ///
 /// The declaration declaring no such host, or declaring it a darwin host, which serves no exec.
-fn id(declaration: &lock::Declaration, host: &Name) -> Result<Id<Host>> {
+fn id(declaration: &declaration::Declaration, host: &Name) -> Result<Id<Host>> {
     declaration.host(host)?;
     declaration
         .topology()

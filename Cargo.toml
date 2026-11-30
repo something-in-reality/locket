@@ -35,9 +35,9 @@ all = { level = "warn", priority = -1 }
 build = { path = "crates/build" }
 closure = { path = "crates/closure" }
 daemon = { path = "crates/daemon" }
+declaration = { path = "crates/declaration" }
 exec = { path = "crates/exec" }
 identity = { path = "crates/identity" }
-lock = { path = "crates/lock" }
 log = { path = "crates/log" }
 nix = { path = "crates/nix" }
 object = { path = "crates/object" }

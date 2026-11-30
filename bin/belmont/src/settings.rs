@@ -7,8 +7,8 @@ use std::io;
 use std::path::PathBuf;
 
 use anyhow::{Context as _, Result, anyhow, bail};
+use declaration::CLUSTERS;
 use identity::{Name, Root, Seed};
-use lock::CLUSTERS;
 
 /// Where `belmont` finds the declaration and the root seed.
 #[derive(Debug, Clone, PartialEq, Eq, clap::Args)]
@@ -128,9 +128,10 @@ impl Settings {
     }
 
     /// Opens the cluster's declaration under `root`, writing `cluster.lock` when it changed.
-    pub(crate) fn declaration(&self, root: &Seed<Root>) -> Result<lock::Declaration> {
+    pub(crate) fn declaration(&self, root: &Seed<Root>) -> Result<declaration::Declaration> {
         let (_, dir) = self.cluster()?;
-        lock::Declaration::open(&dir, root).with_context(|| format!("reading {}", dir.display()))
+        declaration::Declaration::open(&dir, root)
+            .with_context(|| format!("reading {}", dir.display()))
     }
 }
 

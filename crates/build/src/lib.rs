@@ -1,6 +1,6 @@
 //! build: a declaration in the store becomes each host's system, and a system becomes a disk.
 //!
-//! The chain runs [`lock::Declaration`] → [`Flake`] → [`nix::Derivation`] → [`nix::System`] or
+//! The chain runs [`declaration::Declaration`] → [`Flake`] → [`nix::Derivation`] → [`nix::System`] or
 //! [`Image`], each value made only by the step before it. A host's system is a [`nix::System`] for
 //! either class, NixOS or darwin. [`Flake::new`] derives the cluster's `flake.nix` from the
 //! inputs `[cluster]` and the modules its hosts import state, has nix lock it into `flake.lock`

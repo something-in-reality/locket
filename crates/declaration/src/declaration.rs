@@ -33,14 +33,14 @@ use crate::tree::Imports;
 ///
 /// ```no_run
 /// use identity::{Root, Seed};
-/// use lock::Declaration;
+/// use declaration::Declaration;
 ///
 /// let root = Seed::<Root>::read("root.seed")?;
 /// let declaration = Declaration::open("infra/clusters/dev", &root)?;
 /// for host in declaration.hosts() {
 ///     println!("{} ({}): {} files", host.name(), host.platform(), host.files().len());
 /// }
-/// # Ok::<(), lock::Error>(())
+/// # Ok::<(), declaration::Error>(())
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Declaration {

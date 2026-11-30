@@ -7,8 +7,8 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 
+use declaration::{Class, Declaration, Error, Secret, StateVersion};
 use identity::{Name, Root, Seed, UserName};
-use lock::{Class, Declaration, Error, Secret, StateVersion};
 use nix::FileSystemObject;
 use protocol::Role;
 use protocol::process::{Content, RekeyedSecret};
@@ -110,7 +110,7 @@ fn fixture_copy() -> tempfile::TempDir {
 }
 
 /// Opens the cluster of the infra directory `dir` under the known-answer root.
-fn open(dir: &Path) -> lock::Result<Declaration> {
+fn open(dir: &Path) -> declaration::Result<Declaration> {
     Declaration::open(dir.join("clusters/dev"), &known_root())
 }
 
@@ -435,7 +435,7 @@ fn hosts_resolve_their_roles_users_and_files() {
     let roles = declaration.topology().roles();
     let laptop = declaration.host(&name("laptop")).expect("the host");
     let plain = declaration.host(&name("dev-5")).expect("the host");
-    let held = |host: &lock::Host| roles.held(host.name()).collect::<Vec<_>>();
+    let held = |host: &declaration::Host| roles.held(host.name()).collect::<Vec<_>>();
     assert!(held(laptop).is_empty());
     assert_eq!(held(server), [Role::Object, Role::Builder]);
     assert_eq!(held(dev), [Role::Log, Role::Object, Role::Builder]);
@@ -450,11 +450,14 @@ fn hosts_resolve_their_roles_users_and_files() {
         ["code", ".config/belmont"]
     );
     assert_eq!(dev.platform().to_string(), "aarch64-linux");
-    let guests: Vec<_> = declaration.guests(laptop).map(lock::Host::name).collect();
+    let guests: Vec<_> = declaration
+        .guests(laptop)
+        .map(declaration::Host::name)
+        .collect();
     assert_eq!(guests, [&name("dev-3")]);
     assert_eq!(declaration.guests(dev).count(), 0);
     assert_eq!(
-        declaration.hypervisor(dev).map(lock::Host::name),
+        declaration.hypervisor(dev).map(declaration::Host::name),
         Some(&name("laptop"))
     );
     assert!(declaration.hypervisor(laptop).is_none());
@@ -463,7 +466,7 @@ fn hosts_resolve_their_roles_users_and_files() {
         assert_eq!(users, ["dyl"]);
     }
 
-    let content = |host: &lock::Host, file: &str| {
+    let content = |host: &declaration::Host, file: &str| {
         host.files()
             .iter()
             .find(|managed| managed.to_string() == file)
@@ -684,7 +687,7 @@ fn directory_is_the_tree_less_what_ignore_files_exclude() {
         .into(),
     );
     assert_eq!(
-        lock::directory(dir.path()).expect("the directory"),
+        declaration::directory(dir.path()).expect("the directory"),
         expected
     );
 }
@@ -856,7 +859,7 @@ fn with_services(dir: &Path) {
 /// its plan could not read, with why: each provider whose token failed, here before any call.
 async fn unread(dir: &Path) -> Vec<(String, String)> {
     #[expect(clippy::disallowed_methods, reason = "the test opens the accounts")]
-    let accounts = lock::services(dir, &known_root()).expect("the accounts");
+    let accounts = declaration::services(dir, &known_root()).expect("the accounts");
     accounts
         .plan()
         .await
@@ -872,7 +875,7 @@ fn services_refused(case: &str, edit: impl FnOnce(&Path)) -> Error {
     with_services(dir.path());
     edit(dir.path());
     #[expect(clippy::disallowed_methods, reason = "the test opens the accounts")]
-    let refused = lock::services(dir.path(), &known_root()).expect_err(case);
+    let refused = declaration::services(dir.path(), &known_root()).expect_err(case);
     refused
 }
 

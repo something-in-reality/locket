@@ -74,9 +74,9 @@ users      = ["dyl"]
   nix-darwin's `system.maxStateVersion`) and hands it to `Declaration::record`, which writes it;
   a recorded host keeps its value across pin updates, and a host the declaration drops leaves
   the file. compose sets `system.stateVersion` from it on both classes.
-- `lock` is the one reader of a declaration: it parses `cluster.toml`, walks the tree, and seals
-  each secret again for the hosts that read it, and spawns no process. `build` derives the
-  cluster's `flake.nix` (the inputs `[cluster]` and the modules state), has nix lock it, and
+- `declaration` is the one reader of a declaration: it parses `cluster.toml`, walks the tree,
+  and seals each secret again for the hosts that read it, and spawns no process. `build` derives
+  the cluster's `flake.nix` (the inputs `[cluster]` and the modules state), has nix lock it, and
   evaluates each host through one expression, `lib.compose`. Rust passes each host's
   configuration to nix as TOML, typed by the option tree `options.belmont`: Rust decides what the
   declaration states (the class, the imports, each managed file as its owner and its path below
@@ -91,9 +91,10 @@ users      = ["dyl"]
   one process, `belmont daemon`.
 - A **darwin host** is a Mac, a workstation. belmont composes its nix-darwin system (programs,
   settings, home files, a launchd daemon per guest) and activates it on the Mac, as
-  `darwin-rebuild switch` does. It has no id, credential, role or process, and is in no topology. The Mac is the
-  darwin host its host name names, and `belmont apply` alone makes it that host: on a Mac whose
-  name names no host it asks, at a terminal, whether the Mac is the one darwin host declared.
+  `darwin-rebuild switch` does. It has no id, credential, role or process, and is in no
+  topology. The Mac is the darwin host its host name names, and `belmont apply` alone makes it
+  that host: on a Mac whose name names no host it asks, at a terminal, whether the Mac is the one
+  darwin host declared.
 - A host that states `hypervisor`, `memory` and `disk` is a **guest**: a NixOS virtual machine
   on that Mac, which runs it as a launchd daemon running vfkit as the Mac's primary user, booting
   the guest's disk once it exists; the guest's directory, `/var/lib/belmont/guests/<name>`, and
@@ -120,9 +121,9 @@ users      = ["dyl"]
   declared relay alone. A host admits the hosts the newest `Declaration` names and any `belmont`
   process that presents the cluster key's signature over its endpoint id, and closes every other
   connection.
-- `belmont secret` seals a file under the root seed. `lock` rekeys it under each reading host's
-  seed. A NixOS host's rekeyed secrets are part of its system; its process opens them into a new
-  directory on `/run` and swaps one link to it. A darwin host's are written into place by
+- `belmont secret` seals a file under the root seed. `declaration` rekeys it under each reading
+  host's seed. A NixOS host's rekeyed secrets are part of its system; its process opens them into
+  a new directory on `/run` and swaps one link to it. A darwin host's are written into place by
   `belmont apply` on the Mac, mode 0600.
 
 ### The log and its records
@@ -226,21 +227,21 @@ for a user's send-as addresses, the user.
 In dependency order; `deny.toml` holds it.
 
 ```
-crates/identity/   seeds, ids, names, sealing, the credential, the persisted Format, a file written whole
-crates/exec/       OpenSSH over iroh: the keys a seed derives, sshd per stream, ssh's configuration
-crates/nix/        the nix daemon's protocol, evaluation, flakes, profiles and the system's links
-crates/log/        the log's client (writer and fold) and, under `server`, its server on fjall
-crates/object/     the blob store over iroh-blobs: fetch, per-consumer tags, pull only
-crates/protocol/   the records, the topology, admission, the relay preset, the folds and decisions
-crates/provision/  services/: the accounts, the plan and its questions, the pass, each provider
-crates/closure/    a nix closure as a hash sequence: added from nix's store, installed into it
-crates/lock/       the declaration: cluster.toml, the tree walk, cluster.lock, secrets, services/
-crates/build/      the cluster's flake, evaluation, each host's configuration, images and disks
-crates/daemon/     `belmont daemon` and `belmont switch`: a NixOS host's process (Linux)
-bin/belmont/       the one program: the verbs, `apply`, the Mac (`darwin`, `bootstrap`,
-                   `linux_builder`), and the dispatch to `daemon`
-nix/               lib.compose, options.belmont, the NixOS and darwin modules, the cluster test
-tests/cluster/     the cluster test's infra directory
+crates/identity/     seeds, ids, names, sealing, the credential, the persisted Format, a file written whole
+crates/exec/         OpenSSH over iroh: the keys a seed derives, sshd per stream, ssh's configuration
+crates/nix/          the nix daemon's protocol, evaluation, flakes, profiles and the system's links
+crates/log/          the log's client (writer and fold) and, under `server`, its server on fjall
+crates/object/       the blob store over iroh-blobs: fetch, per-consumer tags, pull only
+crates/protocol/     the records, the topology, admission, the relay preset, the folds and decisions
+crates/provision/    services/: the accounts, the plan and its questions, the pass, each provider
+crates/closure/      a nix closure as a hash sequence: added from nix's store, installed into it
+crates/declaration/  the declaration: cluster.toml, the tree walk, cluster.lock, secrets, services/
+crates/build/        the cluster's flake, evaluation, each host's configuration, images and disks
+crates/daemon/       `belmont daemon` and `belmont switch`: a NixOS host's process (Linux)
+bin/belmont/         the one program: the verbs, `apply`, the Mac (`darwin`, `bootstrap`,
+                     `linux_builder`), and the dispatch to `daemon`
+nix/                 lib.compose, options.belmont, the NixOS and darwin modules, the cluster test
+tests/cluster/       the cluster test's infra directory
 ```
 
 Each crate's `lib.rs` says what it is and what it exports. `object` depends on no crate of the
@@ -252,8 +253,8 @@ Each is held by a gate of `nix flake check`, named by path, so the change that b
 
 - **Dependencies point one way.** `deny.toml`: each crate names the crates that may depend on
   it, and `cargo deny check bans --deny unused-wrapper` fails on any other edge.
-- **A running host reads no declaration.** `deny.toml`: neither `lock`, `build` nor `provision`
-  names `daemon` as a dependent.
+- **A running host reads no declaration.** `deny.toml`: neither `declaration`, `build` nor
+  `provision` names `daemon` as a dependent.
 - **An external tool has one owner.** `clippy.toml`'s `disallowed-methods` refuses
   `Command::new` workspace-wide; each permitted site carries
   ``#[expect(clippy::disallowed_methods, reason = "spawns `<program>`, which <owner> owns")]``, so a
@@ -261,7 +262,7 @@ Each is held by a gate of `nix flake check`, named by path, so the change that b
   `nix`; OpenSSH, `exec`; systemd's, the daemon's `systemd` module; `sudo` and the Linux builder,
   the binary's `darwin` and `linux_builder`. The `clippy-toml` check refuses a crate's
   `clippy.toml` that drops a rule of the root's.
-- **Only `belmont apply` opens a provider's token.** `clippy.toml` disallows `lock::services`
+- **Only `belmont apply` opens a provider's token.** `clippy.toml` disallows `declaration::services`
   everywhere else.
 - **Decisions are pure.** `crates/protocol/clippy.toml` refuses the four `now()` reads in
   `protocol`; `crates/protocol/tests/replay.rs` replays a recorded log through the decisions.
@@ -324,7 +325,7 @@ The owner's tests of the design, each with what holds it.
 
 - **Types.** Parse, don't validate. Standard traits (`FromStr`, `Display`, `From`, `TryFrom`)
   over bespoke methods. A value is named for its type; two types of one name are told apart by
-  path (`lock::Declaration`, the opened directory; `protocol::Declaration`, the record).
+  path (`declaration::Declaration`, the opened directory; `protocol::Declaration`, the record).
 - **Formats.** TOML for configuration, postcard on the wire and at rest, JSON only where nix
   speaks it.
 - **Errors.** One `thiserror` enum per library crate: what was found, what was expected.

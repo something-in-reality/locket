@@ -51,7 +51,7 @@ pub(crate) fn sealed_stem(name: &str) -> Option<&str> {
 ///
 /// ```
 /// use identity::{Root, Seed};
-/// use lock::Secret;
+/// use declaration::Secret;
 ///
 /// let workdir = tempfile::tempdir()?;
 /// let secret: Secret = "users/dyl/home/.netrc.secret".parse()?;

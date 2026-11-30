@@ -35,7 +35,7 @@ pub enum Error {
     Nix(#[from] nix::Error),
     /// `cluster.lock` failed to record the state versions of the hosts new to it.
     #[error("recording the state versions of the hosts new to cluster.lock")]
-    Record(#[source] lock::Error),
+    Record(#[source] declaration::Error),
     /// The cluster's `flake.lock` fails to parse as the lock file nix writes.
     #[error("reading {} as nix's lock file", .path.display())]
     Lock {

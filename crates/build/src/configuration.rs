@@ -6,8 +6,8 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
+use declaration::{Declaration, Host, StateVersion};
 use identity::{Name, UserName};
-use lock::{Declaration, Host, StateVersion};
 use nix::Platform;
 use protocol::process::{Content, File, Process};
 use serde::Serialize;
@@ -125,9 +125,9 @@ impl Configuration {
             .iter()
             .cloned()
             .partition(|file| matches!(file.content, Content::Secret(_)));
-        let shares = |guest: &lock::Guest| guest.shares().map(str::to_owned).collect();
+        let shares = |guest: &declaration::Guest| guest.shares().map(str::to_owned).collect();
         let class = match host.class() {
-            lock::Class::Nixos => Class::Nixos {
+            declaration::Class::Nixos => Class::Nixos {
                 emulated_systems: builder::emulated_systems(declaration, host),
                 hypervisor: declaration.hypervisor(host).zip(host.guest()).map(
                     |(hypervisor, guest)| Hypervisor {
@@ -141,7 +141,7 @@ impl Configuration {
                     roles: declaration.topology().roles().held(host.name()).collect(),
                 },
             },
-            lock::Class::Darwin => Class::Darwin {
+            declaration::Class::Darwin => Class::Darwin {
                 guests: declaration
                     .guests(host)
                     .filter_map(|guest| {
@@ -162,7 +162,7 @@ impl Configuration {
             name: Some(host.name().clone()),
             platform: host.platform(),
             state_version,
-            files_directory: lock::HOME,
+            files_directory: declaration::HOME,
             modules: host.modules().to_vec(),
             users: host.users().to_vec(),
             files,
@@ -177,7 +177,7 @@ impl Configuration {
             name: None,
             platform,
             state_version,
-            files_directory: lock::HOME,
+            files_directory: declaration::HOME,
             modules: Vec::new(),
             users: Vec::new(),
             files: Vec::new(),
@@ -203,12 +203,12 @@ mod tests {
     use std::fs;
     use std::path::{Path, PathBuf};
 
-    use lock::Secret;
+    use declaration::Secret;
 
     use super::*;
     use crate::flake::tests::{copy, fixture_declaration, known_root};
 
-    /// The renderings of lock's fixture cluster.
+    /// The renderings of declaration's fixture cluster.
     fn renderings() -> PathBuf {
         [env!("CARGO_MANIFEST_DIR"), "tests", "configuration"]
             .iter()
@@ -261,7 +261,7 @@ mod tests {
             .expect("cluster.lock records the host's state version")
     }
 
-    // Each host of lock's fixture cluster, of both classes, renders its committed configuration
+    // Each host of declaration's fixture cluster, of both classes, renders its committed configuration
     // with the state version cluster.lock records, and so does the base system.
     #[test]
     fn configuration_is_the_known_answer() {

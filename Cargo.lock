@@ -430,13 +430,13 @@ dependencies = [
  "clap",
  "closure",
  "daemon",
+ "declaration",
  "exec",
  "fs-err",
  "futures-util",
  "identity",
  "iroh",
  "iroh-blobs",
- "lock",
  "log 0.61.0",
  "nix",
  "object",
@@ -589,11 +589,11 @@ dependencies = [
 name = "build"
 version = "0.61.0"
 dependencies = [
+ "declaration",
  "fatfs",
  "fs-err",
  "fscommon",
  "identity",
- "lock",
  "nix",
  "protocol",
  "serde",
@@ -1221,6 +1221,28 @@ name = "deadpool-runtime"
 version = "0.1.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "092966b41edc516079bdf31ec78a2e0588d1d0c08f78b91d8307215928642b2b"
+
+[[package]]
+name = "declaration"
+version = "0.61.0"
+dependencies = [
+ "bytesize",
+ "fs-err",
+ "identity",
+ "ignore",
+ "nix",
+ "proptest",
+ "protocol",
+ "provision",
+ "secrecy",
+ "serde",
+ "strum",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "toml",
+ "zeroize",
+]
 
 [[package]]
 name = "der"
@@ -3042,28 +3064,6 @@ name = "litemap"
 version = "0.8.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "47d9d19d1d6efa0109d2f65ff4c85cddd50bd572e5a00127ab10987290bcefae"
-
-[[package]]
-name = "lock"
-version = "0.61.0"
-dependencies = [
- "bytesize",
- "fs-err",
- "identity",
- "ignore",
- "nix",
- "proptest",
- "protocol",
- "provision",
- "secrecy",
- "serde",
- "strum",
- "tempfile",
- "thiserror 2.0.21",
- "tokio",
- "toml",
- "zeroize",
-]
 
 [[package]]
 name = "lock_api"

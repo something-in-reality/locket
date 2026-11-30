@@ -11,7 +11,7 @@
 //! domain's administrator, and its users and groups.
 //!
 //! [`Declaration`] holds the accounts and the resources they declare. [`Declaration::open`] takes
-//! each provider's token, which `lock` opens under the root seed, into [`Accounts`].
+//! each provider's token, which `declaration` opens under the root seed, into [`Accounts`].
 //! [`Accounts::plan`] reads what each account holds and decides, as [`Plan::new`], each
 //! resource's [`Change`]: declared and agreeing, nothing; differing, an update or, for a field
 //! only a new object takes, a replacement; declared and not held, a creation; held, not declared

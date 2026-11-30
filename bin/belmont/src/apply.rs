@@ -48,11 +48,11 @@ use std::time::Duration;
 
 use anyhow::{Context as _, Result, anyhow, bail};
 use build::Update;
+use declaration::CLUSTERS;
 use futures_util::future::{join_all, select_ok, try_join_all};
 use identity::{EndpointId, Host, Id, Name, Root, Seed};
 use iroh::protocol::Router;
 use iroh_blobs::api::TempTag;
-use lock::CLUSTERS;
 use log::{Log, Offset, Record};
 use nix::{Daemon, Derivation, FlakeRef, System};
 use object::Store;
@@ -117,7 +117,7 @@ impl Options {
 
 /// The files a run writes beside `cluster.toml` when they change: the cluster's flake, its lock,
 /// and `cluster.lock`.
-const WRITTEN: [&str; 3] = [build::FLAKE, build::FLAKE_LOCK, lock::LOCK];
+const WRITTEN: [&str; 3] = [build::FLAKE, build::FLAKE_LOCK, declaration::LOCK];
 
 /// Returns the bytes of each of [`WRITTEN`] in `dir`, `None` for one that is absent.
 fn written(dir: &Path) -> [Option<Vec<u8>>; 3] {
@@ -995,7 +995,7 @@ mod tests {
             "dry run: nothing changed"
         );
         fs_err::write(dir.path().join(build::FLAKE_LOCK), "{}").expect("a flake.lock");
-        fs_err::write(dir.path().join(lock::LOCK), "version = 1\n").expect("a cluster.lock");
+        fs_err::write(dir.path().join(declaration::LOCK), "version = 1\n").expect("a cluster.lock");
         assert_eq!(
             dry_run_line(&before, &written(dir.path())),
             "dry run: no host or account changed; wrote flake.lock, cluster.lock"
@@ -1551,7 +1551,8 @@ mod tests {
     async fn a_belmont_without_a_locked_reference_refuses_and_writes_nothing() {
         let infra = tempfile::tempdir().expect("a directory");
         let dir = infra.path().join("clusters/dev");
-        let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../crates/lock/tests/fixture");
+        let fixture =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../crates/declaration/tests/fixture");
         copy(&fixture, infra.path());
         let locked = fs_err::read_to_string(dir.join("cluster.lock")).expect("the fixture's lock");
         let seed = infra.path().join("seed");

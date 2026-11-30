@@ -6,8 +6,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Display;
 use std::path::Path;
 
+use declaration::{CLUSTERS, Class, Declaration, Host, StateVersion};
 use identity::Name;
-use lock::{CLUSTERS, Class, Declaration, Host, StateVersion};
 use nix::{Daemon, Derivation, Expression, FlakeRef, Output, Platform, System, Tree};
 
 use crate::configuration::Configuration;
@@ -62,7 +62,7 @@ const IMAGE: &str = "config.system.build.image";
 /// use build::{Flake, Update};
 /// use nix::{Daemon, FlakeRef};
 ///
-/// # async fn evaluate(declaration: lock::Declaration, belmont: FlakeRef) -> build::Result<()> {
+/// # async fn evaluate(declaration: declaration::Declaration, belmont: FlakeRef) -> build::Result<()> {
 /// let mut daemon = Daemon::connect().await?;
 /// let infra = Path::new("infra");
 /// let flake = Flake::new(&mut daemon, &declaration, infra, &belmont, &Update::default()).await?;
@@ -245,12 +245,12 @@ pub(crate) mod tests {
 
     use super::*;
 
-    /// lock's fixture directory.
+    /// declaration's fixture directory.
     pub(crate) fn fixture() -> PathBuf {
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../lock/tests/fixture")
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../declaration/tests/fixture")
     }
 
-    /// The root lock's fixture is authored under: the bytes 0 to 31.
+    /// The root declaration's fixture is authored under: the bytes 0 to 31.
     pub(crate) fn known_root() -> Seed<Root> {
         let dir = tempfile::tempdir().expect("a directory");
         let path = dir.path().join("root.seed");
@@ -273,7 +273,7 @@ pub(crate) mod tests {
         }
     }
 
-    /// Opens lock's fixture under the known-answer root.
+    /// Opens declaration's fixture under the known-answer root.
     pub(crate) fn fixture_declaration() -> Declaration {
         Declaration::open(fixture().join("clusters/dev"), &known_root()).expect("the fixture")
     }

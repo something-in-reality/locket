@@ -7,8 +7,8 @@ use std::path::PathBuf;
 
 use anyhow::{Context as _, Result, bail};
 use build::Update;
+use declaration::Class;
 use identity::{Name, Root, Seed};
-use lock::Class;
 use nix::{Daemon, FlakeRef, StorePath};
 
 use crate::locked;
@@ -62,7 +62,7 @@ pub(crate) async fn run(settings: &Settings, host: &Name) -> Result<()> {
 /// the daemon's store.
 async fn flake<'a>(
     settings: &Settings,
-    declaration: &'a lock::Declaration,
+    declaration: &'a declaration::Declaration,
     belmont: &FlakeRef,
 ) -> Result<(Daemon, build::Flake<'a>)> {
     let mut daemon = Daemon::connect()

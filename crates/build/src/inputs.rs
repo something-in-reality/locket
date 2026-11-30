@@ -11,7 +11,7 @@ use std::fmt;
 use std::path::Path;
 use std::str::FromStr;
 
-use lock::{CLUSTERS, Declaration, MANIFEST};
+use declaration::{CLUSTERS, Declaration, MANIFEST};
 use nix::{Expression, FileSystemObject, FlakeRef, LockFile};
 
 use crate::error::{Error, Result};
@@ -265,7 +265,7 @@ pub(crate) async fn lock(
     let dir = infra.join(CLUSTERS).join(declaration.name().as_str());
     let modules: BTreeSet<&str> = declaration
         .hosts()
-        .flat_map(lock::Host::modules)
+        .flat_map(declaration::Host::modules)
         .map(String::as_str)
         .collect();
     let modules = toml::to_string(&Modules { modules }).map_err(Error::Modules)?;

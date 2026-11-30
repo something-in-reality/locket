@@ -18,6 +18,7 @@ clap.workspace = true
 closure.workspace = true
 # `belmont daemon` and `belmont switch`: each NixOS host's process.
 daemon.workspace = true
+declaration.workspace = true
 # ssh to a host over iroh.
 exec.workspace = true
 fs-err.workspace = true
@@ -26,7 +27,6 @@ identity.workspace = true
 iroh.workspace = true
 # The temporary tag that holds each closure `apply` adds until a store tags it.
 iroh-blobs.workspace = true
-lock.workspace = true
 # The log's client.
 log.workspace = true
 nix.workspace = true

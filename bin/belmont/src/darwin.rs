@@ -20,8 +20,8 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 
 use anyhow::{Context as _, Result, bail};
+use declaration::{Class, Declaration};
 use identity::{Host, Name, Root, Seed};
-use lock::{Class, Declaration};
 use nix::{Daemon, Derivation, Profile, System};
 use protocol::Change;
 use protocol::process::{Content, File};
@@ -43,7 +43,7 @@ const MANIFEST: &str = "secrets";
 /// This Mac as a darwin host the cluster declares: the host and its seed.
 pub(crate) struct Mac<'a> {
     declaration: &'a Declaration,
-    host: &'a lock::Host,
+    host: &'a declaration::Host,
     seed: Seed<Host>,
 }
 
@@ -69,7 +69,7 @@ impl<'a> Mac<'a> {
     }
 
     /// Returns the host.
-    pub(crate) fn host(&self) -> &'a lock::Host {
+    pub(crate) fn host(&self) -> &'a declaration::Host {
         self.host
     }
 
@@ -91,7 +91,7 @@ impl<'a> Mac<'a> {
     }
 
     /// Returns the guests of the host, which run on this Mac.
-    pub(crate) fn guests(&self) -> impl Iterator<Item = &'a lock::Host> + use<'a> {
+    pub(crate) fn guests(&self) -> impl Iterator<Item = &'a declaration::Host> + use<'a> {
         self.declaration.guests(self.host)
     }
 
@@ -143,7 +143,7 @@ pub(crate) fn change(system: &System) -> Change {
 
 /// Returns the darwin host of `declaration` that `nodename` names, or, when it names none, the
 /// one darwin host declared.
-fn host_of<'a>(declaration: &'a Declaration, nodename: &str) -> Option<&'a lock::Host> {
+fn host_of<'a>(declaration: &'a Declaration, nodename: &str) -> Option<&'a declaration::Host> {
     let darwin = || {
         declaration
             .hosts()
