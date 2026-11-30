@@ -1,5 +1,5 @@
 //! The cluster's flake: its inputs and the `flake.nix` derived from them. `[cluster]` names
-//! `nixpkgs`, `nix-darwin` and `belmont` by their keys, and a fragment states its own beside its
+//! `nixpkgs`, `nix-darwin` and `belmont` by their keys, and a `.nix` file states its own beside its
 //! modules, `inputs.<name> = "<flake reference>";`, which its modules read as `inputs.<name>`.
 //! One name holds one reference across the declaration. [`lock`] writes `flake.nix` beside
 //! `cluster.toml`, holding the inputs alone, and nix locks it into `flake.lock`, which tells the
@@ -25,9 +25,9 @@ pub const FLAKE_LOCK: &str = "flake.lock";
 /// The line `flake.nix` opens with.
 const HEADER: &str = "# Written by `belmont` from cluster.toml and the inputs its modules state.\n";
 
-/// The expression whose attribute `fragments` reads each fragment's inputs: `inputs` of each
+/// The expression whose attribute `inputs` reads each module's inputs: `inputs` of each
 /// module of `modules`, a TOML list below the infra directory `infra`, by the module's path. A
-/// fragment that states none states `{ }`.
+/// module that states none states `{ }`.
 const INPUTS: &str = r#"{ infra, modules }: {
   inputs = builtins.listToAttrs (map (module: {
     name = module;
@@ -43,7 +43,7 @@ const INPUTS: &str = r#"{ infra, modules }: {
 
 /// The name of an input, as a flake names its inputs: a letter, then letters, digits, `_` and
 /// `-`. `[cluster]` names three, `nixpkgs`, `nix-darwin` and `belmont`, by their keys, and a
-/// fragment names each of its own as `inputs.<name>`, which its modules read.
+/// `.nix` file names each of its own as `inputs.<name>`, which its modules read.
 ///
 /// `FromStr` and `Display` read and write the name.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -117,9 +117,9 @@ struct Input {
     follows: Vec<InputName>,
 }
 
-/// The cluster's `flake.nix`: its inputs alone, the cluster's first and then the fragments', and
+/// The cluster's `flake.nix`: its inputs alone, the cluster's first and then the modules', and
 /// no outputs. Each input's own input named as a cluster input follows the cluster's, where the
-/// lock shows the input declares it: a cluster input may follow those before it, and a fragment's
+/// lock shows the input declares it: a cluster input may follow those before it, and a module's
 /// input every one.
 ///
 /// `Display` writes the file.
@@ -129,8 +129,8 @@ pub(crate) struct Flake {
 }
 
 impl Flake {
-    /// Returns the flake of the cluster inputs `cluster`, in their order, and the fragments'
-    /// inputs `fragments`, each by name, with the follows `lock` shows each input declares. An
+    /// Returns the flake of the cluster inputs `cluster`, in their order, and the modules'
+    /// inputs `modules`, each by name, with the follows `lock` shows each input declares. An
     /// input `lock` lacks follows none.
     fn new(
         cluster: impl IntoIterator<Item = (InputName, FlakeRef)>,
@@ -242,8 +242,8 @@ struct Modules<'a> {
 /// into `flake.lock`, locking again the inputs `update` names; returns the directory of both
 /// files, which the store holds as the cluster's flake.
 ///
-/// The inputs are `[cluster]`'s and those the fragments the hosts import state, which one
-/// evaluation of nix over the infra directory on disk reads. An input no fragment states any
+/// The inputs are `[cluster]`'s and those the modules the hosts import state, which one
+/// evaluation of nix over the infra directory on disk reads. An input no module states any
 /// longer leaves `flake.nix`, and nix drops it from `flake.lock`. An input follows a cluster
 /// input only where `flake.lock` shows it declares one; when the lock nix writes shows other
 /// follows than the flake it locked, as for an input new to it, the flake is written and locked
@@ -252,7 +252,7 @@ struct Modules<'a> {
 /// # Errors
 ///
 /// [`Error::Module`] when an input's name breaks its grammar, [`Error::Inputs`] when one name is
-/// stated with two references, [`Error::Nix`] when a fragment fails to evaluate or nix fails to lock the flake,
+/// stated with two references, [`Error::Nix`] when a module fails to evaluate or nix fails to lock the flake,
 /// as it does for a name `update` holds that is no input, [`Error::Lock`] when `flake.lock`
 /// fails to parse, and [`Error::Io`] when a file fails to read or write.
 pub(crate) async fn lock(
@@ -357,13 +357,13 @@ mod tests {
     use super::*;
     use crate::cluster::tests::{copy, fixture, known_root};
 
-    // A fragment states its inputs beside its modules, and the cluster's flake.nix holds them with
+    // A `.nix` file states its inputs beside its modules, and the cluster's flake.nix holds them with
     // `[cluster]`'s, each following the cluster's inputs it declares; nix locks it into flake.lock
     // beside cluster.toml, and the flake's directory holds both. Dropping the module drops its
     // input, and one name stated with two references is refused, naming both files.
     #[tokio::test]
-    #[ignore = "needs nix to read the fragments and lock the flake"]
-    async fn flake_holds_the_inputs_the_fragments_state() {
+    #[ignore = "needs nix to read the modules and lock the flake"]
+    async fn flake_holds_the_inputs_the_modules_state() {
         let belmont = FlakeRef::from(String::from("github:012-dev/belmont"));
         let infra = tempfile::tempdir().expect("a directory");
         copy(&fixture(), infra.path());
@@ -409,7 +409,7 @@ mod tests {
             infra.path().join("modules/shell/alt.nix"),
             "{ inputs.alt = \"github:example/alt\"; }\n",
         )
-        .expect("a fragment");
+        .expect("a .nix file");
         let declaration = Declaration::open(infra.path().join("clusters/dev"), &known_root())
             .expect("the fixture");
         let refusal = lock(&declaration, infra.path(), &belmont, &Update::default())
@@ -429,8 +429,8 @@ mod tests {
         )
     }
 
-    // The flake holds the cluster's inputs, then each fragment's. Where the lock shows an input
-    // declares a cluster input, a cluster input's follows one before it and a fragment's input's
+    // The flake holds the cluster's inputs, then each module's. Where the lock shows an input
+    // declares a cluster input, a cluster input's follows one before it and a module's input's
     // follows any; an input the lock lacks follows none.
     #[test]
     fn flake_follows_the_clusters_inputs_each_input_declares() {

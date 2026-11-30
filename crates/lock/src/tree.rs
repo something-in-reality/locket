@@ -266,7 +266,7 @@ fn listed(names: &[&str]) -> String {
 /// What one import holds, walked: the modules nix imports, and the files it manages.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Contents {
-    /// The `.nix` fragments, infra-relative. A leaf is its directory.
+    /// The `.nix` files, infra-relative. A leaf is its directory.
     pub(crate) modules: Vec<String>,
     /// The files it manages, in walk order.
     pub(crate) files: Vec<ManagedFile>,
@@ -331,17 +331,17 @@ struct File {
     path: PathBuf,
 }
 
-/// The extension `import` resolves a fragment by.
+/// The extension `import` resolves a `.nix` file by.
 const NIX: &str = ".nix";
 
-/// The fragment `import <dir>` resolves a directory through.
+/// The `.nix` file `import <dir>` resolves a directory through.
 const DEFAULT_NIX: &str = "default.nix";
 
-/// Returns the modules of `dir`, a set of modules, in walk order: each of its fragments, and each
+/// Returns the modules of `dir`, a set of modules, in walk order: each of its `.nix` files, and each
 /// subdirectory as [`nested`] reads it. `home/` holds managed files wherever it sits.
 fn group(dir: &Path, files: &[File]) -> Vec<String> {
-    let (fragments, subdirs) = children(dir, files);
-    let mut found: Vec<String> = fragments.iter().map(|file| relative(&file.path)).collect();
+    let (nix_files, subdirs) = children(dir, files);
+    let mut found: Vec<String> = nix_files.iter().map(|file| relative(&file.path)).collect();
     for (subdir, below) in subdirs {
         found.extend(nested(&subdir, below));
     }
@@ -352,9 +352,9 @@ fn group(dir: &Path, files: &[File]) -> Vec<String> {
 /// `default.nix`, which makes its other files and subdirectories its own implementation; else a
 /// set of modules, as [`group`] reads it.
 fn nested(dir: &Path, files: &[File]) -> Vec<String> {
-    let (fragments, _) = children(dir, files);
-    if !fragments.is_empty()
-        && fragments
+    let (nix_files, _) = children(dir, files);
+    if !nix_files.is_empty()
+        && nix_files
             .iter()
             .all(|file| named(&file.path) == DEFAULT_NIX)
     {
@@ -364,10 +364,10 @@ fn nested(dir: &Path, files: &[File]) -> Vec<String> {
     }
 }
 
-/// Returns the `.nix` fragments `dir` holds and the subdirectories below it, each with the files it
+/// Returns the `.nix` files `dir` holds and the subdirectories below it, each with the files it
 /// holds, in the walk's sorted order. `home/` trees are skipped; [`managed_files`] reads them.
 fn children<'a>(dir: &Path, files: &'a [File]) -> (Vec<&'a File>, Vec<(PathBuf, &'a [File])>) {
-    let (mut fragments, mut subdirs) = (Vec::new(), Vec::new());
+    let (mut nix_files, mut subdirs) = (Vec::new(), Vec::new());
     for below in files.chunk_by(|a, b| child_of(dir, a) == child_of(dir, b)) {
         let name = child_of(dir, &below[0]);
         if is_home(name) {
@@ -375,13 +375,13 @@ fn children<'a>(dir: &Path, files: &'a [File]) -> (Vec<&'a File>, Vec<(PathBuf, 
         }
         if below[0].path.parent() == Some(dir) {
             if named(&below[0].path).ends_with(NIX) {
-                fragments.push(&below[0]);
+                nix_files.push(&below[0]);
             }
         } else {
             subdirs.push((dir.join(name), below));
         }
     }
-    (fragments, subdirs)
+    (nix_files, subdirs)
 }
 
 /// Returns the component of `file` directly below `dir`.
@@ -433,7 +433,7 @@ fn home_of(dir: &Path, path: &Path) -> Option<String> {
 }
 
 /// Appends every regular file of `object`, at `path`, to `files`, sorted per directory. A link is
-/// refused where it sits, because nix reads fragments and managed files as regular files.
+/// refused where it sits, because nix reads `.nix` files and managed files as regular files.
 fn walk(object: &FileSystemObject, path: &Path, files: &mut Vec<File>) -> Result<()> {
     match object {
         FileSystemObject::Directory(entries) => {
@@ -578,10 +578,10 @@ mod tests {
         Ok(walked)
     }
 
-    // An import is a set of modules: each fragment at its top, and each subdirectory, which is one
-    // module when its only fragment is `default.nix`, else a set of its own.
+    // An import is a set of modules: each `.nix` file at its top, and each subdirectory, which is one
+    // module when its only `.nix` file is `default.nix`, else a set of its own.
     #[test]
-    fn import_holds_its_fragments_and_each_leaf_as_itself() {
+    fn import_holds_its_nix_files_and_each_leaf_as_itself() {
         let infra = tempfile::tempdir().expect("a directory");
         write(infra.path(), "modules/shell/default.nix", "{ }\n");
         write(infra.path(), "modules/shell/tmux.nix", "{ }\n");
@@ -613,11 +613,11 @@ mod tests {
         assert_eq!(contents.files[0].home(), "~/.zshrc");
     }
 
-    // An import's top follows the rule of every directory below it: whose only fragment is
+    // An import's top follows the rule of every directory below it: whose only `.nix` file is
     // `default.nix` is one module, imported as its directory with its other files, and its `home/`
     // tree is managed as before. `hosts/<class>` stays a set, since its directories are hosts'.
     #[test]
-    fn import_whose_only_fragment_is_default_is_one_module() {
+    fn import_whose_only_nix_file_is_default_is_one_module() {
         let infra = tempfile::tempdir().expect("a directory");
         write(infra.path(), "modules/firefox/default.nix", "{ }\n");
         write(infra.path(), "modules/firefox/settings.toml", "a = 1\n");

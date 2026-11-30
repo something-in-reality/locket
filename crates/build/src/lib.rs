@@ -3,7 +3,7 @@
 //! The chain runs [`lock::Declaration`] → [`Cluster`] → [`nix::Derivation`] → [`nix::System`] or
 //! [`Image`], each value made only by the step before it. A host's system is a [`nix::System`] for
 //! either class, NixOS or darwin. [`Cluster::new`] derives the cluster's `flake.nix` from the
-//! inputs `[cluster]` and the fragments its hosts import state, has nix lock it into `flake.lock`
+//! inputs `[cluster]` and the modules its hosts import state, has nix lock it into `flake.lock`
 //! beside `cluster.toml`, the [`Update`] it is given naming the inputs nix locks again, and adds
 //! the infra directory the declaration was read with and the flake to the store, each a
 //! [`nix::Tree`].

@@ -89,10 +89,10 @@ impl<'a> Cluster<'a> {
     ///
     /// # Errors
     ///
-    /// [`Error::Module`] when a fragment states an input whose name breaks its grammar,
-    /// [`Error::Inputs`] when the fragments state one name with two references, [`Error::Io`] when
+    /// [`Error::Module`] when a module states an input whose name breaks its grammar,
+    /// [`Error::Inputs`] when the modules state one name with two references, [`Error::Io`] when
     /// a file of the flake fails to read or write, [`Error::Nix`] when nix fails to read the
-    /// fragments, lock the flake or evaluate a state version, or the daemon refuses a tree, and
+    /// modules, lock the flake or evaluate a state version, or the daemon refuses a tree, and
     /// [`Error::Record`] when `cluster.lock` fails to write.
     pub async fn new(
         daemon: &mut Daemon,

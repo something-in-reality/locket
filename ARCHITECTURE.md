@@ -76,7 +76,7 @@ users      = ["dyl"]
   the file. compose sets `system.stateVersion` from it on both classes.
 - `lock` is the one reader of a declaration: it parses `cluster.toml`, walks the tree, and seals
   each secret again for the hosts that read it, and spawns no process. `build` derives the
-  cluster's `flake.nix` (the inputs `[cluster]` and the fragments state), has nix lock it, and
+  cluster's `flake.nix` (the inputs `[cluster]` and the modules state), has nix lock it, and
   evaluates each host through one expression, `lib.compose`. Rust passes each host's
   configuration to nix as TOML, typed by the option tree `options.belmont`: Rust decides what the
   declaration states (the class, the imports, each managed file as its owner and its path below
