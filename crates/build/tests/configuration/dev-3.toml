@@ -36,6 +36,9 @@ mode = "0700"
 path = "/home/dyl/.config/git"
 mode = "0700"
 
+[hypervisor]
+users = ["sam"]
+
 [inputs]
 
 [process]

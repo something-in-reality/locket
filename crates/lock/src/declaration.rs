@@ -183,6 +183,12 @@ impl Declaration {
         self.hosts.values().filter(runs_on)
     }
 
+    /// Returns the host `guest` runs on, when it is a guest.
+    #[must_use]
+    pub fn hypervisor(&self, guest: &Host) -> Option<&Host> {
+        self.hosts.get(guest.guest()?.hypervisor())
+    }
+
     /// Returns the host `name`.
     ///
     /// # Errors

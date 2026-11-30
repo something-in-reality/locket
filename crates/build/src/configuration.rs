@@ -5,7 +5,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use identity::Name;
+use identity::{Name, UserName};
 use lock::{Declaration, Host, InputName};
 use nix::{FlakeRef, Platform};
 use protocol::process::{Content, File, Process};
@@ -14,10 +14,11 @@ use serde::Serialize;
 /// What `lib.compose` reads of one host: its name and platform, which decides its class, the
 /// nixpkgs and nix-darwin pins, the release a NixOS host's state follows, its modules and
 /// packages, the platforms it emulates, the files it links to their store copies, the guests it
-/// runs, the inputs its modules read, and [`Process`], what the host's process reads.
+/// runs, the hypervisor it runs on, the inputs its modules read, and [`Process`], what the host's
+/// process reads.
 ///
 /// The configuration holds what this host is and nothing of the rest of the cluster but its
-/// guests. The base system's configuration names no host, which TOML omits, and holds no role.
+/// guests and its hypervisor's users. The base system's configuration names no host, which TOML omits, and holds no role.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub(crate) struct Configuration {
@@ -44,6 +45,9 @@ pub(crate) struct Configuration {
     files: Vec<File>,
     /// The guests the host runs as their hypervisor.
     guests: Vec<Guest>,
+    /// The hypervisor the host runs on as its guest; absent on a host with a machine of its own.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    hypervisor: Option<Hypervisor>,
     /// The inputs the host's modules read, each locked, by name.
     inputs: BTreeMap<InputName, FlakeRef>,
     /// What the host's process reads: its users, the managed files that hold a secret, and its
@@ -58,6 +62,13 @@ struct Guest {
     name: Name,
     memory: u64,
     disk: u64,
+}
+
+/// A guest's hypervisor as the guest's configuration holds it: the users whose homes it shares,
+/// which the guest mounts at their paths on the hypervisor.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+struct Hypervisor {
+    users: Vec<UserName>,
 }
 
 impl Configuration {
@@ -87,6 +98,9 @@ impl Configuration {
                     })
                 })
                 .collect(),
+            hypervisor: declaration.hypervisor(host).map(|hypervisor| Hypervisor {
+                users: hypervisor.users().to_vec(),
+            }),
             inputs: host
                 .inputs()
                 .iter()
@@ -115,6 +129,7 @@ impl Configuration {
             emulated_systems: BTreeSet::new(),
             files: Vec::new(),
             guests: Vec::new(),
+            hypervisor: None,
             inputs: BTreeMap::new(),
             process: Process::default(),
         }

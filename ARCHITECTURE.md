@@ -185,7 +185,8 @@ users        = ["dyl"]
   disk and every core of its hypervisor. A size is written as `bytesize` reads one, in binary
   units: `12GiB`. The hypervisor's configuration names each of its guests with its
   memory and disk, which the composition turns into the service that runs it. A host has one
-  machine: an instance and a hypervisor are not stated together.
+  machine: an instance and a hypervisor are not stated together. A guest's configuration names
+  its hypervisor's users, whose homes it mounts.
 - On a darwin hypervisor each guest is a root launchd daemon running vfkit, which launchd starts
   once the guest's disk exists, `/var/lib/belmont/guests/<name>/disk.raw`, the image
   `belmont build <guest>` writes. The machine boots the disk through EFI, whose variables are
@@ -339,8 +340,8 @@ users        = ["dyl"]
 - Rust resolves one configuration per host of either class, `build::Configuration`, and passes
   it as TOML on standard input, which `lib.compose` reads with `builtins.fromTOML`: the host's
   name, platform, nixpkgs and nix-darwin pins and state version, its modules, packages and
-  emulated systems, the managed files that link to the store, its guests, the pins of the inputs
-  its fragments state, and its `process` table. Nix derives nothing. The base system is the
+  emulated systems, the managed files that link to the store, its guests, its hypervisor's
+  users, the pins of the inputs its fragments state, and its `process` table. Nix derives nothing. The base system is the
   composition of a configuration without a host.
 - The `process` table is `protocol::process::Process`, what the host's process acts on: the
   users exec runs as, the managed files that hold a secret, and the roles the host holds. Rust

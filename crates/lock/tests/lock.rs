@@ -693,6 +693,11 @@ async fn hosts_resolve_their_roles_users_and_files() {
     let guests: Vec<_> = declaration.guests(laptop).map(lock::Host::name).collect();
     assert_eq!(guests, [&name("dev-3")]);
     assert_eq!(declaration.guests(dev).count(), 0);
+    assert_eq!(
+        declaration.hypervisor(dev).map(lock::Host::name),
+        Some(&name("laptop"))
+    );
+    assert!(declaration.hypervisor(laptop).is_none());
     for host in [server, dev] {
         let users: Vec<_> = host.users().iter().map(UserName::as_str).collect();
         assert_eq!(users, ["dyl"]);
