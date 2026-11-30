@@ -36,11 +36,11 @@ pub(crate) fn files(
     let mut sources = BTreeMap::new();
     for import in declared.imports(host, class) {
         let contents = &imports[import];
-        let carriers = import.carriers(&declared.users);
+        let users = import.users(&declared.users);
         for managed in &contents.files {
             let source = managed.source.as_str();
             let path = RelativePath::try_from(managed.path.clone())?;
-            for user in carriers {
+            for user in users {
                 if let Some(other) = sources.insert((user, path.clone()), source) {
                     return Err(Error::declared(format!(
                         "host `{host}`: expected one source for `~{user}/{path}`, found `{other}` \
@@ -48,7 +48,7 @@ pub(crate) fn files(
                     )));
                 }
             }
-            if carriers.is_empty() {
+            if users.is_empty() {
                 continue;
             }
             let content = if managed.sealed {
@@ -56,7 +56,7 @@ pub(crate) fn files(
             } else {
                 Content::Source(managed.source.clone())
             };
-            files.extend(carriers.iter().map(|owner| File {
+            files.extend(users.iter().map(|owner| File {
                 owner: owner.clone(),
                 path: path.clone(),
                 content: content.clone(),

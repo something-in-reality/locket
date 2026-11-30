@@ -135,7 +135,7 @@ impl<'a> Import<'a> {
 
     /// Returns the users that carry the directory's `home/` files, of `users`, the host's: a
     /// user's own directory is carried by that user, every other by every user of the host.
-    pub(crate) fn carriers(&self, users: &'a [UserName]) -> &'a [UserName] {
+    pub(crate) fn users(&self, users: &'a [UserName]) -> &'a [UserName] {
         match self {
             Import::User(user) => std::slice::from_ref(*user),
             Import::Default | Import::Class(_) | Import::Host(..) | Import::Module(_) => users,
