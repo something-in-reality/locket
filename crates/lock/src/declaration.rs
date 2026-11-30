@@ -284,13 +284,8 @@ impl Manifest {
     pub(crate) fn lock(self, root: &Seed<Root>) -> Result<Declaration> {
         let cluster = root.child(&self.name);
         let locked = Lock::read(&self.dir)?;
-        if let Some(locked) = &locked
-            && locked.cluster != cluster.id()
-        {
-            return Err(Error::Root {
-                locked: locked.cluster,
-                derived: cluster.id(),
-            });
+        if let Some(locked) = &locked {
+            locked.verify(&cluster)?;
         }
         let imports = self.walk()?;
         let declared = self.document.roles.log();

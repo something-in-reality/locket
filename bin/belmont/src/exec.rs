@@ -2,10 +2,12 @@
 //! NixOS host the topology names; and `belmont proxy <host>`, the `ProxyCommand` its connection
 //! runs through. A darwin host is no host of the cluster and serves no exec.
 //!
-//! `exec` writes the client's configuration for every host of the cluster to
-//! `~/.ssh/belmont/<cluster>/`, each host's keys derived from the root seed, then replaces itself
-//! with the `ssh` of belmont's closure reading it. Plain `ssh` reads the same configuration
-//! through `Include ~/.ssh/belmont/*/config` in `~/.ssh/config`.
+//! `exec` opens the declaration, writes the client's configuration for every host of the cluster
+//! to `~/.ssh/belmont/<cluster>/`, each host's keys derived from the root seed, then replaces
+//! itself with the `ssh` of belmont's closure reading it. Plain `ssh` reads the same
+//! configuration through `Include ~/.ssh/belmont/*/config` in `~/.ssh/config`. `proxy` reads
+//! the cluster's `cluster.lock` alone: the host's id derives from the root seed by the cluster's
+//! name and the host's, and the endpoint binds on the relay the lock pins.
 
 use std::convert::Infallible;
 use std::io;
@@ -17,7 +19,6 @@ use anyhow::{Context as _, Result, bail};
 use identity::{Host, Id, Name};
 use tokio::net::UnixStream;
 
-use crate::cluster::Cluster;
 use crate::settings::Settings;
 
 /// The host and the user `belmont exec` names: `<host>` or `<user>@<host>`.
@@ -76,17 +77,26 @@ pub(crate) async fn run(
 }
 
 /// Joins this process's standard streams to a connection to `host`'s exec: the `ProxyCommand` of
-/// the configuration [`run`] writes. Returns once either side has ended its stream, as the host
-/// does when its sshd exits.
+/// the configuration [`run`] writes, which names the hosts of the cluster alone. Reads the root
+/// seed and `cluster.lock`, which [`run`] wrote, and derives the host's id. Returns once either
+/// side has ended its stream, as the host does when its sshd exits, and closes the endpoint.
 pub(crate) async fn proxy(settings: &Settings, host: &Name) -> Result<()> {
-    let cluster = Cluster::open(settings).await?;
-    let id = id(&cluster.declaration, host)?;
+    let root = settings.root()?;
+    let (name, dir) = settings.cluster()?;
+    let pinned = lock::Lock::read(&dir)?.with_context(|| {
+        format!(
+            "expected {}, found none; `belmont exec` writes it",
+            dir.join(lock::LOCK).display()
+        )
+    })?;
+    let cluster = root.child(&name);
+    pinned.verify(&cluster)?;
+    let client = crate::cluster::bind(&cluster, pinned.relay(), []).await?;
     let input = threaded(io::stdin()).context("reading standard input")?;
-    let proxied = exec::proxy(cluster.endpoint(), id.into(), input, tokio::io::stdout());
-    cluster
-        .close_after(proxied)
-        .await
-        .with_context(|| format!("carrying ssh's connection to host `{host}`"))
+    let id = cluster.child(host).id();
+    let proxied = exec::proxy(client.endpoint(), id.into(), input, tokio::io::stdout()).await;
+    client.endpoint().close().await;
+    proxied.with_context(|| format!("carrying ssh's connection to host `{host}`"))
 }
 
 /// Returns a stream of what `input` yields, read on a thread of its own and carried through a

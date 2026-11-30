@@ -11,8 +11,8 @@
 //! and removes each destination it wrote before that the declaration no longer names, as the
 //! user's manifest of written secrets lists them; then, when the system differs from the one the
 //! Mac runs, it builds the system with the local nix daemon and runs, through `sudo`, what
-//! `darwin-rebuild switch` runs: `nix-env --set` on the system profile, then the system's
-//! `activate`.
+//! `darwin-rebuild switch` runs: `nix-env --set` on the system profile, the command
+//! [`Profile::set_command`] returns, then the system's `activate`.
 
 use std::collections::BTreeSet;
 use std::ffi::OsStr;
@@ -25,17 +25,11 @@ use std::process::Stdio;
 use anyhow::{Context as _, Result, bail};
 use identity::{Host, Name, Root, Seed};
 use lock::{Class, Declaration};
-use nix::{Daemon, Derivation, System};
+use nix::{Daemon, Derivation, Profile, System};
 use protocol::Change;
 use protocol::process::{Content, File};
 use tokio::process::Command;
 use uzers::os::unix::UserExt as _;
-
-/// The profile nix-darwin's system is set in, which boot activates.
-const SYSTEM_PROFILE: &str = "/nix/var/nix/profiles/system";
-
-/// The link to the system the Mac runs, which nix-darwin's activation writes.
-const CURRENT_SYSTEM: &str = "/run/current-system";
 
 /// The mode of a written secret: read and written by its owner.
 const SECRET: u32 = 0o600;
@@ -215,7 +209,7 @@ fn names(nodename: &str, name: &Name) -> bool {
 
 /// Returns the system the Mac runs, or `None` before nix-darwin's first activation.
 fn running() -> Option<System> {
-    System::from_link(CURRENT_SYSTEM).ok()
+    System::from_link(System::CURRENT).ok()
 }
 
 /// Writes each secret among `files`, opened with `seed`, at its path below `user`'s home with mode
@@ -303,30 +297,26 @@ fn write(path: &Path, contents: &[u8]) -> Result<()> {
 /// Runs, as root through `sudo`, what `darwin-rebuild switch` runs: sets the system profile to
 /// `system`, then runs the system's `activate`. sudo asks for the user's password at the terminal.
 async fn activate(system: &System) -> Result<()> {
-    let toplevel = PathBuf::from(system.store_path());
-    sudo(&[
-        OsStr::new("nix-env"),
-        OsStr::new("--profile"),
-        OsStr::new(SYSTEM_PROFILE),
-        OsStr::new("--set"),
-        toplevel.as_os_str(),
-    ])
-    .await
-    .with_context(|| format!("setting the system profile to {system}"))?;
-    sudo(&[toplevel.join("activate").as_os_str()])
+    let set = Profile::new(Profile::SYSTEM).set_command(system.store_path());
+    sudo(set.get_program(), set.get_args())
+        .await
+        .with_context(|| format!("setting the system profile to {system}"))?;
+    let activate = PathBuf::from(system.store_path()).join("activate");
+    sudo(activate.as_os_str(), [])
         .await
         .with_context(|| format!("activating {system}"))
 }
 
-/// Runs `command` as root through `sudo -H`, its standard streams this process's.
-async fn sudo(command: &[&OsStr]) -> Result<()> {
+/// Runs `program` with `args` as root through `sudo -H`, its standard streams this process's.
+async fn sudo<'a>(program: &OsStr, args: impl IntoIterator<Item = &'a OsStr>) -> Result<()> {
     #[expect(
         clippy::disallowed_methods,
         reason = "the darwin module alone runs sudo, which sets a Mac's profile and activates"
     )]
     let mut sudo = Command::new("sudo");
     sudo.arg("-H")
-        .args(command)
+        .arg(program)
+        .args(args)
         .stdin(Stdio::inherit())
         .kill_on_drop(true);
     let status = sudo.status().await.context("running sudo")?;

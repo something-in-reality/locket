@@ -13,6 +13,7 @@ use anyhow::{Context as _, Result};
 use identity::Credential;
 use jiff::Timestamp;
 use log::Log;
+use nix::{Profile, System};
 use protocol::Declarations;
 use tokio::sync::watch;
 use tokio::task::JoinSet;
@@ -33,15 +34,6 @@ const UNIT: &str = "belmont.service";
 /// The transient unit a switch runs as.
 const SWITCH_UNIT: &str = "belmont-switch.service";
 
-/// The link to the system the host runs, which NixOS's activation writes.
-const CURRENT_SYSTEM: &str = "/run/current-system";
-
-/// The link to the system the host booted.
-const BOOTED_SYSTEM: &str = "/run/booted-system";
-
-/// The system profile, which names the boot loader's default.
-const SYSTEM_PROFILE: &str = "/nix/var/nix/profiles/system";
-
 /// What converge reads the host from: NixOS's links, by default.
 #[derive(Debug, Clone)]
 pub(crate) struct Paths {
@@ -56,9 +48,9 @@ pub(crate) struct Paths {
 impl Default for Paths {
     fn default() -> Self {
         Paths {
-            current: CURRENT_SYSTEM.into(),
-            booted: BOOTED_SYSTEM.into(),
-            profile: SYSTEM_PROFILE.into(),
+            current: System::CURRENT.into(),
+            booted: System::BOOTED.into(),
+            profile: Profile::SYSTEM.into(),
         }
     }
 }

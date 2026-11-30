@@ -3,8 +3,9 @@
 //! It is nixpkgs' `darwin.linux-builder` from the cluster's nixpkgs, sized by [`MEMORY`] and
 //! [`CORES`], run under QEMU as the user belmont runs as, headless. Its disk, which holds its
 //! store, its key and its runner live in [`DIRECTORY`] under the user's home, so a bring-up that
-//! failed starts again with the store it had. The guest admits the key, which the local nix daemon
-//! reads from that directory; nix trusts the guest's host key, the one nixpkgs ships with the
+//! failed starts again with the store it had. The guest admits the key the root seed derives
+//! ([`Seed::ssh_builder_key`]), written to that directory at each start, where the local nix daemon
+//! reads it; nix trusts the guest's host key, the one nixpkgs ships with the
 //! profile, which the machines entry states. A connection to the daemon from
 //! [`LinuxBuilder::daemon`] names the guest in its `builders` setting, so its builds for Linux run
 //! there and nothing in nix's configuration changes. [`LinuxBuilder::stop`] stops QEMU by its
@@ -22,6 +23,7 @@ use std::time::Duration;
 
 use anyhow::{Context as _, Result, bail};
 use build::Cluster;
+use identity::{Root, SecretKey, Seed};
 use nix::{Daemon, Derivation, Expression, FileSystemObject, Output, Platform, Tree};
 use rustix::process::{Pid, Signal, kill_process};
 use ssh_key::private::Ed25519Keypair;
@@ -123,8 +125,8 @@ pub(crate) struct LinuxBuilder {
 
 impl LinuxBuilder {
     /// Builds the Linux builder of `platform`, the Mac's, from the nixpkgs `cluster` evaluates
-    /// with, through `daemon`; starts it from [`DIRECTORY`], creating the directory and its key
-    /// when absent; and returns once its sshd answers.
+    /// with, through `daemon`; starts it from [`DIRECTORY`], creating the directory when absent
+    /// and writing the key `root` derives there; and returns once its sshd answers.
     ///
     /// # Errors
     ///
@@ -133,6 +135,7 @@ impl LinuxBuilder {
     /// last lines are in the error.
     pub(crate) async fn start(
         cluster: &Cluster<'_>,
+        root: &Seed<Root>,
         platform: Platform,
         daemon: &mut Daemon,
     ) -> Result<Self> {
@@ -156,7 +159,7 @@ impl LinuxBuilder {
             .context("building the Linux builder")?;
 
         let key = directory.join(format!("{USER}_ed25519"));
-        let public = key_of(&key)?;
+        let public = write_key(&key, &root.ssh_builder_key())?;
         let keys = FileSystemObject::Directory(BTreeMap::from([(
             format!("{USER}_ed25519.pub").into(),
             FileSystemObject::Regular {
@@ -301,34 +304,16 @@ fn directory() -> Result<PathBuf> {
     Ok(home.join(DIRECTORY))
 }
 
-/// Returns the public half of the key at `path`, as an `authorized_keys` line, read from its
-/// `.pub` beside it; writes a fresh key there first unless both halves are present.
-fn key_of(path: &Path) -> Result<String> {
-    let public = path.with_extension("pub");
-    if path.exists() && public.exists() {
-        return Ok(fs_err::read_to_string(&public)?.trim().to_owned());
-    }
-    for path in [path, public.as_path()] {
-        match fs_err::remove_file(path) {
-            Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error.into()),
-            _ => {}
-        }
-    }
-    let line = write_key(path)?;
-    fs_err::write(&public, format!("{line}\n"))?;
-    Ok(line)
-}
-
-/// Writes a fresh ed25519 key to `path`, mode 0600, as OpenSSH writes one, and returns its public
-/// half as an `authorized_keys` line.
-fn write_key(path: &Path) -> Result<String> {
-    let mut seed = Zeroizing::new([0; 32]);
-    getrandom::fill(seed.as_mut_slice())?;
+/// Writes `key` to `path` in OpenSSH's format, mode 0600, replacing whatever `path` held, and
+/// returns its public half as an `authorized_keys` line.
+fn write_key(path: &Path, key: &SecretKey) -> Result<String> {
+    let seed = Zeroizing::new(key.to_bytes());
     let key = PrivateKey::from(Ed25519Keypair::from_seed(&seed));
     let private = key.to_openssh(LineEnding::LF)?;
     let mut file = OpenOptions::new()
         .write(true)
-        .create_new(true)
+        .create(true)
+        .truncate(true)
         .mode(0o600)
         .open(path)
         .with_context(|| format!("writing {}", path.display()))?;
@@ -364,14 +349,16 @@ fn tail(path: &Path) -> String {
 mod tests {
     use super::*;
 
-    // A fresh key is its owner's alone, and its public half is one OpenSSH line of its type.
+    // The key is its owner's alone, one OpenSSH line of its type in public, and a function of
+    // the root seed: written again it is the same key.
     #[test]
-    fn key_is_written_for_its_owner_alone() {
+    fn key_is_derived_and_written_for_its_owner_alone() {
         use std::os::unix::fs::PermissionsExt as _;
 
         let dir = tempfile::tempdir().expect("a directory");
         let path = dir.path().join("builder_ed25519");
-        let public = write_key(&path).expect("the key");
+        let root = Seed::<Root>::generate();
+        let public = write_key(&path, &root.ssh_builder_key()).expect("the key");
         assert!(public.starts_with("ssh-ed25519 "), "{public}");
         let private = fs_err::read_to_string(&path).expect("the key");
         assert!(private.starts_with("-----BEGIN OPENSSH PRIVATE KEY-----"));
@@ -380,18 +367,11 @@ mod tests {
             .permissions()
             .mode();
         assert_eq!(mode & 0o777, 0o600);
-        assert!(write_key(&path).is_err(), "a key already there is kept");
-    }
-
-    // A key present is the one used again, and a half missing makes a fresh one.
-    #[test]
-    fn key_is_kept_between_starts() {
-        let dir = tempfile::tempdir().expect("a directory");
-        let path = dir.path().join("builder_ed25519");
-        let first = key_of(&path).expect("a fresh key");
-        assert_eq!(key_of(&path).expect("the same key"), first);
-        fs_err::remove_file(path.with_extension("pub")).expect("half the key");
-        assert_ne!(key_of(&path).expect("a fresh key"), first);
+        let again = write_key(&path, &root.ssh_builder_key()).expect("the key again");
+        assert_eq!(again, public);
+        assert_eq!(fs_err::read_to_string(&path).expect("the key"), private);
+        let other = write_key(&path, &Seed::<Root>::generate().ssh_builder_key());
+        assert_ne!(other.expect("another root's key"), public);
     }
 
     // A console's last lines are reported, the whole of a shorter one.
