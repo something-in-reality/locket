@@ -440,7 +440,7 @@ mod tests {
             (
                 "system = \"aarch64-linux\"",
                 "system = \"aarch64-linux\"\nmodules = [\"apps/alt\"]",
-                "a bundle's name, a directory of modules/",
+                "a module's name, a directory of modules/",
             ),
             (
                 "system = \"aarch64-linux\"",

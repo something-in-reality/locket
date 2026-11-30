@@ -63,7 +63,7 @@ impl TryFrom<String> for ModuleName {
             Ok(ModuleName(text))
         } else {
             Err(Error::value(
-                "a bundle's name, a directory of modules/: lowercase letters, digits and dashes",
+                "a module's name, a directory of modules/: lowercase letters, digits and dashes",
                 text,
             ))
         }
