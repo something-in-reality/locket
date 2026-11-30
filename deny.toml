@@ -1,15 +1,8 @@
-# The code map as cargo-deny bans: each crate of the workspace names the crates that depend on
-# it directly, and a dependency from any other crate fails `cargo deny check bans`, which
-# `nix flake check` runs. A new edge is added here when ARCHITECTURE.md's order permits it.
-#
-# The order is `identity`, then `nix`, then `log` and `object`, then `protocol` and `provision`,
-# then `closure` and `lock`, then `build` and `daemon`, then `belmont`, the one binary.
-# `provision` depends on `identity` and `log` alone, and only `lock` and `belmont` depend on it.
-# `exec` depends on `identity` alone, for the SSH keys a host's seed derives. `object` depends on
-# no crate of the workspace, and its dependents are `closure`, `daemon` and the binary:
-# `protocol` links no blob store. A running host reads no declaration: `lock`, `build` and
-# `provision` name no `daemon` among their dependents. A crate whose tests enable a feature of
-# its own names itself.
+# The code map of ARCHITECTURE.md as cargo-deny bans: each crate of the workspace names the crates
+# that depend on it directly, and a dependency from any other crate fails `cargo deny check bans`,
+# which `nix flake check` runs. A running host reads no declaration: `lock`, `build` and
+# `provision` name no `daemon` among their dependents. A crate whose tests enable a feature of its
+# own names itself.
 #
 # `nix` and `log` carry a version requirement, `name:requirement`, which the workspace's crate
 # meets and no crates.io package of either name reaches.

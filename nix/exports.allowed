@@ -24,15 +24,15 @@ nix::PathInfo.nar_hash
 nix::PathInfo.nar_size
 nix::PathInfo.references
 nix::Tree::nar_hash
-nix::Tree::store_path
 
 # protocol's queries whose callers are its own tests and replay, and the constructors serde reads
 # through.
 protocol::process::RelativePath::as_str
-protocol::Declaration::build
 protocol::Folds::failure
 protocol::Roles::new
-protocol::admission::SIGNED
+protocol::admission::Admission::is_signed
+# The belmont a host reports, which protocol's golden test writes at a fixed version.
+protocol::Status.belmont
 
 # A provider's listing and the fold's query, which provision's integration test builds and
 # reads as a provider and a reader of the `provision` topic would.
@@ -42,3 +42,11 @@ provision::Listed.fields
 provision::Listed.marked
 provision::Kind::provider
 provision::Provisions::get
+provision::State
+# The decision as provision's integration test and its doc example drive it, from what is declared
+# and what the providers hold; `apply` reaches it through `Accounts::plan`.
+provision::Declaration::declared
+provision::Declared
+provision::Held
+provision::Listed
+provision::Plan::new

@@ -201,6 +201,23 @@ certificate of a public authority. `belmont build` writes the URL into each host
 so the first `cluster.lock` pins it as it pins the log's host, and a declaration that names
 another relay afterwards is refused.
 
+## Providers
+
+`belmont apply` also holds resources at outside services to the declaration: Google Compute
+Engine, Cloudflare, GitHub and Resend. Each provider is a directory beside `cluster.toml`:
+
+```
+providers/<provider>/token.secret            the provider's token, sealed by `belmont secret`
+providers/<provider>/<account>/default.toml  the account's own settings
+providers/<provider>/<account>/<name>.toml   one thing of the account
+```
+
+An account is a Google project, a Cloudflare zone, a GitHub owner or a Resend domain. A host's
+`[hosts.<name>.instance.google]` table declares its Compute Engine instance. The plan prints a
+line for each resource that changes, and `apply` asks before it adopts, deletes or replaces one.
+`--replace <host>` replaces a host's instance, and without a terminal `--delete <resource>`, as
+the plan prints it, agrees to that one deletion.
+
 ## Concepts
 
 - **Root seed.** It derives the cluster's key and each host's. It stays with whoever runs
@@ -208,7 +225,8 @@ another relay afterwards is refused.
 - **Roles.** The `log` host keeps the records, `object` hosts store closures, and `builder` hosts
   build the systems of their platform. Each is a NixOS host.
 - **Log.** Records by topic: `declaration` (what each host should run), `deploy` (a build's
-  result), `status` (what a host runs) and `diagnostic` (belmont's journal). Hosts act on records
+  result), `status` (what a host runs), `diagnostic` (belmont's journal) and `provision` (each
+  change at a provider). Hosts act on records
   alone, and admit only the hosts the newest declaration names and a `belmont` holding the
   cluster's key. Of two `apply` runs at once, the second is told the cluster moved, and appends
   nothing.

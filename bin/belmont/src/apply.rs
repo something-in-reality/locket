@@ -41,7 +41,7 @@ use std::time::Duration;
 use anyhow::{Context as _, Result, anyhow, bail};
 use build::Update;
 use futures_util::future::{join_all, select_ok, try_join_all};
-use identity::{EndpointId, Format as _, Host, Id, Name, Root, Seed};
+use identity::{EndpointId, Host, Id, Name, Root, Seed};
 use iroh::protocol::Router;
 use iroh_blobs::api::TempTag;
 use log::{Log, Offset, Record};
@@ -531,19 +531,6 @@ impl Answers {
         let closures: BTreeSet<Closure> = builds.map(|build| build.closure).collect();
         let planned = newest.map(|newest| newest.offset);
         let mut writer = log.writer().after(planned);
-        let belmont = protocol::version();
-        if !statuses
-            .borrow()
-            .run_at_least(hosts.values().copied(), &belmont)
-        {
-            if record.encode_previous() != record.encode() {
-                eprintln!(
-                    "a host has yet to report belmont {belmont}; the declaration is appended at \
-                     the version the belmont before reads"
-                );
-            }
-            writer = writer.previous();
-        }
         let appended = writer.append(&record).await.map_err(|error| match error {
             log::Error::Conflict { found, .. } => anyhow!(
                 "the log holds declaration {found}, appended since this plan read {}; run \

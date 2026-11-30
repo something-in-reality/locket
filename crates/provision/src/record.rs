@@ -301,7 +301,7 @@ impl Provisions {
     }
 
     /// Returns each resource the fold holds, in order.
-    pub fn iter(&self) -> impl Iterator<Item = (&Resource, &State)> {
+    pub(crate) fn iter(&self) -> impl Iterator<Item = (&Resource, &State)> {
         self.states.iter()
     }
 

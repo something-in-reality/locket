@@ -19,11 +19,11 @@ use iroh::endpoint::{
 };
 use iroh::protocol::{AcceptError, ProtocolHandler};
 use iroh::{Endpoint, EndpointAddr, SecretKey};
-use log::Payload as _;
+use tokio::sync::watch;
 use tracing::debug;
 
-use crate::declaration::{Declaration, Declarations};
-use crate::topology::Topology;
+use crate::declaration::Declarations;
+use crate::topology::{Topology, Writers};
 
 /// The ALPN of the admission protocol.
 pub const ALPN: &[u8] = b"belmont/admission/0";
@@ -58,11 +58,6 @@ const UNSIGNED: usize = 256;
 /// Open admission connections, counted by their endpoint.
 type Connections = Arc<Mutex<BTreeMap<EndpointId, usize>>>;
 
-/// The topics a `belmont` process the cluster's key signed writes: `declaration`, and
-/// `provision`, the provider changes `belmont apply` makes. Public for `tests/admission.rs`,
-/// which holds each to its writer.
-pub const SIGNED: [&str; 2] = [Declaration::TOPIC, "provision"];
-
 /// A host's admission: the cluster's id, the newest `Declaration` once the fold of its topic is
 /// set, the endpoints whose signature the host holds, each with its count of open admission
 /// connections, and the admission connections that have presented no signature.
@@ -74,7 +69,7 @@ pub const SIGNED: [&str; 2] = [Declaration::TOPIC, "provision"];
 /// [`ProtocolHandler`] of [`ALPN`]. Clones share one state.
 ///
 /// Before the declaration fold is set, and while it holds no `Declaration`, the host admits
-/// signed processes alone, and only `declaration` is written.
+/// signed processes alone, which write every topic beyond the hosts' own records.
 ///
 /// Any endpoint opens an admission connection, so the host bounds the ones that have presented
 /// no signature, as a QUIC server bounds its handshakes: each has five seconds to present one,
@@ -142,21 +137,25 @@ impl Admission {
     /// or a signed process.
     #[must_use]
     pub(crate) fn admits(&self, endpoint: &EndpointId) -> bool {
-        self.is_signed(endpoint) || self.topology(|topology| topology.host(endpoint).is_some())
+        self.is_signed(endpoint)
+            || self.topology(|topology| topology.is_some_and(|t| t.host(endpoint).is_some()))
     }
 
-    /// Returns whether `author` writes `topic`: each of [`SIGNED`] is written by a signed process,
-    /// and every other topic by the hosts the newest `Declaration`'s topology names as its writers.
+    /// Returns whether `author` writes `topic`. The topic of a host's own record is written by
+    /// the hosts `protocol` fixes; every other topic by a signed process and by the hosts the
+    /// newest `Declaration`'s topology states for it.
     #[must_use]
     pub fn writes(&self, author: &EndpointId, topic: &str) -> bool {
-        if SIGNED.contains(&topic) {
-            self.is_signed(author)
-        } else {
-            self.topology(|topology| {
-                let host = topology.host(author);
-                host.is_some_and(|host| topology.writes(host, topic))
-            })
-        }
+        self.topology(|topology| {
+            let host = topology.and_then(|t| Some((t, t.host(author)?)));
+            match Writers::of(topic) {
+                Some(Writers::Role(role)) => host.is_some_and(|(t, host)| t.holds(host, role)),
+                Some(Writers::Hosts) => host.is_some(),
+                None => {
+                    self.is_signed(author) || host.is_some_and(|(t, host)| t.writes(host, topic))
+                }
+            }
+        })
     }
 
     /// Returns whether `endpoint` is a `belmont` process the cluster's key signed, whose admission
@@ -166,15 +165,12 @@ impl Admission {
         lock(&self.0.signed).contains_key(endpoint)
     }
 
-    /// Returns `f` of the newest `Declaration`'s topology, or `false` before the host has read
+    /// Returns `f` of the newest `Declaration`'s topology, or of `None` before the host has read
     /// one.
-    fn topology(&self, f: impl FnOnce(&Topology) -> bool) -> bool {
-        self.0.declarations.get().is_some_and(|declarations| {
-            declarations
-                .borrow()
-                .as_ref()
-                .is_some_and(|declaration| f(declaration.payload.topology()))
-        })
+    fn topology(&self, f: impl FnOnce(Option<&Topology>) -> bool) -> bool {
+        let newest = self.0.declarations.get().map(watch::Receiver::borrow);
+        let declaration = newest.as_deref().and_then(Option::as_ref);
+        f(declaration.map(|declaration| declaration.payload.topology()))
     }
 }
 

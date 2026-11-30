@@ -9,7 +9,7 @@
 //! and a live fold holds what it read and subscribes again without end. A client logs at `warn`
 //! once the log has answered none of its writers and folds for [`ANSWER`], once for each outage
 //! and naming the log's host, and at `info` when the log answers again. A fold reads a record whose
-//! payload is its format's version or the one before, and skips every other record: one of
+//! payload is its format's version, and skips every other record: one of
 //! another version, logged at `warn`, and one that fails to decode, logged at `error`.
 
 use std::convert::Infallible;
@@ -116,7 +116,6 @@ impl Log {
             outage: Arc::clone(&self.outage),
             opened: None,
             end: None,
-            previous: false,
             payload: PhantomData,
         }
     }
@@ -215,16 +214,14 @@ impl Outage {
     }
 }
 
-/// A writer of `T`'s topic, the stream it appends on while one is open, for a conditional
-/// writer the offset the topic's records must end before, and whether it writes the version
-/// before `T`'s own.
+/// A writer of `T`'s topic, the stream it appends on while one is open, and for a conditional
+/// writer the offset the topic's records must end before.
 #[derive(Debug)]
 pub struct Writer<T> {
     client: irpc::Client<Protocol>,
     outage: Arc<Outage>,
     opened: Option<Opened>,
     end: Option<Offset>,
-    previous: bool,
     payload: PhantomData<fn(&T)>,
 }
 
@@ -244,17 +241,6 @@ impl<T: Payload> Writer<T> {
     pub fn after(self, newest: Option<Offset>) -> Writer<T> {
         Writer {
             end: Some(newest.map_or_else(Offset::default, Offset::next)),
-            ..self
-        }
-    }
-
-    /// Makes the writer append each payload at the version before `T`'s own
-    /// (`Format::encode_previous`), which a reader one belmont older folds, and a reader of this
-    /// belmont folds as well.
-    #[must_use]
-    pub fn previous(self) -> Writer<T> {
-        Writer {
-            previous: true,
             ..self
         }
     }
@@ -294,12 +280,7 @@ impl<T: Payload> Writer<T> {
     where
         T: 'a,
     {
-        let encode = if self.previous {
-            T::encode_previous
-        } else {
-            T::encode
-        };
-        let encoded: Vec<Vec<u8>> = payloads.into_iter().map(encode).collect();
+        let encoded: Vec<Vec<u8>> = payloads.into_iter().map(T::encode).collect();
         let mut appended = Vec::with_capacity(encoded.len());
         let mut backoff = BACKOFF.build();
         let mut deadline = Instant::now() + ANSWER;

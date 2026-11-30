@@ -8,9 +8,11 @@
 //!   units. Each is a `log::Payload` on its own topic, encoded through `identity`'s `Format`, in
 //!   a module of its own.
 //! - The topology: the hosts and the [`Roles`] they hold, and what the roles decide: the hosts of
-//!   the cluster, the providers of blobs, and the writers of each of these records' topics. The
-//!   writers of any other [`Topic`] are hosts the topology states, so a topic defined outside
-//!   this crate is written through a host's log with no change here.
+//!   the cluster, the providers of blobs, and the writers of the hosts' own records: `deploy`, by
+//!   the builders, and `status` and `diagnostic`, by every host. Every other topic, `declaration`
+//!   among them, is written by a signed process and by the hosts the topology states for its
+//!   [`Topic`]; a declaration states none for `declaration`. A topic defined outside this crate
+//!   is therefore written through a host's log with no change here.
 //! - Admission: one [`admission::Admission`] per host answers who reaches its endpoint and who
 //!   may do what there, from the newest `Declaration`'s topology and the processes whose
 //!   signature it holds; [`admission::Client`] is a `belmont` process's half.
@@ -64,14 +66,3 @@ pub use relay::Relay;
 pub use semver::Version;
 pub use status::Status;
 pub use topology::{Role, Roles, Topic, Topology};
-
-/// Returns the version of this belmont: the workspace's, which every crate of a build shares, and
-/// which a host's process reports in its [`Status`].
-///
-/// # Panics
-///
-/// Never: cargo refuses a package version that is not a semantic version.
-#[must_use]
-pub fn version() -> Version {
-    Version::parse(env!("CARGO_PKG_VERSION")).expect("cargo's package version is a semver")
-}

@@ -77,9 +77,15 @@ impl Declaration {
     ///
     /// # Errors
     ///
-    /// [`Error::Build`] when a build is of a host outside the topology, and [`Error::Builder`]
-    /// when a build names a builder the topology's roles lack.
+    /// [`Error::Build`] when a build is of a host outside the topology, [`Error::Builder`] when
+    /// a build names a builder the topology's roles lack, and [`Error::Topic`] when the topology
+    /// states writers of `declaration`, which a signed process alone writes.
     pub fn new(topology: Topology, builds: BTreeMap<Id<Host>, Build>) -> Result<Self> {
+        if topology.states(Self::TOPIC) {
+            return Err(Error::Topic {
+                found: Self::TOPIC.to_owned(),
+            });
+        }
         for (&host, build) in &builds {
             let Some(name) = topology.name(host) else {
                 return Err(Error::Build { found: host });
