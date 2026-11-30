@@ -78,8 +78,11 @@
         };
       };
 
-      # The programs the tests run: nix, and on Linux the session daemon.
-      tools = [ pkgs.nix ] ++ lib.optional pkgs.stdenv.hostPlatform.isLinux config.packages.shpool;
+      # The programs the tests run: nix and the session daemon.
+      tools = [
+        pkgs.nix
+        config.packages.shpool
+      ];
     in
     {
       packages = {
@@ -94,9 +97,7 @@
           }
         );
         belmont-nixos = binary "belmont-nixos" { };
-      }
-      // lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
-        shpool = pkgs.callPackage ./nixos/shpool.nix { };
+        shpool = pkgs.callPackage ./shpool.nix { };
       };
 
       devShells.default = pkgs.mkShell {

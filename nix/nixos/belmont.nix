@@ -1,11 +1,9 @@
-# services.belmont: the host's one belmont process, on every system.
+# services.belmont on NixOS: the host's one belmont process, a systemd unit.
 #
-# Its options are read-only: `secrets` and `sessions`, the paths the module shares with the process,
-# which it passes on the command line; and those compose alone sets, `enable` and `process`, the
-# table of the host's configuration that build renders for the process. The process's `--config` is
-# that table as TOML: the users exec runs as, the managed files whose rekeyed secrets it opens, and
-# the roles; a change to anything else of the host leaves the unit unchanged, and a switch reloads
-# the process, which sends it SIGHUP. The process binds the host's one endpoint under the key its
+# ../belmont.nix holds the options. The process's `--config` is the `process` table as TOML: the
+# users exec runs as, the managed files whose rekeyed secrets it opens, and the roles; a change to
+# anything else of the host leaves the unit unchanged, and a switch reloads the process, which
+# sends it SIGHUP. The process binds the host's one endpoint under the key its
 # credential's seed derives, from /boot/belmont, which systemd hands it as the credential `belmont`.
 # It keeps its state in the unit's state directory, /var/lib/belmont, and opens the host's secrets
 # below `secrets`' directory, outside the unit's lifetime. The unit is of `Type=notify`: the process
@@ -27,34 +25,15 @@ let
   toml = pkgs.formats.toml { };
 in
 {
-  imports = [ ./exec.nix ];
-
-  options.services.belmont = {
-    enable = lib.mkOption {
-      type = lib.types.bool;
-      readOnly = true;
-      description = "Whether the host runs belmont.";
-    };
-    secrets = lib.mkOption {
-      type = lib.types.path;
-      default = "/run/belmont-secrets";
-      readOnly = true;
-      description = "The link to the directory the process opens the host's secrets into.";
-    };
-    sessions = lib.mkOption {
-      type = lib.types.path;
-      default = "/run/shpool";
-      readOnly = true;
-      description = "The directory that holds each user's shpool socket.";
-    };
-    process = lib.mkOption {
-      inherit (toml) type;
-      readOnly = true;
-      description = "What the host's process reads: its users, its secrets and its roles.";
-    };
-  };
+  imports = [
+    ../belmont.nix
+    ./exec.nix
+  ];
 
   config = lib.mkIf cfg.enable {
+    # On the tmpfs at /run, where exec.nix's tmpfiles rules create each user's directory on boot.
+    services.belmont.sessions = "/run/shpool";
+
     # The belmont the system carries, which a host that switches to the system reads from its
     # toplevel: it records the switch's trial at the version this belmont reads.
     environment.etc."belmont/version".text = pkgs.belmont-nixos.version;
