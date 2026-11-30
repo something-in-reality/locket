@@ -393,9 +393,10 @@ users      = ["dyl"]
 
 - A darwin host is the Mac the first label of its host name names, which its system sets
   (`networking.hostName`). `belmont build <host>` on a Mac makes it that host, whatever its name;
-  `belmont apply` on a Mac whose name names no host takes it to be the one darwin host declared,
-  so the first activation needs no other step; from then on `belmont apply` on the Mac finds its
-  host by name. On any other machine no darwin host is found, and `apply` changes no Mac:
+  `belmont apply` on a Mac whose name names no host, while one darwin host is declared, asks at
+  the terminal whether the Mac is that host, naming both, and goes on only on yes; without a
+  terminal it refuses, naming `belmont build <host>`. A Mac whose name names its host is never
+  asked, and from its first activation `belmont apply` on the Mac finds its host by name. On any other machine no darwin host is found, and `apply` changes no Mac:
   changing the Mac from a NixOS host is not built.
 - Both take one path, `darwin::switch`. It first writes the host's secrets: each is the user's
   `belmont` runs as, opened with the host's seed, which the root seed derives, and written

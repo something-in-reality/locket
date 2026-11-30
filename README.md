@@ -49,8 +49,9 @@ The first `apply` takes each step whose result is absent, and a later one takes 
   seed.
 - **The Mac.** It writes `flake.nix` and `flake.lock` beside `cluster.toml`, the cluster's
   inputs as nix locks them, and `cluster.lock`: the cluster's id, the log's host and the relay. A
-  Mac is the darwin host its host name names, or, when it names none, the one darwin host
-  declared. When a guest of the Mac has no disk, `apply` activates the Mac's system first: sudo
+  Mac is the darwin host its host name names. When it names none and one darwin host is
+  declared, `apply` asks at the terminal whether this Mac is that host, naming both, and goes on
+  only on yes; without a terminal it refuses, and `belmont build <host>` says so instead. When a guest of the Mac has no disk, `apply` activates the Mac's system first: sudo
   asks for your password to set the system profile and run the system's `activate`, as
   `darwin-rebuild switch` does. The system sets the Mac's host name, creates each guest's
   directory, and runs for each guest a daemon that boots the guest's disk once it exists.

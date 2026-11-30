@@ -44,7 +44,7 @@ use provision::{Accounts, Answers, Entry, Event, Provision, Provisions, Resource
 use tokio::sync::watch;
 use tokio::time::{Instant, sleep_until};
 
-use crate::bootstrap;
+use crate::bootstrap::{self, Here};
 use crate::cluster::{Cluster, answer, warn_skipped};
 use crate::columns::Columns;
 use crate::darwin;
@@ -118,7 +118,8 @@ pub(crate) async fn run(settings: &Settings, options: Options) -> Result<ExitCod
         held.push(tag);
     }
     let record = Declaration::new(declaration.topology().clone(), builds)?;
-    let mac = match bootstrap::here(declaration) {
+    let here = bootstrap::here(declaration);
+    let mac = match here.map(Here::host) {
         Some(host) => {
             let evaluating = || format!("evaluating host `{}`; nothing was appended", host.name());
             let derivation = composition.system(host).await.with_context(evaluating)?;
@@ -131,6 +132,9 @@ pub(crate) async fn run(settings: &Settings, options: Options) -> Result<ExitCod
             "this Mac is no darwin host of the cluster by its host name; `belmont build <host>` \
              makes it one"
         );
+    }
+    if let (Some(Here::Only(host)), false) = (here, dry_run) {
+        confirm(host.name())?;
     }
     if let (Some((host, derivation)), false) = (&mac, dry_run) {
         bootstrap::guests(&cluster, &composition, &root, host, derivation, &mut daemon).await?;
@@ -488,6 +492,26 @@ fn ask(question: &str) -> Result<char> {
         .next()
         .unwrap_or('n')
         .to_ascii_lowercase())
+}
+
+/// Asks, at a terminal, whether this Mac, whose host name names no declared host, is `host`, the
+/// one darwin host declared, and returns when the answer is yes.
+fn confirm(host: &Name) -> Result<()> {
+    let nodename = darwin::nodename();
+    if !terminal() {
+        bail!(
+            "this Mac's host name `{nodename}` names no declared host, and standard input is no \
+             terminal to ask whether it is host `{host}`; nothing was changed; `belmont build \
+             {host}` makes it that host"
+        );
+    }
+    match ask(&format!(
+        "this Mac's host name `{nodename}` names no declared host; is this Mac host `{host}`, \
+         to take its system, secrets and guests? [y/N]"
+    ))? {
+        'y' => Ok(()),
+        _ => bail!("nothing was changed"),
+    }
 }
 
 /// Returns the resources of `plan` whose question, [`Entry::asks`], is agreed to: each that

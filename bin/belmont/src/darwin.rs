@@ -44,15 +44,25 @@ const STATE: &str = "Library/Application Support/belmont";
 /// The manifest of the secrets written for a cluster, below its directory in [`STATE`].
 const MANIFEST: &str = "secrets";
 
-/// Returns the darwin host of `declaration` this machine is: the one the first label of its host
-/// name names, in any case. `None` on any other machine.
+/// Returns the darwin host of `declaration` this Mac is: the one the first label of its host name
+/// names, in any case. `None` on a Mac whose name names none, and on any machine but a Mac.
 pub(crate) fn here(declaration: &Declaration) -> Option<&lock::Host> {
-    let uname = rustix::system::uname();
-    let nodename = uname.nodename().to_string_lossy();
+    if !cfg!(target_os = "macos") {
+        return None;
+    }
+    let nodename = nodename();
     declaration
         .hosts()
         .filter(|host| host.class() == Class::Darwin)
         .find(|host| names(&nodename, host.name()))
+}
+
+/// Returns this machine's host name.
+pub(crate) fn nodename() -> String {
+    rustix::system::uname()
+        .nodename()
+        .to_string_lossy()
+        .into_owned()
 }
 
 /// Returns whether the machine whose host name is `nodename` is the host `name`: whether the first
