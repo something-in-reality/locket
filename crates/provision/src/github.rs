@@ -43,7 +43,7 @@ use serde_json::{Map, Value as Json, json};
 
 use crate::http::{AGENT, CONNECT, Call, Failure, REQUEST};
 use crate::kind::{self, Effects, Exists, Info, Removal, Step};
-use crate::plan::{Fields, Listed};
+use crate::plan::{Fields, Listed, fields};
 use crate::provider::{Context, Done, Provider};
 use crate::record::Kind as ResourceKind;
 
@@ -318,14 +318,6 @@ pub(crate) struct DeployKey {
     /// Whether the key reads only.
     #[serde(default)]
     read_only: bool,
-}
-
-/// Returns `value`'s fields: the members of the object it serializes as.
-fn fields(value: &impl Serialize) -> Fields<Json> {
-    match serde_json::to_value(value) {
-        Ok(Json::Object(object)) => object.into_iter().collect(),
-        _ => Fields::new(),
-    }
 }
 
 /// Returns the members of `object` that `names` names.

@@ -205,7 +205,8 @@ another relay afterwards is refused.
 ## Providers
 
 `belmont apply` also holds resources at outside services to the declaration: Google Compute
-Engine, Cloudflare, GitHub and Resend. Each provider is a directory beside `cluster.toml`:
+Engine, Cloudflare, GitHub, Resend and Google Workspace. Each provider is a directory beside
+`cluster.toml`:
 
 ```
 providers/<provider>/token.secret            the provider's token, sealed by `belmont secret`
@@ -213,9 +214,11 @@ providers/<provider>/<account>/default.toml  the account's own settings
 providers/<provider>/<account>/<name>.toml   one thing of the account
 ```
 
-An account is a Google project, a Cloudflare zone, a GitHub owner or a Resend domain. A host's
-`[hosts.<name>.instance.google]` table declares its Compute Engine instance. The plan prints a
-line for each resource that changes, and `apply` asks before it adopts, deletes or replaces one.
+An account is a Google project, a Cloudflare zone, a GitHub owner, a Resend domain or a Google
+Workspace domain, whose `default.toml` names the administrator its service account acts as and
+whose other files are its users and groups. A host's `[hosts.<name>.instance.google]` table
+declares its Compute Engine instance. The plan prints a line for each resource that changes, and
+`apply` asks before it adopts, deletes or replaces one.
 `--replace <host>` replaces a host's instance, and without a terminal `--delete <resource>`, as
 the plan prints it, agrees to that one deletion.
 

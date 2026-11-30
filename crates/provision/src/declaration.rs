@@ -12,7 +12,7 @@ use serde::de::DeserializeOwned;
 use crate::error::{Error, Result};
 use crate::plan::{Fields, Value};
 use crate::record::{Kind, Provider, Resource};
-use crate::{Mark, cloudflare, github, google, resend};
+use crate::{Mark, cloudflare, github, google, google_workspace, resend};
 
 /// A host's `instance` table: the machine a provider runs for it.
 ///
@@ -55,6 +55,8 @@ pub(crate) enum File {
     Github(github::Owner),
     /// `providers/resend/<domain>/`: a sending domain.
     Resend(resend::Domain),
+    /// `providers/google-workspace/<domain>/`: a Workspace domain, its users and its groups.
+    GoogleWorkspace(google_workspace::Domain),
 }
 
 /// Returns `text`, the file `path`, parsed as `T`.
@@ -121,6 +123,10 @@ impl File {
                 alone()?;
                 File::Resend(parse(&default, source.default)?)
             }
+            Provider::GoogleWorkspace => File::GoogleWorkspace(
+                parse::<google_workspace::Domain>(&default, source.default)?
+                    .with(parse_each::<google_workspace::Thing>(dir, &source.files)?),
+            ),
         })
     }
 
@@ -149,6 +155,11 @@ impl File {
                 .resources()
                 .into_iter()
                 .map(|(kind, fields)| known((Kind::Resend(kind), fields)))
+                .collect(),
+            File::GoogleWorkspace(file) => file
+                .resources()
+                .into_iter()
+                .map(|(kind, fields)| known((Kind::GoogleWorkspace(kind), fields)))
                 .collect(),
         }
     }
@@ -202,8 +213,8 @@ impl Declaration {
         let provider = |name: &str| {
             name.parse::<Provider>().map_err(|_| {
                 Error::declared(format!(
-                    "expected a provider of `google`, `cloudflare`, `github` or `resend` under \
-                     clusters/{cluster}/providers/, found `{name}`"
+                    "expected a provider of `google`, `cloudflare`, `github`, `resend` or \
+                     `google-workspace` under clusters/{cluster}/providers/, found `{name}`"
                 ))
             })
         };

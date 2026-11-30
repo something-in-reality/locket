@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value as Json;
 
 use crate::kind::{Exists, Info, Kind as _, Removal, Step};
-use crate::{cloudflare, github, google, resend};
+use crate::{cloudflare, github, google, google_workspace, resend};
 
 /// One change at a provider. A `belmont` process the cluster's key signed appends it before it
 /// asks the provider, with no outcome, and again with the outcome.
@@ -66,6 +66,8 @@ pub enum Kind {
     Github(github::Kind),
     /// A Resend resource.
     Resend(resend::Kind),
+    /// A Google Workspace resource.
+    GoogleWorkspace(google_workspace::Kind),
 }
 
 /// A provider, as OpenTofu names it.
@@ -82,6 +84,9 @@ pub enum Provider {
     Github,
     /// Resend: sending domains.
     Resend,
+    /// Google Workspace: a domain's users, their send-as addresses, and its groups.
+    #[strum(serialize = "google-workspace")]
+    GoogleWorkspace,
 }
 
 impl Kind {
@@ -94,6 +99,7 @@ impl Kind {
             Kind::Cloudflare(_) => Provider::Cloudflare,
             Kind::Github(_) => Provider::Github,
             Kind::Resend(_) => Provider::Resend,
+            Kind::GoogleWorkspace(_) => Provider::GoogleWorkspace,
         }
     }
 
@@ -104,6 +110,7 @@ impl Kind {
             Kind::Cloudflare(kind) => kind.into(),
             Kind::Github(kind) => kind.into(),
             Kind::Resend(kind) => kind.into(),
+            Kind::GoogleWorkspace(kind) => kind.into(),
         }
     }
 
@@ -114,6 +121,7 @@ impl Kind {
             Kind::Cloudflare(kind) => kind.info(),
             Kind::Github(kind) => kind.info(),
             Kind::Resend(kind) => kind.info(),
+            Kind::GoogleWorkspace(kind) => kind.info(),
         }
     }
 
@@ -134,6 +142,7 @@ impl Kind {
             Kind::Cloudflare(kind) => kind.agrees(field, held, declared),
             Kind::Github(kind) => kind.agrees(field, held, declared),
             Kind::Resend(kind) => kind.agrees(field, held, declared),
+            Kind::GoogleWorkspace(kind) => kind.agrees(field, held, declared),
         }
     }
 
@@ -204,6 +213,7 @@ impl fmt::Display for Resource {
             Kind::Cloudflare(kind) => write!(f, "{provider}/{account}/{kind}"),
             Kind::Github(kind) => write!(f, "{provider}/{account}/{kind}"),
             Kind::Resend(kind) => write!(f, "{provider}/{account}/{kind}"),
+            Kind::GoogleWorkspace(kind) => write!(f, "{provider}/{account}/{kind}"),
         }
     }
 }
