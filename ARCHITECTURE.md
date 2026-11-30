@@ -46,8 +46,9 @@ feature that cannot be given one waits.
    host.
 5. Object hosts are the durable blob stores: they keep the closures of derivations and systems.
 6. The log is one totally ordered store of records on one host, reached over iroh.
-7. Every host runs one belmont process on one endpoint. It boots an image carrying its
-   credential. When the system the newest `Declaration` names for it is built and is not the one
+7. Every host runs one belmont process, `belmont daemon`, on one endpoint. A NixOS host boots
+   an image carrying its credential; a Mac is enrolled with one root command that installs its
+   credential and activates its system. When the system the newest `Declaration` names for it is built and is not the one
    it runs, it installs the closure, tries the system, keeps it once it is confirmed, and
    appends `Status`.
 8. `belmont exec` runs a command or opens a session on any host. Sessions outlive their
@@ -86,8 +87,8 @@ once, where it is written.
   before it reads the log. Minting one takes the root seed, because only the root derives a
   host's seed. A credential is trusted as read, as an SSH host key is: whoever can write a
   host's ESP holds that host.
-- A credential is written once, when `belmont build` stamps its host's image, and no host
-  rewrites it: it stays at the version of the belmont that imaged the host, which the next
+- A credential is written once, when `belmont build` stamps its host's image or writes a Mac's
+  beside its system, and no host rewrites it: it stays at the version of the belmont that imaged the host, which the next
   version's belmont reads as the version before. A belmont two versions of the credential on
   refuses it, so its `belmont.service` fails to start when the host tries that system, the
   switch goes back, and the host stays on the system it ran and reports the failed switch
@@ -140,8 +141,8 @@ once, where it is written.
 
 - `cluster.toml` is the declaration; `cluster.lock` holds resolutions only: each pin, the
   cluster's id, which holds the file to its root seed, and the id of the log's host and the
-  cluster's relay, which the first resolution pins. A host's id is derived from the seed wherever it is read.
-  `lock::Manifest::lock` reads both, writes `cluster.lock` when its resolutions changed, and
+  cluster's relay, which the first resolution pins. A host's id is derived from the seed
+  wherever it is read. `lock::Manifest::lock` reads both, writes `cluster.lock` when its resolutions changed, and
   returns one typed value, `lock::Declaration`, as Cargo reads and writes `Cargo.toml` and
   `Cargo.lock`. Every verb opens its declaration through it. Rust reads the declaration and walks
   the tree; nix parses neither.
@@ -229,8 +230,8 @@ users        = ["dyl"]
 - A pin is a flake reference resolved to a revision and a NAR hash. Every verb that reads the
   declaration resolves what `cluster.lock` lacks and writes it, as Cargo writes `Cargo.lock`,
   and keeps every pin the file holds of an input of the same reference. `belmont apply --update`
-  resolves them all again, and `belmont apply --update <name>` only the inputs it names. Two evaluations of an
-  unchanged directory by one belmont give the same systems.
+  resolves them all again, and `belmont apply --update <name>` only the inputs it names. Two
+  evaluations of an unchanged directory by one belmont give the same systems.
 - The belmont pin is separate: `apply` sets it to the commit of the `belmont` that runs, fetched
   from where `[cluster] belmont` names; `--update` leaves it alone and refuses it as a name. The
   `belmont` every system carries is therefore built from the belmont that parsed, resolved and
@@ -341,16 +342,16 @@ users        = ["dyl"]
   it as TOML on standard input, which `lib.compose` reads with `builtins.fromTOML`: the host's
   name, platform, nixpkgs and nix-darwin pins and state version, its modules, packages and
   emulated systems, the managed files that link to the store, its guests, its hypervisor's
-  users, the pins of the inputs its fragments state, and its `process` table. Nix derives nothing. The base system is the
-  composition of a configuration without a host.
+  users, the pins of the inputs its fragments state, and its `process` table. Nix derives
+  nothing. The base system is the composition of a configuration without a host.
 - The `process` table is `protocol::process::Process`, what the host's process acts on: the
   users exec runs as, the managed files that hold a secret, and the roles the host holds. Rust
   writes it, the host's module writes the table as it is into the closure as the process's
   `--config`, and the process reads it as the same type, so `belmont daemon` reads it through
-  neither `lock` nor `build`. A change to a host's modules therefore leaves the process running. Nothing in a
-  closure names the rest of the cluster: the topology reaches a host through the log, so adding
+  neither `lock` nor `build`. A change to a host's modules therefore leaves the process running.
+  Nothing in a closure names the rest of the cluster: the topology reaches a host through the log, so adding
   a host rebuilds no other.
-- Hosts boot as NixOS machines: systemd-boot with boot counting keeps the newest generations on the
+- NixOS hosts boot as NixOS machines: systemd-boot with boot counting keeps the newest generations on the
   ESP, and `boot-complete.target`, which systemd starts on a boot it counts, requires a check that
   `belmont.service` serves, as systemd's own `systemd-boot-check-no-failures.service` is a check
   before that target. A boot whose belmont process fails to serve fails the check, whose
@@ -365,7 +366,7 @@ users        = ["dyl"]
 - The filesystem is a tmpfs root, the ESP at `/boot`, and the pool, which the initrd's
   systemd-repart grows to fill its disk. `/nix`, `/var`, `/home` and `/etc/machine-id` come from
   the pool.
-- A host boots the base image for its architecture plus its credential, then converges. A host
+- A NixOS host boots the base image for its architecture plus its credential, then converges. A host
   whose first closure no running host can build or provide boots its own image, which carries
   its closure: the log's host, an object host, and a builder that builds its own system.
   `belmont build <host>` decides which from the declaration, and builds through the local nix
@@ -580,8 +581,8 @@ pub struct Record<T> {
   closure that is wrong. The builder's wait for a failed build's output reads the host's clock,
   as the process and as journald read it, and `apply`'s quiet bound reads its own. `apply`
   reads a failed build's last lines from its own fold of the `diagnostic` topic.
-- Diagnostics are records. Every belmont process logs to journald, the switch's transient unit
-  included, and a build's output reaches the journal under the builder's unit. Each host follows the
+- Diagnostics are records. On NixOS every belmont process logs to journald, the switch's transient unit
+  included, and a build's output reaches the journal under the builder's unit. Each NixOS host follows the
   journal of `belmont.service` and `belmont-switch.service` with `journalctl --output=json --follow`
   after its saved cursor, as Vector's journald source does, appends one `Diagnostic` per entry, the
   entries the journal has yielded together in one burst that the log commits as a group, and saves
@@ -618,8 +619,8 @@ pub struct Record<T> {
   program `belmont`, as `nix daemon` is nix's. It reads its configuration from `--config`, the
   paths it shares with the host's modules from `--secrets` and `--sessions`, which the class's
   module passes, and its credential and state directory from the platform, binds the host's
-  endpoint, serves its protocols on one `iroh::protocol::Router`, and runs its tasks in one set. Each is
-  an iroh `ProtocolHandler`, a future, or both; belmont adds no trait of its own.
+  endpoint, serves its protocols on one `iroh::protocol::Router`, and runs its tasks in one set.
+  Each is an iroh `ProtocolHandler`, a future, or both; belmont adds no trait of its own.
 - Every host serves admission and exec, converges, and on NixOS forwards its journal. A host
   serves the log and the blob store, and runs a builder, when its configuration gives it that
   role, on either platform.
@@ -627,8 +628,9 @@ pub struct Record<T> {
   newest `Declaration` names for it. When the host has committed another system, a successful
   `Deploy` for that host and declaration exists, and the log holds no failed `Status` for the
   target newer than that `Deploy`, it installs the closure and starts the switch: a transient
-  systemd unit on NixOS, a process of its own process group on macOS. An installation ends once the newest `Declaration` names its system for no
-  host, and a switch's reload ends the reconcile, the wait or the backoff under way.
+  systemd unit on NixOS, a process of its own process group on macOS. An installation ends once
+  the newest `Declaration` names its system for no host, and a switch's reload ends the
+  reconcile, the wait or the backoff under way.
 - A switch tries, then commits, and each step rests on a record it read: the trial in the state
   directory, where a reboot keeps it, whose phase is unconfirmed, confirmed or failed. The
   process starts the unit and records the trial. The unit activates nothing until it reads that
@@ -674,13 +676,13 @@ pub struct Record<T> {
   `Deploy` the log fails to take is kept and appended by the next reconcile before anything is
   built, so a build runs once for its record. An installation or a build ends once the newest
   `Declaration` names its system for no host.
-- State lives in the unit's `StateDirectory=`, which a switch's transient unit is handed. The
+- On NixOS state lives in the unit's `StateDirectory=`, which a switch's transient unit is handed. The
   process exits when a task fails, and systemd restarts it, without a limit and without a reboot:
   the check runs once a boot, so the reboot is for a boot that fails. The unit's open-file limit is
   systemd's hard limit, which a blob store installing a closure of thousands of paths needs.
 - The daemon is the module `daemon` of the `belmont` binary, built for Linux and macOS, and
-  names neither `lock` nor `build`. `serve`, converge, the trial, the builder, the
-  blob store's tags and the secrets are one code path. The platform is a module selected by
+  names neither `lock` nor `build`. `serve`, converge, the trial, the builder, the blob store's
+  tags and the secrets are one code path. The platform is a module selected by
   `cfg`, `linux` or `darwin`, which gives that path the same items, as `std`'s `sys` does: the
   credential, the state directory, the directory in memory secrets open into, the subscriber,
   readiness, diagnostics, the links converge reads, and the switch with its `start` and
@@ -715,7 +717,7 @@ pub struct Record<T> {
 | the opened secrets, below the directory `/run/belmont-secrets` links to | the process, at its start | the closure's rekeyed secrets and the host's seed |
 | store paths and their temporary roots | the nix daemon | the closures the records name |
 | the system profile and the boot entries | the switch | the systems that were confirmed and committed |
-| `/run/current-system` and the units | the switch, through `switch-to-configuration` | the system |
+| `/run/current-system` and the units | the switch, through `switch-to-configuration` or nix-darwin's `activate` | the system |
 
 - The journal's cursor is the forwarder's place in the journal, which no record states: a
   `Diagnostic` holds its entry's time, and the journal holds entries of one time. A host that
@@ -725,8 +727,8 @@ pub struct Record<T> {
   trial may be one that cannot reach the log, and the boot after it must still find it was tried.
 - A host that loses its state directory therefore loses, for the cluster, only what it alone
   held. Its cursor and its out-links return with its work: the process forwards its boot's
-  journal again and reports nothing the log holds, and the builder links each system it builds for the next
-  `Declaration`. A blob store's closures return from the cluster's other stores. A closure no
+  journal again and reports nothing the log holds, and the builder links each system it builds
+  for the next `Declaration`. A blob store's closures return from the cluster's other stores. A closure no
   other store holds, as a built system no object host has fetched yet or anything on a cluster's
   only object host, stays lost until the next `apply`: it publishes each derivation again, and
   each builder builds for its `Declaration` and adds its systems again. A log's host that loses
@@ -734,7 +736,7 @@ pub struct Record<T> {
   the next `apply` appends.
 - A wait of the process for something that can fail has a bound, and each bound ends as a
   record, as a `warn` the forwarder appends as a `Diagnostic` once the log takes it, or as the
-  process's exit, which systemd restarts: the log's answer, 30 s; the nix daemon's connection and
+  process's exit, which its service manager restarts: the log's answer, 30 s; the nix daemon's connection and
   each query, and the blob store's tagging, a minute; an installation and a fetch, two hours; a
   build, six; a built system's addition to the blob store, two; and each step of a switch, its
   own. While the log is away a running host keeps its folds, each task's append fails its
@@ -902,9 +904,8 @@ pub struct Record<T> {
   `/var/lib/shpool`, since darwin clears `/run` at boot and activates at a switch alone. A
   session's login shell on darwin reads nix-darwin's environment from `/etc/bashrc`. shpool
   holds them so a terminal keeps its own scrollback and keys, and a session survives a restart
-  of the host process. When a session's
-  connection ends and the session has not, as when its host's process restarts, a laptop
-  sleeps or a network changes, the client connects and attaches the same session again: the host
+  of the host process. When a session's connection ends and the session has not, as when its
+  host's process restarts, a laptop sleeps or a network changes, the client connects and attaches the same session again: the host
   names the session it attached, and the client asks for it by name, taking it from a stale
   terminal, on a doubling backoff for up to five minutes, saying so in one line.
 
@@ -935,8 +936,8 @@ belmont daemon --config <path> --secrets <path> --sessions <path>
   the system the host runs. `belmont apply` reports with the same words, one line per host and
   event on standard output, `<host> <word> <detail>`, and what it does between them on standard
   error.
-- A `belmont` process appends `Declaration` and `Provision`, and nothing else. `belmont read` names a topic of the
-  records and prints each record as one line, its author named by the newest `Declaration`'s
+- A `belmont` process appends `Declaration` and `Provision`, and nothing else. `belmont read`
+  names a topic of the records and prints each record as one line, its author named by the newest `Declaration`'s
   topology, or by its endpoint id, and a record this belmont fails to read as `skipped:` and
   the reason.
 
@@ -947,7 +948,6 @@ Each returns as its own designed addition, in this order of intent. Its research
 0.44.0.
 
 - Embedded hosts.
-- A user's home on the log: a fold of one topic, contents as blobs in the blob store.
 - Apps: WebAssembly components whose topics are typed by their own WIT, validated before they
   deploy; `belmont new` writes one from a template. A topic named at run time, which `log`'s
   client, typed by `Payload::TOPIC`, has yet to take; and who reads a topic.
@@ -1028,8 +1028,9 @@ tests/cluster/       the cluster test's infra directory and its hosts' configura
 - **Lints.** `clippy::all` is denied; `unsafe_code` is forbidden.
 - **Boundaries.** Two checks of `nix flake check` hold the code map. `cargo deny check bans`
   reads `deny.toml`, which names for each crate of the workspace the crates that depend on it,
-  and fails on any other edge: dependencies point one way, `object` and `exec` depend on no
-  crate of the workspace, and a running host reads no declaration. clippy's
+  and fails on any other edge: dependencies point one way, and `object` and `exec` depend on no
+  crate of the workspace. The same check holds the binary's `daemon` module to naming neither
+  `lock` nor `build`, so a running host reads no declaration. clippy's
   `disallowed-methods`, in `clippy.toml`, refuses `Command::new` wherever no expectation
   stands: each allowed call carries `#[expect(clippy::disallowed_methods)]` with its reason on
   its own statement, and `clippy.toml` names the owners. An external tool has one owner. clippy

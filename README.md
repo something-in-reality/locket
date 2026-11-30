@@ -1,9 +1,9 @@
 # belmont
 
 belmont runs a cluster of NixOS hosts and nix-darwin Macs from one directory. You declare the
-hosts and run
-`belmont apply`, which prints which hosts change, publishes, and reports as a builder in the
-cluster builds each changed system and each host pulls its own and switches to it. You reach any
+hosts and run `belmont apply`, which prints which hosts change, publishes, and reports as a
+builder in the cluster builds each changed system and each host pulls its own and switches to it.
+Each host runs the same program, `belmont`, as its process, `belmont daemon`. You reach any
 host by name over [iroh](https://iroh.computer). The design is
 [ARCHITECTURE.md](ARCHITECTURE.md).
 
@@ -11,9 +11,10 @@ host by name over [iroh](https://iroh.computer). The design is
 
 - **Declare** each host in one directory: its roles, its NixOS or nix-darwin modules and the
   flake inputs they read, packages, users and files, and the host a guest runs on.
-- **One root seed** derives every key; a new machine boots an image carrying its own credential.
+- **One root seed** derives every key; a new NixOS machine boots an image carrying its own
+  credential, and a Mac takes its credential from one root command.
 - **Secrets** are sealed in the directory under the root seed, rekeyed for each host that
-  reads them as it is evaluated, and open into a tmpfs.
+  reads them as it is evaluated, and open into memory: a tmpfs on NixOS, a RAM disk on a Mac.
 - **Deploy by pull**: a builder builds what changed; a host switches, or switches back and
   records why.
 - **Observe** a change as `belmont apply` reports it, each host's declared and running system
@@ -46,7 +47,7 @@ belmont exec dev                    # a shell on the guest, which runs no sshd
 
 Every verb that reads the declaration writes what `cluster.lock` lacks, so the first `build`
 records the pins, the cluster's id, the log's host and the relay. Enrolling the Mac activates its
-system, which runs the host process under launchd and, for each guest, a daemon that boots the
+system, which runs `belmont daemon` under launchd and, for each guest, a daemon that boots the
 guest's disk once it exists and grows it to the guest's `disk`. `belmont apply`, run on a guest's
 hypervisor, writes each guest's disk that is missing: the image `belmont build <guest>` writes, at
 `/var/lib/belmont/guests/<guest>/disk.raw`. It never replaces a disk; `belmont apply --replace dev`
@@ -151,7 +152,8 @@ users/<name>/      a user, on each host that imports it
 `cluster.lock` beside `cluster.toml`: a pin of each input, `nixpkgs`, `nix-darwin` and `belmont`
 and each a fragment the hosts import states, the cluster's id, the log's host and the relay. It
 keeps every pin it holds; `belmont apply --update` resolves them again, `--update <name>` the
-named input's alone, and the belmont pin is always the belmont that applies. The log stays on the host the first `cluster.lock` names.
+named input's alone, and the belmont pin is always the belmont that applies. The log stays on the
+host the first `cluster.lock` names.
 
 Hosts and `belmont` find each other through iroh's relays, n0's by default, and then connect
 directly. A cluster that runs its own relay names it with `relay = "https://relay.example.org"`
@@ -174,9 +176,10 @@ another relay afterwards is refused.
   nothing.
 - **Converge.** A host switches to the system the newest declaration names once its builder
   reports it built. A switch tries the system, and keeps it, in the system profile and the boot
-  menu, once the host's belmont has read the log from it. Otherwise the host activates the system
-  it ran and records the failure; a system that fails at boot is left by the boot loader. The
-  next `apply` tries a failed host again.
+  menu, once the host's belmont has read the log from it; a Mac keeps it in the system profile
+  once its activation succeeds. Otherwise the host activates the system it ran and records the
+  failure; a system that fails at boot is left by the boot loader. The next `apply` tries a
+  failed host again.
 
 ## Status
 
@@ -201,7 +204,8 @@ nix flake check
 ```
 
 is the gate, at every commit: formatting, clippy with warnings denied, the tests, the doc tests,
-the packages and, on Linux, the base system. A test the build sandbox cannot run is `#[ignore]`d
+the package and the composed system of the platform: the base system on Linux, the test
+darwin host on a Mac. A test the build sandbox cannot run is `#[ignore]`d
 with what it needs, and
 
 ```sh
