@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use anyhow::Result;
 use backon::{BackoffBuilder as _, ExponentialBackoff, ExponentialBuilder};
-use tracing::warn;
+use tracing::{debug, warn};
 
 use super::Folds;
 
@@ -52,7 +52,7 @@ impl Backoff {
 
     /// Runs `task`'s reconcile over `folds`, then again each time the next is due: once the folds
     /// change after a reconcile that succeeded, which resets the backoff, and after the backoff's
-    /// next wait after one that failed.
+    /// next wait after one that failed, whose failure is logged ([`transient`]).
     ///
     /// # Errors
     ///
@@ -70,15 +70,34 @@ impl Backoff {
                 }
                 Err(error) => {
                     let wait = self.0.next().expect("the backoff has no limit");
-                    warn!(
-                        task = T::TASK,
-                        error = %format_args!("{error:#}"),
-                        ?wait,
-                        "the reconcile failed"
-                    );
+                    if transient(&error) {
+                        debug!(
+                            task = T::TASK,
+                            error = %format_args!("{error:#}"),
+                            ?wait,
+                            "the reconcile failed"
+                        );
+                    } else {
+                        warn!(
+                            task = T::TASK,
+                            error = %format_args!("{error:#}"),
+                            ?wait,
+                            "the reconcile failed"
+                        );
+                    }
                     tokio::time::sleep(wait).await;
                 }
             }
         }
     }
+}
+
+/// Returns whether `error`, a failure a reconcile retries, is a transient [`closure::Error`]
+/// ([`closure::Error::is_transient`]), which is logged at `debug`; any other failure is logged at
+/// `warn`.
+pub(crate) fn transient(error: &anyhow::Error) -> bool {
+    error
+        .chain()
+        .filter_map(|cause| cause.downcast_ref::<closure::Error>())
+        .any(closure::Error::is_transient)
 }

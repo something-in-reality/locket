@@ -13,7 +13,7 @@ use tokio::time::Instant;
 use tracing::{debug, warn};
 
 use super::Folds;
-use super::backoff::{Backoff, Reconcile};
+use super::backoff::{Backoff, Reconcile, transient};
 use crate::install;
 
 /// The prefix of the tags this task keeps: a closure's tag is `closure/<hash>`. The store's other
@@ -73,7 +73,8 @@ impl Tags {
 
     /// Fetches each of `closures` the store lacks from `providers`. A closure no provider sends
     /// any of is waited for until [`REACH`] has passed since it was first found so, and is then a
-    /// failure, logged once; every other failure is logged and fails the reconcile.
+    /// failure, logged once; every other failure is logged ([`transient`]) and fails the
+    /// reconcile.
     async fn fetch(
         &mut self,
         closures: &BTreeSet<Closure>,
@@ -112,12 +113,15 @@ impl Tags {
                     failed = Some(error);
                     continue;
                 }
-                Ok(Err(error)) => {
-                    anyhow::Error::from(error).context(format!("fetching closure {closure}"))
-                }
+                Ok(Err(error)) => anyhow::Error::from(closure::Error::from(error))
+                    .context(format!("fetching closure {closure}")),
                 Err(_) => anyhow::anyhow!("fetching closure {closure} outlasted {FETCH:?}"),
             };
-            warn!(error = %format_args!("{error:#}"), "fetching a tagged closure");
+            if transient(&error) {
+                debug!(error = %format_args!("{error:#}"), "fetching a tagged closure");
+            } else {
+                warn!(error = %format_args!("{error:#}"), "fetching a tagged closure");
+            }
             failed = Some(error);
         }
         match (failed, waiting) {

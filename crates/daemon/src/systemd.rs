@@ -21,12 +21,13 @@ use tracing_subscriber::EnvFilter;
 use tracing_subscriber::prelude::*;
 
 /// The events that reach the journal, and from it the `diagnostic` topic, unless `RUST_LOG` names
-/// others: those at `info` and above, and of QUIC's state machine and iroh's router their errors
-/// alone. The first warns of each path it gives up on, which every client that leaves without
-/// closing its connection causes, and the second of each connection no protocol took, which any
-/// endpoint that reaches the host's port causes. A protocol's handler logs what its own
-/// connection did wrong.
-const EVENTS: &str = "info,noq_proto=error,iroh::protocol=error";
+/// others: those at `info` and above, of QUIC's state machine and iroh's router their errors
+/// alone, and of iroh's connection pool its warnings alone. The first warns of each path it gives
+/// up on, which every client that leaves without closing its connection causes, the second of
+/// each connection no protocol took, which any endpoint that reaches the host's port causes, and
+/// the third informs of each connection it hands out to a fetch. A protocol's handler logs what
+/// its own connection did wrong.
+const EVENTS: &str = "info,noq_proto=error,iroh::protocol=error,iroh_util::connection_pool=warn";
 
 /// The host process's unit, `services.belmont`'s.
 const UNIT: &str = "belmont.service";
