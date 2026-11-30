@@ -38,9 +38,7 @@ let
     let
       digest = builtins.hashString "sha256" name;
     in
-    lib.concatStringsSep ":" (
-      [ "02" ] ++ map (octet: builtins.substring (2 * octet) 2 digest) (lib.range 0 4)
-    );
+    lib.concatStringsSep ":" ([ "02" ] ++ lib.genList (i: builtins.substring (2 * i) 2 digest) 5);
 
   daemon =
     guest:
@@ -51,44 +49,60 @@ let
       offered = shares home [ user ] guest.shares;
     in
     lib.nameValuePair "belmont-guest-${guest.name}" {
-      script = ''
-        ${lib.concatMapStrings (share: ''
-          /bin/mkdir -p ${lib.escapeShellArg share.path}
-        '') offered}
-        ${lib.getExe' pkgs.coreutils "truncate"} --size='>${toString guest.disk}' ${disk}
-        rm -f ${socket}
-        ${lib.getExe' pkgs.vfkit "vfkit"} --cpus "$(/usr/sbin/sysctl -n hw.ncpu)" ${
-          lib.escapeShellArgs (
-            [
-              "--memory"
-              (toString (guest.memory / 1048576))
-              "--bootloader"
-              "efi,variable-store=${directory}/efi-variables,create"
-              "--device"
-              "virtio-blk,path=${disk}"
-              "--device"
-              "virtio-net,nat,mac=${mac guest.name}"
-              "--device"
-              "virtio-serial,logFilePath=${directory}/console.log"
-              "--device"
-              "virtio-rng"
-              "--restful-uri"
-              "unix://${socket}"
-            ]
-            ++ lib.concatMap (share: [
-              "--device"
-              "virtio-fs,sharedDir=${share.path},mountTag=${share.tag}"
-            ]) offered
-          )
-        } &
-        vfkit=$!
-        # launchd's SIGTERM asks the guest to power off through vfkit's REST interface; vfkit exits
-        # once the guest has, or launchd kills it at ExitTimeOut.
-        trap '/usr/bin/curl --silent --unix-socket ${socket} --header "Content-Type: application/json" --data "{\"state\":\"Stop\"}" http://localhost/vm/state' TERM
-        while kill -0 "$vfkit" 2> /dev/null; do
-          wait "$vfkit"
-        done
-      '';
+      command = lib.getExe (
+        pkgs.writeShellApplication {
+          name = "belmont-guest-${guest.name}";
+          runtimeInputs = [
+            pkgs.coreutils
+            pkgs.curl
+            pkgs.vfkit
+          ];
+          text = ''
+            ${lib.concatMapStrings (share: ''
+              mkdir -p ${lib.escapeShellArg share.path}
+            '') offered}
+            truncate --size='>${toString guest.disk}' ${lib.escapeShellArg disk}
+            rm -f ${lib.escapeShellArg socket}
+            vfkit --cpus "$(/usr/sbin/sysctl -n hw.ncpu)" ${
+              lib.escapeShellArgs (
+                [
+                  "--memory"
+                  (toString (guest.memory / 1048576))
+                  "--bootloader"
+                  "efi,variable-store=${directory}/efi-variables,create"
+                  "--device"
+                  "virtio-blk,path=${disk}"
+                  "--device"
+                  "virtio-net,nat,mac=${mac guest.name}"
+                  "--device"
+                  "virtio-serial,logFilePath=${directory}/console.log"
+                  "--device"
+                  "virtio-rng"
+                  "--restful-uri"
+                  "unix://${socket}"
+                ]
+                ++ lib.concatMap (share: [
+                  "--device"
+                  "virtio-fs,sharedDir=${share.path},mountTag=${share.tag}"
+                ]) offered
+              )
+            } &
+            vfkit=$!
+            # launchd's SIGTERM asks the guest to power off through vfkit's REST interface; vfkit
+            # exits once the guest has, or launchd kills it at ExitTimeOut.
+            stop() {
+              curl --silent --unix-socket ${lib.escapeShellArg socket} \
+                --header "Content-Type: application/json" --data '{"state":"Stop"}' \
+                http://localhost/vm/state || true
+            }
+            trap stop TERM
+            # wait returns 143 when the trap interrupts it, and vfkit's status when it exits.
+            while kill -0 "$vfkit" 2> /dev/null; do
+              wait "$vfkit" || true
+            done
+          '';
+        }
+      );
       serviceConfig = {
         UserName = user;
         KeepAlive.PathState.${disk} = true;
@@ -125,7 +139,7 @@ in
             (dirOf directory)
           ]
         }
-        install -d -m 0700 -o ${user} -g staff ${lib.escapeShellArg directory}
+        install -d -m 0700 -o ${lib.escapeShellArg user} -g staff ${lib.escapeShellArg directory}
       ''
     ) cfg.guests;
   };
