@@ -1,9 +1,14 @@
 //! [`Switch`]: `belmont-host switch <system>` on macOS, which activates as `darwin-rebuild switch`
 //! does: `nix-env --set` on the system profile, then the system's `activate`. macOS has no trial
-//! activation and no boot check, so the switch sets the profile before it activates. A switch
-//! that fails sets the profile to the system it named before, activates the system that was
-//! running, and returns its failure. Either way it then reloads the host process, which observes
-//! the host again: `launchctl kill SIGHUP`, or `launchctl kickstart` when the process is stopped.
+//! activation and no boot check, so the switch sets the profile before it activates.
+//!
+//! The switch acts on the [`Trial`](crate::trial::Trial) converge records, as on Linux, and activates nothing until it
+//! reads it. A switch that succeeds removes the trial, and the host process reads the committed
+//! system it left. A switch that fails records the failure in place of the trial, sets the profile
+//! to the system it named before, activates the system that was running, and returns its failure;
+//! the host process appends the failed `Status`. Either way it then reloads the host process,
+//! which observes the host again: `launchctl kill SIGHUP`, or `launchctl kickstart` when the
+//! process is stopped.
 //!
 //! Converge starts the switch as a process of its own process group ([`start`]): an activation
 //! that changes the host process's daemon unloads it, and launchd ends the processes of the
@@ -20,7 +25,8 @@ use nix::{Profile, StorePath, System};
 use tokio::process::Command;
 use tracing::{info, warn};
 
-use super::{CURRENT_SYSTEM, SERVICE, STATE, SYSTEM_PROFILE};
+use super::{CURRENT_SYSTEM, Paths, SERVICE, STATE, SYSTEM_PROFILE};
+use crate::trial::{self, POLL, Phase};
 
 /// The file in the state directory a switch holds locked while it runs.
 const LOCK: &str = "switch.lock";
@@ -30,6 +36,9 @@ const PROFILE: Duration = Duration::from_mins(2);
 
 /// The longest the system's `activate` takes.
 const ACTIVATE: Duration = Duration::from_mins(10);
+
+/// The longest the switch takes to hold its lock once started.
+const START: Duration = Duration::from_secs(30);
 
 /// The longest `launchctl` takes.
 const LAUNCHCTL: Duration = Duration::from_secs(30);
@@ -45,7 +54,7 @@ pub(crate) struct Switch {
     /// The link to the system the host runs.
     #[arg(long, default_value = CURRENT_SYSTEM)]
     current: PathBuf,
-    /// The state directory, which holds the switch's lock.
+    /// The state directory, which holds the switch's lock and its trial.
     #[arg(long, default_value = STATE)]
     state: PathBuf,
     /// The launchd service of the host process.
@@ -54,15 +63,17 @@ pub(crate) struct Switch {
 }
 
 impl Switch {
-    /// Sets the profile to the system and activates it; when either fails, sets the profile to
-    /// the system it named before and activates the system that was running. Then reloads the
-    /// host process.
+    /// Once it reads the trial converge recorded for the system, sets the profile to the system
+    /// and activates it, and removes the trial; when either fails, records the failure in place
+    /// of the trial, sets the profile to the system it named before and activates the system that
+    /// was running. Then reloads the host process.
     ///
     /// # Errors
     ///
-    /// Another switch running, in which case nothing is activated; the profile or the link to
-    /// the running system failing to read; the switch failing, with the way back's failure
-    /// beside it; and the reload after a successful switch failing.
+    /// Another switch running or the trial staying unrecorded, in which case nothing is
+    /// activated; the profile or the link to the running system failing to read; the switch
+    /// failing, with the failure to record it and the way back's failure beside it; and the
+    /// trial's removal or the reload after a successful switch failing.
     pub(crate) async fn run(self) -> Result<()> {
         let _lock = lock(&self.state)?;
         let running = fs_err::read_link(&self.current)?;
@@ -72,13 +83,21 @@ impl Switch {
             .with_context(|| format!("the profile names {}", committed.display()))?
             .parse()?;
         let system = &self.system;
+        let trial = trial::unconfirmed(&self.state, system)
+            .await
+            .context("expected the trial converge records, found none: nothing was activated")?;
         info!(%system, running = %running.display(), "switching");
         let Err(mut error) = self.switch_to().await else {
+            trial::remove(&self.state)?;
             return reload(&self.service)
                 .await
                 .context("reloading the host process");
         };
         warn!(%system, error = format!("{error:#}"), "switching back");
+        let failed = trial.with(Phase::Failed(format!("{error:#}")));
+        if let Err(unrecorded) = trial::record(&self.state, &failed) {
+            error = error.context(format!("recording the failure failed: {unrecorded:#}"));
+        }
         if let Err(back) = self.back(&committed, &running).await {
             warn!(running = %running.display(), error = format!("{back:#}"), "switching back failed");
             error = error.context(format!(
@@ -105,14 +124,17 @@ impl Switch {
     }
 }
 
-/// Starts `belmont-host switch <system>` as a process of its own process group, with this
-/// process's environment and its output this process's, and leaves it running. Called within the
-/// runtime, which reaps the process once it exits.
+/// Starts `belmont-host switch <system>` as a process of its own process group, reading the host
+/// from `paths` and holding its lock and trial in `state`, with this process's environment and
+/// its output this process's, and returns once the switch holds its lock, as `systemd-run`
+/// returns once its unit is started, leaving it running. Called within the runtime, which reaps
+/// the process once it exits.
 ///
 /// # Errors
 ///
-/// The program failing to start.
-pub(crate) fn start(system: &System) -> Result<()> {
+/// The program failing to start, exiting before it holds the lock, as when another switch holds
+/// it, and holding none within [`START`].
+pub(crate) async fn start(paths: &Paths, state: &Path, system: &System) -> Result<()> {
     let program = std::env::current_exe().context("locating this program")?;
     #[expect(
         clippy::disallowed_methods,
@@ -122,19 +144,39 @@ pub(crate) fn start(system: &System) -> Result<()> {
     command
         .arg("switch")
         .arg(PathBuf::from(system.store_path()))
+        .arg("--profile")
+        .arg(&paths.profile)
+        .arg("--current")
+        .arg(&paths.current)
+        .arg("--state")
+        .arg(state)
         .stdin(Stdio::null())
         .process_group(0);
     info!(%system, "starting the switch");
-    command.spawn().context("starting the switch")?;
-    Ok(())
+    let mut child = command.spawn().context("starting the switch")?;
+    let started = async {
+        loop {
+            if running(paths, state).await? {
+                return Ok::<(), anyhow::Error>(());
+            }
+            if let Some(status) = child.try_wait()? {
+                bail!("the switch to {system} exited with {status} before it held its lock");
+            }
+            tokio::time::sleep(POLL).await;
+        }
+    };
+    tokio::time::timeout(START, started)
+        .await
+        .with_context(|| format!("the switch to {system} held no lock within {START:?}"))?
 }
 
-/// Returns whether a switch runs: whether another process holds the lock in `state`.
+/// Returns whether a switch runs: whether another process holds the lock in `state`. The lock
+/// is the switch's own, so `paths` holds nothing it reads.
 ///
 /// # Errors
 ///
 /// The lock's file failing to open or to lock.
-pub(crate) fn running(state: &Path) -> Result<bool> {
+pub(crate) async fn running(_paths: &Paths, state: &Path) -> Result<bool> {
     let file = open(state)?;
     match file.try_lock() {
         Ok(()) => Ok(false),
@@ -235,18 +277,19 @@ mod tests {
 
     // The lock in the state directory says whether a switch runs: held by the switch, it refuses
     // a second, and released, it is free.
-    #[test]
-    fn lock_says_whether_a_switch_runs() {
+    #[tokio::test]
+    async fn lock_says_whether_a_switch_runs() {
         let state = tempfile::tempdir().expect("a directory");
-        assert!(!running(state.path()).expect("the lock"));
+        let paths = Paths::default();
+        assert!(!running(&paths, state.path()).await.expect("the lock"));
         let held = lock(state.path()).expect("the lock");
-        assert!(running(state.path()).expect("the lock"));
+        assert!(running(&paths, state.path()).await.expect("the lock"));
         let refused = lock(state.path()).expect_err("a second switch");
         assert!(
             format!("{refused:#}").contains("another switch runs"),
             "{refused:#}"
         );
         drop(held);
-        assert!(!running(state.path()).expect("the lock"));
+        assert!(!running(&paths, state.path()).await.expect("the lock"));
     }
 }

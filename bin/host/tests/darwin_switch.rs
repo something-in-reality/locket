@@ -1,7 +1,8 @@
 //! `belmont-host switch` on macOS against fake systems in this machine's store: each system's
 //! `activate` and the `launchctl` on the switch's `PATH` are scripts that record their calls and
 //! exit as the case needs, the profile is a temporary one that `nix-env` sets, and the running
-//! system is a link to a fake system.
+//! system is a link to a fake system. The test stands for the host process: it records the trial
+//! converge records. The trial's bytes are framed by hand, as its golden test frames them.
 
 #![cfg(target_os = "macos")]
 use std::fs::OpenOptions;
@@ -10,6 +11,17 @@ use std::process::{Command, Output};
 
 /// The launchd service the switch reloads.
 const SERVICE: &str = "system/org.nixos.belmont";
+
+/// A trial's phases, as its format writes them.
+const UNCONFIRMED: &[u8] = &[0];
+const FAILED: &[u8] = &[2];
+
+/// Returns the trial of the system at `path` in `phase`: version 3, the system, the phase.
+fn trial(path: &Path, phase: &[u8]) -> Vec<u8> {
+    let path = path.to_string_lossy();
+    let length = u8::try_from(path.len()).expect("a store path under 128 bytes");
+    [&[2, length][..], path.as_bytes(), phase].concat()
+}
 
 /// A temporary directory holding a profile, a state directory, the link to the running system,
 /// the fake `launchctl` and the record of every call.
@@ -85,8 +97,15 @@ impl Host {
         PathBuf::from(String::from_utf8(added.stdout).expect("utf-8").trim())
     }
 
-    /// Runs `belmont-host switch <system>` against this host.
+    /// Records the unconfirmed trial of `system`, as converge does once it started the switch,
+    /// and runs `belmont-host switch <system>` against this host.
     fn switch(&self, system: &Path) -> Output {
+        fs_err::write(self.path("state/trial"), trial(system, UNCONFIRMED)).expect("a trial");
+        self.switch_unrecorded(system)
+    }
+
+    /// Runs `belmont-host switch <system>` against this host.
+    fn switch_unrecorded(&self, system: &Path) -> Output {
         let path = std::env::var_os("PATH").expect("a PATH");
         let mut paths = vec![self.path("bin")];
         paths.extend(std::env::split_paths(&path));
@@ -107,6 +126,11 @@ impl Host {
             .env("PATH", std::env::join_paths(paths).expect("a PATH"))
             .output()
             .expect("belmont-host runs")
+    }
+
+    /// Returns the bytes of the trial the switch left, if any.
+    fn trial(&self) -> Option<Vec<u8>> {
+        fs_err::read(self.path("state/trial")).ok()
     }
 
     /// Returns the system the profile points at.
@@ -132,7 +156,8 @@ fn script(path: &Path, body: &str) {
     fs_err::set_permissions(path, mode).expect("an executable");
 }
 
-// A switch sets the profile, activates the system, and reloads the host process.
+// A switch sets the profile, activates the system, removes its trial, and reloads the host
+// process.
 #[test]
 #[ignore = "needs this machine's nix daemon to set a profile"]
 fn switch_sets_the_profile_activates_and_reloads() {
@@ -141,6 +166,7 @@ fn switch_sets_the_profile_activates_and_reloads() {
     let output = host.switch(&new);
     assert!(output.status.success(), "{output:?}");
     assert_eq!(host.profiled(), new);
+    assert_eq!(host.trial(), None);
     assert_eq!(
         host.calls(),
         [
@@ -150,8 +176,9 @@ fn switch_sets_the_profile_activates_and_reloads() {
     );
 }
 
-// A failed activation sets the profile back to the system it named, activates the system that
-// was running, reloads the host process, and fails with the activation's error.
+// A failed activation records the failure in place of the trial, sets the profile back to the
+// system it named, activates the system that was running, reloads the host process, and fails
+// with the activation's error.
 #[test]
 #[ignore = "needs this machine's nix daemon to set a profile"]
 fn failed_activation_switches_back() {
@@ -160,6 +187,8 @@ fn failed_activation_switches_back() {
     let output = host.switch(&new);
     assert!(!output.status.success(), "{output:?}");
     assert_eq!(host.profiled(), old);
+    let left = host.trial().expect("a trial");
+    assert!(left.starts_with(&trial(&new, FAILED)), "{left:?}");
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stderr.contains("activate"), "{stderr}");
     assert_eq!(
@@ -207,6 +236,20 @@ fn switch_while_another_runs_activates_nothing() {
     assert!(!output.status.success(), "{output:?}");
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stderr.contains("another switch runs"), "{stderr}");
+    assert_eq!(host.profiled(), old);
+    assert_eq!(host.calls(), Vec::<String>::new());
+}
+
+// A switch whose trial converge never records activates nothing.
+#[test]
+#[ignore = "needs this machine's nix daemon to add a system"]
+fn switch_without_its_trial_activates_nothing() {
+    let (host, old) = Host::new(0);
+    let new = host.system("new", 0);
+    let output = host.switch_unrecorded(&new);
+    assert!(!output.status.success(), "{output:?}");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("nothing was activated"), "{stderr}");
     assert_eq!(host.profiled(), old);
     assert_eq!(host.calls(), Vec::<String>::new());
 }

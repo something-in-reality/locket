@@ -2,73 +2,38 @@
 //! reports the system it runs.
 //!
 //! The process observes what the host's boot and its last switch left ([`observed`]) at its
-//! start, on each reload of its unit, and once a switch's unit has ended without one. The
-//! observation reads the disk and nothing else: the links to the system the host runs, the system
-//! it booted and the system its profile names, and the trial the state directory records. Each
-//! reconcile runs once the newest `Declaration` names this host, whose log then takes its
-//! `Status`. It appends each failure the log is missing and removes the trial it settled, confirms
-//! an unconfirmed trial of the system it runs once a new fold of the log resolves, and appends the
-//! `Status` of the system the host runs once that system is committed. While a switch's unit runs
-//! it waits for it. It then reads `Deploys::switch` for the system the host has committed: when
-//! that names a system, it installs the system's closure, starts `belmont-host switch` as the
-//! transient unit `belmont-switch.service`, and records the trial the unit waits for.
+//! start, on each reload, and once a switch has ended without one. The observation reads the disk
+//! and nothing else: the links to the system the host runs, the system it booted and the system
+//! its profile names ([`Paths`]), and the trial the state directory records. Each reconcile runs
+//! once the newest `Declaration` names this host, whose log then takes its `Status`. It appends
+//! each failure the log is missing and removes the trial it settled, confirms an unconfirmed trial
+//! of the system it runs once a new fold of the log resolves, and appends the `Status` of the
+//! system the host runs once that system is committed. While a switch runs it waits for it. It
+//! then reads `Deploys::switch` for the system the host has committed: when that names a system,
+//! it installs the system's closure, starts `belmont-host switch` through the platform
+//! ([`switch::start`]), and records the trial the switch waits for.
 
 use std::convert::Infallible;
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
-use std::time::Duration;
 
-use anyhow::{Context as _, Result, bail};
+use anyhow::{Context as _, Result};
 use identity::{Format as _, Host, Id};
 use log::{Log, Record, Writer};
 use nix::System;
 use protocol::{Closure, Declaration, Declarations, Deploys, Status, Statuses};
-use tokio::process::Command;
 use tokio::signal::unix::Signal;
 use tokio::sync::watch;
 use tracing::{info, warn};
 
-use super::backoff::Backoff;
-use super::install::{self, Installer};
-use super::switch::POLL;
-use super::trial::{self, Phase, Trial};
-use super::{BOOTED_SYSTEM, CURRENT_SYSTEM, SWITCH_UNIT, SYSTEM_PROFILE, daemon, folded};
-
-/// The longest `systemd-run` takes to start the switch, and `systemctl` to answer whether it
-/// runs.
-const START: Duration = Duration::from_secs(30);
+use crate::backoff::Backoff;
+use crate::install::{self, Installer};
+use crate::platform::{Paths, switch};
+use crate::serve::{daemon, folded};
+use crate::trial::{self, POLL, Phase, Trial};
 
 /// Where a system states the belmont it carries, below its toplevel: every belmont that reads
 /// this version of the trial states it, and a system that states none carries one before.
 const VERSION: &str = "etc/belmont/version";
-
-/// What converge reads the host from and reaches systemd with: NixOS's links and systemd's
-/// programs, by default.
-#[derive(Debug, Clone)]
-pub(crate) struct Paths {
-    /// The link to the system the host runs.
-    pub(crate) current: PathBuf,
-    /// The link to the system the host booted.
-    pub(crate) booted: PathBuf,
-    /// The system profile.
-    pub(crate) profile: PathBuf,
-    /// The program that starts a transient unit.
-    pub(crate) systemd_run: PathBuf,
-    /// The program that answers whether a unit runs.
-    pub(crate) systemctl: PathBuf,
-}
-
-impl Default for Paths {
-    fn default() -> Self {
-        Paths {
-            current: CURRENT_SYSTEM.into(),
-            booted: BOOTED_SYSTEM.into(),
-            profile: SYSTEM_PROFILE.into(),
-            systemd_run: "systemd-run".into(),
-            systemctl: "systemctl".into(),
-        }
-    }
-}
 
 /// The converge task: this host, the paths it reads the host from, the state directory that
 /// records a switch's trial, its writer of `Status`, how it installs a closure, and the log it
@@ -161,8 +126,8 @@ impl Converge {
     }
 
     /// Reconciles on each change of the folds, and observes the host again on each of `hangups`,
-    /// which a reload of the unit sends once a switch activated a system, committed it, or went
-    /// back from it. A hangup ends the reconcile or the wait under way, so a trial is confirmed
+    /// which a switch's reload of the process sends once it activated a system, committed it, or
+    /// went back from it. A hangup ends the reconcile or the wait under way, so a trial is confirmed
     /// while an installation is still running or a failed reconcile backs off.
     ///
     /// # Errors
@@ -215,9 +180,8 @@ impl Converge {
     /// observes what it left; then installs the system `Deploys::switch` names, if any, and
     /// starts the switch to it; and so on until no switch runs and none is due.
     ///
-    /// A switch's reload of this unit ends the reconcile, so the wait for a switch ends by
-    /// itself only when the switch's unit ended without its reload: killed, or failing to
-    /// reload. What it left is then read as at any observation. A host left on a system it has
+    /// A switch's reload of this process ends the reconcile, so the wait for a switch ends by
+    /// itself only when the switch ended without its reload: killed, or failing to reload. What it left is then read as at any observation. A host left on a system it has
     /// not committed is therefore switched to its target again, unless that switch failed.
     ///
     /// An installation ends once the newest `Declaration` names its system for no host
@@ -281,25 +245,13 @@ impl Converge {
         deploys.switch(declaration, &statuses, self.host, &self.committed)
     }
 
-    /// Returns whether a switch's unit runs.
+    /// Returns whether a switch runs ([`switch::running`]).
     ///
     /// # Errors
     ///
-    /// `systemctl` failing to run, and outlasting [`START`].
+    /// What [`switch::running`] returns.
     async fn switching(&self) -> Result<bool> {
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "the host binary alone speaks to systemd, and asks it whether the switch runs"
-        )]
-        let mut command = Command::new(&self.paths.systemctl);
-        command
-            .args(["is-active", "--quiet", SWITCH_UNIT])
-            .stdin(Stdio::null())
-            .kill_on_drop(true);
-        let status = tokio::time::timeout(START, command.status())
-            .await
-            .context("systemctl outlasted its bound")??;
-        Ok(status.success())
+        switch::running(&self.paths, &self.state).await
     }
 
     /// Settles what the process observed, each append once the status fold holds the one before.
@@ -370,10 +322,10 @@ impl Converge {
         folded(statuses, holds).await
     }
 
-    /// Starts the switch to `system` as its transient unit, then records the trial the unit waits
+    /// Starts the switch to `system` ([`switch::start`]), then records the trial the switch waits
     /// for, at the version the belmont `system` carries reads. A trial that fails to record is
-    /// that switch's failure: the unit activates nothing, and the failed `Status` is appended, so
-    /// the switch waits for the next `Deploy`.
+    /// that switch's failure: the switch activates nothing, and the failed `Status` is appended,
+    /// so the switch waits for the next `Deploy`.
     async fn switch(
         &mut self,
         system: &System,
@@ -382,7 +334,7 @@ impl Converge {
         statuses: &mut watch::Receiver<Statuses>,
     ) -> Result<()> {
         let previous = reads_previous(&PathBuf::from(system.store_path()))?;
-        start(&self.paths.systemd_run, system).await?;
+        switch::start(&self.paths, &self.state, system).await?;
         let Err(error) = trial::record(&self.state, &Trial::new(system.clone(), previous)) else {
             return Ok(());
         };
@@ -459,37 +411,6 @@ fn reads_previous(toplevel: &Path) -> Result<bool> {
     let stated = toplevel.join(VERSION);
     let states = stated.try_exists();
     Ok(!states.with_context(|| format!("reading {}", stated.display()))?)
-}
-
-/// Starts `belmont-host switch <system>` as the transient unit with `systemd_run`, as
-/// `nixos-rebuild` starts `switch-to-configuration`, with this unit's `PATH` and state directory.
-/// systemd holds one unit of the name, so a switch under way refuses the next.
-async fn start(systemd_run: &Path, system: &System) -> Result<()> {
-    let program = std::env::current_exe().context("locating this program")?;
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "the host binary alone speaks to systemd, and the switch is a transient unit"
-    )]
-    let mut command = Command::new(systemd_run);
-    command
-        .arg(format!("--unit={SWITCH_UNIT}"))
-        .args(["--collect", "--no-ask-password", "--quiet"])
-        .arg("--service-type=exec")
-        .args(["-E", "PATH", "-E", "LOCALE_ARCHIVE", "-E", "NIXOS_NO_CHECK"])
-        .args(["-E", "STATE_DIRECTORY"])
-        .arg(program)
-        .arg("switch")
-        .arg(PathBuf::from(system.store_path()))
-        .stdin(Stdio::null())
-        .kill_on_drop(true);
-    info!(%system, "starting the switch");
-    let status = tokio::time::timeout(START, command.status())
-        .await
-        .context("systemd-run outlasted its bound")??;
-    if !status.success() {
-        bail!("systemd-run starting the switch to {system} exited with {status}");
-    }
-    Ok(())
 }
 
 #[cfg(test)]
@@ -607,7 +528,8 @@ mod tests {
     }
 
     /// A host in a temporary directory: its links, each to a store path of this machine, its
-    /// state directory, the programs that stand for `systemd-run` and `systemctl`, and its log.
+    /// state directory, the programs that stand for `systemd-run` and `systemctl` on Linux, and
+    /// its log.
     struct Fixture {
         dir: tempfile::TempDir,
         server: Server,
@@ -684,12 +606,19 @@ mod tests {
                 .await
                 .expect("an endpoint");
             let path = |name| self.dir.path().join(name);
+            #[cfg(target_os = "linux")]
             let paths = Paths {
                 current: path("current"),
                 booted: path("booted"),
                 profile: path("profile"),
                 systemd_run: path("systemd-run"),
                 systemctl: path("systemctl"),
+            };
+            #[cfg(target_os = "macos")]
+            let paths = Paths {
+                current: path("current"),
+                booted: path("booted"),
+                profile: path("profile"),
             };
             let installer = Installer::new(endpoint, None);
             let converge = Converge::new(self.host, &self.log(), installer, self.state(), paths);
@@ -892,7 +821,9 @@ mod tests {
 
     // A trial that fails to record, as on a full disk: the unit converge started waits for a
     // record that never comes and activates nothing, and the process appends the switch's failed
-    // `Status`, which holds the switch until the next `Deploy`.
+    // `Status`, which holds the switch until the next `Deploy`. The switch is started through
+    // the program standing for `systemd-run`.
+    #[cfg(target_os = "linux")]
     #[tokio::test]
     async fn trial_that_fails_to_record_is_a_failed_status() {
         let (old, new) = systems();

@@ -6,8 +6,8 @@
 //! `Deploys::unbuilt` names for this builder. For each host it installs the
 //! derivation's closure unless the store holds the system already, builds the derivation rooted
 //! at an out-link in the state directory, adds the system's closure to the blob store, and appends
-//! a `Deploy`. A failed build appends a `Deploy` holding the error once the journal's forwarder
-//! has forwarded the build's log, or after [`FORWARDED`] without it, so on the log a failed
+//! a `Deploy`. A failed build appends a `Deploy` holding the error once the platform's diagnostics
+//! have forwarded the build's log, or after [`FORWARDED`] without it, so on the log a failed
 //! build's output precedes its `Deploy` unless the forwarder is that far behind.
 //! So does a derivation's closure that fails to install from the providers that were reached,
 //! and a built system the blob store fails to take, and an out-link that fails to write. Any
@@ -31,9 +31,9 @@ use protocol::{Build, Closure, Declaration, Declarations, Deploy, Deploys};
 use tokio::sync::watch;
 use tracing::{info, warn};
 
-use super::backoff::Backoff;
-use super::install::{self, Installer};
-use super::{DAEMON, daemon, folded};
+use crate::backoff::Backoff;
+use crate::install::{self, Installer};
+use crate::serve::{DAEMON, daemon, folded};
 
 /// The longest one system takes to build.
 const BUILD: Duration = Duration::from_hours(6);
@@ -62,7 +62,8 @@ pub(crate) struct Builder {
 
 impl Builder {
     /// Returns the builder `host`, keeping its out-links below `state`, adding closures to `store`,
-    /// appending to `log`, and reading from `forwarded` how far the journal's forwarder has come.
+    /// appending to `log`, and reading from `forwarded` how far the platform's diagnostics have
+    /// come.
     ///
     /// # Errors
     ///
@@ -372,8 +373,7 @@ mod tests {
         /// Instantiates a derivation named `name` whose builder runs `script`.
         async fn derivation(&self, name: &str, script: &str) -> Derivation<System> {
             let expression = format!(
-                r#"derivation {{ name = "{name}"; system = "{}-linux"; builder = "/bin/sh"; args = [ "-c" "{script}" ]; }}"#,
-                std::env::consts::ARCH
+                r#"derivation {{ name = "{name}"; system = builtins.currentSystem; builder = "/bin/sh"; args = [ "-c" "{script}" ]; }}"#
             );
             #[expect(
                 clippy::disallowed_methods,

@@ -1,8 +1,9 @@
 //! [`Switch`]: `belmont-host switch <system>`, the switch converge starts as a transient systemd
-//! unit, so it outlives the restart of the process the activation may cause.
+//! unit ([`start`]), so it outlives the restart of the process the activation may cause, and asks
+//! systemd about ([`running`]).
 //!
 //! A switch tries, then commits, and each step it takes rests on a record it read: the
-//! [`Trial`](super::trial::Trial) in the state directory. Converge starts the unit and records
+//! [`Trial`] in the state directory. Converge starts the unit and records
 //! the trial as unconfirmed, which is what a reboot during the trial leaves, and the unit
 //! activates nothing until it reads that record. It syncs every filesystem, so a reboot keeps the
 //! trial and the system's closure, and activates the system with `switch-to-configuration test`,
@@ -31,15 +32,16 @@ use std::process::Stdio;
 use std::time::Duration;
 
 use anyhow::{Context as _, Result, bail};
-use nix::{Profile, StorePath};
+use nix::{Profile, StorePath, System};
 use tokio::process::Command;
 use tracing::{info, warn};
 
-use super::trial::{self, Phase, Trial};
-use super::{CURRENT_SYSTEM, SYSTEM_PROFILE, UNIT};
+use super::{CURRENT_SYSTEM, Paths, SWITCH_UNIT, SYSTEM_PROFILE, UNIT};
+use crate::trial::{self, POLL, Phase, Trial};
 
-/// The longest converge takes to record the trial of the switch it started.
-const RECORD: Duration = Duration::from_secs(10);
+/// The longest `systemd-run` takes to start the switch, and `systemctl` to answer whether it
+/// runs.
+const START: Duration = Duration::from_secs(30);
 
 /// The longest setting the profile takes.
 const PROFILE: Duration = Duration::from_mins(2);
@@ -49,10 +51,6 @@ const ACTIVATE: Duration = Duration::from_mins(10);
 
 /// The longest the reload or start of the host process takes.
 const RESTART: Duration = Duration::from_secs(90);
-
-/// How often the switch reads the trial for its next phase, and converge asks whether the
-/// switch's unit still runs.
-pub(crate) const POLL: Duration = Duration::from_millis(500);
 
 /// The switch to one system.
 #[derive(Debug, clap::Args)]
@@ -86,8 +84,7 @@ impl Switch {
             .context("expected $STATE_DIRECTORY, the host process's, found none")?;
         let running = fs_err::read_link(&self.current)?;
         let system = &self.system;
-        let trial = self
-            .unconfirmed(&state)
+        let trial = trial::unconfirmed(&state, &self.system)
             .await
             .context("expected the trial converge records, found none: nothing was activated")?;
         info!(%system, running = %running.display(), "trying");
@@ -130,26 +127,6 @@ impl Switch {
         Err(error)
     }
 
-    /// Returns the unconfirmed trial of this system once `state` records it, within [`RECORD`].
-    /// Whatever an earlier switch left there, converge replaces.
-    async fn unconfirmed(&self, state: &Path) -> Result<Trial> {
-        let recorded = async {
-            loop {
-                let found = trial::recorded(state).ok().flatten();
-                let unconfirmed = |trial: &Trial| {
-                    *trial.system.store_path() == self.system && trial.phase == Phase::Unconfirmed
-                };
-                if let Some(trial) = found.filter(unconfirmed) {
-                    return trial;
-                }
-                tokio::time::sleep(POLL).await;
-            }
-        };
-        tokio::time::timeout(RECORD, recorded)
-            .await
-            .with_context(|| format!("no trial of {} within {RECORD:?}", self.system))
-    }
-
     /// Activates the system, reloads the host process, and waits for `trial`'s confirmation.
     async fn try_system(&self, state: &Path, trial: &Trial) -> Result<()> {
         activate(&PathBuf::from(&self.system), "test").await?;
@@ -186,6 +163,63 @@ impl Switch {
             .with_context(|| format!("setting the profile to {system} outlasted {PROFILE:?}"))?
             .with_context(|| format!("setting the profile to {system}"))
     }
+}
+
+/// Starts `belmont-host switch <system>` as the transient unit with `paths.systemd_run`, as
+/// `nixos-rebuild` starts `switch-to-configuration`, with this unit's `PATH` and `state` as its
+/// state directory. systemd holds one unit of the name, so a switch under way refuses the next.
+///
+/// # Errors
+///
+/// `systemd-run` failing, and outlasting [`START`].
+pub(crate) async fn start(paths: &Paths, state: &Path, system: &System) -> Result<()> {
+    let program = std::env::current_exe().context("locating this program")?;
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the host binary alone speaks to systemd, and the switch is a transient unit"
+    )]
+    let mut command = Command::new(&paths.systemd_run);
+    command
+        .arg(format!("--unit={SWITCH_UNIT}"))
+        .args(["--collect", "--no-ask-password", "--quiet"])
+        .arg("--service-type=exec")
+        .args(["-E", "PATH", "-E", "LOCALE_ARCHIVE", "-E", "NIXOS_NO_CHECK"])
+        .arg("-E")
+        .arg(format!("STATE_DIRECTORY={}", state.display()))
+        .arg(program)
+        .arg("switch")
+        .arg(PathBuf::from(system.store_path()))
+        .stdin(Stdio::null())
+        .kill_on_drop(true);
+    info!(%system, "starting the switch");
+    let status = tokio::time::timeout(START, command.status())
+        .await
+        .context("systemd-run outlasted its bound")??;
+    if !status.success() {
+        bail!("systemd-run starting the switch to {system} exited with {status}");
+    }
+    Ok(())
+}
+
+/// Returns whether the switch's transient unit runs, as `paths.systemctl` answers.
+///
+/// # Errors
+///
+/// `systemctl` failing to run, and outlasting [`START`].
+pub(crate) async fn running(paths: &Paths, _state: &Path) -> Result<bool> {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the host binary alone speaks to systemd, and asks it whether the switch runs"
+    )]
+    let mut command = Command::new(&paths.systemctl);
+    command
+        .args(["is-active", "--quiet", SWITCH_UNIT])
+        .stdin(Stdio::null())
+        .kill_on_drop(true);
+    let status = tokio::time::timeout(START, command.status())
+        .await
+        .context("systemctl outlasted its bound")??;
+    Ok(status.success())
 }
 
 /// Returns once `trial`, as it was recorded unconfirmed, is confirmed: recorded as confirmed, or

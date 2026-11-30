@@ -1,23 +1,30 @@
 //! [`Trial`]: the record of a switch under way, in the state directory, where a reboot keeps it.
 //!
-//! Converge records the trial once it has started the switch's unit, the unit acts on what it
-//! reads there, and the host's process settles it. The switch's unit runs the belmont that was
-//! running and the process that confirms may run the target's, so the trial is a format two
-//! belmonts read: each reads its own version and the one before, and settles a trial the way
-//! its version is settled ([`Trial::previous`]). Converge records it at the version the target's
-//! belmont reads.
+//! Converge records the trial once it has started the switch, the switch acts on what it reads
+//! there, and the host's process settles it. The switch runs the belmont that was running and
+//! the process that confirms may run the target's, so the trial is a format two belmonts read:
+//! each reads its own version and the one before, and settles a trial the way its version is
+//! settled ([`Trial::previous`]). Converge records it at the version the target's belmont reads.
 
 use std::io::Write as _;
 use std::path::Path;
+use std::time::Duration;
 
-use anyhow::Result;
+use anyhow::{Context as _, Result};
 use identity::Format;
-use nix::System;
+use nix::{StorePath, System};
 use protocol::Status;
 use serde::{Deserialize, Serialize};
 
 /// The file in the state directory that holds the trial.
 const FILE: &str = "trial";
+
+/// The longest converge takes to record the trial of the switch it started.
+const RECORD: Duration = Duration::from_secs(10);
+
+/// How often a switch reads the trial for its next phase, and converge asks whether the switch
+/// still runs.
+pub(crate) const POLL: Duration = Duration::from_millis(500);
 
 /// The failure of a trial that was confirmed, and whose host then runs another system.
 const UNCOMMITTED: &str = "the system was confirmed, and the switch did not commit it";
@@ -167,6 +174,31 @@ pub(crate) fn recorded(state: &Path) -> Result<Option<Trial>> {
     Ok(bytes.as_deref().map(Trial::decode).transpose()?)
 }
 
+/// Returns the unconfirmed trial of `system` once `state` records it, within [`RECORD`]: the
+/// record converge writes once it has started the switch. Whatever an earlier switch left there,
+/// converge replaces.
+///
+/// # Errors
+///
+/// No such trial within [`RECORD`].
+pub(crate) async fn unconfirmed(state: &Path, system: &StorePath) -> Result<Trial> {
+    let waited = async {
+        loop {
+            let found = recorded(state).ok().flatten();
+            let unconfirmed = |trial: &Trial| {
+                trial.system.store_path() == system && trial.phase == Phase::Unconfirmed
+            };
+            if let Some(trial) = found.filter(unconfirmed) {
+                return trial;
+            }
+            tokio::time::sleep(POLL).await;
+        }
+    };
+    tokio::time::timeout(RECORD, waited)
+        .await
+        .with_context(|| format!("no trial of {system} within {RECORD:?}"))
+}
+
 /// Writes `trial` as the trial `state` records, at the version it is recorded at, and syncs it,
 /// so a reboot keeps it.
 ///
@@ -196,8 +228,6 @@ pub(crate) fn remove(state: &Path) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use nix::StorePath;
-
     use super::*;
 
     /// A system's toplevel.

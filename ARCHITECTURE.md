@@ -479,7 +479,7 @@ pub struct Record<T> {
 | `Declaration` | `declaration` | a `belmont` process the cluster's key signed | `topology` (the hosts, the roles and the writers of other topics), and by each host's id its `Build`: `derivation` (its `.drv` and the system it builds), `closure`, `builder` (its id) |
 | `Deploy` | `deploy` | the builders | `host`, `declaration`, `result`: the system's `closure`, or the error |
 | `Status` | `status` | every host | `system`, `result`, `belmont` |
-| `Diagnostic` | `diagnostic` | every host | a journal entry: its unit, priority, time and message |
+| `Diagnostic` | `diagnostic` | every NixOS host | a journal entry: its unit, priority, time and message |
 | `Provision` | `provision` | a `belmont` process the cluster's key signed | `resource` (account, kind, name), `action`, `outcome`: none while the provider is asked, then done with its id, refused, or unknown |
 
 - A topic beyond these five is written by the hosts the newest `Declaration` states for it.
@@ -587,18 +587,20 @@ pub struct Record<T> {
 
 ## The host process
 
-- `belmont-host` is each NixOS host's one process. `belmont-host serve` reads its
-  configuration from `--config`, the paths it shares with the host's modules from `--secrets`
-  and `--sessions`, and its credential from systemd, binds the host's endpoint,
+- `belmont-host` is each host's one process, on NixOS and on macOS. `belmont-host serve` reads
+  its configuration from `--config`, the paths it shares with the host's modules from
+  `--secrets` and `--sessions`, and its credential and state directory from the platform, binds
+  the host's endpoint,
   serves its protocols on one `iroh::protocol::Router`, and runs its tasks in one set. Each is
   an iroh `ProtocolHandler`, a future, or both; belmont adds no trait of its own.
-- Every host serves admission and exec, converges, and forwards its journal. A host serves the
-  log and the blob store, and runs a builder, when its configuration gives it that role.
+- Every host serves admission and exec, converges, and on NixOS forwards its journal. A host
+  serves the log and the blob store, and runs a builder, when its configuration gives it that
+  role, on either platform.
 - Converge is level-triggered and pure in its decision. A host's target is the system the
   newest `Declaration` names for it. When the host has committed another system, a successful
   `Deploy` for that host and declaration exists, and the log holds no failed `Status` for the
-  target newer than that `Deploy`, it installs the closure and starts the switch as a transient
-  systemd unit. An installation ends once the newest `Declaration` names its system for no
+  target newer than that `Deploy`, it installs the closure and starts the switch: a transient
+  systemd unit on NixOS, a process of its own process group on macOS. An installation ends once the newest `Declaration` names its system for no
   host, and a switch's reload ends the reconcile, the wait or the backoff under way.
 - A switch tries, then commits, and each step rests on a record it read: the trial in the state
   directory, where a reboot keeps it, whose phase is unconfirmed, confirmed or failed. The
@@ -649,19 +651,26 @@ pub struct Record<T> {
   process exits when a task fails, and systemd restarts it, without a limit and without a reboot:
   the check runs once a boot, so the reboot is for a boot that fails. The unit's open-file limit is
   systemd's hard limit, which a blob store installing a closure of thousands of paths needs.
-- `belmont-host` is built for Linux and macOS. The platform is a module selected by `cfg`,
-  `linux` or `darwin`, which gives the modules both platforms share the same items, as `std`'s
-  `sys` does. On macOS the process runs under launchd, which has no state directory, credentials
-  or readiness: the process creates `/var/lib/belmont` readable by root alone, reads its
-  credential from `/etc/belmont/credential` once root owns it and reads it alone, and holds its
-  opened secrets on a RAM disk that `hdiutil` attaches, as agenix and sops-nix do, since macOS's
-  `/run` is on disk. A switch on macOS is `darwin-rebuild switch`'s: `nix-env --set` on the
-  system profile, then the system's `activate`, with no trial; a failed activation sets the
-  profile back, activates the system that was running and fails. It runs as a process of its own
-  process group, which outlives the reload of the host's launchd daemon, holds a lock in the state
-  directory while it runs, and then signals the host process with `launchctl kill SIGHUP`, or
-  starts it with `launchctl kickstart`. On macOS the binary runs the switch alone; `serve` is
-  Linux's.
+- `belmont-host` is built for Linux and macOS. `serve`, converge, the trial, the builder, the
+  blob store's tags and the secrets are one code path. The platform is a module selected by
+  `cfg`, `linux` or `darwin`, which gives that path the same items, as `std`'s `sys` does: the
+  credential, the state directory, the directory in memory secrets open into, the subscriber,
+  readiness, diagnostics, the links converge reads, and the switch with its `start` and
+  `running`. On macOS the process runs under launchd, which has no state directory, credentials
+  or readiness: the process creates `/var/lib/belmont` with mode 0711 when it is missing, reads
+  its credential from `/etc/belmont/credential` once root owns it and reads it alone, logs to
+  stderr, forwards no diagnostics, and holds its opened secrets on a RAM disk that `hdiutil`
+  attaches, as agenix and sops-nix do, since macOS's `/run` is on disk. It reads the system it
+  runs from `/run/current-system`, and the system it booted from the system profile, which
+  nix-darwin's boot activates. A switch on macOS is `darwin-rebuild switch`'s: once it reads the
+  trial converge recorded, `nix-env --set` on the system profile, then the system's `activate`,
+  with no trial activation; it removes the trial when both succeed, and otherwise records the
+  failure in place of the trial, sets the profile back and activates the system that was
+  running, so the host appends the failed `Status` as on NixOS. It runs as a process of its own
+  process group, which outlives the reload of the host's launchd daemon, holds a lock in the
+  state directory while it runs, which converge's start waits for and its wait reads, and then
+  signals the host process with `launchctl kill SIGHUP`, or starts it with `launchctl
+  kickstart`.
 - A host stores what it derives. Each path its process writes, or has written for it, is a
   function of the log, of the host's closure or of what the host runs, but for two:
 
