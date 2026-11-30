@@ -27,12 +27,12 @@ use crate::tasks::{blobs, builder, converge};
 ///
 /// The process reads its credential and its state directory from systemd, binds the host's
 /// endpoint on the relay its credential holds, or n0's, with its [`Admission`] as the hook,
-/// serves admission, exec, whose sshd reads the files it writes below `ssh` in the state directory,
-/// and the log and the blob store when its roles name them, on one router, opens its secrets below the link `secrets`, and
-/// tells its service manager it is ready. It then folds the `declaration`, `deploy` and `status`
-/// topics ([`fold`]), hands the declaration fold to its admission, and runs the journal's
-/// forwarder and converge, on a host with a blob store the task that keeps its tags, and on a
-/// builder the builder, each a task of one set.
+/// serves on one router admission, exec, whose sshd reads the files it writes below `ssh` in the
+/// state directory, and the log and the blob store when its roles name them, opens its secrets
+/// below the link `secrets`, and tells its service manager it is ready. It then folds the
+/// `declaration`, `deploy` and `status` topics ([`fold`]), hands the declaration fold to its
+/// admission, and runs the journal's forwarder and converge, on a host with a blob store the task
+/// that keeps its tags, and on a builder the builder, each a task of one set.
 pub(crate) async fn serve(config: &Path, secrets: &Path) -> Result<()> {
     let process: Process = fs_err::read_to_string(config)?.parse().with_context(|| {
         format!(

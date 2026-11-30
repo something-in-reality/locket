@@ -19,8 +19,8 @@ const ROOT: &str = "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d
 /// The fixture's secrets and their plaintexts.
 const SECRETS: [(&str, &[u8]); 2] = [
     (
-        "hosts/nixos/tuning/home/.config/token.secret",
-        b"a token for every host\n",
+        "hosts/nixos/dev-3/home/.config/token.secret",
+        b"a token of dev-3\n",
     ),
     (
         "users/dyl/home/.config/git/credentials.secret",
@@ -319,13 +319,13 @@ fn cases() -> Vec<Case> {
             Box::new(|dir| {
                 // Version 1, then a length past the bytes that follow it.
                 fs::write(
-                    dir.join("hosts/nixos/tuning/home/.config/token.secret"),
+                    dir.join("hosts/nixos/dev-3/home/.config/token.secret"),
                     b"\x00plaintext",
                 )
                 .expect("the secret");
             }),
             |error| matches!(error, Error::Sealed { .. }),
-            "hosts/nixos/tuning/home/.config/token.secret: expected sealed bytes",
+            "hosts/nixos/dev-3/home/.config/token.secret: expected sealed bytes",
         ),
         edited(
             "a role naming an undeclared host",
@@ -359,8 +359,7 @@ fn cases() -> Vec<Case> {
                 fs::write(dir.join("hosts/darwin/dev-3/console.nix"), "{ }\n").expect("a fragment");
             }),
             declared,
-            "expected the directory of the nixos host `dev-3` at hosts/nixos/dev-3, found \
-             hosts/darwin/dev-3, which applies by position",
+            "found `hosts/darwin/dev-3`, and the darwin hosts declared are `laptop`",
         ),
         edited(
             "a darwin host without nix-darwin",
@@ -461,7 +460,7 @@ fn rekeyed_secret_opens_at_its_host_and_associated_data_alone() {
     let declaration = open(&fixture()).expect("the fixture");
     let cluster = known_root().child(&name("dev"));
     let rekeyed = rekeyed(&declaration);
-    assert_eq!(rekeyed.len(), 4, "{rekeyed:?}");
+    assert_eq!(rekeyed.len(), 3, "{rekeyed:?}");
     for (host, secret, plaintext) in &rekeyed {
         let [source, destination] = &secret.associated_data;
         let associated_data = [source.as_bytes(), destination.as_bytes()];
@@ -546,7 +545,7 @@ fn hosts_resolve_their_roles_users_and_files() {
         Content::Source("hosts/default/ssh/home/.ssh/config".into())
     );
     assert!(matches!(
-        content(server, "/home/dyl/.config/token"),
+        content(dev, "/home/dyl/.config/token"),
         Content::Secret(_)
     ));
     assert!(matches!(
@@ -556,9 +555,9 @@ fn hosts_resolve_their_roles_users_and_files() {
 }
 
 // A darwin host is no host of the cluster: the topology does not name it, and it holds no
-// credential. It holds what its imports compose: `hosts/default`, `hosts/darwin` less each host's
-// directory, `hosts/darwin/laptop`, its bundles, a bundle as a NixOS host listing it holds, and
-// its users, with its files below `/Users` and in macOS's groups.
+// credential. It holds what its imports compose: `hosts/default`, `hosts/darwin`'s files,
+// `hosts/darwin/laptop`, its bundles, a bundle as a NixOS host listing it holds, and its users,
+// with its files below `/Users` and in macOS's groups.
 #[test]
 fn darwin_host_is_no_host_of_the_cluster() {
     let declaration = open(&fixture()).expect("the fixture");
@@ -586,7 +585,7 @@ fn darwin_host_is_no_host_of_the_cluster() {
             "hosts/default/time.nix",
             "hosts/nixos/firewall.nix",
             "hosts/nixos/openssh.nix",
-            "hosts/nixos/tuning",
+            "hosts/nixos/tuning.nix",
             "hosts/nixos/dev-3/console.nix",
             "modules/shell/tmux.nix",
             "modules/shell/zsh",
@@ -679,7 +678,7 @@ fn darwin_host_refuses_two_sources_for_a_secrets_destination() {
     let dir = fixture_copy();
     fs::copy(
         dir.path()
-            .join("hosts/nixos/tuning/home/.config/token.secret"),
+            .join("hosts/nixos/dev-3/home/.config/token.secret"),
         dir.path()
             .join("hosts/darwin/laptop/home/.hushlogin.secret"),
     )

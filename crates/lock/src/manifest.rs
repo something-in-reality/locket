@@ -290,14 +290,12 @@ impl Manifest {
             .map(|host| (host.as_str(), Class::from(document.platform(host))))
             .collect();
         tree::layout(&self.directory, &classes)?;
-        let names = classes.keys().copied().collect();
         let mut imports = Imports::default();
         for (host, declared) in &document.hosts {
             imports
                 .walk(
                     &self.directory,
                     declared.imports(host, classes[host.as_str()]),
-                    &names,
                 )
                 .map_err(|error| Error::declared(format!("host `{host}`: {error}")))?;
         }

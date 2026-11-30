@@ -179,14 +179,16 @@ users      = ["dyl"]
   holds each host as one `lock::Host`, whose `lock::Class` is the one place the classes differ:
   how the system is composed and activated, where a user's home is, and the group that owns a
   managed file.
-- A host imports, in this order: `hosts/default`, `hosts/<class>` less each directory named for
-  a declared host, `hosts/<class>/<name>`, each bundle its `modules` lists, a directory of
-  `modules/`, and each user its `users` lists, a directory of `users/`. The directories of
-  `hosts/` apply by position, and one that is absent applies nothing; a bundle or a user without
-  its directory is refused, as is a bundle's name holding `/`. `hosts/` holds the directories
-  `default`, `darwin` and `nixos` alone; a directory named for a declared host sits below its own
-  class alone, since below `hosts/default` or another class it would apply by position; and
-  `modules/` holds directories alone. `lock` refuses each before it walks the tree.
+- A host imports, in this order: `hosts/default`, the files of `hosts/<class>`,
+  `hosts/<class>/<name>`, each bundle its `modules` lists, a directory of `modules/`, and each
+  user its `users` lists, a directory of `users/`. The directories of `hosts/` apply by position,
+  and one that is absent applies nothing; a bundle or a user without its directory is refused, as
+  is a bundle's name holding `/`. Below `hosts/`, the directories are `default`, `darwin` and
+  `nixos`; below `hosts/<class>/`, each directory is a declared host's of that class, and what
+  applies to every host of the class is a file there; `hosts/default/` takes files and
+  directories of any name. `lock` refuses any other directory, by path, naming the hosts declared,
+  before it walks the tree; a plain file directly below `hosts/` or `modules/`, a `.DS_Store` or a
+  `README.md`, imports nothing.
 - An import is a set of modules: each fragment at its top, and each subdirectory, which is one
   module, imported as itself, when its only fragment is `default.nix`, and else a set of its own.
   A module states the packages it installs. A `home/` directory at any depth of an import holds
@@ -276,11 +278,18 @@ users      = ["dyl"]
   and refuses a declaration that fails to parse, names a host that fails to evaluate, or names
   another host for the log than `cluster.lock` pins. It prints the plan, one line for each
   host: unchanged, changes, new, or removed, against the newest `Declaration` the log holds, or
-  against nothing, saying so, when the log does not answer, and on a Mac a line for its darwin
-  host against the system the Mac runs; then a line for each provider
-  resource that is not unchanged, as "Providers" states. `--dry-run` stops there.
-- On a Mac, `apply` then makes the Mac its darwin host, as "A darwin host on its Mac" states,
-  and prints its line: running, or failed with the error.
+  against nothing, saying so, when the log does not answer; each guest of the Mac whose disk is
+  absent as new, a guest the Mac creates; and on a Mac a line for its darwin host against the
+  system the Mac runs; then a line for each provider resource that is not unchanged, as
+  "Providers" states. `--dry-run` stops there, having changed nothing.
+- `apply` then asks every question before it changes anything: whether the Mac is the one darwin
+  host its name does not name, and the provider questions "Providers" states. A declined question
+  ends the run with nothing changed.
+- On a Mac, `apply` then makes the Mac its darwin host, as "A darwin host on its Mac" states, and
+  prints its line: running, or failed with the error, which ends the run with nothing appended;
+  then it brings up each guest whose disk is absent. When the log did not answer the plan, as on
+  a first run, whose log lives in a guest yet to exist, `apply` reads it again now, and the
+  providers wait for the next `apply` to plan them.
 - When the log's host or every object host is unreachable, `apply` stops with an error and
   appends nothing. Otherwise it appends a `Declaration`, changed or not, and the newest
   supersedes the ones before it. The append names the `Declaration` the plan was computed
@@ -343,7 +352,7 @@ users      = ["dyl"]
 - A darwin host's users are accounts the Mac has, and the composition states each one's home.
   nix-darwin's `system.stateVersion` is infra's to state, in a `darwin` module. A darwin system
   carries the belmont that evaluated it, which applies the next one.
-- Both classes set `nixpkgs.flake.source` to the nixpkgs pin, as `lib.nixosSystem` and
+- Both classes set `nixpkgs.flake.source` to the locked nixpkgs, as `lib.nixosSystem` and
   nix-darwin's flake do, so the registry and `NIX_PATH` name it.
 - `services.belmont` is the NixOS host's process, and importing its module runs it as a systemd
   unit. A darwin system runs its guests under `services.belmont.guests` and no process.
@@ -391,14 +400,18 @@ users      = ["dyl"]
 
 - A darwin host is the Mac the first label of its host name names, which its system sets
   (`networking.hostName`). `belmont build <host>` on a Mac makes it that host, whatever its name;
-  `belmont apply` on a Mac whose name names no host takes it to be the one darwin host declared,
-  so the first activation needs no other step; from then on `belmont apply` on the Mac finds its
-  host by name. On any other machine no darwin host is found, and `apply` changes no Mac:
+  `belmont apply` on a Mac whose name names no host, while one darwin host is declared, asks at
+  the terminal whether the Mac is that host, naming both, and goes on only on yes; without a
+  terminal it refuses, naming `belmont build <host>`. A Mac whose name names its host is never
+  asked, and from its first activation `belmont apply` on the Mac finds its host by name. On any other machine no darwin host is found, and `apply` changes no Mac:
   changing the Mac from a NixOS host is not built.
 - Both take one path, `darwin::switch`. It first writes the host's secrets: each is the user's
   `belmont` runs as, opened with the host's seed, which the root seed derives, and written
   through a temporary file beside its destination with mode 0600. A secret of another user is
-  refused before any is written. Then, when the system's derivation names another system than
+  refused before any is written. The destinations written are listed, one per line, in the
+  user's `~/Library/Application Support/belmont/<cluster>/secrets`; each one that list holds and
+  the declaration no longer names is removed before the rest is written, and a file the list does
+  not hold is never removed. Then, when the system's derivation names another system than
   `/run/current-system`, it builds the system with the local nix daemon, rooted at an out-link
   while it activates, and runs, through `sudo -H`, what `darwin-rebuild switch` runs:
   `nix-env --profile /nix/var/nix/profiles/system --set <system>`, then `<system>/activate`.
@@ -407,11 +420,11 @@ users      = ["dyl"]
 - The Mac's system holds its users with their homes, its home files through hjem's launchd
   agent, belmont, and a launchd daemon for each guest. `belmont build <guest>` on the Mac writes a
   guest's disk, and launchd starts the guest once it is there.
-- `belmont apply` on the Mac brings up each guest whose disk is absent before it plans
-  (`bootstrap::guests`): it switches the Mac, which creates the guests' directories and daemons;
-  builds each guest's image and writes it as the guest's disk, as `belmont build <guest>` does;
-  and waits until each guest answers on exec's protocol. A disk present skips all of it, and a
-  dry run takes none of it.
+- `belmont apply` on the Mac brings up each guest whose disk is absent once the plan is printed,
+  its questions answered and the Mac switched, which creates the guests' directories and daemons
+  (`bootstrap::guests`): it builds each guest's image and writes it as the guest's disk, as
+  `belmont build <guest>` does, and waits until each guest answers on exec's protocol. A disk
+  present skips all of it, and a dry run takes none of it.
 - When nix on the Mac builds nothing for the guests' platform (`nix::Config`: its `system`,
   `extra-platforms` and the machines of `builders`), the images build on a Linux builder
   (`linux_builder`): nixpkgs' `darwin.linux-builder` of the cluster's nixpkgs, 6 GiB and 6 cores,
