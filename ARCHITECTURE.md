@@ -583,17 +583,9 @@ pub struct Record<T> {
   its system and the outcome of them all, which `belmont` and `belmont apply` report.
   A host's `Deploy` from the newest declaration is the one that counts, so a builder that
   finishes an older one late changes nothing.
-- A cluster moves across a change of format by Kubernetes' version skew rule. A belmont reads
-  each record and persisted format at its own version and the one before: a format whose
-  encoding changes keeps the type of the version before beside its own, in the format's module,
-  with the conversions between the two and a golden test for each. Each host's `Status` reports
-  the belmont it runs, as a kubelet reports its version. While the newest `Status` of any host
-  the declaration names reports an older belmont, or none, `belmont apply` appends the
-  `Declaration` at the version before, which every host reads; once every host reports this
-  belmont it appends its own version. A change of format therefore reaches the log one `apply`
-  after the cluster has moved to the belmont that brings it. A fold logs and skips a record of
-  any other version, so a host that missed two versions reads no newer `Declaration`, and is
-  re-imaged.
+- A belmont reads each record and persisted format at its own version, and a fold logs and
+  skips a record of any other. Each host's `Status` reports the belmont it runs, as a kubelet
+  reports its version.
 - A switch is started by the belmont that was running and confirmed by the belmont its target
   carries, so the trial the two share is a format of its own, at version 1. A change of what a
   persisted value means changes its version as a change of its bytes does.
@@ -1076,8 +1068,8 @@ tests/cluster/       the cluster test's infra directory and its hosts' configura
   of one name are told apart by their paths: `lock::Declaration` is an opened directory, and
   `protocol::Declaration` the record naming a published one.
 - **Formats.** TOML for configuration. Postcard on the wire and at rest. JSON only where nix
-  speaks it. Every persisted value is a `Format`, which states its version, reads it and the
-  one before, and refuses every other by number.
+  speaks it. Every persisted value is a `Format`, which states its version, reads it, and
+  refuses every other by number.
 - **Errors.** One `thiserror` enum per library crate: what was found, what was expected. An
   error a record carries is its message, as text.
 - **Lints.** `clippy::all` is denied; `unsafe_code` is forbidden.
@@ -1130,8 +1122,8 @@ tests/cluster/       the cluster test's infra directory and its hosts' configura
     Against this machine's nix daemon, the switch's `removed_trial_commits_nothing`,
     `switch_killed_before_its_commit_leaves_the_confirmed_trial` and
     `switch_without_its_trial_activates_nothing`.
-  - *A belmont reads its version and the one before.* The golden test of each format's
-    versions, the trial's among them (`trial_is_the_known_answer`,
+  - *A belmont reads its own version of a format.* The golden test of each format, the
+    trial's among them (`trial_is_the_known_answer`,
     `trial_of_another_version_is_refused`).
   - *Derived, not stored.* The builder's
     `out_links_are_those_of_the_hosts_the_newest_declaration_assigns`, and the cluster test's
