@@ -2375,6 +2375,7 @@ dependencies = [
  "hyper-util",
  "log 0.4.35",
  "rustls",
+ "rustls-native-certs",
  "tokio",
  "tokio-rustls",
  "tower-service",
