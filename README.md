@@ -43,11 +43,13 @@ belmont exec dev                    # a shell on the guest, over iroh
 
 The first `apply` takes each step whose result is absent, and a later one takes none. It prints
 the whole plan first, then asks every question, and only then changes the machine, so a declined
-question or `--dry-run` has changed nothing:
+question or `--dry-run` has changed no host or account; a dry run's last line names the files it
+wrote beside `cluster.toml` (`flake.nix`, `flake.lock`, `cluster.lock`), as `nix build` writes a
+lock:
 
 - **The seed.** With no seed at its path and no `cluster.lock`, it creates the root seed there
-  and says so. With a `cluster.lock` and no seed it refuses: the cluster is under another
-  seed.
+  and says so; a dry run creates none and names `belmont seed new`. With a `cluster.lock` and no
+  seed it refuses: the cluster is under another seed.
 - **The plan.** It writes `flake.nix` and `flake.lock` beside `cluster.toml`, the cluster's
   inputs as nix locks them, and `cluster.lock`: the cluster's id, the log's host, the relay, and
   each host's state version.
@@ -226,10 +228,12 @@ A Google Workspace domain's `default.toml` names the administrator its service a
 and its other files are its users and groups. belmont remembers nothing of them: each `apply`
 reads what each account holds and prints, per account, what is new, what changes with the fields
 that differ, and what is undeclared with what it holds, then one closing line. It creates and
-changes what is declared, and leaves an undeclared resource alone unless you agree to that one,
-asked by name at a terminal, or named with `--delete <resource>` as the plan prints it. A
-repository is archived, never deleted; deleting a Workspace user deletes its mailbox, and the
-question says so. The services and the machines are two sections of one `apply`: the services
+changes what is declared. It asks by name, at a terminal, before it removes an undeclared
+resource, replaces one, or makes a change that destroys or discloses something, as a
+repository's visibility; `--delete <resource>`, as the plan prints it, agrees without a
+terminal, and what is not agreed to is left as it is. A Workspace user's alias or a group's member
+that is not declared is undeclared like any other resource. A repository is archived, never
+deleted; deleting a Workspace user deletes its mailbox, and the question says so. The services and the machines are two sections of one `apply`: the services
 need only the root seed and `services/`, so they are planned with no cluster declared (the
 machines section then says so and is empty), with a log that
 does not answer, and on a Mac whose guest does not yet exist; a failure of either is reported and

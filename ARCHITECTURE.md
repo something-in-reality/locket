@@ -207,12 +207,16 @@ OpenTofu names it: `cloudflare`, `github`, `resend`, and `google-workspace` (Ope
 belmont keeps no record of them. `apply`'s services section, which needs the root seed and
 `services/` alone, reads what each account holds and compares it with what is declared, each
 resource identified by its kind and name: declared and agreeing, nothing; differing, an update,
-or a replacement asked by name for a field only a new object takes; declared and not held, a
-creation; held and not declared, listed as undeclared and left alone unless the owner agrees to
-that one resource at the terminal or with `--delete <resource>`. A repository is archived, never
-deleted. The changes run in one order, through one trait, `Provider` (`read`, `create`,
-`update`, `delete`); each kind states its rules once, as a `kind::Info`. A failed or interrupted
-run is recovered by planning again. The machines and services sections of `apply` are
+each field shown as held and declared; declared and not held, a creation; held and not
+declared, listed as undeclared. A removal, a replacement (a field only a new object takes) and a
+change that destroys or discloses something (a repository's visibility) are asked by name, at
+the terminal or with `--delete <resource>`, and otherwise left as held. An element of a set, a
+Workspace alias or group member, is a resource of its own, so one held and not declared is
+undeclared like any other. A name two held objects share is failed and both are left alone. A
+repository is archived, never deleted. The changes run account by account, in one order,
+through one trait, `Provider` (`read`, `create`, `update`, `delete`); each kind states its rules
+once, as a `kind::Info`. A failure stops its own account; a failed or interrupted run is
+recovered by planning again. The machines and services sections of `apply` are
 independent: either may fail and the other runs. Google Workspace's calls act as a user by
 domain-wide delegation: each token is a JWT bearer grant whose subject is the administrator or,
 for a user's send-as addresses, the user.

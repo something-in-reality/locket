@@ -15,10 +15,12 @@
 //! [`Accounts::plan`] reads what each account holds and decides, as [`Plan::new`], each
 //! resource's [`Change`]: declared and agreeing, nothing; differing, an update or, for a field
 //! only a new object takes, a replacement; declared and not held, a creation; held, not declared
-//! and of a kind the provider creates on request, undeclared and left alone. A resource is
-//! identified by its kind and name, so planning again after a failed or interrupted pass finds
-//! what the pass made. The plan's [`Question`]s, each of one resource, are answered before
-//! [`Accounts::pass`] makes the changes as steps in one order, stopping at the first that fails.
+//! and of a kind the provider creates on request, undeclared and left alone; a name two held
+//! objects share, failed. A resource is identified by its kind and name, so planning again after
+//! a failed or interrupted pass finds what the pass made. The plan's [`Question`]s, each of one
+//! resource, ask before a removal, a replacement and a change that destroys or discloses
+//! something; [`Accounts::pass`] then makes each account's changes as steps in one order, an
+//! account stopping at its first change that fails.
 //!
 //! # Examples
 //!
@@ -52,7 +54,7 @@
 //!     lines,
 //!     ["github/012-dev/repository/website new", "github/012-dev/repository/old undeclared"]
 //! );
-//! assert!(matches!(plan.entries()[0].change, Change::Create));
+//! assert!(matches!(plan.entries()[0].change, Change::Create(_)));
 //! let questions: Vec<String> = plan.questions().map(|question| question.to_string()).collect();
 //! assert_eq!(questions, ["archive github/012-dev/repository/old"]);
 //! # Ok::<(), Box<dyn std::error::Error>>(())

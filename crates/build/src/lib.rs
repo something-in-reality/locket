@@ -62,5 +62,5 @@ pub use builder::{boots_own_image, builder};
 pub use cluster::Cluster;
 pub use configuration::disk;
 pub use error::{Error, Result};
-pub use flake::{InputName, Update};
+pub use flake::{FLAKE, FLAKE_LOCK, InputName, Update};
 pub use image::Image;

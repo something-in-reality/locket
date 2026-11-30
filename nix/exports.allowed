@@ -42,7 +42,6 @@ protocol::admission::Admission::is_signed
 provision::Declaration::resources
 provision::Held
 provision::Plan::new
-provision::Listed
 provision::Listed.id
 provision::Listed.kind
 provision::Listed.fields

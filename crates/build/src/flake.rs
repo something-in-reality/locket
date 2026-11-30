@@ -17,10 +17,10 @@ use nix::{Expression, FileSystemObject, FlakeRef, LockFile};
 use crate::error::{Error, Result};
 
 /// The file the cluster's inputs are derived into, beside `cluster.toml`.
-const FLAKE: &str = "flake.nix";
+pub const FLAKE: &str = "flake.nix";
 
 /// The file nix locks the cluster's inputs into, beside `flake.nix`.
-const FLAKE_LOCK: &str = "flake.lock";
+pub const FLAKE_LOCK: &str = "flake.lock";
 
 /// The line `flake.nix` opens with.
 const HEADER: &str = "# Written by `belmont` from cluster.toml and the inputs its modules state.\n";
