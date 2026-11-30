@@ -31,8 +31,6 @@ protocol::process::RelativePath::as_str
 protocol::Folds::failure
 protocol::Roles::new
 protocol::admission::Admission::is_signed
-# The belmont a host reports, which protocol's golden test writes at a fixed version.
-protocol::Status.belmont
 
 # A provider's listing and the fold's query, which provision's integration test builds and
 # reads as a provider and a reader of the `provision` topic would.
