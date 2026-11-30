@@ -207,7 +207,8 @@ another relay afterwards is refused.
 ## Providers
 
 `belmont apply` also holds resources at outside services to the declaration: Google Compute
-Engine, Cloudflare, GitHub and Resend. Each provider is a directory beside `cluster.toml`:
+Engine, Cloudflare, GitHub and Resend. Each provider is a directory of `providers/` at the root
+of the infra directory, which every cluster shares; `clusters/<cluster>/providers/` is refused:
 
 ```
 providers/<provider>/token.secret            the provider's token, sealed by `belmont secret`

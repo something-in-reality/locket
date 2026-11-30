@@ -192,10 +192,11 @@ holding the root seed knows each host's key by its name. A darwin host serves no
 ### Providers
 
 A provider is a service whose API holds resources for the cluster, named as OpenTofu names it:
-`google`, `cloudflare`, `github`, `resend`. `clusters/<cluster>/providers/<provider>/` holds its
-sealed `token.secret` and one directory per account: `default.toml` for the account's own
-settings, and one `<name>.toml` per thing in it. A host's `instance` table declares its Compute
-Engine instance. Only `belmont apply` opens a token; no host holds one.
+`google`, `cloudflare`, `github`, `resend`. `providers/<provider>/`, at the infra directory's root
+and shared by every cluster, holds its sealed `token.secret` and one directory per account:
+`default.toml` for the account's own settings, and one `<name>.toml` per thing in it. A host's
+`instance` table declares its Compute Engine instance. Only `belmont apply` opens a token; no
+host holds one.
 
 `apply` reads each account, plans each resource against what the cluster owns (the fold of
 `Provision` records) and what the provider holds, asks before it adopts, deletes or replaces,
