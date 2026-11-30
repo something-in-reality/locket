@@ -13,7 +13,7 @@ use zeroize::Zeroizing;
 
 use crate::error::{Error, Result};
 use crate::id::{self, Id};
-use crate::level::{Cluster, Level, Parent, Root};
+use crate::level::{Cluster, Host, Level, Parent, Root};
 use crate::name::Name;
 use crate::sealed::Sealed;
 
@@ -219,6 +219,38 @@ impl Seed<Cluster> {
     #[must_use]
     pub fn sign(&self, endpoint: &EndpointId) -> Signature {
         self.endpoint_key().sign(&id::admission(endpoint))
+    }
+}
+
+/// The BLAKE3 `derive_key` context of a host's SSH host key.
+const SSH_HOST_KEY: &str = "belmont 2026-11-30 ssh host key";
+
+/// The BLAKE3 `derive_key` context of the SSH user key a host authorizes.
+const SSH_USER_KEY: &str = "belmont 2026-11-30 ssh user key";
+
+impl Seed<Host> {
+    /// Returns this host's ed25519 SSH host key, which its sshd presents. Whoever derives the
+    /// host's seed derives the key, and so recognises the host.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use identity::{Root, Seed};
+    ///
+    /// let host = Seed::<Root>::generate().child(&"dev".parse()?).child(&"dev-3".parse()?);
+    /// assert_ne!(host.ssh_host_key().public(), host.endpoint_key().public());
+    /// # Ok::<(), identity::Error>(())
+    /// ```
+    #[must_use]
+    pub fn ssh_host_key(&self) -> SecretKey {
+        SecretKey::from_bytes(&derive(SSH_HOST_KEY, &[self.bytes.as_slice()]))
+    }
+
+    /// Returns the ed25519 SSH user key this host's sshd authorizes, for each user it carries
+    /// and root. The host derives its public half from its own seed, and a client the root seed.
+    #[must_use]
+    pub fn ssh_user_key(&self) -> SecretKey {
+        SecretKey::from_bytes(&derive(SSH_USER_KEY, &[self.bytes.as_slice()]))
     }
 }
 
@@ -505,6 +537,19 @@ mod tests {
             let child = seed.child(&name);
             let keys: [&[u8]; 4] =
                 [endpoint_key.as_slice(), sealing_low, sealing_high, child.as_bytes()];
+            prop_assert_eq!(keys.iter().collect::<BTreeSet<_>>().len(), keys.len());
+        }
+
+        // A host's endpoint key, SSH host key and SSH user key differ: each derives under a
+        // context of its own.
+        #[test]
+        fn derivation_separates_a_hosts_ssh_keys(seed in any::<[u8; 32]>()) {
+            let host = fixture::seed::<Host>(seed);
+            let keys: [PublicKey; 3] = [
+                host.endpoint_key().public(),
+                host.ssh_host_key().public(),
+                host.ssh_user_key().public(),
+            ];
             prop_assert_eq!(keys.iter().collect::<BTreeSet<_>>().len(), keys.len());
         }
 
