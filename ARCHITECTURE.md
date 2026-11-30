@@ -390,7 +390,8 @@ users      = ["dyl"]
 ## A darwin host on its Mac
 
 - A darwin host is the Mac the first label of its host name names, which its system sets
-  (`networking.hostName`). `belmont build <host>` on a Mac makes it that host, whatever its name,
+  (`networking.hostName`). `belmont build <host>` on a Mac makes it that host, whatever its name;
+  `belmont apply` on a Mac whose name names no host takes it to be the one darwin host declared,
   so the first activation needs no other step; from then on `belmont apply` on the Mac finds its
   host by name. On any other machine no darwin host is found, and `apply` changes no Mac:
   changing the Mac from a NixOS host is not built.
@@ -406,6 +407,21 @@ users      = ["dyl"]
 - The Mac's system holds its users with their homes, its home files through hjem's launchd
   agent, belmont, and a launchd daemon for each guest. `belmont build <guest>` on the Mac writes a
   guest's disk, and launchd starts the guest once it is there.
+- `belmont apply` on the Mac brings up each guest whose disk is absent before it plans
+  (`bootstrap::guests`): it switches the Mac, which creates the guests' directories and daemons;
+  builds each guest's image and writes it as the guest's disk, as `belmont build <guest>` does;
+  and waits until each guest answers on exec's protocol. A disk present skips all of it, and a
+  dry run takes none of it.
+- When nix on the Mac builds nothing for the guests' platform (`nix::Config`: its `system`,
+  `extra-platforms` and the machines of `builders`), the images build on a Linux builder
+  (`linux_builder`): nixpkgs' `darwin.linux-builder` of the cluster's nixpkgs, 6 GiB and 6 cores,
+  run under QEMU as the user, its disk, key and runner in `~/Library/Caches/belmont/linux-builder`.
+  The guest admits a fresh ed25519 key through the profile's `keys` share, a store path; nix
+  trusts the profile's fixed host key, stated in the machines entry. The builds go over a
+  daemon connection whose `builders` setting names that entry (`Daemon::set_options`, the
+  worker protocol's `SetOptions`, which a trusted user's `--builders` sends), so nix's
+  configuration is untouched. QEMU is stopped by its process id once the images are built; the
+  directory is deleted once every guest answers and kept otherwise, so a retry starts warm.
 
 ## Closures and the blob store
 
@@ -951,8 +967,8 @@ pub struct Record<T> {
 ```
 belmont                    each host: declared, progress, running
 belmont apply [--update [<name>...]] [--dry-run] [--delete <resource>...] [--replace <host>...]
-                           plan, publish, make the provider changes, switch this Mac,
-                           and report each build and switch
+                           bring up what is absent, plan, publish, make the provider
+                           changes, switch this Mac, and report each build and switch
 belmont build <host>       enrol a host: a new machine's image, a guest's disk on its
                            hypervisor, or on a Mac a darwin host's system, activated
 belmont exec [<user>@]<host> [-- <command>]
@@ -966,8 +982,10 @@ belmont daemon --config <path> --secrets <path>
 
 - The declaration is the current directory, or where `--infra` or `BELMONT_INFRA` names. The
   root seed's path is `--seed`, or `BELMONT_SEED`, with no default; `belmont seed new` writes
-  there and refuses to overwrite, and a verb that needs the seed without either names both. A
-  seed missing at its path is refused with `belmont seed new` named; no other verb writes one. With
+  there and refuses to overwrite, and a verb that needs the seed without either names both.
+  `belmont apply` creates the seed at its path when neither it nor the cluster's `cluster.lock`
+  exists, and refuses a missing seed beside a `cluster.lock`; any other verb refuses a missing
+  seed with `belmont seed new` named. With
   one cluster declared no cluster is named; otherwise `--cluster` or `BELMONT_CLUSTER` names it.
 - `belmont` shows, for each host the newest `Declaration` names, the system it declares, the
   host's progress toward it (pending, built, running, or failed with the error's first line), and
@@ -1007,7 +1025,7 @@ crates/closure/      a nix closure in the blob store, added from and installed i
 crates/lock/         the declaration, the tree walk, the cluster's flake, cluster.lock, secrets
 crates/build/        Cluster, the host's configuration, evaluation, images and disks
 crates/exec/         OpenSSH over iroh: the keys a host's seed derives, sshd per stream, ssh's configuration and proxy
-bin/belmont/         belmont, the one program: the verbs, `darwin`: a Mac made its darwin host, and `daemon`: each NixOS host's process
+bin/belmont/         belmont, the one program: the verbs, `darwin`: a Mac made its darwin host, `bootstrap` and `linux_builder`: what `apply` brings up on a Mac, and `daemon`: each NixOS host's process
 nix/                 the workspace's flake module, lib.compose, the NixOS module, the darwin guests, the cluster test
 tests/cluster/       the cluster test's infra directory and its hosts' configurations
 ```
@@ -1025,7 +1043,7 @@ tests/cluster/       the cluster test's infra directory and its hosts' configura
   `provision` speaks to a provider's API, and only the daemon speaks to systemd: its
   credentials directory and state directory, `sd_notify`, `systemctl`, `systemd-run` and
   `journalctl`. On a Mac, only `belmont`'s `darwin` runs `sudo`, for the system profile and the
-  system's `activate`. `exec` spawns OpenSSH's `sshd` and `ssh`. Tests of `belmont` still prepare fixtures with
+  system's `activate`, and only its `linux_builder` runs the Linux builder's `run-nixos-vm`. `exec` spawns OpenSSH's `sshd` and `ssh`. Tests of `belmont` still prepare fixtures with
   `nix-instantiate`, `nix-store`, `nix-env` and `nix`, each call expected by name.
 - The flake has one module, which builds the workspace with crane: the package `belmont`, which
   every host installs, the checks, the dev shell and the formatter. No crate holds nix.

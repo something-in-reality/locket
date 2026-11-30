@@ -13,6 +13,8 @@
 #   bin/belmont/src/daemon/journal.rs    `journalctl`
 #   bin/belmont/src/darwin.rs            `sudo`, which sets a Mac's system profile and runs its
 #                                        system's `activate`
+#   bin/belmont/src/linux_builder.rs     nixpkgs' `run-nixos-vm`, which runs the Linux builder of
+#                                        a Mac under QEMU
 #
 # A test spawns the program it drives, and prepares a fixture with nix's own tools on a test
 # store.

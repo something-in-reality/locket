@@ -21,6 +21,9 @@
 //! - [`FlakeRef::lock`] has nix lock a flake's inputs into its `flake.lock`, and
 //!   [`FlakeRef::update`] lock them again, as `nix flake lock` and `nix flake update` do.
 //! - [`Profile::set`] sets a profile to a store path, with `nix-env`.
+//! - [`Daemon::set_options`] sets the settings of a connection's operations, as `--builders`
+//!   names the machines a build may run on, and [`Config::show`] reads the platforms nix on this
+//!   machine builds for.
 //!
 //! # Examples
 //!
@@ -58,6 +61,7 @@
 //! ```
 
 mod command;
+mod config;
 mod daemon;
 mod derivation;
 mod digest;
@@ -77,6 +81,7 @@ pub mod test_utils;
 mod tree;
 mod wire;
 
+pub use config::Config;
 pub use daemon::Daemon;
 pub use derivation::{Derivation, Output};
 pub use error::{Error, Result};

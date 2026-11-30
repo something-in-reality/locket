@@ -29,32 +29,39 @@ over [iroh](https://iroh.computer). The design is
 
 The cluster of [The declaration](#the-declaration), cut to two hosts: `laptop`, a Mac, and
 `dev`, a NixOS guest of `laptop` that holds the log and the object store and builds Linux.
-belmont needs nix with flakes and its daemon, and a builder of each platform it builds: a Linux
-guest's first image needs a Linux builder on the Mac, such as nix-darwin's `nix.linux-builder`.
-On the Mac, as an administrator, in a directory holding the declaration and the directories its
-hosts import (`tests/cluster/infra` is a complete one of NixOS hosts):
+belmont needs nix with flakes and its daemon, run by a user nix trusts (`trusted-users`; macOS
+administrators are, as `@admin`). On the Mac, as an administrator, in a directory holding the
+declaration and the directories its hosts import (`tests/cluster/infra` is a complete one of
+NixOS hosts):
 
 ```sh
 nix shell path:<belmont checkout>   # belmont, which the cluster's flake names as its belmont
 export BELMONT_SEED=~/.config/belmont/seed   # or --seed <path> on each command
-belmont seed new                    # the root seed
-belmont build laptop                # locks the cluster's flake; builds the Mac's system, writes
-                                    # its secrets, and activates it through sudo
-belmont build dev                   # dev's disk, at the path laptop's guest daemon boots
-belmont apply --dry-run             # the plan
-belmont apply                       # switches the Mac, publishes, then each host's build and switch
+belmont apply                       # from nothing to the cluster running
 belmont                             # each host: declared, progress, running
 belmont exec dev                    # a shell on the guest, over iroh
 ```
 
-The first `build` writes `flake.nix` and `flake.lock` beside `cluster.toml`, the cluster's
-inputs as nix locks them, and `cluster.lock`: the cluster's id, the log's host and the relay.
-`belmont build laptop` makes the Mac `laptop` whatever its name: it sets the Mac's host name, and
-from then on `belmont apply` on the Mac finds `laptop` by it. sudo asks for your password to set
-the system profile and run the system's `activate`, as `darwin-rebuild switch` does. The Mac's
-system creates each guest's directory and runs for each guest a daemon that boots the guest's
-disk once it exists and grows it to the guest's `disk`. `belmont build dev`, run on the Mac,
-writes that disk, `/var/lib/belmont/guests/dev/disk.raw`; it refuses while a disk is there.
+The first `apply` takes each step whose result is absent, and a later one takes none:
+
+- **The seed.** With no seed at `BELMONT_SEED` and no `cluster.lock`, it creates the root seed
+  there and says so. With a `cluster.lock` and no seed it refuses: the cluster is under another
+  seed.
+- **The Mac.** It writes `flake.nix` and `flake.lock` beside `cluster.toml`, the cluster's
+  inputs as nix locks them, and `cluster.lock`: the cluster's id, the log's host and the relay. A
+  Mac is the darwin host its host name names, or, when it names none, the one darwin host
+  declared. When a guest of the Mac has no disk, `apply` activates the Mac's system first: sudo
+  asks for your password to set the system profile and run the system's `activate`, as
+  `darwin-rebuild switch` does. The system sets the Mac's host name, creates each guest's
+  directory, and runs for each guest a daemon that boots the guest's disk once it exists.
+- **The guest's disk.** It builds dev's image and writes it to
+  `/var/lib/belmont/guests/dev/disk.raw`. When nix on the Mac has no Linux builder, `apply` runs
+  nixpkgs' `darwin.linux-builder` from the cluster's nixpkgs for the build, 6 GiB and 6 cores,
+  as you, with its disk and key in `~/Library/Caches/belmont/linux-builder`, and stops it when
+  the images are built. A failed bring-up keeps that directory, so the next `apply` starts the
+  builder with the store it had; a bring-up that ends with every guest answering deletes it.
+- **The cluster.** It waits until dev answers, then plans, publishes and reports as every later
+  `apply` does.
 
 A NixOS host on a machine of its own is enrolled with its image: `belmont build server` writes
 `server.raw`, carrying its credential, which a disk takes with
@@ -78,8 +85,8 @@ belmont apply --update nixpkgs                   # nix flake update nixpkgs, the
 ```
 belmont                    each host: declared, progress, running
 belmont apply [--update [<name>...]] [--dry-run] [--delete <resource>...] [--replace <host>...]
-                           plan, publish, make the provider changes, switch this Mac,
-                           and report each build and switch
+                           bring up what is absent, plan, publish, make the provider
+                           changes, switch this Mac, and report each build and switch
 belmont build <host>       enrol a host: a new machine's image, a guest's disk on its
                            hypervisor, or on a Mac a darwin host's system, activated
 belmont exec [<user>@]<host> [-- <command>]

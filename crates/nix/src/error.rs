@@ -81,6 +81,23 @@ pub enum Error {
         /// The path.
         store_path: StorePath,
     },
+    /// The daemon withholds its trust from this client, which setting a restricted setting takes.
+    #[error(
+        "expected the nix daemon to trust this client to set `{setting}`, found it withholding \
+         trust; run as root, or as a user in nix's `trusted-users`"
+    )]
+    Restricted {
+        /// The setting.
+        setting: String,
+    },
+    /// A machines file nix's `builders` setting names failed to read.
+    #[error("reading the machines file {}", path.display())]
+    Machines {
+        /// The file.
+        path: PathBuf,
+        /// What the operating system refused.
+        source: io::Error,
+    },
     /// A NAR handed to the daemon failed to read.
     #[error("reading the NAR handed to the nix daemon")]
     Source(#[source] io::Error),

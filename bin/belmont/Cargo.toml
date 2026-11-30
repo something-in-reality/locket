@@ -19,6 +19,8 @@ closure.workspace = true
 exec.workspace = true
 fs-err.workspace = true
 futures-util.workspace = true
+# The seed of the Linux builder's key.
+getrandom.workspace = true
 identity.workspace = true
 iroh.workspace = true
 # The temporary tag that holds each closure `apply` or a builder adds until a store tags it.
@@ -33,10 +35,13 @@ object.workspace = true
 protocol.workspace = true
 # The provider changes `apply` makes, and the `provision` topic `read` prints.
 provision.workspace = true
-# The host name of the Mac `apply` runs on, which names its darwin host.
-rustix = { workspace = true, features = ["system"] }
+# The host name of the Mac `apply` runs on, which names its darwin host, and the signal that
+# stops the Linux builder.
+rustix = { workspace = true, features = ["process", "system"] }
 # ssh's command line and `ProxyCommand`, their words quoted for the shell.
 shlex.workspace = true
+# The Linux builder's key, in OpenSSH's format.
+ssh-key = { version = "0.7.0-rc.12", default-features = false, features = ["alloc", "ed25519"] }
 # The out-link that roots an image or a darwin system while `build` and `apply` use it; a darwin
 # host's secrets, and the daemon's opened secrets, trial and journal cursor, each written whole
 # before it replaces its path.
