@@ -317,7 +317,7 @@ users      = ["dyl"]
   that run.
 - The flake exports the composition as `lib.compose host infra inputs`. Every evaluation goes
   through one constant expression, which reads the cluster's flake from the infra directory in the
-  store with `builtins.getFlake` and applies its `belmont`'s `lib.compose` to its locked inputs. It reads infra one file at a time, so a change outside what a host
+  store with `builtins.getFlake` and applies its `belmont`'s `lib.compose` to its locked inputs. It reads infra one module at a time, each module's store copy less the `home/` trees below it, whose files have store copies of their own, so a change outside what a host
   imports leaves the host's store path unchanged. Evaluation is pure and refuses
   import-from-derivation.
 - The host's platform decides its class, and each class has its evaluator: nixpkgs'

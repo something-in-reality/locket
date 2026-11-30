@@ -31,13 +31,15 @@ let
   name = host.name or null;
   class = if (lib.systems.elaborate host.platform).isDarwin then "darwin" else "nixos";
 
-  # One file or directory of infra, alone in the store. The name is constant, since a store name
-  # refuses the leading period a managed file's name may carry.
+  # One file or directory of infra, alone in the store, less the `home/` trees below a directory,
+  # whose files are managed files with store copies of their own. The name is constant, since a
+  # store name refuses the leading period a managed file's name may carry.
   source =
     path:
     builtins.path {
       path = "${infra}/${path}";
       name = "source";
+      filter = below: type: !(type == "directory" && baseNameOf below == "home");
     };
 
   # The module at `path` of infra. A fragment is `{ inputs?; nixos?; darwin?; }`: the module for
