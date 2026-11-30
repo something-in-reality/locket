@@ -1,31 +1,24 @@
 name = "b"
 platform = "x86_64-linux"
-nixpkgs = "github:NixOS/nixpkgs/nixos-unstable"
 state-version = "26.11"
-modules = ["features/vm/hardware.nix", "settings/reader", "users/tester"]
-packages = []
+modules = ["programs/vm/hardware.nix", "settings/reader", "users/tester"]
 emulated-systems = []
 files = []
 guests = []
-
-[inputs]
 
 [process]
 users = ["tester"]
 roles = []
 
 [[process.files]]
-destination = "/etc/reader/greeting"
-owner = "root"
-group = "root"
-
-[[process.files.directories]]
-path = "/etc/reader"
-mode = "0755"
+destination = "/home/tester/greeting"
+owner = "tester"
+group = "users"
+directories = []
 
 [process.files.secret]
 sealed = "ABYmNXBlzYlsQ1LTIk+xEpIlfIC3TSIk"
-associated-data = ["settings/reader/root/etc/reader/greeting.secret", "/etc/reader/greeting"]
+associated-data = ["settings/reader/home/greeting.secret", "~/greeting"]
 
 [[process.files]]
 destination = "/home/tester/.token"

@@ -45,7 +45,6 @@ pub struct Declaration {
     name: Name,
     id: Id<identity::Cluster>,
     log: Id<identity::Host>,
-    belmont: nix::FlakeRef,
     state_version: String,
     relay: Option<RelayUrl>,
     topology: Topology,
@@ -86,7 +85,6 @@ impl Declaration {
         let topics = BTreeMap::<Topic, BTreeSet<Name>>::new();
         Ok(Declaration {
             providers,
-            belmont: document.cluster.belmont.clone(),
             state_version: document.cluster.state_version.clone(),
             relay: lock.relay.clone(),
             topology: Topology::new(ids, document.roles.clone(), topics)?,
@@ -108,12 +106,6 @@ impl Declaration {
     #[must_use]
     pub fn id(&self) -> Id<identity::Cluster> {
         self.id
-    }
-
-    /// Returns `[cluster] belmont`: where belmont's commits are fetched from, without a revision.
-    #[must_use]
-    pub fn belmont(&self) -> &nix::FlakeRef {
-        &self.belmont
     }
 
     /// Returns the NixOS release the NixOS hosts' state follows, their `system.stateVersion`.

@@ -1,5 +1,6 @@
 //! `belmont build <host>`: a host's enrolment. For a NixOS host, the image a new machine boots,
-//! stamped with its credential; for a darwin host, its system and its credential, with the one
+//! stamped with its credential; for a guest, that image written as its disk where its
+//! hypervisor's service boots it; for a darwin host, its system and its credential, with the one
 //! root command that installs the credential and activates the system on the Mac.
 
 use std::io::Write as _;
@@ -11,8 +12,6 @@ use identity::{Credential, Name, Root, Seed};
 use lock::{Class, Update};
 use nix::{Daemon, StorePath};
 
-use crate::guest::GUESTS;
-use crate::pin;
 use crate::settings::Settings;
 
 /// The profile nix-darwin activates a Mac's system from.
@@ -21,37 +20,31 @@ const SYSTEM_PROFILE: &str = "/nix/var/nix/profiles/system";
 /// The file a Mac's host process reads its credential from, owned by root with mode 0400.
 const CREDENTIAL: &str = "/etc/belmont/credential";
 
-/// The host process's state directory on a Mac, which holds [`GUESTS`].
-const STATE: &str = "/var/lib/belmont";
-
-/// Builds what the declaration gives `host` through the local nix daemon and its remote builders,
-/// by the host's class: a NixOS host's image, as [`image`] writes it, or a darwin host's system,
-/// as [`darwin`] links it. Refuses when this belmont is other than the one `cluster.lock` pins,
-/// which evaluates the declaration.
+/// Builds what the declaration gives `host` through the local nix daemon and its remote builders:
+/// a darwin host's system, as [`darwin`] links it, a guest's image at its disk on its hypervisor,
+/// or a NixOS host's image at `./<host>.raw`, as [`image`] writes each. Refuses when the file it
+/// writes exists.
 pub(crate) async fn run(settings: &Settings, host: &Name) -> Result<()> {
     let root = settings.root()?;
-    let declaration = settings.declaration(&root, &Update::default()).await?;
-    let pinned = &declaration.belmont().locked;
-    match pin::belmont(&declaration.belmont().reference) {
-        Some(own) if own.locked == *pinned => {}
-        Some(own) => bail!(
-            "this belmont is {}, and cluster.lock pins belmont {pinned}; build with the belmont \
-             cluster.lock pins (`nix run '{pinned}#belmont' -- build {host}`), or move the pin to \
-             this one with `belmont apply`",
-            own.locked
-        ),
-        None => bail!(
-            "this belmont was built outside belmont's flake, and cluster.lock pins belmont \
-             {pinned}; build with `nix run '{pinned}#belmont' -- build {host}`"
-        ),
-    }
-    let class = declaration.host(host)?.class();
-    let path = PathBuf::from(match class {
-        Class::Darwin => format!("{host}.credential"),
-        Class::Nixos => format!("{host}.raw"),
-    });
+    let declaration = settings.flake(&root, &Update::default()).await?;
+    let declared = declaration.host(host)?;
+    let path = match (declared.class(), declared.guest()) {
+        (Class::Darwin, _) => PathBuf::from(format!("{host}.credential")),
+        (Class::Nixos, Some(_)) => build::disk(host),
+        (Class::Nixos, None) => PathBuf::from(format!("{host}.raw")),
+    };
     if path.exists() {
         bail!("{} exists; move it away to build another", path.display());
+    }
+    if let Some(guest) = declared.guest()
+        && path.parent().is_some_and(|directory| !directory.is_dir())
+    {
+        bail!(
+            "{} is no directory: run `belmont build {host}` on its hypervisor `{}`, whose system \
+             creates it at activation",
+            path.parent().unwrap_or(&path).display(),
+            guest.hypervisor()
+        );
     }
     let mut daemon = Daemon::connect()
         .await
@@ -59,51 +52,48 @@ pub(crate) async fn run(settings: &Settings, host: &Name) -> Result<()> {
     let cluster = build::Cluster::new(&mut daemon, &declaration)
         .await
         .context("adding the infra directory to the nix store")?;
-    match class {
-        Class::Darwin => darwin(&cluster, &root, host, &mut daemon, &path).await,
-        Class::Nixos => {
-            let image = image(&cluster, &root, host, &mut daemon, path.clone()).await?;
-            println!(
-                "wrote {}: {image}, with host `{host}`'s credential",
-                path.display()
-            );
-            Ok(())
-        }
+    if declared.class() == Class::Darwin {
+        return darwin(&cluster, &root, host, &mut daemon, &path).await;
     }
+    let built = image(&cluster, &root, host, &mut daemon, path.clone()).await?;
+    let kind = if declaration.boots_own_image(declared) {
+        format!("host `{host}`'s own image")
+    } else {
+        format!("the base {} image", declared.platform())
+    };
+    println!(
+        "wrote {}: {kind}, {built}, with host `{host}`'s credential",
+        path.display()
+    );
+    Ok(())
 }
 
 /// Builds the image `cluster` gives the NixOS host `host`, writes it with the host's credential
-/// to `path`, and returns what it wrote: the image's kind and store path.
-pub(crate) async fn image(
+/// to `path`, through a temporary file in its directory, and returns the image's store path.
+async fn image(
     cluster: &build::Cluster<'_>,
     root: &Seed<Root>,
     host: &Name,
     daemon: &mut Daemon,
     path: PathBuf,
-) -> Result<String> {
+) -> Result<StorePath> {
     let declared = cluster.declaration().host(host)?;
     let credential = cluster.declaration().credential(root, declared)?;
     let image = cluster
         .boot_image(declared)
         .await
         .with_context(|| format!("evaluating the image of host `{host}`"))?;
-    let kind = if cluster.declaration().boots_own_image(declared) {
-        format!("host `{host}`'s own image")
-    } else {
-        format!("the base {} image", declared.platform())
-    };
     let out_link = tempfile::tempdir()?;
     let image = image
         .build(daemon, &out_link.path().join("image"))
         .await
         .with_context(|| format!("building the image of host `{host}`"))?;
-    let stamped = path.clone();
     let built = image.store_path().clone();
-
+    let stamped = path.clone();
     tokio::task::spawn_blocking(move || image.stamp(&credential, stamped))
         .await?
         .with_context(|| format!("writing {}", path.display()))?;
-    Ok(format!("{kind}, {built}"))
+    Ok(built)
 }
 
 /// Builds the system `cluster` gives the darwin host `name` and links it at `./<name>` as a
@@ -154,9 +144,9 @@ fn write_credential(credential: &Credential, path: &Path) -> Result<()> {
 }
 
 /// Returns the one root command that enrols a Mac: it installs the credential at `credential`
-/// where the host process reads it, creates the directory of the Mac's guests' disks, runs the
-/// system's `activate`, and sets the system profile to `system` once the activation succeeds, as
-/// the host process's switch does.
+/// where the host process reads it, sets the system profile to `system`, and runs the system's
+/// `activate`, in the order of `darwin-rebuild switch` and of the host process's switch. The
+/// system's activation creates every directory the host process and its guests need.
 fn enrolment(credential: &Path, system: &StorePath) -> Result<String> {
     let quote = |word: &str| {
         shlex::try_quote(word)
@@ -168,10 +158,8 @@ fn enrolment(credential: &Path, system: &StorePath) -> Result<String> {
     let script = [
         String::from("install -d -m 0755 -o root -g wheel /etc/belmont"),
         format!("install -m 0400 -o root -g wheel {credential} {CREDENTIAL}"),
-        format!("install -d -m 0711 -o root -g wheel {STATE}"),
-        format!("install -d -m 0770 -o root -g admin {GUESTS}"),
-        format!("{system}/activate"),
         format!("nix-env --profile {SYSTEM_PROFILE} --set {system}"),
+        format!("{system}/activate"),
     ]
     .join(" && ");
     Ok(format!("sudo -H sh -c {}", quote(&script)?))
@@ -182,10 +170,10 @@ mod tests {
     use super::*;
 
     // The root command is one line a shell reads as `sudo -H sh -c <script>`: the script installs
-    // the credential, quoted for the shell, before it activates, so the daemon activation loads
-    // finds it.
+    // the credential, quoted for the shell, then sets the system profile and activates, so the
+    // daemon activation loads finds the credential.
     #[test]
-    fn enrolment_installs_the_credential_then_activates() {
+    fn enrolment_installs_the_credential_then_switches() {
         let system: StorePath = "/nix/store/00000000000000000000000000000000-darwin-system-26.11"
             .parse()
             .expect("a store path");
@@ -202,14 +190,12 @@ mod tests {
             .collect();
         expected.push("/Users/someone/my infra/laptop.credential");
         expected.extend(
-            "/etc/belmont/credential && install -d -m 0711 -o root -g wheel /var/lib/belmont && \
-             install -d -m 0770 -o root -g admin /var/lib/belmont/guests &&"
+            "/etc/belmont/credential && nix-env --profile /nix/var/nix/profiles/system --set"
                 .split_whitespace(),
         );
-        expected.push(activate.as_str());
-        expected
-            .extend("&& nix-env --profile /nix/var/nix/profiles/system --set".split_whitespace());
         expected.push(system.as_str());
+        expected.push("&&");
+        expected.push(activate.as_str());
         let script = shlex::split(&words[4]).expect("the script's words");
         assert_eq!(script, expected);
     }

@@ -1,4 +1,4 @@
-# A unit that reads the secret /etc/reader/greeting ten times a second, and appends what it reads
+# A unit that reads the secret /home/tester/greeting ten times a second, and appends what it reads
 # to /var/lib/reader/log, with the time, each time that changes: the greeting, or `absent`.
 {
   nixos.systemd.services.reader = {
@@ -7,7 +7,7 @@
     script = ''
       last=
       while :; do
-        now=$(cat /etc/reader/greeting 2> /dev/null || echo absent)
+        now=$(cat /home/tester/greeting 2> /dev/null || echo absent)
         if [ "$now" != "$last" ]; then
           echo "$(date +%s.%N) $now" >> /var/lib/reader/log
           last=$now

@@ -1,5 +1,5 @@
-//! A host: what `cluster.toml` declares of it (its platform, the modules it imports, its users,
-//! the machine that runs it), its [`Class`], and [`Host`], what it resolves to.
+//! A host: what `cluster.toml` declares of it (its platform, the programs and settings it imports, its
+//! users, the machine that runs it), its [`Class`], and [`Host`], what it resolves to.
 
 use std::collections::BTreeSet;
 

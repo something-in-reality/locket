@@ -1,10 +1,7 @@
 name = "laptop"
 platform = "aarch64-darwin"
-nixpkgs = "github:NixOS/nixpkgs/3ec636362e1816bc2f0888fa0fa2c69f1bc9e504?narHash=sha256-rZLrzrC6i%2BjnTAlvPZHogKDulY7WWDEv9hJeHieO7Zw%3D"
-nix-darwin = "github:nix-darwin/nix-darwin/ff0e21a414d4547183396da1b44a66f2577b65e9?narHash=sha256-%2BRpTlcdh9KqZ%2BZiLkNSTvibQWm935EcIdBzRPCTFsrQ%3D"
 state-version = "26.11"
-modules = ["features/alt/alt.nix", "features/shell/tmux.nix", "features/shell/zsh", "settings/macbook-pro", "users/sam"]
-packages = ["eza", "zsh"]
+modules = ["programs/alt", "programs/shell/tmux.nix", "programs/shell/zsh", "settings/macbook-pro", "users/sam"]
 emulated-systems = []
 
 [[files]]
@@ -12,14 +9,14 @@ destination = "/Users/sam/.zshrc"
 owner = "sam"
 group = "staff"
 directories = []
-source = "features/shell/zsh/home/.zshrc"
+source = "programs/shell/zsh/home/.zshrc"
 
 [[files]]
-destination = "/etc/motd"
-owner = "root"
-group = "wheel"
+destination = "/Users/sam/.hushlogin"
+owner = "sam"
+group = "staff"
 directories = []
-source = "settings/macbook-pro/root/etc/motd"
+source = "settings/macbook-pro/home/.hushlogin"
 
 [[files]]
 destination = "/Users/sam/.config/git/config"
@@ -39,9 +36,8 @@ mode = "0700"
 name = "dev-3"
 memory = 12884901888
 disk = 68719476736
-
-[inputs]
-alt = "github:something-in-reality/alt/0123456789abcdef0123456789abcdef01234567?narHash=sha256-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA%3D"
+image = "/var/lib/belmont/guests/dev-3/disk.raw"
+shares = ["code", ".config/belmont"]
 
 [process]
 users = ["sam"]

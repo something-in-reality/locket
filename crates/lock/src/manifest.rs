@@ -219,6 +219,12 @@ impl Document {
 }
 
 impl Manifest {
+    /// Returns `[cluster] belmont`: where belmont's commits are fetched from, without a revision.
+    #[must_use]
+    pub fn belmont(&self) -> &FlakeRef {
+        &self.document.cluster.belmont
+    }
+
     /// Reads the declaration of the cluster at `dir`, which is `<infra>/clusters/<name>`, and the
     /// infra directory it sits in.
     ///

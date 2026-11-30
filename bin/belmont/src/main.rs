@@ -13,7 +13,6 @@ mod cluster;
 mod columns;
 mod daemon;
 mod exec;
-mod guest;
 mod hosts;
 mod pin;
 mod read;
@@ -41,8 +40,9 @@ use crate::settings::Settings;
        belmont apply [--update [<name>...]] [--dry-run] [--delete] [--replace <host>...]
                                   plan, publish, make the provider changes, and report each
                                   build and switch
-       belmont build <host>       enrol a host: a new machine's image, or a Mac's system and
-                                  the root command that activates it
+       belmont build <host>       enrol a host: a new machine's image, a guest's disk on its
+                                  hypervisor, or a Mac's system and the root command that
+                                  activates it
        belmont exec [[<user>@]<host> [-- <command>]]
        belmont read <topic> [--follow]
        belmont secret <path>      seal a secret from standard input
@@ -66,8 +66,9 @@ enum Command {
         override_usage = "belmont apply [--update [<name>...]] [--dry-run] [--delete] [--replace <host>...]"
     )]
     Apply {
-        /// Resolve the named inputs' pins again, as `nixpkgs` or a fragment's input; alone, every pin
-        #[arg(long, value_name = "name", num_args = 0.., value_parser = updated)]
+        /// Lock the named inputs of the cluster's flake again, as `nixpkgs` or a fragment's input;
+        /// alone, every input
+        #[arg(long, value_name = "name", num_args = 0.., value_parser = input)]
         update: Option<Vec<InputName>>,
         /// Print the plan, and append nothing
         #[arg(long)]
@@ -75,12 +76,12 @@ enum Command {
         /// Delete the resources the plan removes, when standard input is no terminal to ask at
         #[arg(long)]
         delete: bool,
-        /// Replace the host's machine: its instance, deleted with its disk, or a guest's disk,
-        /// then create it again
+        /// Replace the host's instance: delete it with its disk, then create it again
         #[arg(long, value_name = "host")]
         replace: Vec<Name>,
     },
-    /// enrol a host: a new machine's image, or a Mac's system and the root command that activates it
+    /// enrol a host: a new machine's image, a guest's disk, or a Mac's system and the root
+    /// command that activates it
     Build {
         /// The host the machine becomes
         #[arg(value_name = "host")]
@@ -121,18 +122,9 @@ enum Command {
     Daemon(daemon::Command),
 }
 
-/// Parses the name of an input whose pin `--update` resolves again. The belmont pin is the commit
-/// of the `belmont` that runs, so `--update` refuses it.
-fn updated(text: &str) -> Result<InputName, String> {
-    let name = text
-        .parse::<InputName>()
-        .map_err(|error| error.to_string())?;
-    if name.as_str() == InputName::BELMONT {
-        return Err(String::from(
-            "the belmont pin is the commit of the `belmont` that runs: a newer `belmont` moves it",
-        ));
-    }
-    Ok(name)
+/// Parses the name of an input `--update` locks again.
+fn input(text: &str) -> Result<InputName, String> {
+    text.parse().map_err(|error: lock::Error| error.to_string())
 }
 
 /// What `belmont seed` does.
@@ -257,11 +249,6 @@ mod tests {
         assert_eq!(
             apply(&["apply", "--update", "nixpkgs", "alt"]),
             (names(&["nixpkgs", "alt"]), false)
-        );
-        let refused = parse(&["apply", "--update", "nixpkgs", "belmont"]).expect_err("belmont");
-        assert!(
-            refused.to_string().contains("the `belmont` that runs"),
-            "{refused}"
         );
         let refused = parse(&["apply", "--update", "a.b"]).expect_err("no input's name");
         assert!(refused.to_string().contains("an input's name"), "{refused}");

@@ -1,8 +1,8 @@
 //! `belmont apply [--update [<name>...]] [--dry-run]`: plan, publish, and report each build and
 //! switch.
 //!
-//! It opens the declaration, resolving what `cluster.lock` lacks and the pins `--update` names,
-//! with belmont's own pin always this belmont's; evaluates every host's system to its derivation
+//! It opens the declaration, with the cluster's flake locked, this belmont its belmont and the
+//! inputs `--update` names locked again; evaluates every host's system to its derivation
 //! and adds the derivation's closure to a store in memory; and prints the plan, one line per host
 //! against the newest `Declaration` the log holds. Then it serves those closures, appends a
 //! `Declaration` conditional on the one the plan read, waits until an object host holds every
@@ -28,7 +28,7 @@ use futures_util::future::{join_all, select_ok, try_join_all};
 use identity::{EndpointId, Format as _, Host, Id, Name, Root, Seed};
 use iroh::protocol::Router;
 use iroh_blobs::api::TempTag;
-use lock::{InputName, Update};
+use lock::Update;
 use log::{Offset, Record};
 use nix::{Daemon, Derivation, System};
 use object::Store;
@@ -42,7 +42,6 @@ use tokio::time::{Instant, sleep_until};
 
 use crate::cluster::{Cluster, answer, warn_skipped};
 use crate::columns::Columns;
-use crate::guest;
 use crate::settings::Settings;
 
 /// How long an object host has to take the closures a `Declaration` names.
@@ -62,9 +61,9 @@ type Diagnostics = BTreeMap<EndpointId, Vec<Record<Diagnostic>>>;
 /// The exit code of an `apply` an interrupt ended: 128 and `SIGINT`.
 const INTERRUPTED: u8 = 130;
 
-/// What `apply` is told beside the declaration: the pins it resolves again, whether it stops at
+/// What `apply` is told beside the declaration: the inputs it locks again, whether it stops at
 /// the plan, whether a removal deletes without a terminal to ask at, and the hosts whose instance
-/// or guest's disk it replaces.
+/// it replaces.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Options {
     pub(crate) update: Update,
@@ -77,16 +76,13 @@ pub(crate) struct Options {
 /// publishes, makes the provider changes, and reports.
 pub(crate) async fn run(settings: &Settings, options: Options) -> Result<ExitCode> {
     let Options {
-        mut update,
+        update,
         dry_run,
         delete,
         replace,
     } = options;
     let root = settings.root()?;
-    if let Update::Named(names) = &mut update {
-        names.insert(InputName::BELMONT.parse()?);
-    }
-    let declaration = settings.declaration(&root, &update).await?;
+    let declaration = settings.flake(&root, &update).await?;
     let name = declaration.name().clone();
     let mut daemon = Daemon::connect()
         .await
@@ -133,16 +129,10 @@ pub(crate) async fn run(settings: &Settings, options: Options) -> Result<ExitCod
     let providers = declaration.providers();
     #[expect(clippy::disallowed_methods, reason = "apply reads the accounts")]
     let accounts = providers.open(&root);
-    let disks = guest::plan(declaration, &replace)?;
-    let instances: BTreeSet<Name> = replace
-        .iter()
-        .filter(|host| !declaration.host(host).is_ok_and(|host| host.guest().is_some()))
-        .cloned()
-        .collect();
     let resources = match &declarations {
         Ok((.., provisions)) => {
             let provisions = provisions.borrow().clone();
-            resources(&accounts, providers, &provisions, &instances).await?
+            resources(&accounts, providers, &provisions, &replace).await?
         }
         Err(_) => Vec::new(),
     };
@@ -200,9 +190,6 @@ pub(crate) async fn run(settings: &Settings, options: Options) -> Result<ExitCod
             resources.len() - unchanged
         );
     }
-    for disk in &disks {
-        eprintln!("{disk}");
-    }
     if dry_run {
         eprintln!("dry run: nothing appended");
         return Ok(ExitCode::SUCCESS);
@@ -212,13 +199,6 @@ pub(crate) async fn run(settings: &Settings, options: Options) -> Result<ExitCod
     let removal = removal(&resources, delete)?;
     let settle = settle(&resources)?;
     let images = images(&resources, &cluster, &composition, &root, &mut daemon).await?;
-    for disk in &disks {
-        let written = disk
-            .write(&composition, &root, &mut daemon)
-            .await
-            .context("nothing was appended")?;
-        eprintln!("{written}");
-    }
     let hosts = declaration.topology().hosts();
     let waiting: Vec<_> = plan
         .iter()
@@ -1352,20 +1332,15 @@ mod tests {
         }
     }
 
-    // A belmont built outside the flake has no pin, and a declaration whose cluster.lock lacks the
-    // belmont pin refuses before anything is evaluated, leaving cluster.lock as it was.
+    // A belmont built outside the flake has no locked reference for the cluster's flake: apply
+    // refuses before anything is evaluated, and writes neither flake.nix nor cluster.lock.
     #[tokio::test]
-    async fn a_belmont_without_a_pin_refuses_and_writes_nothing() {
+    async fn a_belmont_without_a_locked_reference_refuses_and_writes_nothing() {
         let infra = tempfile::tempdir().expect("a directory");
         let dir = infra.path().join("clusters/dev");
         let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../crates/lock/tests/fixture");
         copy(&fixture, infra.path());
-        let locked = fs_err::read_to_string(fixture.join("clusters/dev/cluster.lock"))
-            .expect("the fixture's lock");
-        let start = locked.find("[pins.belmont]").expect("the pin");
-        let end = start + locked[start..].find("\n\n").expect("its end") + 2;
-        let without = format!("{}{}", &locked[..start], &locked[end..]);
-        fs_err::write(dir.join("cluster.lock"), &without).expect("the lock");
+        let locked = fs_err::read_to_string(dir.join("cluster.lock")).expect("the fixture's lock");
         let seed = infra.path().join("seed");
         let hex: String = (0u8..32).map(|byte| format!("{byte:02x}")).collect();
         fs_err::write(&seed, hex).expect("the known-answer seed");
@@ -1378,11 +1353,17 @@ mod tests {
             dry_run: true,
             ..Options::default()
         };
-        let refused = run(&settings, options).await.expect_err("no pin");
-        assert!(format!("{refused:#}").contains("no pin"), "{refused:#}");
+        let refused = run(&settings, options)
+            .await
+            .expect_err("no locked reference");
+        assert!(
+            format!("{refused:#}").contains("no locked reference"),
+            "{refused:#}"
+        );
+        assert!(!dir.join("flake.nix").exists());
         assert_eq!(
             fs_err::read_to_string(dir.join("cluster.lock")).expect("the lock"),
-            without
+            locked
         );
     }
 }

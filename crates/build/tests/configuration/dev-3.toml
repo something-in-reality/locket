@@ -1,11 +1,9 @@
 name = "dev-3"
 platform = "aarch64-linux"
-nixpkgs = "github:NixOS/nixpkgs/3ec636362e1816bc2f0888fa0fa2c69f1bc9e504?narHash=sha256-rZLrzrC6i%2BjnTAlvPZHogKDulY7WWDEv9hJeHieO7Zw%3D"
-nix-darwin = "github:nix-darwin/nix-darwin/ff0e21a414d4547183396da1b44a66f2577b65e9?narHash=sha256-%2BRpTlcdh9KqZ%2BZiLkNSTvibQWm935EcIdBzRPCTFsrQ%3D"
 state-version = "26.11"
-modules = ["features/base/firewall.nix", "features/base/openssh.nix", "features/shell/tmux.nix", "features/shell/zsh", "settings/tuning", "users/dyl"]
-packages = ["eza", "zsh"]
+modules = ["programs/base/firewall.nix", "programs/base/openssh.nix", "programs/shell/tmux.nix", "programs/shell/zsh", "settings/tuning", "users/dyl"]
 emulated-systems = []
+shares = ["code", ".config/belmont"]
 guests = []
 
 [[files]]
@@ -13,14 +11,7 @@ destination = "/home/dyl/.zshrc"
 owner = "dyl"
 group = "users"
 directories = []
-source = "features/shell/zsh/home/.zshrc"
-
-[[files]]
-destination = "/etc/issue"
-owner = "root"
-group = "root"
-directories = []
-source = "settings/tuning/root/etc/issue"
+source = "programs/shell/zsh/home/.zshrc"
 
 [[files]]
 destination = "/home/dyl/.config/git/config"
@@ -39,28 +30,22 @@ mode = "0700"
 [hypervisor]
 users = ["sam"]
 
-[inputs]
-
 [process]
 users = ["dyl"]
 roles = ["builder"]
 
 [[process.files]]
-destination = "/var/lib/secrets/token"
-owner = "root"
-group = "root"
+destination = "/home/dyl/.config/token"
+owner = "dyl"
+group = "users"
 
 [[process.files.directories]]
-path = "/var/lib"
-mode = "0755"
-
-[[process.files.directories]]
-path = "/var/lib/secrets"
-mode = "0755"
+path = "/home/dyl/.config"
+mode = "0700"
 
 [process.files.secret]
 sealed = "ACexki3veHKSPH1VGivRaehXwKjE2RChuXBn3SGKmfxhDMZokK2+u+A="
-associated-data = ["settings/tuning/root/var/lib/secrets/token.secret", "/var/lib/secrets/token"]
+associated-data = ["settings/tuning/home/.config/token.secret", "~/.config/token"]
 
 [[process.files]]
 destination = "/home/dyl/.config/git/credentials"

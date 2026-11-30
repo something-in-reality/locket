@@ -182,6 +182,7 @@ async fn flake_holds_the_inputs_the_fragments_state() {
     let dir = fixture_copy();
     let cluster = dir.path().join("clusters/dev");
     let mut manifest = Manifest::open(&cluster).expect("the fixture");
+    assert_eq!(manifest.belmont(), &belmont);
     manifest
         .flake(&belmont, &Update::default())
         .await
@@ -490,7 +491,6 @@ fn hosts_resolve_their_roles_users_and_files() {
         assert_eq!(host.emulated_systems(), &BTreeSet::new());
     }
     assert_eq!(declaration.builder(plain), Some(dev));
-    assert_eq!(declaration.belmont().to_string(), "github:012-dev/belmont");
     let guest = dev.guest().expect("a guest");
     assert_eq!(
         (guest.hypervisor(), guest.memory(), guest.disk()),
