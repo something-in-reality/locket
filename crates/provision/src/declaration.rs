@@ -137,12 +137,12 @@ impl File {
         match self {
             File::Google(_) => Vec::new(),
             File::Cloudflare(file) => file
-                .resources(account)
+                .resources()
                 .into_iter()
                 .map(|(kind, fields)| known((Kind::Cloudflare(kind), fields)))
                 .collect(),
             File::Github(file) => file
-                .resources(account)
+                .resources()
                 .into_iter()
                 .map(|(kind, fields)| known((Kind::Github(kind), fields)))
                 .collect(),
@@ -281,17 +281,15 @@ impl Declaration {
         }
     }
 
-    /// Returns the Cloudflare account and the zone `hostname`, the public name of `host`, ends
-    /// in: the longest of the declared zones it ends in.
-    fn zone(&self, host: &Name, hostname: &str) -> Result<(&String, &str)> {
-        let zones = self
-            .accounts
+    /// Returns the Cloudflare zone `hostname`, the public name of `host`, ends in: the longest
+    /// of the declared zones it ends in.
+    fn zone(&self, host: &Name, hostname: &str) -> Result<&String> {
+        self.accounts
             .iter()
             .filter(|(_, file)| matches!(file, File::Cloudflare(_)))
-            .map(|((_, name), _)| (name, name.as_str()));
-        zones
-            .filter(|(_, zone)| hostname == *zone || hostname.ends_with(&format!(".{zone}")))
-            .max_by_key(|(_, zone)| zone.len())
+            .map(|((_, zone), _)| zone)
+            .filter(|zone| *hostname == **zone || hostname.ends_with(&format!(".{zone}")))
+            .max_by_key(|zone| zone.len())
             .ok_or_else(|| {
                 Error::declared(format!(
                     "host `{host}`: expected `hostname` to end in a zone under \
@@ -415,11 +413,9 @@ impl Declaration {
                 resource(google::Kind::Firewall { name }),
                 with(google::firewall_fields(), false),
             )?;
-            let (dns, zone) = self.zone(host, hostname)?;
             let record = Resource {
-                account: dns.clone(),
+                account: self.zone(host, hostname)?.clone(),
                 kind: Kind::Cloudflare(cloudflare::Kind::DnsRecord {
-                    zone: zone.to_owned(),
                     r#type: String::from("A"),
                     name: hostname.clone(),
                     content: None,

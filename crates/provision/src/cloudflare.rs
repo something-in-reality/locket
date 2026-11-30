@@ -78,10 +78,8 @@ const RETRY_AFTER_CEILING: Duration = Duration::from_secs(60);
 )]
 #[strum(serialize_all = "snake_case")]
 pub enum Kind {
-    /// A DNS record of a zone, by its type, name and content.
+    /// A DNS record of the zone, by its type, name and content.
     DnsRecord {
-        /// The zone's name.
-        zone: String,
         /// The record's type, as `A`.
         r#type: String,
         /// The record's name, lower case, without a trailing dot.
@@ -90,18 +88,13 @@ pub enum Kind {
         /// or a record whose content the provider assigns.
         content: Option<String>,
     },
-    /// A setting of a zone, by Cloudflare's id of it.
+    /// A setting of the zone, by Cloudflare's id of it.
     Setting {
-        /// The zone's name.
-        zone: String,
         /// The setting's id, as `ssl`.
         id: String,
     },
-    /// The bot management of a zone.
-    BotManagement {
-        /// The zone's name.
-        zone: String,
-    },
+    /// The bot management of the zone.
+    BotManagement,
 }
 
 impl Kind {
@@ -120,56 +113,30 @@ impl Kind {
         match self {
             Kind::DnsRecord { .. } => &DNS_RECORD,
             Kind::Setting { .. } => &SETTING,
-            Kind::BotManagement { .. } => &BOT_MANAGEMENT,
+            Kind::BotManagement => &BOT_MANAGEMENT,
         }
     }
 
-    /// Returns the zone the kind is in.
-    fn zone(&self) -> &str {
-        match self {
-            Kind::DnsRecord { zone, .. }
-            | Kind::Setting { zone, .. }
-            | Kind::BotManagement { zone } => zone,
-        }
-    }
-
-    /// Returns whether `self` names `listed`: they are equal, or `self` is a record of the same
-    /// zone, type and name whose key leaves out the content.
+    /// Returns whether `self` names `listed`: they are equal, or both are records of one type
+    /// and name whose contents are the same, or whose declared key leaves out the content.
     pub(crate) fn names(&self, listed: &Kind) -> bool {
         match (self, listed) {
             (
                 Kind::DnsRecord {
-                    zone,
                     r#type,
                     name,
-                    content: None,
+                    content,
                 },
                 Kind::DnsRecord {
-                    zone: listed_zone,
                     r#type: listed_type,
                     name: listed_name,
-                    ..
+                    content: listed_content,
                 },
-            ) => zone == listed_zone && r#type == listed_type && name == listed_name,
-            (
-                Kind::DnsRecord {
-                    zone,
-                    r#type,
-                    name,
-                    content: Some(content),
-                },
-                Kind::DnsRecord {
-                    zone: listed_zone,
-                    r#type: listed_type,
-                    name: listed_name,
-                    content: Some(listed_content),
-                },
-            ) => {
-                zone == listed_zone
-                    && r#type == listed_type
-                    && name == listed_name
-                    && same_content(r#type, listed_content, content)
-            }
+            ) if r#type == listed_type && name == listed_name => match (content, listed_content) {
+                (None, _) => true,
+                (Some(content), Some(listed)) => same_content(r#type, listed, content),
+                (Some(_), None) => false,
+            },
             _ => self == listed,
         }
     }
@@ -184,7 +151,7 @@ impl Kind {
                     .as_str()
                     .is_some_and(|declared| same_content(r#type, held, declared))
             }
-            (Kind::BotManagement { .. }, None) => true,
+            (Kind::BotManagement, None) => true,
             (_, Some(held)) => agrees(held, declared),
             (_, None) => false,
         }
@@ -192,24 +159,23 @@ impl Kind {
 }
 
 impl fmt::Display for Kind {
-    /// Writes `dns_record/<zone>/<type>/<name>`, then ` <content>` when the key holds it,
-    /// `setting/<zone>/<id>` or `bot_management/<zone>`.
+    /// Writes `dns_record/<type>/<name>`, then ` <content>` when the key holds it,
+    /// `setting/<id>` or `bot_management`.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Kind::DnsRecord {
-                zone,
                 r#type,
                 name,
                 content,
             } => {
-                write!(f, "dns_record/{zone}/{type}/{name}", type = r#type)?;
+                write!(f, "dns_record/{type}/{name}", type = r#type)?;
                 match content {
                     Some(content) => write!(f, " {content}"),
                     None => Ok(()),
                 }
             }
-            Kind::Setting { zone, id } => write!(f, "setting/{zone}/{id}"),
-            Kind::BotManagement { zone } => write!(f, "bot_management/{zone}"),
+            Kind::Setting { id } => write!(f, "setting/{id}"),
+            Kind::BotManagement => f.write_str("bot_management"),
         }
     }
 }
@@ -305,8 +271,8 @@ impl Zone {
         Ok(())
     }
 
-    /// Returns the resources the zone `zone` declares, each with its declared fields.
-    pub(crate) fn resources(&self, zone: &str) -> Vec<(Kind, Fields<Json>)> {
+    /// Returns the resources the zone declares, each with its declared fields.
+    pub(crate) fn resources(&self) -> Vec<(Kind, Fields<Json>)> {
         let records = self.records.iter().map(|record| {
             let r#type = record.r#type.to_string();
             let content = keyed(&r#type, &record.content);
@@ -325,7 +291,6 @@ impl Zone {
                     .filter_map(|(field, value)| Some((String::from(field), value?))),
             );
             let kind = Kind::DnsRecord {
-                zone: zone.to_owned(),
                 r#type,
                 name: record.name.clone(),
                 content,
@@ -333,18 +298,13 @@ impl Zone {
             (kind, fields)
         });
         let settings = self.settings.iter().map(|(id, value)| {
-            let kind = Kind::Setting {
-                zone: zone.to_owned(),
-                id: id.clone(),
-            };
+            let kind = Kind::Setting { id: id.clone() };
             (kind, Fields::from([(String::from(VALUE), value.clone())]))
         });
-        let bot_management = self.bot_management.iter().map(|fields| {
-            let kind = Kind::BotManagement {
-                zone: zone.to_owned(),
-            };
-            (kind, fields.clone())
-        });
+        let bot_management = self
+            .bot_management
+            .iter()
+            .map(|fields| (Kind::BotManagement, fields.clone()));
         records.chain(settings).chain(bot_management).collect()
     }
 }
@@ -727,15 +687,17 @@ impl Client {
         }
     }
 
-    /// Returns the id of the zone `zone`.
-    async fn zone_id(&self, zone: &str) -> Call<String> {
+    /// Returns the id of the client's zone.
+    async fn zone_id(&self) -> Call<String> {
+        let zone = &self.zone;
         self.lookup(zone)
             .await?
             .ok_or_else(|| Failure::Refused(format!("the token reaches no zone `{zone}`")))
     }
 
-    /// Returns the records of the zone `zone`, held as `id`, as listed.
-    async fn records(&self, zone: &str, id: &str) -> Call<Vec<Listed>> {
+    /// Returns the records of the zone, held as `id`, as listed.
+    async fn records(&self, id: &str) -> Call<Vec<Listed>> {
+        let zone = &self.zone;
         let records: Vec<CloudflareRecord> = self.list(&format!("zones/{id}/dns_records")).await?;
         let mark = self.mark.to_string();
         Ok(records
@@ -757,7 +719,6 @@ impl Client {
                 );
                 Listed {
                     kind: ResourceKind::Cloudflare(Kind::DnsRecord {
-                        zone: zone.to_owned(),
                         content: keyed(&record.r#type, &content),
                         r#type: record.r#type,
                         name,
@@ -770,8 +731,9 @@ impl Client {
             .collect())
     }
 
-    /// Returns the settings of the zone `zone`, held as `id`, as listed.
-    async fn settings(&self, zone: &str, id: &str) -> Call<Vec<Listed>> {
+    /// Returns the settings of the zone, held as `id`, as listed.
+    async fn settings(&self, id: &str) -> Call<Vec<Listed>> {
+        let zone = &self.zone;
         let path = format!("zones/{id}/settings");
         let (settings, _): (Vec<CloudflareSetting>, _) =
             self.call(Method::GET, &path, &[], None).await?;
@@ -781,10 +743,7 @@ impl Client {
                 let value = setting.value;
                 Listed {
                     id: format!("{zone}/{}", setting.id),
-                    kind: ResourceKind::Cloudflare(Kind::Setting {
-                        zone: zone.to_owned(),
-                        id: setting.id,
-                    }),
+                    kind: ResourceKind::Cloudflare(Kind::Setting { id: setting.id }),
                     fields: Fields::from([(String::from(VALUE), value)]),
                     marked: false,
                 }
@@ -792,9 +751,9 @@ impl Client {
             .collect())
     }
 
-    /// Returns the bot management of the zone `zone`, held as `id`, as listed: each field the
-    /// zone's plan holds, without those answered null.
-    async fn bot_management(&self, zone: &str, id: &str) -> Call<Listed> {
+    /// Returns the bot management of the zone, held as `id`, as listed: each field the zone's
+    /// plan holds, without those answered null.
+    async fn bot_management(&self, id: &str) -> Call<Listed> {
         let path = format!("zones/{id}/bot_management");
         let (held, _): (BTreeMap<String, Json>, _) =
             self.call(Method::GET, &path, &[], None).await?;
@@ -803,9 +762,7 @@ impl Client {
             .filter(|(_, value)| !value.is_null())
             .collect();
         Ok(Listed {
-            kind: ResourceKind::Cloudflare(Kind::BotManagement {
-                zone: zone.to_owned(),
-            }),
+            kind: ResourceKind::Cloudflare(Kind::BotManagement),
             id: id.to_owned(),
             fields,
             marked: false,
@@ -826,20 +783,16 @@ impl Provider for Client {
     /// Lists the zone's records, and its settings and bot management when `scope` names a kind
     /// of them. A zone the token does not reach fails the read.
     async fn read(&self, scope: &[&Kind]) -> Call<Vec<Listed>> {
-        let zone = &self.zone;
-        let id = self.zone_id(zone).await?;
-        let mut listed = self.records(zone, &id).await?;
+        let id = self.zone_id().await?;
+        let mut listed = self.records(&id).await?;
         if scope
             .iter()
             .any(|kind| matches!(kind, Kind::Setting { .. }))
         {
-            listed.extend(self.settings(zone, &id).await?);
+            listed.extend(self.settings(&id).await?);
         }
-        if scope
-            .iter()
-            .any(|kind| matches!(kind, Kind::BotManagement { .. }))
-        {
-            listed.push(self.bot_management(zone, &id).await?);
+        if scope.iter().any(|kind| matches!(kind, Kind::BotManagement)) {
+            listed.push(self.bot_management(&id).await?);
         }
         Ok(listed)
     }
@@ -848,7 +801,6 @@ impl Provider for Client {
     /// automatic and it is unproxied unless declared; a proxied record's TTL is automatic.
     async fn create(&self, _: &mut Context<'_>, kind: &Kind, fields: &Fields<Json>) -> Call<Done> {
         let Kind::DnsRecord {
-            zone,
             r#type,
             name,
             content,
@@ -859,7 +811,7 @@ impl Provider for Client {
                 <&str>::from(kind)
             )));
         };
-        let id = self.zone_id(zone).await?;
+        let id = self.zone_id().await?;
         let mut body = json!({
             "type": r#type,
             "name": name,
@@ -890,7 +842,7 @@ impl Provider for Client {
         id: &str,
         fields: &Fields<Json>,
     ) -> Call<Done> {
-        let zone = self.zone_id(kind.zone()).await?;
+        let zone = self.zone_id().await?;
         match kind {
             Kind::DnsRecord { .. } => {
                 let path = format!("zones/{zone}/dns_records/{id}");
@@ -910,7 +862,7 @@ impl Provider for Client {
                     .await?;
                 Ok(id.to_owned().into())
             }
-            Kind::BotManagement { .. } => {
+            Kind::BotManagement => {
                 let writable: Fields<Json> = fields
                     .iter()
                     .filter(|(field, _)| !BOT_ASSIGNED.contains(&field.as_str()))
@@ -931,17 +883,17 @@ impl Provider for Client {
         let comment = Fields::from([(String::from("comment"), Json::from(self.mark.to_string()))]);
         match kind {
             Kind::DnsRecord { .. } => self.update(cx, kind, id, &comment).await,
-            Kind::Setting { .. } | Kind::BotManagement { .. } => Ok(id.to_owned().into()),
+            Kind::Setting { .. } | Kind::BotManagement => Ok(id.to_owned().into()),
         }
     }
 
     /// Deletes the record `kind`, held as `id`. A setting and bot management exist with their
     /// zone and are not deleted: no call is made, and the resource keeps its last value.
     async fn delete(&self, _: &mut Context<'_>, kind: &Kind, id: &str) -> Call<Done> {
-        let Kind::DnsRecord { zone, .. } = kind else {
+        let Kind::DnsRecord { .. } = kind else {
             return Ok(id.to_owned().into());
         };
-        let zone = self.zone_id(zone).await?;
+        let zone = self.zone_id().await?;
         let path = format!("zones/{zone}/dns_records/{id}");
         let (_, _): (Json, _) = self.call(Method::DELETE, &path, &[], None).await?;
         Ok(id.to_owned().into())
@@ -954,7 +906,6 @@ mod tests {
     use serde_json::{Value as Json, json};
     use wiremock::matchers::{body_json, header, method, path, query_param};
     use wiremock::{Mock, MockServer, ResponseTemplate};
-
 
     use super::{
         CONTENT, Call, Client, Failure, Fields, Group, Kind, Listed, Mark, Provider as _,
@@ -1007,7 +958,7 @@ mod tests {
     /// Reads the zone `012.dev` by `client`, with the kinds `default` and the groups declare.
     async fn read(client: &Client, default: &str) -> Call<Vec<Listed>> {
         let kinds: Vec<Kind> = declared(default, &[WEB, MAIL])
-            .resources("012.dev")
+            .resources()
             .into_iter()
             .map(|(kind, _)| kind)
             .collect();
@@ -1077,7 +1028,6 @@ mod tests {
 
     fn kind(r#type: &str, name: &str, content: Option<&str>) -> Kind {
         Kind::DnsRecord {
-            zone: "012.dev".into(),
             r#type: r#type.into(),
             name: name.into(),
             content: content.map(str::to_owned),
@@ -1560,10 +1510,7 @@ mod tests {
                 .expect(1)
                 .mount(&server)
                 .await;
-            let kind = Kind::Setting {
-                zone: "012.dev".into(),
-                id: id.into(),
-            };
+            let kind = Kind::Setting { id: id.into() };
             let held = client(&server)
                 .update(
                     &mut context(),
@@ -1593,7 +1540,6 @@ mod tests {
             .mount(&server)
             .await;
         let kind = Kind::Setting {
-            zone: "012.dev".into(),
             id: "prefetch_preload".into(),
         };
         let failed = client(&server)
@@ -1617,13 +1563,8 @@ mod tests {
     async fn a_setting_and_bot_management_are_never_deleted() {
         let server = MockServer::start().await;
         let client = client(&server);
-        let setting = Kind::Setting {
-            zone: "012.dev".into(),
-            id: "ssl".into(),
-        };
-        let bot = Kind::BotManagement {
-            zone: "012.dev".into(),
-        };
+        let setting = Kind::Setting { id: "ssl".into() };
+        let bot = Kind::BotManagement;
         assert_eq!(
             client
                 .delete(&mut context(), &setting, "012.dev/ssl")
@@ -1681,10 +1622,7 @@ mod tests {
                 .fields["value"]
                 .clone()
         };
-        let setting = |id: &str| Kind::Setting {
-            zone: "012.dev".into(),
-            id: id.into(),
-        };
+        let setting = |id: &str| Kind::Setting { id: id.into() };
         let agrees =
             |id: &str, declared: Json| setting(id).agrees("value", Some(&value(id)), &declared);
         assert_eq!(value("browser_cache_ttl"), json!(30.0));
@@ -1731,15 +1669,13 @@ mod tests {
             .find(|listed| {
                 matches!(
                     listed.kind,
-                    ResourceKind::Cloudflare(Kind::BotManagement { .. })
+                    ResourceKind::Cloudflare(Kind::BotManagement)
                 )
             })
             .expect("bot management");
         assert_eq!(bot.id, "z1");
         assert!(!bot.fields.contains_key("sbfm_likely_automated"));
-        let kind = Kind::BotManagement {
-            zone: "012.dev".into(),
-        };
+        let kind = Kind::BotManagement;
         let agrees =
             |field: &str, declared: Json| kind.agrees(field, bot.fields.get(field), &declared);
         assert!(agrees("sbfm_likely_automated", json!("allow")));
@@ -1772,7 +1708,7 @@ mod tests {
         let zone = declared(DEFAULT, &[WEB, MAIL]);
         zone.validate("012.dev").expect("valid");
         let lines: Vec<String> = zone
-            .resources("012.dev")
+            .resources()
             .iter()
             .map(|(kind, fields)| {
                 format!("{kind} {}", serde_json::to_string(fields).expect("json"))
@@ -1781,14 +1717,14 @@ mod tests {
         assert_eq!(
             lines,
             [
-                r#"dns_record/012.dev/CNAME/send.012.dev {"content":"target.example.net"}"#,
-                r#"dns_record/012.dev/AAAA/v6.012.dev 2001:db8::1 {}"#,
-                r#"dns_record/012.dev/TXT/012.dev v=spf1 include:_spf.example.net -all {}"#,
-                r#"dns_record/012.dev/MX/012.dev aspmx.l.google.com {"priority":0}"#,
-                r#"setting/012.dev/browser_cache_ttl {"value":30}"#,
-                r#"setting/012.dev/ciphers {"value":["ECDHE-ECDSA-AES128-GCM-SHA256"]}"#,
-                r#"setting/012.dev/ssl {"value":"strict"}"#,
-                r#"bot_management/012.dev {"ai_agents":{"openai_agent":"block"},"fight_mode":true,"sbfm_likely_automated":"allow"}"#,
+                r#"dns_record/CNAME/send.012.dev {"content":"target.example.net"}"#,
+                r#"dns_record/AAAA/v6.012.dev 2001:db8::1 {}"#,
+                r#"dns_record/TXT/012.dev v=spf1 include:_spf.example.net -all {}"#,
+                r#"dns_record/MX/012.dev aspmx.l.google.com {"priority":0}"#,
+                r#"setting/browser_cache_ttl {"value":30}"#,
+                r#"setting/ciphers {"value":["ECDHE-ECDSA-AES128-GCM-SHA256"]}"#,
+                r#"setting/ssl {"value":"strict"}"#,
+                r#"bot_management {"ai_agents":{"openai_agent":"block"},"fight_mode":true,"sbfm_likely_automated":"allow"}"#,
             ]
         );
     }

@@ -279,7 +279,7 @@ mod tests {
         }) = command(&[
             "apply",
             "--delete",
-            "github/012/repository/012-dev/notes",
+            "github/012-dev/repository/notes",
             "--replace",
             "cloud",
             "--replace",
@@ -288,7 +288,7 @@ mod tests {
         else {
             panic!("expected apply");
         };
-        assert_eq!(delete, ["github/012/repository/012-dev/notes"]);
+        assert_eq!(delete, ["github/012-dev/repository/notes"]);
         assert_eq!(
             replace.iter().map(Name::as_str).collect::<Vec<_>>(),
             ["cloud", "dev-3"]

@@ -264,13 +264,13 @@ async fn a_zone_is_adopted_and_brought_to_its_declaration() {
     assert_eq!(
         words(&declaration, &provisions, &held),
         [
-            "cloudflare/012.dev/dns_record/012.dev/A/www.012.dev 198.51.100.1 unmanaged",
-            "cloudflare/012.dev/dns_record/012.dev/CNAME/send.012.dev adopt",
-            "cloudflare/012.dev/dns_record/012.dev/MX/012.dev aspmx.l.google.com adopt",
-            "cloudflare/012.dev/dns_record/012.dev/TXT/012.dev \"v=spf1 -all\" new",
-            "cloudflare/012.dev/setting/012.dev/ssl adopt",
-            "cloudflare/012.dev/bot_management/012.dev adopt",
-            "cloudflare/012.dev/dns_record/012.dev/TXT/old.012.dev \"stale\" removed",
+            "cloudflare/012.dev/dns_record/A/www.012.dev 198.51.100.1 unmanaged",
+            "cloudflare/012.dev/dns_record/CNAME/send.012.dev adopt",
+            "cloudflare/012.dev/dns_record/MX/012.dev aspmx.l.google.com adopt",
+            "cloudflare/012.dev/dns_record/TXT/012.dev \"v=spf1 -all\" new",
+            "cloudflare/012.dev/setting/ssl adopt",
+            "cloudflare/012.dev/bot_management adopt",
+            "cloudflare/012.dev/dns_record/TXT/old.012.dev \"stale\" removed",
         ]
     );
     let (passed, recorded) = pass(&accounts, &declaration, &provisions, &held, true).await;
@@ -278,24 +278,24 @@ async fn a_zone_is_adopted_and_brought_to_its_declaration() {
     assert_eq!(
         recorded.lines(),
         [
-            "cloudflare/012.dev/dns_record/012.dev/CNAME/send.012.dev import",
-            "cloudflare/012.dev/dns_record/012.dev/CNAME/send.012.dev import cname-1",
-            "cloudflare/012.dev/dns_record/012.dev/MX/012.dev aspmx.l.google.com import",
-            "cloudflare/012.dev/dns_record/012.dev/MX/012.dev aspmx.l.google.com import mx-1",
-            "cloudflare/012.dev/dns_record/012.dev/MX/012.dev aspmx.l.google.com update",
-            "cloudflare/012.dev/dns_record/012.dev/MX/012.dev aspmx.l.google.com update mx-1",
-            "cloudflare/012.dev/dns_record/012.dev/TXT/012.dev \"v=spf1 -all\" create",
-            "cloudflare/012.dev/dns_record/012.dev/TXT/012.dev \"v=spf1 -all\" create txt-1",
-            "cloudflare/012.dev/setting/012.dev/ssl import",
-            "cloudflare/012.dev/setting/012.dev/ssl import 012.dev/ssl",
-            "cloudflare/012.dev/setting/012.dev/ssl update",
-            "cloudflare/012.dev/setting/012.dev/ssl update 012.dev/ssl",
-            "cloudflare/012.dev/bot_management/012.dev import",
-            "cloudflare/012.dev/bot_management/012.dev import zone-1",
-            "cloudflare/012.dev/bot_management/012.dev update",
-            "cloudflare/012.dev/bot_management/012.dev update zone-1",
-            "cloudflare/012.dev/dns_record/012.dev/TXT/old.012.dev \"stale\" delete",
-            "cloudflare/012.dev/dns_record/012.dev/TXT/old.012.dev \"stale\" delete old-1",
+            "cloudflare/012.dev/dns_record/CNAME/send.012.dev import",
+            "cloudflare/012.dev/dns_record/CNAME/send.012.dev import cname-1",
+            "cloudflare/012.dev/dns_record/MX/012.dev aspmx.l.google.com import",
+            "cloudflare/012.dev/dns_record/MX/012.dev aspmx.l.google.com import mx-1",
+            "cloudflare/012.dev/dns_record/MX/012.dev aspmx.l.google.com update",
+            "cloudflare/012.dev/dns_record/MX/012.dev aspmx.l.google.com update mx-1",
+            "cloudflare/012.dev/dns_record/TXT/012.dev \"v=spf1 -all\" create",
+            "cloudflare/012.dev/dns_record/TXT/012.dev \"v=spf1 -all\" create txt-1",
+            "cloudflare/012.dev/setting/ssl import",
+            "cloudflare/012.dev/setting/ssl import 012.dev/ssl",
+            "cloudflare/012.dev/setting/ssl update",
+            "cloudflare/012.dev/setting/ssl update 012.dev/ssl",
+            "cloudflare/012.dev/bot_management import",
+            "cloudflare/012.dev/bot_management import zone-1",
+            "cloudflare/012.dev/bot_management update",
+            "cloudflare/012.dev/bot_management update zone-1",
+            "cloudflare/012.dev/dns_record/TXT/old.012.dev \"stale\" delete",
+            "cloudflare/012.dev/dns_record/TXT/old.012.dev \"stale\" delete old-1",
         ]
     );
     names_no_token(&recorded);
@@ -491,13 +491,13 @@ async fn owners_are_adopted_and_brought_to_their_declaration() {
     assert_eq!(
         words(&declaration, &provisions, &held),
         [
-            "github/012-dev/organization/012-dev adopt",
-            "github/012-dev/membership/012-dev/someone adopt",
-            "github/012-dev/repository/012-dev/fresh new",
-            "github/012-dev/repository/012-dev/website adopt",
-            "github/someone/repository/someone/notes adopt",
-            "github/someone/repository/someone/other unmanaged",
-            "github/someone/deploy_key/someone/notes/read adopt",
+            "github/012-dev/organization adopt",
+            "github/012-dev/membership/someone adopt",
+            "github/012-dev/repository/fresh new",
+            "github/012-dev/repository/website adopt",
+            "github/someone/repository/notes adopt",
+            "github/someone/repository/other unmanaged",
+            "github/someone/deploy_key/notes/read adopt",
         ]
     );
     let (passed, recorded) = pass(&accounts, &declaration, &provisions, &held, true).await;
@@ -505,26 +505,26 @@ async fn owners_are_adopted_and_brought_to_their_declaration() {
     assert_eq!(
         recorded.lines(),
         [
-            "github/012-dev/organization/012-dev import",
-            "github/012-dev/organization/012-dev import 7",
-            "github/012-dev/organization/012-dev update",
-            "github/012-dev/organization/012-dev update 7",
-            "github/012-dev/membership/012-dev/someone import",
-            "github/012-dev/membership/012-dev/someone import 012-dev/someone",
-            "github/012-dev/membership/012-dev/someone update",
-            "github/012-dev/membership/012-dev/someone update 012-dev/someone",
-            "github/012-dev/repository/012-dev/fresh create",
-            "github/012-dev/repository/012-dev/fresh create 22",
-            "github/012-dev/repository/012-dev/website import",
-            "github/012-dev/repository/012-dev/website import 21",
-            "github/someone/repository/someone/notes import",
-            "github/someone/repository/someone/notes import 31",
-            "github/someone/deploy_key/someone/notes/read import",
-            "github/someone/deploy_key/someone/notes/read import 41",
-            "github/someone/deploy_key/someone/notes/read delete",
-            "github/someone/deploy_key/someone/notes/read delete 41",
-            "github/someone/deploy_key/someone/notes/read create",
-            "github/someone/deploy_key/someone/notes/read create 42",
+            "github/012-dev/organization import",
+            "github/012-dev/organization import 7",
+            "github/012-dev/organization update",
+            "github/012-dev/organization update 7",
+            "github/012-dev/membership/someone import",
+            "github/012-dev/membership/someone import 012-dev/someone",
+            "github/012-dev/membership/someone update",
+            "github/012-dev/membership/someone update 012-dev/someone",
+            "github/012-dev/repository/fresh create",
+            "github/012-dev/repository/fresh create 22",
+            "github/012-dev/repository/website import",
+            "github/012-dev/repository/website import 21",
+            "github/someone/repository/notes import",
+            "github/someone/repository/notes import 31",
+            "github/someone/deploy_key/notes/read import",
+            "github/someone/deploy_key/notes/read import 41",
+            "github/someone/deploy_key/notes/read delete",
+            "github/someone/deploy_key/notes/read delete 41",
+            "github/someone/deploy_key/notes/read create",
+            "github/someone/deploy_key/notes/read create 42",
         ]
     );
     names_no_token(&recorded);
@@ -610,10 +610,7 @@ async fn a_removed_repository_is_archived_or_orphaned_and_never_deleted() {
     let declaration = declaration(&[("github", "012-dev", "", &[])]);
     let repository = crate::Resource {
         account: String::from("012-dev"),
-        kind: crate::Kind::Github(github::Kind::Repository {
-            owner: "012-dev".into(),
-            name: "old".into(),
-        }),
+        kind: crate::Kind::Github(github::Kind::Repository { name: "old".into() }),
     };
     let provisions = Recorded {
         provisions: vec![crate::Provision {
@@ -629,16 +626,12 @@ async fn a_removed_repository_is_archived_or_orphaned_and_never_deleted() {
             true,
             1,
             &[
-                "github/012-dev/repository/012-dev/old update",
-                "github/012-dev/repository/012-dev/old update 23",
-                "github/012-dev/repository/012-dev/old orphan",
+                "github/012-dev/repository/old update",
+                "github/012-dev/repository/old update 23",
+                "github/012-dev/repository/old orphan",
             ][..],
         ),
-        (
-            false,
-            0,
-            &["github/012-dev/repository/012-dev/old orphan"][..],
-        ),
+        (false, 0, &["github/012-dev/repository/old orphan"][..]),
     ] {
         let server = MockServer::start().await;
         removed_repository(&server, archives).await;
@@ -676,10 +669,7 @@ async fn githubs_client_deletes_no_repository() {
     else {
         panic!("a GitHub client");
     };
-    let kind = crate::record::Kind::Github(github::Kind::Repository {
-        owner: "012-dev".into(),
-        name: "old".into(),
-    });
+    let kind = crate::record::Kind::Github(github::Kind::Repository { name: "old".into() });
     let refused = client
         .delete(&mut context(), &kind, "23")
         .await
