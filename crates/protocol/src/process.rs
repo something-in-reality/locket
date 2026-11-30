@@ -158,7 +158,8 @@ impl fmt::Display for AbsolutePath {
 pub enum Content {
     /// A file of the infra directory, by its infra-relative path, linked to its store copy.
     Source(String),
-    /// A secret rekeyed for the host, which the host's process opens.
+    /// A secret rekeyed for the host, which a NixOS host's process opens, and `belmont apply` on
+    /// a darwin host's Mac.
     Secret(RekeyedSecret),
 }
 

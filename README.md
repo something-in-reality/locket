@@ -1,58 +1,60 @@
 # belmont
 
-belmont runs a cluster of NixOS hosts and nix-darwin Macs from one directory. You declare the
-hosts and run `belmont apply`, which prints which hosts change, publishes, and reports as a
-builder in the cluster builds each changed system and each host pulls its own and switches to it.
-Each host runs the same program, `belmont`, as its process, `belmont daemon`. You reach any
-host by name over [iroh](https://iroh.computer). The design is
+belmont runs a cluster of NixOS hosts from one directory, and the nix-darwin system of the Mac
+you run it from. You declare the hosts and run `belmont apply`, which prints which hosts change,
+publishes, and reports as a builder in the cluster builds each changed system and each host pulls
+its own and switches to it; on the Mac it activates the Mac's own system. Each NixOS host runs
+the same program, `belmont`, as its process, `belmont daemon`. You reach any NixOS host by name
+over [iroh](https://iroh.computer). The design is
 [ARCHITECTURE.md](ARCHITECTURE.md).
 
 ## What it does
 
 - **Declare** each host in one directory: its roles, its NixOS or nix-darwin modules and the
-  flake inputs they read, users and files, and the host a guest runs on.
+  flake inputs they read, users and files, and the Mac a guest runs on.
 - **One root seed** derives every key; a new NixOS machine boots an image carrying its own
-  credential, and a Mac takes its credential from one root command.
-- **Secrets** are sealed in the directory under the root seed, rekeyed for each host that
-  reads them as it is evaluated, and open into memory: a tmpfs on NixOS, a RAM disk on a Mac.
+  credential. A Mac is a workstation: it holds no role and runs no belmont process.
+- **Secrets** are sealed in the directory under the root seed and rekeyed for each host that
+  reads them as it is evaluated. A NixOS host opens its own into a tmpfs; on a Mac, `belmont
+  apply` writes its user's into place, mode 0600.
 - **Deploy by pull**: a builder builds what changed; a host switches, or switches back and
   records why.
 - **Observe** a change as `belmont apply` reports it, each host's declared and running system
   with `belmont`, and the log with `belmont read`.
-- **Reach any host** by name with `belmont exec`: OpenSSH over iroh, as a user or as root, with
+- **Reach any NixOS host** by name with `belmont exec`: OpenSSH over iroh, as a user or as root, with
   no sshd listening on any port. Plain `ssh` reaches the same hosts with
   `Include ~/.ssh/belmont/*/config` in `~/.ssh/config`.
 
 ## A first cluster
 
-The cluster of [The declaration](#the-declaration), cut to two hosts: `laptop`, a Mac that holds
-the log and the object store and builds its own platform, and `dev`, a NixOS guest of `laptop`
-that builds Linux. belmont needs nix with flakes and its daemon, and a builder of each platform it
-builds: on a Mac, a Linux guest's first image needs a Linux builder, such as nix-darwin's
-`nix.linux-builder`. On the Mac, as an administrator, in a directory holding the declaration and
-the directories its hosts import (`tests/cluster/infra` is a complete one of NixOS hosts):
+The cluster of [The declaration](#the-declaration), cut to two hosts: `laptop`, a Mac, and
+`dev`, a NixOS guest of `laptop` that holds the log and the object store and builds Linux.
+belmont needs nix with flakes and its daemon, and a builder of each platform it builds: a Linux
+guest's first image needs a Linux builder on the Mac, such as nix-darwin's `nix.linux-builder`.
+On the Mac, as an administrator, in a directory holding the declaration and the directories its
+hosts import (`tests/cluster/infra` is a complete one of NixOS hosts):
 
 ```sh
 nix shell path:<belmont checkout>   # belmont, which the cluster's flake names as its belmont
 export BELMONT_SEED=~/.config/belmont/seed   # or --seed <path> on each command
 belmont seed new                    # the root seed
-belmont build laptop                # locks the cluster's flake; links ./laptop, the Mac's system,
-                                    # writes ./laptop.credential, and prints the root command
-sudo -H sh -c '...'                 # the printed line: installs /etc/belmont/credential, sets the
-                                    # system profile, activates
+belmont build laptop                # locks the cluster's flake; builds the Mac's system, writes
+                                    # its secrets, and activates it through sudo
 belmont build dev                   # dev's disk, at the path laptop's guest daemon boots
 belmont apply --dry-run             # the plan
-belmont apply                       # publishes, then each host's build and switch
+belmont apply                       # switches the Mac, publishes, then each host's build and switch
 belmont                             # each host: declared, progress, running
 belmont exec dev                    # a shell on the guest, over iroh
 ```
 
 The first `build` writes `flake.nix` and `flake.lock` beside `cluster.toml`, the cluster's
 inputs as nix locks them, and `cluster.lock`: the cluster's id, the log's host and the relay.
-Enrolling the Mac activates its system, which runs `belmont daemon` under launchd, creates each
-guest's directory, and runs for each guest a daemon that boots the guest's disk once it exists
-and grows it to the guest's `disk`. `belmont build dev`, run on the Mac, writes that disk,
-`/var/lib/belmont/guests/dev/disk.raw`; it refuses while a disk is there.
+`belmont build laptop` makes the Mac `laptop` whatever its name: it sets the Mac's host name, and
+from then on `belmont apply` on the Mac finds `laptop` by it. sudo asks for your password to set
+the system profile and run the system's `activate`, as `darwin-rebuild switch` does. The Mac's
+system creates each guest's directory and runs for each guest a daemon that boots the guest's
+disk once it exists and grows it to the guest's `disk`. `belmont build dev`, run on the Mac,
+writes that disk, `/var/lib/belmont/guests/dev/disk.raw`; it refuses while a disk is there.
 
 A NixOS host on a machine of its own is enrolled with its image: `belmont build server` writes
 `server.raw`, carrying its credential, which a disk takes with
@@ -76,17 +78,17 @@ belmont apply --update nixpkgs                   # nix flake update nixpkgs, the
 ```
 belmont                    each host: declared, progress, running
 belmont apply [--update [<name>...]] [--dry-run] [--delete <resource>...] [--replace <host>...]
-                           plan, publish, make the provider changes, and report each build
-                           and switch
-belmont build <host>       enrol a host: a new machine's image, or a Mac's system and
-                           the root command that activates it
+                           plan, publish, make the provider changes, switch this Mac,
+                           and report each build and switch
+belmont build <host>       enrol a host: a new machine's image, a guest's disk on its
+                           hypervisor, or on a Mac a darwin host's system, activated
 belmont exec [<user>@]<host> [-- <command>]
                            ssh to a host, through iroh
 belmont read <topic> [--follow]
 belmont secret <path>      seal a secret from standard input
 belmont seed new           create the root seed
 belmont daemon --config <path> --secrets <path>
-                           a host's process, which its service manager runs
+                           a NixOS host's process, which systemd runs
 ```
 
 `--infra <path>` (`BELMONT_INFRA`, else the current directory) names the infra directory,
@@ -95,19 +97,22 @@ belmont daemon --config <path> --secrets <path>
 
 `belmont apply` prints one line per host on standard output, `<host> <word> <detail>`, and what
 it does between them on standard error. The plan's words are `unchanged`, `changes`, `new` and
-`removed`, each with the host's system; then, for each host whose system changes, `built`,
+`removed`, each with the host's system, and on a Mac its host's line against the system the Mac
+runs; then the Mac's `running` or `failed`; then, for each host whose system changes, `built`,
 `running`, or `failed` with the build's or the switch's error, a failed build's last lines of
 output beneath it, and `pending` for a host not heard from within ten minutes. It exits non-zero
 when a build or a switch failed. An interrupt leaves the cluster converging.
 
 ```
-cluster `home`, 2 hosts, against declaration 41 of 2026-11-18T09:30:00Z
-laptop  changes    /nix/store/4r28…-nixos-system-laptop-26.11
+cluster `home`, 3 hosts, against declaration 41 of 2026-11-18T09:30:00Z
+dev     changes    /nix/store/4r28…-nixos-system-dev-26.11
 server  unchanged  /nix/store/zcc3…-nixos-system-server-26.11
+laptop  changes    /nix/store/9f1a…-darwin-system-26.11
+laptop  running    /nix/store/9f1a…-darwin-system-26.11
 appended declaration 57
 object host `server` holds the 2 derivation closures
-laptop  built      /nix/store/4r28…-nixos-system-laptop-26.11
-laptop  running    /nix/store/4r28…-nixos-system-laptop-26.11
+dev     built      /nix/store/4r28…-nixos-system-dev-26.11
+dev     running    /nix/store/4r28…-nixos-system-dev-26.11
 every host that changes runs its system
 ```
 
@@ -122,9 +127,9 @@ belmont       = "github:012-dev/belmont"
 state-version = "26.11"
 
 [roles]
-log     = "laptop"
-object  = ["laptop", "server"]
-builder = ["laptop", "dev", "server"]
+log     = "dev"
+object  = ["dev", "server"]
+builder = ["dev", "server"]
 
 [hosts.laptop]
 system   = "aarch64-darwin"
@@ -146,8 +151,8 @@ users      = ["alice"]
 ```
 
 A host's `system` is its platform, as nix spells it, and decides whether NixOS or nix-darwin
-composes it. Every host holds roles. A builder builds the hosts of its own platform, and a NixOS
-builder builds another Linux platform under emulation. A host that names a `hypervisor`, with its
+composes it. A NixOS host holds roles; a darwin host holds none. A builder builds the NixOS hosts
+of its own platform, and another Linux platform under emulation. A host that names a `hypervisor`, with its
 `memory` and `disk`, is a NixOS guest of that Mac, on its architecture, and states no `system`;
 `shares` names folders of the Mac's users' homes it mounts at the same path.
 
@@ -184,16 +189,18 @@ another relay afterwards is refused.
 - **Root seed.** It derives the cluster's key and each host's. It stays with whoever runs
   `belmont`; a host holds only its own seed.
 - **Roles.** The `log` host keeps the records, `object` hosts store closures, and `builder` hosts
-  build the systems of their platform.
+  build the systems of their platform. Each is a NixOS host.
 - **Log.** Records by topic: `declaration` (what each host should run), `deploy` (a build's
   result), `status` (what a host runs) and `diagnostic` (belmont's journal). Hosts act on records
   alone, and admit only the hosts the newest declaration names and a `belmont` holding the
   cluster's key. Of two `apply` runs at once, the second is told the cluster moved, and appends
   nothing.
+- **A Mac** is a workstation. `belmont apply` on it builds its system with the local nix,
+  writes its user's secrets, and activates the system through sudo when it changed, as
+  `darwin-rebuild switch` does. No other machine changes it.
 - **Converge.** A host switches to the system the newest declaration names once its builder
   reports it built. A switch tries the system, and keeps it, in the system profile and the boot
-  menu, once the host's belmont has read the log from it; a Mac keeps it in the system profile
-  once its activation succeeds. Otherwise the host activates the system it ran and records the
+  menu, once the host's belmont has read the log from it. Otherwise the host activates the system it ran and records the
   failure; a system that fails at boot is left by the boot loader. The next `apply` tries a
   failed host again.
 
