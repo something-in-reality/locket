@@ -284,7 +284,8 @@ users      = ["dyl"]
   "Providers" states. `--dry-run` stops there, having changed nothing.
 - `apply` then asks every question before it changes anything: whether the Mac is the one darwin
   host its name does not name, and the provider questions "Providers" states. A declined question
-  ends the run with nothing changed.
+  ends the run with nothing changed. The plan, its answers and the effects are three steps, each
+  a type made from the one before, so the plan changes nothing and no effect runs unasked.
 - On a Mac, `apply` then makes the Mac its darwin host, as "A darwin host on its Mac" states, and
   prints its line: running, or failed with the error, which ends the run with nothing appended;
   then it brings up each guest whose disk is absent. When the log did not answer the plan, as on
@@ -405,7 +406,8 @@ users      = ["dyl"]
   terminal it refuses, naming `belmont build <host>`. A Mac whose name names its host is never
   asked, and from its first activation `belmont apply` on the Mac finds its host by name. On any other machine no darwin host is found, and `apply` changes no Mac:
   changing the Mac from a NixOS host is not built.
-- Both take one path, `darwin::switch`. It first writes the host's secrets: each is the user's
+- Both take one value, `darwin::Mac`, which holds the host, its seed and its system's
+  derivation, and its one path, `Mac::switch`. It first writes the host's secrets: each is the user's
   `belmont` runs as, opened with the host's seed, which the root seed derives, and written
   through a temporary file beside its destination with mode 0600. A secret of another user is
   refused before any is written. The destinations written are listed, one per line, in the
@@ -537,8 +539,9 @@ pub struct Record<T> {
   gives up a relayed path that carries no traffic, so past it the transport itself counts the
   log's host lost. An append the log answers nothing to within it ends with an error, as does a
   fold that receives none of its topic's history, and the log may hold an append that ends so.
-  `belmont` bounds each of its waits on a host by it, and a host's task its wait for a fold to
-  hold the record it appended. A fold that has resolved holds what it read and subscribes again
+  `belmont` waits on the log through the client's bound alone and bounds each connection to
+  another host by it, and a host's task bounds its wait for a fold to hold the record it
+  appended. A fold that has resolved holds what it read and subscribes again
   for as long as it is held. A client logs at `warn` once the log has answered none of its
   writers and folds for the bound, once for each outage and naming the log's host, and at `info`
   when the log answers again, so the journal holds both and the forwarder appends them once it
@@ -1038,7 +1041,7 @@ crates/closure/      a nix closure in the blob store, added from and installed i
 crates/lock/         the declaration, the tree walk, the cluster's flake, cluster.lock, secrets
 crates/build/        Cluster, the host's configuration, evaluation, images and disks
 crates/exec/         OpenSSH over iroh: the keys a host's seed derives, sshd per stream, ssh's configuration and proxy
-bin/belmont/         belmont, the one program: the verbs, `darwin`: a Mac made its darwin host, `bootstrap` and `linux_builder`: what `apply` brings up on a Mac, and `daemon`: each NixOS host's process
+bin/belmont/         belmont, the one program: the verbs, `apply`: its plan, answers and publish, `darwin`: `Mac`, the Mac a verb runs on as its darwin host, `bootstrap` and `linux_builder`: what `apply` brings up on a Mac, and `daemon`: each NixOS host's process
 nix/                 the workspace's flake module, lib.compose, the NixOS module, the darwin guests, the cluster test
 tests/cluster/       the cluster test's infra directory and its hosts' configurations
 ```
