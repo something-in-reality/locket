@@ -181,7 +181,7 @@ pkgs.testers.runNixOSTest {
       INFRA = "${infra}"
       COMMITTED = "${directory + "/infra"}"
       SEED = "${seed}"
-      QEMU_IMG = "${nodes.a.virtualisation.qemu.package}/bin/qemu-img"
+      QEMU_IMG = "${lib.getExe' nodes.a.virtualisation.qemu.package "qemu-img"}"
     ''
     + builtins.readFile ./cluster.py;
 }

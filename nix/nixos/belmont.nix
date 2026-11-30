@@ -20,6 +20,7 @@
   config,
   lib,
   pkgs,
+  utils,
   ...
 }:
 let
@@ -48,7 +49,7 @@ in
         config.systemd.package
       ];
       # A task that fails ends the process, which systemd restarts, however often.
-      unitConfig.StartLimitIntervalSec = 0;
+      startLimitIntervalSec = 0;
       serviceConfig = {
         # The blob store keeps a file open per blob it writes, and the log's store and the daemon's
         # connections add their own. systemd leaves the soft limit at 1024 for programs that use
@@ -57,12 +58,15 @@ in
         # closure of a few thousand paths.
         LimitNOFILE = 524288;
         Type = "notify";
-        ExecStart = lib.concatStringsSep " " [
-          "${lib.getExe' pkgs.belmont "belmont"} daemon"
-          "--config ${toml.generate "belmont.toml" config.belmont.process}"
-          "--secrets ${config.services.belmont.secrets}"
+        ExecStart = utils.escapeSystemdExecArgs [
+          (lib.getExe pkgs.belmont)
+          "daemon"
+          "--config"
+          (toml.generate "belmont.toml" config.belmont.process)
+          "--secrets"
+          config.services.belmont.secrets
         ];
-        ExecReload = "${pkgs.coreutils}/bin/kill -HUP $MAINPID";
+        ExecReload = "${lib.getExe' pkgs.coreutils "kill"} -HUP $MAINPID";
         StateDirectory = "belmont";
         LoadCredential = "belmont:/boot/belmont";
         Restart = "on-failure";
@@ -84,7 +88,7 @@ in
       serviceConfig = {
         Type = "oneshot";
         RemainAfterExit = true;
-        ExecStart = "${config.systemd.package}/bin/systemctl is-active --quiet belmont.service";
+        ExecStart = "${lib.getExe' config.systemd.package "systemctl"} is-active --quiet belmont.service";
       };
     };
   };

@@ -57,6 +57,7 @@
             env = args.env // env;
             cargoExtraArgs = "-p ${pname}";
             doCheck = false;
+            meta.mainProgram = pname;
           }
         );
 
