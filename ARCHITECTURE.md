@@ -751,42 +751,56 @@ pub struct Record<T> {
 ## Providers
 
 - A provider is a service whose API holds resources for the cluster, named as OpenTofu names
-  it: `google`, `cloudflare`, `github`, `resend`. An account is one file,
-  `clusters/<cluster>/providers/<provider>/<account>.toml`, and one token, `<account>.secret`
-  beside it, sealed with `belmont secret`. `belmont apply` opens the tokens with the root seed,
-  and no other verb opens one. No host holds a token.
-  - A Google account's file names its project, and its token is a service account's key.
-  - A Cloudflare account's file names its zones, each with its records, settings and bot
-    management, and its token is an API token with Zone Read and DNS Write on them, and Zone
-    Settings Write and Bot Management Write where a zone declares either.
-  - A GitHub account's file names the owners its token reaches, each with an organization's
-    settings and members, the settings its repositories share, and its repositories with their
-    deploy keys; its token is a personal access token of the user it names. GitHub says
-    whether an owner is that user or an organization.
-  - A Resend account's file names its sending domains, each with its region, and its token is
-    an API key with full access.
+  it: `google`, `cloudflare`, `github`, `resend`. Its directory,
+  `clusters/<cluster>/providers/<provider>/`, holds its one token, `token.secret`, sealed with
+  `belmont secret`, which reaches every account of the provider, and its accounts, each a
+  directory: `default.toml` holds the account's own settings, and each other `<name>.toml` one
+  thing of the account, named by its file and holding that thing alone. An account directory
+  without `default.toml`, a file other than TOML in one, and a file under a provider other than
+  `token.secret` are refused. `belmont apply` opens the tokens with the root seed, and no other
+  verb opens one. No host holds a token.
+  - A Google account is a project: `default.toml` names it, and the token is a service
+    account's key.
+  - A Cloudflare account is a zone, named by its directory: `default.toml` holds its settings
+    and bot management, and each other file a group of its records, whose name is for people
+    and is no part of a record's identity. The token is an API token with Zone Read and DNS
+    Write on every zone, and Zone Settings Write and Bot Management Write where a zone declares
+    either.
+  - A GitHub account is an owner, a user or an organization, named by its login: `default.toml`
+    holds an organization's settings and members and the settings its repositories share, and
+    each other file is the repository of its name, its own settings over the shared ones, and
+    its deploy keys. The token is a personal access token that reaches every owner; GitHub says
+    whether an owner is the token's user or an organization.
+  - A Resend account is a sending domain, named by its directory: `default.toml` holds its
+    region. The token is an API key with full access.
 
   ```toml
-  # providers/cloudflare/main.toml
-  [zones."012.dev"]
+  # providers/cloudflare/012.dev/default.toml
   settings       = { ssl = "strict", always_use_https = "on" }
   bot-management = { fight_mode = false }
 
-  [[zones."012.dev".records]]
+  # providers/cloudflare/012.dev/mail.toml
+  [[records]]
   type     = "MX"
   name     = "012.dev"
   content  = "aspmx.l.google.com"
   priority = 1
 
-  # providers/github/main.toml
-  [owners.012-dev.members.someone]
+  # providers/github/012-dev/default.toml
+  [members.someone]
   role = "admin"
 
-  [owners.012-dev.repositories.website]
+  [repository]
+  visibility = "private"
+
+  # providers/github/012-dev/website.toml
   description = "012.dev"
 
-  # providers/resend/main.toml
-  [domains."012.dev"]
+  [deploy-keys.deploy]
+  key       = "ssh-ed25519 AAAA..."
+  read_only = true
+
+  # providers/resend/012.dev/default.toml
   region = "ap-northeast-1"
   ```
 
@@ -799,7 +813,7 @@ pub struct Record<T> {
   compares a record's content, TTL, proxying and priority. A zone's setting and bot management
   and an organization exist with their parent: the provider creates and deletes none on request.
   A change of a deploy key's key or of a domain's region needs a new object.
-- An account's file declares its resources, and a host's `instance` table derives its own: the
+- An account's files declare its resources, and a host's `instance` table derives its own: the
   instance `belmont-<cluster>-<host>`; and with `hostname`, a static address of that name in the
   zone's region, a firewall rule of that name that passes all ingress to the instance, and an
   `A` record of the name in the declared zone it ends in, named without its content, which the
@@ -831,8 +845,8 @@ pub struct Record<T> {
   resource that bears it and that the log does not name is the cluster's, which is how a cluster
   whose log was lost finds the resources that bear it.
 - `apply` reads each account with one list per kind, the accounts at once, and plans. An
-  account lists the zones and owners its file declares and those of every resource the cluster
-  owns in it, so an owned resource the listing lacks is gone. Declared and held by nobody, a
+  account lists the zone, owner or domain it is and those of every resource the cluster owns in
+  it, so an owned resource the listing lacks is gone. Declared and held by nobody, a
   resource is `new`; one that exists only with its parent fails its step instead. Owned and
   held, it is `unchanged`, or `changes` with the declared fields that differ, an instance's
   machine type and that it runs among them, and a domain's verification; a field only a new
