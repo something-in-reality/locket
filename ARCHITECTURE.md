@@ -844,15 +844,21 @@ pub struct Record<T> {
   Pending, it is confirmed when the provider holds it with the cluster's id, and otherwise
   `pending`, which a person settles: create it again, or forget it. Declared and held with the
   cluster's id while the log names no owner, it is `import`. Declared and held at its name
-  without the cluster's id, it is `adopt`. A resource neither declared nor owned is left alone
-  and is not printed.
-- A plan asks before anything is appended, once for each question it holds. Adopting: the
-  cluster owns each such resource, `apply` writes the cluster's id on it where its kind holds
-  one, and sets the declared fields that differ, replacing it when one needs a new object; no
-  answer ends `apply`, and without a terminal `apply` ends. Removing: delete each resource,
-  orphan it, which leaves it at the provider and ends the cluster's ownership, or neither, which
-  ends `apply`; without a terminal, `--delete` answers. A resource whose account is no longer
-  declared, or whose kind the provider deletes on no request, can only be orphaned.
+  without the cluster's id, it is `adopt`. Held without the cluster's id, neither declared nor
+  owned, and of a kind the provider creates, it is `unmanaged`: printed with what it holds and
+  left alone, so a zone's stray records and an owner's undeclared repositories stay visible. A
+  cluster that declares no account and owns nothing reads nothing and plans nothing.
+- A plan asks before anything is appended. Adopting, once for every adoption: the cluster owns
+  each such resource, `apply` writes the cluster's id on it where its kind holds one, and sets
+  the declared fields that differ; no answer ends `apply`, and without a terminal `apply` ends.
+  Every change that would delete is asked per resource, naming it: a removal, `delete`, or for a
+  repository `archive`, each answered yes, orphan, which leaves it at the provider and ends the
+  cluster's ownership, or no, which ends `apply`; and a replacement `--replace` does not name,
+  including an adoption whose difference needs a new object, answered yes or no. Without a
+  terminal, `--delete <resource>`, as the plan prints it, agrees to that one, and any other
+  question ends `apply`. A repository is archived, never deleted: belmont sets `archived`, then
+  orphans it, and GitHub's client refuses a repository's deletion. A resource whose account is
+  no longer declared, or whose kind exists only with its parent, can only be orphaned.
 - `apply` appends the `Declaration`, then makes the changes as steps in one order: addresses;
   instances, each deletion before a creation; firewall rules; DNS records; zone settings; bot
   management; organizations; memberships; repositories; deploy keys; domains; then the
@@ -878,9 +884,12 @@ pub struct Record<T> {
   is a resource. A change is recorded before it is asked, so the log's host is no instance
   `apply` creates.
 - `provision` owns the providers, each one module with its account's grammar, its kinds and
-  its calls over `reqwest`, each request naming belmont as its agent, with `gcp_auth`
-  exchanging Google's key for a token, and owns `Provision`, its fold and the plan's decision.
-  Removing a provider is removing its module and its lines in `provision`.
+  its client, and owns `Provision`, its fold and the plan's decision. Cloudflare's, GitHub's and
+  Resend's clients implement one interface, `api::Api`: `read` (every resource of the declared
+  and owned kinds, as `Listed`), `create`, `update`, `mark` and `delete`; the plan and the pass
+  reach them through nothing else. Google's client serves the instance lifecycle beside it. Each
+  request names belmont as its agent, over `reqwest`, with `gcp_auth` exchanging Google's key
+  for a token. Removing a provider is removing its module and its lines in `provision`.
 
 ## Exec
 
@@ -913,7 +922,7 @@ pub struct Record<T> {
 
 ```
 belmont                    each host: declared, progress, running
-belmont apply [--update [<name>...]] [--dry-run] [--delete] [--replace <host>...]
+belmont apply [--update [<name>...]] [--dry-run] [--delete <resource>...] [--replace <host>...]
                            plan, publish, make the provider changes, and report each build
                            and switch
 belmont build <host>       enrol a host: a new machine's image, or a Mac's system and

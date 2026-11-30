@@ -73,7 +73,7 @@ belmont apply --update nixpkgs                   # resolve the nixpkgs pin again
 
 ```
 belmont                    each host: declared, progress, running
-belmont apply [--update [<name>...]] [--dry-run] [--delete] [--replace <host>...]
+belmont apply [--update [<name>...]] [--dry-run] [--delete <resource>...] [--replace <host>...]
                            plan, publish, make the provider changes, and report each build
                            and switch
 belmont build <host>       enrol a host: a new machine's image, or a Mac's system and
