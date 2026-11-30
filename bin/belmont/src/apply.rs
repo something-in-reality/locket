@@ -40,7 +40,7 @@ use std::time::Duration;
 use anyhow::{Context as _, Result, anyhow, bail};
 use build::Update;
 use futures_util::future::{join_all, select_ok, try_join_all};
-use identity::{EndpointId, Format as _, Host, Id, Name, Root, Seed};
+use identity::{EndpointId, Host, Id, Name, Root, Seed};
 use iroh::protocol::Router;
 use iroh_blobs::api::TempTag;
 use log::{Log, Offset, Record};
@@ -529,7 +529,7 @@ impl Answers {
         let builds = record.builds().values();
         let closures: BTreeSet<Closure> = builds.map(|build| build.closure).collect();
         let planned = newest.map(|newest| newest.offset);
-        let writer = log.writer().after(planned);
+        let mut writer = log.writer().after(planned);
         let appended = writer.append(&record).await.map_err(|error| match error {
             log::Error::Conflict { found, .. } => anyhow!(
                 "the log holds declaration {found}, appended since this plan read {}; run \
