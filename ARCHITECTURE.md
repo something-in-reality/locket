@@ -242,8 +242,8 @@ Each is held by a gate of `nix flake check`, named by path, so the change that b
   ``#[expect(clippy::disallowed_methods, reason = "spawns `<program>`, which <owner> owns")]``, so a
   new spawn fails the build and so does a site that stops spawning. The owners: nix's programs,
   `nix`; OpenSSH, `exec`; systemd's, the daemon's `systemd` module; `sudo` and the Linux builder,
-  the binary's `darwin` and `linux_builder`. The `clippy` check refuses a crate's `clippy.toml`
-  that drops a rule of the root's.
+  the binary's `darwin` and `linux_builder`. The `clippy-toml` check refuses a crate's
+  `clippy.toml` that drops a rule of the root's.
 - **Only `belmont apply` opens a provider's token.** `clippy.toml` disallows
   `lock::Declaration::accounts` everywhere else.
 - **Decisions are pure.** `crates/protocol/clippy.toml` refuses the four `now()` reads in
