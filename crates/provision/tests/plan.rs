@@ -134,6 +134,7 @@ fn held(zone: &str, machine_type: &str) -> Vec<(Resource, Listed)> {
                     ("zone", zone),
                     ("boot-disk-size", "30"),
                     ("status", "RUNNING"),
+                    ("address", "203.0.113.7"),
                 ],
             ),
         ),
@@ -242,8 +243,10 @@ fn a_new_host_plans_its_four_resources_in_order() {
             (
                 instance().to_string(),
                 "new",
-                String::from(
-                    "boot-disk-size: 30, machine-type: e2-micro, status: RUNNING, zone: us-west1-b"
+                format!(
+                    "address: the address of {}, boot-disk-size: 30, machine-type: e2-micro, \
+                     status: RUNNING, zone: us-west1-b",
+                    address()
                 )
             ),
             (

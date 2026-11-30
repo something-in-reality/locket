@@ -309,21 +309,15 @@ impl Declaration {
             })
     }
 
-    /// Returns the cluster's name.
-    #[must_use]
-    pub(crate) fn cluster(&self) -> &Name {
-        &self.cluster
-    }
-
     /// Returns whether the declaration holds no account.
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.accounts.is_empty()
     }
 
-    /// Returns the resources the accounts' files declare and the hosts' instances derive, each
-    /// with its declared fields, by resource. A field another resource assigns, the address of an
-    /// `A` record, is the value `held` holds for the resource `provisions` owns, or
+    /// Returns the resources the accounts' files declare and the hosts' instances derive, each with
+    /// its declared fields, by resource. A field another resource assigns, the address of an `A`
+    /// record and of an instance, is the value `held` holds for the resource `provisions` owns, or
     /// [`Value::Assigned`] until that resource exists. Each host `replace` names has its instance
     /// replaced.
     ///
@@ -386,11 +380,12 @@ impl Declaration {
                 fields,
                 replace,
             };
-            insert(
-                resource(google::Kind::Instance { name: name.clone() }),
-                with(instance.fields(), replace.contains(host)),
-            )?;
+            let instance_resource = resource(google::Kind::Instance { name: name.clone() });
             let Some(hostname) = &instance.hostname else {
+                insert(
+                    instance_resource,
+                    with(instance.fields(None), replace.contains(host)),
+                )?;
                 continue;
             };
             let address = resource(google::Kind::Address {
@@ -399,14 +394,23 @@ impl Declaration {
                     .to_owned(),
                 name: name.clone(),
             });
-            insert(address.clone(), with(Fields::new(), false))?;
+            let assigned = plan::assigned(provisions, held, &address, google::ADDRESS).map_or_else(
+                || Value::Assigned(address.clone(), google::ADDRESS),
+                Value::Known,
+            );
+            insert(
+                instance_resource,
+                with(
+                    instance.fields(Some(assigned.clone())),
+                    replace.contains(host),
+                ),
+            )?;
+            insert(address, with(Fields::new(), false))?;
             insert(
                 resource(google::Kind::Firewall { name }),
                 with(google::firewall_fields(), false),
             )?;
             let (dns, zone) = self.zone(host, hostname)?;
-            let content = plan::assigned(provisions, held, &address, google::ADDRESS)
-                .map_or_else(|| Value::Assigned(address.clone()), Value::Known);
             let record = Resource {
                 account: dns.clone(),
                 kind: Kind::Cloudflare(cloudflare::Kind::DnsRecord {
@@ -419,19 +423,11 @@ impl Declaration {
             insert(
                 record,
                 with(
-                    Fields::from([(String::from(cloudflare::CONTENT), content)]),
+                    Fields::from([(String::from(cloudflare::CONTENT), assigned)]),
                     false,
                 ),
             )?;
         }
         Ok(declared)
-    }
-
-    /// Returns `host`'s Compute Engine instance table.
-    pub(crate) fn google(&self, host: &Name) -> Option<&google::Instance> {
-        match self.instances.get(host) {
-            Some(Instance::Google(instance)) => Some(instance),
-            None => None,
-        }
     }
 }
