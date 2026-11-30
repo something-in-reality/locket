@@ -96,21 +96,29 @@ fn record() -> Resource {
             zone: "012.dev".into(),
             r#type: "A".into(),
             name: "cloud.012.dev".into(),
+            content: None,
         }),
     }
 }
 
 /// What the providers hold of `cloud` as created in `zone`, each with the cluster's id.
 fn held(zone: &str, machine_type: &str) -> Vec<(Resource, Listed)> {
-    let listed = |resource: &Resource, id: &str, fields: &[(&'static str, &str)]| Listed {
+    let listed = |resource: &Resource, id: &str, fields: &[(&str, &str)]| Listed {
         kind: resource.kind.clone(),
         id: id.into(),
         fields: fields
             .iter()
-            .map(|(field, value)| (*field, (*value).to_owned()))
+            .map(|(field, value)| ((*field).to_owned(), serde_json::Value::from(*value)))
             .collect(),
         marked: true,
     };
+    let mut record_listed = listed(&record(), "14", &[("content", "203.0.113.7")]);
+    record_listed.kind = Kind::Cloudflare(cloudflare::Kind::DnsRecord {
+        zone: "012.dev".into(),
+        r#type: "A".into(),
+        name: "cloud.012.dev".into(),
+        content: Some("203.0.113.7".into()),
+    });
     vec![
         (
             address(),
@@ -137,10 +145,7 @@ fn held(zone: &str, machine_type: &str) -> Vec<(Resource, Listed)> {
                 &[("ingress", "all; the host's firewall decides")],
             ),
         ),
-        (
-            record(),
-            listed(&record(), "14", &[("content", "203.0.113.7")]),
-        ),
+        (record(), record_listed),
     ]
 }
 
@@ -301,10 +306,13 @@ fn owned_resources_compare_their_declared_fields() {
 }
 
 /// What [`held`] lists, with the instance's `fields` set.
-fn held_with(fields: &[(&'static str, &str)]) -> Vec<(Resource, Listed)> {
+fn held_with(fields: &[(&str, &str)]) -> Vec<(Resource, Listed)> {
     let mut listed = held("us-west1-b", "e2-micro");
     for (field, value) in fields {
-        listed[1].1.fields.insert(field, (*value).to_owned());
+        listed[1]
+            .1
+            .fields
+            .insert((*field).to_owned(), serde_json::Value::from(*value));
     }
     listed
 }
@@ -315,7 +323,10 @@ fn held_with(fields: &[(&'static str, &str)]) -> Vec<(Resource, Listed)> {
 #[test]
 fn owned_resources_are_matched_by_their_id() {
     let mut listed = held("us-west1-b", "e2-micro");
-    listed[3].1.fields.insert("content", "198.51.100.1".into());
+    listed[3]
+        .1
+        .fields
+        .insert("content".into(), "198.51.100.1".into());
     let planned = plan(&declaration("us-west1-b"), &owned(), &table(&listed), &[]);
     assert!(
         planned.contains(&(
@@ -344,7 +355,7 @@ fn owned_resources_are_matched_by_their_id() {
 }
 
 // A pending create is confirmed when the provider holds the resource with the cluster's id, is
-// pending when it holds nothing, and is a conflict when it holds one without the id.
+// pending when it holds nothing, and is adopted when it holds one without the id.
 #[test]
 fn a_pending_create_is_confirmed_by_the_clusters_id_or_stops() {
     let pending = fold(&[(firewall(), Action::Create, None)]);
@@ -364,15 +375,19 @@ fn a_pending_create_is_confirmed_by_the_clusters_id_or_stops() {
     let mut unmarked = all.clone();
     unmarked[2].1.marked = false;
     let changed = changes(&declaration("us-west1-b"), &pending, &table(&unmarked));
-    assert!(
-        matches!(&changed[&firewall()], Change::Conflict(message) if message.contains("has no outcome"))
+    assert_eq!(
+        changed[&firewall()],
+        Change::Adopt {
+            id: "13".into(),
+            differences: Vec::new()
+        }
     );
 }
 
 // Declared and owned by nobody, a resource held with the cluster's id is imported, and one held
-// without it is a conflict.
+// without it is adopted, with the declared fields it differs in.
 #[test]
-fn an_unowned_resource_at_a_declared_name_is_imported_or_a_conflict() {
+fn an_unowned_resource_at_a_declared_name_is_imported_or_adopted() {
     let all = held("us-west1-b", "e2-micro");
     let changed = changes(
         &declaration("us-west1-b"),
@@ -394,9 +409,29 @@ fn an_unowned_resource_at_a_declared_name_is_imported_or_a_conflict() {
     );
     assert_eq!(
         changed[&record()],
-        Change::Conflict(String::from(
-            "the provider holds 14 at its name without the cluster's id"
-        ))
+        Change::Adopt {
+            id: "14".into(),
+            differences: Vec::new()
+        }
+    );
+    unmarked[1].1.marked = false;
+    unmarked[1]
+        .1
+        .fields
+        .insert("machine-type".into(), "e2-small".into());
+    let planned = plan(
+        &declaration("us-west1-b"),
+        &Provisions::default(),
+        &table(&unmarked),
+        &[],
+    );
+    assert!(
+        planned.contains(&(
+            instance().to_string(),
+            "adopt",
+            String::from("12 is held without the cluster's id; machine-type: e2-small -> e2-micro")
+        )),
+        "{planned:?}"
     );
 }
 
@@ -609,7 +644,7 @@ fn the_fold_owns_only_what_a_provider_returned_an_id_for() {
     );
 }
 
-// A `Provision` encodes as postcard at version 1, golden, and reads as one line.
+// A `Provision` encodes as postcard at version 2, golden, and reads as one line.
 #[test]
 fn a_provision_encodes_as_its_golden_bytes() {
     let provision = Provision {
@@ -634,7 +669,8 @@ fn a_provision_encodes_as_its_golden_bytes() {
     assert_eq!(<Provision as log::Payload>::TOPIC, "provision");
 }
 
-const GOLDEN: &str = "00033031320100073031322e64657601410d636c6f75642e3031322e64657600010003616263";
+const GOLDEN: &str =
+    "01033031320100073031322e64657601410d636c6f75642e3031322e6465760000010003616263";
 
 // The marks: a record's comment and an address's description are `belmont` and the cluster's id
 // in lower-case base32; its 52 characters fit a Compute Engine label.

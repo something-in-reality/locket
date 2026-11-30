@@ -238,16 +238,7 @@ pub(crate) async fn run(settings: &Settings, options: Options) -> Result<ExitCod
         return Ok(ExitCode::SUCCESS);
     }
     let (declarations, statuses, provisions) = declarations.context("nothing was appended")?;
-    if let Some(entry) = resources
-        .iter()
-        .find(|entry| matches!(entry.change, provision::Change::Conflict(_)))
-    {
-        bail!(
-            "{} conflicts: {}; nothing was appended",
-            entry.resource,
-            entry.detail()
-        );
-    }
+    adopt(&resources)?;
     let removal = removal(&resources, delete)?;
     let settle = settle(&resources)?;
     let images = images(&resources, &cluster, &composition, &root, &mut daemon).await?;
@@ -459,7 +450,7 @@ async fn resources(
     if providers.is_empty() && provisions.iter().next().is_none() {
         return Ok(Vec::new());
     }
-    let held = accounts.read().await;
+    let held = accounts.read(provisions).await;
     let declared = providers.declared(provisions, &held, replace)?;
     Ok(provision::plan(&declared, provisions, &held))
 }
@@ -503,6 +494,28 @@ fn removal(plan: &[Entry], delete: bool) -> Result<Removal> {
     ))? {
         'd' => Ok(Removal::Delete),
         'o' => Ok(Removal::Orphan),
+        _ => bail!("nothing was appended"),
+    }
+}
+
+/// Asks, at a terminal, whether to adopt each resource `plan` finds held without the cluster's
+/// id, and returns when the answer is yes or the plan adopts nothing.
+fn adopt(plan: &[Entry]) -> Result<()> {
+    let count = plan.iter().filter(|entry| entry.is_adoption()).count();
+    if count == 0 {
+        return Ok(());
+    }
+    if !terminal() {
+        bail!(
+            "the plan adopts {count} resources the providers hold without the cluster's id and \
+             standard input is no terminal; nothing was appended; run `belmont apply` at a \
+             terminal to adopt them"
+        );
+    }
+    match ask(&format!(
+        "adopt {count} resources the providers hold without the cluster's id? [y/N]"
+    ))? {
+        'y' => Ok(()),
         _ => bail!("nothing was appended"),
     }
 }

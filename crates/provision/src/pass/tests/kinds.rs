@@ -1,0 +1,692 @@
+//! The kinds an account's file declares, read and changed against Cloudflare, GitHub and Resend
+//! served on loopback: each object held without the cluster's id is adopted, marked where its
+//! kind holds the id, and brought to its declaration.
+
+use std::collections::BTreeMap;
+
+use secrecy::SecretString;
+use serde_json::json;
+use wiremock::matchers::{body_json, body_partial_json, header, method, path, query_param};
+use wiremock::{Mock, MockServer, ResponseTemplate};
+
+use super::{Recorded, answer, name, pass};
+use crate::declaration::File;
+use crate::pass::{Accounts, Client, Removal};
+use crate::plan::{Change, Held};
+use crate::record::Provisions;
+use crate::{Declaration, Source, cloudflare, github, plan, resend};
+
+const TOKEN: &str = "provider-test-token";
+
+/// The declaration of the cluster `012` with one account `012` of each `(provider, text)`.
+fn declaration(sources: &[(&'static str, &'static str)]) -> Declaration {
+    let id = "fade3997b67c26dd261cd77d56be7d1dd9e3482dcf9cd8bcf968b3a51bd3c7eb"
+        .parse()
+        .expect("an id");
+    let sources = sources.iter().map(|(provider, text)| Source {
+        provider,
+        account: "012",
+        text,
+        token: None,
+    });
+    Declaration::new(&name("012"), id, sources, BTreeMap::new()).expect("the declaration")
+}
+
+/// The accounts of `declaration`, against the APIs `server` serves.
+fn accounts(declaration: &Declaration, server: &MockServer) -> Accounts {
+    let uri = server.uri();
+    let token = || SecretString::from(TOKEN);
+    let clients = declaration
+        .accounts
+        .iter()
+        .map(|(key, account)| {
+            let client = match &account.file {
+                File::Cloudflare(file) => Client::Cloudflare(cloudflare::Client::at(
+                    file,
+                    token(),
+                    declaration.mark.clone(),
+                    &format!("{uri}/cloudflare/"),
+                )),
+                File::Github(file) => {
+                    Client::Github(github::Client::at(file, token(), &format!("{uri}/github/")))
+                }
+                File::Resend(_) => {
+                    Client::Resend(resend::Client::at(token(), &format!("{uri}/resend/")))
+                }
+                File::Google(_) => panic!("these tests declare no Google account"),
+            };
+            (key.clone(), Ok(client))
+        })
+        .collect();
+    Accounts { clients }
+}
+
+/// Returns the plan's line of each resource that is not unchanged: `<resource> <word>`.
+fn words(declaration: &Declaration, provisions: &Provisions, held: &Held) -> Vec<String> {
+    let declared = declaration
+        .declared(provisions, held, &Default::default())
+        .expect("declared");
+    plan(&declared, provisions, held)
+        .iter()
+        .filter(|entry| entry.change != Change::Unchanged)
+        .map(|entry| format!("{} {}", entry.resource, entry.word()))
+        .collect()
+}
+
+/// Asserts no record and no event names the token.
+fn names_no_token(recorded: &Recorded) {
+    let text = format!("{:?} {:?}", recorded.lines(), recorded.events);
+    assert!(!text.contains(TOKEN), "{text}");
+}
+
+/// A GitHub answer of `body`.
+fn ok(body: serde_json::Value) -> ResponseTemplate {
+    ResponseTemplate::new(200).set_body_json(body)
+}
+
+const CLOUDFLARE: &str = r#"
+[zones."012.dev"]
+settings = { ssl = "strict" }
+bot-management = { fight_mode = false }
+
+[[zones."012.dev".records]]
+type = "MX"
+name = "012.dev"
+content = "aspmx.l.google.com"
+priority = 1
+ttl = 3600
+
+[[zones."012.dev".records]]
+type = "TXT"
+name = "012.dev"
+content = '"v=spf1 -all"'
+
+[[zones."012.dev".records]]
+type = "CNAME"
+name = "send.012.dev"
+content = "send.example.net"
+"#;
+
+// A zone's records, settings and bot management: a record held without the mark is adopted with
+// its comment written and its TTL set; a missing record is created marked; a setting and the bot
+// management are adopted and set with no mark; a marked record no declaration names is deleted;
+// an unmarked record no declaration names is left alone.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_zone_is_adopted_and_brought_to_its_declaration() {
+    let server = MockServer::start().await;
+    let declaration = declaration(&[("cloudflare", CLOUDFLARE)]);
+    let mark = declaration.mark.to_string();
+    let bearer = format!("Bearer {TOKEN}");
+    Mock::given(method("GET"))
+        .and(path("/cloudflare/zones"))
+        .and(query_param("name", "012.dev"))
+        .and(header("authorization", bearer.as_str()))
+        .respond_with(answer(json!([{ "id": "zone-1", "name": "012.dev" }])))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/cloudflare/zones/zone-1/dns_records"))
+        .and(query_param("per_page", "100"))
+        .and(query_param("page", "1"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "success": true, "errors": [], "messages": [],
+            "result": [
+                { "id": "mx-1", "type": "MX", "name": "012.dev", "content": "aspmx.l.google.com",
+                  "priority": 1, "ttl": 300, "proxied": false, "comment": null },
+                { "id": "cname-1", "type": "CNAME", "name": "send.012.dev",
+                  "content": "send.example.net", "ttl": 1, "proxied": false },
+                { "id": "www-1", "type": "A", "name": "www.012.dev", "content": "198.51.100.1",
+                  "ttl": 1, "proxied": true, "comment": "someone else's" },
+                { "id": "old-1", "type": "TXT", "name": "old.012.dev", "content": "\"stale\"",
+                  "ttl": 1, "proxied": false, "comment": mark },
+            ],
+            "result_info": { "page": 1, "per_page": 100, "count": 4, "total_count": 4 },
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/cloudflare/zones/zone-1/settings"))
+        .respond_with(answer(json!([
+            { "id": "ssl", "value": "full", "editable": true },
+            { "id": "tls_1_3", "value": "on", "editable": true },
+        ])))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/cloudflare/zones/zone-1/bot_management"))
+        .respond_with(answer(json!({ "fight_mode": true, "enable_js": false })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    for record in ["mx-1", "cname-1"] {
+        Mock::given(method("PATCH"))
+            .and(path(format!(
+                "/cloudflare/zones/zone-1/dns_records/{record}"
+            )))
+            .and(body_json(json!({ "comment": mark })))
+            .respond_with(answer(json!({
+                "id": record, "type": "MX", "name": "012.dev", "content": "x",
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+    }
+    Mock::given(method("PATCH"))
+        .and(path("/cloudflare/zones/zone-1/dns_records/mx-1"))
+        .and(body_json(json!({ "ttl": 3600 })))
+        .respond_with(answer(json!({
+            "id": "mx-1", "type": "MX", "name": "012.dev", "content": "aspmx.l.google.com",
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/cloudflare/zones/zone-1/dns_records"))
+        .and(body_json(json!({
+            "type": "TXT", "name": "012.dev", "content": "\"v=spf1 -all\"", "ttl": 1,
+            "proxied": false, "comment": mark,
+        })))
+        .respond_with(answer(json!({
+            "id": "txt-1", "type": "TXT", "name": "012.dev", "content": "\"v=spf1 -all\"",
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("PATCH"))
+        .and(path("/cloudflare/zones/zone-1/settings/ssl"))
+        .and(body_json(json!({ "value": "strict" })))
+        .respond_with(answer(json!({ "id": "ssl", "value": "strict" })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("PUT"))
+        .and(path("/cloudflare/zones/zone-1/bot_management"))
+        .and(body_json(json!({ "fight_mode": false })))
+        .respond_with(answer(json!({ "fight_mode": false })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("DELETE"))
+        .and(path("/cloudflare/zones/zone-1/dns_records/old-1"))
+        .respond_with(answer(json!({ "id": "old-1" })))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let accounts = accounts(&declaration, &server);
+    let provisions = Provisions::default();
+    let held = accounts.read(&provisions).await;
+    assert_eq!(
+        words(&declaration, &provisions, &held),
+        [
+            "cloudflare/012/dns_record/012.dev/CNAME/send.012.dev adopt",
+            "cloudflare/012/dns_record/012.dev/MX/012.dev aspmx.l.google.com adopt",
+            "cloudflare/012/dns_record/012.dev/TXT/012.dev \"v=spf1 -all\" new",
+            "cloudflare/012/setting/012.dev/ssl adopt",
+            "cloudflare/012/bot_management/012.dev adopt",
+            "cloudflare/012/dns_record/012.dev/TXT/old.012.dev \"stale\" removed",
+        ]
+    );
+    let (passed, recorded) =
+        pass(&accounts, &declaration, &provisions, &held, Removal::Delete).await;
+    assert_eq!(passed.stopped, None);
+    assert_eq!(
+        recorded.lines(),
+        [
+            "cloudflare/012/dns_record/012.dev/CNAME/send.012.dev import",
+            "cloudflare/012/dns_record/012.dev/CNAME/send.012.dev import cname-1",
+            "cloudflare/012/dns_record/012.dev/MX/012.dev aspmx.l.google.com import",
+            "cloudflare/012/dns_record/012.dev/MX/012.dev aspmx.l.google.com import mx-1",
+            "cloudflare/012/dns_record/012.dev/MX/012.dev aspmx.l.google.com update",
+            "cloudflare/012/dns_record/012.dev/MX/012.dev aspmx.l.google.com update mx-1",
+            "cloudflare/012/dns_record/012.dev/TXT/012.dev \"v=spf1 -all\" create",
+            "cloudflare/012/dns_record/012.dev/TXT/012.dev \"v=spf1 -all\" create txt-1",
+            "cloudflare/012/setting/012.dev/ssl import",
+            "cloudflare/012/setting/012.dev/ssl import 012.dev/ssl",
+            "cloudflare/012/setting/012.dev/ssl update",
+            "cloudflare/012/setting/012.dev/ssl update 012.dev/ssl",
+            "cloudflare/012/bot_management/012.dev import",
+            "cloudflare/012/bot_management/012.dev import zone-1",
+            "cloudflare/012/bot_management/012.dev update",
+            "cloudflare/012/bot_management/012.dev update zone-1",
+            "cloudflare/012/dns_record/012.dev/TXT/old.012.dev \"stale\" delete",
+            "cloudflare/012/dns_record/012.dev/TXT/old.012.dev \"stale\" delete old-1",
+        ]
+    );
+    names_no_token(&recorded);
+    let owned = recorded.fold();
+    assert_eq!(owned.iter().count(), 5);
+}
+
+// A setting the zone does not hold cannot be created: its step fails.
+#[test]
+fn a_setting_the_zone_lacks_fails() {
+    let declaration = declaration(&[(
+        "cloudflare",
+        "[zones.\"012.dev\"]\nsettings = { no_such_setting = \"on\" }",
+    )]);
+    let held = Held::from([(
+        (crate::record::Provider::Cloudflare, name("012")),
+        Ok(Vec::new()),
+    )]);
+    let declared = declaration
+        .declared(&Provisions::default(), &held, &Default::default())
+        .expect("declared");
+    let entries = plan(&declared, &Provisions::default(), &held);
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].word(), "failed");
+}
+
+const GITHUB: &str = r#"
+[owners.012-dev.organization]
+blog = "012.dev"
+
+[owners.012-dev.members.someone]
+role = "admin"
+
+[owners.012-dev.repository]
+visibility = "private"
+
+[owners.012-dev.repositories.website]
+description = "012.dev"
+
+[owners.012-dev.repositories.fresh]
+
+[owners.someone.repositories.notes]
+description = "Notes"
+
+[owners.someone.repositories.notes.deploy-keys."read"]
+key = "ssh-ed25519 BBBB"
+read_only = true
+"#;
+
+// An organization and a user: the organization's settings, a membership and the repositories
+// GitHub holds are adopted with no mark and set where they differ; a missing repository is
+// created private, then given its fields; a deploy key whose key differs is adopted, deleted and
+// created again; the user's undeclared repository is left alone.
+#[tokio::test(flavor = "multi_thread")]
+async fn owners_are_adopted_and_brought_to_their_declaration() {
+    let server = MockServer::start().await;
+    let declaration = declaration(&[("github", GITHUB)]);
+    let bearer = format!("Bearer {TOKEN}");
+    Mock::given(method("GET"))
+        .and(path("/github/users/012-dev"))
+        .and(header("authorization", bearer.as_str()))
+        .and(header("accept", "application/vnd.github+json"))
+        .and(header("x-github-api-version", "2022-11-28"))
+        .respond_with(ok(
+            json!({ "login": "012-dev", "id": 7, "type": "Organization" }),
+        ))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/github/users/someone"))
+        .respond_with(ok(json!({ "login": "someone", "id": 5, "type": "User" })))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/github/user"))
+        .respond_with(ok(json!({ "login": "someone", "id": 5, "type": "User" })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/github/orgs/012-dev"))
+        .respond_with(ok(json!({
+            "login": "012-dev", "id": 7, "name": "012", "blog": "old.example",
+            "billing_email": "billing@example.org",
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    for (role, members) in [
+        ("admin", json!([])),
+        ("member", json!([{ "login": "someone", "id": 5 }])),
+    ] {
+        Mock::given(method("GET"))
+            .and(path("/github/orgs/012-dev/members"))
+            .and(query_param("role", role))
+            .and(query_param("page", "1"))
+            .respond_with(ok(members))
+            .expect(1)
+            .mount(&server)
+            .await;
+    }
+    Mock::given(method("GET"))
+        .and(path("/github/orgs/012-dev/repos"))
+        .and(query_param("type", "all"))
+        .respond_with(ok(json!([{
+            "id": 21, "name": "website", "owner": { "login": "012-dev" },
+            "description": "012.dev", "visibility": "private", "has_issues": true,
+            "archived": false,
+        }])))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/github/user/repos"))
+        .and(query_param("affiliation", "owner"))
+        .respond_with(ok(json!([
+            { "id": 31, "name": "notes", "owner": { "login": "someone" },
+              "description": "Notes", "visibility": "private" },
+            { "id": 32, "name": "other", "owner": { "login": "someone" },
+              "description": null, "visibility": "public" },
+        ])))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/github/repos/someone/notes/keys"))
+        .respond_with(ok(json!([
+            { "id": 41, "title": "read", "key": "ssh-ed25519 AAAA", "read_only": true },
+        ])))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("PATCH"))
+        .and(path("/github/orgs/012-dev"))
+        .and(body_json(json!({ "blog": "012.dev" })))
+        .respond_with(ok(json!({ "login": "012-dev", "id": 7 })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("PUT"))
+        .and(path("/github/orgs/012-dev/memberships/someone"))
+        .and(body_json(json!({ "role": "admin" })))
+        .respond_with(ok(json!({ "state": "active", "role": "admin" })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/github/orgs/012-dev/repos"))
+        .and(body_json(json!({ "name": "fresh", "private": true })))
+        .respond_with(
+            ResponseTemplate::new(201).set_body_json(json!({ "id": 22, "name": "fresh" })),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("PATCH"))
+        .and(path("/github/repos/012-dev/fresh"))
+        .and(body_json(json!({ "visibility": "private" })))
+        .respond_with(ok(json!({ "id": 22, "name": "fresh" })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("DELETE"))
+        .and(path("/github/repos/someone/notes/keys/41"))
+        .respond_with(ResponseTemplate::new(204))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/github/repos/someone/notes/keys"))
+        .and(body_json(
+            json!({ "title": "read", "key": "ssh-ed25519 BBBB", "read_only": true }),
+        ))
+        .respond_with(ResponseTemplate::new(201).set_body_json(json!({
+            "id": 42, "title": "read", "key": "ssh-ed25519 BBBB", "read_only": true,
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let accounts = accounts(&declaration, &server);
+    let provisions = Provisions::default();
+    let held = accounts.read(&provisions).await;
+    assert_eq!(
+        words(&declaration, &provisions, &held),
+        [
+            "github/012/organization/012-dev adopt",
+            "github/012/membership/012-dev/someone adopt",
+            "github/012/repository/012-dev/fresh new",
+            "github/012/repository/012-dev/website adopt",
+            "github/012/repository/someone/notes adopt",
+            "github/012/deploy_key/someone/notes/read adopt",
+        ]
+    );
+    let (passed, recorded) =
+        pass(&accounts, &declaration, &provisions, &held, Removal::Delete).await;
+    assert_eq!(passed.stopped, None);
+    assert_eq!(
+        recorded.lines(),
+        [
+            "github/012/organization/012-dev import",
+            "github/012/organization/012-dev import 7",
+            "github/012/organization/012-dev update",
+            "github/012/organization/012-dev update 7",
+            "github/012/membership/012-dev/someone import",
+            "github/012/membership/012-dev/someone import 012-dev/someone",
+            "github/012/membership/012-dev/someone update",
+            "github/012/membership/012-dev/someone update 012-dev/someone",
+            "github/012/repository/012-dev/fresh create",
+            "github/012/repository/012-dev/fresh create 22",
+            "github/012/repository/012-dev/website import",
+            "github/012/repository/012-dev/website import 21",
+            "github/012/repository/someone/notes import",
+            "github/012/repository/someone/notes import 31",
+            "github/012/deploy_key/someone/notes/read import",
+            "github/012/deploy_key/someone/notes/read import 41",
+            "github/012/deploy_key/someone/notes/read delete",
+            "github/012/deploy_key/someone/notes/read delete 41",
+            "github/012/deploy_key/someone/notes/read create",
+            "github/012/deploy_key/someone/notes/read create 42",
+        ]
+    );
+    names_no_token(&recorded);
+    assert_eq!(recorded.fold().iter().count(), 6);
+}
+
+// A user other than the token's lists no private repositories: the account fails to read.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_user_other_than_the_tokens_fails_the_read() {
+    let server = MockServer::start().await;
+    let declaration = declaration(&[("github", "[owners.someone-else.repositories.notes]")]);
+    Mock::given(method("GET"))
+        .and(path("/github/users/someone-else"))
+        .respond_with(ok(
+            json!({ "login": "someone-else", "id": 6, "type": "User" }),
+        ))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/github/user"))
+        .respond_with(ok(json!({ "login": "someone", "id": 5, "type": "User" })))
+        .mount(&server)
+        .await;
+    let accounts = accounts(&declaration, &server);
+    let held = accounts.read(&Provisions::default()).await;
+    let read = &held[&(crate::record::Provider::Github, name("012"))];
+    assert!(
+        read.as_ref()
+            .is_err_and(|message| message.contains("the token is `someone`'s")),
+        "{read:?}"
+    );
+}
+
+const RESEND: &str = r#"
+[domains."012.dev"]
+region = "ap-northeast-1"
+
+[domains."mail.012.dev"]
+region = "us-east-1"
+"#;
+
+// A domain held in another region is adopted, deleted and created in its own; a missing domain
+// is created; once owned, a domain that is not verified is asked to verify.
+#[tokio::test(flavor = "multi_thread")]
+async fn domains_are_adopted_created_and_verified() {
+    let server = MockServer::start().await;
+    let declaration = declaration(&[("resend", RESEND)]);
+    let bearer = format!("Bearer {TOKEN}");
+    Mock::given(method("GET"))
+        .and(path("/resend/domains"))
+        .and(header("authorization", bearer.as_str()))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "object": "list",
+            "data": [{
+                "id": "d-1", "name": "012.dev", "status": "pending", "region": "us-east-1",
+                "created_at": "2026-01-01T00:00:00.000Z",
+            }],
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("DELETE"))
+        .and(path("/resend/domains/d-1"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "object": "domain", "id": "d-1", "deleted": true,
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    for (domain, region, id) in [
+        ("012.dev", "ap-northeast-1", "d-2"),
+        ("mail.012.dev", "us-east-1", "d-3"),
+    ] {
+        Mock::given(method("POST"))
+            .and(path("/resend/domains"))
+            .and(body_partial_json(
+                json!({ "name": domain, "region": region }),
+            ))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "id": id, "name": domain, "status": "not_started", "region": region,
+                "records": [],
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+    }
+
+    let accounts = accounts(&declaration, &server);
+    let provisions = Provisions::default();
+    let held = accounts.read(&provisions).await;
+    let declared = declaration
+        .declared(&provisions, &held, &Default::default())
+        .expect("declared");
+    let entries = plan(&declared, &provisions, &held);
+    assert_eq!(entries[0].word(), "adopt");
+    assert_eq!(
+        entries[0].detail(),
+        "d-1 is held without the cluster's id; region: us-east-1 -> ap-northeast-1, status: \
+         pending -> verified; deletes it, then creates it"
+    );
+    let (passed, recorded) =
+        pass(&accounts, &declaration, &provisions, &held, Removal::Delete).await;
+    assert_eq!(passed.stopped, None);
+    assert_eq!(
+        recorded.lines(),
+        [
+            "resend/012/domain/012.dev import",
+            "resend/012/domain/012.dev import d-1",
+            "resend/012/domain/012.dev delete",
+            "resend/012/domain/012.dev delete d-1",
+            "resend/012/domain/012.dev create",
+            "resend/012/domain/012.dev create d-2",
+            "resend/012/domain/mail.012.dev create",
+            "resend/012/domain/mail.012.dev create d-3",
+        ]
+    );
+    names_no_token(&recorded);
+
+    let verifying = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/resend/domains"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "object": "list",
+            "data": [
+                { "id": "d-2", "name": "012.dev", "status": "not_started", "region": "ap-northeast-1" },
+                { "id": "d-3", "name": "mail.012.dev", "status": "verified", "region": "us-east-1" },
+            ],
+        })))
+        .expect(1)
+        .mount(&verifying)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/resend/domains/d-2/verify"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "object": "domain", "id": "d-2",
+        })))
+        .expect(1)
+        .mount(&verifying)
+        .await;
+    let provisions = recorded.fold();
+    let accounts = self::accounts(&declaration, &verifying);
+    let held = accounts.read(&provisions).await;
+    assert_eq!(
+        words(&declaration, &provisions, &held),
+        ["resend/012/domain/012.dev changes"]
+    );
+    let (passed, recorded) =
+        pass(&accounts, &declaration, &provisions, &held, Removal::Delete).await;
+    assert_eq!(passed.stopped, None);
+    assert_eq!(
+        recorded.lines(),
+        [
+            "resend/012/domain/012.dev update",
+            "resend/012/domain/012.dev update d-2",
+        ]
+    );
+}
+
+// Two declarations of one object are refused: an instance's `A` record and a declared `A` record
+// at its name, or one record declared twice.
+#[test]
+fn one_object_declared_twice_is_refused() {
+    let id = "fade3997b67c26dd261cd77d56be7d1dd9e3482dcf9cd8bcf968b3a51bd3c7eb"
+        .parse()
+        .expect("an id");
+    let twice = "[[zones.\"012.dev\".records]]\ntype = \"A\"\nname = \"012.dev\"\ncontent = \
+                 \"203.0.113.7\"\n[[zones.\"012.dev\".records]]\ntype = \"A\"\nname = \
+                 \"012.dev\"\ncontent = \"203.0.113.7\"";
+    let refused = Declaration::new(
+        &name("012"),
+        id,
+        [Source {
+            provider: "cloudflare",
+            account: "012",
+            text: twice,
+            token: None,
+        }],
+        BTreeMap::new(),
+    )
+    .expect_err("one record twice");
+    assert!(
+        refused.to_string().contains("names the object"),
+        "{refused}"
+    );
+
+    let record = "[[zones.\"012.dev\".records]]\ntype = \"A\"\nname = \"cloud.012.dev\"\ncontent \
+                  = \"203.0.113.7\"";
+    let instance = toml::from_str(
+        "google = { machine-type = \"e2-micro\", zone = \"us-west1-b\", boot-disk-size = 30, \
+         hostname = \"cloud.012.dev\" }",
+    )
+    .expect("an instance");
+    let refused = Declaration::new(
+        &name("012"),
+        id,
+        [
+            Source {
+                provider: "google",
+                account: "012",
+                text: "project = \"belmont-012\"",
+                token: None,
+            },
+            Source {
+                provider: "cloudflare",
+                account: "012",
+                text: record,
+                token: None,
+            },
+        ],
+        BTreeMap::from([(name("cloud"), instance)]),
+    )
+    .expect_err("an instance's record declared again");
+    assert!(
+        refused.to_string().contains("names the object"),
+        "{refused}"
+    );
+}

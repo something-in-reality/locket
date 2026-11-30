@@ -1,15 +1,18 @@
-//! provision: the provider changes a cluster's hosts imply, made by `belmont apply`.
+//! provision: the provider changes a cluster's declaration states, made by `belmont apply`.
 //!
 //! A provider account is one file and one sealed token under
-//! `clusters/<cluster>/providers/<provider>/`. A host's `instance` table derives its resources:
-//! the instance, and with `hostname`, a static address, a firewall rule that passes all ingress to
-//! the instance, and an `A` record in the declared zone the name ends in.
+//! `clusters/<cluster>/providers/<provider>/`. The file declares the account's resources: a
+//! Cloudflare zone's records, settings and bot management, a GitHub owner's settings, members,
+//! repositories and deploy keys, a Resend domain. A host's `instance` table derives its own: the
+//! instance, and with `hostname`, a static address, a firewall rule that passes all ingress to the
+//! instance, and an `A` record in the declared zone the name ends in.
 //!
 //! [`Declaration`] holds the accounts and each host's [`Instance`], with every token sealed.
 //! [`Declaration::open`] opens the tokens under the root seed into [`Accounts`], whose
 //! [`Accounts::read`] lists each kind the accounts hold. [`plan`] decides each resource's
 //! [`Change`] from what is declared, what the cluster owns (the fold of [`Provision`] records,
-//! [`Provisions`]) and what the providers hold. [`Accounts::pass`] makes the changes as steps in
+//! [`Provisions`]) and what the providers hold; an object held without the cluster's id is
+//! adopted when `apply` is told to. [`Accounts::pass`] makes the changes as steps in
 //! one order, appending a [`Provision`] before each call and again with its outcome, and stops at
 //! the first change that fails.
 //!
@@ -45,11 +48,13 @@
 pub mod cloudflare;
 mod declaration;
 mod error;
+pub mod github;
 pub mod google;
 mod http;
 mod pass;
 mod plan;
 mod record;
+pub mod resend;
 
 use std::fmt;
 
