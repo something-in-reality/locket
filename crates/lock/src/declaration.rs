@@ -23,9 +23,10 @@ use crate::tree::{self, Imports};
 /// together and resolved onto every host, with the infra directory it sits in.
 ///
 /// A `Declaration` exists only if the declaration parses, its tree walks, every host composes, and
-/// `cluster.lock` holds to it: an id for the cluster and every host, and the log's host. Each
-/// [`Host`], of either class, holds what it composes, each secret it reads as a secret rekeyed
-/// under the host's seed, and the topology names every host. [`Manifest::lock`] returns one.
+/// `cluster.lock` holds to it: an id for the cluster and the log's host. Each [`Host`], of either
+/// class, holds what it composes and each secret it reads as a secret rekeyed under the host's
+/// seed. The topology names every NixOS host by its id: those are the hosts of the cluster. A
+/// darwin host is in no topology. [`Manifest::lock`] returns one.
 ///
 /// # Examples
 ///
@@ -60,25 +61,21 @@ impl Declaration {
     fn new(manifest: Manifest, lock: Lock, root: &Seed<Root>, imports: &Imports) -> Result<Self> {
         let cluster = root.child(&manifest.name);
         let mut plaintexts: BTreeMap<String, Zeroizing<Vec<u8>>> = BTreeMap::new();
-        let hosts = manifest.hosts(
-            imports,
-            |name| cluster.child(name).id(),
-            |host, source, associated_data| {
-                if !plaintexts.contains_key(source) {
-                    let opened = source.parse::<Secret>()?.open(root, &manifest.directory)?;
-                    plaintexts.insert(source.to_owned(), opened);
-                }
-                let seed = cluster.child(host);
-                Ok(RekeyedSecret {
-                    sealed: seed.seal(&associated_data.map(str::as_bytes), &plaintexts[source]),
-                    associated_data: associated_data.map(str::to_owned),
-                })
-            },
-        )?;
+        let hosts = manifest.hosts(imports, |host, source, associated_data| {
+            if !plaintexts.contains_key(source) {
+                let opened = source.parse::<Secret>()?.open(root, &manifest.directory)?;
+                plaintexts.insert(source.to_owned(), opened);
+            }
+            let seed = cluster.child(host);
+            Ok(RekeyedSecret {
+                sealed: seed.seal(&associated_data.map(str::as_bytes), &plaintexts[source]),
+                associated_data: associated_data.map(str::to_owned),
+            })
+        })?;
         let document = &manifest.document;
-        let ids = hosts
-            .iter()
-            .map(|(name, host)| (name.clone(), host.id))
+        let ids = document
+            .nixos()
+            .map(|name| (name.clone(), cluster.child(name).id()))
             .collect();
         let providers = manifest.providers(lock.cluster)?;
         // The topics the declaration's features own, each with the hosts that write it.
@@ -121,8 +118,8 @@ impl Declaration {
         self.relay.as_ref()
     }
 
-    /// Returns every host, of both classes, the hosts the topology names, in the order of their
-    /// names.
+    /// Returns every host, of both classes, in the order of their names. The NixOS hosts are the
+    /// hosts the topology names.
     pub fn hosts(&self) -> impl Iterator<Item = &Host> {
         self.hosts.values()
     }
@@ -154,9 +151,9 @@ impl Declaration {
         })
     }
 
-    /// Returns the builder that builds `host`'s system: the first builder whose own platform is
-    /// the host's, else, for a NixOS host, the first NixOS builder, which builds it under
-    /// emulation. `None` when no builder can build it.
+    /// Returns the builder that builds the NixOS host `host`'s system: the first builder whose own
+    /// platform is the host's, else the first builder, which builds it under emulation. `None`
+    /// when the cluster has no builder.
     #[must_use]
     pub fn builder(&self, host: &Host) -> Option<&Host> {
         manifest::builder(self.topology.roles(), host.platform, |name| {
@@ -196,13 +193,20 @@ impl Declaration {
         &self.directory
     }
 
-    /// Mints the credential `host` boots with, under `root`, naming the log's host and the
-    /// relay `cluster.lock` pins.
+    /// Mints the credential the NixOS host `host` boots with, under `root`, naming the log's host
+    /// and the relay `cluster.lock` pins.
     ///
     /// # Errors
     ///
-    /// [`Error::Root`] when `root` is other than the root `cluster.lock` was written under.
+    /// [`Error::Root`] when `root` is other than the root `cluster.lock` was written under, and
+    /// [`Error::Declared`] when `host` is a darwin host, which is no host of the cluster.
     pub fn credential(&self, root: &Seed<Root>, host: &Host) -> Result<Credential> {
+        if host.class() == Class::Darwin {
+            return Err(Error::declared(format!(
+                "host `{}` is a darwin host, which holds no credential",
+                host.name
+            )));
+        }
         let derived = root.child(&self.name).id();
         if derived != self.id {
             return Err(Error::Root {
@@ -352,13 +356,12 @@ impl Manifest {
         )?)
     }
 
-    /// Resolves every host the declaration holds, of both classes, from the walked `imports`: its
-    /// id is the one `id` returns, and each secret it reads is the one `rekey` returns for the
-    /// host, the secret's source, and the associated data it is sealed with.
+    /// Resolves every host the declaration holds, of both classes, from the walked `imports`: each
+    /// secret it reads is the one `rekey` returns for the host, the secret's source, and the
+    /// associated data it is sealed with.
     fn hosts(
         &self,
         imports: &Imports,
-        id: impl Fn(&Name) -> Id<identity::Host>,
         mut rekey: impl FnMut(&Name, &str, [&str; 2]) -> Result<RekeyedSecret>,
     ) -> Result<BTreeMap<Name, Host>> {
         let document = &self.document;
@@ -370,7 +373,6 @@ impl Manifest {
             let (modules, files) = composed(name, class, declared, imports, &mut rekey)?;
             let host = Host {
                 name: name.clone(),
-                id: id(name),
                 platform,
                 emulated_systems: document.emulated_systems(name),
                 modules,

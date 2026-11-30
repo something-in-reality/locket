@@ -76,23 +76,19 @@ pub(crate) struct Cluster {
     pub(crate) relay: Option<RelayUrl>,
 }
 
-/// Returns the builder of a host on `platform` among `roles`' builders: the first builder whose
-/// own platform, as `platform_of` returns it, is `platform`; else, for a NixOS host, the first
-/// NixOS builder, which builds the platform under emulation. A darwin host is built by a builder
-/// of its own platform alone.
+/// Returns the builder of a NixOS host on `platform` among `roles`' builders: the first builder
+/// whose own platform, as `platform_of` returns it, is `platform`; else the first builder, which
+/// builds the platform under emulation.
 pub(crate) fn builder(
     roles: &Roles,
     platform: Platform,
     platform_of: impl Fn(&Name) -> Platform,
 ) -> Option<&Name> {
     let builders = roles.builder();
-    let emulates = |builder: &&Name| {
-        Class::from(platform) == Class::Nixos && Class::from(platform_of(builder)) == Class::Nixos
-    };
     builders
         .iter()
         .find(|builder| platform_of(builder) == platform)
-        .or_else(|| builders.iter().find(emulates))
+        .or_else(|| builders.first())
 }
 
 impl Document {
@@ -112,12 +108,18 @@ impl Document {
         }
     }
 
-    /// Returns the platforms the builder `builder` builds for under emulation: those of the hosts
-    /// assigned to it other than its own.
-    pub(crate) fn emulated_systems(&self, builder: &Name) -> BTreeSet<Platform> {
-        let own = self.platform(builder);
+    /// Returns the NixOS hosts: the hosts of the cluster, which the topology names.
+    pub(crate) fn nixos(&self) -> impl Iterator<Item = &Name> {
         self.hosts
             .keys()
+            .filter(|host| Class::from(self.platform(host)) == Class::Nixos)
+    }
+
+    /// Returns the platforms the builder `builder` builds for under emulation: those of the NixOS
+    /// hosts assigned to it other than its own.
+    pub(crate) fn emulated_systems(&self, builder: &Name) -> BTreeSet<Platform> {
+        let own = self.platform(builder);
+        self.nixos()
             .map(|host| self.platform(host))
             .filter(|platform| {
                 *platform != own
@@ -159,6 +161,16 @@ impl Document {
                     "host `{host}`: expected one machine, an instance or a hypervisor, found both"
                 )));
             }
+        }
+        if let Some((role, host)) = self
+            .roles
+            .iter()
+            .find(|(_, host)| Class::from(self.platform(host)) == Class::Darwin)
+        {
+            return Err(Error::declared(format!(
+                "role `{role}`: expected a NixOS host, found `{host}`, a darwin host, which holds \
+                 no role"
+            )));
         }
         let darwin = self
             .hosts
@@ -363,16 +375,32 @@ mod tests {
         ) + "[hosts.laptop]\nsystem = \"aarch64-darwin\"\n"
     }
 
-    // A darwin host holds roles as a NixOS host does, and its system decides its class.
+    // A darwin host holds no role, and its system decides its class.
     #[test]
-    fn darwin_host_holds_roles() {
-        let document = parse(&with_darwin(
-            "log = \"laptop\"\nobject = [\"laptop\"]\nbuilder = [\"laptop\", \"a\"]",
-        ))
-        .expect("a darwin host holding the log");
-        let held = document.roles.held(&name("laptop")).collect::<Vec<_>>();
-        assert_eq!(held, [Role::Log, Role::Object, Role::Builder]);
+    fn darwin_host_holds_no_role() {
+        let document =
+            parse(&with_darwin("log = \"a\"\nbuilder = [\"a\"]")).expect("the declaration");
         assert_eq!(document.platform(&name("laptop")), Platform::Aarch64Darwin);
+        assert_eq!(
+            document.nixos().collect::<Vec<_>>(),
+            [&name("a"), &name("b"), &name("c")]
+        );
+        assert!(
+            !document
+                .emulated_systems(&name("a"))
+                .contains(&Platform::Aarch64Darwin)
+        );
+        for roles in [
+            "log = \"laptop\"",
+            "log = \"a\"\nobject = [\"laptop\"]",
+            "log = \"a\"\nbuilder = [\"a\", \"laptop\"]",
+        ] {
+            let refusal = chain(&parse(&with_darwin(roles)).expect_err(roles));
+            assert!(
+                refusal.contains("expected a NixOS host, found `laptop`, a darwin host"),
+                "{roles}: {refusal}"
+            );
+        }
         let refusal = chain(
             &parse(&with_darwin("log = \"a\"").replacen(
                 "nix-darwin = \"github:nix-darwin/nix-darwin\"\n",
@@ -387,46 +415,11 @@ mod tests {
         );
     }
 
-    // A builder builds its own platform. A NixOS builder builds another Linux platform under
-    // emulation; a darwin host is built by a darwin builder of its platform alone, and a darwin
-    // builder emulates nothing.
-    #[test]
-    fn darwin_builder_builds_its_own_platform_alone() {
-        let assigned = |document: &Document, host: &str| {
-            let platform = document.platform(&name(host));
-            builder(&document.roles, platform, |name| document.platform(name)).cloned()
-        };
-        let document = parse(&with_darwin(
-            "log = \"laptop\"\nbuilder = [\"laptop\", \"a\"]",
-        ))
-        .expect("the declaration");
-        assert_eq!(assigned(&document, "laptop"), Some(name("laptop")));
-        assert_eq!(assigned(&document, "a"), Some(name("a")));
-        assert_eq!(assigned(&document, "b"), Some(name("a")));
-        assert!(document.emulated_systems(&name("laptop")).is_empty());
-        assert_eq!(
-            document.emulated_systems(&name("a")),
-            BTreeSet::from([Platform::X86_64Linux])
-        );
-        let document = parse(&with_darwin("log = \"laptop\"\nbuilder = [\"laptop\"]"))
-            .expect("the declaration");
-        assert_eq!(assigned(&document, "b"), None);
-        let document =
-            parse(&with_darwin("log = \"a\"\nbuilder = [\"a\"]")).expect("the declaration");
-        assert_eq!(assigned(&document, "laptop"), None);
-        assert!(
-            !document
-                .emulated_systems(&name("a"))
-                .contains(&Platform::Aarch64Darwin)
-        );
-    }
-
     // A guest states its hypervisor, memory and disk together, and its shares, and no system: it
     // runs its darwin hypervisor's architecture on Linux.
     #[test]
     fn guest_takes_its_hypervisors_architecture_on_linux() {
-        let guest =
-            |keys: &str| with_darwin("log = \"laptop\"") + &format!("[hosts.dev]\n{keys}\n");
+        let guest = |keys: &str| with_darwin("log = \"a\"") + &format!("[hosts.dev]\n{keys}\n");
         let document = parse(&guest(
             "hypervisor = \"laptop\"\nmemory = \"12GiB\"\ndisk = \"64GiB\"\n\
              shares = [\"code\", \"notes/work\"]",
@@ -501,8 +494,8 @@ mod tests {
         assert_eq!(document.platform(&name("012")), Platform::Aarch64Linux);
     }
 
-    // A host is built by the first builder of its own platform, else by the first builder, which
-    // then builds its platform under emulation.
+    // A NixOS host is built by the first builder of its own platform, else by the first builder,
+    // which then builds its platform under emulation.
     #[test]
     fn builder_is_the_first_of_the_hosts_platform() {
         let document =

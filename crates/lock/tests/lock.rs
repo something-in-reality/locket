@@ -338,7 +338,7 @@ fn cases() -> Vec<Case> {
             "a role naming an undeclared host",
             MANIFEST,
             OBJECT,
-            "object  = [\"laptop\", \"dev-4\"]",
+            "object  = [\"dev-3\", \"dev-4\"]",
             declared,
             "role `object` names host `dev-4`, which [hosts] does not declare",
         ),
@@ -369,21 +369,30 @@ fn cases() -> Vec<Case> {
              `laptop`, found none",
         ),
         edited(
+            "a role on a darwin host",
+            MANIFEST,
+            BUILDER,
+            "builder = [\"dev-3\", \"local-server\", \"laptop\"]",
+            declared,
+            "role `builder`: expected a NixOS host, found `laptop`, a darwin host, which holds no \
+             role",
+        ),
+        edited(
             "two hosts for the log",
             MANIFEST,
-            "log     = \"laptop\"",
-            "log     = [\"laptop\", \"dev-3\"]",
+            "log     = \"dev-3\"",
+            "log     = [\"dev-3\", \"local-server\"]",
             toml,
             "invalid type: sequence, expected a string",
         ),
         edited(
             "the log on another host",
             MANIFEST,
-            "log     = \"laptop\"",
             "log     = \"dev-3\"",
+            "log     = \"local-server\"",
             |error| matches!(error, Error::LogMoved { .. }),
-            "expected [roles] log to name `laptop`, the log's host cluster.lock pins, found \
-             `dev-3`; moving the log to another host is not built",
+            "expected [roles] log to name `dev-3`, the log's host cluster.lock pins, found \
+             `local-server`; moving the log to another host is not built",
         ),
         (
             "a cluster.lock of another root",
@@ -482,11 +491,11 @@ fn hosts_resolve_their_roles_users_and_files() {
     let laptop = declaration.host(&name("laptop")).expect("the host");
     let plain = declaration.host(&name("dev-5")).expect("the host");
     let held = |host: &lock::Host| roles.held(host.name()).collect::<Vec<_>>();
-    assert_eq!(held(laptop), [Role::Log, Role::Object, Role::Builder]);
+    assert!(held(laptop).is_empty());
     assert_eq!(held(server), [Role::Object, Role::Builder]);
-    assert_eq!(held(dev), [Role::Builder]);
+    assert_eq!(held(dev), [Role::Log, Role::Object, Role::Builder]);
     assert!(held(plain).is_empty());
-    for host in [laptop, server, dev] {
+    for host in [server, dev] {
         assert_eq!(declaration.builder(host), Some(host));
         assert_eq!(host.emulated_systems(), &BTreeSet::new());
     }
@@ -539,19 +548,16 @@ fn hosts_resolve_their_roles_users_and_files() {
     ));
 }
 
-// A darwin host is a host of the cluster: the topology names it by its id, and it holds what its
-// imports compose, a program group as a NixOS host importing it does, with its files below
-// `/Users` and in macOS's groups.
+// A darwin host is no host of the cluster: the topology does not name it, and it holds no
+// credential. It holds what its imports compose, a program group as a NixOS host importing it
+// does, with its files below `/Users` and in macOS's groups.
 #[test]
-fn darwin_host_is_a_host_of_the_cluster() {
+fn darwin_host_is_no_host_of_the_cluster() {
     let declaration = open(&fixture()).expect("the fixture");
     let laptop = declaration.host(&name("laptop")).expect("the host");
     assert_eq!(laptop.class(), Class::Darwin);
     assert_eq!(laptop.platform().to_string(), "aarch64-darwin");
-    assert_eq!(
-        declaration.topology().hosts().get(laptop.name()),
-        Some(&laptop.id())
-    );
+    assert_eq!(declaration.topology().hosts().get(laptop.name()), None);
     let dev = declaration.host(&name("dev-3")).expect("the host");
     assert_eq!(dev.class(), Class::Nixos);
     assert_eq!(
@@ -606,14 +612,17 @@ fn darwin_host_is_a_host_of_the_cluster() {
             ),
         ]
     );
-    let credential = declaration
+    let refused = declaration
         .credential(&known_root(), laptop)
-        .expect("a credential");
-    assert_eq!(credential.seed().id(), laptop.id());
+        .expect_err("no credential");
+    assert_eq!(
+        refused.to_string(),
+        "host `laptop` is a darwin host, which holds no credential"
+    );
 }
 
-// A darwin host reads its secrets as a NixOS host does: each is rekeyed under its own seed, at
-// its destination below `/Users`, owned in macOS's groups.
+// A darwin host's secrets are rekeyed under its own seed, as a NixOS host's are, at their
+// destinations below `/Users`, owned in macOS's groups, for `belmont apply` on the Mac to open.
 #[test]
 fn darwin_host_holds_its_secrets_rekeyed() {
     let dir = fixture_copy();
@@ -746,20 +755,16 @@ fn topology_is_the_known_answer() {
         [
             ("dev-3", id("dev-3")),
             ("dev-5", id("dev-5")),
-            ("laptop", id("laptop")),
             ("local-server", id("local-server"))
         ]
     );
     let roles = topology.roles();
-    assert_eq!(*roles.log(), name("laptop"));
+    assert_eq!(*roles.log(), name("dev-3"));
     assert_eq!(
         *roles.object(),
-        BTreeSet::from([name("laptop"), name("local-server")])
+        BTreeSet::from([name("dev-3"), name("local-server")])
     );
-    assert_eq!(
-        roles.builder(),
-        [name("laptop"), name("dev-3"), name("local-server")]
-    );
+    assert_eq!(roles.builder(), [name("dev-3"), name("local-server")]);
 }
 
 // A secret that an ignore file excludes is no part of the declaration: it is never rekeyed, and
@@ -791,7 +796,7 @@ fn credential_is_minted_under_the_lock_root() {
     assert_eq!(credential.cluster(), declaration.id());
     let cluster = root.child(&name("dev"));
     assert_eq!(credential.seed().id(), cluster.child(&name("dev-3")).id());
-    assert_eq!(credential.log(), cluster.child(&name("laptop")).id());
+    assert_eq!(credential.log(), cluster.child(&name("dev-3")).id());
     let refusal = declaration
         .credential(&Seed::<Root>::generate(), host)
         .expect_err("another root");
@@ -885,8 +890,8 @@ fn own_image(host: &str, from: &str, to: &str) -> bool {
     declaration.boots_own_image(declaration.host(&name(host)).expect("the host"))
 }
 
-const OBJECT: &str = r#"object  = ["laptop", "local-server"]"#;
-const BUILDER: &str = r#"builder = ["laptop", "dev-3", "local-server"]"#;
+const OBJECT: &str = r#"object  = ["dev-3", "local-server"]"#;
+const BUILDER: &str = r#"builder = ["dev-3", "local-server"]"#;
 
 // The log's host, an object host and a builder of its own system boot their own images; a host
 // built by another builder boots the base image.
@@ -900,12 +905,9 @@ fn new_machine_boots_its_own_image_when_no_host_could_build_or_serve_it() {
 // Each condition alone gives the plain host its own image.
 #[test]
 fn each_condition_alone_boots_the_host_its_own_image() {
-    let log = (r#"log     = "laptop""#, r#"log     = "dev-5""#);
-    let object = (OBJECT, r#"object  = ["laptop", "local-server", "dev-5"]"#);
-    let builder = (
-        BUILDER,
-        r#"builder = ["laptop", "dev-5", "dev-3", "local-server"]"#,
-    );
+    let log = (r#"log     = "dev-3""#, r#"log     = "dev-5""#);
+    let object = (OBJECT, r#"object  = ["dev-3", "local-server", "dev-5"]"#);
+    let builder = (BUILDER, r#"builder = ["dev-5", "dev-3", "local-server"]"#);
     for (from, to) in [log, object, builder] {
         assert!(own_image("dev-5", from, to), "{to}");
     }

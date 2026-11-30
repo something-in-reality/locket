@@ -4,7 +4,7 @@
 use std::collections::BTreeSet;
 
 use bytesize::ByteSize;
-use identity::{Id, Name, UserName};
+use identity::{Name, UserName};
 use nix::Platform;
 use protocol::process::File;
 use serde::Deserialize;
@@ -255,15 +255,16 @@ fn carried<'a>(
     })
 }
 
-/// A host of the cluster, of either class, resolved: its name and id, what it builds for, and
+/// A host the declaration composes, of either class, resolved: its name, what it builds for, and
 /// under emulation, what its imports compose, its users, and the hypervisor it runs on as a
-/// guest. The roles it holds are the topology's.
+/// guest. A NixOS host is a host of the cluster: the topology names it by its id and holds the
+/// roles it holds. A darwin host is a Mac whose system belmont composes and activates, and is in
+/// no topology.
 ///
 /// [`Declaration::hosts`](crate::Declaration::hosts) returns every host.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Host {
     pub(crate) name: Name,
-    pub(crate) id: Id<identity::Host>,
     pub(crate) platform: Platform,
     pub(crate) emulated_systems: BTreeSet<Platform>,
     pub(crate) modules: Vec<String>,
@@ -277,12 +278,6 @@ impl Host {
     #[must_use]
     pub fn name(&self) -> &Name {
         &self.name
-    }
-
-    /// Returns the host's id.
-    #[must_use]
-    pub fn id(&self) -> Id<identity::Host> {
-        self.id
     }
 
     /// Returns the platform the host builds for: its `system`, or for a guest its hypervisor's

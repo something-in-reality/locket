@@ -12,7 +12,8 @@
 //! and returns the [`Declaration`]: every [`Host`] of either [`Class`] resolved, with the modules
 //! its imports name, the [`protocol::process::File`]s they manage, each secret rekeyed under the
 //! host's seed, its users, and the hypervisor it runs on as a [`Guest`]. The declaration's
-//! topology holds every host and its roles. [`directory`] reads the infra directory as the store
+//! topology holds every NixOS host, the hosts of the cluster, and its roles; a darwin host is a
+//! Mac belmont composes and activates, and is in no topology. [`directory`] reads the infra directory as the store
 //! holds it.
 //!
 //! # Examples

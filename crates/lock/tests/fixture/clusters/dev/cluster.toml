@@ -1,13 +1,13 @@
 # The crate's fixture cluster, in the shape of a laptop with its development guest, exercising the
-# grammar end to end: a darwin host holding the log, an object store and a builder of its own
-# platform, importing a program that states a flake input, a program group the NixOS hosts
-# import, a setting with a home file and a user of its own; a NixOS guest of it, building its own
-# platform and sharing two folders of its hypervisor's users' homes, with a program group holding
-# fragments and a leaf subtree with a home file, a setting carrying a sealed home file, and a user
-# with a home tree and a sealed file of their own; a host of another architecture holding an
-# object store and a builder; and a host holding no role, built by the guest. tests/lock.rs holds
-# cluster.lock and the secrets to be what authoring writes from this tree under the known-answer
-# root (BLESS=1 re-authors them).
+# grammar end to end: a darwin host holding no role, importing a program that states a flake
+# input, a program group the NixOS hosts import, a setting with a home file and a user of its
+# own; a NixOS guest of it holding the log, an object store and a builder of its own platform,
+# sharing two folders of its hypervisor's users' homes, with a program group holding fragments and
+# a leaf subtree with a home file, a setting carrying a sealed home file, and a user with a home
+# tree and a sealed file of their own; a host of another architecture holding an object store and
+# a builder; and a host holding no role, built by the guest. tests/lock.rs holds cluster.lock and
+# the secrets to be what authoring writes from this tree under the known-answer root (BLESS=1
+# re-authors them).
 
 [cluster]
 nixpkgs       = "github:NixOS/nixpkgs/nixos-unstable"
@@ -16,9 +16,9 @@ belmont       = "github:012-dev/belmont"
 state-version = "26.11"
 
 [roles]
-log     = "laptop"
-object  = ["laptop", "local-server"]
-builder = ["laptop", "dev-3", "local-server"]
+log     = "dev-3"
+object  = ["dev-3", "local-server"]
+builder = ["dev-3", "local-server"]
 
 [hosts.laptop]
 system   = "aarch64-darwin"
