@@ -120,6 +120,12 @@ pub enum Kind {
 }
 
 impl Kind {
+    /// Returns whether `held`, the value of a field Compute Engine holds, agrees with `declared`: they
+    /// are equal.
+    pub(crate) fn agrees(&self, _: &str, held: Option<&Json>, declared: &Json) -> bool {
+        held == Some(declared)
+    }
+
     /// Returns what the plan and the pass know of the kind. An address is released, and kept
     /// while a record that may point at it can only be orphaned; an instance is deleted with its
     /// disk before its successor is created, and replaced for a new zone.

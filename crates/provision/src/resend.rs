@@ -72,6 +72,12 @@ pub enum Kind {
 }
 
 impl Kind {
+    /// Returns whether `held`, the value of a field Resend holds, agrees with `declared`: they
+    /// are equal.
+    pub(crate) fn agrees(&self, _: &str, held: Option<&Json>, declared: &Json) -> bool {
+        held == Some(declared)
+    }
+
     /// Returns what the plan and the pass know of the kind: a domain's region needs a new domain,
     /// and its update asks Resend to verify it.
     pub(crate) fn info(&self) -> &'static Info {

@@ -7,6 +7,7 @@ use std::fmt;
 use identity::{EndpointId, Format};
 use log::{Offset, Payload, Record};
 use serde::{Deserialize, Serialize};
+use serde_json::Value as Json;
 
 use crate::kind::{Exists, Info, Removal, Step};
 use crate::{cloudflare, github, google, resend};
@@ -122,6 +123,17 @@ impl Kind {
         match (self, listed) {
             (Kind::Cloudflare(kind), Kind::Cloudflare(listed)) => kind.names(listed),
             _ => self == listed,
+        }
+    }
+
+    /// Returns whether `held`, the value of `field` the provider holds, agrees with `declared`,
+    /// as the kind compares them.
+    pub(crate) fn agrees(&self, field: &str, held: Option<&Json>, declared: &Json) -> bool {
+        match self {
+            Kind::Google(kind) => kind.agrees(field, held, declared),
+            Kind::Cloudflare(kind) => kind.agrees(field, held, declared),
+            Kind::Github(kind) => kind.agrees(field, held, declared),
+            Kind::Resend(kind) => kind.agrees(field, held, declared),
         }
     }
 

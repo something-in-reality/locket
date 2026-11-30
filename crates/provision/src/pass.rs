@@ -104,15 +104,15 @@ impl Declaration {
                     let text = token.expose_secret();
                     let bearer = || SecretString::from(text.trim().to_owned());
                     let client: Box<dyn DynProvider> = match file {
-                        File::Google(file) => Box::new(
-                            google::Client::new(file, text, mark).map_err(|message| {
+                        File::Google(file) => {
+                            Box::new(google::Client::new(file, text, mark).map_err(|message| {
                                 Error::Token {
                                     provider: *provider,
                                     message,
                                 }
                                 .to_string()
-                            })?,
-                        ),
+                            })?)
+                        }
                         File::Cloudflare(file) => {
                             Box::new(cloudflare::Client::new(file, bearer(), mark))
                         }

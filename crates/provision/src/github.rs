@@ -143,6 +143,22 @@ pub enum Kind {
 }
 
 impl Kind {
+    /// Returns whether `held`, the value of `field` GitHub holds, agrees with `declared`: a
+    /// deploy key by its type and base64, an organization's internal-repositories flag that its
+    /// plan does not hold, and any other value by equality.
+    pub(crate) fn agrees(&self, field: &str, held: Option<&Json>, declared: &Json) -> bool {
+        match (self, held) {
+            (Kind::DeployKey { .. }, Some(Json::String(held))) if field == "key" => {
+                match declared.as_str().and_then(key_tokens) {
+                    Some(declared) => key_tokens(held) == Some(declared),
+                    None => declared.as_str() == Some(held.as_str()),
+                }
+            }
+            (Kind::Organization { .. }, None) => field == INTERNAL,
+            (_, held) => held == Some(declared),
+        }
+    }
+
     /// Returns what the plan and the pass know of the kind. An organization exists with its
     /// owner; a repository is archived, never deleted; GitHub changes none of a deploy key's
     /// fields.
@@ -562,9 +578,9 @@ fn is_enterprise(organization: &Json) -> bool {
 }
 
 /// Returns the fields of an organization belmont reads from `organization`, with `null` held as
-/// `""` and `false`. The internal-repositories flag exists on an enterprise plan only; off it,
-/// the flag holds what `declared` states, as nothing differs that GitHub could hold.
-fn organization_fields(organization: &Json, declared: Option<&Organization>) -> Fields<Json> {
+/// `""` and `false`. The internal-repositories flag exists on an enterprise plan only, and off
+/// it is not held.
+fn organization_fields(organization: &Json) -> Fields<Json> {
     let mut held = Fields::new();
     for name in ORGANIZATION_STRINGS {
         let value = organization[name].as_str().unwrap_or_default();
@@ -574,15 +590,10 @@ fn organization_fields(organization: &Json, declared: Option<&Organization>) -> 
         let value = organization[name].as_bool().unwrap_or_default();
         held.insert(String::from(name), Json::from(value));
     }
-    let internal = if is_enterprise(organization) {
-        organization[INTERNAL].as_bool()
-    } else {
-        declared.and_then(|declared| declared.members_can_create_internal_repositories)
-    };
-    held.insert(
-        String::from(INTERNAL),
-        Json::from(internal.unwrap_or_default()),
-    );
+    if is_enterprise(organization) {
+        let internal = organization[INTERNAL].as_bool().unwrap_or_default();
+        held.insert(String::from(INTERNAL), Json::from(internal));
+    }
     held
 }
 
@@ -795,29 +806,16 @@ impl Client {
         Ok(members)
     }
 
-    /// Returns the deploy keys of the repository `owner/name`, a declared key held as its
-    /// declaration states it when its type and base64 are the same.
+    /// Returns the deploy keys of the repository `owner/name`.
     async fn keys(&self, owner: &str, name: &str) -> Reply<Vec<Listed>> {
-        let declared = self
-            .owners
-            .get(owner)
-            .and_then(|owner| owner.repositories.get(name))
-            .map(|repository| &repository.deploy_keys);
         let mut keys = Vec::new();
         for key in self.list(&format!("repos/{owner}/{name}/keys")).await? {
             let (Some(title), Some(held)) = (key["title"].as_str(), key["key"].as_str()) else {
                 continue;
             };
-            let stated = declared
-                .and_then(|keys| keys.get(title))
-                .map(|declared| declared.key.as_str())
-                .filter(|stated| {
-                    key_tokens(stated).is_some() && key_tokens(stated) == key_tokens(held)
-                });
-            let text = match (stated, key_tokens(held)) {
-                (Some(stated), _) => stated.to_owned(),
-                (None, Some((kind, data))) => format!("{kind} {data}"),
-                (None, None) => held.trim().to_owned(),
+            let text = match key_tokens(held) {
+                Some((kind, data)) => format!("{kind} {data}"),
+                None => held.trim().to_owned(),
             };
             keys.push(Listed {
                 kind: ResourceKind::Github(Kind::DeployKey {
@@ -880,10 +878,7 @@ impl Client {
                         login: login.to_owned(),
                     }),
                     id: id_of(&organization)?,
-                    fields: organization_fields(
-                        &organization,
-                        declared.and_then(|owner| owner.organization.as_ref()),
-                    ),
+                    fields: organization_fields(&organization),
                     marked: false,
                 });
                 listed.extend(self.members(login, owned).await?);
@@ -1184,7 +1179,7 @@ mod tests {
     use wiremock::matchers::{any, body_json, header, method, path, query_param};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
-    use super::{Account, Client, Edit, Kind, Owner, RepositoryTable, key_tokens};
+    use super::{Account, Client, Edit, INTERNAL, Kind, Owner, RepositoryTable, key_tokens};
     use crate::http::Failure;
     use crate::plan::{Fields, Listed};
     use crate::provider::Provider as _;
@@ -1838,7 +1833,7 @@ mod tests {
             [
                 (
                     String::from("deploy_key/someone/notes/deploy 41"),
-                    json!({ "key": "ssh-ed25519   AAAA   me@host and more", "read_only": true })
+                    json!({ "key": "ssh-ed25519 AAAA", "read_only": true })
                 ),
                 (
                     String::from("deploy_key/someone/notes/old 42"),
@@ -1846,6 +1841,18 @@ mod tests {
                 ),
             ]
         );
+        let key = Kind::DeployKey {
+            owner: "someone".into(),
+            repository: "notes".into(),
+            title: "deploy".into(),
+        };
+        let held = json!("ssh-ed25519 AAAA");
+        assert!(key.agrees(
+            "key",
+            Some(&held),
+            &json!("ssh-ed25519   AAAA   me@host and more")
+        ));
+        assert!(!key.agrees("key", Some(&held), &json!("ssh-ed25519 BBBB")));
     }
 
     // Zero values and cleared strings are sent; the enterprise-only flag is sent on an
@@ -1930,8 +1937,8 @@ mod tests {
         ));
     }
 
-    // GitHub's `null` is `""` and `false`; the enterprise-only flag off an enterprise plan holds
-    // what is declared.
+    // GitHub's `null` is `""` and `false`; the enterprise-only flag is not held off an
+    // enterprise plan, and agrees with what is declared.
     #[tokio::test(flavor = "multi_thread")]
     async fn an_organizations_null_fields_are_held_as_empty() {
         let server = MockServer::start().await;
@@ -1963,10 +1970,14 @@ mod tests {
                     "members_can_create_repositories": false,
                     "members_can_create_public_repositories": false,
                     "members_can_create_private_repositories": false,
-                    "members_can_create_internal_repositories": true,
                 })
             )]
         );
+        let organization = Kind::Organization {
+            login: "012-dev".into(),
+        };
+        assert!(organization.agrees(INTERNAL, None, &json!(true)));
+        assert!(!organization.agrees("blog", None, &json!("")));
     }
 
     // A role is put, which invites a user who is not a member; a pending invitation is a

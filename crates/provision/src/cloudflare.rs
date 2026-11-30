@@ -151,7 +151,42 @@ impl Kind {
                     ..
                 },
             ) => zone == listed_zone && r#type == listed_type && name == listed_name,
+            (
+                Kind::DnsRecord {
+                    zone,
+                    r#type,
+                    name,
+                    content: Some(content),
+                },
+                Kind::DnsRecord {
+                    zone: listed_zone,
+                    r#type: listed_type,
+                    name: listed_name,
+                    content: Some(listed_content),
+                },
+            ) => {
+                zone == listed_zone
+                    && r#type == listed_type
+                    && name == listed_name
+                    && same_content(r#type, listed_content, content)
+            }
             _ => self == listed,
+        }
+    }
+
+    /// Returns whether `held`, the value of `field` the zone holds, agrees with `declared`: a
+    /// record's content as [`same_content`] compares it, a bot management field the zone's plan
+    /// does not hold, and any other value as [`agrees`] compares it.
+    pub(crate) fn agrees(&self, field: &str, held: Option<&Json>, declared: &Json) -> bool {
+        match (self, held) {
+            (Kind::DnsRecord { r#type, .. }, Some(Json::String(held))) if field == CONTENT => {
+                declared
+                    .as_str()
+                    .is_some_and(|declared| same_content(r#type, held, declared))
+            }
+            (Kind::BotManagement { .. }, None) => true,
+            (_, Some(held)) => agrees(held, declared),
+            (_, None) => false,
         }
     }
 }
@@ -491,15 +526,6 @@ fn agrees(held: &Json, declared: &Json) -> bool {
     }
 }
 
-/// Returns `held`, or `declared` when `held` agrees with it, so a value written another way
-/// compares equal to its declaration.
-fn as_declared(held: Json, declared: Option<&Json>) -> Json {
-    match declared {
-        Some(declared) if agrees(&held, declared) => declared.clone(),
-        _ => held,
-    }
-}
-
 /// Returns the message of a Cloudflare error body: each error's `<code>: <message>`.
 fn message(body: &[u8]) -> Option<String> {
     let body: Json = serde_json::from_slice(body).ok()?;
@@ -731,18 +757,6 @@ impl Client {
             .ok_or_else(|| Failure::Refused(format!("the token reaches no zone `{zone}`")))
     }
 
-    /// Returns the content a declared record of `zone` of `type` at `name` states for `held`, when
-    /// `held` is the same content written another way, and `held` otherwise.
-    fn declared_content(&self, zone: &str, r#type: &str, name: &str, held: &str) -> String {
-        self.zones
-            .get(zone)
-            .into_iter()
-            .flat_map(|declared| &declared.records)
-            .filter(|record| record.r#type.to_string() == r#type && record.name == name)
-            .find(|record| same_content(r#type, held, &record.content))
-            .map_or_else(|| held.to_owned(), |record| record.content.clone())
-    }
-
     /// Returns the records of the zone `zone`, held as `id`, as listed.
     async fn records(&self, zone: &str, id: &str) -> Call<Vec<Listed>> {
         let records: Vec<CloudflareRecord> = self.list(&format!("zones/{id}/dns_records")).await?;
@@ -751,7 +765,7 @@ impl Client {
             .into_iter()
             .map(|record| {
                 let name = qualified(zone, &record.name);
-                let content = self.declared_content(zone, &record.r#type, &name, &record.content);
+                let content = record.content;
                 let mut fields =
                     Fields::from([(String::from(CONTENT), Json::from(content.clone()))]);
                 let optional = [
@@ -784,14 +798,10 @@ impl Client {
         let path = format!("zones/{id}/settings");
         let (settings, _): (Vec<CloudflareSetting>, _) =
             self.call(Method::GET, &path, &[], None).await?;
-        let declared = self.zones.get(zone).map(|declared| &declared.settings);
         Ok(settings
             .into_iter()
             .map(|setting| {
-                let value = as_declared(
-                    setting.value,
-                    declared.and_then(|declared| declared.get(&setting.id)),
-                );
+                let value = setting.value;
                 Listed {
                     id: format!("{zone}/{}", setting.id),
                     kind: ResourceKind::Cloudflare(Kind::Setting {
@@ -805,31 +815,16 @@ impl Client {
             .collect())
     }
 
-    /// Returns the bot management of the zone `zone`, held as `id`, as listed. A declared field
-    /// the zone's plan does not hold (answered null or not at all) is listed as declared: the
-    /// plan limits it, and a write cannot change it.
+    /// Returns the bot management of the zone `zone`, held as `id`, as listed: each field the
+    /// zone's plan holds, without those answered null.
     async fn bot_management(&self, zone: &str, id: &str) -> Call<Listed> {
         let path = format!("zones/{id}/bot_management");
         let (held, _): (BTreeMap<String, Json>, _) =
             self.call(Method::GET, &path, &[], None).await?;
-        let declared = self
-            .zones
-            .get(zone)
-            .and_then(|declared| declared.bot_management.as_ref());
-        let mut fields: Fields<Json> = held
+        let fields: Fields<Json> = held
             .into_iter()
             .filter(|(_, value)| !value.is_null())
             .collect();
-        for (field, value) in declared.into_iter().flatten() {
-            let held = fields.remove(field);
-            fields.insert(
-                field.clone(),
-                match held {
-                    Some(held) => as_declared(held, Some(value)),
-                    None => value.clone(),
-                },
-            );
-        }
         Ok(Listed {
             kind: ResourceKind::Cloudflare(Kind::BotManagement {
                 zone: zone.to_owned(),
@@ -1003,7 +998,7 @@ mod tests {
     use std::collections::BTreeMap;
 
     use super::{
-        Account, Client, Failure, Fields, Group, Kind, Mark, Provider as _, ResourceKind,
+        Account, CONTENT, Client, Failure, Fields, Group, Kind, Mark, Provider as _, ResourceKind,
         ResultInfo, Zone, agrees, text,
     };
     use crate::provider::testing::context;
@@ -1267,7 +1262,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn content_written_another_way_is_read_as_declared() {
+    async fn content_written_another_way_agrees_with_its_declaration() {
         let server = MockServer::start().await;
         zone(&server).await;
         Mock::given(method("GET"))
@@ -1287,20 +1282,28 @@ mod tests {
             .await;
         let held = records_client(&server).read(&[]).await.expect("read");
         let by_id = |id: &str| held.iter().find(|listed| listed.id == id).expect("listed");
-        assert_eq!(by_id("1").fields["content"], "target.example.net");
-        assert_eq!(
-            by_id("2").fields["content"],
-            "v=spf1 include:_spf.example.net -all"
+        let agrees = |id: &str, declared: &str| {
+            let ResourceKind::Cloudflare(kind) = &by_id(id).kind else {
+                panic!("a Cloudflare kind");
+            };
+            kind.agrees(CONTENT, by_id(id).fields.get(CONTENT), &json!(declared))
+        };
+        assert_eq!(by_id("1").fields["content"], "Target.Example.NET.");
+        assert!(agrees("1", "target.example.net"));
+        assert!(agrees("2", "v=spf1 include:_spf.example.net -all"));
+        assert!(agrees("3", "2001:db8::1"));
+        assert!(!agrees("5", "target.example.net"));
+        let declared = kind(
+            "TXT",
+            "012.dev",
+            Some("v=spf1 include:_spf.example.net -all"),
         );
-        assert!(matches!(
-            &by_id("2").kind,
-            ResourceKind::Cloudflare(Kind::DnsRecord { content: Some(content), .. })
-                if content == "v=spf1 include:_spf.example.net -all"
-        ));
-        assert_eq!(by_id("3").fields["content"], "2001:db8::1");
+        let ResourceKind::Cloudflare(listed) = &by_id("2").kind else {
+            panic!("a Cloudflare kind");
+        };
+        assert!(declared.names(listed));
         assert_eq!(by_id("4").fields["priority"], 0);
         assert_eq!(by_id("4").fields["ttl"], 1);
-        assert_eq!(by_id("5").fields["content"], "Other.Example.");
     }
 
     #[tokio::test]
@@ -1702,7 +1705,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_setting_is_read_as_declared_when_it_agrees() {
+    async fn a_setting_written_another_way_agrees_with_its_declaration() {
         let server = MockServer::start().await;
         zone(&server).await;
         Mock::given(method("GET"))
@@ -1733,9 +1736,16 @@ mod tests {
                 .fields["value"]
                 .clone()
         };
-        assert_eq!(value("ssl"), "full");
-        assert_eq!(value("browser_cache_ttl"), json!(30));
-        assert_eq!(value("ciphers"), json!(["ECDHE-ECDSA-AES128-GCM-SHA256"]));
+        let setting = |id: &str| Kind::Setting {
+            zone: "012.dev".into(),
+            id: id.into(),
+        };
+        let agrees =
+            |id: &str, declared: Json| setting(id).agrees("value", Some(&value(id)), &declared);
+        assert_eq!(value("browser_cache_ttl"), json!(30.0));
+        assert!(agrees("browser_cache_ttl", json!(30)));
+        assert!(agrees("ciphers", json!(["ECDHE-ECDSA-AES128-GCM-SHA256"])));
+        assert!(!agrees("ssl", json!("strict")));
     }
 
     #[tokio::test]
@@ -1781,12 +1791,15 @@ mod tests {
             })
             .expect("bot management");
         assert_eq!(bot.id, "z1");
-        assert_eq!(bot.fields["sbfm_likely_automated"], "allow");
-        assert_eq!(bot.fields["ai_agents"], json!({ "openai_agent": "block" }));
-        assert_eq!(bot.fields["fight_mode"], false);
+        assert!(!bot.fields.contains_key("sbfm_likely_automated"));
         let kind = Kind::BotManagement {
             zone: "012.dev".into(),
         };
+        let agrees =
+            |field: &str, declared: Json| kind.agrees(field, bot.fields.get(field), &declared);
+        assert!(agrees("sbfm_likely_automated", json!("allow")));
+        assert!(agrees("ai_agents", json!({ "openai_agent": "block" })));
+        assert!(!agrees("fight_mode", json!(true)));
         let id = client
             .update(
                 &mut context(),
