@@ -43,11 +43,13 @@ belmont exec dev                    # a shell on the guest, over iroh
 
 The first `apply` takes each step whose result is absent, and a later one takes none. It prints
 the whole plan first, then asks every question, and only then changes the machine, so a declined
-question or `--dry-run` has changed nothing:
+question or `--dry-run` has changed no host or account; a dry run's last line names the files it
+wrote beside `cluster.toml` (`flake.nix`, `flake.lock`, `cluster.lock`), as `nix build` writes a
+lock:
 
 - **The seed.** With no seed at its path and no `cluster.lock`, it creates the root seed there
-  and says so. With a `cluster.lock` and no seed it refuses: the cluster is under another
-  seed.
+  and says so; a dry run creates none and names `belmont seed new`. With a `cluster.lock` and no
+  seed it refuses: the cluster is under another seed.
 - **The plan.** It writes `flake.nix` and `flake.lock` beside `cluster.toml`, the cluster's
   inputs as nix locks them, and `cluster.lock`: the cluster's id, the log's host, the relay, and
   each host's state version.

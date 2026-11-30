@@ -3,8 +3,8 @@
 //! cannot be written.
 //!
 //! - [`Context::new`] → [`Plan`] and [`Context`]: what was decided, and what acting on it
-//!   takes; nothing changed. It reads the root seed, or creates it for a cluster yet to be locked
-//!   ([`bootstrap::root`]); opens the declaration, with the cluster's flake locked, this belmont
+//!   takes; nothing changed. It reads the root seed, or, unless the run is a dry run, creates it
+//!   for a cluster yet to be locked ([`bootstrap::root`]); opens the declaration, with the cluster's flake locked, this belmont
 //!   its belmont and the inputs `--update` names locked again; evaluates the system of every host
 //!   of the cluster to its derivation and adds the derivation's closure to a store in memory, and
 //!   on a Mac the system of the darwin host the Mac is ([`Mac::find`]). The plan prints one line
@@ -34,7 +34,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Display;
 use std::io::{self, Write as _};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Duration;
 
@@ -55,7 +55,7 @@ use provision::{Accounts, Event, Provision, Provisions};
 use tokio::sync::watch;
 use tokio::time::{Instant, sleep_until};
 
-use crate::bootstrap;
+use crate::bootstrap::{self, Seeding};
 use crate::cluster::{Cluster, warn_skipped};
 use crate::columns::Columns;
 use crate::darwin::{self, Mac};
@@ -94,16 +94,59 @@ pub(crate) struct Options {
     pub(crate) replace: BTreeSet<Name>,
 }
 
+impl Options {
+    /// Returns what a missing root seed becomes: created by a run that changes the cluster,
+    /// refused by a dry run.
+    fn seeding(&self) -> Seeding {
+        if self.dry_run {
+            Seeding::Refuse
+        } else {
+            Seeding::Create
+        }
+    }
+}
+
+/// The files a run writes beside `cluster.toml` when they change: the cluster's flake, its lock,
+/// and `cluster.lock`.
+const WRITTEN: [&str; 3] = [build::FLAKE, build::FLAKE_LOCK, lock::LOCK];
+
+/// Returns the bytes of each of [`WRITTEN`] in `dir`, `None` for one that is absent.
+fn written(dir: &Path) -> [Option<Vec<u8>>; 3] {
+    WRITTEN.map(|name| fs_err::read(dir.join(name)).ok())
+}
+
+/// Returns a dry run's closing line: each of [`WRITTEN`] whose bytes differ between `before` and
+/// `after`, or that nothing changed.
+fn dry_run_line(before: &[Option<Vec<u8>>; 3], after: &[Option<Vec<u8>>; 3]) -> String {
+    let changed: Vec<&str> = WRITTEN
+        .iter()
+        .zip(before.iter().zip(after))
+        .filter(|(_, (before, after))| before != after)
+        .map(|(name, _)| *name)
+        .collect();
+    if changed.is_empty() {
+        String::from("dry run: nothing changed")
+    } else {
+        format!(
+            "dry run: no host or account changed; wrote {}",
+            changed.join(", ")
+        )
+    }
+}
+
 /// Applies the declaration `settings` names: plans, and unless `options` names a dry run, asks,
 /// publishes, makes the provider changes, and reports.
 pub(crate) async fn run(settings: &Settings, options: Options) -> Result<ExitCode> {
+    let seeding = options.seeding();
     let Options {
         update,
         dry_run,
         delete,
         replace,
     } = options;
-    let root = bootstrap::root(settings)?;
+    let (_, dir) = settings.cluster()?;
+    let before = written(&dir);
+    let root = bootstrap::root(settings, seeding)?;
     let declaration = settings.declaration(&root)?;
     let belmont = locked::belmont(declaration.belmont())?;
     let mut daemon = Daemon::connect()
@@ -134,7 +177,7 @@ pub(crate) async fn run(settings: &Settings, options: Options) -> Result<ExitCod
                 eprintln!("{count}");
             }
             if dry_run {
-                eprintln!("dry run: nothing changed");
+                eprintln!("{}", dry_run_line(&before, &written(&dir)));
                 return Ok(ExitCode::SUCCESS);
             }
             plan.ask(&delete)?.publish(context, &mut daemon).await
@@ -1018,6 +1061,24 @@ mod tests {
     use protocol::Status;
 
     use super::*;
+
+    // A dry run's closing line names each file it wrote, and says nothing changed when it wrote
+    // none.
+    #[test]
+    fn dry_run_names_the_files_it_wrote() {
+        let dir = tempfile::tempdir().expect("a directory");
+        let before = written(dir.path());
+        assert_eq!(
+            dry_run_line(&before, &written(dir.path())),
+            "dry run: nothing changed"
+        );
+        fs_err::write(dir.path().join(build::FLAKE_LOCK), "{}").expect("a flake.lock");
+        fs_err::write(dir.path().join(lock::LOCK), "version = 1\n").expect("a cluster.lock");
+        assert_eq!(
+            dry_run_line(&before, &written(dir.path())),
+            "dry run: no host or account changed; wrote flake.lock, cluster.lock"
+        );
+    }
 
     /// A store in a temporary directory, the daemon serving it over its standard streams, and its
     /// root.
