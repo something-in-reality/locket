@@ -1,0 +1,220 @@
+//! A darwin host on its Mac: the one path `belmont build <host>` and `belmont apply` take to make
+//! the Mac the host.
+//!
+//! The Mac is the darwin host the first label of its host name names, which the host's system
+//! sets ([`here`]). `belmont build <host>` makes the Mac that host whatever its name, so the first
+//! activation needs no other step; from then on `belmont apply` on the Mac finds it by name.
+//! [`switch`] writes the host's secrets, each opened with the host's seed into its destination in
+//! its owner's home, mode 0600, as the user belmont runs as, who owns each of them; then, when the
+//! system differs from the one the Mac runs, it builds the system with the local nix daemon and
+//! runs, through `sudo`, what `darwin-rebuild switch` runs: `nix-env --set` on the system profile,
+//! then the system's `activate`.
+
+use std::ffi::OsStr;
+use std::fs::{DirBuilder, Permissions};
+use std::io::Write as _;
+use std::os::unix::fs::{DirBuilderExt as _, PermissionsExt as _};
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+
+use anyhow::{Context as _, Result, bail};
+use identity::{Host, Name, Seed};
+use lock::{Class, Declaration};
+use nix::{Daemon, Derivation, System};
+use protocol::process::{Content, File};
+use tokio::process::Command;
+
+/// The profile nix-darwin's system is set in, which boot activates.
+const SYSTEM_PROFILE: &str = "/nix/var/nix/profiles/system";
+
+/// The link to the system the Mac runs, which nix-darwin's activation writes.
+const CURRENT_SYSTEM: &str = "/run/current-system";
+
+/// The mode of a written secret: read and written by its owner.
+const SECRET: u32 = 0o600;
+
+/// The mode of a directory created on the way to a secret: its owner's alone.
+const DIRECTORY: u32 = 0o700;
+
+/// Returns the darwin host of `declaration` this machine is: the one the first label of its host
+/// name names, in any case. `None` on any other machine.
+pub(crate) fn here(declaration: &Declaration) -> Option<&lock::Host> {
+    let uname = rustix::system::uname();
+    let nodename = uname.nodename().to_string_lossy();
+    declaration
+        .hosts()
+        .filter(|host| host.class() == Class::Darwin)
+        .find(|host| names(&nodename, host.name()))
+}
+
+/// Returns whether the machine whose host name is `nodename` is the host `name`: whether the first
+/// label of `nodename` is `name`, as macOS appends `.local` to it.
+fn names(nodename: &str, name: &Name) -> bool {
+    nodename
+        .split('.')
+        .next()
+        .is_some_and(|label| label.eq_ignore_ascii_case(name.as_str()))
+}
+
+/// Returns the system the Mac runs, or `None` before nix-darwin's first activation.
+pub(crate) fn running() -> Option<System> {
+    System::from_link(CURRENT_SYSTEM).ok()
+}
+
+/// Makes this Mac the darwin host `host`: writes its secrets, opened with `seed`, the host's, and
+/// when `derivation`, the host's system, is other than the one the Mac runs, builds it through
+/// `daemon` and activates it. Returns the system the Mac then runs.
+///
+/// # Errors
+///
+/// A secret owned by another user than this process's, or failing to open or write, in which case
+/// nothing is activated; the build failing; and `sudo` setting the profile or activating failing.
+pub(crate) async fn switch(
+    host: &lock::Host,
+    seed: &Seed<Host>,
+    derivation: &Derivation<System>,
+    daemon: &mut Daemon,
+) -> Result<System> {
+    secrets(host.files(), seed)?;
+    let system = System::from(derivation);
+    if running().as_ref() == Some(&system) {
+        return Ok(system);
+    }
+    let link = tempfile::tempdir()?;
+    let system = derivation
+        .build(daemon, &link.path().join("system"))
+        .await
+        .with_context(|| format!("building the system of host `{}`", host.name()))?;
+    activate(&system).await?;
+    Ok(system)
+}
+
+/// Writes each secret among `files`, opened with `seed`, to its destination with mode 0600,
+/// creating the directories on the way with mode 0700. Each is checked to be this process's
+/// user's before any is written.
+///
+/// # Errors
+///
+/// A secret of another user, this process's user unknown, and a secret failing to open or write.
+fn secrets(files: &[File], seed: &Seed<Host>) -> Result<()> {
+    let secrets: Vec<_> = files
+        .iter()
+        .filter_map(|file| match &file.content {
+            Content::Secret(secret) => Some((file, secret)),
+            Content::Source(_) => None,
+        })
+        .collect();
+    if secrets.is_empty() {
+        return Ok(());
+    }
+    let user = uzers::get_current_username().context("expected this process's user, found none")?;
+    if let Some((file, _)) = secrets.iter().find(|(file, _)| user != file.owner.as_str()) {
+        bail!(
+            "{} is a secret of `{}`, and belmont runs as `{}`: on a darwin host, belmont writes \
+             the secrets of the user it runs as alone; nothing was written",
+            file.destination,
+            file.owner,
+            user.to_string_lossy()
+        );
+    }
+    for (file, secret) in secrets {
+        let plaintext = secret
+            .open(seed)
+            .with_context(|| format!("opening the secret of {}", file.destination))?;
+        let path = PathBuf::from(file.destination.as_str());
+        write(&path, &plaintext).with_context(|| format!("writing {}", path.display()))?;
+    }
+    Ok(())
+}
+
+/// Writes `contents` to `path` with mode 0600, through a temporary file beside it that replaces
+/// whatever `path` held.
+fn write(path: &Path, contents: &[u8]) -> Result<()> {
+    let parent = path
+        .parent()
+        .context("expected a directory above the file")?;
+    DirBuilder::new()
+        .recursive(true)
+        .mode(DIRECTORY)
+        .create(parent)?;
+    let mut file = tempfile::NamedTempFile::new_in(parent)?;
+    file.as_file()
+        .set_permissions(Permissions::from_mode(SECRET))?;
+    file.write_all(contents)?;
+    file.as_file().sync_all()?;
+    file.persist(path)?;
+    Ok(())
+}
+
+/// Runs, as root through `sudo`, what `darwin-rebuild switch` runs: sets the system profile to
+/// `system`, then runs the system's `activate`. sudo asks for the user's password at the terminal.
+async fn activate(system: &System) -> Result<()> {
+    let toplevel = PathBuf::from(system.store_path());
+    sudo(&[
+        OsStr::new("nix-env"),
+        OsStr::new("--profile"),
+        OsStr::new(SYSTEM_PROFILE),
+        OsStr::new("--set"),
+        toplevel.as_os_str(),
+    ])
+    .await
+    .with_context(|| format!("setting the system profile to {system}"))?;
+    sudo(&[toplevel.join("activate").as_os_str()])
+        .await
+        .with_context(|| format!("activating {system}"))
+}
+
+/// Runs `command` as root through `sudo -H`, its standard streams this process's.
+async fn sudo(command: &[&OsStr]) -> Result<()> {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the darwin module alone runs sudo, which sets a Mac's profile and activates"
+    )]
+    let mut sudo = Command::new("sudo");
+    sudo.arg("-H")
+        .args(command)
+        .stdin(Stdio::inherit())
+        .kill_on_drop(true);
+    let status = sudo.status().await.context("running sudo")?;
+    if !status.success() {
+        bail!("{sudo:?} exited with {status}");
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // A machine is the host whose name is the first label of its host name, in any case.
+    #[test]
+    fn machine_is_the_host_its_host_name_names() {
+        let laptop: Name = "laptop".parse().expect("a name");
+        for nodename in ["laptop", "laptop.local", "Laptop.local"] {
+            assert!(names(nodename, &laptop), "{nodename}");
+        }
+        for nodename in ["dev", "laptop-2", "mac.laptop", ""] {
+            assert!(!names(nodename, &laptop), "{nodename}");
+        }
+    }
+
+    // A secret lands at its destination with mode 0600, the directories on the way 0700, and a
+    // second write replaces the first.
+    #[test]
+    fn secret_is_written_for_its_owner_alone() {
+        let dir = tempfile::tempdir().expect("a directory");
+        let path = dir.path().join(".config/git/credentials");
+        write(&path, b"first").expect("the secret");
+        write(&path, b"second").expect("the secret again");
+        assert_eq!(fs_err::read(&path).expect("the file"), b"second");
+        let mode = |path: &Path| {
+            fs_err::metadata(path)
+                .expect("the file")
+                .permissions()
+                .mode()
+                & 0o777
+        };
+        assert_eq!(mode(&path), SECRET);
+        assert_eq!(mode(&dir.path().join(".config/git")), DIRECTORY);
+    }
+}

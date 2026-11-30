@@ -449,6 +449,7 @@ dependencies = [
  "object",
  "protocol",
  "provision",
+ "rustix",
  "sd-notify",
  "serde",
  "serde_json",

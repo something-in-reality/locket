@@ -1,5 +1,6 @@
-//! `belmont exec [<user>@]<host> [-- <command>]`: OpenSSH's `ssh` to a host of the cluster; and
-//! `belmont proxy <host>`, the `ProxyCommand` its connection runs through.
+//! `belmont exec [<user>@]<host> [-- <command>]`: OpenSSH's `ssh` to a host of the cluster, a
+//! NixOS host the topology names; and `belmont proxy <host>`, the `ProxyCommand` its connection
+//! runs through. A darwin host is no host of the cluster and serves no exec.
 //!
 //! `exec` writes the client's configuration for every host of the cluster to
 //! `~/.ssh/belmont/<cluster>/`, each host's keys derived from the root seed, then replaces itself
@@ -12,7 +13,7 @@ use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
 use anyhow::{Context as _, Result, bail};
-use identity::Name;
+use identity::{Host, Id, Name};
 use lock::Update;
 
 use crate::cluster::Cluster;
@@ -54,12 +55,14 @@ pub(crate) async fn run(
 ) -> Result<Infallible> {
     let root = settings.root()?;
     let declaration = settings.declaration(&root, &Update::default()).await?;
-    declaration.host(&target.host)?;
+    id(&declaration, &target.host)?;
     let name = declaration.name();
     let cluster = root.child(name);
     let hosts = declaration
+        .topology()
         .hosts()
-        .map(|host| (host.name(), exec::Keys::from(&cluster.child(host.name()))));
+        .keys()
+        .map(|host| (host, exec::Keys::from(&cluster.child(host))));
     let directory = directory(name)?;
     let client = exec::Client::write(&directory, &proxy_command(settings, name)?, hosts)
         .with_context(|| format!("writing ssh's configuration to {}", directory.display()))?;
@@ -75,7 +78,7 @@ pub(crate) async fn run(
 /// the configuration [`run`] writes.
 pub(crate) async fn proxy(settings: &Settings, host: &Name) -> Result<()> {
     let cluster = Cluster::open(settings).await?;
-    let id = cluster.declaration.host(host)?.id();
+    let id = id(&cluster.declaration, host)?;
     let proxied = exec::proxy(
         cluster.endpoint(),
         id.into(),
@@ -86,6 +89,21 @@ pub(crate) async fn proxy(settings: &Settings, host: &Name) -> Result<()> {
         .close_after(proxied)
         .await
         .with_context(|| format!("carrying ssh's connection to host `{host}`"))
+}
+
+/// Returns the id of `host`, a host of the cluster `declaration` declares.
+///
+/// # Errors
+///
+/// The declaration declaring no such host, or declaring it a darwin host, which serves no exec.
+fn id(declaration: &lock::Declaration, host: &Name) -> Result<Id<Host>> {
+    declaration.host(host)?;
+    match declaration.topology().hosts().get(host) {
+        Some(id) => Ok(*id),
+        None => bail!(
+            "host `{host}` is a darwin host, which is no host of the cluster and serves no exec"
+        ),
+    }
 }
 
 /// Returns the directory of the cluster `name`'s client configuration: `~/.ssh/belmont/<name>`.

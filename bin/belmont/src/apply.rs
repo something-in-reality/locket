@@ -2,9 +2,11 @@
 //! switch.
 //!
 //! It opens the declaration, with the cluster's flake locked, this belmont its belmont and the
-//! inputs `--update` names locked again; evaluates every host's system to its derivation
-//! and adds the derivation's closure to a store in memory; and prints the plan, one line per host
-//! against the newest `Declaration` the log holds. Then it serves those closures, appends a
+//! inputs `--update` names locked again; evaluates the system of every host of the cluster to its
+//! derivation and adds the derivation's closure to a store in memory, and on a Mac the system of
+//! the darwin host the Mac is ([`darwin::here`]); and prints the plan, one line per host against
+//! the newest `Declaration` the log holds, and the Mac's against the system it runs. Then it makes
+//! the Mac its host ([`darwin::switch`]), serves the closures, appends a
 //! `Declaration` conditional on the one the plan read, waits until an object host holds every
 //! closure the record names, and follows the `deploy`, `status` and `diagnostic` topics, printing
 //! each change of a host's [`Progress`] until every host it waits for runs its system or has
@@ -42,6 +44,7 @@ use tokio::time::{Instant, sleep_until};
 
 use crate::cluster::{Cluster, answer, warn_skipped};
 use crate::columns::Columns;
+use crate::darwin;
 use crate::settings::Settings;
 
 /// How long an object host has to take the closures a `Declaration` names.
@@ -97,17 +100,35 @@ pub(crate) async fn run(settings: &Settings, options: Options) -> Result<ExitCod
     let store = Store::memory(cluster.endpoint());
     let mut builds = BTreeMap::new();
     let mut held = Vec::new();
-    for host in declaration.hosts() {
-        let evaluating = || format!("evaluating host `{}`; nothing was appended", host.name());
-        let derivation = composition.system(host).await.with_context(evaluating)?;
-        let builder = declaration.builder(host).map(lock::Host::id);
+    let ids = declaration.topology().hosts();
+    for (host, &id) in ids {
+        let evaluating = || format!("evaluating host `{host}`; nothing was appended");
+        let declared = declaration.host(host)?;
+        let derivation = composition.system(declared).await.with_context(evaluating)?;
+        let builder = declaration
+            .builder(declared)
+            .map(|builder| ids[builder.name()]);
         let (build, tag) = add(&store, derivation, builder, &mut daemon)
             .await
             .with_context(evaluating)?;
-        builds.insert(host.id(), build);
+        builds.insert(id, build);
         held.push(tag);
     }
     let record = Declaration::new(declaration.topology().clone(), builds)?;
+    let mac = match darwin::here(declaration) {
+        Some(host) => {
+            let evaluating = || format!("evaluating host `{}`; nothing was appended", host.name());
+            let derivation = composition.system(host).await.with_context(evaluating)?;
+            Some((host, derivation))
+        }
+        None => None,
+    };
+    if mac.is_none() && cfg!(target_os = "macos") {
+        eprintln!(
+            "this Mac is no darwin host of the cluster by its host name; `belmont build <host>` \
+             makes it one"
+        );
+    }
 
     let (log, log_host) = cluster.log();
     let log_host = format!("the log's host `{log_host}`");
@@ -137,10 +158,19 @@ pub(crate) async fn run(settings: &Settings, options: Options) -> Result<ExitCod
         Err(_) => Vec::new(),
     };
     let plan = record.plan(newest.as_ref().map(|newest| &newest.payload));
-    let planned: Vec<(&Name, Change, String)> = plan
+    let mut planned: Vec<(&Name, Change, String)> = plan
         .iter()
         .map(|(host, _, change, system)| (host, *change, system.to_string()))
         .collect();
+    if let Some((host, derivation)) = &mac {
+        let system = System::from(derivation);
+        let change = match darwin::running() {
+            None => Change::New,
+            Some(running) if running == system => Change::Unchanged,
+            Some(_) => Change::Changes,
+        };
+        planned.push((host.name(), change, system.to_string()));
+    }
     let subjects: Vec<String> = resources
         .iter()
         .map(|entry| entry.resource.to_string())
@@ -198,6 +228,20 @@ pub(crate) async fn run(settings: &Settings, options: Options) -> Result<ExitCod
     if dry_run {
         eprintln!("dry run: nothing appended");
         return Ok(ExitCode::SUCCESS);
+    }
+    let mut failed = false;
+    if let Some((host, derivation)) = &mac {
+        let seed = root.child(&name).child(host.name());
+        let switched = darwin::switch(host, &seed, derivation, &mut daemon).await;
+        let (progress, detail) = match switched {
+            Ok(system) => (Progress::Running, system.to_string()),
+            Err(error) => {
+                failed = true;
+                let failure = Failure::Switch(format!("{error:#}"));
+                (Progress::Failed(failure), System::from(derivation).to_string())
+            }
+        };
+        println!("{}", line(&columns, host.name(), progress, detail));
     }
     let (declarations, statuses, provisions) = declarations.context("nothing was appended")?;
     adopt(&resources)?;
@@ -344,8 +388,7 @@ pub(crate) async fn run(settings: &Settings, options: Options) -> Result<ExitCod
     let outcome = follow(&mut report, &columns, folds).await?;
     drop(held);
     router.shutdown().await.ok();
-    let mut failed =
-        outcome == Some(Outcome::Failed) || passed.stopped.is_some() || !left.is_empty();
+    failed |= outcome == Some(Outcome::Failed) || passed.stopped.is_some() || !left.is_empty();
     for host in passed.created.iter().chain(&passed.restarted) {
         if answers(&cluster, hosts[host]).await {
             let detail = String::from("its new machine answers");

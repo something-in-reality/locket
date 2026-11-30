@@ -13,6 +13,7 @@ mod cluster;
 mod columns;
 #[cfg(target_os = "linux")]
 mod daemon;
+mod darwin;
 mod exec;
 mod hosts;
 mod pin;
@@ -39,11 +40,10 @@ use crate::settings::Settings;
     about = "Declared clusters of NixOS hosts and Macs",
     override_usage = "belmont                    each host: declared, progress, running
        belmont apply [--update [<name>...]] [--dry-run] [--delete <resource>...] [--replace <host>...]
-                                  plan, publish, make the provider changes, and report each
-                                  build and switch
+                                  plan, publish, make the provider changes, switch this Mac,
+                                  and report each build and switch
        belmont build <host>       enrol a host: a new machine's image, a guest's disk on its
-                                  hypervisor, or a Mac's system and the root command that
-                                  activates it
+                                  hypervisor, or on a Mac a darwin host's system, activated
        belmont exec [<user>@]<host> [-- <command>]
                                   ssh to a host, through iroh
        belmont read <topic> [--follow]
@@ -63,7 +63,7 @@ struct Arguments {
 /// The verbs.
 #[derive(Debug, Subcommand)]
 enum Command {
-    /// plan, publish, make the provider changes, and report each build and switch
+    /// plan, publish, make the provider changes, switch this Mac, and report each build and switch
     #[command(
         override_usage = "belmont apply [--update [<name>...]] [--dry-run] [--delete <resource>...] [--replace <host>...]"
     )]
@@ -83,8 +83,8 @@ enum Command {
         #[arg(long, value_name = "host")]
         replace: Vec<Name>,
     },
-    /// enrol a host: a new machine's image, a guest's disk, or a Mac's system and the root
-    /// command that activates it
+    /// enrol a host: a new machine's image, a guest's disk, or on a Mac a darwin host's system,
+    /// activated
     Build {
         /// The host the machine becomes
         #[arg(value_name = "host")]
