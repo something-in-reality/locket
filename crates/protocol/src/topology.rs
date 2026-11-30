@@ -1,6 +1,7 @@
-//! [`Topology`]: the cluster's hosts, the [`Roles`] they hold and the writers of each [`Topic`]
-//! beyond belmont's own records, as a `Declaration` carries them, and what they decide: the hosts
-//! of the cluster, the providers of blobs, and the writers of each topic.
+//! [`Topology`]: the cluster's hosts, the [`Roles`] they hold and the hosts that write each
+//! [`Topic`], as a `Declaration` carries them, and what they decide: the hosts of the cluster, the
+//! providers of blobs, and the writers of each topic. [`Writers`] fixes the writers of the hosts'
+//! own records.
 
 use std::borrow::Borrow;
 use std::collections::{BTreeMap, BTreeSet};
@@ -11,8 +12,6 @@ use identity::{EndpointId, Host, Id, Name};
 use log::Payload as _;
 use serde::{Deserialize, Serialize};
 use serde_with::{DeserializeFromStr, SerializeDisplay};
-
-use crate::admission::SIGNED;
 
 use crate::deploy::Deploy;
 use crate::diagnostic::Diagnostic;
@@ -137,33 +136,32 @@ impl Roles {
     }
 }
 
-/// The writers of the topic of one of belmont's own records.
-enum Own {
-    /// A `belmont` process the cluster's key signed.
-    Signed,
+/// The writers of the topic of a host's own record, whose author is read as a host: `deploy`, by
+/// the builders, and `status` and `diagnostic`, by every host.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Writers {
     /// The hosts that hold a role.
     Role(Role),
     /// Every host.
     Hosts,
 }
 
-impl Own {
-    /// Returns the writers of `topic` when it is the topic of one of belmont's own records, each
-    /// named by its record's `TOPIC` or by [`SIGNED`]: the one statement of which topics are
-    /// belmont's own.
-    fn of(topic: &str) -> Option<Own> {
+impl Writers {
+    /// Returns the writers of `topic` when it is the topic of a host's own record: the one
+    /// statement of which topics those are.
+    pub(crate) fn of(topic: &str) -> Option<Writers> {
         match topic {
-            Deploy::TOPIC => Some(Own::Role(Role::Builder)),
-            Status::TOPIC | Diagnostic::TOPIC => Some(Own::Hosts),
-            topic => SIGNED.contains(&topic).then_some(Own::Signed),
+            Deploy::TOPIC => Some(Writers::Role(Role::Builder)),
+            Status::TOPIC | Diagnostic::TOPIC => Some(Writers::Hosts),
+            _ => None,
         }
     }
 }
 
-/// The name of a topic beyond belmont's own records, whose writers a [`Topology`] states: 1 to
-/// [`log::MAX_TOPIC`] bytes, each a character the log's store names a keyspace in, which are
-/// ASCII letters and digits, `_`, `-`, `.`, `#` and `$`, and none of `declaration`, `provision`,
-/// `deploy`, `status` and `diagnostic`, whose writers the roles and the cluster's key decide.
+/// The name of a topic whose writing hosts a [`Topology`] states: 1 to [`log::MAX_TOPIC`] bytes,
+/// each a character the log's store names a keyspace in, which are ASCII letters and digits, `_`,
+/// `-`, `.`, `#` and `$`, and none of `deploy`, `status` and `diagnostic`, whose writers
+/// `protocol` fixes.
 ///
 /// # Examples
 ///
@@ -188,12 +186,12 @@ impl FromStr for Topic {
     /// # Errors
     ///
     /// [`Error::Topic`] for an empty name, one longer than [`log::MAX_TOPIC`] bytes, one that
-    /// holds a character outside those of a keyspace's name, and the topic of one of belmont's
-    /// own records.
+    /// holds a character outside those of a keyspace's name, and the topic of a host's own
+    /// record.
     fn from_str(text: &str) -> Result<Self> {
         let named = |byte: &u8| byte.is_ascii_alphanumeric() || b"_-.#$".contains(byte);
         let bounded = (1..=log::MAX_TOPIC).contains(&text.len()) && text.bytes().all(|b| named(&b));
-        if !bounded || Own::of(text).is_some() {
+        if !bounded || Writers::of(text).is_some() {
             return Err(Error::Topic {
                 found: text.to_owned(),
             });
@@ -215,7 +213,7 @@ impl Borrow<str> for Topic {
 }
 
 /// The cluster's topology: each host's name and id, the hosts of each role, and the hosts that
-/// write each topic beyond belmont's own records. Every host a role or a topic names is one of
+/// write each topic beyond the hosts' own records. Every host a role or a topic names is one of
 /// its hosts.
 ///
 /// The topology is where a host's name, its id and its endpoint meet: every record and every
@@ -270,7 +268,7 @@ impl TryFrom<Fields> for Topology {
 
 impl Topology {
     /// Returns the topology of `hosts`, `roles` and `topics`, the hosts that write each topic
-    /// beyond belmont's own records.
+    /// beyond the hosts' own records.
     ///
     /// # Errors
     ///
@@ -338,23 +336,11 @@ impl Topology {
             .collect()
     }
 
-    /// Returns whether `host` writes `topic` as one of the topology's hosts: `deploy` written by
-    /// the builders, `status` and `diagnostic` by every host, and any other topic by the hosts
-    /// the topology states for it, or by none.
+    /// Returns whether the topology states `host` among the writers of `topic`.
     #[must_use]
     pub(crate) fn writes(&self, host: Id<Host>, topic: &str) -> bool {
-        let Some(name) = self.name(host) else {
-            return false;
-        };
-        match Own::of(topic) {
-            Some(Own::Signed) => false,
-            Some(Own::Role(role)) => self.holds(host, role),
-            Some(Own::Hosts) => true,
-            None => self
-                .topics
-                .get(topic)
-                .is_some_and(|hosts| hosts.contains(name)),
-        }
+        let writers = self.topics.get(topic);
+        writers.is_some_and(|names| self.name(host).is_some_and(|name| names.contains(name)))
     }
 
     /// Returns whether `host` is one of the topology's hosts and holds `role`.
@@ -412,16 +398,16 @@ mod tests {
     }
 
     // A topic is 1 to the log's longest topic in bytes, each a character fjall documents for a
-    // keyspace's name, and none of belmont's own records', so no topology states the writers of
+    // keyspace's name, and none of the hosts' own records', so no topology states the writers of
     // `deploy` or a topic the log's store has no name for.
     #[test]
     fn topic_is_a_keyspace_name_within_the_logs_bound_and_none_of_belmonts_own() {
         let longest = "m".repeat(log::MAX_TOPIC);
-        for text in ["notes", "Home.user_1-a#b$c", longest.as_str()] {
+        for text in ["notes", "provision", "Home.user_1-a#b$c", longest.as_str()] {
             assert_eq!(text.parse::<Topic>().expect(text).to_string(), text);
         }
         let longer = "m".repeat(log::MAX_TOPIC + 1);
-        let own = ["declaration", "provision", "deploy", "status", "diagnostic"];
+        let own = ["deploy", "status", "diagnostic"];
         let unnamed = ["home/user", "a b", "n\u{f6}tes", "a\nb", "a:b", "*"];
         for text in own.into_iter().chain(unnamed).chain(["", longer.as_str()]) {
             let refusal = text.parse::<Topic>().expect_err(text);

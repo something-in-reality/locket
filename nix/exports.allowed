@@ -32,7 +32,6 @@ protocol::process::AbsolutePath::as_str
 protocol::Declaration::build
 protocol::Statuses::failure
 protocol::Roles::new
-protocol::admission::SIGNED
 
 # A provider's listing and the fold's query, which provision's integration test builds and
 # reads as a provider and a reader of the `provision` topic would.

@@ -14,7 +14,7 @@ use iroh::{Endpoint, RelayMode};
 use log::server::Server;
 use log::{Log, Offset, Payload, Record};
 use protocol::admission::{self, Admission, Client};
-use protocol::{Declaration, Deploy, Roles, Status, Topology};
+use protocol::{Declaration, Deploy, Diagnostic, Roles, Status, Topology};
 use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
 
@@ -182,9 +182,11 @@ fn declaration(server: Id<Host>, dev: Id<Host>, topics: &[(&str, &[&str])]) -> R
     }
 }
 
-// Before any `Declaration`, a host admits a signed process alone, and only `declaration` is
-// written. Once the fold holds one, its declared hosts are admitted and write their topics, an
-// undeclared endpoint is closed, and a signed process is admitted beside them.
+// Before any `Declaration`, a host admits a signed process alone, which writes every topic beyond
+// the hosts' own records, as it does while the fold is set and has yet to read one, as after the
+// log's host restarts. Once the fold holds one, its declared hosts are admitted and write their
+// topics, an undeclared endpoint is closed, and a signed process is admitted beside them. A
+// signed process writes none of the hosts' own records.
 #[tokio::test(flavor = "multi_thread")]
 async fn hosts_are_admitted_by_the_declaration_and_processes_by_signature() {
     let (cluster, _) = clusters();
@@ -213,16 +215,26 @@ async fn hosts_are_admitted_by_the_declaration_and_processes_by_signature() {
     );
     assert!(reaches(client.endpoint(), host).await, "a signed process");
     assert!(admission.is_signed(&process));
-    for topic in admission::SIGNED {
+    let signed = [Declaration::TOPIC, "provision", "model"];
+    let hosts = [Status::TOPIC, Deploy::TOPIC, Diagnostic::TOPIC];
+    for topic in signed {
         assert!(admission.writes(&process, topic), "{topic}");
+        assert!(!admission.writes(&host, topic), "{topic}");
     }
-    for topic in [Status::TOPIC, Deploy::TOPIC] {
+    for topic in hosts {
         assert!(!admission.writes(&host, topic), "{topic}");
         assert!(!admission.writes(&process, topic), "{topic}");
     }
 
-    let (_fold, declarations) = watch::channel(Some(declaration(server, dev, &[])));
+    let (fold, declarations) = watch::channel(None);
     admission.set_declarations(declarations);
+    for topic in signed {
+        assert!(
+            admission.writes(&process, topic),
+            "{topic} before the fold reads"
+        );
+    }
+    fold.send_replace(Some(declaration(server, dev, &[])));
     assert!(reaches(&dev_endpoint, host).await, "a declared host");
     assert!(!reaches(&stranger, host).await, "an undeclared endpoint");
     assert!(reaches(client.endpoint(), host).await, "a signed process");
@@ -232,7 +244,13 @@ async fn hosts_are_admitted_by_the_declaration_and_processes_by_signature() {
     assert!(admission.writes(&host, Deploy::TOPIC));
     assert!(!admission.writes(&dev, Declaration::TOPIC));
     assert!(!admission.writes(&dev, "provision"));
-    assert!(!admission.writes(&process, Status::TOPIC));
+    assert!(!admission.writes(&dev, "model"));
+    for topic in signed {
+        assert!(admission.writes(&process, topic), "{topic}");
+    }
+    for topic in hosts {
+        assert!(!admission.writes(&process, topic), "{topic}");
+    }
 
     router.shutdown().await.expect("the router stops");
 }
@@ -493,6 +511,59 @@ async fn topic_the_declaration_states_is_written_through_a_hosts_log() {
         .append(&model)
         .await
         .expect("the topic's new writer");
+
+    router.shutdown().await.expect("the router stops");
+}
+
+// A signed process writes a topic beyond the hosts' own records through the log of a host that
+// has read no declaration, and none of the hosts' own.
+#[tokio::test(flavor = "multi_thread")]
+async fn signed_process_writes_through_a_log_that_has_read_no_declaration() {
+    let (cluster, _) = clusters();
+    let lookup = MemoryLookup::new();
+    let server_key = SecretKey::from_bytes(&[1; 32]);
+    let server = host_id(&server_key);
+    let admission = Admission::new(cluster.id());
+
+    let state = tempfile::tempdir().expect("a directory");
+    let writes = admission.clone();
+    let served = Server::open(state.path(), move |author: &EndpointId, topic: &str| {
+        writes.writes(author, topic)
+    })
+    .expect("a log");
+    let endpoint = builder(&lookup, LOOPBACK)
+        .secret_key(server_key)
+        .hooks(admission.clone())
+        .bind()
+        .await
+        .expect("the host's endpoint");
+    lookup.add_endpoint_info(endpoint.addr());
+    let router = Router::builder(endpoint.clone())
+        .accept(admission::ALPN, admission.clone())
+        .accept(log::ALPN, served)
+        .spawn();
+
+    let client = Client::bind(builder(&lookup, LOOPBACK), &cluster, [endpoint.id()])
+        .await
+        .expect("the client");
+    lookup.add_endpoint_info(client.endpoint().addr());
+    let log = Log::new(client.endpoint().clone(), server);
+    let model = Model {
+        name: "weights".into(),
+        blob: [7; 32],
+    };
+    log.writer::<Model>()
+        .append(&model)
+        .await
+        .expect("a signed process writes the topic");
+    let system = "/nix/store/7dcp118s2w5k5h55n3a8w8vyxyj1yyli-nixos-system-dev-3-26.11";
+    let status = Status::new(
+        nix::test_utils::system(system.parse().expect("a store path")),
+        Ok(()),
+    );
+    let refused = log.writer::<Status>().append(&status).await;
+    let refused = refused.expect_err("a host's own record");
+    assert!(matches!(refused, log::Error::Refused { .. }), "{refused}");
 
     router.shutdown().await.expect("the router stops");
 }
