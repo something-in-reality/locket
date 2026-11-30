@@ -69,7 +69,7 @@ enum Command {
         override_usage = "belmont apply [--update [<name>...]] [--dry-run] [--yes <name>...]"
     )]
     Apply {
-        /// Lock the named inputs of the cluster's flake again, as `nixpkgs` or a fragment's input;
+        /// Lock the named inputs of the cluster's flake again, as `nixpkgs` or a module's input;
         /// alone, every input
         #[arg(long, value_name = "name", num_args = 0..)]
         update: Option<Vec<InputName>>,
