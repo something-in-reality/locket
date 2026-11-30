@@ -173,10 +173,10 @@ impl fmt::Display for Kind {
                 content,
             } => {
                 write!(f, "dns_record/{type}/{name}", type = r#type)?;
-                match content {
-                    Some(content) => write!(f, " {content}"),
-                    None => Ok(()),
+                if let Some(content) = content {
+                    write!(f, " {content}")?;
                 }
+                Ok(())
             }
             Kind::Setting { id } => write!(f, "setting/{id}"),
             Kind::BotManagement => f.write_str("bot_management"),

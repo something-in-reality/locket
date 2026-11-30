@@ -154,10 +154,9 @@ impl Server {
                 let answer = match refusal {
                     Some(reason) => Either::Left(future::ready(Ok(Answer::Refused(reason)))),
                     None => {
-                        let opened = match keyspace.take() {
-                            Some(opened) => Ok(opened),
-                            None => self.store.keyspace(&topic),
-                        };
+                        let opened = keyspace
+                            .take()
+                            .map_or_else(|| self.store.keyspace(&topic), Ok);
                         let submitted = match opened {
                             Ok(opened) => {
                                 let submitted =
