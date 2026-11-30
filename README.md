@@ -47,9 +47,10 @@ belmont exec dev                    # a shell on the guest, which runs no sshd
 Every verb that reads the declaration writes what `cluster.lock` lacks, so the first `build`
 records the pins, the cluster's id, the log's host and the relay. Enrolling the Mac activates its
 system, which runs the host process under launchd and, for each guest, a daemon that boots the
-guest's disk once it exists. `belmont apply`, run on a guest's hypervisor, writes each guest's disk
-that is missing: the image `belmont build <guest>` writes, extended to the guest's `disk`. It
-never replaces a disk; `belmont apply --replace dev` deletes it and writes it again.
+guest's disk once it exists and grows it to the guest's `disk`. `belmont apply`, run on a guest's
+hypervisor, writes each guest's disk that is missing: the image `belmont build <guest>` writes, at
+`/var/lib/belmont/guests/<guest>/disk.raw`. It never replaces a disk; `belmont apply --replace dev`
+deletes it and writes it again.
 
 A NixOS host on a machine of its own is enrolled with its image: `belmont build server` writes
 `server.raw`, carrying its credential, which a disk takes with

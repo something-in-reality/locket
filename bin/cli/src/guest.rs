@@ -1,5 +1,6 @@
 //! A guest's disk on its hypervisor: the image `belmont build <guest>` writes, at the path the
-//! hypervisor's daemon for the guest boots from, extended to the size the guest declares.
+//! hypervisor's daemon for the guest boots from. The daemon grows the disk to the guest's
+//! declared size.
 
 use std::collections::BTreeSet;
 use std::fmt;
@@ -10,9 +11,10 @@ use anyhow::{Context as _, Result, bail};
 use identity::{Name, Root, Seed};
 use nix::Daemon;
 
-/// The directory of a hypervisor's guests' disks. The root command `belmont build` prints for a
-/// darwin host creates it owned by root and the group `admin`, mode 0770, so an administrator's
-/// `belmont apply` writes a new guest's disk in it.
+/// The directory of a hypervisor's guests, each in its own directory `<name>/` holding its disk,
+/// `disk.raw`. The root command `belmont build` prints for a darwin host creates it owned by root
+/// and the group `admin`, mode 0770, so an administrator's `belmont apply` writes a new guest's
+/// disk in it.
 pub(crate) const GUESTS: &str = "/var/lib/belmont/guests";
 
 /// A guest's disk that `apply` writes on this machine, the guest's hypervisor.
@@ -20,7 +22,6 @@ pub(crate) const GUESTS: &str = "/var/lib/belmont/guests";
 pub(crate) struct Disk<'a> {
     guest: &'a lock::Host,
     path: PathBuf,
-    size: u64,
     replace: bool,
 }
 
@@ -52,10 +53,7 @@ pub(crate) fn plan<'a>(
         return Ok(Vec::new());
     };
     let mut disks = Vec::new();
-    for (guest, size) in declaration
-        .guests(here)
-        .filter_map(|host| Some((host, host.guest()?.disk())))
-    {
+    for guest in declaration.guests(here) {
         let path = path(guest.name());
         let replace = replace.contains(guest.name());
         let exists = path
@@ -65,7 +63,6 @@ pub(crate) fn plan<'a>(
             disks.push(Disk {
                 guest,
                 path,
-                size,
                 replace,
             });
         }
@@ -74,9 +71,10 @@ pub(crate) fn plan<'a>(
 }
 
 impl Disk<'_> {
-    /// Writes the disk: removes the one there when it replaces it, writes the guest's image with
-    /// its credential as `belmont build` writes it, and extends the file to the guest's declared
-    /// size, into which the guest's first boot grows its pool. Returns what it wrote.
+    /// Writes the disk: creates the guest's directory, removes the disk there when it replaces
+    /// it, and writes the guest's image with its credential as `belmont build` writes it, to a
+    /// temporary file in that directory renamed to the disk's path, since the hypervisor starts
+    /// the guest once the path exists. Returns what it wrote.
     pub(crate) async fn write(
         &self,
         cluster: &build::Cluster<'_>,
@@ -84,6 +82,13 @@ impl Disk<'_> {
         daemon: &mut Daemon,
     ) -> Result<String> {
         let name = self.guest.name();
+        let directory = self.path.parent().unwrap_or(Path::new(GUESTS));
+        fs_err::create_dir_all(directory).with_context(|| {
+            format!(
+                "creating guest `{name}`'s directory; the root command `belmont build \
+                 <hypervisor>` prints creates {GUESTS}"
+            )
+        })?;
         if self.replace {
             match fs_err::remove_file(&self.path) {
                 Err(error) if error.kind() == io::ErrorKind::NotFound => {}
@@ -92,21 +97,10 @@ impl Disk<'_> {
         }
         let image = crate::build::image(cluster, root, name, daemon, self.path.clone())
             .await
-            .with_context(|| {
-                format!(
-                    "writing guest `{name}`'s disk; the root command `belmont build <hypervisor>` \
-                     prints creates {GUESTS}"
-                )
-            })?;
-        let disk = fs_err::OpenOptions::new().write(true).open(&self.path)?;
-        let written = disk.metadata()?.len();
-        if written < self.size {
-            disk.set_len(self.size)?;
-        }
+            .with_context(|| format!("writing guest `{name}`'s disk"))?;
         Ok(format!(
-            "wrote guest `{name}`'s disk {}: {image}, {} bytes",
-            self.path.display(),
-            written.max(self.size)
+            "wrote guest `{name}`'s disk {}: {image}",
+            self.path.display()
         ))
     }
 }
@@ -129,7 +123,7 @@ impl fmt::Display for Disk<'_> {
 
 /// Returns the path of guest `name`'s disk.
 fn path(name: &Name) -> PathBuf {
-    Path::new(GUESTS).join(format!("{name}.raw"))
+    Path::new(GUESTS).join(name.as_str()).join("disk.raw")
 }
 
 /// Returns whether this machine is the host `name`: the composition sets each host's host name
@@ -167,6 +161,6 @@ mod tests {
     #[test]
     fn disk_is_named_after_its_guest() {
         let dev: Name = "dev".parse().expect("a name");
-        assert_eq!(path(&dev), Path::new("/var/lib/belmont/guests/dev.raw"));
+        assert_eq!(path(&dev), Path::new("/var/lib/belmont/guests/dev/disk.raw"));
     }
 }

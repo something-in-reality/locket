@@ -195,14 +195,14 @@ users        = ["dyl"]
   a tag that is the user's name, which the guest mounts at the same path, `/Users/<name>`. Before
   vfkit starts, the disk grows to the declared size, and the guest's next boot grows the pool
   into it.
-- A guest's disk is `/var/lib/belmont/guests/<name>.raw` on its hypervisor: the image
-  `belmont build <guest>` writes, extended to the declared `disk`, into which the guest's
-  systemd-repart grows its pool. `belmont apply`, run on the hypervisor, writes each guest's disk
-  that is missing, before it appends; it knows the hypervisor by the first label of the
-  machine's host name, which the composition sets to the host's name. It never replaces a disk:
-  `--replace <guest>` deletes it and writes it again, and the guest runs from the new disk at its
-  next start. The directory is root's and the group `admin`'s, mode 0770, so an administrator
-  writes a disk without root.
+- `belmont apply`, run on the hypervisor, writes each guest's disk that is missing, before it
+  appends: it creates the guest's directory, writes the image to a temporary file there and
+  renames it to `disk.raw`, so the daemon starts on a whole disk. It knows the hypervisor by the
+  first label of the machine's host name, which the composition sets to the host's name. It never
+  replaces a disk: `--replace <guest>` deletes it and writes it again, and the guest runs from the
+  new disk at its next start. `/var/lib/belmont/guests` is root's and the group `admin`'s, mode
+  0770, so an administrator writes a disk without root; the composition and the daemon assume no
+  owner for a guest's directory or disk.
 
 - A role held by one host is a string, and a role held by several is a list, so the file states
   each role's cardinality and the types hold it: `log` names one host, `object` names a set, and
