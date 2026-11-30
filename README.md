@@ -36,7 +36,6 @@ NixOS hosts):
 
 ```sh
 nix shell path:<belmont checkout>   # belmont, which the cluster's flake names as its belmont
-export BELMONT_SEED=~/.config/belmont/seed   # or --seed <path> on each command
 belmont apply                       # from nothing to the cluster running
 belmont                             # each host: declared, progress, running
 belmont exec dev                    # a shell on the guest, over iroh
@@ -46,8 +45,8 @@ The first `apply` takes each step whose result is absent, and a later one takes 
 the whole plan first, then asks every question, and only then changes the machine, so a declined
 question or `--dry-run` has changed nothing:
 
-- **The seed.** With no seed at `BELMONT_SEED` and no `cluster.lock`, it creates the root seed
-  there and says so. With a `cluster.lock` and no seed it refuses: the cluster is under another
+- **The seed.** With no seed at its path and no `cluster.lock`, it creates the root seed there
+  and says so. With a `cluster.lock` and no seed it refuses: the cluster is under another
   seed.
 - **The plan.** It writes `flake.nix` and `flake.lock` beside `cluster.toml`, the cluster's
   inputs as nix locks them, and `cluster.lock`: the cluster's id, the log's host and the relay.
@@ -108,7 +107,8 @@ belmont daemon --config <path> --secrets <path>
 ```
 
 `--infra <path>` (`BELMONT_INFRA`, else the current directory) names the infra directory,
-`--seed <path>` (`BELMONT_SEED`) the root seed, which has no default, and `--cluster <name>`
+`--seed <path>` (`BELMONT_SEED`, else `belmont/seed` below `$XDG_CONFIG_HOME` or `~/.config`,
+on Linux and macOS alike) the root seed, and `--cluster <name>`
 (`BELMONT_CLUSTER`) the cluster when the directory declares several.
 
 `belmont apply` prints one line per host on standard output, `<host> <word> <detail>`, and what
@@ -169,7 +169,9 @@ A host's `system` is its platform, as nix spells it, and decides whether NixOS o
 composes it. A NixOS host holds roles; a darwin host holds none. A builder builds the NixOS hosts
 of its own platform, and another Linux platform under emulation. A host that names a `hypervisor`, with its
 `memory` and `disk`, is a NixOS guest of that Mac, on its architecture, and states no `system`;
-`shares` names folders of the Mac's users' homes it mounts at the same path.
+`shares` names folders of the home of the Mac's primary user, which runs the guest; the guest
+carries that user and mounts each at the same path relative to home, so the Mac's `~/code` is the
+guest's `~/code`.
 
 A host's configuration is `hosts/default`, `hosts/<class>`, `hosts/<class>/<name>`, the bundles
 its `modules` lists, and its `users`. Each `.nix` file is `{ inputs?; nixos?; darwin?; }`: a

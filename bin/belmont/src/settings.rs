@@ -1,5 +1,6 @@
 //! [`Settings`]: what every verb reads its cluster from: the infra directory, the root seed and the
-//! cluster, each an option or its environment variable. Every verb opens its declaration through
+//! cluster, each an option or its environment variable, the seed by default `belmont/seed` below
+//! the user's configuration directory. Every verb opens its declaration through
 //! [`Settings::declaration`].
 
 use std::io;
@@ -21,7 +22,7 @@ pub(crate) struct Settings {
         default_value = "."
     )]
     pub(crate) infra: PathBuf,
-    /// The root seed's file
+    /// The root seed's file [default: $XDG_CONFIG_HOME/belmont/seed, else ~/.config/belmont/seed]
     #[arg(long, global = true, env = "BELMONT_SEED", value_name = "path")]
     pub(crate) seed: Option<PathBuf>,
     /// The cluster, when the infra directory declares several
@@ -74,21 +75,28 @@ impl Settings {
         }
     }
 
-    /// Returns the root seed's path.
-    pub(crate) fn seed(&self) -> Result<&PathBuf> {
-        self.seed.as_ref().ok_or_else(|| {
-            anyhow!(
-                "expected the root seed's path, found none; name it with --seed or BELMONT_SEED, \
-                 and create a seed there with `belmont seed new`"
-            )
-        })
+    /// Returns the root seed's path: `--seed` or `BELMONT_SEED`, else [`SEED`] below the user's
+    /// configuration directory.
+    pub(crate) fn seed(&self) -> Result<PathBuf> {
+        self.seed
+            .clone()
+            .or_else(|| {
+                configuration(std::env::var_os("XDG_CONFIG_HOME"), std::env::home_dir())
+                    .map(|directory| directory.join(SEED))
+            })
+            .ok_or_else(|| {
+                anyhow!(
+                    "expected the root seed's path, found no home directory to hold {SEED}; name \
+                     it with --seed or BELMONT_SEED"
+                )
+            })
     }
 
     /// Reads the root seed. A seed missing at its path is refused with the command that creates
     /// one: only `belmont seed new` writes a seed.
     pub(crate) fn root(&self) -> Result<Seed<Root>> {
         let path = self.seed()?;
-        Seed::<Root>::load(path).map_err(|error| match error {
+        Seed::<Root>::load(&path).map_err(|error| match error {
             identity::Error::Io(error) if error.kind() == io::ErrorKind::NotFound => anyhow!(
                 "no root seed at {}; create one with `belmont seed new`",
                 path.display()
@@ -103,6 +111,22 @@ impl Settings {
         let (_, dir) = self.cluster()?;
         lock::Declaration::open(&dir, root).with_context(|| format!("reading {}", dir.display()))
     }
+}
+
+/// The root seed's path below the user's configuration directory.
+const SEED: &str = "belmont/seed";
+
+/// Returns the user's configuration directory by the XDG Base Directory specification, which
+/// belmont follows on Linux and macOS alike: `xdg_config_home` when it is absolute, else
+/// `.config` below `home`.
+fn configuration(
+    xdg_config_home: Option<std::ffi::OsString>,
+    home: Option<PathBuf>,
+) -> Option<PathBuf> {
+    xdg_config_home
+        .map(PathBuf::from)
+        .filter(|directory| directory.is_absolute())
+        .or_else(|| home.map(|home| home.join(".config")))
 }
 
 #[cfg(test)]
@@ -148,8 +172,8 @@ mod tests {
         assert!(settings(infra.path(), Some("test")).cluster().is_err());
     }
 
-    // The seed is named by `--seed` or by its variable, the option first; without either, a verb
-    // that reads it names both. The test reads the variable from `HOME`, which the process holds.
+    // The seed is named by `--seed` or by its variable, the option first. The test reads the
+    // variable from `HOME`, which the process holds.
     #[test]
     fn seed_is_named_by_its_option_or_its_variable() {
         let parse = |line: &[&str], variable: &'static str| {
@@ -164,16 +188,29 @@ mod tests {
         };
         let home = std::env::home_dir().expect("HOME");
         let named = parse(&["--seed", "/from/option"], "HOME");
-        assert_eq!(named.seed, Some(PathBuf::from("/from/option")));
-        assert_eq!(parse(&[], "HOME").seed, Some(home));
-        let unnamed = parse(&[], "BELMONT_SEED_IN_NO_ENVIRONMENT");
-        assert_eq!(unnamed.seed, None);
-        let refused = unnamed.root().expect_err("no seed");
+        assert_eq!(named.seed().expect("a path"), Path::new("/from/option"));
+        assert_eq!(parse(&[], "HOME").seed().expect("a path"), home);
+        assert_eq!(parse(&[], "BELMONT_SEED_IN_NO_ENVIRONMENT").seed, None);
+    }
+
+    // Without `--seed` or `BELMONT_SEED`, the seed is `belmont/seed` below the configuration
+    // directory: `XDG_CONFIG_HOME` when it is absolute, else `~/.config`, on either platform.
+    #[test]
+    fn unnamed_seed_is_below_the_configuration_directory() {
+        let home = || Some(PathBuf::from("/home/dyl"));
         assert_eq!(
-            refused.to_string(),
-            "expected the root seed's path, found none; name it with --seed or BELMONT_SEED, and \
-             create a seed there with `belmont seed new`"
+            configuration(None, home()).map(|directory| directory.join(SEED)),
+            Some(PathBuf::from("/home/dyl/.config/belmont/seed"))
         );
+        assert_eq!(
+            configuration(Some("/xdg".into()), home()),
+            Some(PathBuf::from("/xdg"))
+        );
+        assert_eq!(
+            configuration(Some("relative".into()), home()),
+            Some(PathBuf::from("/home/dyl/.config"))
+        );
+        assert_eq!(configuration(None, None), None);
     }
 
     // A seed missing at its path is refused with the command that creates one, and nothing is

@@ -78,23 +78,35 @@ enum Class {
 }
 
 /// A guest as its hypervisor's configuration holds it: its name, its memory and the size of its
-/// disk, in bytes, the path of the disk it boots from, and the folders of the homes of its
-/// hypervisor's users it shares.
+/// disk, in bytes, the path of the disk it boots from, the users both hosts carry, and the
+/// folders, each a path relative to home, it shares.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 struct Guest {
     name: Name,
     memory: u64,
     disk: u64,
     image: PathBuf,
+    users: Vec<UserName>,
     shares: Vec<String>,
 }
 
-/// A guest's hypervisor as the guest's configuration holds it: the hypervisor's users, and the
-/// folders of their homes the guest mounts at their paths on the hypervisor.
+/// A guest's hypervisor as the guest's configuration holds it: the users both hosts carry, and
+/// the folders, each a path relative to home, the guest mounts below each of their homes.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 struct Hypervisor {
     users: Vec<UserName>,
     shares: Vec<String>,
+}
+
+/// Returns the users both `guest` and its hypervisor `hypervisor` carry, in the guest's order:
+/// the users whose folders the guest may mount.
+fn shared(guest: &Host, hypervisor: &Host) -> Vec<UserName> {
+    guest
+        .users()
+        .iter()
+        .filter(|user| hypervisor.users().contains(user))
+        .cloned()
+        .collect()
 }
 
 impl Configuration {
@@ -114,7 +126,7 @@ impl Configuration {
                 emulated_systems: builder::emulated_systems(declaration, host),
                 hypervisor: declaration.hypervisor(host).zip(host.guest()).map(
                     |(hypervisor, guest)| Hypervisor {
-                        users: hypervisor.users().to_vec(),
+                        users: shared(host, hypervisor),
                         shares: shares(guest),
                     },
                 ),
@@ -134,6 +146,7 @@ impl Configuration {
                             memory: declared.memory(),
                             disk: declared.disk(),
                             image: disk(guest.name()),
+                            users: shared(guest, host),
                             shares: shares(declared),
                         })
                     })
