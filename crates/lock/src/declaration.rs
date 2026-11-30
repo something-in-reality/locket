@@ -11,12 +11,12 @@ use protocol::process::{File, RekeyedSecret};
 use protocol::{Role, Topic, Topology};
 use zeroize::Zeroizing;
 
-use crate::darwin;
 use crate::error::{Error, Result};
 use crate::file::{self, Rekey};
 use crate::host::{Class, Declared, Host};
+use crate::input::Inputs;
 use crate::manifest::{self, CLUSTERS, Manifest};
-use crate::resolution::{LOCK, Lock, Pin, PinName, Pins};
+use crate::resolution::{InputName, LOCK, Lock, Pin, Pins, Update};
 use crate::secret::{PROVIDERS, SUFFIX, Secret, sealed_stem};
 use crate::tree::{self, Imports};
 
@@ -24,23 +24,21 @@ use crate::tree::{self, Imports};
 /// and resolved onto every host, with the infra directory it sits in.
 ///
 /// A `Declaration` exists only if the declaration parses, its tree walks, every host composes, and
-/// the resolutions cover it: an id for the cluster and every NixOS host, the log's host, and a pin
-/// for every flake reference it names. Each [`Host`] holds what it composes, each secret it reads
-/// as a secret rekeyed under the host's seed. The topology names the NixOS hosts alone; each
-/// [`darwin::Host`] holds what it composes and its nix-darwin pin. [`Manifest::lock`] returns one.
+/// the resolutions cover it: an id for the cluster and every host, the log's host, and a pin for
+/// every input it names. Each [`Host`], of either class, holds what it composes, each secret it
+/// reads as a secret rekeyed under the host's seed, and the topology names every host.
+/// [`Manifest::lock`] returns one.
 ///
 /// # Examples
 ///
 /// ```no_run
-/// use std::collections::BTreeSet;
-///
 /// use identity::{Root, Seed};
-/// use lock::{Manifest, Pin};
+/// use lock::{Manifest, Pin, Update};
 ///
 /// # async fn open() -> lock::Result<()> {
 /// let root = Seed::<Root>::load("root.seed")?;
 /// let declaration = Manifest::open("infra/clusters/dev")?
-///     .lock(&root, &BTreeSet::new(), async |_, reference| Pin::resolve(reference).await)
+///     .lock(&root, &Update::default(), async |_, reference| Pin::resolve(reference).await)
 ///     .await?;
 /// for host in declaration.hosts() {
 ///     println!("{} ({}): {} files", host.name(), host.platform(), host.files().len());
@@ -54,26 +52,36 @@ pub struct Declaration {
     id: Id<identity::Cluster>,
     log: Id<identity::Host>,
     nixpkgs: Pin,
+    nix_darwin: Option<Pin>,
     belmont: Pin,
     state_version: String,
     relay: Option<RelayUrl>,
     topology: Topology,
     hosts: BTreeMap<Name, Host>,
-    darwin: BTreeMap<Name, darwin::Host>,
     providers: provision::Declaration,
     directory: FileSystemObject,
 }
 
 impl Declaration {
-    /// Returns the cluster `manifest` declares with its resolutions `lock`, under `root`: resolves
-    /// every host, and seals each secret a host reads under the host's seed.
-    fn new(manifest: Manifest, lock: Lock, root: &Seed<Root>) -> Result<Self> {
+    /// Returns the cluster `manifest` declares with its resolutions `lock`, under `root`, from
+    /// the walked `imports` and the `inputs` its fragments state: resolves every host, and seals
+    /// each secret a host reads under the host's seed.
+    fn new(
+        manifest: Manifest,
+        lock: Lock,
+        root: &Seed<Root>,
+        imports: &Imports,
+        inputs: &Inputs,
+    ) -> Result<Self> {
         let cluster = root.child(&manifest.name);
-        let imports = manifest.walk()?;
         let mut plaintexts: BTreeMap<String, Zeroizing<Vec<u8>>> = BTreeMap::new();
         let hosts = manifest.hosts(
-            &imports,
+            imports,
             |name| cluster.child(name).id(),
+            |modules| {
+                let stated = inputs.of(modules).into_iter();
+                stated.map(|name| (name.clone(), lock.pins[name].clone())).collect()
+            },
             |host, source, associated_data| {
                 if !plaintexts.contains_key(source) {
                     let opened = source.parse::<Secret>()?.open(root, &manifest.directory)?;
@@ -87,11 +95,6 @@ impl Declaration {
             },
         )?;
         let document = &manifest.document;
-        let nix_darwin = document.cluster.nix_darwin.as_ref();
-        let darwin = manifest.darwin_hosts(
-            &imports,
-            nix_darwin.map(|reference| &lock.pins[&reference.to_string()]),
-        )?;
         let ids = hosts
             .iter()
             .map(|(name, host)| (name.clone(), host.id))
@@ -99,18 +102,22 @@ impl Declaration {
         let providers = manifest.providers(lock.cluster)?;
         // The topics the declaration's features own, each with the hosts that write it.
         let topics = BTreeMap::<Topic, BTreeSet<Name>>::new();
+        let pin = |name: &str| {
+            let name: InputName = name.parse().expect("a key of [cluster] is an input's name");
+            lock.pins.get(&name).cloned()
+        };
         Ok(Declaration {
             providers,
-            nixpkgs: lock.pins[&document.cluster.nixpkgs.to_string()].clone(),
-            belmont: lock.pins[&document.cluster.belmont.to_string()].clone(),
+            nixpkgs: pin(InputName::NIXPKGS).expect("every declaration names nixpkgs"),
+            nix_darwin: pin(InputName::NIX_DARWIN),
+            belmont: pin(InputName::BELMONT).expect("every declaration names belmont"),
             state_version: document.cluster.state_version.clone(),
-            relay: lock.relay,
+            relay: lock.relay.clone(),
             topology: Topology::new(ids, document.roles.clone(), topics)?,
             name: manifest.name,
             id: lock.cluster,
             log: lock.log,
             hosts,
-            darwin,
             directory: manifest.directory,
         })
     }
@@ -133,10 +140,17 @@ impl Declaration {
         &self.belmont
     }
 
-    /// Returns the nixpkgs pin.
+    /// Returns the nixpkgs pin, `[cluster] nixpkgs`: the nixpkgs every host builds from.
     #[must_use]
     pub fn nixpkgs(&self) -> &Pin {
         &self.nixpkgs
+    }
+
+    /// Returns the nix-darwin pin, `[cluster] nix-darwin`: the nix-darwin that composes the darwin
+    /// hosts, which a declaration with one names.
+    #[must_use]
+    pub fn nix_darwin(&self) -> Option<&Pin> {
+        self.nix_darwin.as_ref()
     }
 
     /// Returns the NixOS release the NixOS hosts' state follows, their `system.stateVersion`.
@@ -152,21 +166,26 @@ impl Declaration {
         self.relay.as_ref()
     }
 
-    /// Returns every NixOS host, the hosts the topology names, in the order of their names.
+    /// Returns every host, of both classes, the hosts the topology names, in the order of their
+    /// names.
     pub fn hosts(&self) -> impl Iterator<Item = &Host> {
         self.hosts.values()
     }
 
-    /// Returns every darwin host, in the order of their names.
-    pub fn darwin_hosts(&self) -> impl Iterator<Item = &darwin::Host> {
-        self.darwin.values()
+    /// Returns the guests of `hypervisor`: the hosts that run on it, in the order of their names.
+    pub fn guests<'a>(&'a self, hypervisor: &'a Host) -> impl Iterator<Item = &'a Host> {
+        let runs_on = |host: &&Host| {
+            host.guest()
+                .is_some_and(|guest| guest.hypervisor() == hypervisor.name())
+        };
+        self.hosts.values().filter(runs_on)
     }
 
-    /// Returns the NixOS host `name`.
+    /// Returns the host `name`.
     ///
     /// # Errors
     ///
-    /// [`Error::UnknownHost`] when the cluster declares no such NixOS host.
+    /// [`Error::UnknownHost`] when the cluster declares no such host.
     pub fn host(&self, name: &Name) -> Result<&Host> {
         self.hosts.get(name).ok_or_else(|| Error::UnknownHost {
             cluster: self.name.clone(),
@@ -175,8 +194,8 @@ impl Declaration {
     }
 
     /// Returns the builder that builds `host`'s system: the first builder whose own platform is
-    /// the host's, else the first builder, which builds it under emulation. `None` when the
-    /// cluster declares no builder.
+    /// the host's, else, for a NixOS host, the first NixOS builder, which builds it under
+    /// emulation. `None` when no builder can build it.
     #[must_use]
     pub fn builder(&self, host: &Host) -> Option<&Host> {
         manifest::builder(self.topology.roles(), host.platform, |name| {
@@ -187,8 +206,7 @@ impl Declaration {
 
     /// Returns whether a new machine for `host` boots its own image, which carries its closure:
     /// whether no running host could build or serve its first closure. That is so when it holds
-    /// the log, is an object host, or builds its own system, or when the cluster declares no
-    /// builder.
+    /// the log, is an object host, or builds its own system, or when no builder can build it.
     #[must_use]
     pub fn boots_own_image(&self, host: &Host) -> bool {
         let mut held = self.topology.roles().held(host.name());
@@ -244,26 +262,29 @@ impl Manifest {
     /// and returns the cluster with every host resolved, as Cargo resolves and writes
     /// `Cargo.lock`.
     ///
-    /// Every id derives from `root`. Each pin `cluster.lock` holds is kept, unless `update` names
-    /// it; a pin `update` names or `cluster.lock` lacks is resolved with `resolve`. The log's host
-    /// and the relay are the ones the first resolution pins. Each secret a host reads is opened
-    /// under `root` and sealed under the host's seed as the host resolves; sealing is
-    /// deterministic, so an unchanged secret seals to unchanged bytes.
+    /// Every id derives from `root`. The inputs are `[cluster]`'s and those the fragments the
+    /// hosts import state, which one evaluation of nix reads. Each pin `cluster.lock` holds of an
+    /// input of the same reference is kept, unless `update` names it; a pin `update` names or
+    /// `cluster.lock` lacks is resolved with `resolve`, and a pin of an input no longer named is
+    /// dropped. The log's host and the relay are the ones the first resolution pins. Each secret
+    /// a host reads is opened under `root` and sealed under the host's seed as the host
+    /// resolves; sealing is deterministic, so an unchanged secret seals to unchanged bytes.
     ///
     /// # Errors
     ///
     /// [`Error::Root`] when `cluster.lock` records the cluster under another root,
     /// [`Error::LogMoved`] when `[roles] log` names another host than `cluster.lock` pins,
     /// [`Error::RelayMoved`] when `[cluster] relay` names another relay than `cluster.lock` pins,
-    /// [`Error::Declared`] when an import fails to walk, a host fails to compose or a secret
-    /// fails to open under `root`, [`Error::Io`] when a file fails to read or write, whatever
-    /// `resolve` refuses, and [`Error::Version`] and [`Error::Toml`] when `cluster.lock` fails to
-    /// read.
+    /// [`Error::Declared`] when an import fails to walk, `update` names an input the declaration
+    /// does not, one input is stated with two references, a host fails to compose or a secret
+    /// fails to open under `root`, [`Error::Nix`] when a fragment fails to evaluate, [`Error::Io`]
+    /// when a file fails to read or write, whatever `resolve` refuses, and [`Error::Version`] and
+    /// [`Error::Toml`] when `cluster.lock` fails to read.
     pub async fn lock<E: From<Error>>(
         self,
         root: &Seed<Root>,
-        update: &BTreeSet<PinName>,
-        resolve: impl AsyncFn(PinName, &FlakeRef) -> Result<Pin, E>,
+        update: &Update,
+        resolve: impl AsyncFn(&InputName, &FlakeRef) -> Result<Pin, E>,
     ) -> Result<Declaration, E> {
         let cluster = root.child(&self.name);
         let locked = Lock::read(&self.dir)?;
@@ -276,27 +297,37 @@ impl Manifest {
             }
             .into());
         }
+        let imports = self.walk()?;
+        let inputs = self.inputs(&imports).await?;
+        if let Update::Named(names) = update
+            && let Some(name) = names.iter().find(|name| !inputs.declared.contains_key(*name))
+        {
+            return Err(Error::declared(format!(
+                "expected an input the declaration names to update, found `{name}`"
+            ))
+            .into());
+        }
         let mut pins = Pins::new();
-        for (name, reference) in self.document.pins() {
-            let key = reference.to_string();
+        for (name, (reference, _)) in &inputs.declared {
             let kept = locked
                 .as_ref()
-                .and_then(|locked| locked.pins.get(&key))
-                .filter(|_| !update.contains(&name));
+                .and_then(|locked| locked.pins.get(name))
+                .filter(|pin| pin.reference == *reference && !update.names(name));
             let pin = match kept {
                 Some(pin) => pin.clone(),
-                None => resolve(name, &reference).await?,
+                None => resolve(name, reference).await?,
             };
-            pins.insert(key, pin);
+            pins.insert(name.clone(), pin);
         }
         let declared = self.document.roles.log();
         let log = cluster.child(declared).id();
         if let Some(locked) = &locked
             && locked.log != log
         {
-            let mut hosts = self.document.nixos.hosts.keys();
+            let mut hosts = self.document.hosts();
             let pinned = hosts
-                .find(|host| cluster.child(host).id() == locked.log)
+                .find(|(host, ..)| cluster.child(host).id() == locked.log)
+                .map(|(host, ..)| host)
                 .map_or_else(|| locked.log.to_string(), |name| format!("`{name}`"));
             return Err(Error::LogMoved {
                 pinned,
@@ -327,8 +358,9 @@ impl Manifest {
             let relative = Path::new(CLUSTERS).join(manifest.name.as_str()).join(LOCK);
             write_within(&mut manifest.directory, &relative, text.into_bytes());
         }
-        Ok(Declaration::new(manifest, lock, root)?)
+        Ok(Declaration::new(manifest, lock, root, &imports, &inputs)?)
     }
+
     /// Returns the cluster's provider accounts, read from `clusters/<name>/providers/`, each
     /// `<provider>/<account>.toml` with its token `<account>.secret` sealed, and each NixOS
     /// host's instance; `id` is the cluster's.
@@ -395,70 +427,33 @@ impl Manifest {
         )?)
     }
 
-    /// Resolves every NixOS host the declaration holds from the walked `imports`: its id is the
-    /// one `id` returns, and each secret it reads is the one `rekey` returns for the host, the
-    /// secret's source, and the associated data it is sealed with.
+    /// Resolves every host the declaration holds, of both classes, from the walked `imports`: its
+    /// id is the one `id` returns, its inputs the pins `pins` returns for its modules, and each
+    /// secret it reads is the one `rekey` returns for the host, the secret's source, and the
+    /// associated data it is sealed with.
     fn hosts(
         &self,
         imports: &Imports,
         id: impl Fn(&Name) -> Id<identity::Host>,
+        pins: impl Fn(&[String]) -> BTreeMap<InputName, Pin>,
         mut rekey: impl FnMut(&Name, &str, [&str; 2]) -> Result<RekeyedSecret>,
     ) -> Result<BTreeMap<Name, Host>> {
-        let hosts = &self.document.nixos.hosts;
-        let resolved = hosts.iter().map(|(name, declared)| {
-            let mut rekey = |source: &str, associated_data: [&str; 2]| {
-                rekey(name, source, associated_data).map(Some)
-            };
+        let resolved = self.document.hosts().map(|(name, class, declared)| {
+            let mut rekey =
+                |source: &str, associated_data: [&str; 2]| rekey(name, source, associated_data);
             let (modules, packages, files) =
-                composed(name, Class::Nixos, declared, imports, &mut rekey)?;
+                composed(name, class, declared, imports, &mut rekey)?;
             let host = Host {
                 name: name.clone(),
                 id: id(name),
-                platform: declared.architecture.platform(),
+                platform: declared.architecture.platform(class),
                 emulated_systems: self.document.emulated_systems(name),
+                inputs: pins(&modules),
                 modules,
                 packages,
                 users: declared.users.clone(),
                 files,
-            };
-            Ok((name.clone(), host))
-        });
-        resolved.collect()
-    }
-
-    /// Resolves every darwin host the declaration holds from the walked `imports`, each composed
-    /// with `nix_darwin`, the pin of `[cluster] nix-darwin`. A darwin host holds no seed, so each
-    /// secret its imports hold is left out of its files and named among its secrets.
-    ///
-    /// # Panics
-    ///
-    /// Panics when the declaration holds a darwin host and `nix_darwin` is `None`, which the
-    /// manifest's relations exclude.
-    fn darwin_hosts(
-        &self,
-        imports: &Imports,
-        nix_darwin: Option<&Pin>,
-    ) -> Result<BTreeMap<Name, darwin::Host>> {
-        let hosts = &self.document.darwin.hosts;
-        let resolved = hosts.iter().map(|(name, declared)| {
-            let mut secrets = Vec::new();
-            let mut leave_out = |source: &str, _: [&str; 2]| {
-                secrets.push(source.to_owned());
-                Ok(None)
-            };
-            let (modules, packages, files) =
-                composed(name, Class::Darwin, declared, imports, &mut leave_out)?;
-            let host = darwin::Host {
-                name: name.clone(),
-                platform: declared.architecture.into(),
-                nix_darwin: nix_darwin
-                    .expect("a manifest with a darwin host names nix-darwin")
-                    .clone(),
-                modules,
-                packages,
-                users: declared.users.clone(),
-                files,
-                secrets,
+                guest: declared.guest.clone(),
             };
             Ok((name.clone(), host))
         });

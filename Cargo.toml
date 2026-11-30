@@ -47,6 +47,8 @@ serde_json = "1"
 serde_with = "3"
 # A string-valued enum's spellings, stated once on its variants.
 strum = { version = "0.28", features = ["derive"] }
+# A size as a person writes one, `12G`, read into bytes.
+bytesize = { version = "2.3", features = ["serde"] }
 toml = "1.2.1"
 # Compile-fail tests: programs the types refuse, with the compiler's message recorded.
 trybuild = "1"

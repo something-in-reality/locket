@@ -1,14 +1,17 @@
 //! A host: what `cluster.toml` declares of it (its architecture, what it imports from the three
-//! roots), its [`Class`], and [`Host`], what a NixOS host resolves to with what `cluster.lock`
-//! records. A darwin host resolves to [`darwin::Host`](crate::darwin::Host).
+//! roots, the machine that runs it), its [`Class`], and [`Host`], what it resolves to with what
+//! `cluster.lock` records.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
+use bytesize::ByteSize;
 use identity::{Id, Name, UserName};
 use nix::Platform;
 use protocol::process::File;
 use serde::Deserialize;
 
+use crate::error::Error;
+use crate::resolution::{InputName, Pin};
 use crate::tree::{Root, RootName};
 
 /// The superuser: the owner of a managed file at an absolute path.
@@ -25,24 +28,36 @@ pub(crate) enum Architecture {
 }
 
 impl Architecture {
-    /// Returns the platform a NixOS host builds for: the architecture on Linux.
-    pub(crate) fn platform(self) -> Platform {
-        match self {
-            Architecture::X86_64 => Platform::X86_64Linux,
-            Architecture::Aarch64 => Platform::Aarch64Linux,
+    /// Returns the platform a host of `class` on this architecture builds for.
+    pub(crate) fn platform(self, class: Class) -> Platform {
+        match (class, self) {
+            (Class::Nixos, Architecture::X86_64) => Platform::X86_64Linux,
+            (Class::Nixos, Architecture::Aarch64) => Platform::Aarch64Linux,
+            (Class::Darwin, Architecture::X86_64) => Platform::X86_64Darwin,
+            (Class::Darwin, Architecture::Aarch64) => Platform::Aarch64Darwin,
         }
     }
 }
 
-/// The class of a host, as the module system names the modules it evaluates: the table of
-/// `cluster.toml` that declares it. The class decides where a managed file lands and whom it
-/// belongs to.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Class {
-    /// A NixOS host, of `[nixos.hosts]`.
+/// The class of a host, as the module system names the modules its system evaluates: the table
+/// of `cluster.toml` that declares it, and the kernel of its platform. The class decides how its
+/// system is composed and activated, where a managed file lands and whom it belongs to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Class {
+    /// A NixOS host, of `[nixos.hosts]`, on a Linux platform.
     Nixos,
-    /// A darwin host, of `[darwin.hosts]`.
+    /// A darwin host, of `[darwin.hosts]`, on a Darwin platform, composed through nix-darwin.
     Darwin,
+}
+
+impl From<Platform> for Class {
+    /// Returns the class of a host on `platform`.
+    fn from(platform: Platform) -> Self {
+        match platform {
+            Platform::X86_64Linux | Platform::Aarch64Linux => Class::Nixos,
+            Platform::X86_64Darwin | Platform::Aarch64Darwin => Class::Darwin,
+        }
+    }
 }
 
 impl Class {
@@ -73,17 +88,102 @@ impl Class {
 
 /// A host as `[nixos.hosts]` or `[darwin.hosts]` declares it.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(try_from = "Fields")]
 pub(crate) struct Declared {
     pub(crate) architecture: Architecture,
-    #[serde(default)]
     pub(crate) features: Vec<RootName>,
-    #[serde(default)]
     pub(crate) settings: Vec<RootName>,
-    #[serde(default)]
     pub(crate) users: Vec<UserName>,
     /// The machine a provider runs for the host, a NixOS host's alone.
     pub(crate) instance: Option<provision::Instance>,
+    /// The machine of the cluster the host runs on as a guest, a NixOS host's alone.
+    pub(crate) guest: Option<Guest>,
+}
+
+/// A host's table as written, before its guest's keys are read together.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Fields {
+    architecture: Architecture,
+    #[serde(default)]
+    features: Vec<RootName>,
+    #[serde(default)]
+    settings: Vec<RootName>,
+    #[serde(default)]
+    users: Vec<UserName>,
+    instance: Option<provision::Instance>,
+    hypervisor: Option<Name>,
+    memory: Option<ByteSize>,
+    disk: Option<ByteSize>,
+}
+
+impl TryFrom<Fields> for Declared {
+    type Error = Error;
+
+    /// Reads `hypervisor`, `memory` and `disk` as one guest, which states all three or none.
+    fn try_from(fields: Fields) -> Result<Self, Error> {
+        let guest = match (fields.hypervisor, fields.memory, fields.disk) {
+            (Some(hypervisor), Some(memory), Some(disk)) => Some(Guest {
+                hypervisor,
+                memory,
+                disk,
+            }),
+            (None, None, None) => None,
+            (hypervisor, memory, disk) => {
+                let stated = [
+                    ("hypervisor", hypervisor.is_some()),
+                    ("memory", memory.is_some()),
+                    ("disk", disk.is_some()),
+                ];
+                let stated: Vec<_> = stated
+                    .iter()
+                    .filter(|(_, stated)| *stated)
+                    .map(|(key, _)| format!("`{key}`"))
+                    .collect();
+                return Err(Error::declared(format!(
+                    "expected `hypervisor`, `memory` and `disk` together, found {} alone",
+                    stated.join(" and ")
+                )));
+            }
+        };
+        Ok(Declared {
+            architecture: fields.architecture,
+            features: fields.features,
+            settings: fields.settings,
+            users: fields.users,
+            instance: fields.instance,
+            guest,
+        })
+    }
+}
+
+/// A guest: a NixOS host that runs as a virtual machine on another host of the cluster, its
+/// hypervisor, with the memory and the disk it is given and every core of the hypervisor.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Guest {
+    pub(crate) hypervisor: Name,
+    pub(crate) memory: ByteSize,
+    pub(crate) disk: ByteSize,
+}
+
+impl Guest {
+    /// Returns the host the guest runs on.
+    #[must_use]
+    pub fn hypervisor(&self) -> &Name {
+        &self.hypervisor
+    }
+
+    /// Returns the memory the guest is given, in bytes.
+    #[must_use]
+    pub fn memory(&self) -> u64 {
+        self.memory.as_u64()
+    }
+
+    /// Returns the size of the guest's disk, in bytes.
+    #[must_use]
+    pub fn disk(&self) -> u64 {
+        self.disk.as_u64()
+    }
 }
 
 /// One directory a host imports: the root that names it, its name, and the users that carry its
@@ -123,20 +223,23 @@ fn carried<'a>(
     })
 }
 
-/// A NixOS host of the cluster, resolved: its name and id, what it builds for, and under
-/// emulation, what its imports compose, and its users. The roles it holds are the topology's.
+/// A host of the cluster, of either class, resolved: its name and id, what it builds for, and
+/// under emulation, what its imports compose, the inputs they state, its users, and the
+/// hypervisor it runs on as a guest. The roles it holds are the topology's.
 ///
-/// [`Declaration::hosts`](crate::Declaration::hosts) returns every NixOS host.
+/// [`Declaration::hosts`](crate::Declaration::hosts) returns every host.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Host {
     pub(crate) name: Name,
     pub(crate) id: Id<identity::Host>,
     pub(crate) platform: Platform,
     pub(crate) emulated_systems: BTreeSet<Platform>,
+    pub(crate) inputs: BTreeMap<InputName, Pin>,
     pub(crate) modules: Vec<String>,
     pub(crate) packages: BTreeSet<String>,
     pub(crate) users: Vec<UserName>,
     pub(crate) files: Vec<File>,
+    pub(crate) guest: Option<Guest>,
 }
 
 impl Host {
@@ -158,11 +261,24 @@ impl Host {
         self.platform
     }
 
+    /// Returns the host's class, which its platform decides.
+    #[must_use]
+    pub fn class(&self) -> Class {
+        Class::from(self.platform)
+    }
+
     /// Returns the platforms the host builds for under emulation, as a builder: those of the
     /// hosts assigned to it other than its own, NixOS's `boot.binfmt.emulatedSystems`.
     #[must_use]
     pub fn emulated_systems(&self) -> &BTreeSet<Platform> {
         &self.emulated_systems
+    }
+
+    /// Returns the inputs its fragments state, each pinned, which its modules read as
+    /// `inputs.<name>`.
+    #[must_use]
+    pub fn inputs(&self) -> &BTreeMap<InputName, Pin> {
+        &self.inputs
     }
 
     /// Returns the `.nix` fragments its imports hold, infra-relative, in import order.
@@ -183,9 +299,16 @@ impl Host {
         &self.users
     }
 
-    /// Returns the managed files its imports hold, in import order.
+    /// Returns the managed files its imports hold, in import order, each secret rekeyed under
+    /// the host's seed.
     #[must_use]
     pub fn files(&self) -> &[File] {
         &self.files
+    }
+
+    /// Returns the hypervisor the host runs on, with its memory and disk, when it is a guest.
+    #[must_use]
+    pub fn guest(&self) -> Option<&Guest> {
+        self.guest.as_ref()
     }
 }

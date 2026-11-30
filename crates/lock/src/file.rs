@@ -2,8 +2,7 @@
 //! the host. A `~` expands onto every user that carries it, ownership and the directories on the
 //! way follow from tree position and the host's class, a secret is rekeyed for the host, sealed
 //! again under its seed with the associated data that opens it, and a plain file is a link to its
-//! store copy. A host without a seed, a darwin host, manages plain files alone, and a secret among
-//! its imports' files is left out for it.
+//! store copy.
 
 use std::collections::BTreeMap;
 
@@ -15,16 +14,14 @@ use crate::host::{Class, Declared, ROOT};
 use crate::tree::{self, Destination, Imports};
 
 /// Rekeys a secret for a host, given the source and the associated data it is sealed with: the
-/// source, then the destination as the tree states it. Returns `None` for a host that holds no
-/// seed, a darwin host, which leaves the secret out.
-pub(crate) type Rekey<'a> = &'a mut dyn FnMut(&str, [&str; 2]) -> Result<Option<RekeyedSecret>>;
+/// source, then the destination as the tree states it.
+pub(crate) type Rekey<'a> = &'a mut dyn FnMut(&str, [&str; 2]) -> Result<RekeyedSecret>;
 
 /// Returns every file `declared` manages on `host`, a host of `class`, from its imports, in import
 /// order: a `home/` file once per carrying user, an absolute one once, and one source per
 /// destination.
 ///
-/// A secret holds what `rekey` returns for it. When `rekey` returns none the secret is left out,
-/// once its destination has passed the checks every file passes.
+/// A secret holds what `rekey` returns for it.
 ///
 /// # Errors
 ///
@@ -46,17 +43,12 @@ pub(crate) fn files(
             if !tree::lands(import.root, managed.destination.tree(), carried) {
                 continue;
             }
-            let source = || Content::Source(managed.source.clone());
-            let rekeyed = if managed.sealed {
+            let content = if managed.sealed {
                 let destination = managed.destination.to_string();
-                rekey(&managed.source, [&managed.source, &destination])?
+                Content::Secret(rekey(&managed.source, [&managed.source, &destination])?)
             } else {
-                None
+                Content::Source(managed.source.clone())
             };
-            // A secret the host leaves out resolves as the file it would be: it holds its
-            // destination, and passes the checks every file passes.
-            let placed = rekeyed.is_some() || !managed.sealed;
-            let content = rekeyed.map_or_else(source, Content::Secret);
             for file in resolve(class, &managed.destination, import.carriers, content)? {
                 let source = managed.source.as_str();
                 if let Some(other) = sources.insert(file.destination.clone(), source) {
@@ -66,9 +58,7 @@ pub(crate) fn files(
                         file.destination
                     )));
                 }
-                if placed {
-                    files.push(file);
-                }
+                files.push(file);
             }
         }
     }

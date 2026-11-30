@@ -7,9 +7,11 @@
 //! activity is a span under its parent, and every result and message an event.
 //!
 //! - [`Expression::evaluate`] evaluates an attribute of an expression to the [`Derivation`] it
-//!   names, typed by its [`Output`], with the store path its output builds.
+//!   names, typed by its [`Output`], with the store path its output builds, and
+//!   [`Expression::value`] an attribute of an expression over files outside the store to its
+//!   value.
 //! - [`Derivation::build`] realises that output in any store that holds the derivation's
-//!   closure, linked so the garbage collector keeps it, and returns it as its `Output`: a NixOS
+//!   closure, linked so the garbage collector keeps it, and returns it as its `Output`: a host's
 //!   [`System`], or a type of the caller's.
 //! - [`Tree::add`] adds a [`FileSystemObject`] to the store, pinned by its NAR hash.
 //! - [`StorePath::closure`] returns the [`PathInfo`] of every store path a path refers to, each

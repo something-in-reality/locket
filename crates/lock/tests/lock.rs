@@ -9,7 +9,7 @@ use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 
 use identity::{Name, Root, Seed, UserName};
-use lock::{Declaration, Error, Manifest, Pin, PinName, Secret};
+use lock::{Class, Declaration, Error, InputName, Manifest, Pin, Secret, Update};
 use nix::{FileSystemObject, FlakeRef};
 use protocol::Role;
 use protocol::process::{Content, RekeyedSecret};
@@ -30,7 +30,11 @@ const SECRETS: [(&str, &[u8]); 2] = [
 ];
 
 /// The locked reference of each reference the fixture names, as the stubbed resolution answers it.
-const RESOLUTIONS: [(&str, &str); 3] = [
+const RESOLUTIONS: [(&str, &str); 4] = [
+    (
+        "github:something-in-reality/alt",
+        "github:something-in-reality/alt/0123456789abcdef0123456789abcdef01234567?narHash=sha256-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA%3D",
+    ),
     (
         "github:012-dev/belmont",
         "github:012-dev/belmont/8d70653a2305f76bba65abd233e9fd2c9d0a5519?narHash=sha256-xGE8dfzjbWHHBekBW4Vol8kArlK65oTCSG/bVNcyYDc%3D",
@@ -48,6 +52,17 @@ const RESOLUTIONS: [(&str, &str); 3] = [
 const NIXPKGS: &str = "github:NixOS/nixpkgs/nixos-unstable";
 const NIX_DARWIN: &str = "github:nix-darwin/nix-darwin";
 const BELMONT: &str = "github:012-dev/belmont";
+const ALT: &str = "github:something-in-reality/alt";
+
+/// Returns the update that resolves again the pins of the inputs `names`.
+fn named(names: &[&str]) -> Update {
+    Update::Named(
+        names
+            .iter()
+            .map(|name| name.parse::<InputName>().expect("an input's name"))
+            .collect(),
+    )
+}
 
 fn tests() -> PathBuf {
     [env!("CARGO_MANIFEST_DIR"), "tests"].iter().collect()
@@ -146,13 +161,13 @@ fn fixture_copy() -> tempfile::TempDir {
 /// names, recording each reference the stubbed resolution resolves in `calls`.
 async fn update(
     dir: &Path,
-    update: &[PinName],
+    update: &Update,
     calls: &RefCell<Vec<String>>,
 ) -> lock::Result<Declaration> {
     Manifest::open(dir.join("clusters/dev"))?
         .lock(
             &known_root(),
-            &update.iter().copied().collect(),
+            update,
             async |_, reference: &FlakeRef| {
                 calls.borrow_mut().push(reference.to_string());
                 Ok(pinned(&reference.to_string()))
@@ -167,7 +182,7 @@ async fn open(dir: &Path) -> lock::Result<Declaration> {
     Manifest::open(dir.join("clusters/dev"))?
         .lock(
             &known_root(),
-            &BTreeSet::new(),
+            &Update::default(),
             async |name, _: &FlakeRef| -> lock::Result<Pin> {
                 panic!("expected cluster.lock to pin {name}")
             },
@@ -190,8 +205,8 @@ async fn committed_fixture_is_what_authoring_writes() {
             .expect("a secret");
     }
     let calls = RefCell::default();
-    update(dir.path(), &[], &calls).await.expect("the lock");
-    assert_eq!(calls.into_inner(), [NIXPKGS, NIX_DARWIN, BELMONT]);
+    update(dir.path(), &Update::default(), &calls).await.expect("the lock");
+    assert_eq!(calls.into_inner(), [ALT, BELMONT, NIX_DARWIN, NIXPKGS]);
     assert!(!dir.path().join("clusters/dev/secrets").exists());
     if std::env::var_os("BLESS").is_some() {
         for (relative, _) in authored_files(&fixture()) {
@@ -229,10 +244,10 @@ async fn locking_again_keeps_pins_and_writes_nothing_new() {
     let dir = fixture_copy();
     let before = authored_files(dir.path());
     let calls = RefCell::default();
-    let declaration = update(dir.path(), &[], &calls).await.expect("the lock");
+    let declaration = update(dir.path(), &Update::default(), &calls).await.expect("the lock");
     assert_eq!(calls.into_inner(), Vec::<String>::new());
     assert_eq!(authored_files(dir.path()), before);
-    let again = update(dir.path(), &[], &RefCell::default())
+    let again = update(dir.path(), &Update::default(), &RefCell::default())
         .await
         .expect("the lock");
     assert_eq!(declaration, again);
@@ -242,10 +257,6 @@ async fn locking_again_keeps_pins_and_writes_nothing_new() {
         declaration.hosts().collect::<Vec<_>>(),
         opened.hosts().collect::<Vec<_>>()
     );
-    assert_eq!(
-        declaration.darwin_hosts().collect::<Vec<_>>(),
-        opened.darwin_hosts().collect::<Vec<_>>()
-    );
 }
 
 // `update` resolves again the pins it names and keeps every other; `cluster.lock` changes only in
@@ -254,22 +265,88 @@ async fn locking_again_keeps_pins_and_writes_nothing_new() {
 async fn update_resolves_the_named_pins_alone() {
     let dir = fixture_copy();
     let calls = RefCell::default();
-    update(dir.path(), &[PinName::Nixpkgs], &calls)
+    for (input, reference) in [
+        ("nixpkgs", NIXPKGS),
+        ("belmont", BELMONT),
+        ("nix-darwin", NIX_DARWIN),
+        ("alt", ALT),
+    ] {
+        update(dir.path(), &named(&[input]), &calls)
+            .await
+            .expect("the lock");
+        assert_eq!(calls.take(), [reference], "{input}");
+    }
+    update(dir.path(), &Update::Every, &calls)
         .await
         .expect("the lock");
-    assert_eq!(calls.take(), [NIXPKGS]);
-    update(dir.path(), &[PinName::Belmont], &calls)
+    assert_eq!(calls.take(), [ALT, BELMONT, NIX_DARWIN, NIXPKGS]);
+    let refusal = update(dir.path(), &named(&["home-manager"]), &calls)
+        .await
+        .expect_err("an input the declaration does not name");
+    assert_eq!(
+        refusal.to_string(),
+        "expected an input the declaration names to update, found `home-manager`"
+    );
+    assert!(calls.take().is_empty());
+}
+
+// A fragment states its inputs beside its modules: the host that imports it holds each pinned,
+// and a host that does not holds none. Dropping the feature drops its pin from cluster.lock, and
+// one name stated with two references is refused, naming both files.
+#[tokio::test]
+async fn fragment_states_its_inputs_and_its_hosts_hold_them() {
+    let declaration = open(&fixture()).await.expect("the fixture");
+    let laptop = declaration.host(&name("laptop")).expect("the host");
+    let alt: InputName = "alt".parse().expect("an input's name");
+    assert_eq!(
+        laptop.inputs().iter().collect::<Vec<_>>(),
+        [(&alt, &pinned(ALT))]
+    );
+    let dev = declaration.host(&name("dev-3")).expect("the host");
+    assert!(dev.inputs().is_empty());
+
+    let dir = fixture_copy();
+    rewrite(dir.path(), MANIFEST, |text| {
+        let features = "features     = [\"alt\", \"shell\"],";
+        assert!(text.contains(features), "{MANIFEST} holds {features}");
+        text.replacen(features, "features     = [\"shell\"],", 1)
+    });
+    let calls = RefCell::default();
+    let declaration = update(dir.path(), &Update::default(), &calls)
         .await
         .expect("the lock");
-    assert_eq!(calls.take(), [BELMONT]);
-    update(dir.path(), &[PinName::NixDarwin], &calls)
-        .await
-        .expect("the lock");
-    assert_eq!(calls.take(), [NIX_DARWIN]);
-    update(dir.path(), &PinName::ALL, &calls)
-        .await
-        .expect("the lock");
-    assert_eq!(calls.take(), [NIXPKGS, NIX_DARWIN, BELMONT]);
+    assert!(calls.into_inner().is_empty());
+    let laptop = declaration.host(&name("laptop")).expect("the host");
+    assert!(laptop.inputs().is_empty());
+    let lock = fs::read_to_string(dir.path().join(LOCKFILE)).expect("cluster.lock");
+    assert!(!lock.contains("[pins.alt]"), "{lock}");
+
+    let refusal = refused("one input of two references", |dir| {
+        fs::write(
+            dir.join("features/base/alt.nix"),
+            "{ inputs.alt = \"github:example/alt\"; }\n",
+        )
+        .expect("a fragment");
+    })
+    .await;
+    assert!(matches!(refusal, Error::Declared(_)), "{refusal:?}");
+    assert_eq!(
+        refusal.to_string(),
+        "expected one reference for the input `alt`, found `github:something-in-reality/alt` in \
+         `features/alt/alt.nix` and `github:example/alt` in `features/base/alt.nix`"
+    );
+    let refusal = refused("an input of [cluster]'s name", |dir| {
+        fs::write(
+            dir.join("features/base/nixpkgs.nix"),
+            "{ inputs.nixpkgs = \"github:NixOS/nixpkgs/nixos-25.05\"; }\n",
+        )
+        .expect("a fragment");
+    })
+    .await;
+    assert!(
+        refusal.to_string().contains("in `clusters/dev/cluster.toml` and"),
+        "{refusal}"
+    );
 }
 
 // With a local flake as belmont's source and nix resolving it: a lock keeps the recorded pin when
@@ -297,17 +374,18 @@ async fn update_moves_a_resolved_pin_and_no_other() {
             1,
         )
     });
-    let resolve = async |name, reference: &FlakeRef| match name {
-        PinName::Belmont => Pin::resolve(reference).await,
-        PinName::Nixpkgs | PinName::NixDarwin => {
+    let resolve = async |name: &InputName, reference: &FlakeRef| {
+        if name.as_str() == InputName::BELMONT {
+            Pin::resolve(reference).await
+        } else {
             panic!("expected cluster.lock to keep {name}'s pin")
         }
     };
-    let lock = |update: &'static [PinName]| {
+    let lock = |update: &'static [&'static str]| {
         let dir = dir.path().join("clusters/dev");
         async move {
             Manifest::open(&dir)?
-                .lock(&known_root(), &update.iter().copied().collect(), resolve)
+                .lock(&known_root(), &named(update), resolve)
                 .await
         }
     };
@@ -320,7 +398,7 @@ async fn update_moves_a_resolved_pin_and_no_other() {
     write("two");
     let kept = lock(&[]).await.expect("a lock");
     assert_eq!(kept.belmont(), first.belmont());
-    let moved = lock(&[PinName::Belmont]).await.expect("an update");
+    let moved = lock(&["belmont"]).await.expect("an update");
     assert_ne!(moved.belmont(), first.belmont());
     assert_eq!(moved.nixpkgs(), first.nixpkgs());
     let again = lock(&[]).await.expect("a lock");
@@ -333,9 +411,9 @@ async fn update_moves_a_resolved_pin_and_no_other() {
 async fn removed_pin_resolves_again_alone() {
     let dir = fixture_copy();
     let before = authored_files(dir.path());
-    rewrite(dir.path(), LOCKFILE, |text| without_pin(&text, NIXPKGS));
+    rewrite(dir.path(), LOCKFILE, |text| without_pin(&text, "nixpkgs"));
     let calls = RefCell::default();
-    update(dir.path(), &[], &calls).await.expect("the lock");
+    update(dir.path(), &Update::default(), &calls).await.expect("the lock");
     assert_eq!(calls.into_inner(), [NIXPKGS]);
     assert_eq!(authored_files(dir.path()), before);
 }
@@ -357,9 +435,9 @@ async fn declaration_holds_no_path_of_the_reader() {
 const LOCKFILE: &str = "clusters/dev/cluster.lock";
 const MANIFEST: &str = "clusters/dev/cluster.toml";
 
-/// Returns `cluster.lock`'s text less the entry of the pin of `reference`.
-fn without_pin(text: &str, reference: &str) -> String {
-    let header = format!("[pins.\"{reference}\"]");
+/// Returns `cluster.lock`'s text less the entry of the pin of the input `name`.
+fn without_pin(text: &str, name: &str) -> String {
+    let header = format!("[pins.{name}]");
     let mut skipping = false;
     text.lines()
         .filter(|line| {
@@ -444,18 +522,20 @@ fn cases() -> Vec<Case> {
         edited(
             "a role naming an undeclared host",
             MANIFEST,
-            "object  = [\"local-server\", \"dev-3\"]",
-            "object  = [\"local-server\", \"dev-4\"]",
+            OBJECT,
+            "object  = [\"laptop\", \"dev-4\"]",
             declared,
-            "role `object` names host `dev-4`, which [nixos.hosts] does not declare",
+            "role `object` names host `dev-4`, which neither [nixos.hosts] nor [darwin.hosts] \
+             declares",
         ),
         edited(
-            "a role naming a darwin host",
+            "a guest on a host of another architecture",
             MANIFEST,
-            "object  = [\"local-server\", \"dev-3\"]",
-            "object  = [\"local-server\", \"laptop\"]",
+            "hypervisor   = \"laptop\"",
+            "hypervisor   = \"local-server\"",
             declared,
-            "role `object` names host `laptop`, which [nixos.hosts] does not declare",
+            "host `dev-3`: expected the architecture of its hypervisor `local-server`, found \
+             another",
         ),
         edited(
             "one name in both classes",
@@ -477,18 +557,18 @@ fn cases() -> Vec<Case> {
         edited(
             "two hosts for the log",
             MANIFEST,
-            "log     = \"local-server\"",
-            "log     = [\"local-server\", \"dev-3\"]",
+            "log     = \"laptop\"",
+            "log     = [\"laptop\", \"dev-3\"]",
             toml,
             "invalid type: sequence, expected a string",
         ),
         edited(
             "the log on another host",
             MANIFEST,
-            "log     = \"local-server\"",
+            "log     = \"laptop\"",
             "log     = \"dev-3\"",
             |error| matches!(error, Error::LogMoved { .. }),
-            "expected [roles] log to name `local-server`, the log's host cluster.lock pins, found \
+            "expected [roles] log to name `laptop`, the log's host cluster.lock pins, found \
              `dev-3`; moving the log to another host is not built",
         ),
         (
@@ -516,15 +596,15 @@ async fn declaration_refuses_each_broken_relation() {
         assert!(refuses(&refusal), "{case}: {said}");
         assert!(said.contains(named), "{case}: {said}");
     }
-    let refusal = refused("version 3", |dir| {
+    let refusal = refused("version 4", |dir| {
         rewrite(dir, LOCKFILE, |text| {
-            text.replace("version = 4", "version = 3")
+            text.replace("version = 5", "version = 4")
         });
     })
     .await;
     assert_eq!(
         refusal.to_string(),
-        "expected cluster.lock of version 4, found version 3; remove it to resolve every pin again"
+        "expected cluster.lock of version 5, found version 4; remove it to resolve every pin again"
     );
 }
 
@@ -586,15 +666,29 @@ async fn hosts_resolve_their_roles_users_and_files() {
     let server = declaration.host(&name("local-server")).expect("the host");
     let dev = declaration.host(&name("dev-3")).expect("the host");
     let roles = declaration.topology().roles();
+    let laptop = declaration.host(&name("laptop")).expect("the host");
+    let plain = declaration.host(&name("dev-5")).expect("the host");
     let held = |host: &lock::Host| roles.held(host.name()).collect::<Vec<_>>();
-    assert_eq!(held(server), [Role::Log, Role::Object, Role::Builder]);
-    assert_eq!(held(dev), [Role::Object, Role::Builder]);
-    for host in [server, dev] {
+    assert_eq!(held(laptop), [Role::Log, Role::Object, Role::Builder]);
+    assert_eq!(held(server), [Role::Object, Role::Builder]);
+    assert_eq!(held(dev), [Role::Builder]);
+    assert!(held(plain).is_empty());
+    for host in [laptop, server, dev] {
         assert_eq!(declaration.builder(host), Some(host));
         assert_eq!(host.emulated_systems(), &BTreeSet::new());
     }
+    assert_eq!(declaration.builder(plain), Some(dev));
     assert_eq!(declaration.nixpkgs(), &pinned(NIXPKGS));
-    assert_eq!(declaration.belmont(), &pinned("github:012-dev/belmont"));
+    assert_eq!(declaration.nix_darwin(), Some(&pinned(NIX_DARWIN)));
+    assert_eq!(declaration.belmont(), &pinned(BELMONT));
+    let guest = dev.guest().expect("a guest");
+    assert_eq!(
+        (guest.hypervisor(), guest.memory(), guest.disk()),
+        (&name("laptop"), 12_000_000_000, 64_000_000_000)
+    );
+    let guests: Vec<_> = declaration.guests(laptop).map(lock::Host::name).collect();
+    assert_eq!(guests, [&name("dev-3")]);
+    assert_eq!(declaration.guests(dev).count(), 0);
     for host in [server, dev] {
         let users: Vec<_> = host.users().iter().map(UserName::as_str).collect();
         assert_eq!(users, ["dyl"]);
@@ -625,22 +719,25 @@ async fn hosts_resolve_their_roles_users_and_files() {
     ));
 }
 
-// A darwin host holds what its imports compose, a feature group as a NixOS host importing it
-// does, with its files below `/Users` and in macOS's groups, and the nix-darwin pin. Neither the
-// topology nor a NixOS lookup names it.
+// A darwin host is a host of the cluster: the topology names it by its id, and it holds what its
+// imports compose, a feature group as a NixOS host importing it does, with its files below
+// `/Users` and in macOS's groups.
 #[tokio::test]
-async fn darwin_host_composes_its_imports_outside_the_topology() {
+async fn darwin_host_is_a_host_of_the_cluster() {
     let declaration = open(&fixture()).await.expect("the fixture");
-    let [laptop] = declaration.darwin_hosts().collect::<Vec<_>>()[..] else {
-        panic!("expected one darwin host");
-    };
-    assert_eq!(laptop.name(), &name("laptop"));
+    let laptop = declaration.host(&name("laptop")).expect("the host");
+    assert_eq!(laptop.class(), Class::Darwin);
     assert_eq!(laptop.platform().to_string(), "aarch64-darwin");
-    assert_eq!(laptop.nix_darwin(), &pinned(NIX_DARWIN));
+    assert_eq!(
+        declaration.topology().hosts().get(laptop.name()),
+        Some(&laptop.id())
+    );
     let dev = declaration.host(&name("dev-3")).expect("the host");
+    assert_eq!(dev.class(), Class::Nixos);
     assert_eq!(
         laptop.modules(),
         [
+            "features/alt/alt.nix",
             "features/shell/tmux.nix",
             "features/shell/zsh",
             "settings/macbook-pro",
@@ -689,16 +786,16 @@ async fn darwin_host_composes_its_imports_outside_the_topology() {
             ),
         ]
     );
-    assert!(laptop.secrets().is_empty());
-    assert!(declaration.host(laptop.name()).is_err());
-    assert!(!declaration.topology().hosts().contains_key(laptop.name()));
+    let credential = declaration
+        .credential(&known_root(), laptop)
+        .expect("a credential");
+    assert_eq!(credential.seed().id(), laptop.id());
 }
 
-// Secrets are for NixOS hosts. A darwin host whose imports hold a secret composes without it:
-// its files are the plain files beside the secret, it names the secret it leaves out, and a
-// NixOS host that reads the same secret holds it rekeyed.
+// A darwin host reads its secrets as a NixOS host does: each is rekeyed under its own seed, at
+// its destination below `/Users`, owned in macOS's groups.
 #[tokio::test]
-async fn darwin_host_leaves_out_the_secrets_its_imports_hold() {
+async fn darwin_host_holds_its_secrets_rekeyed() {
     let dir = fixture_copy();
     rewrite(dir.path(), MANIFEST, |text| {
         let users = "users        = [\"sam\"],";
@@ -706,48 +803,26 @@ async fn darwin_host_leaves_out_the_secrets_its_imports_hold() {
         text.replacen(users, "users        = [\"dyl\"],", 1)
     });
     let declaration = open(dir.path()).await.expect("the declaration");
-    let [laptop] = declaration.darwin_hosts().collect::<Vec<_>>()[..] else {
-        panic!("expected one darwin host");
+    let laptop = declaration.host(&name("laptop")).expect("the host");
+    let file = laptop
+        .files()
+        .iter()
+        .find(|file| file.destination.as_str() == "/Users/dyl/.config/git/credentials")
+        .expect("the secret");
+    assert_eq!((file.owner.as_str(), file.group.as_str()), ("dyl", "staff"));
+    let Content::Secret(secret) = &file.content else {
+        panic!("expected a secret, found {:?}", file.content);
     };
-    assert_eq!(
-        laptop.secrets(),
-        ["users/dyl/home/.config/git/credentials.secret"]
-    );
-    let files: Vec<_> = laptop
-        .files()
-        .iter()
-        .map(|file| (file.destination.as_str(), &file.content))
-        .collect();
-    assert_eq!(
-        files,
-        [
-            (
-                "/Users/dyl/.zshrc",
-                &Content::Source("features/shell/zsh/home/.zshrc".into())
-            ),
-            (
-                "/etc/motd",
-                &Content::Source("settings/macbook-pro/root/etc/motd".into())
-            ),
-            (
-                "/Users/dyl/.config/git/config",
-                &Content::Source("users/dyl/home/.config/git/config".into())
-            ),
-        ]
-    );
-    let dev = declaration.host(&name("dev-3")).expect("the host");
-    let rekeyed = dev
-        .files()
-        .iter()
-        .find(|file| file.destination.as_str() == "/home/dyl/.config/git/credentials");
-    assert!(
-        matches!(rekeyed.map(|file| &file.content), Some(Content::Secret(_))),
-        "{rekeyed:?}"
-    );
+    let [source, destination] = &secret.associated_data;
+    let opened = known_root()
+        .child(&name("dev"))
+        .child(&name("laptop"))
+        .open(&[source.as_bytes(), destination.as_bytes()], &secret.sealed)
+        .expect("the laptop's secret opens");
+    assert_eq!(*opened, *b"https://dyl:hunter2@github.com\n");
 }
 
-// A secret a darwin host leaves out still holds its destination: a plain file of another source
-// at the same destination is refused, as it is on a NixOS host.
+// A secret and a plain file of one destination on a darwin host are refused, as on a NixOS host.
 #[tokio::test]
 async fn darwin_host_refuses_two_sources_for_a_secrets_destination() {
     let dir = fixture_copy();
@@ -850,16 +925,20 @@ async fn topology_is_the_known_answer() {
         [
             ("dev-3", id("dev-3")),
             ("dev-5", id("dev-5")),
+            ("laptop", id("laptop")),
             ("local-server", id("local-server"))
         ]
     );
     let roles = topology.roles();
-    assert_eq!(*roles.log(), name("local-server"));
+    assert_eq!(*roles.log(), name("laptop"));
     assert_eq!(
         *roles.object(),
-        BTreeSet::from([name("dev-3"), name("local-server")])
+        BTreeSet::from([name("laptop"), name("local-server")])
     );
-    assert_eq!(roles.builder(), [name("local-server"), name("dev-3")]);
+    assert_eq!(
+        roles.builder(),
+        [name("laptop"), name("dev-3"), name("local-server")]
+    );
 }
 
 // A secret that an ignore file excludes is no part of the declaration: it is never rekeyed, and
@@ -868,7 +947,7 @@ async fn topology_is_the_known_answer() {
 async fn ignored_secret_is_never_rekeyed() {
     let dir = fixture_copy();
     fs::write(dir.path().join(".gitignore"), "credentials.secret\n").expect("an ignore file");
-    let declaration = update(dir.path(), &[], &RefCell::default())
+    let declaration = update(dir.path(), &Update::default(), &RefCell::default())
         .await
         .expect("the lock");
     for host in declaration.hosts() {
@@ -893,7 +972,7 @@ async fn credential_is_minted_under_the_lock_root() {
     assert_eq!(credential.cluster(), declaration.id());
     let cluster = root.child(&name("dev"));
     assert_eq!(credential.seed().id(), cluster.child(&name("dev-3")).id());
-    assert_eq!(credential.log(), cluster.child(&name("local-server")).id());
+    assert_eq!(credential.log(), cluster.child(&name("laptop")).id());
     let refusal = declaration
         .credential(&Seed::<Root>::generate(), host)
         .expect_err("another root");
@@ -938,7 +1017,7 @@ async fn relay_is_pinned_by_the_first_resolution() {
     );
 
     fs::remove_file(&lock).expect("cluster.lock");
-    let declaration = update(dir.path(), &[], &calls)
+    let declaration = update(dir.path(), &Update::default(), &calls)
         .await
         .expect("the first resolution");
     let pinned = fs::read_to_string(&lock).expect("cluster.lock");
@@ -986,14 +1065,14 @@ async fn own_image(host: &str, from: &str, to: &str) -> bool {
         assert!(text.contains(from), "cluster.toml states `{from}`");
         text.replacen(from, to, 1)
     });
-    let declaration = update(dir.path(), &[], &RefCell::default())
+    let declaration = update(dir.path(), &Update::default(), &RefCell::default())
         .await
         .expect("the edited fixture");
     declaration.boots_own_image(declaration.host(&name(host)).expect("the host"))
 }
 
-const OBJECT: &str = r#"object  = ["local-server", "dev-3"]"#;
-const BUILDER: &str = r#"builder = ["local-server", "dev-3"]"#;
+const OBJECT: &str = r#"object  = ["laptop", "local-server"]"#;
+const BUILDER: &str = r#"builder = ["laptop", "dev-3", "local-server"]"#;
 
 // The log's host, an object host and a builder of its own system boot their own images; a host
 // built by another builder boots the base image.
@@ -1007,9 +1086,9 @@ async fn new_machine_boots_its_own_image_when_no_host_could_build_or_serve_it() 
 // Each condition alone gives the plain host its own image.
 #[tokio::test]
 async fn each_condition_alone_boots_the_host_its_own_image() {
-    let log = (r#"log     = "local-server""#, r#"log     = "dev-5""#);
-    let object = (OBJECT, r#"object  = ["local-server", "dev-3", "dev-5"]"#);
-    let builder = (BUILDER, r#"builder = ["local-server", "dev-5", "dev-3"]"#);
+    let log = (r#"log     = "laptop""#, r#"log     = "dev-5""#);
+    let object = (OBJECT, r#"object  = ["laptop", "local-server", "dev-5"]"#);
+    let builder = (BUILDER, r#"builder = ["laptop", "dev-5", "dev-3", "local-server"]"#);
     for (from, to) in [log, object, builder] {
         assert!(own_image("dev-5", from, to).await, "{to}");
     }

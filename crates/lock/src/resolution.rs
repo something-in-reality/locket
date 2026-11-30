@@ -1,9 +1,9 @@
 //! [`Lock`]: `clusters/<name>/cluster.lock`, what the declaration resolves to: a [`Pin`] for each
-//! flake reference it names, by its [`PinName`], the id of the cluster, the id of the log's
-//! host, and the cluster's relay.
+//! input the declaration names, by its [`InputName`], the id of the cluster, the id of the log's host,
+//! and the cluster's relay.
 //! TOML, with a `version` read first and any other than this crate's refused by number.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::io;
 use std::path::Path;
@@ -12,6 +12,7 @@ use std::str::FromStr;
 use identity::{Cluster, Host, Id, RelayUrl};
 use nix::FlakeRef;
 use serde::{Deserialize, Serialize};
+use serde_with::{DeserializeFromStr, SerializeDisplay};
 
 use crate::error::{Error, Result};
 
@@ -19,13 +20,13 @@ use crate::error::{Error, Result};
 pub(crate) const LOCK: &str = "cluster.lock";
 
 /// The version of `cluster.lock` this crate writes and reads.
-const VERSION: u32 = 4;
+const VERSION: u32 = 5;
 
 /// The line `cluster.lock` opens with.
 const HEADER: &str = "# Written by `belmont`: the resolutions of cluster.toml.\n";
 
-/// Each pin of a lock, by its reference's text.
-pub(crate) type Pins = BTreeMap<String, Pin>;
+/// Each pin of a lock, by its input's name.
+pub(crate) type Pins = BTreeMap<InputName, Pin>;
 
 /// A cluster's resolutions: `cluster.lock`.
 ///
@@ -39,7 +40,8 @@ pub(crate) struct Lock {
     pub(crate) pins: Pins,
 }
 
-/// A flake reference the declaration names, resolved once to the reference nix locks it to.
+/// An input's flake reference, resolved once to the reference nix locks it to, as `flake.lock`
+/// holds an input's `original` and `locked`.
 ///
 /// `From<&Pin> for FlakeRef` returns the locked reference.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -59,7 +61,7 @@ struct Persisted {
     version: u32,
     cluster: ClusterTable,
     #[serde(default)]
-    pins: BTreeMap<String, Resolution>,
+    pins: Pins,
 }
 
 /// The cluster's table: its id, the id of the log's host, and its relay when it declares one.
@@ -70,13 +72,6 @@ struct ClusterTable {
     log: Id<Host>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     relay: Option<RelayUrl>,
-}
-
-/// A pin as written, under its reference.
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Resolution {
-    locked: FlakeRef,
 }
 
 /// The one key read before the rest of the document.
@@ -135,16 +130,6 @@ impl FromStr for Lock {
             cluster,
             pins,
         } = toml::from_str(text).map_err(refused)?;
-        let pins = pins
-            .into_iter()
-            .map(|(reference, Resolution { locked })| {
-                let pin = Pin {
-                    reference: FlakeRef::from(reference.clone()),
-                    locked,
-                };
-                (reference, pin)
-            })
-            .collect();
         Ok(Lock {
             cluster: cluster.id,
             log: cluster.log,
@@ -164,16 +149,7 @@ impl fmt::Display for Lock {
                 log: self.log,
                 relay: self.relay.clone(),
             },
-            pins: self
-                .pins
-                .iter()
-                .map(|(reference, pin)| {
-                    let resolution = Resolution {
-                        locked: pin.locked.clone(),
-                    };
-                    (reference.clone(), resolution)
-                })
-                .collect(),
+            pins: self.pins.clone(),
         };
         let document = toml::to_string(&persisted).map_err(|_| fmt::Error)?;
         f.write_str(HEADER)?;
@@ -181,52 +157,84 @@ impl fmt::Display for Lock {
     }
 }
 
-/// A pin the declaration names, by its key in `[cluster]`: `nixpkgs`, `nix-darwin` or `belmont`.
+/// The name of an input, as a flake names its inputs: a letter, then letters, digits, `_` and
+/// `-`. `[cluster]` names three, `nixpkgs`, `nix-darwin` and `belmont`, by their keys, and a
+/// fragment names each of its own as `inputs.<name>`, which its modules read.
 ///
-/// `FromStr` and `Display` read and write the key.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum PinName {
-    /// The nixpkgs the hosts build from.
-    Nixpkgs,
-    /// The nix-darwin the darwin hosts compose with.
-    NixDarwin,
-    /// The belmont that evaluates the declaration.
-    Belmont,
-}
+/// `FromStr` and `Display` read and write the name.
+#[derive(
+    Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, SerializeDisplay, DeserializeFromStr,
+)]
+pub struct InputName(String);
 
-impl PinName {
-    /// Every pin, in the order `[cluster]` states them.
-    pub const ALL: [PinName; 3] = [PinName::Nixpkgs, PinName::NixDarwin, PinName::Belmont];
-}
+impl InputName {
+    /// The nixpkgs every host builds from, which every declaration names.
+    pub(crate) const NIXPKGS: &'static str = "nixpkgs";
+    /// The nix-darwin that composes the darwin hosts, which a declaration with one names.
+    pub(crate) const NIX_DARWIN: &'static str = "nix-darwin";
+    /// The belmont that evaluates the declaration, which every declaration names.
+    pub const BELMONT: &'static str = "belmont";
 
-impl FromStr for PinName {
-    type Err = Error;
-
-    /// Parses a pin's key.
-    ///
-    /// # Errors
-    ///
-    /// [`Error::Value`] for a key other than `nixpkgs`, `nix-darwin` and `belmont`.
-    fn from_str(text: &str) -> Result<Self> {
-        PinName::ALL
-            .into_iter()
-            .find(|name| name.to_string() == text)
-            .ok_or_else(|| {
-                Error::value(
-                    "a pin of [cluster]: `nixpkgs`, `nix-darwin` or `belmont`",
-                    text,
-                )
-            })
+    /// Returns the name as written.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
     }
 }
 
-impl fmt::Display for PinName {
+impl FromStr for InputName {
+    type Err = Error;
+
+    /// Parses an input's name.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Value`] for text other than a letter followed by letters, digits, `_` and `-`.
+    fn from_str(text: &str) -> Result<Self> {
+        let mut characters = text.chars();
+        let first = characters.next().is_some_and(|c| c.is_ascii_alphabetic());
+        let rest = characters.all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-');
+        if first && rest {
+            Ok(InputName(text.to_owned()))
+        } else {
+            Err(Error::value(
+                "an input's name: a letter, then letters, digits, `_` and `-`",
+                text,
+            ))
+        }
+    }
+}
+
+impl fmt::Display for InputName {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.pad(match self {
-            PinName::Nixpkgs => "nixpkgs",
-            PinName::NixDarwin => "nix-darwin",
-            PinName::Belmont => "belmont",
-        })
+        f.pad(&self.0)
+    }
+}
+
+/// The pins [`Manifest::lock`](crate::Manifest::lock) resolves again beside those
+/// `cluster.lock` lacks, as `cargo update` takes them: every pin, or the pins it names.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Update {
+    /// Every pin the declaration names.
+    Every,
+    /// The pins of the inputs named, none when the set is empty.
+    Named(BTreeSet<InputName>),
+}
+
+impl Default for Update {
+    /// Returns the update that resolves no pin `cluster.lock` holds.
+    fn default() -> Self {
+        Update::Named(BTreeSet::new())
+    }
+}
+
+impl Update {
+    /// Returns whether the update resolves the pin of `input` again.
+    pub(crate) fn names(&self, input: &InputName) -> bool {
+        match self {
+            Update::Every => true,
+            Update::Named(names) => names.contains(input),
+        }
     }
 }
 
@@ -286,7 +294,8 @@ mod tests {
                 relay: relay.map(|relay| relay.parse().expect("a relay's URL")),
                 pins: pins
                     .into_iter()
-                    .map(|pin| (pin.reference.to_string(), pin))
+                    .enumerate()
+                    .map(|(index, pin)| (format!("input-{index}").parse().expect("a name"), pin))
                     .collect(),
             })
     }
@@ -303,24 +312,25 @@ mod tests {
 
     #[test]
     fn other_version_is_refused_by_number() {
-        for found in [0, 1, 2, 3, 5] {
+        for found in [0, 1, 2, 3, 4, 6] {
             let refusal = format!("version = {found}\n[cluster]\n")
                 .parse::<Lock>()
                 .expect_err("another version");
             assert!(
-                matches!(refusal, Error::Version { found: f, expected: 4 } if f == found),
+                matches!(refusal, Error::Version { found: f, expected: 5 } if f == found),
                 "{refusal}"
             );
         }
     }
 
     #[test]
-    fn pin_name_is_a_key_of_cluster() {
-        for name in PinName::ALL {
-            assert_eq!(name.to_string().parse::<PinName>().expect("a key"), name);
+    fn input_name_is_a_flakes_input_name() {
+        for text in ["nixpkgs", "nix-darwin", "alt", "home_manager2"] {
+            let name: InputName = text.parse().expect(text);
+            assert_eq!(name.to_string(), text);
         }
-        for text in ["state-version", "Nixpkgs", ""] {
-            let refusal = text.parse::<PinName>().expect_err(text);
+        for text in ["", "2nixpkgs", "-a", "a.b", "a b"] {
+            let refusal = text.parse::<InputName>().expect_err(text);
             assert!(matches!(refusal, Error::Value { .. }), "{refusal}");
         }
     }
@@ -335,10 +345,15 @@ mod tests {
         };
         let text = lock.to_string();
         for edited in [
-            text.replacen("version = 4", "version = 4\ndigest = \"x\"", 1),
+            text.replacen("version = 5", "version = 5\ndigest = \"x\"", 1),
             text.replacen("[cluster]", "[cluster]\nname = \"dev\"", 1),
-            format!("{text}[pins.\"github:a/b\"]\nrevision = \"x\"\n"),
-            format!("{text}[pins.\"github:a/b\"]\nlocked = \"github:a/b/c\"\nhash = \"x\"\n"),
+            format!("{text}[pins.a]\nreference = \"github:a/b\"\n"),
+            format!(
+                "{text}[pins.a]\nreference = \"github:a/b\"\nlocked = \"github:a/b/c\"\nhash = \"x\"\n"
+            ),
+            format!(
+                "{text}[pins.\"a.b\"]\nreference = \"github:a/b\"\nlocked = \"github:a/b/c\"\n"
+            ),
         ] {
             let refusal = edited.parse::<Lock>().expect_err(&edited);
             assert!(matches!(refusal, Error::Toml { .. }), "{refusal}");

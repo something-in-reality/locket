@@ -10,8 +10,8 @@ use protocol::{Role, Roles};
 use serde::Deserialize;
 
 use crate::error::{Error, Result};
-use crate::host::Declared;
-use crate::resolution::PinName;
+use crate::host::{Class, Declared};
+use crate::resolution::InputName;
 use crate::tree::{self, Imports};
 
 /// The file a cluster's declaration is written in.
@@ -41,6 +41,8 @@ pub const CLUSTERS: &str = "clusters";
 pub struct Manifest {
     /// The cluster's directory, `<infra>/clusters/<name>`.
     pub(crate) dir: PathBuf,
+    /// The infra directory on disk.
+    pub(crate) infra: PathBuf,
     /// The cluster's name: its directory's.
     pub(crate) name: Name,
     /// `cluster.toml`, parsed.
@@ -78,17 +80,22 @@ pub(crate) struct Cluster {
 }
 
 /// Returns the builder of a host on `platform` among `roles`' builders: the first builder whose
-/// own platform, as `platform_of` returns it, is `platform`, else the first builder.
+/// own platform, as `platform_of` returns it, is `platform`; else, for a NixOS host, the first
+/// NixOS builder, which builds the platform under emulation. A darwin host is built by a builder
+/// of its own platform alone.
 pub(crate) fn builder(
     roles: &Roles,
     platform: Platform,
     platform_of: impl Fn(&Name) -> Platform,
 ) -> Option<&Name> {
     let builders = roles.builder();
+    let emulates = |builder: &&Name| {
+        Class::from(platform) == Class::Nixos && Class::from(platform_of(builder)) == Class::Nixos
+    };
     builders
         .iter()
         .find(|builder| platform_of(builder) == platform)
-        .or(builders.first())
+        .or_else(|| builders.iter().find(emulates))
 }
 
 /// `[nixos]` or `[darwin]`: the hosts of one class.
@@ -100,36 +107,48 @@ pub(crate) struct Hosts {
 }
 
 impl Document {
-    /// Returns every pin the declaration names, with its flake reference.
-    pub(crate) fn pins(&self) -> impl Iterator<Item = (PinName, FlakeRef)> {
-        let nix_darwin = self.cluster.nix_darwin.clone();
-        std::iter::once((PinName::Nixpkgs, self.cluster.nixpkgs.clone()))
-            .chain(nix_darwin.map(|reference| (PinName::NixDarwin, reference)))
-            .chain([(PinName::Belmont, self.cluster.belmont.clone())])
+    /// Returns the inputs `[cluster]` names, each by its key, with its flake reference.
+    pub(crate) fn inputs(&self) -> impl Iterator<Item = (InputName, FlakeRef)> {
+        let cluster = &self.cluster;
+        let named = |name: &str, reference: &FlakeRef| {
+            let name = name.parse::<InputName>();
+            (name.expect("a key of [cluster] is an input's name"), reference.clone())
+        };
+        [named(InputName::NIXPKGS, &cluster.nixpkgs)]
+            .into_iter()
+            .chain(cluster.nix_darwin.iter().map(|reference| named(InputName::NIX_DARWIN, reference)))
+            .chain([named(InputName::BELMONT, &cluster.belmont)])
     }
 
-    /// Returns each host the declaration holds, of both classes, by name.
-    fn hosts(&self) -> impl Iterator<Item = (&Name, &Declared)> {
-        self.nixos.hosts.iter().chain(&self.darwin.hosts)
+    /// Returns each host the declaration holds, of both classes, by name, with its class.
+    pub(crate) fn hosts(&self) -> impl Iterator<Item = (&Name, Class, &Declared)> {
+        let nixos = self.nixos.hosts.iter().map(|(name, host)| (name, Class::Nixos, host));
+        let darwin = self.darwin.hosts.iter();
+        nixos.chain(darwin.map(|(name, host)| (name, Class::Darwin, host)))
     }
 
-    /// Returns the platform the NixOS host `name` builds for.
+    /// Returns the host `name` with its class, or `None` when the declaration holds no such host.
+    fn host(&self, name: &Name) -> Option<(Class, &Declared)> {
+        let nixos = self.nixos.hosts.get(name).map(|host| (Class::Nixos, host));
+        nixos.or_else(|| Some((Class::Darwin, self.darwin.hosts.get(name)?)))
+    }
+
+    /// Returns the platform the host `name` builds for.
     ///
     /// # Panics
     ///
-    /// Panics when the declaration holds no such NixOS host.
+    /// Panics when the declaration holds no such host.
     pub(crate) fn platform(&self, name: &Name) -> Platform {
-        self.nixos.hosts[name].architecture.platform()
+        let (class, host) = self.host(name).expect("a declared host");
+        host.architecture.platform(class)
     }
 
     /// Returns the platforms the builder `builder` builds for under emulation: those of the hosts
     /// assigned to it other than its own.
     pub(crate) fn emulated_systems(&self, builder: &Name) -> BTreeSet<Platform> {
         let own = self.platform(builder);
-        self.nixos
-            .hosts
-            .keys()
-            .map(|host| self.platform(host))
+        self.hosts()
+            .map(|(host, ..)| self.platform(host))
             .filter(|platform| {
                 *platform != own
                     && self::builder(&self.roles, *platform, |name| self.platform(name))
@@ -140,21 +159,17 @@ impl Document {
 
     /// Holds the relations the types cannot state alone.
     fn validate(&self) -> Result<()> {
-        if self.nixos.hosts.is_empty() {
-            return Err(Error::declared(
-                "expected at least one host in [nixos.hosts], found none",
-            ));
-        }
-        let undeclared = |host: &Name| !self.nixos.hosts.contains_key(host);
-        if let Some((role, host)) = self.roles.iter().find(|(_, host)| undeclared(host)) {
-            return Err(Error::declared(format!(
-                "role `{role}` names host `{host}`, which [nixos.hosts] does not declare"
-            )));
-        }
-        if let Some(host) = self.darwin.hosts.keys().find(|host| !undeclared(host)) {
+        if let Some(host) = self.darwin.hosts.keys().find(|host| self.nixos.hosts.contains_key(*host))
+        {
             return Err(Error::declared(format!(
                 "expected each host in one of [nixos.hosts] and [darwin.hosts], found `{host}` in \
                  both"
+            )));
+        }
+        if let Some((role, host)) = self.roles.iter().find(|(_, host)| self.host(host).is_none()) {
+            return Err(Error::declared(format!(
+                "role `{role}` names host `{host}`, which neither [nixos.hosts] nor \
+                 [darwin.hosts] declares"
             )));
         }
         if let (None, Some(host)) = (&self.cluster.nix_darwin, self.darwin.hosts.keys().next()) {
@@ -163,16 +178,16 @@ impl Document {
                  `{host}`, found none"
             )));
         }
-        if let Some(host) = self
-            .darwin
-            .hosts
-            .iter()
-            .find(|(_, host)| host.instance.is_some())
-        {
-            return Err(Error::declared(format!(
-                "darwin host `{}`: expected an instance on a NixOS host alone, found one",
-                host.0
-            )));
+        for (host, declared) in &self.darwin.hosts {
+            let machine = [
+                ("an instance", declared.instance.is_some()),
+                ("a hypervisor", declared.guest.is_some()),
+            ];
+            if let Some((machine, _)) = machine.iter().find(|(_, declared)| *declared) {
+                return Err(Error::declared(format!(
+                    "darwin host `{host}`: expected {machine} on a NixOS host alone, found one"
+                )));
+            }
         }
         for (host, declared) in &self.nixos.hosts {
             let held = self
@@ -186,8 +201,32 @@ impl Document {
                      records the cluster's ownership of every provider resource is held in"
                 )));
             }
+            let Some(guest) = &declared.guest else {
+                continue;
+            };
+            if declared.instance.is_some() {
+                return Err(Error::declared(format!(
+                    "host `{host}`: expected one machine, an instance or a hypervisor, found both"
+                )));
+            }
+            let hypervisor = &guest.hypervisor;
+            let architecture = match self.host(hypervisor) {
+                Some((_, declared)) if hypervisor != host => declared.architecture,
+                _ => {
+                    return Err(Error::declared(format!(
+                        "host `{host}`: expected its hypervisor to be another host the cluster \
+                         declares, found `{hypervisor}`"
+                    )));
+                }
+            };
+            if architecture != declared.architecture {
+                return Err(Error::declared(format!(
+                    "host `{host}`: expected the architecture of its hypervisor `{hypervisor}`, \
+                     found another"
+                )));
+            }
         }
-        for (host, declared) in self.hosts() {
+        for (host, _, declared) in self.hosts() {
             let mut seen = BTreeSet::new();
             if let Some(twice) = declared
                 .imports()
@@ -248,6 +287,7 @@ impl Manifest {
         let document = Document::parse(&fs_err::read_to_string(&path)?, &path)?;
         Ok(Manifest {
             directory: tree::directory(&infra)?,
+            infra,
             dir,
             name,
             document,
@@ -257,7 +297,7 @@ impl Manifest {
     /// Walks every directory the manifest's hosts import, once.
     pub(crate) fn walk(&self) -> Result<Imports> {
         let mut imports = Imports::default();
-        for (host, declared) in self.document.hosts() {
+        for (host, _, declared) in self.document.hosts() {
             imports
                 .walk(&self.directory, declared.imports())
                 .map_err(|error| Error::declared(format!("host `{host}`: {error}")))?;
@@ -329,11 +369,13 @@ mod tests {
             ),
             (
                 "log = \"a\"\nbuilder = [\"ghost\"]",
-                "role `builder` names host `ghost`, which [nixos.hosts] does not declare",
+                "role `builder` names host `ghost`, which neither [nixos.hosts] nor \
+                 [darwin.hosts] declares",
             ),
             (
                 "log = \"ghost\"",
-                "role `log` names host `ghost`, which [nixos.hosts] does not declare",
+                "role `log` names host `ghost`, which neither [nixos.hosts] nor [darwin.hosts] \
+                 declares",
             ),
             ("log = \"a\"\nstore = [\"a\"]", "unknown field `store`"),
         ] {
@@ -342,18 +384,112 @@ mod tests {
         }
     }
 
-    // A role naming a darwin host is refused: the topology holds NixOS hosts alone.
-    #[test]
-    fn role_naming_a_darwin_host_is_refused() {
-        let text = with("log = \"laptop\"").replacen(
+    // `with` and a darwin host `laptop` on aarch64, with the nix-darwin that composes it.
+    fn with_darwin(roles: &str) -> String {
+        with(roles).replacen(
             "state-version",
             "nix-darwin = \"github:nix-darwin/nix-darwin\"\n            state-version",
             1,
-        ) + "[darwin.hosts.laptop]\narchitecture = \"aarch64\"\n";
-        let refusal = chain(&parse(&text).expect_err("a darwin host holding the log"));
+        ) + "[darwin.hosts.laptop]\narchitecture = \"aarch64\"\n"
+    }
+
+    // A darwin host holds roles as a NixOS host does.
+    #[test]
+    fn darwin_host_holds_roles() {
+        let document = parse(&with_darwin(
+            "log = \"laptop\"\nobject = [\"laptop\"]\nbuilder = [\"laptop\", \"a\"]",
+        ))
+        .expect("a darwin host holding the log");
+        let held = document.roles.held(&name("laptop")).collect::<Vec<_>>();
+        assert_eq!(held, [Role::Log, Role::Object, Role::Builder]);
+        assert_eq!(document.platform(&name("laptop")), Platform::Aarch64Darwin);
+    }
+
+    // A builder builds its own platform. A NixOS builder builds another Linux platform under
+    // emulation; a darwin host is built by a darwin builder of its platform alone, and a darwin
+    // builder emulates nothing.
+    #[test]
+    fn darwin_builder_builds_its_own_platform_alone() {
+        let assigned = |document: &Document, host: &str| {
+            let platform = document.platform(&name(host));
+            builder(&document.roles, platform, |name| document.platform(name)).cloned()
+        };
+        let document = parse(&with_darwin("log = \"laptop\"\nbuilder = [\"laptop\", \"a\"]"))
+            .expect("the declaration");
+        assert_eq!(assigned(&document, "laptop"), Some(name("laptop")));
+        assert_eq!(assigned(&document, "a"), Some(name("a")));
+        assert_eq!(assigned(&document, "b"), Some(name("a")));
+        assert!(document.emulated_systems(&name("laptop")).is_empty());
+        assert_eq!(
+            document.emulated_systems(&name("a")),
+            BTreeSet::from([Platform::X86_64Linux])
+        );
+        let document =
+            parse(&with_darwin("log = \"laptop\"\nbuilder = [\"laptop\"]")).expect("the declaration");
+        assert_eq!(assigned(&document, "b"), None);
+        let document = parse(&with_darwin("log = \"a\"\nbuilder = [\"a\"]")).expect("the declaration");
+        assert_eq!(assigned(&document, "laptop"), None);
+        assert!(document.emulated_systems(&name("a")).contains(&Platform::X86_64Linux));
+        assert!(!document.emulated_systems(&name("a")).contains(&Platform::Aarch64Darwin));
+    }
+
+    // A guest states its hypervisor, memory and disk together, on a NixOS host, and runs on
+    // another declared host of its architecture.
+    #[test]
+    fn guest_names_another_host_of_its_architecture() {
+        let guest = |keys: &str| {
+            with_darwin("log = \"laptop\"").replacen(
+                "[nixos.hosts.a]\n            architecture = \"aarch64\"",
+                &format!("[nixos.hosts.a]\n            architecture = \"aarch64\"\n{keys}"),
+                1,
+            )
+        };
+        let document = parse(&guest(
+            "hypervisor = \"laptop\"\nmemory = \"12G\"\ndisk = \"64G\"",
+        ))
+        .expect("a guest of the darwin host");
+        let declared = &document.nixos.hosts[&name("a")];
+        let declared = declared.guest.as_ref().expect("a guest");
+        assert_eq!(declared.hypervisor, name("laptop"));
+        assert_eq!(declared.memory.as_u64(), 12_000_000_000);
+        assert_eq!(declared.disk.as_u64(), 64_000_000_000);
+        for (keys, named) in [
+            (
+                "hypervisor = \"laptop\"\nmemory = \"12G\"",
+                "expected `hypervisor`, `memory` and `disk` together, found `hypervisor` and \
+                 `memory` alone",
+            ),
+            (
+                "disk = \"64G\"",
+                "expected `hypervisor`, `memory` and `disk` together, found `disk` alone",
+            ),
+            (
+                "hypervisor = \"a\"\nmemory = \"1G\"\ndisk = \"1G\"",
+                "expected its hypervisor to be another host the cluster declares, found `a`",
+            ),
+            (
+                "hypervisor = \"ghost\"\nmemory = \"1G\"\ndisk = \"1G\"",
+                "expected its hypervisor to be another host the cluster declares, found `ghost`",
+            ),
+            (
+                "hypervisor = \"b\"\nmemory = \"1G\"\ndisk = \"1G\"",
+                "expected the architecture of its hypervisor `b`, found another",
+            ),
+            (
+                "hypervisor = \"laptop\"\nmemory = \"1G\"\ndisk = \"1G\"\n\
+                 [nixos.hosts.a.instance.google]\nmachine-type = \"e2-micro\"\n\
+                 zone = \"us-west1-b\"\nboot-disk-size = 10",
+                "expected one machine, an instance or a hypervisor, found both",
+            ),
+        ] {
+            let refusal = chain(&parse(&guest(keys)).expect_err(keys));
+            assert!(refusal.contains(named), "{keys}: {refusal}");
+        }
+        let darwin = with_darwin("log = \"a\"")
+            + "hypervisor = \"a\"\nmemory = \"1G\"\ndisk = \"1G\"\n";
+        let refusal = chain(&parse(&darwin).expect_err("a darwin guest"));
         assert!(
-            refusal
-                .contains("role `log` names host `laptop`, which [nixos.hosts] does not declare"),
+            refusal.contains("darwin host `laptop`: expected a hypervisor on a NixOS host alone"),
             "{refusal}"
         );
     }

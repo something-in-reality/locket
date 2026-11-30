@@ -21,6 +21,9 @@ provision.workspace = true
 # The infra directory less what its ignore files exclude.
 ignore.workspace = true
 serde.workspace = true
+serde_with.workspace = true
+# A guest's memory and disk, as `cluster.toml` spells a size.
+bytesize.workspace = true
 strum.workspace = true
 thiserror.workspace = true
 toml.workspace = true
@@ -29,5 +32,4 @@ zeroize.workspace = true
 [dev-dependencies]
 proptest.workspace = true
 tempfile.workspace = true
-trybuild.workspace = true
 tokio = { workspace = true, features = ["macros", "rt"] }

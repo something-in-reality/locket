@@ -1,9 +1,10 @@
-//! [`Expression`]: a nix expression and its arguments, evaluated to a derivation.
+//! [`Expression`]: a nix expression and its arguments, evaluated to a derivation or to a value.
 
 use std::ffi::OsString;
 use std::fmt;
 
 use serde::Deserialize;
+use serde::de::DeserializeOwned;
 
 use crate::command::{nix, run};
 use crate::derivation::{Derivation, Output};
@@ -85,5 +86,33 @@ impl Expression {
         command.arg(attribute).args(["--apply", DERIVATION]);
         let Evaluated { drv_path, out_path } = run(&mut command, stdin).await?.json()?;
         Ok(Derivation::new(drv_path, out_path))
+    }
+
+    /// Calls the expression with its arguments and returns the value of its attribute
+    /// `attribute`, as `nix eval --json` prints it.
+    ///
+    /// The evaluation reads files outside the store, as `--impure` allows, against the store
+    /// `dummy://`, which holds nothing and takes nothing: it reads no daemon and writes no store
+    /// path.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Io`](crate::Error::Io) and [`Error::Exit`](crate::Error::Exit) when nix fails,
+    /// and [`Error::Json`](crate::Error::Json) when the value is of another shape than `T`.
+    pub async fn value<T: DeserializeOwned>(&self, attribute: &str) -> Result<T> {
+        let mut command = nix();
+        command
+            .args(["eval", "--json", "--impure", "--store", "dummy://"])
+            .args(["--expr", &self.text])
+            .args(&self.args);
+        let stdin = match &self.stdin {
+            Some((name, value)) => {
+                command.args(["--arg-from-stdin", name]);
+                value.as_slice()
+            }
+            None => &[],
+        };
+        command.arg(attribute);
+        run(&mut command, stdin).await?.json()
     }
 }

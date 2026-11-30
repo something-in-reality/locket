@@ -1,15 +1,22 @@
 # Written by `belmont`: the resolutions of cluster.toml.
-version = 4
+version = 5
 
 [cluster]
 id = "208de09e6948c8f7d7bfe39eec074c41ccb4e248aead2e7b68c5a4923bb4d80b"
-log = "6a35dfdf21c63fe1292e01d2ac3ddc9174b6f7a456bead63d2c4f848189c6d4b"
+log = "f1ec1e0343d960f48ada399801608670f30e81f59d61778a814ede0f70e04bcc"
 
-[pins."github:012-dev/belmont"]
+[pins.alt]
+reference = "github:something-in-reality/alt"
+locked = "github:something-in-reality/alt/0123456789abcdef0123456789abcdef01234567?narHash=sha256-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA%3D"
+
+[pins.belmont]
+reference = "github:012-dev/belmont"
 locked = "github:012-dev/belmont/8d70653a2305f76bba65abd233e9fd2c9d0a5519?narHash=sha256-xGE8dfzjbWHHBekBW4Vol8kArlK65oTCSG/bVNcyYDc%3D"
 
-[pins."github:NixOS/nixpkgs/nixos-unstable"]
-locked = "github:NixOS/nixpkgs/3ec636362e1816bc2f0888fa0fa2c69f1bc9e504?narHash=sha256-rZLrzrC6i%2BjnTAlvPZHogKDulY7WWDEv9hJeHieO7Zw%3D"
-
-[pins."github:nix-darwin/nix-darwin"]
+[pins.nix-darwin]
+reference = "github:nix-darwin/nix-darwin"
 locked = "github:nix-darwin/nix-darwin/ff0e21a414d4547183396da1b44a66f2577b65e9?narHash=sha256-%2BRpTlcdh9KqZ%2BZiLkNSTvibQWm935EcIdBzRPCTFsrQ%3D"
+
+[pins.nixpkgs]
+reference = "github:NixOS/nixpkgs/nixos-unstable"
+locked = "github:NixOS/nixpkgs/3ec636362e1816bc2f0888fa0fa2c69f1bc9e504?narHash=sha256-rZLrzrC6i%2BjnTAlvPZHogKDulY7WWDEv9hJeHieO7Zw%3D"

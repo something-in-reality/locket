@@ -3,7 +3,7 @@
 //! the files it manages. The walk runs once, in Rust, and nix reads its result as given.
 
 use std::borrow::Cow;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::ops::Index;
@@ -110,6 +110,16 @@ impl Imports {
             }
         }
         Ok(())
+    }
+}
+
+impl Imports {
+    /// Returns every module the walked imports hold, infra-relative, each once.
+    pub(crate) fn modules(&self) -> BTreeSet<&str> {
+        let contents = self.0.values().flat_map(BTreeMap::values);
+        contents
+            .flat_map(|contents| contents.modules.iter().map(String::as_str))
+            .collect()
     }
 }
 

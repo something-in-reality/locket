@@ -1,11 +1,13 @@
-# The crate's fixture cluster, exercising the grammar end to end: a feature group holding a
-# fragment, an empty fragment naming a package and a leaf subtree with a home file; a settings
-# import carrying a root-owned sealed file; a user with a home tree and a sealed file of their
-# own, on both hosts; both list roles, with two builders of different platforms; a third host
-# holding no role and built by another; a darwin host importing a feature group the NixOS hosts
-# import, a settings import with a root-owned file and a user of its own, none holding a secret,
-# and the nix-darwin that composes it. tests/lock.rs holds cluster.lock and the secrets to be what
-# authoring writes from this tree under the known-answer root (BLESS=1 re-authors them).
+# The crate's fixture cluster, in the shape of a laptop with its development guest, exercising the
+# grammar end to end: a darwin host holding the log, an object store and a builder of its own
+# platform, importing a feature that states a flake input, a feature group the NixOS hosts import,
+# a settings import with a root-owned file and a user of its own; a NixOS guest of it, building
+# its own platform, with a feature group holding a fragment, an empty fragment naming a package
+# and a leaf subtree with a home file, a settings import carrying a root-owned sealed file, and a
+# user with a home tree and a sealed file of their own; a host of another architecture holding an
+# object store and a builder; and a host holding no role, built by the guest. tests/lock.rs holds
+# cluster.lock and the secrets to be what authoring writes from this tree under the known-answer
+# root (BLESS=1 re-authors them).
 
 [cluster]
 nixpkgs       = "github:NixOS/nixpkgs/nixos-unstable"
@@ -14,13 +16,16 @@ belmont       = "github:012-dev/belmont"
 state-version = "26.11"
 
 [roles]
-log     = "local-server"
-object  = ["local-server", "dev-3"]
-builder = ["local-server", "dev-3"]
+log     = "laptop"
+object  = ["laptop", "local-server"]
+builder = ["laptop", "dev-3", "local-server"]
 
 [nixos.hosts]
 dev-3 = {
   architecture = "aarch64",
+  hypervisor   = "laptop",
+  memory       = "12G",
+  disk         = "64G",
   features     = ["base", "shell"],
   settings     = ["tuning"],
   users        = ["dyl"],
@@ -40,7 +45,7 @@ local-server = {
 [darwin.hosts]
 laptop = {
   architecture = "aarch64",
-  features     = ["shell"],
+  features     = ["alt", "shell"],
   settings     = ["macbook-pro"],
   users        = ["sam"],
 }
