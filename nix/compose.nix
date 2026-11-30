@@ -4,7 +4,8 @@
 # and decides the host's class, the module system's name for the modules a system evaluates: a
 # Linux platform composes a NixOS system through nixpkgs' eval-config.nix, and a Darwin platform a
 # darwin system through nix-darwin's. For both classes its name is the hostname; its nixpkgs pin
-# is the package set the system builds from; its modules are imported from infra; and its packages
+# is the package set the system builds from; its modules are imported from infra, each given
+# `inputs`, the outputs of each flake its fragments state, evaluated from its pin; and its packages
 # are installed. belmont's own packages are this flake's.
 #
 # A NixOS host's name is absent for the base system; its state-version is system.stateVersion; its
@@ -14,8 +15,9 @@
 # belmont-nixos of the belmont that evaluated it.
 #
 # A darwin host's nix-darwin pin is the nix-darwin that evaluates it, as nix-darwin's flake calls
-# its eval-config.nix; its users are accounts of the Mac with their homes below /Users; and its
-# managed files are placed by nix-darwin's activation. Its system.stateVersion is infra's.
+# its eval-config.nix; its process's users are accounts of the Mac with their homes below /Users;
+# and its managed files that link to the store are placed by nix-darwin's activation. Its
+# system.stateVersion is infra's.
 #
 # TOML has no null, so the base system's configuration omits its name. Infra is read one file at
 # a time, so the system changes only with the files its configuration names.
@@ -27,6 +29,10 @@ let
   name = host.name or null;
   class = if (lib.systems.elaborate host.platform).isDarwin then "darwin" else "nixos";
 
+  # Each input the host's fragments state, by name: the flake's outputs, evaluated from its locked
+  # reference as nix evaluates a locked flake, lazily and purely.
+  inputs = builtins.mapAttrs (_: builtins.getFlake) host.inputs;
+
   # One file or directory of infra, alone in the store. The name is constant, since a store name
   # refuses the leading period a managed file's name may carry.
   source =
@@ -36,17 +42,17 @@ let
       name = "source";
     };
 
-  # The module at `path` of infra. A fragment holds three modules: `system` for every class,
-  # `nixos` for NixOS hosts and `darwin` for darwin hosts. The host's class imports `system` and
-  # its own; any other key is refused by name.
+  # The module at `path` of infra. A fragment holds three modules, `system` for every class,
+  # `nixos` for NixOS hosts and `darwin` for darwin hosts, and its `inputs`, which belmont reads
+  # and pins. The host's class imports `system` and its own; any other key is refused by name.
   module =
     path:
     let
       fragment = import (source path);
-      others = lib.subtractLists [ "system" "nixos" "darwin" ] (lib.attrNames fragment);
+      others = lib.subtractLists [ "system" "nixos" "darwin" "inputs" ] (lib.attrNames fragment);
     in
     if others != [ ] then
-      throw "infra's `${path}` states ${lib.concatStringsSep ", " others} beside its modules `system`, `nixos` and `darwin`"
+      throw "infra's `${path}` states ${lib.concatStringsSep ", " others} beside its modules `system`, `nixos` and `darwin` and its `inputs`"
     else
       {
         _file = path;
@@ -109,6 +115,7 @@ let
   classes = {
     nixos = import "${nixpkgs}/nixos/lib/eval-config.nix" {
       system = null;
+      specialArgs = { inherit inputs; };
       modules = [
         ./nixos/boot.nix
         ./nixos/filesystem.nix
@@ -145,6 +152,7 @@ let
       in
       import "${nix-darwin}/eval-config.nix" {
         inherit lib;
+        specialArgs = { inherit inputs; };
         modules = [
           options
           {
@@ -153,7 +161,7 @@ let
             nixpkgs.flake.source = lib.mkDefault nixpkgs.outPath;
             system.checks.verifyNixPath = lib.mkDefault false;
             system.darwinRevision = lib.mkIf (nix-darwin ? rev) nix-darwin.rev;
-            users.users = lib.genAttrs host.users (user: {
+            users.users = lib.genAttrs host.process.users (user: {
               home = "/Users/${user}";
             });
             system.activationScripts.postActivation.text = lib.concatMapStrings commands host.files;

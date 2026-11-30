@@ -7,12 +7,11 @@ use lock::{Declaration, Host};
 use nix::{Daemon, Derivation, Expression, FlakeRef, Output, Platform, System, Tree};
 
 use crate::configuration::Configuration;
-use crate::darwin;
 use crate::error::Result;
 use crate::image::Image;
 
 /// The expression every evaluation runs: belmont's flake composes the host's configuration over
-/// infra's tree into a system of the host's class.
+/// infra's tree into a system of the host's class, NixOS or darwin.
 const COMPOSE: &str = "{ belmont, infra, host }:
   (builtins.getFlake belmont).lib.compose (builtins.fromTOML host) (builtins.fetchTree infra)";
 
@@ -72,7 +71,8 @@ impl<'a> Cluster<'a> {
         self.declaration
     }
 
-    /// Evaluates `host`'s system, whose toplevel's store path identifies it before it is built.
+    /// Evaluates `host`'s system, of the host's class, whose toplevel's store path identifies it
+    /// before it is built.
     ///
     /// # Errors
     ///
@@ -80,23 +80,6 @@ impl<'a> Cluster<'a> {
     pub async fn system(&self, host: &Host) -> Result<Derivation<System>> {
         self.compose(&Configuration::host(self.declaration, host), TOPLEVEL)
             .await
-    }
-
-    /// Evaluates the darwin host `host`'s system, whose toplevel's store path identifies it before
-    /// it is built.
-    ///
-    /// # Errors
-    ///
-    /// [`Error::Nix`](crate::Error::Nix) when the evaluation fails.
-    pub async fn darwin_system(
-        &self,
-        host: &lock::darwin::Host,
-    ) -> Result<Derivation<darwin::System>> {
-        self.compose(
-            &darwin::Configuration::new(self.declaration, host),
-            TOPLEVEL,
-        )
-        .await
     }
 
     /// Evaluates `host`'s own image: its system's disk, which boots straight into it.
@@ -151,12 +134,11 @@ impl<'a> Cluster<'a> {
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use std::collections::BTreeSet;
     use std::fs;
     use std::path::{Path, PathBuf};
 
     use identity::{Root, Seed};
-    use lock::{Manifest, Pin};
+    use lock::{Manifest, Pin, Update};
 
     use super::*;
 
@@ -178,7 +160,7 @@ pub(crate) mod tests {
     pub(crate) async fn fixture_declaration() -> Declaration {
         Manifest::open(fixture().join("clusters/dev"))
             .expect("the fixture")
-            .lock(&known_root(), &BTreeSet::new(), async |name, _| {
+            .lock(&known_root(), &Update::default(), async |name, _| {
                 Err::<Pin, _>(lock::Error::Declared(format!("expected a pin of {name}")))
             })
             .await

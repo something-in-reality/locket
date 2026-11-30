@@ -6,6 +6,9 @@ modules = ["features/vm/hardware.nix", "settings/reader", "users/tester"]
 packages = []
 emulated-systems = []
 files = []
+guests = []
+
+[inputs]
 
 [process]
 users = ["tester"]

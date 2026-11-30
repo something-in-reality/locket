@@ -5,6 +5,9 @@ modules = []
 packages = []
 emulated-systems = []
 files = []
+guests = []
+
+[inputs]
 
 [process]
 users = []

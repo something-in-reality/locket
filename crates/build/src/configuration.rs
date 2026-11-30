@@ -1,21 +1,23 @@
-//! [`Configuration`]: everything nix and the host's process read of one host, rendered as TOML.
-//! Evaluation passes it on standard input, `lib.compose` reads it with `builtins.fromTOML`, and the
-//! host's NixOS module writes its `process` table into the closure as the process's `--config`.
+//! [`Configuration`]: everything nix and the host's process read of one host, of either class,
+//! rendered as TOML. Evaluation passes it on standard input, `lib.compose` reads it with
+//! `builtins.fromTOML`, and the host's module writes its `process` table into the closure as the
+//! process's `--config`.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use identity::Name;
-use lock::{Declaration, Host};
+use lock::{Declaration, Host, InputName};
 use nix::{FlakeRef, Platform};
 use protocol::process::{Content, File, Process};
 use serde::Serialize;
 
-/// What `lib.compose` reads of one host: its name, platform and nixpkgs pin, the release its
-/// state follows, its modules and packages, the platforms it emulates, the files it links to
-/// their store copies, and [`Process`], what the host's process reads.
+/// What `lib.compose` reads of one host: its name and platform, which decides its class, the
+/// nixpkgs and nix-darwin pins, the release a NixOS host's state follows, its modules and
+/// packages, the platforms it emulates, the files it links to their store copies, the guests it
+/// runs, the inputs its modules read, and [`Process`], what the host's process reads.
 ///
-/// The configuration holds what this host is and nothing of the rest of the cluster. The base
-/// system's configuration names no host, which TOML omits, and holds no role.
+/// The configuration holds what this host is and nothing of the rest of the cluster but its
+/// guests. The base system's configuration names no host, which TOML omits, and holds no role.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub(crate) struct Configuration {
@@ -26,7 +28,11 @@ pub(crate) struct Configuration {
     platform: Platform,
     /// The nixpkgs the system builds from, locked.
     nixpkgs: FlakeRef,
-    /// The NixOS release the host's state follows.
+    /// The nix-darwin that composes a darwin system, locked; absent when the cluster declares
+    /// no darwin host.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    nix_darwin: Option<FlakeRef>,
+    /// The NixOS release a NixOS host's state follows.
     state_version: String,
     /// The infra modules the host's imports hold.
     modules: Vec<String>,
@@ -36,9 +42,22 @@ pub(crate) struct Configuration {
     emulated_systems: BTreeSet<Platform>,
     /// The managed files that link to their store copies.
     files: Vec<File>,
+    /// The guests the host runs as their hypervisor.
+    guests: Vec<Guest>,
+    /// The inputs the host's modules read, each locked, by name.
+    inputs: BTreeMap<InputName, FlakeRef>,
     /// What the host's process reads: its users, the managed files that hold a secret, and its
     /// roles.
     process: Process,
+}
+
+/// A guest as its hypervisor's configuration holds it: its name, and its memory and the size of
+/// its disk, in bytes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+struct Guest {
+    name: Name,
+    memory: u64,
+    disk: u64,
 }
 
 impl Configuration {
@@ -57,6 +76,22 @@ impl Configuration {
             packages: host.packages().clone(),
             emulated_systems: host.emulated_systems().clone(),
             files,
+            guests: declaration
+                .guests(host)
+                .filter_map(|guest| {
+                    let declared = guest.guest()?;
+                    Some(Guest {
+                        name: guest.name().clone(),
+                        memory: declared.memory(),
+                        disk: declared.disk(),
+                    })
+                })
+                .collect(),
+            inputs: host
+                .inputs()
+                .iter()
+                .map(|(name, pin)| (name.clone(), FlakeRef::from(pin)))
+                .collect(),
             process: Process {
                 users: host.users().to_vec(),
                 files: secrets,
@@ -67,17 +102,20 @@ impl Configuration {
     }
 
     /// Returns the base system's configuration: no host, on `platform`, from `declaration`'s
-    /// nixpkgs pin and release.
+    /// pins and release.
     pub(crate) fn base(declaration: &Declaration, platform: Platform) -> Self {
         Configuration {
             name: None,
             platform,
             nixpkgs: FlakeRef::from(declaration.nixpkgs()),
+            nix_darwin: declaration.nix_darwin().map(FlakeRef::from),
             state_version: declaration.state_version().to_owned(),
             modules: Vec::new(),
             packages: BTreeSet::new(),
             emulated_systems: BTreeSet::new(),
             files: Vec::new(),
+            guests: Vec::new(),
+            inputs: BTreeMap::new(),
             process: Process::default(),
         }
     }
@@ -93,11 +131,10 @@ impl std::fmt::Display for Configuration {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeSet;
     use std::fs;
     use std::path::{Path, PathBuf};
 
-    use lock::{Manifest, Pin, Secret};
+    use lock::{Manifest, Pin, Secret, Update};
 
     use super::*;
     use crate::cluster::tests::{fixture_declaration, known_root};
@@ -154,8 +191,8 @@ mod tests {
         );
     }
 
-    // Each host of lock's fixture cluster renders its committed configuration, and so does the
-    // base system.
+    // Each host of lock's fixture cluster, of both classes, renders its committed configuration,
+    // and so does the base system.
     #[tokio::test]
     async fn configuration_is_the_known_answer() {
         let declaration = fixture_declaration().await;
@@ -193,7 +230,7 @@ mod tests {
         copy(&infra, dir.path());
         let declaration = Manifest::open(dir.path().join("clusters/test"))
             .expect("the cluster test's declaration")
-            .lock(&known_root(), &BTreeSet::new(), async |_, reference| {
+            .lock(&known_root(), &Update::default(), async |_, reference| {
                 Ok::<_, lock::Error>(Pin {
                     reference: reference.clone(),
                     locked: reference.clone(),
