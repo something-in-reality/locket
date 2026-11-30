@@ -1,40 +1,47 @@
-//! `belmont apply [--update [<name>...]] [--dry-run]`: plan, publish, and report each build and
-//! switch, in three steps, each a type consumed to make the next, so publishing an unasked plan
-//! cannot be written.
+//! `belmont apply [--update [<name>...]] [--dry-run] [--delete <resource>...]`: two independent
+//! sections, the machines and the services, each planned, printed, asked and published; a
+//! failure of one is reported and the other runs on, and the exit status says whether either
+//! failed.
+//!
+//! The services section ([`Services`]) needs the root seed and `services/` alone: it plans what
+//! each account holds against its declaration, and once its questions are answered makes the
+//! changes, before the machines' are published.
+//!
+//! The machines section is three steps, each a type consumed to make the next, so publishing an
+//! unasked plan cannot be written.
 //!
 //! - [`Context::new`] → [`Plan`] and [`Context`]: what was decided, and what acting on it
-//!   takes; nothing changed. It reads the root seed, or creates it for a cluster yet to be locked
-//!   ([`bootstrap::root`]); opens the declaration, with the cluster's flake locked, this belmont
-//!   its belmont and the inputs `--update` names locked again; evaluates the system of every host
-//!   of the cluster to its derivation and adds the derivation's closure to a store in memory, and
-//!   on a Mac the system of the darwin host the Mac is ([`Mac::find`]). The plan prints one line
-//!   per host against the newest `Declaration` the log holds, each guest of the Mac whose disk is
-//!   absent as new, and the Mac's against the system it runs. A dry run ends there.
-//! - [`Plan::ask`] → [`Answers`]: every question asked once, whether the Mac is the one darwin
-//!   host its name does not name and what the provider changes adopt, delete and settle; a
-//!   declined one ends the run with nothing changed. An `Answers` owns the plan it answers, and
-//!   [`Plan::ask`] alone makes one.
+//!   takes; nothing changed. It opens the declaration, with the cluster's flake locked, this
+//!   belmont its belmont and the inputs `--update` names locked again; evaluates the system of
+//!   every host of the cluster to its derivation and adds the derivation's closure to a store in
+//!   memory, and on a Mac the system of the darwin host the Mac is ([`Mac::find`]). The plan
+//!   prints one line per host against the newest `Declaration` the log holds, each guest of the
+//!   Mac whose disk is absent as new, and the Mac's against the system it runs. A dry run ends
+//!   there.
+//! - [`Plan::ask`] → [`Answers`]: whether the Mac is the one darwin host its name does not name;
+//!   a declined one ends the section with nothing changed. An `Answers` owns the plan it
+//!   answers, and [`Plan::ask`] alone makes one.
 //! - [`Answers::publish`], through the [`Context`]: the effects. It makes the Mac its host
 //!   ([`Mac::switch`]), brings up each absent guest ([`bootstrap::guests`]), and reads the log
 //!   again when it did not answer the plan, as on a first run, whose log lives in a guest yet to
 //!   exist. Then it serves the closures and appends a `Declaration` conditional on the one the
 //!   plan read; an error before the append says nothing was appended. Then it waits until an
-//!   object host holds every closure the record names, makes the provider changes, and follows
-//!   the `deploy`, `status` and `diagnostic` topics, printing each change of a host's
-//!   [`Progress`] until every host it waits for runs its system or has failed, or until nothing
-//!   has been heard for [`QUIET`]. A failed build's line holds nix's error from its `Deploy`, the
-//!   failed derivations and the lines that carry why, then the last lines its builder forwarded
-//!   before the `Deploy`. It waits for each host the plan names changed or new,
-//!   and each unchanged host that runs another system than its own as the plan is read; a
-//!   diagnostic from one of them or from its builder is heard.
+//!   object host holds every closure the record names, and follows the `deploy`, `status` and
+//!   `diagnostic` topics, printing each change of a host's [`Progress`] until every host it
+//!   waits for runs its system or has failed, or until nothing has been heard for [`QUIET`]. A
+//!   failed build's line holds nix's error from its `Deploy`, the failed derivations and the
+//!   lines that carry why, then the last lines its builder forwarded before the `Deploy`. It
+//!   waits for each host the plan names changed or new, and each unchanged host that runs
+//!   another system than its own as the plan is read; a diagnostic from one of them or from its
+//!   builder is heard.
 //!
-//! Standard output holds one line per host and event, `<host> <word> <detail>` in columns, so a
-//! program reads it with `awk`; standard error holds what the run does between them.
+//! Standard output holds one line per host, resource and event, `<subject> <word> <detail>` in
+//! columns, so a program reads it with `awk`; standard error holds what the run does between
+//! them.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Display;
 use std::io::{self, Write as _};
-use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Duration;
 
@@ -45,13 +52,12 @@ use identity::{EndpointId, Host, Id, Name, Root, Seed};
 use iroh::protocol::Router;
 use iroh_blobs::api::TempTag;
 use log::{Log, Offset, Record};
-use nix::{Daemon, Derivation, System};
+use nix::{Daemon, Derivation, FlakeRef, System};
 use object::Store;
 use protocol::{
     Build, Change, Closure, Declaration, Declarations, Deploy, Deploys, Diagnostic, Failure,
     Outcome, Progress, Statuses,
 };
-use provision::{Accounts, Event, Provision, Provisions};
 use tokio::sync::watch;
 use tokio::time::{Instant, sleep_until};
 
@@ -63,8 +69,10 @@ use crate::locked;
 use crate::settings::Settings;
 
 mod answers;
+mod services;
 
 use answers::Answers;
+use services::Services;
 
 /// How long an object host has to take the closures a `Declaration` names.
 const HOLD: Duration = Duration::from_secs(300);
@@ -84,78 +92,139 @@ type Diagnostics = BTreeMap<EndpointId, Vec<Record<Diagnostic>>>;
 const INTERRUPTED: u8 = 130;
 
 /// What `apply` is told beside the declaration: the inputs it locks again, whether it stops at
-/// the plan, the resources whose deletion it agrees to without a terminal to ask at, as the plan
-/// prints them, and the hosts whose instance it replaces.
+/// the plans, and the resources whose removal or replacement it agrees to without asking, as the
+/// plan prints them.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Options {
     pub(crate) update: Update,
     pub(crate) dry_run: bool,
     pub(crate) delete: BTreeSet<String>,
-    pub(crate) replace: BTreeSet<Name>,
 }
 
-/// Applies the declaration `settings` names: plans, and unless `options` names a dry run, asks,
-/// publishes, makes the provider changes, and reports.
+/// Applies the declaration `settings` names: plans both sections, prints them, and unless
+/// `options` names a dry run, asks and publishes each. Returns the run's exit code: a failure
+/// unless both sections succeed.
+///
+/// # Errors
+///
+/// The root seed failing to read or create, which both sections need.
 pub(crate) async fn run(settings: &Settings, options: Options) -> Result<ExitCode> {
     let Options {
         update,
         dry_run,
         delete,
-        replace,
     } = options;
     let root = bootstrap::root(settings)?;
-    let declaration = settings.declaration(&root)?;
-    let belmont = locked::belmont(declaration.belmont())?;
-    let mut daemon = Daemon::connect()
+    let services = Services::plan(&settings.infra, &root).await;
+    let (cluster, belmont, mut daemon) = match open(settings, &root).await {
+        Ok(opened) => opened,
+        Err(error) => return Ok(sections(Err(error), services, dry_run, &delete).await),
+    };
+    let applied = cluster.close_after(async {
+        let composition = build::Cluster::new(
+            &mut daemon,
+            &cluster.declaration,
+            &settings.infra,
+            &belmont,
+            &update,
+        )
         .await
-        .context("connecting to the local nix daemon")?;
-    let cluster = Cluster::new(declaration, &root).await?;
-    cluster
-        .close_after(async {
-            let composition = build::Cluster::new(
-                &mut daemon,
-                &cluster.declaration,
-                &settings.infra,
-                &belmont,
-                &update,
-            )
+        .context(
+            "locking the cluster's flake and adding it and the infra directory to the nix store",
+        );
+        let composition = match composition {
+            Ok(composition) => composition,
+            Err(error) => return sections(Err(error), services, dry_run, &delete).await,
+        };
+        let machines = Context::new(&cluster, &composition, &root, &mut daemon)
             .await
-            .context(
-                "locking the cluster's flake and adding it and the infra directory to the nix \
-                 store",
-            )?;
-            let (plan, context) =
-                Context::new(&cluster, &composition, &root, &replace, &mut daemon)
-                    .await
-                    .context("nothing was appended")?;
-            eprintln!("{}", plan.header());
-            write!(io::stdout().lock(), "{plan}")?;
-            if let Some(count) = plan.count() {
-                eprintln!("{count}");
-            }
-            if dry_run {
-                eprintln!("dry run: nothing changed");
-                return Ok(ExitCode::SUCCESS);
-            }
-            plan.ask(&delete)?.publish(context, &mut daemon).await
-        })
-        .await
+            .context("nothing was appended");
+        sections(machines, services, dry_run, &delete).await
+    });
+    Ok(applied.await)
 }
 
-/// The folds of the log a plan reads: the newest `Declaration`, each host's status, and what the
-/// cluster owns at the providers.
-type Folded = (
-    Declarations,
-    watch::Receiver<Statuses>,
-    watch::Receiver<Provisions>,
-);
+/// Opens the cluster `settings` names under `root`: its declaration, the belmont its flake
+/// locks, the local nix daemon, and the cluster's endpoint.
+async fn open(settings: &Settings, root: &Seed<Root>) -> Result<(Cluster, FlakeRef, Daemon)> {
+    let declaration = settings.declaration(root)?;
+    let belmont = locked::belmont(declaration.belmont())?;
+    let daemon = Daemon::connect()
+        .await
+        .context("connecting to the local nix daemon")?;
+    let cluster = Cluster::new(declaration, root).await?;
+    Ok((cluster, belmont, daemon))
+}
+
+/// Returns `result`'s value, or reports its error as `section`'s and sets `failed`.
+fn reported<T>(section: &str, result: Result<T>, failed: &mut bool) -> Option<T> {
+    result
+        .inspect_err(|error| {
+            eprintln!("belmont: {section}: {error:#}");
+            *failed = true;
+        })
+        .ok()
+}
+
+/// Prints the plans of `machines` and `services`, each its section's or why it has none, and
+/// unless `dry_run` asks each section's questions, `delete` agreeing to the removals it names,
+/// and publishes the services, then the machines. A failure of one section is reported and the
+/// other runs on. Returns the run's exit code: the machines' when it is a failure, as an
+/// interrupt's, and otherwise a failure when either section failed.
+async fn sections(
+    machines: Result<(Plan, Context<'_>)>,
+    services: Result<Services>,
+    dry_run: bool,
+    delete: &BTreeSet<String>,
+) -> ExitCode {
+    let mut failed = false;
+    let machines = reported("machines", machines, &mut failed);
+    let services = reported("services", services, &mut failed);
+    if let Some((plan, _)) = &machines {
+        eprintln!("{}", plan.header());
+        print!("{plan}");
+    }
+    if let Some(services) = &services {
+        print!("{services}");
+        eprintln!("{}", services.summary());
+    }
+    if dry_run {
+        eprintln!("dry run: nothing changed");
+        return if failed {
+            ExitCode::FAILURE
+        } else {
+            ExitCode::SUCCESS
+        };
+    }
+    let machines = machines.and_then(|(plan, context)| {
+        reported("machines", plan.ask(), &mut failed).map(|answers| (answers, context))
+    });
+    let services =
+        services.and_then(|services| reported("services", services.ask(delete), &mut failed));
+    if let Some(services) = services {
+        reported("services", services.publish().await, &mut failed);
+    }
+    let code = match machines {
+        Some((answers, context)) => {
+            reported("machines", answers.publish(context).await, &mut failed)
+        }
+        None => None,
+    };
+    match code {
+        Some(code) if code != ExitCode::SUCCESS => code,
+        _ if failed => ExitCode::FAILURE,
+        _ => ExitCode::SUCCESS,
+    }
+}
+
+/// The folds of the log a plan reads: the newest `Declaration`, and each host's status.
+type Folded = (Declarations, watch::Receiver<Statuses>);
 
 /// Folds the topics of [`Folded`] from `log`.
 async fn fold(log: &Log) -> log::Result<Folded> {
     let declarations = log.fold(Declaration::newest).await?;
     let statuses = log.fold(Statuses::insert).await?;
-    let provisions = log.fold(Provisions::insert).await?;
-    Ok((declarations, statuses, provisions))
+    Ok((declarations, statuses))
 }
 
 /// What a plan is read against, as its first line says.
@@ -177,10 +246,10 @@ impl Against {
     }
 }
 
-/// What `apply` decided before it changes anything: the `Declaration` it appends and what it is
-/// read against, this Mac's darwin host and its change, the guests this Mac creates, and the
-/// provider changes. Its `Display` is the plan's lines on standard output; [`Plan::header`] and
-/// [`Plan::count`] are its lines on standard error.
+/// What the machines section decided before it changes anything: the `Declaration` it appends
+/// and what it is read against, this Mac's darwin host and its change, and the guests this Mac
+/// creates. Its `Display` is the plan's lines on standard output; [`Plan::header`] is its line on
+/// standard error.
 #[derive(Debug)]
 struct Plan {
     /// The cluster's name.
@@ -196,8 +265,6 @@ struct Plan {
     unnamed: Option<String>,
     /// The guests of this Mac whose disk is absent, which it creates.
     guests: BTreeSet<Name>,
-    /// The provider changes.
-    resources: provision::Plan,
 }
 
 impl Plan {
@@ -224,21 +291,10 @@ impl Plan {
         hosts.chain(mac).collect()
     }
 
-    /// Returns the columns of every line `apply` prints: its hosts' and its resources'.
+    /// Returns the columns of every line the section prints: its hosts'.
     fn columns(&self) -> Columns {
         let hosts = self.hosts();
-        let resources: Vec<String> = self
-            .resources
-            .entries()
-            .iter()
-            .map(|entry| entry.resource.to_string())
-            .collect();
-        columns(
-            hosts
-                .iter()
-                .map(|(host, ..)| host.as_str())
-                .chain(resources.iter().map(String::as_str)),
-        )
+        columns(hosts.iter().map(|(host, ..)| host.as_str()))
     }
 
     /// Returns the plan's first line: the cluster, its count of hosts, and what the plan is read
@@ -259,84 +315,48 @@ impl Plan {
         let hosts = self.hosts().len();
         format!("cluster `{}`, {hosts} hosts, {against}", self.cluster)
     }
-
-    /// Returns how many of the resources at the providers change, are unchanged and are
-    /// unmanaged; `None` when the plan holds none.
-    fn count(&self) -> Option<String> {
-        let resources = self.resources.entries();
-        if resources.is_empty() {
-            return None;
-        }
-        let count = |change: provision::Change| {
-            resources
-                .iter()
-                .filter(|entry| entry.change == change)
-                .count()
-        };
-        let unchanged = count(provision::Change::Unchanged);
-        let unmanaged = count(provision::Change::Unmanaged);
-        Some(format!(
-            "{} resources at the providers: {} change, {unchanged} unchanged, {unmanaged} \
-             unmanaged",
-            resources.len(),
-            resources.len() - unchanged - unmanaged
-        ))
-    }
 }
 
 impl Display for Plan {
-    /// Writes each host's line and each resource's that changes, one per line, in columns.
+    /// Writes each host's line, one per line, in columns.
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let columns = self.columns();
         for (host, change, system) in self.hosts() {
             writeln!(formatter, "{}", line(&columns, &host, change, system))?;
         }
-        for entry in self
-            .resources
-            .entries()
-            .iter()
-            .filter(|entry| entry.change != provision::Change::Unchanged)
-        {
-            let subject = entry.resource.to_string();
-            let line = line(&columns, &subject, entry.word(), entry.detail());
-            writeln!(formatter, "{line}")?;
-        }
         Ok(())
     }
 }
 
-/// What `apply` acts through once its plan is answered: the cluster and its log, the
-/// composition, the root seed, the closures held in memory, this Mac with its system's
-/// derivation, the log's folds when the log answered the plan, and the provider accounts.
+/// What the machines section acts through once its plan is answered: the cluster and its log,
+/// the composition, the root seed, the local nix daemon, the closures held in memory, this Mac
+/// with its system's derivation, and the log's folds when the log answered the plan.
 struct Context<'a> {
     cluster: &'a Cluster,
     composition: &'a build::Cluster<'a>,
     root: &'a Seed<Root>,
+    daemon: &'a mut Daemon,
     store: Store,
     held: Vec<TempTag>,
     mac: Option<(Mac<'a>, Derivation<System>)>,
     log: Log,
     folded: Option<Folded>,
-    accounts: Accounts,
 }
 
 impl<'a> Context<'a> {
-    /// Evaluates every host of `cluster` through `composition` and adds its closure to a store in
-    /// memory, finds this Mac and its guests whose disk is absent, folds the log, and reads each
-    /// provider account under `root` against what the cluster owns, with each host `replace`
-    /// names replaced; returns the plan decided and what acting on it takes. A log that does not
-    /// answer leaves the providers unplanned.
+    /// Evaluates every host of `cluster` through `composition` and `daemon` and adds its closure
+    /// to a store in memory, finds this Mac and its guests whose disk is absent, and folds the
+    /// log; returns the plan decided and what acting on it takes.
     ///
     /// # Errors
     ///
-    /// A host failing to evaluate or its closure failing to add, the log refusing the fold of
-    /// skipped declarations, and the provider plan refusing.
+    /// A host failing to evaluate or its closure failing to add, and the log refusing the fold of
+    /// skipped declarations.
     async fn new(
         cluster: &'a Cluster,
         composition: &'a build::Cluster<'a>,
         root: &'a Seed<Root>,
-        replace: &BTreeSet<Name>,
-        daemon: &mut Daemon,
+        daemon: &'a mut Daemon,
     ) -> Result<(Plan, Context<'a>)> {
         let declaration = &cluster.declaration;
         let store = Store::memory(cluster.endpoint());
@@ -384,27 +404,6 @@ impl<'a> Context<'a> {
         if folded.is_some() {
             warn_skipped(&log, format!("the log's host `{log_host}`")).await?;
         }
-        let providers = declaration.providers();
-        #[expect(clippy::disallowed_methods, reason = "apply reads the accounts")]
-        let accounts = declaration.accounts(root);
-        let resources = match &folded {
-            Some((.., provisions)) => {
-                let provisions = provisions.borrow().clone();
-                accounts.plan(&provisions, replace).await?
-            }
-            None => {
-                if !providers.is_empty() {
-                    eprintln!(
-                        "the providers are not planned: the plan reads what the cluster owns \
-                         from the log's host `{log_host}`; the next `belmont apply` plans them"
-                    );
-                }
-                for (provider, account, why) in accounts.unopened() {
-                    eprintln!("{provider}/{account}: {why}");
-                }
-                provision::Plan::default()
-            }
-        };
         let against = match &folded {
             Some((declarations, ..)) => Against::Newest(declarations.borrow().clone()),
             None => Against::Nothing,
@@ -423,60 +422,56 @@ impl<'a> Context<'a> {
                 .filter(|(mac, _)| !mac.named(&nodename))
                 .map(|_| nodename.clone()),
             guests,
-            resources,
         };
         let context = Context {
             cluster,
             composition,
             root,
+            daemon,
             store,
             held,
             mac,
             log,
             folded,
-            accounts,
         };
         Ok((plan, context))
     }
 }
 
 impl Answers {
-    /// Makes the plan's changes as its answers agree to them, through `context`: switches this
-    /// Mac and brings up the guests it creates, reads the log again when the plan could not,
-    /// builds each image a provider change creates an instance from, and appends the
-    /// `Declaration`; then waits until an object host holds its closures, makes the provider
-    /// changes, follows the cluster, and returns the run's exit code.
+    /// Makes the plan's changes through `context`: switches this Mac and brings up the guests it
+    /// creates, reads the log again when the plan could not, and appends the `Declaration`; then
+    /// waits until an object host holds its closures, follows the cluster, and returns the
+    /// section's exit code.
     ///
     /// # Errors
     ///
     /// Any step before the append, with nothing appended; the append refused; and, with the
-    /// declaration standing, no object host taking the closures and the provider pass failing.
-    async fn publish(self, context: Context<'_>, daemon: &mut Daemon) -> Result<ExitCode> {
-        let (plan, answered) = self.into_parts();
+    /// declaration standing, no object host taking the closures.
+    async fn publish(self, context: Context<'_>) -> Result<ExitCode> {
+        let plan = self.into_plan();
         let columns = plan.columns();
         let log_host = format!("the log's host `{}`", plan.log);
         let Context {
             cluster,
             composition,
             root,
+            daemon,
             store,
             held,
             mac,
             log,
             folded,
-            accounts,
         } = context;
         let Plan {
             record,
-            log: log_name,
             against,
             guests,
-            resources,
             ..
         } = plan;
         let newest = against.newest();
         let plan = record.plan(newest.map(|newest| &newest.payload));
-        let ((declarations, statuses, provisions), images, object_hosts) = async {
+        let ((declarations, statuses), object_hosts) = async {
             if let Some((mac, derivation)) = &mac {
                 let host = mac.host();
                 match mac.switch(derivation, daemon).await {
@@ -504,15 +499,12 @@ impl Answers {
                     folded
                 }
             };
-            let images = images(&resources, composition, root, daemon).await?;
             let object_hosts = reachable(cluster).await?;
-            Ok::<_, anyhow::Error>((folded, images, object_hosts))
+            Ok::<_, anyhow::Error>((folded, object_hosts))
         }
         .await
         .context("nothing was appended")?;
 
-        let mut failed = false;
-        let hosts = cluster.declaration.topology().hosts();
         let waiting: Vec<_> = plan
             .iter()
             .filter(|(_, id, change, system)| statuses.borrow().awaits(*id, *change, system))
@@ -554,64 +546,6 @@ impl Answers {
             closures.len()
         );
 
-        for note in accounts.sweep().await {
-            eprintln!("{note}");
-        }
-        let mut writer = log
-            .writer::<Provision>()
-            .after(provisions.borrow().newest());
-        let append = async |provision: &Provision| {
-            writer
-                .append(provision)
-                .await
-                .map_err(|source| provision::Error::Append {
-                    host: log_name.clone(),
-                    source,
-                })
-        };
-        let report = |event: Event| match event {
-            Event::Line(resource, word, detail) => {
-                println!("{}", line(&columns, &resource.to_string(), word, detail));
-            }
-            Event::Note(note) => eprintln!("{note}"),
-        };
-        let pass = accounts.pass(&resources, answered, &images.1, append, report);
-        let passed = tokio::select! {
-            passed = pass => passed.with_context(|| format!("declaration {appended} stands"))?,
-            interrupted = tokio::signal::ctrl_c() => {
-                interrupted.context("listening for an interrupt")?;
-                for note in accounts.sweep().await {
-                    eprintln!("{note}");
-                }
-                let (staging, _) = images;
-                if let Err(error) = staging.close() {
-                    eprintln!("left: the stamped images' directory: {error}; delete it by hand");
-                }
-                eprintln!(
-                    "interrupted during the provider changes; declaration {appended} stands, the \
-                     staging this run made is deleted, and the next `belmont apply` plans what \
-                     is left"
-                );
-                return Ok(ExitCode::from(INTERRUPTED));
-            }
-        };
-        let (staging, _) = images;
-        let mut left = passed.left.clone();
-        if let Err(error) = staging.close() {
-            left.push(format!("the stamped images' directory: {error}"));
-        }
-        if let Some(stopped) = &passed.stopped {
-            eprintln!("{stopped}");
-        }
-        let unmade: BTreeSet<&Name> = resources
-            .images()
-            .filter(|host| !passed.created.contains(*host))
-            .collect();
-        let waiting: Vec<_> = waiting
-            .into_iter()
-            .filter(|(host, ..)| !unmade.contains(host))
-            .collect();
-
         let deploys = log.fold(Deploys::insert).await.context(log_host.clone())?;
         let insert = move |diagnostics: &mut Diagnostics, record: Record<Diagnostic>| {
             if authors.contains(&record.author) {
@@ -633,46 +567,16 @@ impl Answers {
         let outcome = follow(&mut report, &columns, folds).await?;
         drop(held);
         router.shutdown().await.ok();
-        failed |= outcome == Some(Outcome::Failed) || passed.stopped.is_some() || !left.is_empty();
-        for host in passed.created.iter().chain(&passed.restarted) {
-            if answers(cluster, hosts[host]).await {
-                let detail = String::from("its new machine answers");
-                println!("{}", line(&columns, host, Progress::Running, detail));
-            } else {
-                failed = true;
-                let output = accounts
-                    .serial_output(host, SERIAL_LINES)
-                    .await
-                    .unwrap_or_else(|error| {
-                        format!("its serial output could not be read: {error}")
-                    });
-                println!(
-                    "{}",
-                    line(
-                        &columns,
-                        host,
-                        Progress::Failed(Failure::Switch(format!(
-                            "its new machine did not answer within {} s",
-                            QUIET.as_secs()
-                        ))),
-                        output
-                    )
-                );
-            }
-        }
-        for left in &left {
-            eprintln!("left: {left}; delete it by hand");
-        }
         Ok(match outcome {
             None => ExitCode::from(INTERRUPTED),
-            Some(_) if failed => ExitCode::FAILURE,
+            Some(Outcome::Failed) => ExitCode::FAILURE,
             Some(_) => ExitCode::SUCCESS,
         })
     }
 }
 
 /// Returns whether the host `id` answers on exec's protocol within [`QUIET`], tried every
-/// [`log::ANSWER`]: after its instance was created, replaced or restarted, only its new machine can.
+/// [`log::ANSWER`]: once its new machine runs, only that machine can.
 pub(crate) async fn answers(cluster: &Cluster, id: Id<Host>) -> bool {
     let tries = async {
         loop {
@@ -684,29 +588,6 @@ pub(crate) async fn answers(cluster: &Cluster, id: Id<Host>) -> bool {
         }
     };
     tokio::time::timeout(QUIET, tries).await.is_ok()
-}
-
-/// How many of an instance's last serial lines `apply` prints when its host never appeared.
-const SERIAL_LINES: usize = 40;
-
-/// Builds the image of each host whose instance `plan` creates, stamped with its credential,
-/// as [`crate::build::image`] writes it, in a new temporary directory, and returns the directory
-/// with each image's path by host.
-async fn images(
-    plan: &provision::Plan,
-    composition: &build::Cluster<'_>,
-    root: &Seed<Root>,
-    daemon: &mut Daemon,
-) -> Result<(tempfile::TempDir, BTreeMap<Name, PathBuf>)> {
-    let staging = tempfile::tempdir()?;
-    let mut images = BTreeMap::new();
-    for host in plan.images() {
-        eprintln!("building host `{host}`'s image");
-        let path = staging.path().join(format!("{host}.raw"));
-        crate::build::image(composition, root, host, daemon, path.clone()).await?;
-        images.insert(host.clone(), path);
-    }
-    Ok((staging, images))
 }
 
 /// Returns the columns of the lines `apply` prints on standard output, a subject, a word and a
@@ -1012,7 +893,7 @@ async fn reachable(cluster: &Cluster) -> Result<Vec<(Name, EndpointId)>> {
 
 #[cfg(test)]
 mod tests {
-    use std::path::Path;
+    use std::path::{Path, PathBuf};
 
     use nix::StorePath;
     use protocol::Status;
@@ -1177,14 +1058,13 @@ mod tests {
             mac: None,
             unnamed: None,
             guests: BTreeSet::new(),
-            resources: provision::Plan::default(),
         }
     }
 
-    /// Returns `plan` as `apply` prints it: its header, its lines, and its count of resources.
-    fn printed(plan: &Plan) -> (String, Vec<String>, Option<String>) {
+    /// Returns `plan` as `apply` prints it: its header and its lines.
+    fn printed(plan: &Plan) -> (String, Vec<String>) {
         let lines = plan.to_string().lines().map(str::to_owned).collect();
-        (plan.header(), lines, plan.count())
+        (plan.header(), lines)
     }
 
     // Against a recorded declaration of `a`, `b` and `old`, a declaration that keeps `a`, changes
@@ -1206,7 +1086,6 @@ mod tests {
                     format!("client  new        {}", system("client", 1)),
                     format!("old     removed    {}", system("old", 1)),
                 ],
-                None,
             )
         );
         assert_eq!(
@@ -1214,7 +1093,6 @@ mod tests {
             (
                 String::from("cluster `dev`, 1 hosts, against no declaration: the log holds none"),
                 vec![format!("a  new        {}", system("a", 1))],
-                None,
             )
         );
     }
@@ -1245,7 +1123,6 @@ mod tests {
                     ),
                     format!("laptop  new        {}", system("laptop", 1)),
                 ],
-                None,
             )
         );
         assert_eq!(first.confirms(), Some(("studio.local", &laptop)));
@@ -1525,8 +1402,9 @@ mod tests {
         }
     }
 
-    // A belmont built outside the flake has no locked reference for the cluster's flake: apply
-    // refuses before anything is evaluated, and writes neither flake.nix nor cluster.lock.
+    // A belmont built outside the flake has no locked reference for the cluster's flake: the
+    // machines section refuses before anything is evaluated and writes neither flake.nix nor
+    // cluster.lock, the services section runs, and the run fails.
     #[tokio::test]
     async fn a_belmont_without_a_locked_reference_refuses_and_writes_nothing() {
         let infra = tempfile::tempdir().expect("a directory");
@@ -1546,13 +1424,16 @@ mod tests {
             dry_run: true,
             ..Options::default()
         };
-        let refused = run(&settings, options)
-            .await
-            .expect_err("no locked reference");
+        let root = settings.root().expect("the seed");
+        let Err(refused) = open(&settings, &root).await else {
+            panic!("no locked reference");
+        };
         assert!(
             format!("{refused:#}").contains("no locked reference"),
             "{refused:#}"
         );
+        let code = run(&settings, options).await.expect("a run");
+        assert_eq!(code, ExitCode::FAILURE);
         assert!(!dir.join("flake.nix").exists());
         assert_eq!(
             fs_err::read_to_string(dir.join("cluster.lock")).expect("the lock"),

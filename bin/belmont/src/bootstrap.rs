@@ -17,13 +17,14 @@ use crate::linux_builder::{self, LinuxBuilder};
 use crate::seed;
 use crate::settings::Settings;
 
-/// Reads the root seed, or creates it at the seed's path when no seed is there and the cluster
-/// has no `cluster.lock`, which records the cluster under the seed it was written with.
+/// Reads the root seed, or creates it at the seed's path when no seed is there, a cluster is
+/// declared, and the cluster has no `cluster.lock`, which records the cluster under the seed it
+/// was written with.
 ///
 /// # Errors
 ///
-/// The seed's path unnamed, a seed missing beside a `cluster.lock`, and the seed failing to read
-/// or to write.
+/// The seed's path unnamed, a seed missing where no cluster is declared or beside a
+/// `cluster.lock`, and the seed failing to read or to write.
 pub(crate) fn root(settings: &Settings) -> Result<Seed<Root>> {
     let path = settings.seed()?;
     if path
@@ -32,7 +33,9 @@ pub(crate) fn root(settings: &Settings) -> Result<Seed<Root>> {
     {
         return settings.root();
     }
-    let (name, dir) = settings.cluster()?;
+    let Ok((name, dir)) = settings.cluster() else {
+        return settings.root();
+    };
     let lock = dir.join(lock::LOCK);
     if lock
         .try_exists()
