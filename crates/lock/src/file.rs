@@ -50,7 +50,7 @@ pub(crate) fn files(
                          and `{source}`"
                     )));
                 }
-                placed.push((user, home, destination));
+                placed.push((user, destination));
             }
             if placed.is_empty() {
                 continue;
@@ -60,7 +60,7 @@ pub(crate) fn files(
             } else {
                 Content::Source(managed.source.clone())
             };
-            for (user, home, destination) in placed {
+            for (user, destination) in placed {
                 files.push(File {
                     destination,
                     owner: user.as_str().to_owned(),
