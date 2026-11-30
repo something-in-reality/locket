@@ -1,27 +1,25 @@
-//! A cluster's flake inputs and the `flake.nix` derived from them. `[cluster]` names `nixpkgs`,
-//! `nix-darwin` and `belmont` by their keys, and a fragment states its own beside its modules,
-//! `inputs.<name> = "<flake reference>";`, which its modules read as `inputs.<name>`. One name
-//! holds one reference across the declaration. [`Manifest::flake`] writes `flake.nix` beside
+//! The cluster's flake: its inputs and the `flake.nix` derived from them. `[cluster]` names
+//! `nixpkgs`, `nix-darwin` and `belmont` by their keys, and a fragment states its own beside its
+//! modules, `inputs.<name> = "<flake reference>";`, which its modules read as `inputs.<name>`.
+//! One name holds one reference across the declaration. [`lock`] writes `flake.nix` beside
 //! `cluster.toml`, holding the inputs alone, and nix locks it into `flake.lock`.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::OsString;
 use std::fmt;
 use std::path::Path;
 use std::str::FromStr;
 
-use nix::{Expression, FlakeRef};
-use serde_with::{DeserializeFromStr, SerializeDisplay};
+use lock::{CLUSTERS, Declaration, MANIFEST};
+use nix::{Expression, FileSystemObject, FlakeRef};
 
 use crate::error::{Error, Result};
-use crate::host::Class;
-use crate::manifest::{CLUSTERS, MANIFEST, Manifest};
-use crate::tree;
 
 /// The file the cluster's inputs are derived into, beside `cluster.toml`.
-pub(crate) const FLAKE: &str = "flake.nix";
+const FLAKE: &str = "flake.nix";
 
 /// The file nix locks the cluster's inputs into, beside `flake.nix`.
-pub(crate) const FLAKE_LOCK: &str = "flake.lock";
+const FLAKE_LOCK: &str = "flake.lock";
 
 /// The line `flake.nix` opens with.
 const HEADER: &str = "# Written by `belmont` from cluster.toml and the inputs its modules state.\n";
@@ -47,9 +45,7 @@ const INPUTS: &str = r#"{ infra, modules }: {
 /// fragment names each of its own as `inputs.<name>`, which its modules read.
 ///
 /// `FromStr` and `Display` read and write the name.
-#[derive(
-    Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, SerializeDisplay, DeserializeFromStr,
-)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct InputName(String);
 
 impl InputName {
@@ -74,7 +70,8 @@ impl FromStr for InputName {
     ///
     /// # Errors
     ///
-    /// [`Error::Value`] for text other than a letter followed by letters, digits, `_` and `-`.
+    /// [`Error::InputName`] for text other than a letter followed by letters, digits, `_` and
+    /// `-`.
     fn from_str(text: &str) -> Result<Self> {
         let mut characters = text.chars();
         let first = characters.next().is_some_and(|c| c.is_ascii_alphabetic());
@@ -82,10 +79,7 @@ impl FromStr for InputName {
         if first && rest {
             Ok(InputName(text.to_owned()))
         } else {
-            Err(Error::value(
-                "an input's name: a letter, then letters, digits, `_` and `-`",
-                text,
-            ))
+            Err(Error::InputName(text.to_owned()))
         }
     }
 }
@@ -96,7 +90,7 @@ impl fmt::Display for InputName {
     }
 }
 
-/// The inputs [`Manifest::flake`] has nix lock again beside those `flake.lock` lacks, as
+/// The inputs [`Cluster::new`](crate::Cluster::new) has nix lock again beside those `flake.lock` lacks, as
 /// `nix flake update` takes them: every input, or the inputs it names.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Update {
@@ -207,117 +201,179 @@ struct Modules<'a> {
     modules: BTreeSet<&'a str>,
 }
 
-impl Manifest {
-    /// Derives the cluster's `flake.nix` with `belmont` as its belmont, writes it beside
-    /// `cluster.toml` when it changed, and has nix lock it into `flake.lock`, locking again the
-    /// inputs `update` names; holds both files in the infra directory the declaration is
-    /// evaluated from.
-    ///
-    /// The inputs are `[cluster]`'s and those the fragments the hosts import state, which one
-    /// evaluation of nix over the infra directory on disk reads. An input no fragment states any
-    /// longer leaves `flake.nix`, and nix drops it from `flake.lock`.
-    ///
-    /// # Errors
-    ///
-    /// [`Error::Declared`] when an import fails to walk, an input's name breaks its grammar or one
-    /// name is stated with two references, [`Error::Nix`] when a fragment fails to evaluate or
-    /// nix fails to lock the flake, as it does for a name `update` holds that is no input, and
-    /// [`Error::Io`] when a file fails to read or write.
-    pub async fn flake(&mut self, belmont: &FlakeRef, update: &Update) -> Result<()> {
-        let walked = self.walk()?;
-        let imports = &walked;
-        let document = &self.document;
-        let modules: BTreeSet<&str> = document
-            .hosts
-            .iter()
-            .flat_map(|(name, declared)| {
-                declared.imports(name, Class::from(document.platform(name)))
-            })
-            .flat_map(move |import| &imports[import].modules)
-            .map(String::as_str)
-            .collect();
-        let modules = toml::to_string(&Modules { modules }).map_err(|error| {
-            Error::declared(format!("expected the modules to render as TOML: {error}"))
-        })?;
-        let stated: BTreeMap<String, BTreeMap<String, String>> = Expression::new(INPUTS)
-            .argstr("infra", self.infra.display())
-            .arg_from_stdin("modules", modules)
-            .value("fragments")
-            .await?;
+/// Derives the flake of the cluster `declaration` declares with `belmont` as its belmont, writes
+/// it beside `cluster.toml` in the infra directory `infra` when it changed, and has nix lock it
+/// into `flake.lock`, locking again the inputs `update` names; returns the directory of both
+/// files, which the store holds as the cluster's flake.
+///
+/// The inputs are `[cluster]`'s and those the fragments the hosts import state, which one
+/// evaluation of nix over the infra directory on disk reads. An input no fragment states any
+/// longer leaves `flake.nix`, and nix drops it from `flake.lock`.
+///
+/// # Errors
+///
+/// [`Error::Inputs`] when an input's name breaks its grammar or one name is stated with two
+/// references, [`Error::Nix`] when a fragment fails to evaluate or nix fails to lock the flake,
+/// as it does for a name `update` holds that is no input, and [`Error::Io`] when a file fails to
+/// read or write.
+pub(crate) async fn lock(
+    declaration: &Declaration,
+    infra: &Path,
+    belmont: &FlakeRef,
+    update: &Update,
+) -> Result<FileSystemObject> {
+    let infra = fs_err::canonicalize(infra)?;
+    let dir = infra.join(CLUSTERS).join(declaration.name().as_str());
+    let modules: BTreeSet<&str> = declaration
+        .hosts()
+        .flat_map(lock::Host::modules)
+        .map(String::as_str)
+        .collect();
+    let modules = toml::to_string(&Modules { modules }).map_err(|error| {
+        Error::Inputs(format!("expected the modules to render as TOML: {error}"))
+    })?;
+    let stated: BTreeMap<String, BTreeMap<String, String>> = Expression::new(INPUTS)
+        .argstr("infra", infra.display())
+        .arg_from_stdin("modules", modules)
+        .value("fragments")
+        .await?;
 
-        let cluster = &self.document.cluster;
-        let named = |name: &str, reference: &FlakeRef| {
-            let name = InputName(name.to_owned());
-            (name, reference.clone())
-        };
-        let cluster: Vec<(InputName, FlakeRef)> =
-            [Some(named(InputName::NIXPKGS, &cluster.nixpkgs))]
-                .into_iter()
-                .chain([cluster
-                    .nix_darwin
-                    .as_ref()
-                    .map(|reference| named(InputName::NIX_DARWIN, reference))])
-                .chain([Some(named(InputName::BELMONT, belmont))])
-                .flatten()
-                .collect();
-        let manifest = Path::new(CLUSTERS).join(self.name.as_str()).join(MANIFEST);
-        let manifest = manifest.to_string_lossy().into_owned();
-        let mut declared: BTreeMap<InputName, (FlakeRef, String)> = cluster
-            .iter()
-            .map(|(name, reference)| (name.clone(), (reference.clone(), manifest.clone())))
+    let named = |name: &str, reference: &FlakeRef| (InputName(name.to_owned()), reference.clone());
+    let cluster: Vec<(InputName, FlakeRef)> =
+        [Some(named(InputName::NIXPKGS, declaration.nixpkgs()))]
+            .into_iter()
+            .chain([declaration
+                .nix_darwin()
+                .map(|reference| named(InputName::NIX_DARWIN, reference))])
+            .chain([Some(named(InputName::BELMONT, belmont))])
+            .flatten()
             .collect();
-        let mut fragments = BTreeMap::new();
-        for (module, stated) in stated {
-            for (name, reference) in stated {
-                let name: InputName = name
-                    .parse()
-                    .map_err(|error| Error::declared(format!("infra's `{module}`: {error}")))?;
-                let reference = FlakeRef::from(reference);
-                if let Some((held, other)) = declared.get(&name) {
-                    if *held != reference {
-                        return Err(Error::declared(format!(
-                            "expected one reference for the input `{name}`, found `{held}` in \
-                             `{other}` and `{reference}` in `{module}`"
-                        )));
-                    }
-                    continue;
+    let manifest = format!("{CLUSTERS}/{}/{MANIFEST}", declaration.name());
+    let mut declared: BTreeMap<InputName, (FlakeRef, String)> = cluster
+        .iter()
+        .map(|(name, reference)| (name.clone(), (reference.clone(), manifest.clone())))
+        .collect();
+    let mut fragments = BTreeMap::new();
+    for (module, stated) in stated {
+        for (name, reference) in stated {
+            let name: InputName = name
+                .parse()
+                .map_err(|error| Error::Inputs(format!("infra's `{module}`: {error}")))?;
+            let reference = FlakeRef::from(reference);
+            if let Some((held, other)) = declared.get(&name) {
+                if *held != reference {
+                    return Err(Error::Inputs(format!(
+                        "expected one reference for the input `{name}`, found `{held}` in \
+                         `{other}` and `{reference}` in `{module}`"
+                    )));
                 }
-                declared.insert(name.clone(), (reference.clone(), module.clone()));
-                fragments.insert(name, reference);
+                continue;
             }
+            declared.insert(name.clone(), (reference.clone(), module.clone()));
+            fragments.insert(name, reference);
         }
-        let text = Flake::new(cluster, fragments).to_string();
-
-        let path = self.dir.join(FLAKE);
-        let written = match fs_err::read_to_string(&path) {
-            Ok(written) => Some(written),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-            Err(error) => return Err(error.into()),
-        };
-        if written.as_deref() != Some(text.as_str()) {
-            fs_err::write(&path, &text)?;
-        }
-        let reference = path_reference(&self.dir);
-        match update {
-            Update::Every => reference.update(std::iter::empty::<&str>()).await?,
-            Update::Named(names) if names.is_empty() => reference.lock().await?,
-            Update::Named(names) => reference.update(names).await?,
-        }
-        let lock = fs_err::read(self.dir.join(FLAKE_LOCK))?;
-        let relative = Path::new(CLUSTERS).join(self.name.as_str());
-        tree::write_within(
-            &mut self.directory,
-            &relative.join(FLAKE),
-            text.into_bytes(),
-        );
-        tree::write_within(&mut self.directory, &relative.join(FLAKE_LOCK), lock);
-        Ok(())
     }
+    let text = Flake::new(cluster, fragments).to_string();
+
+    let path = dir.join(FLAKE);
+    let written = match fs_err::read_to_string(&path) {
+        Ok(written) => Some(written),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(error) => return Err(error.into()),
+    };
+    if written.as_deref() != Some(text.as_str()) {
+        fs_err::write(&path, &text)?;
+    }
+    let reference = path_reference(&dir);
+    match update {
+        Update::Every => reference.update(std::iter::empty::<&str>()).await?,
+        Update::Named(names) if names.is_empty() => reference.lock().await?,
+        Update::Named(names) => reference.update(names).await?,
+    }
+    let regular = |contents: Vec<u8>| FileSystemObject::Regular {
+        executable: false,
+        contents,
+    };
+    Ok(FileSystemObject::Directory(BTreeMap::from([
+        (OsString::from(FLAKE), regular(text.into_bytes())),
+        (
+            OsString::from(FLAKE_LOCK),
+            regular(fs_err::read(dir.join(FLAKE_LOCK))?),
+        ),
+    ])))
 }
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+
     use super::*;
+    use crate::cluster::tests::{copy, fixture, known_root};
+
+    // A fragment states its inputs beside its modules, and the cluster's flake.nix holds them with
+    // `[cluster]`'s, each following the cluster's inputs; nix locks it into flake.lock beside
+    // cluster.toml, and the flake's directory holds both. Dropping the bundle drops its input, and
+    // one name stated with two references is refused, naming both files.
+    #[tokio::test]
+    #[ignore = "needs nix to read the fragments and lock the flake"]
+    async fn flake_holds_the_inputs_the_fragments_state() {
+        let belmont = FlakeRef::from(String::from("github:012-dev/belmont"));
+        let infra = tempfile::tempdir().expect("a directory");
+        copy(&fixture(), infra.path());
+        let cluster = infra.path().join("clusters/dev");
+        let open = || Declaration::open(&cluster, &known_root()).expect("the fixture");
+        let declaration = open();
+        assert_eq!(declaration.belmont(), &belmont);
+        let locked = lock(&declaration, infra.path(), &belmont, &Update::default())
+            .await
+            .expect("the flake");
+        let flake = fs::read_to_string(cluster.join(FLAKE)).expect("flake.nix");
+        assert!(
+            flake.contains("url = \"github:something-in-reality/alt\";"),
+            "{flake}"
+        );
+        assert!(
+            flake.contains("inputs.\"nixpkgs\".follows = \"nixpkgs\";"),
+            "{flake}"
+        );
+        let FileSystemObject::Directory(entries) = locked else {
+            panic!("a directory");
+        };
+        let names: Vec<_> = entries.keys().collect();
+        assert_eq!(names, [FLAKE_LOCK, FLAKE]);
+
+        let manifest = cluster.join(MANIFEST);
+        let text = fs::read_to_string(&manifest).expect("cluster.toml");
+        let text = text.replacen(
+            "modules = [\"apps\", \"shell\"]",
+            "modules = [\"shell\"]",
+            1,
+        );
+        fs::write(&manifest, text).expect("cluster.toml");
+        lock(&open(), infra.path(), &belmont, &Update::default())
+            .await
+            .expect("the flake");
+        let flake = fs::read_to_string(cluster.join(FLAKE)).expect("flake.nix");
+        assert!(!flake.contains("alt"), "{flake}");
+
+        let infra = tempfile::tempdir().expect("a directory");
+        copy(&fixture(), infra.path());
+        fs::write(
+            infra.path().join("modules/shell/alt.nix"),
+            "{ inputs.alt = \"github:example/alt\"; }\n",
+        )
+        .expect("a fragment");
+        let declaration = Declaration::open(infra.path().join("clusters/dev"), &known_root())
+            .expect("the fixture");
+        let refusal = lock(&declaration, infra.path(), &belmont, &Update::default())
+            .await
+            .expect_err("one input of two references");
+        assert_eq!(
+            refusal.to_string(),
+            "expected one reference for the input `alt`, found `github:something-in-reality/alt` \
+             in `modules/apps/alt` and `github:example/alt` in `modules/shell/alt.nix`"
+        );
+    }
 
     fn input(name: &str, reference: &str) -> (InputName, FlakeRef) {
         (
@@ -389,7 +445,7 @@ mod tests {
         }
         for text in ["", "2nixpkgs", "-a", "a.b", "a b"] {
             let refusal = text.parse::<InputName>().expect_err(text);
-            assert!(matches!(refusal, Error::Value { .. }), "{refusal}");
+            assert!(matches!(refusal, Error::InputName(_)), "{refusal}");
         }
     }
 }

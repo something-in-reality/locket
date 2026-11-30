@@ -8,7 +8,7 @@ use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 
 use identity::{Name, Root, Seed, UserName};
-use lock::{Class, Declaration, Error, Manifest, Secret, Update};
+use lock::{Class, Declaration, Error, Secret};
 use nix::FileSystemObject;
 use protocol::Role;
 use protocol::process::{Content, RekeyedSecret};
@@ -111,7 +111,7 @@ fn fixture_copy() -> tempfile::TempDir {
 
 /// Opens the cluster of the infra directory `dir` under the known-answer root.
 fn open(dir: &Path) -> lock::Result<Declaration> {
-    Manifest::open(dir.join("clusters/dev"))?.lock(&known_root())
+    Declaration::open(dir.join("clusters/dev"), &known_root())
 }
 
 // The committed secrets and lock are what authoring writes from the tree under the known-answer
@@ -171,78 +171,6 @@ fn locking_again_writes_nothing_new() {
     assert!(!rekeyed(&declaration).is_empty());
 }
 
-// A fragment states its inputs beside its modules, and the cluster's flake.nix holds them with
-// `[cluster]`'s, each following the cluster's inputs; nix locks it into flake.lock beside
-// cluster.toml, and both reach the directory the declaration is evaluated from. Dropping the
-// bundle drops its input, and one name stated with two references is refused, naming both files.
-#[tokio::test]
-#[ignore = "needs nix to read the fragments and lock the flake"]
-async fn flake_holds_the_inputs_the_fragments_state() {
-    let belmont = nix::FlakeRef::from(String::from("github:012-dev/belmont"));
-    let dir = fixture_copy();
-    let cluster = dir.path().join("clusters/dev");
-    let mut manifest = Manifest::open(&cluster).expect("the fixture");
-    assert_eq!(manifest.belmont(), &belmont);
-    manifest
-        .flake(&belmont, &Update::default())
-        .await
-        .expect("the flake");
-    let flake = fs::read_to_string(cluster.join("flake.nix")).expect("flake.nix");
-    assert!(
-        flake.contains("url = \"github:something-in-reality/alt\";"),
-        "{flake}"
-    );
-    assert!(
-        flake.contains("inputs.\"nixpkgs\".follows = \"nixpkgs\";"),
-        "{flake}"
-    );
-    assert!(cluster.join("flake.lock").is_file());
-    let declaration = manifest.lock(&known_root()).expect("the declaration");
-    let FileSystemObject::Directory(entries) = declaration.directory() else {
-        panic!("a directory");
-    };
-    let FileSystemObject::Directory(clusters) = &entries[std::ffi::OsStr::new("clusters")] else {
-        panic!("clusters/");
-    };
-    let FileSystemObject::Directory(dev) = &clusters[std::ffi::OsStr::new("dev")] else {
-        panic!("clusters/dev/");
-    };
-    assert!(dev.contains_key(std::ffi::OsStr::new("flake.nix")));
-    assert!(dev.contains_key(std::ffi::OsStr::new("flake.lock")));
-
-    rewrite(dir.path(), MANIFEST, |text| {
-        text.replacen(
-            "modules = [\"apps\", \"shell\"]",
-            "modules = [\"shell\"]",
-            1,
-        )
-    });
-    Manifest::open(&cluster)
-        .expect("the fixture")
-        .flake(&belmont, &Update::default())
-        .await
-        .expect("the flake");
-    let flake = fs::read_to_string(cluster.join("flake.nix")).expect("flake.nix");
-    assert!(!flake.contains("alt"), "{flake}");
-
-    let dir = fixture_copy();
-    fs::write(
-        dir.path().join("modules/shell/alt.nix"),
-        "{ inputs.alt = \"github:example/alt\"; }\n",
-    )
-    .expect("a fragment");
-    let refusal = Manifest::open(dir.path().join("clusters/dev"))
-        .expect("the fixture")
-        .flake(&belmont, &Update::default())
-        .await
-        .expect_err("one input of two references");
-    assert_eq!(
-        refusal.to_string(),
-        "expected one reference for the input `alt`, found `github:something-in-reality/alt` in \
-         `modules/apps/alt` and `github:example/alt` in `modules/shell/alt.nix`"
-    );
-}
-
 // A declaration is a function of the cluster's files: one cluster read from two places is one
 // declaration, every host resolved alike.
 #[test]
@@ -257,6 +185,8 @@ fn declaration_holds_no_path_of_the_reader() {
 
 const LOCKFILE: &str = "clusters/dev/cluster.lock";
 const MANIFEST: &str = "clusters/dev/cluster.toml";
+const OBJECT: &str = r#"object  = ["dev-3", "local-server"]"#;
+const BUILDER: &str = r#"builder = ["dev-3", "local-server"]"#;
 
 /// Rewrites one file of a copy.
 fn rewrite(dir: &Path, relative: &str, change: impl FnOnce(String) -> String) {
@@ -482,7 +412,7 @@ fn rekeyed_secret_opens_at_its_host_and_associated_data_alone() {
     }
 }
 
-// Each host holds its roles, its builder and its users; a plain file is its store copy, and a
+// Each host holds its roles and its users; a plain file is its store copy, and a
 // sealed file is the secret rekeyed for its host.
 #[test]
 fn hosts_resolve_their_roles_users_and_files() {
@@ -497,11 +427,6 @@ fn hosts_resolve_their_roles_users_and_files() {
     assert_eq!(held(server), [Role::Object, Role::Builder]);
     assert_eq!(held(dev), [Role::Log, Role::Object, Role::Builder]);
     assert!(held(plain).is_empty());
-    for host in [server, dev] {
-        assert_eq!(declaration.builder(host), Some(host));
-        assert_eq!(host.emulated_systems(), &BTreeSet::new());
-    }
-    assert_eq!(declaration.builder(plain), Some(dev));
     let guest = dev.guest().expect("a guest");
     assert_eq!(
         (guest.hypervisor(), guest.memory(), guest.disk()),
@@ -899,42 +824,6 @@ fn relay_is_pinned_by_the_first_resolution() {
     }
 }
 
-/// Returns whether `host` boots its own image in a copy of the fixture whose `cluster.toml` has
-/// `from` replaced by `to`, locked afresh.
-fn own_image(host: &str, from: &str, to: &str) -> bool {
-    let dir = fixture_copy();
-    fs::remove_file(dir.path().join(LOCKFILE)).expect("cluster.lock");
-    rewrite(dir.path(), MANIFEST, |text| {
-        assert!(text.contains(from), "cluster.toml states `{from}`");
-        text.replacen(from, to, 1)
-    });
-    let declaration = open(dir.path()).expect("the edited fixture");
-    declaration.boots_own_image(declaration.host(&name(host)).expect("the host"))
-}
-
-const OBJECT: &str = r#"object  = ["dev-3", "local-server"]"#;
-const BUILDER: &str = r#"builder = ["dev-3", "local-server"]"#;
-
-// The log's host, an object host and a builder of its own system boot their own images; a host
-// built by another builder boots the base image.
-#[test]
-fn new_machine_boots_its_own_image_when_no_host_could_build_or_serve_it() {
-    for (host, own) in [("local-server", true), ("dev-3", true), ("dev-5", false)] {
-        assert_eq!(own_image(host, OBJECT, OBJECT), own, "{host}");
-    }
-}
-
-// Each condition alone gives the plain host its own image.
-#[test]
-fn each_condition_alone_boots_the_host_its_own_image() {
-    let log = (r#"log     = "dev-3""#, r#"log     = "dev-5""#);
-    let object = (OBJECT, r#"object  = ["dev-3", "local-server", "dev-5"]"#);
-    let builder = (BUILDER, r#"builder = ["dev-5", "dev-3", "local-server"]"#);
-    for (from, to) in [log, object, builder] {
-        assert!(own_image("dev-5", from, to), "{to}");
-    }
-}
-
 /// The fixture's cluster with a host `cloud` on a Compute Engine instance named `cloud.012.dev`,
 /// and the two accounts it needs, the Google project `dev` and the Cloudflare zone `012.dev`,
 /// with Google's token sealed under the known-answer root.
@@ -1038,4 +927,46 @@ fn providers_are_read_from_the_clusters_directory() {
             chain(&refusal)
         );
     }
+}
+
+// Each account's client opens with its provider's token, sealed under the root at its path; an
+// account whose provider's token is missing holds why, naming the token to seal.
+#[tokio::test(flavor = "multi_thread")]
+async fn accounts_open_with_their_providers_token() {
+    let dir = fixture_copy();
+    with_providers(dir.path());
+    let declaration = open(dir.path()).expect("the declaration");
+    #[expect(clippy::disallowed_methods, reason = "the test opens the accounts")]
+    let accounts = declaration.accounts(&known_root());
+    let unopened: Vec<_> = accounts.unopened().collect();
+    let why = |provider| {
+        unopened
+            .iter()
+            .find(|(unopened, ..)| *unopened == provider)
+            .map(|(.., why)| *why)
+    };
+    let path = "clusters/dev/providers/cloudflare/token.secret";
+    let missing =
+        format!("expected the secret {path}, found none; seal it with `belmont secret {path}`");
+    assert_eq!(why(provision::Provider::Cloudflare), Some(missing.as_str()));
+    let google = why(provision::Provider::Google);
+    assert!(
+        google.is_none_or(|why| why.starts_with("reading the google token: ")),
+        "{google:?}"
+    );
+
+    let refusal = refused("a token of no provider's", |dir| {
+        with_providers(dir);
+        let token: Secret = "clusters/dev/providers/aws/token.secret"
+            .parse()
+            .expect("a token's path");
+        token
+            .write(&known_root(), dir, b"{}")
+            .expect("the sealed token");
+    });
+    assert_eq!(
+        chain(&refusal),
+        "expected each directory of clusters/dev/providers/ to name a provider belmont \
+         provisions, found `aws`"
+    );
 }

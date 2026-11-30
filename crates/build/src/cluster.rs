@@ -1,17 +1,18 @@
-//! [`Cluster`]: an opened declaration's infra directory in the store, ready to evaluate
-//! each host's system and image with the inputs the cluster's flake locks.
+//! [`Cluster`]: an opened declaration's infra directory and its locked flake in the store, ready
+//! to evaluate each host's system and image with the inputs the flake locks.
 
 use std::fmt::Display;
+use std::path::Path;
 
-use lock::{CLUSTERS, Declaration, Host};
+use lock::{Declaration, Host};
 use nix::{Daemon, Derivation, Expression, FlakeRef, Output, Platform, System, Tree};
 
 use crate::configuration::Configuration;
 use crate::error::Result;
+use crate::flake::{self, Update};
 use crate::image::Image;
 
-/// The expression every evaluation runs: the cluster's flake, read from infra's tree, gives its
-/// locked inputs, and its belmont composes the host's configuration over infra's tree with them
+/// The expression every evaluation runs: the cluster's flake gives its locked inputs, and its belmont composes the host's configuration over infra's tree with them
 /// into a system of the host's class, NixOS or darwin.
 const COMPOSE: &str = "{ infra, cluster, host }:
   let flake = builtins.getFlake cluster; in
@@ -23,9 +24,9 @@ const TOPLEVEL: &str = "config.system.build.toplevel";
 /// The attribute of a composed system its disk image is.
 const IMAGE: &str = "config.system.build.image";
 
-/// A cluster ready to evaluate: the [`Declaration`] it borrows, and the infra directory it was read
-/// from as a tree in the store, pinned by its NAR hash, which holds the cluster's `flake.nix` and
-/// `flake.lock` as [`lock::Manifest::flake`] left them.
+/// A cluster ready to evaluate: the [`Declaration`] it borrows, the infra directory it was read
+/// from as a tree in the store, and the cluster's `flake.nix` and `flake.lock` as a tree of their
+/// own, each pinned by its NAR hash.
 ///
 /// Every output evaluates one constant expression: the cluster's belmont's `lib.compose` over a
 /// host's configuration, infra's tree and the cluster's locked inputs. Evaluation is pure and
@@ -38,12 +39,15 @@ const IMAGE: &str = "config.system.build.image";
 /// `belmont apply`: each host's system, evaluated to its derivation.
 ///
 /// ```no_run
-/// use build::Cluster;
-/// use nix::Daemon;
+/// use std::path::Path;
 ///
-/// # async fn evaluate(declaration: lock::Declaration) -> build::Result<()> {
+/// use build::{Cluster, Update};
+/// use nix::{Daemon, FlakeRef};
+///
+/// # async fn evaluate(declaration: lock::Declaration, belmont: FlakeRef) -> build::Result<()> {
 /// let mut daemon = Daemon::connect().await?;
-/// let cluster = Cluster::new(&mut daemon, &declaration).await?;
+/// let infra = Path::new("infra");
+/// let cluster = Cluster::new(&mut daemon, &declaration, infra, &belmont, &Update::default()).await?;
 /// for host in declaration.hosts() {
 ///     let derivation = cluster.system(host).await?;
 ///     println!("{} {}", host.name(), derivation.drv_path());
@@ -55,17 +59,34 @@ const IMAGE: &str = "config.system.build.image";
 pub struct Cluster<'a> {
     declaration: &'a Declaration,
     infra: Tree,
+    flake: Tree,
 }
 
 impl<'a> Cluster<'a> {
-    /// Adds the infra directory `declaration` was read with to the store through `daemon`.
+    /// Derives and locks the cluster's flake in the infra directory `infra`, which `declaration`
+    /// was read from, with `belmont` as its belmont and the inputs `update` names locked again,
+    /// and adds the infra directory `declaration` was read with and the flake to the store
+    /// through `daemon`.
     ///
     /// # Errors
     ///
-    /// [`Error::Nix`](crate::Error::Nix) when the daemon refuses the directory.
-    pub async fn new(daemon: &mut Daemon, declaration: &'a Declaration) -> Result<Self> {
-        let infra = Tree::add(daemon, declaration.directory()).await?;
-        Ok(Cluster { declaration, infra })
+    /// [`Error::Inputs`](crate::Error::Inputs) when the fragments state an input that breaks its
+    /// grammar or one name with two references, [`Error::Io`](crate::Error::Io) when a file of
+    /// the flake fails to read or write, and [`Error::Nix`](crate::Error::Nix) when nix fails to
+    /// read the fragments or lock the flake, or the daemon refuses a tree.
+    pub async fn new(
+        daemon: &mut Daemon,
+        declaration: &'a Declaration,
+        infra: &Path,
+        belmont: &FlakeRef,
+        update: &Update,
+    ) -> Result<Self> {
+        let flake = flake::lock(declaration, infra, belmont, update).await?;
+        Ok(Cluster {
+            declaration,
+            infra: Tree::add(daemon, declaration.directory()).await?,
+            flake: Tree::add(daemon, &flake).await?,
+        })
     }
 
     /// Returns the cluster's declaration.
@@ -107,25 +128,25 @@ impl<'a> Cluster<'a> {
     }
 
     /// Evaluates the image a new machine for `host` boots: its own image when
-    /// [`Declaration::boots_own_image`] says so, and otherwise the base image of its platform,
-    /// which [`Cluster::base_image`] evaluates.
+    /// [`boots_own_image`](crate::boots_own_image) says so, and otherwise the base image of its
+    /// platform, which [`Cluster::base_image`] evaluates.
     ///
     /// # Errors
     ///
     /// [`Error::Nix`](crate::Error::Nix) when the evaluation fails.
     pub async fn boot_image(&self, host: &Host) -> Result<Derivation<Image>> {
-        if self.declaration.boots_own_image(host) {
+        if crate::boots_own_image(self.declaration, host) {
             self.image(host).await
         } else {
             self.base_image(host.platform()).await
         }
     }
 
-    /// Returns the reference to the cluster's flake in infra's tree, whose inputs are the ones
-    /// every evaluation reads.
+    /// Returns the reference to the cluster's flake in the store, whose inputs are the ones every
+    /// evaluation reads.
     #[must_use]
     pub fn flake(&self) -> FlakeRef {
-        FlakeRef::from(&self.infra).dir(&format!("{CLUSTERS}/{}", self.declaration.name()))
+        FlakeRef::from(&self.flake)
     }
 
     /// Evaluates `attribute` of the system `configuration` composes.
@@ -148,12 +169,11 @@ pub(crate) mod tests {
     use std::path::{Path, PathBuf};
 
     use identity::{Root, Seed};
-    use lock::Manifest;
 
     use super::*;
 
     /// lock's fixture directory.
-    fn fixture() -> PathBuf {
+    pub(crate) fn fixture() -> PathBuf {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../lock/tests/fixture")
     }
 
@@ -166,11 +186,22 @@ pub(crate) mod tests {
         Seed::load(&path).expect("the known-answer root")
     }
 
+    /// Copies the directory `from` into `to`.
+    pub(crate) fn copy(from: &Path, to: &Path) {
+        for entry in fs::read_dir(from).expect("a directory") {
+            let entry = entry.expect("an entry");
+            let target = to.join(entry.file_name());
+            if entry.file_type().expect("a type").is_dir() {
+                fs::create_dir_all(&target).expect("a directory");
+                copy(&entry.path(), &target);
+            } else {
+                fs::copy(entry.path(), &target).expect("a copy");
+            }
+        }
+    }
+
     /// Opens lock's fixture under the known-answer root.
     pub(crate) fn fixture_declaration() -> Declaration {
-        Manifest::open(fixture().join("clusters/dev"))
-            .expect("the fixture")
-            .lock(&known_root())
-            .expect("the fixture")
+        Declaration::open(fixture().join("clusters/dev"), &known_root()).expect("the fixture")
     }
 }
