@@ -1038,16 +1038,11 @@ mod tests {
         )
     }
 
-    /// Returns the client of `ACCOUNT` less its settings and bot management, whose reads list the
-    /// zone's records alone.
+    /// Returns the client of the zone with an empty `default.toml`, whose reads list the zone's
+    /// records alone.
     fn records_client(server: &MockServer) -> Client {
-        let mut account: Account = toml::from_str(ACCOUNT).expect("an account");
-        for zone in account.zones.values_mut() {
-            zone.settings.clear();
-            zone.bot_management = None;
-        }
         Client::at(
-            &account,
+            &account("", &[WEB, MAIL]),
             SecretString::from(TOKEN),
             mark(),
             &format!("{}/", server.uri()),
