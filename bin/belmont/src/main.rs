@@ -42,8 +42,8 @@ use crate::settings::Settings;
        belmont apply [--update [<name>...]] [--dry-run] [--delete <resource>...] [--replace <host>...]
                                   plan, publish, make the provider changes, switch this Mac,
                                   and report each build and switch
-       belmont build <host>       enrol a host: a new machine's image, a guest's disk on its
-                                  hypervisor, or on a Mac a darwin host's system, activated
+       belmont build <host>       enrol a NixOS host: a new machine's image, or a guest's disk
+                                  on its hypervisor
        belmont exec [<user>@]<host> [-- <command>]
                                   ssh to a host, through iroh
        belmont read <topic> [--follow]
@@ -83,8 +83,7 @@ enum Command {
         #[arg(long, value_name = "host")]
         replace: Vec<Name>,
     },
-    /// enrol a host: a new machine's image, a guest's disk, or on a Mac a darwin host's system,
-    /// activated
+    /// enrol a NixOS host: a new machine's image, or a guest's disk on its hypervisor
     Build {
         /// The host the machine becomes
         #[arg(value_name = "host")]

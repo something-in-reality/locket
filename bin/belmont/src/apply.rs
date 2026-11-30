@@ -367,8 +367,8 @@ impl<'a> Context<'a> {
         };
         if mac.is_none() && cfg!(target_os = "macos") {
             eprintln!(
-                "this Mac is no darwin host of the cluster by its host name; `belmont build \
-                 <host>` makes it one"
+                "this Mac is no darwin host of the cluster by its host name, and `belmont apply` \
+                 asks for one only when the cluster declares one darwin host"
             );
         }
         let guests = mac

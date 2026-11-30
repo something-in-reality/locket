@@ -93,8 +93,8 @@ fn confirm(nodename: &str, host: &Name) -> Result<()> {
     if !terminal() {
         bail!(
             "this Mac's host name `{nodename}` names no declared host, and standard input is no \
-             terminal to ask whether it is host `{host}`; nothing was changed; `belmont build \
-             {host}` makes it that host"
+             terminal to ask whether it is host `{host}`; nothing was changed; run `belmont \
+             apply` at a terminal to answer"
         );
     }
     match ask(&format!(

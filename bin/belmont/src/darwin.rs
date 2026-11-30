@@ -1,18 +1,15 @@
-//! A darwin host on its Mac: [`Mac`], the one value `belmont build <host>` and `belmont apply`
-//! take to make the Mac the host.
+//! A darwin host on its Mac: [`Mac`], the value `belmont apply` takes to make the Mac the host.
 //!
 //! The Mac is the darwin host the first label of its host name names, which the host's system
-//! sets, or, while its name names none, the one darwin host declared ([`Mac::find`]); on any
-//! other machine there is none, and [`Mac::new`] refuses before anything is evaluated.
-//! `belmont build <host>` makes the Mac that host whatever its name ([`Mac::new`]), so the first
-//! activation needs no other step; from then on `belmont apply` on the Mac finds it by name.
-//! [`Mac::switch`] writes the host's secrets, each opened with the host's seed into its
-//! destination in its owner's home, mode 0600, as the user belmont runs as, who owns each of them,
-//! and removes each destination it wrote before that the declaration no longer names, as the
-//! user's manifest of written secrets lists them; then, when the system differs from the one the
-//! Mac runs, it builds the system with the local nix daemon and runs, through `sudo`, what
-//! `darwin-rebuild switch` runs: `nix-env --set` on the system profile, the command
-//! [`Profile::set_command`] returns, then the system's `activate`.
+//! sets, or, while its name names none, the one darwin host declared, which `belmont apply` asks
+//! for ([`Mac::find`]); on any other machine there is none. [`Mac::switch`] writes the host's
+//! secrets, each opened with the host's seed into its destination in its owner's home, mode 0600,
+//! as the user belmont runs as, who owns each of them, and removes each destination it wrote
+//! before that the declaration no longer names, as the user's manifest of written secrets lists
+//! them; then, when the system differs from the one the Mac runs, it builds the system with the
+//! local nix daemon and runs, through `sudo`, what `darwin-rebuild switch` runs: `nix-env --set`
+//! on the system profile, the command [`Profile::set_command`] returns, then the system's
+//! `activate`.
 
 use std::collections::BTreeSet;
 use std::ffi::OsStr;
@@ -53,7 +50,8 @@ pub(crate) struct Mac<'a> {
 impl<'a> Mac<'a> {
     /// Returns this Mac, whose host name is `nodename`, as the darwin host of `declaration` the
     /// first label of `nodename` names, in any case, or, when it names none, as the one darwin
-    /// host declared. `None` when the declaration holds neither, and on any machine but a Mac.
+    /// host declared, with the host's seed, which `root` derives. `None` when the declaration
+    /// holds neither, and on any machine but a Mac.
     pub(crate) fn find(
         declaration: &'a Declaration,
         root: &Seed<Root>,
@@ -63,36 +61,11 @@ impl<'a> Mac<'a> {
             return None;
         }
         let host = host_of(declaration, nodename)?;
-        Some(Mac::on(declaration, root, host))
-    }
-
-    /// Returns this Mac as the darwin host `host` of `declaration`, whatever its host name, with
-    /// the host's seed, which `root` derives.
-    ///
-    /// # Errors
-    ///
-    /// Any machine but a Mac, where a darwin host's system neither builds nor activates.
-    pub(crate) fn new(
-        declaration: &'a Declaration,
-        root: &Seed<Root>,
-        host: &'a lock::Host,
-    ) -> Result<Mac<'a>> {
-        if !cfg!(target_os = "macos") {
-            bail!(
-                "host `{}` is a darwin host, whose system builds and activates on its Mac",
-                host.name()
-            );
-        }
-        Ok(Mac::on(declaration, root, host))
-    }
-
-    /// Returns the Mac as `host`, its seed derived from `root`.
-    fn on(declaration: &'a Declaration, root: &Seed<Root>, host: &'a lock::Host) -> Mac<'a> {
-        Mac {
+        Some(Mac {
             declaration,
             host,
             seed: root.child(declaration.name()).child(host.name()),
-        }
+        })
     }
 
     /// Returns the host.
@@ -309,10 +282,7 @@ async fn activate(system: &System) -> Result<()> {
 
 /// Runs `program` with `args` as root through `sudo -H`, its standard streams this process's.
 async fn sudo<'a>(program: &OsStr, args: impl IntoIterator<Item = &'a OsStr>) -> Result<()> {
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "the darwin module alone runs sudo, which sets a Mac's profile and activates"
-    )]
+    #[expect(clippy::disallowed_methods, reason = "spawns `sudo`, which the darwin module owns")]
     let mut sudo = Command::new("sudo");
     sudo.arg("-H")
         .arg(program)
