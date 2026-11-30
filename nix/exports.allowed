@@ -13,6 +13,8 @@ identity::Seed::generate
 # doc example.
 lock::Declaration::id
 lock::directory
+# lock's integration test holds a guest to the hypervisor it declares.
+lock::Guest::hypervisor
 
 # nix's fixtures for other crates' tests, behind the `test-utils` feature, and the daemon of a
 # test store.

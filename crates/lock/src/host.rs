@@ -167,7 +167,8 @@ pub struct Guest {
 }
 
 impl Guest {
-    /// Returns the host the guest runs on.
+    /// Returns the host the guest runs on. Public for `tests/lock.rs`, which holds a guest to
+    /// the hypervisor it declares.
     #[must_use]
     pub fn hypervisor(&self) -> &Name {
         &self.hypervisor
