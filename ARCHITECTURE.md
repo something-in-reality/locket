@@ -407,8 +407,9 @@ users      = ["dyl"]
   terminal it refuses, naming `belmont build <host>`. A Mac whose name names its host is never
   asked, and from its first activation `belmont apply` on the Mac finds its host by name. On any other machine no darwin host is found, and `apply` changes no Mac:
   changing the Mac from a NixOS host is not built.
-- Both take one value, `darwin::Mac`, which holds the host, its seed and its system's
-  derivation, and its one path, `Mac::switch`. It first writes the host's secrets: each is the user's
+- Both take one value, `darwin::Mac`, which holds the host and its seed, and refuses on any
+  machine but a Mac before anything is evaluated; and its one path, `Mac::switch`, given the
+  host's system. It first writes the host's secrets: each is the user's
   `belmont` runs as, opened with the host's seed, which the root seed derives, and written
   through a temporary file beside its destination with mode 0600. A secret of another user is
   refused before any is written. The destinations written are listed, one per line, in the
