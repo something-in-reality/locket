@@ -114,21 +114,37 @@
           args
           // {
             cargoClippyExtraArgs = "--all-targets -- --deny warnings";
-            # clippy reads only the clippy.toml nearest a crate and merges none, so a crate's own
-            # file replaces the root's for that crate: it restates every rule of the root's.
-            preBuild = ''
+          }
+        );
+        # clippy reads only the clippy.toml nearest a crate and merges none, so a crate's own file
+        # replaces the root's for that crate: it restates every rule of the root's.
+        clippy-toml =
+          pkgs.runCommand "clippy-toml"
+            {
+              src = lib.fileset.toSource {
+                root = ../.;
+                fileset = lib.fileset.fileFilter (
+                  file:
+                  lib.elem file.name [
+                    "clippy.toml"
+                    ".clippy.toml"
+                  ]
+                ) ../.;
+              };
+            }
+            ''
+              cd "$src"
               rules=$(grep -o 'path = "[^"]*"' clippy.toml | sort)
-              find . -path ./target -prune -o \( -name clippy.toml -o -name .clippy.toml \) -print |
+              find . \( -name clippy.toml -o -name .clippy.toml \) -print |
                 while read -r file; do
                   missing=$(comm -23 <(echo "$rules") <(grep -o 'path = "[^"]*"' "$file" | sort))
                   if [ -n "$missing" ]; then
                     echo "expected $file to restate every rule of the workspace's clippy.toml, which it replaces for its crate; it lacks:" $missing >&2
                     exit 1
                   fi
-                done || exit 1
+                done
+              touch "$out"
             '';
-          }
-        );
         nextest = craneLib.cargoNextest (
           args
           // {
