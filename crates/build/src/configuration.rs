@@ -218,8 +218,7 @@ mod tests {
         );
     }
 
-    // Each host of lock's fixture cluster, of both classes, renders its committed configuration,
-    // and so does the base system.
+    // A guest's disk is `disk.raw` in its own directory.
     #[test]
     fn guests_disk_is_below_its_directory() {
         let dev: Name = "dev".parse().expect("a name");
@@ -229,6 +228,8 @@ mod tests {
         );
     }
 
+    // Each host of lock's fixture cluster, of both classes, renders its committed configuration,
+    // and so does the base system.
     #[test]
     fn configuration_is_the_known_answer() {
         let declaration = fixture_declaration();

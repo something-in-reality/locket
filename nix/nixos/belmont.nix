@@ -2,11 +2,11 @@
 #
 # Importing the module runs the process. Its options are read-only: `secrets` is the link the
 # process opens the host's secrets through, which it passes on the command line, and `process` is
-# compose's. The process's `--config` is the `process` table as TOML: the
-# users exec runs as, the managed files whose rekeyed secrets it opens, and the roles; a change to
-# anything else of the host leaves the unit unchanged, and a switch reloads the process, which
-# sends it SIGHUP. The process binds the host's one endpoint under the key its
-# credential's seed derives, from /boot/belmont, which systemd hands it as the credential `belmont`.
+# compose's. The process's `--config` is the `process` table as TOML: the users exec runs as, the
+# managed files whose rekeyed secrets it opens, and the roles; a change to anything else of the
+# host leaves the unit unchanged, and a switch reloads the process, which sends it SIGHUP. The
+# process binds the host's one endpoint under the key its credential's seed derives, from
+# /boot/belmont, which systemd hands it as the credential `belmont`.
 # It keeps its state in the unit's state directory, /var/lib/belmont, and opens the host's secrets
 # below `secrets`' directory, outside the unit's lifetime. The unit is of `Type=notify`: the process
 # notifies systemd once it serves. boot-complete.target requires belmont-boot-check.service, the

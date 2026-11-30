@@ -55,8 +55,8 @@ pub(crate) async fn run(settings: &Settings, host: &Name) -> Result<()> {
             .system(declared)
             .await
             .with_context(|| format!("evaluating the system of host `{host}`"))?;
-        let seed = root.child(declaration.name()).child(host);
-        let system = darwin::switch(declared, &seed, &derivation, &mut daemon).await?;
+        let system =
+            darwin::switch(&declaration, declared, &root, &derivation, &mut daemon).await?;
         println!("this Mac is host `{host}`, running {system}");
         return Ok(());
     };
