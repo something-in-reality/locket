@@ -625,8 +625,8 @@ impl Client {
         Client::at(login, token, API)
     }
 
-    /// Returns the client of the owner `login` against the API at `api`. Requests are not retried: an
-    /// unanswered request is the pass's to record, and not the client's to repeat.
+    /// Returns the client of the owner `login` against the API at `api`. Requests are not
+    /// retried: an unanswered request is the pass's to record, and not the client's to repeat.
     pub(crate) fn at(login: &str, token: SecretString, api: &str) -> Client {
         let crab = Octocrab::builder()
             .base_uri(api)
@@ -1089,15 +1089,14 @@ mod tests {
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
     use super::{Client, Edit, INTERNAL, Kind, Owner, RepositoryTable, key_tokens};
-    use crate::http::Call;
-
-    /// An owner's login and its declaration.
-    type Account = (String, Owner);
-    use crate::http::Failure;
+    use crate::http::{Call, Failure};
     use crate::plan::{Fields, Listed};
     use crate::provider::Provider as _;
     use crate::provider::testing::context;
     use crate::record::Kind as ResourceKind;
+
+    /// An owner's login and its declaration.
+    type Account = (String, Owner);
 
     const TOKEN: &str = "ghp_token_that_names_nobody";
 

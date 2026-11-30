@@ -120,8 +120,8 @@ pub enum Kind {
 }
 
 impl Kind {
-    /// Returns whether `held`, the value of a field Compute Engine holds, agrees with `declared`: they
-    /// are equal.
+    /// Returns whether `held`, the value of a field Compute Engine holds, agrees with
+    /// `declared`: they are equal.
     pub(crate) fn agrees(&self, _: &str, held: Option<&Json>, declared: &Json) -> bool {
         held == Some(declared)
     }
