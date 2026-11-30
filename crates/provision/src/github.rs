@@ -41,7 +41,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value as Json, json};
 
 use crate::http::{Call, Failure};
-use crate::kind::{Effects, Exists, Info, Removal, Step};
+use crate::kind::{self, Effects, Exists, Info, Removal, Step};
 use crate::plan::{Fields, Listed};
 use crate::provider::{Context, Done, Provider};
 use crate::record::Kind as ResourceKind;
@@ -133,11 +133,11 @@ pub enum Kind {
     },
 }
 
-impl Kind {
+impl kind::Kind for Kind {
     /// Returns whether `held`, the value of `field` GitHub holds, agrees with `declared`: a
     /// deploy key by its type and base64, an organization's internal-repositories flag that its
     /// plan does not hold, and any other value by equality.
-    pub(crate) fn agrees(&self, field: &str, held: Option<&Json>, declared: &Json) -> bool {
+    fn agrees(&self, field: &str, held: Option<&Json>, declared: &Json) -> bool {
         match (self, held) {
             (Kind::DeployKey { .. }, Some(Json::String(held))) if field == "key" => {
                 match declared.as_str().and_then(key_tokens) {
@@ -153,7 +153,7 @@ impl Kind {
     /// Returns what the plan and the pass know of the kind. An organization exists with its
     /// owner; a repository is archived, never deleted; GitHub changes none of a deploy key's
     /// fields.
-    pub(crate) fn info(&self) -> &'static Info {
+    fn info(&self) -> &'static Info {
         const ORGANIZATION: Info = Info {
             exists: Exists::WithParent,
             ..Info::new(Step::Organization)
@@ -1083,6 +1083,7 @@ impl Provider for Client {
 
 #[cfg(test)]
 mod tests {
+    use crate::kind::Kind as _;
     use secrecy::SecretString;
     use serde_json::{Value as Json, json};
     use wiremock::matchers::{any, body_json, header, method, path, query_param};

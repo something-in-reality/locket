@@ -9,7 +9,7 @@ use log::{Offset, Payload, Record};
 use serde::{Deserialize, Serialize};
 use serde_json::Value as Json;
 
-use crate::kind::{Exists, Info, Removal, Step};
+use crate::kind::{Exists, Info, Kind as _, Removal, Step};
 use crate::{cloudflare, github, google, resend};
 
 /// One change at a provider. A `belmont` process the cluster's key signed appends it before it

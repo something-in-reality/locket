@@ -1,8 +1,11 @@
-//! [`Info`]: what the plan and the pass know of a kind, stated once beside the kind, and
-//! [`Step`], the pass's order of the kinds.
+//! [`Kind`]: what the plan and the pass know of a provider's kind, stated once beside it:
+//! its [`Info`], how it names a listed object, and how a held value agrees with a declared one;
+//! and [`Step`], the pass's order of the kinds.
 
 use std::cmp::Reverse;
 use std::fmt;
+
+use serde_json::Value as Json;
 
 /// A kind of each provider, in the order the pass creates them; it deletes them in the reverse
 /// order.
@@ -136,5 +139,23 @@ impl Info {
     /// Returns whether a change of `field` needs a new object.
     pub(crate) fn replaces(&self, field: &str) -> bool {
         self.replaced_by.contains(&field)
+    }
+}
+
+/// A provider's kind of resource.
+pub(crate) trait Kind: PartialEq {
+    /// Returns what the plan and the pass know of the kind.
+    fn info(&self) -> &'static Info;
+
+    /// Returns whether `self`, a declared or owned kind, names `listed`, a kind the provider
+    /// lists: they are equal.
+    fn names(&self, listed: &Self) -> bool {
+        self == listed
+    }
+
+    /// Returns whether `held`, the value of `field` the provider holds, agrees with `declared`:
+    /// they are equal.
+    fn agrees(&self, _field: &str, held: Option<&Json>, declared: &Json) -> bool {
+        held == Some(declared)
     }
 }

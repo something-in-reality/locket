@@ -45,7 +45,7 @@ use tokio::time::Instant;
 
 use crate::Mark;
 use crate::http::{Call, Failure};
-use crate::kind::{Effects, Exists, Info, Removal, Step};
+use crate::kind::{self, Effects, Exists, Info, Removal, Step};
 use crate::plan::{Fields, Listed, Value};
 use crate::provider::{self, Context, Done, Made, Provider};
 use crate::record::Kind as ResourceKind;
@@ -119,17 +119,11 @@ pub enum Kind {
     },
 }
 
-impl Kind {
-    /// Returns whether `held`, the value of a field Compute Engine holds, agrees with
-    /// `declared`: they are equal.
-    pub(crate) fn agrees(&self, _: &str, held: Option<&Json>, declared: &Json) -> bool {
-        held == Some(declared)
-    }
-
+impl kind::Kind for Kind {
     /// Returns what the plan and the pass know of the kind. An address is released, and kept
     /// while a record that may point at it can only be orphaned; an instance is deleted with its
     /// disk before its successor is created, and replaced for a new zone.
-    pub(crate) fn info(&self) -> &'static Info {
+    fn info(&self) -> &'static Info {
         const ADDRESS_INFO: Info = Info {
             pointed_at_by: &[Step::DnsRecord],
             effects: Effects {
@@ -1882,6 +1876,7 @@ pub(crate) mod testing {
 
 #[cfg(test)]
 mod tests {
+    use crate::kind::Kind as _;
     use google_cloud_gax::error::rpc::Status;
     use serde_json::json;
     use wiremock::matchers::{body_partial_json, method, path, path_regex, query_param};

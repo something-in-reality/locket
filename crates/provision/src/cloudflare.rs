@@ -47,7 +47,7 @@ use serde_json::{Value as Json, json};
 
 use crate::Mark;
 use crate::http::{self, Call, Failure};
-use crate::kind::{Exists, Info, Step};
+use crate::kind::{self, Exists, Info, Step};
 use crate::plan::{Fields, Listed};
 use crate::provider::{Context, Done, Provider};
 use crate::record::Kind as ResourceKind;
@@ -98,10 +98,10 @@ pub enum Kind {
     BotManagement,
 }
 
-impl Kind {
+impl kind::Kind for Kind {
     /// Returns what the plan and the pass know of the kind. A setting and bot management exist
     /// with their zone.
-    pub(crate) fn info(&self) -> &'static Info {
+    fn info(&self) -> &'static Info {
         const DNS_RECORD: Info = Info::new(Step::DnsRecord);
         const SETTING: Info = Info {
             exists: Exists::WithParent,
@@ -120,7 +120,7 @@ impl Kind {
 
     /// Returns whether `self` names `listed`: they are equal, or both are records of one type
     /// and name whose contents are the same, or whose declared key leaves out the content.
-    pub(crate) fn names(&self, listed: &Kind) -> bool {
+    fn names(&self, listed: &Kind) -> bool {
         match (self, listed) {
             (
                 Kind::DnsRecord {
@@ -145,7 +145,7 @@ impl Kind {
     /// Returns whether `held`, the value of `field` the zone holds, agrees with `declared`: a
     /// record's content as [`same_content`] compares it, a bot management field the zone's plan
     /// does not hold, and any other value as [`agrees`] compares it.
-    pub(crate) fn agrees(&self, field: &str, held: Option<&Json>, declared: &Json) -> bool {
+    fn agrees(&self, field: &str, held: Option<&Json>, declared: &Json) -> bool {
         match (self, held) {
             (Kind::DnsRecord { r#type, .. }, Some(Json::String(held))) if field == CONTENT => {
                 declared
@@ -903,6 +903,7 @@ impl Provider for Client {
 
 #[cfg(test)]
 mod tests {
+    use crate::kind::Kind as _;
     use secrecy::SecretString;
     use serde_json::{Value as Json, json};
     use wiremock::matchers::{body_json, header, method, path, query_param};

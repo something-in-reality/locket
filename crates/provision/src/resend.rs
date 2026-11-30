@@ -31,7 +31,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value as Json;
 
 use crate::http::{self, Call, Failure};
-use crate::kind::{Effects, Info, Step};
+use crate::kind::{self, Effects, Info, Step};
 use crate::plan::{Fields, Listed};
 use crate::provider::{Context, Done, Provider};
 use crate::record::Kind as ResourceKind;
@@ -67,16 +67,10 @@ pub enum Kind {
     Domain,
 }
 
-impl Kind {
-    /// Returns whether `held`, the value of a field Resend holds, agrees with `declared`: they
-    /// are equal.
-    pub(crate) fn agrees(&self, _: &str, held: Option<&Json>, declared: &Json) -> bool {
-        held == Some(declared)
-    }
-
+impl kind::Kind for Kind {
     /// Returns what the plan and the pass know of the kind: a domain's region needs a new domain,
     /// and its update asks Resend to verify it.
-    pub(crate) fn info(&self) -> &'static Info {
+    fn info(&self) -> &'static Info {
         const DOMAIN: Info = Info {
             replaced_by: &[REGION],
             effects: Effects {
@@ -438,6 +432,7 @@ impl Provider for Client {
 
 #[cfg(test)]
 mod tests {
+    use crate::kind::Kind as _;
     use secrecy::SecretString;
     use serde_json::{Value as Json, json};
     use wiremock::matchers::{body_partial_json, header, method, path};
