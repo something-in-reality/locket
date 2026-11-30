@@ -686,8 +686,8 @@ async fn githubs_client_deletes_no_repository() {
     );
 }
 
-// An account reads its own domain alone: owned and held as declared, it is unchanged, and
-// another domain the token reaches is neither read nor planned.
+// An account reads its own domain from one list: owned and held as declared, it is unchanged,
+// and another domain the token reaches is not planned.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_account_reads_its_own_domain_alone() {
     let server = MockServer::start().await;
@@ -702,15 +702,6 @@ async fn an_account_reads_its_own_domain_alone() {
                 { "id": "d-3", "name": "other.dev", "status": "verified", "region": "us-east-1",
                   "created_at": "2026-01-01T00:00:00.000Z" },
             ],
-        })))
-        .expect(1)
-        .mount(&server)
-        .await;
-    Mock::given(method("GET"))
-        .and(path("/resend/domains/d-1"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-            "object": "domain", "id": "d-1", "name": "012.dev", "status": "verified",
-            "region": "us-east-1", "records": [],
         })))
         .expect(1)
         .mount(&server)
@@ -778,15 +769,6 @@ async fn domains_are_adopted_created_and_verified() {
             }],
         })))
         .expect(2)
-        .mount(&server)
-        .await;
-    Mock::given(method("GET"))
-        .and(path("/resend/domains/d-1"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-            "object": "domain", "id": "d-1", "name": "012.dev", "status": "pending",
-            "region": "us-east-1", "records": [],
-        })))
-        .expect(1)
         .mount(&server)
         .await;
     Mock::given(method("DELETE"))
@@ -868,20 +850,6 @@ async fn domains_are_adopted_created_and_verified() {
         .expect(2)
         .mount(&verifying)
         .await;
-    for (id, name, status, region) in [
-        ("d-2", "012.dev", "not_started", "ap-northeast-1"),
-        ("d-3", "mail.012.dev", "verified", "us-east-1"),
-    ] {
-        Mock::given(method("GET"))
-            .and(path(format!("/resend/domains/{id}")))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "object": "domain", "id": id, "name": name, "status": status,
-                "region": region, "records": [],
-            })))
-            .expect(1)
-            .mount(&verifying)
-            .await;
-    }
     Mock::given(method("POST"))
         .and(path("/resend/domains/d-2/verify"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({
