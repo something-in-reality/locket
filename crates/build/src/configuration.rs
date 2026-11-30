@@ -209,7 +209,7 @@ mod tests {
     use crate::flake::tests::{copy, fixture_declaration, known_root};
 
     /// The renderings of lock's fixture cluster.
-    fn here() -> PathBuf {
+    fn renderings() -> PathBuf {
         [env!("CARGO_MANIFEST_DIR"), "tests", "configuration"]
             .iter()
             .collect()
@@ -269,11 +269,11 @@ mod tests {
         for host in declaration.hosts() {
             let configuration =
                 Configuration::host(&declaration, host, recorded(&declaration, host));
-            known(&here(), host.name().as_str(), &configuration);
+            known(&renderings(), host.name().as_str(), &configuration);
         }
         let release = StateVersion::Release("26.11".to_owned());
         known(
-            &here(),
+            &renderings(),
             "base",
             &Configuration::base(Platform::Aarch64Linux, release),
         );
