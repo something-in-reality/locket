@@ -63,7 +63,7 @@ pub enum Failure {
 impl Failure {
     /// Returns the failure's message.
     #[must_use]
-    pub(crate) fn message(&self) -> &str {
+    pub fn message(&self) -> &str {
         match self {
             Failure::Refused(message) | Failure::Unknown(message) => message,
         }
