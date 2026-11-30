@@ -97,12 +97,14 @@ pub(crate) async fn switch(
     daemon: &mut Daemon,
 ) -> Result<System> {
     let seed = root.child(declaration.name()).child(host.name());
-    let home = std::env::home_dir().context("expected the user's home, found none")?;
-    let manifest = home
+    let user = uzers::get_user_by_uid(uzers::get_current_uid())
+        .context("expected this process's user, found none")?;
+    let manifest = user
+        .home_dir()
         .join(STATE)
         .join(declaration.name().as_str())
         .join(MANIFEST);
-    secrets(host.files(), &seed, &manifest)?;
+    secrets(host.files(), &seed, &user, &manifest)?;
     let system = System::from(derivation);
     if running().as_ref() == Some(&system) {
         return Ok(system);
@@ -116,16 +118,15 @@ pub(crate) async fn switch(
     Ok(system)
 }
 
-/// Writes each secret among `files`, opened with `seed`, to its destination with mode 0600,
-/// creating the directories on the way with mode 0700, and records the destinations in
-/// `manifest`. Each is checked to be this process's user's before anything changes; each
-/// destination `manifest` lists and `files` no longer names is removed before the rest is written.
+/// Writes each secret among `files`, opened with `seed`, at its path below `user`'s home with mode
+/// 0600, creating the directories on the way with mode 0700, and records the destinations in
+/// `manifest`. Each is checked to be `user`'s before anything changes; each destination
+/// `manifest` lists and `files` no longer names is removed before the rest is written.
 ///
 /// # Errors
 ///
-/// A secret of another user, this process's user unknown, and a secret or the manifest failing to
-/// open, write or remove.
-fn secrets(files: &[File], seed: &Seed<Host>, manifest: &Path) -> Result<()> {
+/// A secret of another user, and a secret or the manifest failing to open, write or remove.
+fn secrets(files: &[File], seed: &Seed<Host>, user: &uzers::User, manifest: &Path) -> Result<()> {
     let secrets: Vec<_> = files
         .iter()
         .filter_map(|file| match &file.content {
@@ -133,8 +134,6 @@ fn secrets(files: &[File], seed: &Seed<Host>, manifest: &Path) -> Result<()> {
             Content::Source(_) => None,
         })
         .collect();
-    let user = uzers::get_user_by_uid(uzers::get_current_uid())
-        .context("expected this process's user, found none")?;
     let destination = |file: &File| file.path.below(user.home_dir());
     if let Some((file, _)) = secrets
         .iter()
@@ -161,7 +160,7 @@ fn secrets(files: &[File], seed: &Seed<Host>, manifest: &Path) -> Result<()> {
     for (file, secret) in secrets {
         let plaintext = secret
             .open(seed)
-            .with_context(|| format!("opening the secret of {}", destination(file).display()))?;
+            .with_context(|| format!("opening the secret of {file}"))?;
         let path = destination(file);
         write(&path, &plaintext).with_context(|| format!("writing {}", path.display()))?;
     }
@@ -264,12 +263,74 @@ mod tests {
         fs_err::write(&own, "the user's").expect("the user's file");
         let manifest = dir.path().join("state/dev/secrets");
         write(&manifest, format!("{}\n", dropped.display()).as_bytes()).expect("a manifest");
-        let seed = Seed::<Root>::generate()
-            .child(&"dev".parse().expect("a name"))
-            .child(&"laptop".parse().expect("a name"));
-        secrets(&[], &seed, &manifest).expect("the secrets");
+        secrets(&[], &laptop(), &dyl(dir.path()), &manifest).expect("the secrets");
         assert!(!dropped.exists());
         assert!(own.exists());
+        assert_eq!(written(&manifest).expect("the manifest"), BTreeSet::new());
+    }
+
+    /// The user `dyl`, whose home is `home`.
+    fn dyl(home: &Path) -> uzers::User {
+        uzers::User::new(501, "dyl", 20).with_home_dir(home)
+    }
+
+    /// The seed of the darwin host `laptop`.
+    fn laptop() -> Seed<Host> {
+        Seed::<Root>::generate()
+            .child(&"dev".parse().expect("a name"))
+            .child(&"laptop".parse().expect("a name"))
+    }
+
+    /// A secret of `owner` at `path` below its home, holding `plaintext` sealed under `seed`.
+    fn secret(seed: &Seed<Host>, owner: &str, path: &str, plaintext: &[u8]) -> File {
+        let associated_data = ["users/dyl/home/token.secret".to_owned(), format!("~/{path}")];
+        File {
+            owner: owner.parse().expect("a user name"),
+            path: path.to_owned().try_into().expect("a path"),
+            content: Content::Secret(protocol::process::RekeyedSecret {
+                sealed: seed.seal(&associated_data.each_ref().map(String::as_bytes), plaintext),
+                associated_data,
+            }),
+        }
+    }
+
+    // A secret of another user than belmont's is refused before anything is written: neither the
+    // secret nor the manifest.
+    #[test]
+    fn secret_of_another_user_is_refused_before_anything_is_written() {
+        let dir = tempfile::tempdir().expect("a directory");
+        let seed = laptop();
+        let manifest = dir.path().join("state/dev/secrets");
+        let files = [
+            secret(&seed, "dyl", ".config/token", b"dyl's"),
+            secret(&seed, "sam", ".config/token", b"sam's"),
+        ];
+        let refusal = secrets(&files, &seed, &dyl(dir.path()), &manifest).expect_err("sam's");
+        assert!(
+            refusal.to_string().starts_with("~sam/.config/token is a secret of `sam`"),
+            "{refusal}"
+        );
+        assert!(!dir.path().join(".config").exists());
+        assert!(!manifest.exists());
+    }
+
+    // A written secret is listed in the manifest, and once the declaration drops it, removed.
+    #[test]
+    fn written_secret_is_removed_once_dropped() {
+        let dir = tempfile::tempdir().expect("a directory");
+        let seed = laptop();
+        let user = dyl(dir.path());
+        let manifest = dir.path().join("state/dev/secrets");
+        let path = dir.path().join(".config/token");
+        secrets(&[secret(&seed, "dyl", ".config/token", b"opened")], &seed, &user, &manifest)
+            .expect("the secret");
+        assert_eq!(fs_err::read(&path).expect("the secret"), b"opened");
+        assert_eq!(
+            written(&manifest).expect("the manifest"),
+            BTreeSet::from([path.clone()])
+        );
+        secrets(&[], &seed, &user, &manifest).expect("no secret");
+        assert!(!path.exists());
         assert_eq!(written(&manifest).expect("the manifest"), BTreeSet::new());
     }
 
