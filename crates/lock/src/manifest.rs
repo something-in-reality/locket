@@ -25,8 +25,9 @@ pub const CLUSTERS: &str = "clusters";
 /// It names the nixpkgs the hosts build from, the nix-darwin its darwin hosts compose with,
 /// where belmont is fetched from, the NixOS release the NixOS hosts' state follows, the relay its
 /// endpoints use when it runs one, each role with the hosts that hold it, and each host with its
-/// platform, the bundles of `modules/` it lists, and its users. [`Manifest::flake`] derives and locks its inputs, and
-/// [`Manifest::lock`] resolves it into a [`Declaration`](crate::Declaration).
+/// platform, the bundles of `modules/` it lists, and its users. [`Manifest::flake`] derives and
+/// locks its inputs, and [`Manifest::lock`] resolves it into a
+/// [`Declaration`](crate::Declaration).
 ///
 /// # Examples
 ///
