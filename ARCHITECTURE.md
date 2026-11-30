@@ -192,18 +192,20 @@ holding the root seed knows each host's key by its name. A darwin host serves no
 ### Providers
 
 A provider is a service whose API holds resources for the cluster, named as OpenTofu names it:
-`google`, `cloudflare`, `github`, `resend`. `providers/<provider>/`, at the infra directory's root
-and shared by every cluster, holds its sealed `token.secret` and one directory per account:
-`default.toml` for the account's own settings, and one `<name>.toml` per thing in it. A host's
-`instance` table declares its Compute Engine instance. Only `belmont apply` opens a token; no
-host holds one.
+`google`, `cloudflare`, `github`, `resend`, and `google-workspace` (OpenTofu's
+`googleworkspace`). `providers/<provider>/`, at the infra directory's root and shared by every
+cluster, holds its sealed `token.secret` and one directory per account: `default.toml` for the
+account's own settings, and one `<name>.toml` per thing in it. A host's `instance` table
+declares its Compute Engine instance. Only `belmont apply` opens a token; no host holds one.
 
 `apply` reads each account, plans each resource against what the cluster owns (the fold of
 `Provision` records) and what the provider holds, asks before it adopts, deletes or replaces,
 and then makes the changes in one order, appending a `Provision` before each call and again with
 its outcome. belmont writes the cluster's id on what it creates, so a cluster whose log is lost
 finds its own resources. Each provider's client implements one trait, `Provider`, and each kind
-states its rules once, as a `kind::Info`.
+states its rules once, as a `kind::Info`. Google Workspace's calls act as a user by domain-wide
+delegation: each token is a JWT bearer grant whose subject is the administrator or, for a user's
+send-as addresses, the user.
 
 ## Code map
 

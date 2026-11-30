@@ -4,7 +4,7 @@
 //! error, a timeout or a lost connection.
 
 use std::fmt;
-use std::sync::Arc;
+use std::sync::{Arc, Once};
 use std::time::Duration;
 
 use reqwest::Response;
@@ -39,6 +39,15 @@ pub(crate) fn client() -> reqwest::Client {
         .timeout(REQUEST)
         .build()
         .expect("a client of a preconfigured rustls backend builds")
+}
+
+/// Installs ring as rustls's default crypto provider once: Google's clients and a service
+/// account key's signing take it.
+pub(crate) fn install_ring() {
+    static RING: Once = Once::new();
+    RING.call_once(|| {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+    });
 }
 
 /// A call that did not succeed: the provider's refusal, or no answer read.

@@ -4583,6 +4583,7 @@ version = "0.61.0"
 dependencies = [
  "backon",
  "blake3",
+ "bytes",
  "data-encoding",
  "flate2",
  "fs-err",

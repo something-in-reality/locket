@@ -44,6 +44,15 @@ pub(crate) enum Step {
     /// Resend's domains.
     #[strum(to_string = "resend domain")]
     Domain,
+    /// Google Workspace's users, with their aliases.
+    #[strum(to_string = "google-workspace user")]
+    User,
+    /// Google Workspace's send-as addresses of a user.
+    #[strum(to_string = "google-workspace send_as")]
+    SendAs,
+    /// Google Workspace's groups, with their members and settings.
+    #[strum(to_string = "google-workspace group")]
+    Group,
 }
 
 /// When the pass makes a change: in its kind's step, or in that step's deletion, which runs after

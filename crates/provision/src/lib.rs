@@ -5,10 +5,10 @@
 //! `token.secret`. An account's `default.toml` holds its own settings and each other
 //! `<name>.toml` one thing of it, named by its file: a Cloudflare zone's settings and bot
 //! management and its groups of records; a GitHub owner's settings, members and shared repository
-//! settings, and its repositories with their deploy keys; a Resend domain. A host's `instance`
-//! table derives its own: the instance, and with `hostname`, a static address, a firewall rule
-//! that passes all ingress to the instance, and an `A` record in the declared zone the name ends
-//! in.
+//! settings, and its repositories with their deploy keys; a Resend domain; a Google Workspace
+//! domain's administrator, and its users and groups. A host's `instance` table derives its own:
+//! the instance, and with `hostname`, a static address, a firewall rule that passes all ingress
+//! to the instance, and an `A` record in the declared zone the name ends in.
 //!
 //! [`Declaration`] holds the accounts and each host's [`Instance`]. [`Declaration::open`] takes
 //! each provider's token, which `lock` opens under the root seed, into [`Accounts`], whose
@@ -60,6 +60,7 @@ mod declaration;
 mod error;
 pub mod github;
 pub mod google;
+pub mod google_workspace;
 mod http;
 mod kind;
 mod pass;
