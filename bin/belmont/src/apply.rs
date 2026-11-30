@@ -473,9 +473,9 @@ impl<'a> Plan<'a> {
                 planned.map_or_else(|| String::from("none"), |offset| offset.to_string())
             )
             .context("nothing was appended"),
-            error @ log::Error::TimedOut { .. } => {
-                anyhow::Error::from(error).context(log_host.clone())
-            }
+            error @ log::Error::TimedOut { .. } => anyhow::Error::from(error).context(format!(
+                "{log_host}: the log may hold the declaration; `belmont read declaration` shows it"
+            )),
             error => anyhow::Error::from(error).context("nothing was appended"),
         })?;
         eprintln!("appended declaration {appended}");
