@@ -5,7 +5,7 @@
 //! organisation or domain there. A provider's accounts are the directories under
 //! `services/<provider>/`, at the declaration's root, beside the provider's one sealed token,
 //! `token.secret`. An account's `default.toml` holds its own settings and each other
-//! `<name>.toml` one thing of it, named by its file: a Cloudflare zone's settings and bot
+//! `<name>.toml` one resource of it, named by its file: a Cloudflare zone's settings and bot
 //! management and its groups of records; a GitHub owner's settings, members and shared repository
 //! settings, and its repositories with their deploy keys; a Resend domain; a Google Workspace
 //! domain's administrator, and its users and groups.

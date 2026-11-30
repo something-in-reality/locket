@@ -201,7 +201,7 @@ root, apart from every cluster. A provider is the company whose API holds an acc
 OpenTofu names it: `cloudflare`, `github`, `resend`, and `google-workspace` (OpenTofu's
 `googleworkspace`); an account is the owner's zone, organisation or domain there.
 `services/<provider>/` holds the provider's sealed `token.secret` and one directory per account:
-`default.toml` for the account's own settings, and one `<name>.toml` per thing in it. Only
+`default.toml` for the account's own settings, and one `<name>.toml` per resource in it. Only
 `belmont apply` opens a token; no host holds one.
 
 belmont keeps no record of them. `apply`'s services section, which needs the root seed and

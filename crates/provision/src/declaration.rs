@@ -26,7 +26,7 @@ pub struct Source<'a> {
     pub account: &'a str,
     /// `default.toml`: the account's own settings.
     pub default: &'a str,
-    /// Each other `<name>.toml`, by name: one thing of the account, named by its file.
+    /// Each other `<name>.toml`, by name: one resource of the account, named by its file.
     pub files: BTreeMap<&'a str, &'a str>,
 }
 
@@ -104,8 +104,9 @@ impl File {
             }
             Provider::GoogleWorkspace => {
                 File::GoogleWorkspace(
-                    parse::<google_workspace::Domain>(&default, source.default)?
-                        .with(parse_each::<google_workspace::Thing>(dir, &source.files)?),
+                    parse::<google_workspace::Domain>(&default, source.default)?.with(
+                        parse_each::<google_workspace::Resource>(dir, &source.files)?,
+                    ),
                 )
             }
         })

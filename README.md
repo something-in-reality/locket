@@ -221,7 +221,7 @@ Resend domains and Google Workspace domains.
 ```
 services/<provider>/token.secret            the provider's token, sealed by `belmont secret`
 services/<provider>/<account>/default.toml  the account's own settings
-services/<provider>/<account>/<name>.toml   one thing of the account
+services/<provider>/<account>/<name>.toml   one resource of the account
 ```
 
 A Google Workspace domain's `default.toml` names the administrator its service account acts as,
