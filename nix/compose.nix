@@ -6,11 +6,11 @@
 # system's name for the modules a system evaluates: a Linux platform composes a NixOS system
 # through nixpkgs' eval-config.nix, and a Darwin platform a darwin system through nix-darwin's. For
 # both classes its name is the hostname; `nixpkgs` is the package set the system builds from; and
-# its modules are imported from infra, each given `inputs`. belmont's own packages are this
-# flake's. Its `process` table is services.belmont's,
-# what the host's process reads, and each of its managed files, and each of the process's files,
-# a secret, is a link to its store copy or to its opened secret. Every closure holds the host
-# process of the belmont that evaluated it.
+# its modules are imported from infra, each given `inputs`, as `lock` lists them: hosts/default,
+# hosts/<class>, hosts/<class>/<name>, the bundles the host lists, and its users. belmont's own
+# packages are this flake's, and every host carries the belmont that evaluated it. Its `process`
+# table is services.belmont's, what the host's process reads, and each of its managed files, and
+# each of the process's files, a secret, is a link to its store copy or to its opened secret.
 #
 # A NixOS host's name is absent for the base system; its state-version is system.stateVersion; its
 # managed files become tmpfiles rules; its emulated systems run under binfmt; the process's users
@@ -40,33 +40,33 @@ let
       name = "source";
     };
 
-  # The module at `path` of infra. A fragment holds three modules, `generic` for every class,
-  # `nixos` for NixOS hosts and `darwin` for darwin hosts, and its `inputs`, which belmont writes
-  # into the cluster's flake. The host's class imports `generic` and its own; any other key is
-  # refused by name.
+  # The module at `path` of infra. A fragment is `{ inputs?; nixos?; darwin?; }`: the module for
+  # NixOS hosts, the module for darwin hosts, and its `inputs`, which belmont writes into the
+  # cluster's flake. The host's class imports its own; any other key is refused by name.
   module =
     path:
     let
       fragment = import (source path);
-      others = lib.subtractLists [ "generic" "nixos" "darwin" "inputs" ] (lib.attrNames fragment);
+      others = lib.subtractLists [ "nixos" "darwin" "inputs" ] (lib.attrNames fragment);
     in
     if others != [ ] then
-      throw "infra's `${path}` states ${lib.concatStringsSep ", " others} beside its modules `generic`, `nixos` and `darwin` and its `inputs`"
+      throw "infra's `${path}` states ${lib.concatStringsSep ", " others} beside its modules `nixos` and `darwin` and its `inputs`"
     else
       {
         _file = path;
-        imports = [
-          (fragment.generic or { })
-          (fragment.${class} or { })
-        ];
+        imports = [ (fragment.${class} or { }) ];
       };
 
-  # The configuration's fields that are the same options in both classes.
-  options = {
-    nixpkgs.hostPlatform = host.platform;
-    nixpkgs.overlays = [ self.overlays.default ];
-    networking.hostName = lib.mkIf (name != null) name;
-  };
+  # The configuration's fields that are the same options in both classes, and the belmont that
+  # evaluated the system, which every host carries.
+  options =
+    { pkgs, ... }:
+    {
+      nixpkgs.hostPlatform = host.platform;
+      nixpkgs.overlays = [ self.overlays.default ];
+      networking.hostName = lib.mkIf (name != null) name;
+      environment.systemPackages = [ pkgs.belmont ];
+    };
 
   # What a managed file's destination links to: its store copy, or for a secret, the secret the
   # host's process opens at the destination below the link `secrets`.

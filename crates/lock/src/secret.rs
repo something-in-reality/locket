@@ -12,6 +12,7 @@ use nix::FileSystemObject;
 use zeroize::Zeroizing;
 
 use crate::error::{Error, Result};
+use crate::host::Class;
 use crate::manifest::CLUSTERS;
 use crate::tree::{self, RootName};
 
@@ -19,8 +20,9 @@ use crate::tree::{self, RootName};
 pub(crate) const SUFFIX: &str = ".secret";
 
 /// The grammar of a secret's source, as a refusal names it.
-const GRAMMAR: &str = "a sealed managed file, `<programs|settings|users>/<name>/…/home/…/<file>.secret`, \
-     or a provider account's token, `clusters/<cluster>/providers/<provider>/<account>.secret`";
+const GRAMMAR: &str = "a sealed managed file, `hosts/<default|darwin|nixos>/…/home/…/<file>.secret`, \
+     `modules/<bundle>/…/home/…/<file>.secret` or `users/<user>/…/home/…/<file>.secret`, or a \
+     provider account's token, `clusters/<cluster>/providers/<provider>/<account>.secret`";
 
 /// The directory of a cluster's provider accounts, within the cluster's.
 pub(crate) const PROVIDERS: &str = "providers";
@@ -31,12 +33,12 @@ pub(crate) fn sealed_stem(name: &str) -> Option<&str> {
     name.strip_suffix(SUFFIX).filter(|stem| !stem.is_empty())
 }
 
-/// A secret: the infra-relative path of a sealed file in a `home/` tree,
-/// `<programs|settings|users>/<name>/…/home/…/<file>.secret`, or of a provider account's
-/// token, `clusters/<cluster>/providers/<provider>/<account>.secret`.
+/// A secret: the infra-relative path of a sealed file in a `home/` tree below
+/// `hosts/<default|darwin|nixos>`, `modules/<bundle>` or `users/<user>`, or of a provider
+/// account's token, `clusters/<cluster>/providers/<provider>/<account>.secret`.
 ///
-/// `TryFrom<&Path>` and `FromStr` parse the path: plain names joined by `/`, and either an import
-/// under one of the three roots with a `home/` tree below it, or a cluster's
+/// `TryFrom<&Path>` and `FromStr` parse the path: plain names joined by `/`, and either a
+/// directory of `hosts/`, `modules/` or `users/` with a `home/` tree below it, or a cluster's
 /// `providers/` directory with a provider's directory below it; and a file named with the
 /// `.secret` suffix. The file holds the secret sealed under the root with the path as associated
 /// data. A host reads the first kind; `belmont apply` alone opens the second.
@@ -115,7 +117,8 @@ impl TryFrom<&Path> for Secret {
     /// # Errors
     ///
     /// [`Error::Value`] when the path breaks the grammar: a component other than a plain UTF-8
-    /// name, a root other than the three, an import name its root refuses, no `home/` tree below the import, or a file name without the `.secret` suffix.
+    /// name, a root other than `hosts/`, `modules/` and `users/`, a directory name its root
+    /// refuses, no `home/` tree below it, or a file name without the `.secret` suffix.
     fn try_from(source: &Path) -> Result<Self> {
         let refused = || Error::value(GRAMMAR, source.display().to_string());
         let names = source
@@ -142,10 +145,11 @@ impl TryFrom<&Path> for Secret {
             return Err(refused());
         };
         let named = match top.parse::<tree::Root>().map_err(|_| refused())? {
-            tree::Root::Users => import.parse::<UserName>().is_ok(),
-            tree::Root::Programs | tree::Root::Settings => {
-                RootName::try_from((*import).to_owned()).is_ok()
+            tree::Root::Hosts => {
+                [tree::DEFAULT, Class::Darwin.as_str(), Class::Nixos.as_str()].contains(import)
             }
+            tree::Root::Modules => RootName::try_from((*import).to_owned()).is_ok(),
+            tree::Root::Users => import.parse::<UserName>().is_ok(),
         };
         let in_tree = below.contains(&tree::HOME);
         if named && in_tree && sealed_stem(file).is_some() {
@@ -180,8 +184,9 @@ mod tests {
     fn source_is_a_sealed_file_inside_an_imports_tree() {
         for source in [
             "users/dyl/home/.netrc.secret",
-            "settings/base/home/.config/token.secret",
-            "programs/shell/zsh/home/.netrc.secret",
+            "hosts/default/home/.config/token.secret",
+            "hosts/nixos/dev/home/.config/token.secret",
+            "modules/shell/zsh/home/.netrc.secret",
             "users/_build/home/key.secret",
             "clusters/012/providers/google/012.secret",
         ] {
@@ -194,8 +199,11 @@ mod tests {
             "users/dyl/.netrc.secret",
             "clusters/dev/home/.netrc.secret",
             "users/Dyl/home/.netrc.secret",
-            "settings/a_b/home/token.secret",
-            "settings/base/root/token.secret",
+            "modules/a_b/home/token.secret",
+            "modules/base/root/token.secret",
+            "hosts/linux/home/token.secret",
+            "settings/base/home/token.secret",
+            "programs/shell/home/token.secret",
             "features/shell/home/token.secret",
             "/users/dyl/home/.netrc.secret",
             "users/dyl/home/../home/.netrc.secret",

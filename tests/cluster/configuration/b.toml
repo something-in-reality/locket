@@ -1,7 +1,7 @@
 name = "b"
 platform = "x86_64-linux"
 state-version = "26.11"
-modules = ["programs/vm/hardware.nix", "settings/reader", "users/tester"]
+modules = ["hosts/nixos/hardware.nix", "modules/reader/default.nix", "users/tester/default.nix"]
 emulated-systems = []
 files = []
 guests = []
@@ -18,7 +18,7 @@ directories = []
 
 [process.files.secret]
 sealed = "ABYmNXBlzYlsQ1LTIk+xEpIlfIC3TSIk"
-associated-data = ["settings/reader/home/greeting.secret", "~/greeting"]
+associated-data = ["modules/reader/home/greeting.secret", "~/greeting"]
 
 [[process.files]]
 destination = "/home/tester/.token"

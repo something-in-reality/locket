@@ -19,7 +19,7 @@ const ROOT: &str = "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d
 /// The fixture's secrets and their plaintexts.
 const SECRETS: [(&str, &[u8]); 2] = [
     (
-        "settings/tuning/home/.config/token.secret",
+        "hosts/nixos/tuning/home/.config/token.secret",
         b"a token for every host\n",
     ),
     (
@@ -174,7 +174,7 @@ fn locking_again_writes_nothing_new() {
 // A fragment states its inputs beside its modules, and the cluster's flake.nix holds them with
 // `[cluster]`'s, each following the cluster's inputs; nix locks it into flake.lock beside
 // cluster.toml, and both reach the directory the declaration is evaluated from. Dropping the
-// program drops its input, and one name stated with two references is refused, naming both files.
+// bundle drops its input, and one name stated with two references is refused, naming both files.
 #[tokio::test]
 #[ignore = "needs nix to read the fragments and lock the flake"]
 async fn flake_holds_the_inputs_the_fragments_state() {
@@ -212,8 +212,8 @@ async fn flake_holds_the_inputs_the_fragments_state() {
 
     rewrite(dir.path(), MANIFEST, |text| {
         text.replacen(
-            "programs = [\"alt\", \"shell\"]",
-            "programs = [\"shell\"]",
+            "modules = [\"apps\", \"shell\"]",
+            "modules = [\"shell\"]",
             1,
         )
     });
@@ -227,17 +227,10 @@ async fn flake_holds_the_inputs_the_fragments_state() {
 
     let dir = fixture_copy();
     fs::write(
-        dir.path().join("programs/base/alt.nix"),
+        dir.path().join("modules/shell/alt.nix"),
         "{ inputs.alt = \"github:example/alt\"; }\n",
     )
     .expect("a fragment");
-    rewrite(dir.path(), MANIFEST, |text| {
-        text.replacen(
-            "programs = [\"alt\", \"shell\"]",
-            "programs = [\"alt\", \"base\"]",
-            1,
-        )
-    });
     let refusal = Manifest::open(dir.path().join("clusters/dev"))
         .expect("the fixture")
         .flake(&belmont, &Update::default())
@@ -246,7 +239,7 @@ async fn flake_holds_the_inputs_the_fragments_state() {
     assert_eq!(
         refusal.to_string(),
         "expected one reference for the input `alt`, found `github:something-in-reality/alt` in \
-         `programs/alt` and `github:example/alt` in `programs/base/alt.nix`"
+         `modules/apps/alt` and `github:example/alt` in `modules/shell/alt.nix`"
     );
 }
 
@@ -326,19 +319,19 @@ fn cases() -> Vec<Case> {
             Box::new(|dir| {
                 // Version 1, then a length past the bytes that follow it.
                 fs::write(
-                    dir.join("settings/tuning/home/.config/token.secret"),
+                    dir.join("hosts/nixos/tuning/home/.config/token.secret"),
                     b"\x00plaintext",
                 )
                 .expect("the secret");
             }),
             |error| matches!(error, Error::Sealed { .. }),
-            "settings/tuning/home/.config/token.secret: expected sealed bytes",
+            "hosts/nixos/tuning/home/.config/token.secret: expected sealed bytes",
         ),
         edited(
             "a role naming an undeclared host",
             MANIFEST,
             OBJECT,
-            "object  = [\"laptop\", \"dev-4\"]",
+            "object  = [\"dev-3\", \"dev-4\"]",
             declared,
             "role `object` names host `dev-4`, which [hosts] does not declare",
         ),
@@ -352,12 +345,22 @@ fn cases() -> Vec<Case> {
              found `local-server`",
         ),
         edited(
-            "a program no directory holds",
+            "a bundle no directory holds",
             MANIFEST,
-            "programs = [\"base\"]",
-            "programs = [\"ghost\"]",
+            "modules    = [\"shell\"]",
+            "modules    = [\"ghost\"]",
             declared,
-            "expected a directory `ghost` at the top level of programs/",
+            "host `dev-3`: expected a directory `modules/ghost`, found none",
+        ),
+        (
+            "a host's directory below another class",
+            Box::new(|dir| {
+                fs::create_dir_all(dir.join("hosts/darwin/dev-3")).expect("a directory");
+                fs::write(dir.join("hosts/darwin/dev-3/console.nix"), "{ }\n").expect("a fragment");
+            }),
+            declared,
+            "expected the directory of the nixos host `dev-3` at hosts/nixos/dev-3, found \
+             hosts/darwin/dev-3, which applies by position",
         ),
         edited(
             "a darwin host without nix-darwin",
@@ -369,21 +372,30 @@ fn cases() -> Vec<Case> {
              `laptop`, found none",
         ),
         edited(
+            "a role on a darwin host",
+            MANIFEST,
+            BUILDER,
+            "builder = [\"dev-3\", \"local-server\", \"laptop\"]",
+            declared,
+            "role `builder`: expected a NixOS host, found `laptop`, a darwin host, which holds no \
+             role",
+        ),
+        edited(
             "two hosts for the log",
             MANIFEST,
-            "log     = \"laptop\"",
-            "log     = [\"laptop\", \"dev-3\"]",
+            "log     = \"dev-3\"",
+            "log     = [\"dev-3\", \"local-server\"]",
             toml,
             "invalid type: sequence, expected a string",
         ),
         edited(
             "the log on another host",
             MANIFEST,
-            "log     = \"laptop\"",
             "log     = \"dev-3\"",
+            "log     = \"local-server\"",
             |error| matches!(error, Error::LogMoved { .. }),
-            "expected [roles] log to name `laptop`, the log's host cluster.lock pins, found \
-             `dev-3`; moving the log to another host is not built",
+            "expected [roles] log to name `dev-3`, the log's host cluster.lock pins, found \
+             `local-server`; moving the log to another host is not built",
         ),
         (
             "a cluster.lock of another root",
@@ -482,11 +494,11 @@ fn hosts_resolve_their_roles_users_and_files() {
     let laptop = declaration.host(&name("laptop")).expect("the host");
     let plain = declaration.host(&name("dev-5")).expect("the host");
     let held = |host: &lock::Host| roles.held(host.name()).collect::<Vec<_>>();
-    assert_eq!(held(laptop), [Role::Log, Role::Object, Role::Builder]);
+    assert!(held(laptop).is_empty());
     assert_eq!(held(server), [Role::Object, Role::Builder]);
-    assert_eq!(held(dev), [Role::Builder]);
+    assert_eq!(held(dev), [Role::Log, Role::Object, Role::Builder]);
     assert!(held(plain).is_empty());
-    for host in [laptop, server, dev] {
+    for host in [server, dev] {
         assert_eq!(declaration.builder(host), Some(host));
         assert_eq!(host.emulated_systems(), &BTreeSet::new());
     }
@@ -527,7 +539,11 @@ fn hosts_resolve_their_roles_users_and_files() {
     );
     assert_eq!(
         content(dev, "/home/dyl/.zshrc"),
-        Content::Source("programs/shell/zsh/home/.zshrc".into())
+        Content::Source("modules/shell/zsh/home/.zshrc".into())
+    );
+    assert_eq!(
+        content(server, "/home/dyl/.ssh/config"),
+        Content::Source("hosts/default/ssh/home/.ssh/config".into())
     );
     assert!(matches!(
         content(server, "/home/dyl/.config/token"),
@@ -539,32 +555,44 @@ fn hosts_resolve_their_roles_users_and_files() {
     ));
 }
 
-// A darwin host is a host of the cluster: the topology names it by its id, and it holds what its
-// imports compose, a program group as a NixOS host importing it does, with its files below
-// `/Users` and in macOS's groups.
+// A darwin host is no host of the cluster: the topology does not name it, and it holds no
+// credential. It holds what its imports compose: `hosts/default`, `hosts/darwin` less each host's
+// directory, `hosts/darwin/laptop`, its bundles, a bundle as a NixOS host listing it holds, and
+// its users, with its files below `/Users` and in macOS's groups.
 #[test]
-fn darwin_host_is_a_host_of_the_cluster() {
+fn darwin_host_is_no_host_of_the_cluster() {
     let declaration = open(&fixture()).expect("the fixture");
     let laptop = declaration.host(&name("laptop")).expect("the host");
     assert_eq!(laptop.class(), Class::Darwin);
     assert_eq!(laptop.platform().to_string(), "aarch64-darwin");
-    assert_eq!(
-        declaration.topology().hosts().get(laptop.name()),
-        Some(&laptop.id())
-    );
+    assert_eq!(declaration.topology().hosts().get(laptop.name()), None);
     let dev = declaration.host(&name("dev-3")).expect("the host");
     assert_eq!(dev.class(), Class::Nixos);
     assert_eq!(
         laptop.modules(),
         [
-            "programs/alt",
-            "programs/shell/tmux.nix",
-            "programs/shell/zsh",
-            "settings/macbook-pro",
-            "users/sam"
+            "hosts/default/time.nix",
+            "hosts/darwin/dock.nix",
+            "hosts/darwin/laptop/default.nix",
+            "modules/apps/alt",
+            "modules/shell/tmux.nix",
+            "modules/shell/zsh",
+            "users/sam/default.nix"
         ]
     );
-    assert!(dev.modules().contains(&String::from("programs/shell/zsh")));
+    assert_eq!(
+        dev.modules(),
+        [
+            "hosts/default/time.nix",
+            "hosts/nixos/firewall.nix",
+            "hosts/nixos/openssh.nix",
+            "hosts/nixos/tuning",
+            "hosts/nixos/dev-3/console.nix",
+            "modules/shell/tmux.nix",
+            "modules/shell/zsh",
+            "users/dyl/default.nix"
+        ]
+    );
     let users: Vec<_> = laptop.users().iter().map(UserName::as_str).collect();
     assert_eq!(users, ["sam"]);
     let files: Vec<_> = laptop
@@ -587,16 +615,22 @@ fn darwin_host_is_a_host_of_the_cluster() {
         files,
         [
             (
-                "/Users/sam/.zshrc",
+                "/Users/sam/.ssh/config",
                 "sam:staff".to_owned(),
-                vec![],
-                "programs/shell/zsh/home/.zshrc"
+                vec!["/Users/sam/.ssh"],
+                "hosts/default/ssh/home/.ssh/config"
             ),
             (
                 "/Users/sam/.hushlogin",
                 "sam:staff".to_owned(),
                 vec![],
-                "settings/macbook-pro/home/.hushlogin"
+                "hosts/darwin/laptop/home/.hushlogin"
+            ),
+            (
+                "/Users/sam/.zshrc",
+                "sam:staff".to_owned(),
+                vec![],
+                "modules/shell/zsh/home/.zshrc"
             ),
             (
                 "/Users/sam/.config/git/config",
@@ -606,21 +640,24 @@ fn darwin_host_is_a_host_of_the_cluster() {
             ),
         ]
     );
-    let credential = declaration
+    let refused = declaration
         .credential(&known_root(), laptop)
-        .expect("a credential");
-    assert_eq!(credential.seed().id(), laptop.id());
+        .expect_err("no credential");
+    assert_eq!(
+        refused.to_string(),
+        "host `laptop` is a darwin host, which holds no credential"
+    );
 }
 
-// A darwin host reads its secrets as a NixOS host does: each is rekeyed under its own seed, at
-// its destination below `/Users`, owned in macOS's groups.
+// A darwin host's secrets are rekeyed under its own seed, as a NixOS host's are, at their
+// destinations below `/Users`, owned in macOS's groups, for `belmont apply` on the Mac to open.
 #[test]
 fn darwin_host_holds_its_secrets_rekeyed() {
     let dir = fixture_copy();
     rewrite(dir.path(), MANIFEST, |text| {
-        let users = "users    = [\"sam\"]";
+        let users = "users   = [\"sam\"]";
         assert!(text.contains(users), "{MANIFEST} holds {users}");
-        text.replacen(users, "users    = [\"dyl\"]", 1)
+        text.replacen(users, "users   = [\"dyl\"]", 1)
     });
     let declaration = open(dir.path()).expect("the declaration");
     let laptop = declaration.host(&name("laptop")).expect("the host");
@@ -647,9 +684,10 @@ fn darwin_host_holds_its_secrets_rekeyed() {
 fn darwin_host_refuses_two_sources_for_a_secrets_destination() {
     let dir = fixture_copy();
     fs::copy(
-        dir.path().join("settings/tuning/home/.config/token.secret"),
         dir.path()
-            .join("settings/macbook-pro/home/.hushlogin.secret"),
+            .join("hosts/nixos/tuning/home/.config/token.secret"),
+        dir.path()
+            .join("hosts/darwin/laptop/home/.hushlogin.secret"),
     )
     .expect("a secret beside the plain file");
     let refused = open(dir.path()).expect_err("two sources");
@@ -657,8 +695,8 @@ fn darwin_host_refuses_two_sources_for_a_secrets_destination() {
     assert_eq!(
         refused.to_string(),
         "host `laptop`: expected one source for `/Users/sam/.hushlogin`, found \
-         `settings/macbook-pro/home/.hushlogin` and \
-         `settings/macbook-pro/home/.hushlogin.secret`"
+         `hosts/darwin/laptop/home/.hushlogin` and \
+         `hosts/darwin/laptop/home/.hushlogin.secret`"
     );
 }
 
@@ -746,20 +784,16 @@ fn topology_is_the_known_answer() {
         [
             ("dev-3", id("dev-3")),
             ("dev-5", id("dev-5")),
-            ("laptop", id("laptop")),
             ("local-server", id("local-server"))
         ]
     );
     let roles = topology.roles();
-    assert_eq!(*roles.log(), name("laptop"));
+    assert_eq!(*roles.log(), name("dev-3"));
     assert_eq!(
         *roles.object(),
-        BTreeSet::from([name("laptop"), name("local-server")])
+        BTreeSet::from([name("dev-3"), name("local-server")])
     );
-    assert_eq!(
-        roles.builder(),
-        [name("laptop"), name("dev-3"), name("local-server")]
-    );
+    assert_eq!(roles.builder(), [name("dev-3"), name("local-server")]);
 }
 
 // A secret that an ignore file excludes is no part of the declaration: it is never rekeyed, and
@@ -791,7 +825,7 @@ fn credential_is_minted_under_the_lock_root() {
     assert_eq!(credential.cluster(), declaration.id());
     let cluster = root.child(&name("dev"));
     assert_eq!(credential.seed().id(), cluster.child(&name("dev-3")).id());
-    assert_eq!(credential.log(), cluster.child(&name("laptop")).id());
+    assert_eq!(credential.log(), cluster.child(&name("dev-3")).id());
     let refusal = declaration
         .credential(&Seed::<Root>::generate(), host)
         .expect_err("another root");
@@ -885,8 +919,8 @@ fn own_image(host: &str, from: &str, to: &str) -> bool {
     declaration.boots_own_image(declaration.host(&name(host)).expect("the host"))
 }
 
-const OBJECT: &str = r#"object  = ["laptop", "local-server"]"#;
-const BUILDER: &str = r#"builder = ["laptop", "dev-3", "local-server"]"#;
+const OBJECT: &str = r#"object  = ["dev-3", "local-server"]"#;
+const BUILDER: &str = r#"builder = ["dev-3", "local-server"]"#;
 
 // The log's host, an object host and a builder of its own system boot their own images; a host
 // built by another builder boots the base image.
@@ -900,12 +934,9 @@ fn new_machine_boots_its_own_image_when_no_host_could_build_or_serve_it() {
 // Each condition alone gives the plain host its own image.
 #[test]
 fn each_condition_alone_boots_the_host_its_own_image() {
-    let log = (r#"log     = "laptop""#, r#"log     = "dev-5""#);
-    let object = (OBJECT, r#"object  = ["laptop", "local-server", "dev-5"]"#);
-    let builder = (
-        BUILDER,
-        r#"builder = ["laptop", "dev-5", "dev-3", "local-server"]"#,
-    );
+    let log = (r#"log     = "dev-3""#, r#"log     = "dev-5""#);
+    let object = (OBJECT, r#"object  = ["dev-3", "local-server", "dev-5"]"#);
+    let builder = (BUILDER, r#"builder = ["dev-5", "dev-3", "local-server"]"#);
     for (from, to) in [log, object, builder] {
         assert!(own_image("dev-5", from, to), "{to}");
     }

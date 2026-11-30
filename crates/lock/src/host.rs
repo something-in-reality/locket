@@ -1,5 +1,5 @@
-//! A host: what `cluster.toml` declares of it (its platform, the programs and settings it
-//! imports, its users, the machine that runs it), its [`Class`], and [`Host`], what it resolves to.
+//! A host: what `cluster.toml` declares of it (its platform, the bundles of modules it lists, its
+//! users, the machine that runs it), its [`Class`], and [`Host`], what it resolves to.
 
 use std::collections::BTreeSet;
 
@@ -10,7 +10,7 @@ use protocol::process::File;
 use serde::Deserialize;
 
 use crate::error::Error;
-use crate::tree::{Root, RootName};
+use crate::tree::{Import, RootName};
 
 /// The class of a host, as the module system names the modules its system evaluates, which the
 /// kernel of its platform decides. The class decides how its system is composed and activated,
@@ -35,6 +35,14 @@ impl From<Platform> for Class {
 }
 
 impl Class {
+    /// Returns the class's name, as the module system and `hosts/<class>` spell it.
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Class::Nixos => "nixos",
+            Class::Darwin => "darwin",
+        }
+    }
+
     /// Returns the directory that holds the users' homes.
     pub(crate) fn homes(self) -> &'static str {
         match self {
@@ -58,8 +66,8 @@ impl Class {
 pub(crate) struct Declared {
     /// The platform it states; a guest states none and takes its hypervisor's architecture.
     pub(crate) system: Option<Platform>,
-    pub(crate) programs: Vec<RootName>,
-    pub(crate) settings: Vec<RootName>,
+    /// The bundles of `modules/` it lists.
+    pub(crate) modules: Vec<RootName>,
     pub(crate) users: Vec<UserName>,
     /// The machine a provider runs for the host, a NixOS host's alone.
     pub(crate) instance: Option<provision::Instance>,
@@ -73,9 +81,7 @@ pub(crate) struct Declared {
 struct Fields {
     system: Option<Platform>,
     #[serde(default)]
-    programs: Vec<RootName>,
-    #[serde(default)]
-    settings: Vec<RootName>,
+    modules: Vec<RootName>,
     #[serde(default)]
     users: Vec<UserName>,
     instance: Option<provision::Instance>,
@@ -139,8 +145,7 @@ impl TryFrom<Fields> for Declared {
         }
         Ok(Declared {
             system: fields.system,
-            programs: fields.programs,
-            settings: fields.settings,
+            modules: fields.modules,
             users: fields.users,
             instance: fields.instance,
             guest,
@@ -217,42 +222,24 @@ impl Guest {
     }
 }
 
-/// One directory a host imports: the root that holds it, its name, and the users that carry its
-/// `home/` files. A `users/` import is carried by its own user, every other by every user the
-/// host declares.
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct Import<'a> {
-    pub(crate) root: Root,
-    pub(crate) name: &'a str,
-    pub(crate) carriers: &'a [UserName],
-}
-
 impl Declared {
-    /// Returns every import, with its root and its carriers, in the order its files apply: its
-    /// programs, its settings, then its users.
-    pub(crate) fn imports(&self) -> impl Iterator<Item = Import<'_>> {
-        let users = self.users.iter().map(|user| Import {
-            root: Root::Users,
-            name: user.as_str(),
-            carriers: std::slice::from_ref(user),
-        });
-        carried(Root::Programs, &self.programs, &self.users)
-            .chain(carried(Root::Settings, &self.settings, &self.users))
-            .chain(users)
+    /// Returns every directory the host `name`, of `class`, imports, in the order its files
+    /// apply: `hosts/default`, `hosts/<class>`, `hosts/<class>/<name>`, the bundles it lists,
+    /// then its users.
+    pub(crate) fn imports<'a>(
+        &'a self,
+        name: &'a Name,
+        class: Class,
+    ) -> impl Iterator<Item = Import<'a>> {
+        [
+            Import::Default,
+            Import::Class(class),
+            Import::Host(class, name),
+        ]
+        .into_iter()
+        .chain(self.modules.iter().map(Import::Bundle))
+        .chain(self.users.iter().map(Import::User))
     }
-}
-
-/// Returns each of `names` under `root` as an import `carriers` carry.
-fn carried<'a>(
-    root: Root,
-    names: &'a [RootName],
-    carriers: &'a [UserName],
-) -> impl Iterator<Item = Import<'a>> {
-    names.iter().map(move |name| Import {
-        root,
-        name: name.as_str(),
-        carriers,
-    })
 }
 
 /// A host of the cluster, of either class, resolved: its name and id, what it builds for, and

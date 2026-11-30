@@ -25,7 +25,7 @@ pub const CLUSTERS: &str = "clusters";
 /// It names the nixpkgs the hosts build from, the nix-darwin its darwin hosts compose with,
 /// where belmont is fetched from, the NixOS release the NixOS hosts' state follows, the relay its
 /// endpoints use when it runs one, each role with the hosts that hold it, and each host with its
-/// platform, programs, settings and users. [`Manifest::flake`] derives and locks its inputs, and
+/// platform, the bundles of `modules/` it lists, and its users. [`Manifest::flake`] derives and locks its inputs, and
 /// [`Manifest::lock`] resolves it into a [`Declaration`](crate::Declaration).
 ///
 /// # Examples
@@ -193,14 +193,15 @@ impl Document {
             }
         }
         for (host, declared) in &self.hosts {
+            let bundles = declared
+                .modules
+                .iter()
+                .map(|name| ("modules", name.as_str()));
+            let users = declared.users.iter().map(|user| ("users", user.as_str()));
             let mut seen = BTreeSet::new();
-            if let Some(twice) = declared
-                .imports()
-                .find(|import| !seen.insert((import.root, import.name)))
-            {
+            if let Some((key, twice)) = bundles.chain(users).find(|named| !seen.insert(*named)) {
                 return Err(Error::declared(format!(
-                    "host `{host}`: expected each name once in {}, found `{}` twice",
-                    twice.root, twice.name
+                    "host `{host}`: expected each name once in {key}, found `{twice}` twice"
                 )));
             }
         }
@@ -266,12 +267,25 @@ impl Manifest {
         })
     }
 
-    /// Walks every directory the manifest's hosts import, once.
+    /// Walks every directory the manifest's hosts import, once, after holding `hosts/` and
+    /// `modules/` to what a host imports.
     pub(crate) fn walk(&self) -> Result<Imports> {
+        let document = &self.document;
+        let classes: BTreeMap<&str, Class> = document
+            .hosts
+            .keys()
+            .map(|host| (host.as_str(), Class::from(document.platform(host))))
+            .collect();
+        tree::layout(&self.directory, &classes)?;
+        let names = classes.keys().copied().collect();
         let mut imports = Imports::default();
-        for (host, declared) in &self.document.hosts {
+        for (host, declared) in &document.hosts {
             imports
-                .walk(&self.directory, declared.imports())
+                .walk(
+                    &self.directory,
+                    declared.imports(host, classes[host.as_str()]),
+                    &names,
+                )
                 .map_err(|error| Error::declared(format!("host `{host}`: {error}")))?;
         }
         Ok(imports)
@@ -579,8 +593,8 @@ mod tests {
             ),
             (
                 "system = \"aarch64-linux\"",
-                "system = \"aarch64-linux\"\nprograms = [\"shell/tmux\"]",
-                "a top-level import name",
+                "system = \"aarch64-linux\"\nmodules = [\"apps/alt\"]",
+                "a bundle's name, a directory of modules/",
             ),
             (
                 "system = \"aarch64-linux\"",
@@ -589,8 +603,8 @@ mod tests {
             ),
             (
                 "system = \"aarch64-linux\"",
-                "system = \"aarch64-linux\"\nprograms = [\"shell\", \"shell\"]",
-                "expected each name once in programs, found `shell` twice",
+                "system = \"aarch64-linux\"\nmodules = [\"shell\", \"shell\"]",
+                "expected each name once in modules, found `shell` twice",
             ),
             (
                 "system = \"aarch64-linux\"",
@@ -599,8 +613,13 @@ mod tests {
             ),
             (
                 "system = \"aarch64-linux\"",
-                "system = \"aarch64-linux\"\nmodules = [\"shell\"]",
-                "unknown field `modules`",
+                "system = \"aarch64-linux\"\nprograms = [\"shell\"]",
+                "unknown field `programs`",
+            ),
+            (
+                "system = \"aarch64-linux\"",
+                "system = \"aarch64-linux\"\nsettings = [\"base\"]",
+                "unknown field `settings`",
             ),
             (
                 "system = \"aarch64-linux\"",

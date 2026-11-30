@@ -1,7 +1,8 @@
-# The cluster test's cluster: two x86_64 QEMU guests on one network with no route out. `a` holds
-# the log, the object store and the only builder, boots its own image, and substitutes from the
-# test's binary cache; `b` holds no role and boots the base image. Every endpoint reaches the
-# others through the test's relay.
+# The cluster test's cluster: two x86_64 QEMU guests on one network with no route out, each with
+# hosts/nixos's QEMU devices. `a` holds the log, the object store and the only builder, boots its
+# own image, and substitutes from the test's binary cache, its hosts/nixos/a; `b` holds no role,
+# boots the base image, and lists the bundle `reader`, to which the test adds one bundle at a
+# time. Every endpoint reaches the others through the test's relay.
 
 [cluster]
 nixpkgs       = "github:NixOS/nixpkgs/nixos-unstable"
@@ -15,5 +16,5 @@ object  = ["a"]
 builder = ["a"]
 
 [hosts]
-a = { system = "x86_64-linux", programs = ["vm"], settings = ["substituter"], users = ["tester"] }
-b = { system = "x86_64-linux", programs = ["vm"], settings = ["reader"], users = ["tester"] }
+a = { system = "x86_64-linux", modules = [], users = ["tester"] }
+b = { system = "x86_64-linux", modules = ["reader"], users = ["tester"] }
