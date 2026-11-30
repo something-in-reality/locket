@@ -22,37 +22,31 @@ pub(crate) async fn run(settings: &Settings, host: &Name) -> Result<()> {
     let declaration = settings.flake(&root, &Update::default()).await?;
     let declared = declaration.host(host)?;
     let path = match (declared.class(), declared.guest()) {
-        (Class::Darwin, _) => None,
-        (Class::Nixos, Some(_)) => Some(build::disk(host)),
-        (Class::Nixos, None) => Some(PathBuf::from(format!("{host}.raw"))),
+        (Class::Darwin, _) => {
+            let mac = Mac::new(&declaration, &root, declared)?;
+            let (mut daemon, cluster) = composition(&declaration).await?;
+            let derivation = mac.system(&cluster).await?;
+            let system = mac.switch(&derivation, &mut daemon).await?;
+            println!("this Mac is host `{host}`, running {system}");
+            return Ok(());
+        }
+        (Class::Nixos, Some(_)) => build::disk(host),
+        (Class::Nixos, None) => PathBuf::from(format!("{host}.raw")),
     };
-    if let Some(path) = &path
-        && path.exists()
-    {
+    if path.exists() {
         bail!("{} exists; move it away to build another", path.display());
     }
-    if let (Some(path), Some(guest)) = (&path, declared.guest())
+    if let Some(guest) = declared.guest()
         && path.parent().is_some_and(|directory| !directory.is_dir())
     {
         bail!(
             "{} is no directory: run `belmont build {host}` on its hypervisor `{}`, whose system \
              creates it at activation",
-            path.parent().unwrap_or(path).display(),
+            path.parent().unwrap_or(&path).display(),
             guest.hypervisor()
         );
     }
-    let mut daemon = Daemon::connect()
-        .await
-        .context("connecting to the local nix daemon")?;
-    let cluster = build::Cluster::new(&mut daemon, &declaration)
-        .await
-        .context("adding the infra directory to the nix store")?;
-    let Some(path) = path else {
-        let mac = Mac::new(&cluster, &root, declared).await?;
-        let system = mac.switch(&mut daemon).await?;
-        println!("this Mac is host `{host}`, running {system}");
-        return Ok(());
-    };
+    let (mut daemon, cluster) = composition(&declaration).await?;
     let built = image(&cluster, &root, host, &mut daemon, path.clone()).await?;
     let kind = if declaration.boots_own_image(declared) {
         format!("host `{host}`'s own image")
@@ -64,6 +58,17 @@ pub(crate) async fn run(settings: &Settings, host: &Name) -> Result<()> {
         path.display()
     );
     Ok(())
+}
+
+/// Connects to the local nix daemon and adds the infra directory of `declaration` to its store.
+async fn composition(declaration: &lock::Declaration) -> Result<(Daemon, build::Cluster<'_>)> {
+    let mut daemon = Daemon::connect()
+        .await
+        .context("connecting to the local nix daemon")?;
+    let cluster = build::Cluster::new(&mut daemon, declaration)
+        .await
+        .context("adding the infra directory to the nix store")?;
+    Ok((daemon, cluster))
 }
 
 /// Builds the image `cluster` gives the NixOS host `host`, writes it with the host's credential

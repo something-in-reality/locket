@@ -146,7 +146,8 @@ struct Plan<'a> {
     store: Store,
     held: Vec<TempTag>,
     record: Declaration,
-    mac: Option<Mac<'a>>,
+    nodename: String,
+    mac: Option<(Mac<'a>, Derivation<System>)>,
     absent: Vec<&'a lock::Host>,
     log: Log,
     log_host: String,
@@ -195,7 +196,14 @@ impl<'a> Plan<'a> {
             held.push(tag);
         }
         let record = Declaration::new(declaration.topology().clone(), builds)?;
-        let mac = Mac::find(composition, root).await?;
+        let nodename = darwin::nodename();
+        let mac = match Mac::find(declaration, root, &nodename) {
+            Some(mac) => {
+                let derivation = mac.system(composition).await?;
+                Some((mac, derivation))
+            }
+            None => None,
+        };
         if mac.is_none() && cfg!(target_os = "macos") {
             eprintln!(
                 "this Mac is no darwin host of the cluster by its host name; `belmont build \
@@ -204,7 +212,7 @@ impl<'a> Plan<'a> {
         }
         let absent = mac
             .iter()
-            .flat_map(Mac::guests)
+            .flat_map(|(mac, _)| mac.guests())
             .filter(|guest| !build::disk(guest.name()).exists())
             .collect();
 
@@ -245,6 +253,7 @@ impl<'a> Plan<'a> {
             store,
             held,
             record,
+            nodename,
             mac,
             absent,
             log,
@@ -276,12 +285,10 @@ impl<'a> Plan<'a> {
                     (host, change, system.to_string())
                 }
             });
-        let mac = self.mac.iter().map(|mac| {
-            (
-                mac.host().name().clone(),
-                mac.change(),
-                mac.system().to_string(),
-            )
+        let mac = self.mac.iter().map(|(mac, derivation)| {
+            let system = System::from(derivation);
+            let change = darwin::change(&system);
+            (mac.host().name().clone(), change, system.to_string())
         });
         guests.chain(mac).collect()
     }
@@ -384,6 +391,7 @@ impl<'a> Plan<'a> {
             store,
             held,
             record,
+            nodename: _,
             mac,
             absent,
             log,
@@ -394,15 +402,16 @@ impl<'a> Plan<'a> {
             resources,
         } = self;
         let ((declarations, statuses, provisions), images, object_hosts) = async {
-            if let Some(mac) = &mac {
+            if let Some((mac, derivation)) = &mac {
                 let host = mac.host();
-                match mac.switch(daemon).await {
+                match mac.switch(derivation, daemon).await {
                     Ok(system) => {
                         println!("{}", line(&columns, host.name(), Progress::Running, system));
                     }
                     Err(error) => {
                         let failure = Progress::Failed(Failure::Switch(format!("{error:#}")));
-                        println!("{}", line(&columns, host.name(), failure, mac.system()));
+                        let system = System::from(derivation);
+                        println!("{}", line(&columns, host.name(), failure, system));
                         return Err(error);
                     }
                 }
@@ -610,8 +619,12 @@ impl Answers {
     /// A question declined, or asked without a terminal to ask at, and `delete` naming a
     /// resource the plan neither removes nor replaces.
     fn ask(plan: &Plan<'_>, delete: &BTreeSet<String>) -> Result<Answers> {
-        if let Some(mac) = plan.mac.as_ref().filter(|mac| !mac.named()) {
-            confirm(mac.host().name())?;
+        if let Some((mac, _)) = plan
+            .mac
+            .as_ref()
+            .filter(|(mac, _)| !mac.named(&plan.nodename))
+        {
+            confirm(&plan.nodename, mac.host().name())?;
         }
         adopt(&plan.resources)?;
         let agreed = agreed(&plan.resources, delete)?;
@@ -669,10 +682,9 @@ fn ask(question: &str) -> Result<char> {
         .to_ascii_lowercase())
 }
 
-/// Asks, at a terminal, whether this Mac, whose host name names no declared host, is `host`, the
-/// one darwin host declared, and returns when the answer is yes.
-fn confirm(host: &Name) -> Result<()> {
-    let nodename = darwin::nodename();
+/// Asks, at a terminal, whether this Mac, whose host name `nodename` names no declared host, is
+/// `host`, the one darwin host declared, and returns when the answer is yes.
+fn confirm(nodename: &str, host: &Name) -> Result<()> {
     if !terminal() {
         bail!(
             "this Mac's host name `{nodename}` names no declared host, and standard input is no \
