@@ -9,13 +9,14 @@ use anyhow::{Context as _, Result, bail};
 use build::Update;
 use identity::{Name, Root, Seed};
 use lock::Class;
-use nix::{Daemon, StorePath};
+use nix::{Daemon, FlakeRef, StorePath};
 
+use crate::darwin::Mac;
+use crate::locked;
 use crate::settings::Settings;
-use crate::{darwin, locked};
 
 /// Builds what the declaration gives `host` through the local nix daemon and its remote builders:
-/// a darwin host's system, which [`darwin::switch`] activates on this Mac, a guest's image at its
+/// a darwin host's system, which [`Mac::switch`] activates on this Mac, a guest's image at its
 /// disk on its hypervisor, or a NixOS host's image at `./<host>.raw`, as [`image`] writes each.
 /// Refuses when the image's file exists, and a darwin host elsewhere than on a Mac.
 pub(crate) async fn run(settings: &Settings, host: &Name) -> Result<()> {
@@ -24,52 +25,31 @@ pub(crate) async fn run(settings: &Settings, host: &Name) -> Result<()> {
     let belmont = locked::belmont(declaration.belmont())?;
     let declared = declaration.host(host)?;
     let path = match (declared.class(), declared.guest()) {
-        (Class::Darwin, _) if !cfg!(target_os = "macos") => {
-            bail!("host `{host}` is a darwin host, whose system builds and activates on its Mac")
+        (Class::Darwin, _) => {
+            let mac = Mac::new(&declaration, &root, declared)?;
+            let (mut daemon, cluster) = composition(settings, &declaration, &belmont).await?;
+            let derivation = mac.system(&cluster).await?;
+            let system = mac.switch(&derivation, &mut daemon).await?;
+            println!("this Mac is host `{host}`, running {system}");
+            return Ok(());
         }
-        (Class::Darwin, _) => None,
-        (Class::Nixos, Some(_)) => Some(build::disk(host)),
-        (Class::Nixos, None) => Some(PathBuf::from(format!("{host}.raw"))),
+        (Class::Nixos, Some(_)) => build::disk(host),
+        (Class::Nixos, None) => PathBuf::from(format!("{host}.raw")),
     };
-    if let Some(path) = &path
-        && path.exists()
-    {
+    if path.exists() {
         bail!("{} exists; move it away to build another", path.display());
     }
-    if let (Some(path), Some(guest)) = (&path, declared.guest())
+    if let Some(guest) = declared.guest()
         && path.parent().is_some_and(|directory| !directory.is_dir())
     {
         bail!(
             "{} is no directory: run `belmont build {host}` on its hypervisor `{}`, whose system \
              creates it at activation",
-            path.parent().unwrap_or(path).display(),
+            path.parent().unwrap_or(&path).display(),
             guest.hypervisor()
         );
     }
-    let mut daemon = Daemon::connect()
-        .await
-        .context("connecting to the local nix daemon")?;
-    let cluster = build::Cluster::new(
-        &mut daemon,
-        &declaration,
-        &settings.infra,
-        &belmont,
-        &Update::default(),
-    )
-    .await
-    .context(
-        "locking the cluster's flake and adding it and the infra directory to the nix store",
-    )?;
-    let Some(path) = path else {
-        let derivation = cluster
-            .system(declared)
-            .await
-            .with_context(|| format!("evaluating the system of host `{host}`"))?;
-        let system =
-            darwin::switch(&declaration, declared, &root, &derivation, &mut daemon).await?;
-        println!("this Mac is host `{host}`, running {system}");
-        return Ok(());
-    };
+    let (mut daemon, cluster) = composition(settings, &declaration, &belmont).await?;
     let built = image(&cluster, &root, host, &mut daemon, path.clone()).await?;
     let kind = if build::boots_own_image(&declaration, declared) {
         format!("host `{host}`'s own image")
@@ -81,6 +61,31 @@ pub(crate) async fn run(settings: &Settings, host: &Name) -> Result<()> {
         path.display()
     );
     Ok(())
+}
+
+/// Connects to the local nix daemon, locks the cluster's flake of `declaration` in the infra
+/// directory `settings` names with `belmont` its belmont, and adds it and the infra directory to
+/// the daemon's store.
+async fn composition<'a>(
+    settings: &Settings,
+    declaration: &'a lock::Declaration,
+    belmont: &FlakeRef,
+) -> Result<(Daemon, build::Cluster<'a>)> {
+    let mut daemon = Daemon::connect()
+        .await
+        .context("connecting to the local nix daemon")?;
+    let cluster = build::Cluster::new(
+        &mut daemon,
+        declaration,
+        &settings.infra,
+        belmont,
+        &Update::default(),
+    )
+    .await
+    .context(
+        "locking the cluster's flake and adding it and the infra directory to the nix store",
+    )?;
+    Ok((daemon, cluster))
 }
 
 /// Builds the image `cluster` gives the NixOS host `host`, writes it with the host's credential

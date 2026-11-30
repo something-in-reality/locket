@@ -7,7 +7,7 @@ use anyhow::{Context as _, Result};
 use log::{Log, Payload, Record, Undecoded};
 use protocol::{Declaration, Declarations, Deploy, Diagnostic, Status, Topology};
 
-use crate::cluster::{Cluster, answer};
+use crate::cluster::Cluster;
 use crate::settings::Settings;
 
 /// A topic `belmont read` prints: the topic of one of the records.
@@ -32,8 +32,7 @@ pub(crate) async fn run(settings: &Settings, topic: Topic, follow: bool) -> Resu
         .close_after(async {
             let (log, name) = cluster.log();
             let host = format!("the log's host `{name}`");
-            let declarations = log.fold(Declaration::newest);
-            let declarations = answer(&host, declarations).await??;
+            let declarations = log.fold(Declaration::newest).await.context(host.clone())?;
             match topic {
                 Topic::Declaration => print::<Declaration>(&log, &host, declarations, follow).await,
                 Topic::Deploy => print::<Deploy>(&log, &host, declarations, follow).await,
@@ -75,7 +74,7 @@ async fn print<T: Payload + Display>(
             }
         },
     );
-    let mut printed = answer(host, printing).await??;
+    let mut printed = printing.await.context(host.to_owned())?;
     loop {
         if let Some(kind) = *printed.borrow_and_update() {
             return Err(io::Error::from(kind).into());
