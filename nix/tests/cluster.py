@@ -35,14 +35,14 @@ USER = "tester"
 TOKEN = "a token for tester"
 
 # The secret `b`'s unit `reader` reads, in the infra directory.
-SECRET = "settings/reader/home/greeting.secret"
+SECRET = "modules/reader/home/greeting.secret"
 
 # The least a direct path carries when `b` installs its first closure from `a`: more than the
 # datagrams that open and keep a path, and less than a NixOS system.
 CLOSURE = 16 << 20
 
-# `b`'s settings, to which each bad change adds one.
-SETTINGS = ["reader"]
+# `b`'s bundles, to which each bad change adds one.
+BUNDLES = ["reader"]
 
 # The spans of the log's offsets over which `b` tried a bad system: each checkpoint that
 # declares one.
@@ -273,12 +273,12 @@ def failed(host: str, reason: str) -> str:
 
 
 def refused(setting: str, reason: str) -> str:
-    """Declares `setting` for `b` beside its settings, applies, and declares its settings again
+    """Adds the bundle `setting` to `b`'s bundles, applies, and declares its bundles again
     for the next `apply`; requires `apply` to report `b`'s failed switch, whose error holds
     `reason`, and exit 1. Returns the line of `b`'s failed `Status`."""
-    declare("b", "settings", SETTINGS + [setting])
+    declare("b", "modules", BUNDLES + [setting])
     status, out, err = run("apply", CONVERGE)
-    declare("b", "settings", SETTINGS)
+    declare("b", "modules", BUNDLES)
     reported = any(
         line.split()[:3] == ["b", "failed", "switch:"] and reason in line
         for line in out.splitlines()
@@ -531,11 +531,11 @@ def change() -> None:
     without evaluating. `a` keeps its system."""
     before = hosts()
     deployer.succeed(
-        "mkdir /home/tester/infra/programs/hello",
+        "mkdir /home/tester/infra/modules/hello",
         "echo '{ nixos = { pkgs, ... }: { environment.systemPackages = [ pkgs.hello ]; }; }'"
-        " > /home/tester/infra/programs/hello/default.nix",
+        " > /home/tester/infra/modules/hello/default.nix",
     )
-    declare("b", "programs", ["vm", "hello"])
+    declare("b", "modules", BUNDLES + ["hello"])
     declared = belmont("read declaration")
     plan = belmont("apply --dry-run")
     assert lines(plan, "a unchanged", "b changes"), (
@@ -776,9 +776,9 @@ def fallback() -> None:
     the generation before, whose process appends the failed `Status` and logs that it reported
     the fallback. The repaired declaration finds `b` running."""
     good, since = hosts()["b"][3], newest_diagnostic()
-    declare("b", "settings", SETTINGS + ["fragile"])
+    declare("b", "modules", BUNDLES + ["fragile"])
     report = belmont("apply", CONVERGE)
-    declare("b", "settings", SETTINGS)
+    declare("b", "modules", BUNDLES)
     assert lines(report, "b running"), (
         f"expected apply to report b running the fragile system, found {report}"
     )

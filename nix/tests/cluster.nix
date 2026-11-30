@@ -173,7 +173,7 @@ pkgs.testers.runNixOSTest {
     { nodes, ... }:
     let
       declared = lib.importTOML (directory + "/infra/clusters/test/cluster.toml");
-      substituter = builtins.readFile (directory + "/infra/settings/substituter/default.nix");
+      substituter = builtins.readFile (directory + "/infra/hosts/nixos/a/substituter.nix");
     in
     assert declared.cluster.relay == "http://${nodes.relay.networking.primaryIPAddress}:3340";
     assert lib.hasInfix "http://${nodes.cache.networking.primaryIPAddress}:5000" substituter;

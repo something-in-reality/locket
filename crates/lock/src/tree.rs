@@ -1,47 +1,51 @@
-//! The infra directory, read as nix's store models it, and the walk over it: one path a host
-//! imports under one root becomes the modules nix imports and the files it manages. The walk runs
-//! once, in Rust, and nix reads its result as given.
+//! The infra directory, read as nix's store models it, and the walk over it: each directory a host
+//! imports becomes the modules nix imports and the files it manages. The walk runs once, in Rust,
+//! and nix reads its result as given.
 
 use std::borrow::Cow;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::ops::Index;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 
+use identity::{Name, UserName};
 use ignore::WalkBuilder;
 use nix::FileSystemObject;
 use serde::Deserialize;
 use strum::{Display, EnumString, IntoStaticStr};
 
 use crate::error::{Error, Result};
-use crate::host::Import;
+use crate::host::Class;
 use crate::secret;
 
-/// One of the infra directory's three roots. An import names a directory at the top level of one
-/// of them. `programs/` and `settings/` are read alike, and `users/` names a user. Each is spelled
-/// as its directory.
+/// One of the infra directory's three roots, each spelled as its directory.
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Display, EnumString, IntoStaticStr,
 )]
 #[strum(serialize_all = "lowercase")]
 pub(crate) enum Root {
-    /// `programs/`: what a host runs.
-    Programs,
-    /// `settings/`: how a host is configured.
-    Settings,
-    /// `users/`: who a host carries.
+    /// `hosts/`: applied by position, `hosts/default` to every host, `hosts/<class>` to every
+    /// host of the class, and `hosts/<class>/<name>` to that host.
+    Hosts,
+    /// `modules/`: the bundles a host lists.
+    Modules,
+    /// `users/`: the users a host carries.
     Users,
 }
 
-/// A top-level name in one of the three roots: lowercase letters, digits and dashes.
+/// The directory of `hosts/` that applies to every host.
+pub(crate) const DEFAULT: &str = "default";
+
+/// A bundle's name, a directory at the top level of `modules/`: lowercase letters, digits and
+/// dashes.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Deserialize)]
 #[serde(try_from = "String")]
 pub(crate) struct RootName(String);
 
 impl RootName {
-    /// Returns the name as the import spells it.
+    /// Returns the name as the host lists it.
     pub(crate) fn as_str(&self) -> &str {
         &self.0
     }
@@ -59,7 +63,7 @@ impl TryFrom<String> for RootName {
             Ok(RootName(text))
         } else {
             Err(Error::value(
-                "a top-level import name of lowercase letters, digits and dashes",
+                "a bundle's name, a directory of modules/: lowercase letters, digits and dashes",
                 text,
             ))
         }
@@ -75,43 +79,166 @@ fn is_home(component: &OsStr) -> bool {
     component == HOME
 }
 
-/// Every directory a cluster's hosts import, walked once, by root and name.
+/// One directory a host imports. `hosts/` applies by position and may be absent; a bundle and a
+/// user are named, and must exist.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Import<'a> {
+    /// `hosts/default`: every host's.
+    Default,
+    /// `hosts/<class>`: every host of the class's, less each directory named for a host.
+    Class(Class),
+    /// `hosts/<class>/<name>`: the host's alone.
+    Host(Class, &'a Name),
+    /// `modules/<name>`: a bundle the host lists.
+    Bundle(&'a RootName),
+    /// `users/<name>`: a user the host carries.
+    User(&'a UserName),
+}
+
+impl<'a> Import<'a> {
+    /// Returns the directory's infra-relative path.
+    pub(crate) fn path(&self) -> PathBuf {
+        let (root, below): (Root, &str) = match self {
+            Import::Default => (Root::Hosts, DEFAULT),
+            Import::Class(class) => (Root::Hosts, class.as_str()),
+            Import::Host(class, name) => {
+                return Path::new(<&str>::from(Root::Hosts))
+                    .join(class.as_str())
+                    .join(name.as_str());
+            }
+            Import::Bundle(name) => (Root::Modules, name.as_str()),
+            Import::User(user) => (Root::Users, user.as_str()),
+        };
+        Path::new(<&str>::from(root)).join(below)
+    }
+
+    /// Returns whether the directory applies by position, and so applies nothing when absent.
+    fn positional(&self) -> bool {
+        matches!(self, Import::Default | Import::Class(_) | Import::Host(..))
+    }
+
+    /// Returns the users that carry the directory's `home/` files, of `users`, the host's: a
+    /// user's own directory is carried by that user, every other by every user of the host.
+    pub(crate) fn carriers(&self, users: &'a [UserName]) -> &'a [UserName] {
+        match self {
+            Import::User(user) => std::slice::from_ref(*user),
+            Import::Default | Import::Class(_) | Import::Host(..) | Import::Bundle(_) => users,
+        }
+    }
+}
+
+impl fmt::Display for Import<'_> {
+    /// Writes the directory's infra-relative path.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.pad(&self.path().to_string_lossy())
+    }
+}
+
+/// Every directory a cluster's hosts import, walked once, by path.
 #[derive(Debug, Default)]
-pub(crate) struct Imports(BTreeMap<Root, BTreeMap<String, Contents>>);
+pub(crate) struct Imports(BTreeMap<PathBuf, Contents>);
 
 impl Imports {
     /// Walks each of `imports` within `infra`, the infra directory, that is yet to be walked, and
-    /// keeps it.
+    /// keeps it. `hosts` names every declared host, whose directories `hosts/<class>` leaves to
+    /// the host.
     pub(crate) fn walk<'a>(
         &mut self,
         infra: &FileSystemObject,
         imports: impl IntoIterator<Item = Import<'a>>,
+        hosts: &BTreeSet<&str>,
     ) -> Result<()> {
-        for Import { root, name, .. } in imports {
-            let walked = self.0.entry(root).or_default();
-            if !walked.contains_key(name) {
-                walked.insert(name.to_owned(), contents(infra, root, name)?);
+        for import in imports {
+            let path = import.path();
+            if self.0.contains_key(&path) {
+                continue;
             }
+            let except = match import {
+                Import::Class(_) => hosts.clone(),
+                _ => BTreeSet::new(),
+            };
+            let walked = match within(infra, &path) {
+                Some(object @ FileSystemObject::Directory(_)) => contents(object, &path, &except)?,
+                None if import.positional() => Contents::default(),
+                _ => {
+                    return Err(Error::declared(format!(
+                        "expected a directory `{import}`, found none"
+                    )));
+                }
+            };
+            self.0.insert(path, walked);
         }
         Ok(())
     }
 }
 
-impl Index<(Root, &str)> for Imports {
+impl Index<Import<'_>> for Imports {
     type Output = Contents;
 
-    /// Returns the contents of the import `name` under `root`.
+    /// Returns the contents of `import`.
     ///
     /// # Panics
     ///
     /// Panics when the walk covered no such import.
-    fn index(&self, (root, name): (Root, &str)) -> &Contents {
-        &self.0[&root][name]
+    fn index(&self, import: Import<'_>) -> &Contents {
+        &self.0[&import.path()]
     }
 }
 
+/// Refuses what `hosts/` and `modules/` within `infra` hold that no host could import: below
+/// `hosts/`, anything but the directories `default`, `darwin` and `nixos`, and a directory below
+/// one of them named for a declared host, of `hosts`, other than at `hosts/<its class>/<name>`;
+/// below `modules/`, anything but a directory.
+pub(crate) fn layout(infra: &FileSystemObject, hosts: &BTreeMap<&str, Class>) -> Result<()> {
+    let entries = |root: Root| match within(infra, Path::new(<&str>::from(root))) {
+        Some(FileSystemObject::Directory(entries)) => Ok(Some(entries)),
+        None => Ok(None),
+        Some(_) => Err(Error::declared(format!(
+            "expected {root}/ to be a directory, found a file"
+        ))),
+    };
+    for (position, object) in entries(Root::Hosts)?.into_iter().flatten() {
+        let named = position.to_string_lossy();
+        let below = match object {
+            FileSystemObject::Directory(below)
+                if [DEFAULT, Class::Darwin.as_str(), Class::Nixos.as_str()].contains(&&*named) =>
+            {
+                below
+            }
+            _ => {
+                return Err(Error::declared(format!(
+                    "expected the directories hosts/default, hosts/darwin and hosts/nixos alone \
+                     below hosts/, found `hosts/{named}`"
+                )));
+            }
+        };
+        for name in below.keys() {
+            let name = name.to_string_lossy();
+            let Some(class) = hosts.get(&*name) else {
+                continue;
+            };
+            if named != class.as_str() {
+                return Err(Error::declared(format!(
+                    "expected the directory of the {class} host `{name}` at \
+                     hosts/{class}/{name}, found hosts/{named}/{name}, which applies by position",
+                    class = class.as_str()
+                )));
+            }
+        }
+    }
+    for (name, object) in entries(Root::Modules)?.into_iter().flatten() {
+        if !matches!(object, FileSystemObject::Directory(_)) {
+            return Err(Error::declared(format!(
+                "expected bundles, directories, alone below modules/, found the file `modules/{}`",
+                name.to_string_lossy()
+            )));
+        }
+    }
+    Ok(())
+}
+
 /// What one import holds, walked: the modules nix imports, and the files it manages.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Contents {
     /// The `.nix` fragments, infra-relative. A leaf is its directory.
     pub(crate) modules: Vec<String>,
@@ -139,20 +266,21 @@ impl ManagedFile {
     }
 }
 
-/// Walks the directory `root/name` within `infra`: its modules and its managed files.
-fn contents(infra: &FileSystemObject, root: Root, name: &str) -> Result<Contents> {
-    let top: &'static str = root.into();
-    let dir = Path::new(top).join(name);
-    let Some(object @ FileSystemObject::Directory(_)) = within(infra, &dir) else {
-        return Err(Error::declared(format!(
-            "expected a directory `{name}` at the top level of {root}/, found none"
-        )));
+/// Walks `object`, the directory at `dir`, less its entries named in `except`: its modules and
+/// its managed files.
+fn contents(object: &FileSystemObject, dir: &Path, except: &BTreeSet<&str>) -> Result<Contents> {
+    let FileSystemObject::Directory(entries) = object else {
+        unreachable!("an import is a directory");
     };
     let mut files = Vec::new();
-    walk(object, &dir, &mut files)?;
+    for (name, entry) in entries {
+        if !except.contains(&*name.to_string_lossy()) {
+            walk(entry, &dir.join(name), &mut files)?;
+        }
+    }
     Ok(Contents {
-        modules: modules(&dir, &files),
-        files: managed_files(&dir, &files),
+        modules: group(dir, &files),
+        files: managed_files(dir, &files),
     })
 }
 
@@ -178,23 +306,33 @@ struct File {
 const NIX: &str = ".nix";
 
 /// The fragment `import <dir>` resolves a directory through.
-const DEFAULT: &str = "default.nix";
+const DEFAULT_NIX: &str = "default.nix";
 
-/// Returns the modules of `dir` and everything below it nix reads, in walk order.
-///
-/// A directory whose only `.nix` is `default.nix` is a leaf, imported as itself, and its
-/// subdirectories are its own implementation; any other is a group, importing every fragment and
-/// walking every subdirectory. `home/` holds managed files wherever it sits.
-fn modules(dir: &Path, files: &[File]) -> Vec<String> {
+/// Returns the modules of `dir`, a set of modules, in walk order: each of its fragments, and each
+/// subdirectory as [`nested`] reads it. `home/` holds managed files wherever it sits.
+fn group(dir: &Path, files: &[File]) -> Vec<String> {
     let (fragments, subdirs) = children(dir, files);
-    if !fragments.is_empty() && fragments.iter().all(|file| named(&file.path) == DEFAULT) {
-        return vec![relative(dir)];
-    }
     let mut found: Vec<String> = fragments.iter().map(|file| relative(&file.path)).collect();
     for (subdir, below) in subdirs {
-        found.extend(modules(&subdir, below));
+        found.extend(nested(&subdir, below));
     }
     found
+}
+
+/// Returns the modules of `dir`, a directory below an import: the directory itself when its only
+/// `.nix` is `default.nix`, which makes its subdirectories its own implementation; else a set of
+/// modules, as [`group`] reads it.
+fn nested(dir: &Path, files: &[File]) -> Vec<String> {
+    let (fragments, _) = children(dir, files);
+    if !fragments.is_empty()
+        && fragments
+            .iter()
+            .all(|file| named(&file.path) == DEFAULT_NIX)
+    {
+        vec![relative(dir)]
+    } else {
+        group(dir, files)
+    }
 }
 
 /// Returns the `.nix` fragments `dir` holds and the subdirectories below it, each with the files it
@@ -418,23 +556,157 @@ mod tests {
         std::fs::write(path, body).expect("a file");
     }
 
+    fn name(text: &str) -> Name {
+        text.parse().expect("a name")
+    }
+
+    fn bundle(text: &str) -> RootName {
+        RootName::try_from(text.to_owned()).expect("a bundle's name")
+    }
+
+    // Walks `imports` within `infra`, with `hosts` declared.
+    fn walked(infra: &Path, imports: &[Import<'_>], hosts: &[&str]) -> Result<Imports> {
+        let mut walked = Imports::default();
+        walked.walk(
+            &directory(infra).expect("the directory"),
+            imports.iter().copied(),
+            &hosts.iter().copied().collect(),
+        )?;
+        Ok(walked)
+    }
+
+    // An import is a set of modules: each fragment at its top, and each subdirectory, which is one
+    // module when its only fragment is `default.nix`, else a set of its own.
     #[test]
-    fn group_imports_its_fragments_and_a_leaf_itself() {
+    fn import_holds_its_fragments_and_each_leaf_as_itself() {
         let infra = tempfile::tempdir().expect("a directory");
-        write(infra.path(), "programs/shell/tmux.nix", "{ }\n");
-        write(infra.path(), "programs/shell/zsh/default.nix", "{ }\n");
-        write(infra.path(), "programs/shell/zsh/home/.zshrc", "z\n");
-        write(infra.path(), "settings/base/default.nix", "{ }\n");
-        let directory = directory(infra.path()).expect("the directory");
-        let shell = contents(&directory, Root::Programs, "shell").expect("the import");
-        assert_eq!(
-            shell.modules,
-            ["programs/shell/tmux.nix", "programs/shell/zsh"]
+        write(infra.path(), "modules/shell/default.nix", "{ }\n");
+        write(infra.path(), "modules/shell/tmux.nix", "{ }\n");
+        write(infra.path(), "modules/shell/zsh/default.nix", "{ }\n");
+        write(infra.path(), "modules/shell/zsh/home/.zshrc", "z\n");
+        write(infra.path(), "modules/shell/typst/default.nix", "{ }\n");
+        write(infra.path(), "modules/shell/typst/tinymist.nix", "{ }\n");
+        write(infra.path(), "modules/shell/firefox/default.nix", "{ }\n");
+        write(
+            infra.path(),
+            "modules/shell/firefox/theme/manifest.json",
+            "{}\n",
         );
-        assert_eq!(shell.files.len(), 1);
-        assert_eq!(shell.files[0].home(), "~/.zshrc");
-        let base = contents(&directory, Root::Settings, "base").expect("the import");
-        assert_eq!(base.modules, ["settings/base"]);
+        let shell = bundle("shell");
+        let walked = walked(infra.path(), &[Import::Bundle(&shell)], &[]).expect("the walk");
+        let contents = &walked[Import::Bundle(&shell)];
+        assert_eq!(
+            contents.modules,
+            [
+                "modules/shell/default.nix",
+                "modules/shell/tmux.nix",
+                "modules/shell/firefox",
+                "modules/shell/typst/default.nix",
+                "modules/shell/typst/tinymist.nix",
+                "modules/shell/zsh",
+            ]
+        );
+        assert_eq!(contents.files.len(), 1);
+        assert_eq!(contents.files[0].home(), "~/.zshrc");
+    }
+
+    // `hosts/<class>` applies to every host of the class less each directory named for a host,
+    // which `hosts/<class>/<name>` reads for that host alone; an absent `hosts/` directory applies
+    // nothing.
+    #[test]
+    fn class_directory_leaves_each_hosts_directory_to_its_host() {
+        let infra = tempfile::tempdir().expect("a directory");
+        write(infra.path(), "hosts/darwin/dock.nix", "{ }\n");
+        write(infra.path(), "hosts/darwin/displays/default.nix", "{ }\n");
+        write(
+            infra.path(),
+            "hosts/darwin/displays/DisplayProductID-4231",
+            "x\n",
+        );
+        write(
+            infra.path(),
+            "hosts/darwin/laptop/state-version.nix",
+            "{ }\n",
+        );
+        write(infra.path(), "hosts/darwin/laptop/home/.hushlogin", "");
+        let laptop = name("laptop");
+        let imports = [
+            Import::Default,
+            Import::Class(Class::Darwin),
+            Import::Host(Class::Darwin, &laptop),
+            Import::Class(Class::Nixos),
+        ];
+        let walked = walked(infra.path(), &imports, &["laptop", "dev"]).expect("the walk");
+        assert_eq!(walked[Import::Default], Contents::default());
+        assert_eq!(walked[Import::Class(Class::Nixos)], Contents::default());
+        let class = &walked[Import::Class(Class::Darwin)];
+        assert_eq!(
+            class.modules,
+            ["hosts/darwin/dock.nix", "hosts/darwin/displays"]
+        );
+        assert!(class.files.is_empty());
+        let host = &walked[Import::Host(Class::Darwin, &laptop)];
+        assert_eq!(host.modules, ["hosts/darwin/laptop/state-version.nix"]);
+        assert_eq!(host.files[0].source, "hosts/darwin/laptop/home/.hushlogin");
+    }
+
+    // A bundle and a user must exist, and each names its directory when absent.
+    #[test]
+    fn absent_bundle_or_user_is_refused() {
+        let infra = tempfile::tempdir().expect("a directory");
+        let ghost = bundle("ghost");
+        let refusal = walked(infra.path(), &[Import::Bundle(&ghost)], &[]).expect_err("absent");
+        assert!(
+            refusal
+                .to_string()
+                .contains("expected a directory `modules/ghost`, found none"),
+            "{refusal}"
+        );
+        let user: UserName = "sam".parse().expect("a user's name");
+        let refusal = walked(infra.path(), &[Import::User(&user)], &[]).expect_err("absent");
+        assert!(refusal.to_string().contains("`users/sam`"), "{refusal}");
+    }
+
+    // A bundle's name is one directory of modules/.
+    #[test]
+    fn bundle_name_is_one_directory() {
+        for text in ["apps/alt", "", "Apps", "a_b"] {
+            let refusal = RootName::try_from(text.to_owned()).expect_err(text);
+            assert!(matches!(refusal, Error::Value { .. }), "{text}: {refusal}");
+        }
+    }
+
+    // `hosts/` holds `default`, `darwin` and `nixos` alone; a host's directory sits below its own
+    // class alone; `modules/` holds bundles alone.
+    #[test]
+    fn layout_refuses_what_no_host_imports() {
+        let hosts = BTreeMap::from([("laptop", Class::Darwin), ("dev", Class::Nixos)]);
+        for (path, named) in [
+            ("hosts/linux/a.nix", "found `hosts/linux`"),
+            ("hosts/a.nix", "found `hosts/a.nix`"),
+            (
+                "hosts/darwin/dev/a.nix",
+                "expected the directory of the nixos host `dev` at hosts/nixos/dev, found \
+                 hosts/darwin/dev",
+            ),
+            (
+                "hosts/default/laptop/a.nix",
+                "expected the directory of the darwin host `laptop` at hosts/darwin/laptop",
+            ),
+            ("modules/a.nix", "found the file `modules/a.nix`"),
+        ] {
+            let infra = tempfile::tempdir().expect("a directory");
+            write(infra.path(), "hosts/darwin/laptop/a.nix", "{ }\n");
+            write(infra.path(), "hosts/nixos/dev/a.nix", "{ }\n");
+            write(infra.path(), "hosts/default/a.nix", "{ }\n");
+            write(infra.path(), "modules/shell/a.nix", "{ }\n");
+            let tree = directory(infra.path()).expect("the directory");
+            layout(&tree, &hosts).expect("the owner's layout");
+            write(infra.path(), path, "{ }\n");
+            let tree = directory(infra.path()).expect("the directory");
+            let refusal = layout(&tree, &hosts).expect_err(path);
+            assert!(refusal.to_string().contains(named), "{path}: {refusal}");
+        }
     }
 
     // A file lands at its position in its `home/` tree, wherever the tree sits, and a sealed
@@ -442,21 +714,15 @@ mod tests {
     #[test]
     fn destination_is_the_home_trees_position() {
         let infra = tempfile::tempdir().expect("a directory");
-        write(infra.path(), "settings/base/git/home/.gitconfig", "[]\n");
+        write(infra.path(), "hosts/default/git/home/.gitconfig", "[]\n");
         write(
             infra.path(),
-            "settings/base/home/.config/token.secret",
+            "hosts/default/home/.config/token.secret",
             "sealed\n",
         );
-        write(infra.path(), "settings/base/home/.secret", "plain\n");
-        write(infra.path(), "settings/base/root/etc/issue", "012\n");
-        let base = contents(
-            &directory(infra.path()).expect("the directory"),
-            Root::Settings,
-            "base",
-        )
-        .expect("the import");
-        let managed: Vec<_> = base
+        write(infra.path(), "hosts/default/home/.secret", "plain\n");
+        let walked = walked(infra.path(), &[Import::Default], &[]).expect("the walk");
+        let managed: Vec<_> = walked[Import::Default]
             .files
             .iter()
             .map(|file| (file.source.as_str(), file.home(), file.sealed))
@@ -465,16 +731,16 @@ mod tests {
             managed,
             [
                 (
-                    "settings/base/git/home/.gitconfig",
+                    "hosts/default/git/home/.gitconfig",
                     "~/.gitconfig".into(),
                     false
                 ),
                 (
-                    "settings/base/home/.config/token.secret",
+                    "hosts/default/home/.config/token.secret",
                     "~/.config/token".into(),
                     true
                 ),
-                ("settings/base/home/.secret", "~/.secret".into(), false),
+                ("hosts/default/home/.secret", "~/.secret".into(), false),
             ]
         );
     }
@@ -482,34 +748,13 @@ mod tests {
     #[test]
     fn link_anywhere_in_an_import_is_refused() {
         let infra = tempfile::tempdir().expect("a directory");
-        write(infra.path(), "programs/dev/default.nix", "{ }\n");
-        let at = infra.path().join("programs/dev/linked");
+        write(infra.path(), "modules/dev/default.nix", "{ }\n");
+        let at = infra.path().join("modules/dev/linked");
         std::os::unix::fs::symlink("/dev/null", &at).expect("a link");
-        let refusal = contents(
-            &directory(infra.path()).expect("the directory"),
-            Root::Programs,
-            "dev",
-        )
-        .expect_err("a link");
+        let dev = bundle("dev");
+        let refusal = walked(infra.path(), &[Import::Bundle(&dev)], &[]).expect_err("a link");
         assert!(
             refusal.to_string().contains("found the symbolic link"),
-            "{refusal}"
-        );
-    }
-
-    #[test]
-    fn absent_import_names_its_root() {
-        let infra = tempfile::tempdir().expect("a directory");
-        let refusal = contents(
-            &directory(infra.path()).expect("the directory"),
-            Root::Programs,
-            "ghost",
-        )
-        .expect_err("absent");
-        assert!(
-            refusal
-                .to_string()
-                .contains("`ghost` at the top level of programs/"),
             "{refusal}"
         );
     }

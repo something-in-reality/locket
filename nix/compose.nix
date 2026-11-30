@@ -6,10 +6,12 @@
 # system's name for the modules a system evaluates: a Linux platform composes a NixOS system
 # through nixpkgs' eval-config.nix, and a Darwin platform a darwin system through nix-darwin's. For
 # both classes its name is the hostname; `nixpkgs` is the package set the system builds from; its
-# modules are imported from infra, each given `inputs`; and its users are normal users with homes.
-# belmont's own packages are this flake's. Each managed file lies in the home of one of the host's
-# users and is hjem's: a link to its store copy or, on a NixOS host, to its opened secret, which
-# hjem's linker places and removes once infra no longer names it.
+# modules are imported from infra, each given `inputs`, as `lock` lists them: hosts/default,
+# hosts/<class>, hosts/<class>/<name>, the bundles the host lists, and its users; and its users are
+# normal users with homes. belmont's own packages are this flake's, and every host carries the
+# belmont that evaluated it. Each managed file lies in the home of one of the host's users and is
+# hjem's: a link to its store copy or, on a NixOS host, to its opened secret, which hjem's linker
+# places and removes once infra no longer names it.
 #
 # A NixOS host's name is absent for the base system; its state-version is system.stateVersion; its
 # emulated systems run under binfmt; its `process` table is services.belmont's, what the host's
@@ -35,44 +37,46 @@ let
   # The folders a guest mounts from its hypervisor, as the hypervisor's guest daemon offers them.
   shares = import ./shares.nix lib;
 
-  # One file or directory of infra, alone in the store. The name is constant, since a store name
-  # refuses the leading period a managed file's name may carry.
+  # One file or directory of infra, alone in the store, less the `home/` trees below a directory,
+  # whose files are managed files with store copies of their own. The name is constant, since a
+  # store name refuses the leading period a managed file's name may carry.
   source =
     path:
     builtins.path {
       path = "${infra}/${path}";
       name = "source";
+      filter = below: type: !(type == "directory" && baseNameOf below == "home");
     };
 
-  # The module at `path` of infra. A fragment holds three modules, `generic` for every class,
-  # `nixos` for NixOS hosts and `darwin` for darwin hosts, and its `inputs`, which belmont writes
-  # into the cluster's flake. The host's class imports `generic` and its own; any other key is
-  # refused by name.
+  # The module at `path` of infra. A fragment is `{ inputs?; nixos?; darwin?; }`: the module for
+  # NixOS hosts, the module for darwin hosts, and its `inputs`, which belmont writes into the
+  # cluster's flake. The host's class imports its own; any other key is refused by name.
   module =
     path:
     let
       fragment = import (source path);
-      others = lib.subtractLists [ "generic" "nixos" "darwin" "inputs" ] (lib.attrNames fragment);
+      others = lib.subtractLists [ "nixos" "darwin" "inputs" ] (lib.attrNames fragment);
     in
     if others != [ ] then
-      throw "infra's `${path}` states ${lib.concatStringsSep ", " others} beside its modules `generic`, `nixos` and `darwin` and its `inputs`"
+      throw "infra's `${path}` states ${lib.concatStringsSep ", " others} beside its modules `nixos` and `darwin` and its `inputs`"
     else
       {
         _file = path;
-        imports = [
-          (fragment.generic or { })
-          (fragment.${class} or { })
-        ];
+        imports = [ (fragment.${class} or { }) ];
       };
 
-  # The configuration's fields that are the same options in both classes.
-  options = {
-    nixpkgs.hostPlatform = host.platform;
-    nixpkgs.overlays = [ self.overlays.default ];
-    # What lib.nixosSystem and nix-darwin's flake state: the registry and NIX_PATH name the pin.
-    nixpkgs.flake.source = lib.mkDefault nixpkgs.outPath;
-    networking.hostName = lib.mkIf (name != null) name;
-  };
+  # The configuration's fields that are the same options in both classes, and the belmont that
+  # evaluated the system, which every host carries.
+  options =
+    { pkgs, ... }:
+    {
+      nixpkgs.hostPlatform = host.platform;
+      nixpkgs.overlays = [ self.overlays.default ];
+      # What lib.nixosSystem and nix-darwin's flake state: the registry and NIX_PATH name the pin.
+      nixpkgs.flake.source = lib.mkDefault nixpkgs.outPath;
+      networking.hostName = lib.mkIf (name != null) name;
+      environment.systemPackages = [ pkgs.belmont ];
+    };
 
   # Each of `files` as hjem's, under its owner, one of the host's users: the path below the
   # owner's home, linked to its store copy or, for a secret, to the secret the host's process opens
@@ -184,13 +188,6 @@ let
             });
             services.belmont.guests = host.guests;
           }
-          (
-            { pkgs, ... }:
-            {
-              # The belmont that evaluated the system, which applies the next one.
-              environment.systemPackages = [ pkgs.belmont ];
-            }
-          )
         ]
         ++ map module host.modules;
       };

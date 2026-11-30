@@ -156,18 +156,16 @@ object  = ["dev"]
 builder = ["dev"]
 
 [hosts.laptop]
-system   = "aarch64-darwin"
-programs = ["shell", "dev", "apps"]
-settings = ["base", "macos", "laptop"]
-users    = ["dyl"]
+system  = "aarch64-darwin"
+modules = ["apps", "dev", "shell"]
+users   = ["dyl"]
 
 [hosts.dev]
 hypervisor = "laptop"
 memory     = "12GiB"
 disk       = "64GiB"
 shares     = ["code", "notes", ".config/belmont"]
-programs   = ["shell", "dev"]
-settings   = ["base"]
+modules    = ["dev", "shell"]
 users      = ["dyl"]
 ```
 
@@ -181,12 +179,19 @@ users      = ["dyl"]
   holds each host as one `lock::Host`, whose `lock::Class` is the one place the classes differ:
   how the system is composed and activated, where a user's home is, and the group that owns a
   managed file.
-- `programs` and `settings` name directories at the top level of `programs/` and `settings/`,
-  which one walk reads alike; `users` names directories of `users/`. A directory whose only
-  fragment is `default.nix` is imported as itself; any other imports each fragment and walks
-  each subdirectory. A module states the packages it installs; no file or directory name installs
-  one. A `home/` directory at any depth of an import holds files that land below the home of each
-  user the host declares, and below its own user's for a `users/` import.
+- A host imports, in this order: `hosts/default`, `hosts/<class>` less each directory named for
+  a declared host, `hosts/<class>/<name>`, each bundle its `modules` lists, a directory of
+  `modules/`, and each user its `users` lists, a directory of `users/`. The directories of
+  `hosts/` apply by position, and one that is absent applies nothing; a bundle or a user without
+  its directory is refused, as is a bundle's name holding `/`. `hosts/` holds the directories
+  `default`, `darwin` and `nixos` alone; a directory named for a declared host sits below its own
+  class alone, since below `hosts/default` or another class it would apply by position; and
+  `modules/` holds directories alone. `lock` refuses each before it walks the tree.
+- An import is a set of modules: each fragment at its top, and each subdirectory, which is one
+  module, imported as itself, when its only fragment is `default.nix`, and else a set of its own.
+  A module states the packages it installs. A `home/` directory at any depth of an import holds
+  files that land below the home of each user the host declares, and below its own user's for a
+  `users/` import; a sealed file is a `.secret` in such a tree.
 - A host that states `hypervisor`, `memory` and `disk`, all three, is a guest: a NixOS virtual
   machine on that host, a darwin host the cluster declares, with that memory, that disk and every
   core of its hypervisor. A guest states no `system`: it runs its hypervisor's architecture on Linux.
@@ -324,17 +329,17 @@ users      = ["dyl"]
   that run.
 - The flake exports the composition as `lib.compose host infra inputs`. Every evaluation goes
   through one constant expression, which reads the cluster's flake from the infra directory in the
-  store with `builtins.getFlake` and applies its `belmont`'s `lib.compose` to its locked inputs. It reads infra one file at a time, so a change outside what a host
+  store with `builtins.getFlake` and applies its `belmont`'s `lib.compose` to its locked inputs. It reads infra one module at a time, each module's store copy less the `home/` trees below it, whose files have store copies of their own, so a change outside what a host
   imports leaves the host's store path unchanged. Evaluation is pure and refuses
   import-from-derivation.
 - The host's platform decides its class, and each class has its evaluator: nixpkgs'
   `nixos/lib/eval-config.nix` for a Linux platform, and nix-darwin's `eval-config.nix` for a
   Darwin platform, given what nix-darwin's own flake states of a system evaluated from pinned
-  sources. A fragment of infra holds three modules, `generic`, `nixos` and `darwin`, as
-  flake-parts names a module's classes, and its `inputs`; a host imports `generic` and its
-  class's, each evaluated with the cluster's locked inputs as `inputs` in its arguments. The
-  name, the platform, the package set, belmont's overlay and the users are the same options in
-  both classes.
+  sources. A fragment of infra is `{ inputs?; nixos?; darwin?; }`: a module for each class and
+  its `inputs`; a host imports its class's, evaluated with the cluster's locked inputs as
+  `inputs` in its arguments, and any other key is refused. What both classes share is one `let`
+  binding given to both. The name, the platform, the package set, belmont's overlay, the users
+  and the `belmont` package every host carries are the same options in both classes.
 - A darwin host's users are accounts the Mac has, and the composition states each one's home.
   nix-darwin's `system.stateVersion` is infra's to state, in a `darwin` module. A darwin system
   carries the belmont that evaluated it, which applies the next one.

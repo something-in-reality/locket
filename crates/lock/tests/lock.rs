@@ -19,7 +19,7 @@ const ROOT: &str = "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d
 /// The fixture's secrets and their plaintexts.
 const SECRETS: [(&str, &[u8]); 2] = [
     (
-        "settings/tuning/home/.config/token.secret",
+        "hosts/nixos/tuning/home/.config/token.secret",
         b"a token for every host\n",
     ),
     (
@@ -174,7 +174,7 @@ fn locking_again_writes_nothing_new() {
 // A fragment states its inputs beside its modules, and the cluster's flake.nix holds them with
 // `[cluster]`'s, each following the cluster's inputs; nix locks it into flake.lock beside
 // cluster.toml, and both reach the directory the declaration is evaluated from. Dropping the
-// program drops its input, and one name stated with two references is refused, naming both files.
+// bundle drops its input, and one name stated with two references is refused, naming both files.
 #[tokio::test]
 #[ignore = "needs nix to read the fragments and lock the flake"]
 async fn flake_holds_the_inputs_the_fragments_state() {
@@ -212,8 +212,8 @@ async fn flake_holds_the_inputs_the_fragments_state() {
 
     rewrite(dir.path(), MANIFEST, |text| {
         text.replacen(
-            "programs = [\"alt\", \"shell\"]",
-            "programs = [\"shell\"]",
+            "modules = [\"apps\", \"shell\"]",
+            "modules = [\"shell\"]",
             1,
         )
     });
@@ -227,17 +227,10 @@ async fn flake_holds_the_inputs_the_fragments_state() {
 
     let dir = fixture_copy();
     fs::write(
-        dir.path().join("programs/base/alt.nix"),
+        dir.path().join("modules/shell/alt.nix"),
         "{ inputs.alt = \"github:example/alt\"; }\n",
     )
     .expect("a fragment");
-    rewrite(dir.path(), MANIFEST, |text| {
-        text.replacen(
-            "programs = [\"alt\", \"shell\"]",
-            "programs = [\"alt\", \"base\"]",
-            1,
-        )
-    });
     let refusal = Manifest::open(dir.path().join("clusters/dev"))
         .expect("the fixture")
         .flake(&belmont, &Update::default())
@@ -246,7 +239,7 @@ async fn flake_holds_the_inputs_the_fragments_state() {
     assert_eq!(
         refusal.to_string(),
         "expected one reference for the input `alt`, found `github:something-in-reality/alt` in \
-         `programs/alt` and `github:example/alt` in `programs/base/alt.nix`"
+         `modules/apps/alt` and `github:example/alt` in `modules/shell/alt.nix`"
     );
 }
 
@@ -326,13 +319,13 @@ fn cases() -> Vec<Case> {
             Box::new(|dir| {
                 // Version 1, then a length past the bytes that follow it.
                 fs::write(
-                    dir.join("settings/tuning/home/.config/token.secret"),
+                    dir.join("hosts/nixos/tuning/home/.config/token.secret"),
                     b"\x00plaintext",
                 )
                 .expect("the secret");
             }),
             |error| matches!(error, Error::Sealed { .. }),
-            "settings/tuning/home/.config/token.secret: expected sealed bytes",
+            "hosts/nixos/tuning/home/.config/token.secret: expected sealed bytes",
         ),
         edited(
             "a role naming an undeclared host",
@@ -352,12 +345,22 @@ fn cases() -> Vec<Case> {
              found `local-server`",
         ),
         edited(
-            "a program no directory holds",
+            "a bundle no directory holds",
             MANIFEST,
-            "programs = [\"base\"]",
-            "programs = [\"ghost\"]",
+            "modules    = [\"shell\"]",
+            "modules    = [\"ghost\"]",
             declared,
-            "expected a directory `ghost` at the top level of programs/",
+            "host `dev-3`: expected a directory `modules/ghost`, found none",
+        ),
+        (
+            "a host's directory below another class",
+            Box::new(|dir| {
+                fs::create_dir_all(dir.join("hosts/darwin/dev-3")).expect("a directory");
+                fs::write(dir.join("hosts/darwin/dev-3/console.nix"), "{ }\n").expect("a fragment");
+            }),
+            declared,
+            "expected the directory of the nixos host `dev-3` at hosts/nixos/dev-3, found \
+             hosts/darwin/dev-3, which applies by position",
         ),
         edited(
             "a darwin host without nix-darwin",
@@ -536,7 +539,11 @@ fn hosts_resolve_their_roles_users_and_files() {
     );
     assert_eq!(
         content(dev, "/home/dyl/.zshrc"),
-        Content::Source("programs/shell/zsh/home/.zshrc".into())
+        Content::Source("modules/shell/zsh/home/.zshrc".into())
+    );
+    assert_eq!(
+        content(server, "/home/dyl/.ssh/config"),
+        Content::Source("hosts/default/ssh/home/.ssh/config".into())
     );
     assert!(matches!(
         content(server, "/home/dyl/.config/token"),
@@ -549,8 +556,9 @@ fn hosts_resolve_their_roles_users_and_files() {
 }
 
 // A darwin host is no host of the cluster: the topology does not name it, and it holds no
-// credential. It holds what its imports compose, a program group as a NixOS host importing it
-// does, with its files below `/Users` and in macOS's groups.
+// credential. It holds what its imports compose: `hosts/default`, `hosts/darwin` less each host's
+// directory, `hosts/darwin/laptop`, its bundles, a bundle as a NixOS host listing it holds, and
+// its users, with its files below `/Users` and in macOS's groups.
 #[test]
 fn darwin_host_is_no_host_of_the_cluster() {
     let declaration = open(&fixture()).expect("the fixture");
@@ -563,14 +571,28 @@ fn darwin_host_is_no_host_of_the_cluster() {
     assert_eq!(
         laptop.modules(),
         [
-            "programs/alt",
-            "programs/shell/tmux.nix",
-            "programs/shell/zsh",
-            "settings/macbook-pro",
-            "users/sam"
+            "hosts/default/time.nix",
+            "hosts/darwin/dock.nix",
+            "hosts/darwin/laptop/default.nix",
+            "modules/apps/alt",
+            "modules/shell/tmux.nix",
+            "modules/shell/zsh",
+            "users/sam/default.nix"
         ]
     );
-    assert!(dev.modules().contains(&String::from("programs/shell/zsh")));
+    assert_eq!(
+        dev.modules(),
+        [
+            "hosts/default/time.nix",
+            "hosts/nixos/firewall.nix",
+            "hosts/nixos/openssh.nix",
+            "hosts/nixos/tuning",
+            "hosts/nixos/dev-3/console.nix",
+            "modules/shell/tmux.nix",
+            "modules/shell/zsh",
+            "users/dyl/default.nix"
+        ]
+    );
     let users: Vec<_> = laptop.users().iter().map(UserName::as_str).collect();
     assert_eq!(users, ["sam"]);
     let files: Vec<_> = laptop
@@ -591,14 +613,19 @@ fn darwin_host_is_no_host_of_the_cluster() {
         files,
         [
             (
-                "/Users/sam/.zshrc",
+                "/Users/sam/.ssh/config",
                 "sam:staff".to_owned(),
-                "programs/shell/zsh/home/.zshrc"
+                "hosts/default/ssh/home/.ssh/config"
             ),
             (
                 "/Users/sam/.hushlogin",
                 "sam:staff".to_owned(),
-                "settings/macbook-pro/home/.hushlogin"
+                "hosts/darwin/laptop/home/.hushlogin"
+            ),
+            (
+                "/Users/sam/.zshrc",
+                "sam:staff".to_owned(),
+                "modules/shell/zsh/home/.zshrc"
             ),
             (
                 "/Users/sam/.config/git/config",
@@ -622,9 +649,9 @@ fn darwin_host_is_no_host_of_the_cluster() {
 fn darwin_host_holds_its_secrets_rekeyed() {
     let dir = fixture_copy();
     rewrite(dir.path(), MANIFEST, |text| {
-        let users = "users    = [\"sam\"]";
+        let users = "users   = [\"sam\"]";
         assert!(text.contains(users), "{MANIFEST} holds {users}");
-        text.replacen(users, "users    = [\"dyl\"]", 1)
+        text.replacen(users, "users   = [\"dyl\"]", 1)
     });
     let declaration = open(dir.path()).expect("the declaration");
     let laptop = declaration.host(&name("laptop")).expect("the host");
@@ -651,9 +678,10 @@ fn darwin_host_holds_its_secrets_rekeyed() {
 fn darwin_host_refuses_two_sources_for_a_secrets_destination() {
     let dir = fixture_copy();
     fs::copy(
-        dir.path().join("settings/tuning/home/.config/token.secret"),
         dir.path()
-            .join("settings/macbook-pro/home/.hushlogin.secret"),
+            .join("hosts/nixos/tuning/home/.config/token.secret"),
+        dir.path()
+            .join("hosts/darwin/laptop/home/.hushlogin.secret"),
     )
     .expect("a secret beside the plain file");
     let refused = open(dir.path()).expect_err("two sources");
@@ -661,8 +689,8 @@ fn darwin_host_refuses_two_sources_for_a_secrets_destination() {
     assert_eq!(
         refused.to_string(),
         "host `laptop`: expected one source for `/Users/sam/.hushlogin`, found \
-         `settings/macbook-pro/home/.hushlogin` and \
-         `settings/macbook-pro/home/.hushlogin.secret`"
+         `hosts/darwin/laptop/home/.hushlogin` and \
+         `hosts/darwin/laptop/home/.hushlogin.secret`"
     );
 }
 

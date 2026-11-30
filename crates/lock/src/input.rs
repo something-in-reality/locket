@@ -13,6 +13,7 @@ use nix::{Expression, FlakeRef};
 use serde_with::{DeserializeFromStr, SerializeDisplay};
 
 use crate::error::{Error, Result};
+use crate::host::Class;
 use crate::manifest::{CLUSTERS, MANIFEST, Manifest};
 use crate::tree;
 
@@ -225,12 +226,14 @@ impl Manifest {
     pub async fn flake(&mut self, belmont: &FlakeRef, update: &Update) -> Result<()> {
         let walked = self.walk()?;
         let imports = &walked;
-        let modules: BTreeSet<&str> = self
-            .document
+        let document = &self.document;
+        let modules: BTreeSet<&str> = document
             .hosts
-            .values()
-            .flat_map(|declared| declared.imports())
-            .flat_map(move |import| &imports[(import.root, import.name)].modules)
+            .iter()
+            .flat_map(|(name, declared)| {
+                declared.imports(name, Class::from(document.platform(name)))
+            })
+            .flat_map(move |import| &imports[import].modules)
             .map(String::as_str)
             .collect();
         let modules = toml::to_string(&Modules { modules }).map_err(|error| {

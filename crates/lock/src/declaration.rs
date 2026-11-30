@@ -397,8 +397,8 @@ fn composed(
 ) -> Result<(Vec<String>, Vec<File>)> {
     let files = file::files(name, class, declared, imports, rekey)?;
     let modules = declared
-        .imports()
-        .flat_map(|import| imports[(import.root, import.name)].modules.iter().cloned())
+        .imports(name, class)
+        .flat_map(|import| imports[import].modules.iter().cloned())
         .collect();
     Ok((modules, files))
 }

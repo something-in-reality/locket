@@ -19,7 +19,7 @@ pub(crate) type Rekey<'a> = &'a mut dyn FnMut(&str, [&str; 2]) -> Result<Rekeyed
 /// Returns every file `declared` manages on `host`, a host of `class`, from its imports, in import
 /// order: a `home/` file once per carrying user, and one source per destination.
 ///
-/// A secret holds what `rekey` returns for it.
+/// A secret holds what `rekey` returns for it, asked once a destination is claimed for it.
 ///
 /// # Errors
 ///
@@ -34,31 +34,39 @@ pub(crate) fn files(
 ) -> Result<Vec<File>> {
     let mut files = Vec::new();
     let mut sources = BTreeMap::new();
-    for import in declared.imports() {
-        let contents = &imports[(import.root, import.name)];
+    for import in declared.imports(host, class) {
+        let contents = &imports[import];
+        let carriers = import.carriers(&declared.users);
         for managed in &contents.files {
+            let source = managed.source.as_str();
+            let mut placed = Vec::with_capacity(carriers.len());
+            for user in carriers {
+                let home = format!("{}/{user}", class.homes());
+                let destination =
+                    AbsolutePath::try_from(format!("{home}/{}", managed.destination))?;
+                if let Some(other) = sources.insert(destination.clone(), source) {
+                    return Err(Error::declared(format!(
+                        "host `{host}`: expected one source for `{destination}`, found `{other}` \
+                         and `{source}`"
+                    )));
+                }
+                placed.push((user, home, destination));
+            }
+            if placed.is_empty() {
+                continue;
+            }
             let content = if managed.sealed {
-                Content::Secret(rekey(&managed.source, [&managed.source, &managed.home()])?)
+                Content::Secret(rekey(source, [source, &managed.home()])?)
             } else {
                 Content::Source(managed.source.clone())
             };
-            for user in import.carriers {
-                let home = format!("{}/{user}", class.homes());
-                let file = File {
-                    destination: AbsolutePath::try_from(format!("{home}/{}", managed.destination))?,
+            for (user, home, destination) in placed {
+                files.push(File {
+                    destination,
                     owner: user.as_str().to_owned(),
                     group: class.users().to_owned(),
                     content: content.clone(),
-                };
-                let source = managed.source.as_str();
-                if let Some(other) = sources.insert(file.destination.clone(), source) {
-                    return Err(Error::declared(format!(
-                        "host `{host}`: expected one source for `{}`, found `{other}` and \
-                         `{source}`",
-                        file.destination
-                    )));
-                }
-                files.push(file);
+                });
             }
         }
     }

@@ -183,7 +183,7 @@ mod tests {
 
     /// The cluster test's secrets and their plaintexts, as its first checkpoint seals them.
     const SECRETS: [(&str, &[u8]); 2] = [
-        ("settings/reader/home/greeting.secret", b"first\n"),
+        ("modules/reader/home/greeting.secret", b"first\n"),
         ("users/tester/home/.token.secret", b"a token for tester"),
     ];
 
