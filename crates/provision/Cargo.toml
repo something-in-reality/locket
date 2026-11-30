@@ -10,15 +10,13 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
-# The cluster's id and account names.
+# An account's name, as DNS labels.
 identity.workspace = true
-# `Provision` is a record of the log; the pass appends through a conditional writer.
-log.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 toml.workspace = true
-tokio = { workspace = true, features = ["fs", "rt", "sync", "time"] }
+tokio = { workspace = true, features = ["sync", "time"] }
 futures-util.workspace = true
 # Cloudflare's retry: exponential backoff with jitter, adjusted to `Retry-After`.
 backon.workspace = true
@@ -47,38 +45,16 @@ octocrab = { version = "0.54.9", default-features = false, features = [
 http = "1"
 # Resend's SDK over belmont's own `reqwest` client: rustls on ring, not its default native TLS.
 resend-rs = { version = "0.38", default-features = false }
-# Google's official clients, and the signer of a Google Workspace token's assertion. Default features are off: their `default-rustls-provider` and
-# `default-idtoken-backend` select aws-lc-rs, and `google::Client` installs ring as rustls's
-# default provider instead. The service account key's credentials:
+# The signer of a Google Workspace token's assertion. Default features are off: their
+# `default-rustls-provider` and `default-idtoken-backend` select aws-lc-rs, and the client
+# installs ring as rustls's default provider instead.
 google-cloud-auth = { version = "1.19", default-features = false }
-# Compute Engine, each service the module calls.
-google-cloud-compute-v1 = { version = "4.2", default-features = false, features = [
-  "addresses",
-  "disks",
-  "firewalls",
-  "images",
-  "instances",
-] }
-# Cloud Storage: buckets over gRPC, objects over the JSON API.
-google-cloud-storage = { version = "1.22", default-features = false }
-# The clients' retry and polling policies, and their errors.
-google-cloud-gax = { version = "1.15", default-features = false }
-# The poller of a long-running operation.
-google-cloud-lro = { version = "1.12", default-features = false }
-# A bucket's soft delete duration.
-google-cloud-wkt = { version = "1.11", default-features = false }
 # A token in memory, redacted from `Debug`.
 secrecy.workspace = true
-# The cluster's id as a Compute Engine label value: lower-case base32.
+# A Google Workspace assertion's encoding.
 data-encoding = "2"
-# The image Compute Engine imports: `disk.raw` in a gzip-compressed tarball.
-tar = "0.4"
-flate2 = "1"
-# The staging bucket's random name and an operation's request id.
+# A new Workspace user's random password.
 getrandom.workspace = true
-blake3.workspace = true
-zeroize.workspace = true
-fs-err.workspace = true
 strum.workspace = true
 
 [dev-dependencies]
@@ -86,5 +62,4 @@ strum.workspace = true
 wiremock = "0.6.5"
 # The signature a test's signer of a Google Workspace assertion returns.
 bytes = "1"
-tempfile.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }

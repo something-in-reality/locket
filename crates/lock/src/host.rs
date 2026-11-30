@@ -56,12 +56,8 @@ pub(crate) struct Declared {
 /// The machine that runs a host.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Machine {
-    /// A machine of its own, of the platform it states, which a provider runs as `instance` when
-    /// the host states one.
-    Own {
-        system: Platform,
-        instance: Option<provision::Instance>,
-    },
+    /// A machine of its own, of the platform it states.
+    Own { system: Platform },
     /// A virtual machine on another host of the cluster, which runs that host's architecture on
     /// Linux.
     Guest(Guest),
@@ -75,14 +71,6 @@ impl Machine {
             Machine::Guest(guest) => Some(guest),
         }
     }
-
-    /// Returns the instance a provider runs for the host.
-    pub(crate) fn instance(&self) -> Option<&provision::Instance> {
-        match self {
-            Machine::Own { instance, .. } => instance.as_ref(),
-            Machine::Guest(_) => None,
-        }
-    }
 }
 
 /// A host's table as written, before its guest's keys are read together.
@@ -94,7 +82,6 @@ struct Fields {
     modules: Vec<RootName>,
     #[serde(default)]
     users: Vec<UserName>,
-    instance: Option<provision::Instance>,
     hypervisor: Option<Name>,
     memory: Option<ByteSize>,
     disk: Option<ByteSize>,
@@ -105,8 +92,7 @@ impl TryFrom<Fields> for Declared {
     type Error = Error;
 
     /// Reads `hypervisor`, `memory` and `disk` as one guest, which states all three or none, with
-    /// its `shares`; a guest states neither `system` nor `instance`, and every other host states a
-    /// `system`.
+    /// its `shares`; a guest states no `system`, and every other host states one.
     fn try_from(fields: Fields) -> Result<Self, Error> {
         let guest = match (fields.hypervisor, fields.memory, fields.disk) {
             (Some(hypervisor), Some(memory), Some(disk)) => Some(Guest {
@@ -139,21 +125,16 @@ impl TryFrom<Fields> for Declared {
                 )));
             }
         };
-        let machine = match (guest, fields.system, fields.instance) {
-            (Some(_), Some(system), _) => {
+        let machine = match (guest, fields.system) {
+            (Some(_), Some(system)) => {
                 return Err(Error::declared(format!(
                     "expected no `system` on a guest, which runs its hypervisor's architecture \
                      on Linux, found `{system}`"
                 )));
             }
-            (Some(_), None, Some(_)) => {
-                return Err(Error::declared(
-                    "expected one machine, an instance or a hypervisor, found both",
-                ));
-            }
-            (Some(guest), None, None) => Machine::Guest(guest),
-            (None, Some(system), instance) => Machine::Own { system, instance },
-            (None, None, _) => {
+            (Some(guest), None) => Machine::Guest(guest),
+            (None, Some(system)) => Machine::Own { system },
+            (None, None) => {
                 return Err(Error::declared(
                     "expected `system`, the host's platform, on a host of its own machine, found \
                      none",

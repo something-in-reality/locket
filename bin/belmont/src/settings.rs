@@ -33,7 +33,29 @@ pub(crate) struct Settings {
 impl Settings {
     /// Returns the cluster's name and directory, `<infra>/clusters/<name>`: the one the infra
     /// directory declares, or the one `--cluster` names.
+    ///
+    /// # Errors
+    ///
+    /// No cluster declared, as well as each error of [`Settings::declared`].
     pub(crate) fn cluster(&self) -> Result<(Name, PathBuf)> {
+        self.declared()?.ok_or_else(|| {
+            anyhow!(
+                "{} declares no cluster; run belmont in an infra directory, or name one with \
+                 --infra or BELMONT_INFRA",
+                self.infra.join(CLUSTERS).display()
+            )
+        })
+    }
+
+    /// Returns the cluster's name and directory, `<infra>/clusters/<name>`: the one the infra
+    /// directory declares, or the one `--cluster` names; `None` when `clusters/` is absent or
+    /// holds no cluster.
+    ///
+    /// # Errors
+    ///
+    /// `--cluster` naming no directory, `clusters/` failing to read, a cluster's name breaking the
+    /// grammar of a name, and several clusters with none named.
+    pub(crate) fn declared(&self) -> Result<Option<(Name, PathBuf)>> {
         let clusters = self.infra.join(CLUSTERS);
         if let Some(cluster) = &self.cluster {
             let dir = clusters.join(cluster.as_str());
@@ -43,16 +65,15 @@ impl Settings {
                     dir.display()
                 );
             }
-            return Ok((cluster.clone(), dir));
+            return Ok(Some((cluster.clone(), dir)));
         }
+        let entries = match fs_err::read_dir(&clusters) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            entries => entries
+                .with_context(|| format!("reading the clusters of {}", self.infra.display()))?,
+        };
         let mut declared = Vec::new();
-        for entry in fs_err::read_dir(&clusters).with_context(|| {
-            format!(
-                "reading the clusters of {}; run belmont in an infra directory, or name one with \
-                 --infra or BELMONT_INFRA",
-                self.infra.display()
-            )
-        })? {
+        for entry in entries {
             let entry = entry?;
             if entry.file_type()?.is_dir() {
                 declared.push(entry.file_name().to_string_lossy().into_owned());
@@ -64,9 +85,9 @@ impl Settings {
                 let name = cluster.parse().with_context(|| {
                     format!("reading the name of the cluster at {}", clusters.display())
                 })?;
-                Ok((name, clusters.join(cluster)))
+                Ok(Some((name, clusters.join(cluster))))
             }
-            [] => bail!("{} declares no cluster", clusters.display()),
+            [] => Ok(None),
             several => bail!(
                 "{} declares the clusters {}; name one with --cluster or BELMONT_CLUSTER",
                 clusters.display(),
@@ -156,6 +177,20 @@ mod tests {
     fn one_cluster_needs_no_name_and_several_need_one() {
         let infra = tempfile::tempdir().expect("a directory");
         let clusters = infra.path().join(CLUSTERS);
+        assert!(
+            settings(infra.path(), None)
+                .declared()
+                .expect("no clusters/")
+                .is_none()
+        );
+        fs_err::create_dir_all(&clusters).expect("clusters/");
+        assert!(
+            settings(infra.path(), None)
+                .declared()
+                .expect("no cluster")
+                .is_none()
+        );
+        assert!(settings(infra.path(), None).cluster().is_err());
         fs_err::create_dir_all(clusters.join("dev")).expect("a cluster");
         let (name, dir) = settings(infra.path(), None).cluster().expect("one cluster");
         assert_eq!((name.as_str(), dir), ("dev", clusters.join("dev")));

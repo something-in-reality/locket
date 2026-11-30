@@ -837,166 +837,124 @@ fn relay_is_pinned_by_the_first_resolution() {
     }
 }
 
-/// The fixture's cluster with a host `cloud` on a Compute Engine instance named `cloud.012.dev`,
-/// and the two accounts it needs at the infra directory's root, the Google project `dev` and the
-/// Cloudflare zone `012.dev`, with Google's token sealed under the known-answer root.
-fn with_providers(dir: &Path) {
-    let providers = dir.join("providers");
-    rewrite(dir, "clusters/dev/cluster.toml", |text| {
-        format!(
-            "{text}\n[hosts.cloud]\nsystem = \"x86_64-linux\"\n\n\
-             [hosts.cloud.instance.google]\nmachine-type = \"e2-micro\"\n\
-             zone = \"us-west1-b\"\nboot-disk-size = 30\nhostname = \"cloud.012.dev\"\n"
-        )
-    });
+/// Writes the accounts `services/` declares in `dir`: the Cloudflare zones `012.dev` and
+/// `cover.dev`, and the Google Workspace domain `012.dev`.
+fn with_services(dir: &Path) {
     for (account, text) in [
-        ("google/dev", "project = \"belmont-012\"\n"),
         ("cloudflare/012.dev", ""),
+        ("cloudflare/cover.dev", ""),
+        ("google-workspace/012.dev", "admin = \"someone@012.dev\"\n"),
     ] {
-        let path = providers.join(account);
+        let path = dir.join("services").join(account);
         fs::create_dir_all(&path).expect("the account's directory");
         fs::write(path.join("default.toml"), text).expect("the account's settings");
     }
-    let token: Secret = "providers/google/token.secret"
+}
+
+/// Reads the accounts of the declaration `dir` under the known-answer root, and returns what
+/// its plan could not read, with why: each provider whose token failed, here before any call.
+async fn unread(dir: &Path) -> Vec<(String, String)> {
+    #[expect(clippy::disallowed_methods, reason = "the test opens the accounts")]
+    let accounts = lock::services(dir, &known_root()).expect("the accounts");
+    accounts
+        .plan()
+        .await
+        .unread()
+        .iter()
+        .map(|(subject, why)| (subject.clone(), why.message().to_owned()))
+        .collect()
+}
+
+/// Returns the refusal of the accounts of a declaration `edit` writes.
+fn services_refused(case: &str, edit: impl FnOnce(&Path)) -> Error {
+    let dir = tempfile::tempdir().expect("a directory");
+    with_services(dir.path());
+    edit(dir.path());
+    #[expect(clippy::disallowed_methods, reason = "the test opens the accounts")]
+    let refused = lock::services(dir.path(), &known_root()).expect_err(case);
+    refused
+}
+
+// The accounts are read from `services/` at the declaration's root, which holds no cluster: a
+// provider whose token is missing is unread once, whatever its count of accounts, naming the
+// token to seal; a Workspace token that is no service account's key is refused by the provider's
+// reader; a declaration without `services/` declares nothing. A file under a provider other than
+// its token, an account without `default.toml`, a file of an account other than TOML, and a
+// directory naming no provider are refused.
+#[tokio::test(flavor = "multi_thread")]
+async fn services_are_read_from_the_declarations_root_without_a_cluster() {
+    let dir = tempfile::tempdir().expect("a directory");
+    assert!(unread(dir.path()).await.is_empty());
+    with_services(dir.path());
+    let missing = |provider: &str| {
+        let token = format!("services/{provider}/token.secret");
+        (
+            provider.to_owned(),
+            format!(
+                "expected the secret {token}, found none; seal it with `belmont secret {token}`"
+            ),
+        )
+    };
+    assert_eq!(
+        unread(dir.path()).await,
+        [missing("cloudflare"), missing("google-workspace")]
+    );
+    let token: Secret = "services/google-workspace/token.secret"
         .parse()
         .expect("a token's path");
     token
-        .write(&known_root(), dir, b"{}")
+        .write(&known_root(), dir.path(), b"not a key")
         .expect("the sealed token");
-}
-
-// The accounts are read from the `providers/` tree at the infra directory's root beside each
-// provider's sealed token, and a host's instance derives its resources; an instance on a darwin
-// host, a file under a provider other than its token, an account without `default.toml`, a file
-// of an account other than TOML, and a `providers/` directory within the cluster's are refused.
-#[test]
-fn providers_are_read_from_the_infra_directorys_root() {
-    let dir = fixture_copy();
-    with_providers(dir.path());
-    let declaration = open(dir.path()).expect("the declaration");
-    let providers = declaration.providers();
-    assert!(!providers.is_empty());
-    let declared = providers.declared(&BTreeSet::new()).expect("declared");
-    let names: Vec<String> = declared.keys().map(ToString::to_string).collect();
     assert_eq!(
-        names,
+        unread(dir.path()).await,
         [
-            "cloudflare/012.dev/dns_record/A/cloud.012.dev",
-            "google/dev/address/us-west1/belmont-dev-cloud",
-            "google/dev/instance/belmont-dev-cloud",
-            "google/dev/firewall/belmont-dev-cloud",
+            missing("cloudflare"),
+            (
+                String::from("google-workspace"),
+                String::from(
+                    "reading the google-workspace token: expected a service account's key as JSON"
+                ),
+            ),
         ]
     );
 
-    let darwin = refused("an instance on a darwin host", |dir| {
-        rewrite(dir, "clusters/dev/cluster.toml", |text| {
-            format!(
-                "{text}\n[hosts.mac]\nsystem = \"aarch64-darwin\"\n\
-                 instance.google = {{ machine-type = \"e2-micro\", zone = \"us-west1-b\", \
-                 boot-disk-size = 30 }}\n"
-            )
-        });
-    });
-    assert!(
-        chain(&darwin).contains("expected an instance on a NixOS host alone"),
-        "{}",
-        chain(&darwin)
-    );
     for (case, file) in [
-        ("a file under a provider", "google/notes.txt"),
-        ("a token of an account", "google/dev.secret"),
-        ("a token inside an account", "google/dev/token.secret"),
+        ("a file under a provider", "cloudflare/notes.txt"),
+        ("a token of an account", "cloudflare/012.dev.secret"),
+        (
+            "a token inside an account",
+            "cloudflare/012.dev/token.secret",
+        ),
         (
             "a file of an account other than TOML",
-            "google/dev/notes.txt",
+            "cloudflare/012.dev/notes.txt",
         ),
         (
             "an account without default.toml",
             "github/012-dev/website.toml",
         ),
     ] {
-        let refusal = refused(case, |dir| {
-            with_providers(dir);
-            let path = dir.join("providers").join(file);
+        let refusal = services_refused(case, |dir| {
+            let path = dir.join("services").join(file);
             fs::create_dir_all(path.parent().expect("a parent")).expect("the directory");
             fs::write(path, b"").expect("the file");
         });
         assert!(
-            chain(&refusal)
-                .contains("<provider>/token.secret and <provider>/<account>/default.toml"),
+            chain(&refusal).contains(
+                "services/<provider>/token.secret and services/<provider>/<account>/default.toml"
+            ),
             "{case}: {}",
             chain(&refusal)
         );
     }
-
-    let stray = refused("a providers directory within the cluster's", |dir| {
-        with_providers(dir);
-        let path = dir.join("clusters/dev/providers/google/dev");
-        fs::create_dir_all(&path).expect("the account's directory");
-        fs::write(path.join("default.toml"), "project = \"belmont-012\"\n").expect("the file");
-    });
-    assert_eq!(
-        chain(&stray),
-        "expected the provider accounts at providers/, the infra directory's root, which every \
-         cluster shares, found clusters/dev/providers/"
-    );
-}
-
-// Each account's client opens with its provider's token, sealed under the root at its path: a
-// Cloudflare token opens into a client, and a Google token that is no service account's key is
-// refused by Google's reader. An account whose provider's token is missing holds why, naming the
-// token to seal.
-#[tokio::test(flavor = "multi_thread")]
-async fn accounts_open_with_their_providers_token() {
-    let dir = fixture_copy();
-    with_providers(dir.path());
-    let unopened = |dir: &Path| {
-        let declaration = open(dir).expect("the declaration");
-        #[expect(clippy::disallowed_methods, reason = "the test opens the accounts")]
-        let accounts = declaration.accounts(&known_root());
-        accounts
-            .unopened()
-            .map(|(provider, account, why)| (provider, account.to_owned(), why.to_owned()))
-            .collect::<Vec<_>>()
-    };
-    let seal = |path: &str, plaintext: &[u8]| {
-        let token: Secret = path.parse().expect("a token's path");
-        token
-            .write(&known_root(), dir.path(), plaintext)
-            .expect("the sealed token");
-    };
-    let google = "providers/google/token.secret";
-    let cloudflare = "providers/cloudflare/token.secret";
-    seal(google, b"not a key");
-    let not_a_key = (
-        provision::Provider::Google,
-        String::from("dev"),
-        String::from("reading the google token: expected a service account's key as JSON"),
-    );
-    let missing = (
-        provision::Provider::Cloudflare,
-        String::from("012.dev"),
-        format!(
-            "expected the secret {cloudflare}, found none; seal it with `belmont secret {cloudflare}`"
-        ),
-    );
-    assert_eq!(unopened(dir.path()), [not_a_key.clone(), missing]);
-    seal(cloudflare, b"a cloudflare token\n");
-    assert_eq!(unopened(dir.path()), [not_a_key]);
-
-    let refusal = refused("a token of no provider's", |dir| {
-        with_providers(dir);
-        let token: Secret = "providers/aws/token.secret"
-            .parse()
-            .expect("a token's path");
-        token
-            .write(&known_root(), dir, b"{}")
-            .expect("the sealed token");
+    let refusal = services_refused("a token of no provider's", |dir| {
+        let path = dir.join("services/aws");
+        fs::create_dir_all(&path).expect("the directory");
+        fs::write(path.join("token.secret"), b"").expect("the file");
     });
     assert_eq!(
         chain(&refusal),
-        "expected each directory of providers/ to name a provider belmont provisions, found \
-         `aws`"
+        "expected each directory of services/ to name a provider belmont reaches, found `aws`"
     );
 }
 

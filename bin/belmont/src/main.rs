@@ -39,8 +39,8 @@ use crate::settings::Settings;
     version,
     about = "Declared clusters of NixOS hosts and Macs",
     override_usage = "belmont                    each host: declared, progress, running
-       belmont apply [--update [<name>...]] [--dry-run] [--delete <resource>...] [--replace <host>...]
-                                  plan, publish, make the provider changes, switch this Mac,
+       belmont apply [--update [<name>...]] [--dry-run] [--delete <resource>...]
+                                  plan and publish the machines and the services, switch this Mac,
                                   and report each build and switch
        belmont build <host>       enrol a NixOS host: a new machine's image, or a guest's disk
                                   on its hypervisor
@@ -63,9 +63,10 @@ struct Arguments {
 /// The verbs.
 #[derive(Debug, Subcommand)]
 enum Command {
-    /// plan, publish, make the provider changes, switch this Mac, and report each build and switch
+    /// plan and publish the machines and the services, switch this Mac, and report each build and
+    /// switch
     #[command(
-        override_usage = "belmont apply [--update [<name>...]] [--dry-run] [--delete <resource>...] [--replace <host>...]"
+        override_usage = "belmont apply [--update [<name>...]] [--dry-run] [--delete <resource>...]"
     )]
     Apply {
         /// Lock the named inputs of the cluster's flake again, as `nixpkgs` or a fragment's input;
@@ -75,13 +76,11 @@ enum Command {
         /// Print the plan, and append nothing
         #[arg(long)]
         dry_run: bool,
-        /// Agree to the deletion of the resource, as the plan prints it, that the plan removes or
-        /// replaces, when standard input is no terminal to ask at; a repository is archived
+        /// Agree to the question the plan asks of the resource, as the plan prints it: its
+        /// deletion (a repository's archiving), its replacement, or a change that destroys or
+        /// discloses something
         #[arg(long, value_name = "resource")]
         delete: Vec<String>,
-        /// Replace the host's instance: delete it with its disk, then create it again
-        #[arg(long, value_name = "host")]
-        replace: Vec<Name>,
     },
     /// enrol a NixOS host: a new machine's image, or a guest's disk on its hypervisor
     Build {
@@ -172,7 +171,6 @@ async fn run(arguments: Arguments) -> anyhow::Result<ExitCode> {
             update,
             dry_run,
             delete,
-            replace,
         }) => {
             let update = match update {
                 Some(names) if names.is_empty() => Update::Every,
@@ -183,7 +181,6 @@ async fn run(arguments: Arguments) -> anyhow::Result<ExitCode> {
                 update,
                 dry_run,
                 delete: delete.into_iter().collect(),
-                replace: replace.into_iter().collect(),
             };
             return apply::run(settings, options).await;
         }
@@ -259,26 +256,23 @@ mod tests {
         let refused = parse(&["apply", "--update", "a.b"]).expect_err("no input's name");
         assert!(refused.to_string().contains("an input's name"), "{refused}");
         assert!(parse(&["apply", "dev"]).is_err());
-        let Some(Command::Apply {
-            delete, replace, ..
-        }) = command(&[
+        let Some(Command::Apply { delete, .. }) = command(&[
             "apply",
             "--delete",
             "github/012-dev/repository/notes",
-            "--replace",
-            "cloud",
-            "--replace",
-            "dev-3",
-        ])
-        else {
+            "--delete",
+            "cloudflare/012.dev/dns_record/A/old.012.dev 192.0.2.1",
+        ]) else {
             panic!("expected apply");
         };
-        assert_eq!(delete, ["github/012-dev/repository/notes"]);
         assert_eq!(
-            replace.iter().map(Name::as_str).collect::<Vec<_>>(),
-            ["cloud", "dev-3"]
+            delete,
+            [
+                "github/012-dev/repository/notes",
+                "cloudflare/012.dev/dns_record/A/old.012.dev 192.0.2.1"
+            ]
         );
-        assert!(parse(&["apply", "--replace", "Cloud"]).is_err());
+        assert!(parse(&["apply", "--replace", "cloud"]).is_err());
         assert!(parse(&["lock"]).is_err());
     }
 

@@ -149,9 +149,7 @@
           args
           // {
             cargoNextestExtraArgs = "--no-tests=pass";
-            # cacert's hook sets SSL_CERT_FILE: Google's clients build their own reqwest client,
-            # whose verifier loads the system's roots on Linux and refuses an empty store.
-            nativeBuildInputs = tools ++ [ pkgs.cacert ];
+            nativeBuildInputs = tools;
           }
         );
         doctest = craneLib.cargoDocTest args;

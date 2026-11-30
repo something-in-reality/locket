@@ -1,0 +1,133 @@
+//! [`Resource`]: one object an account holds, named by its account and its [`Kind`], which
+//! names its [`Provider`].
+
+use std::fmt;
+
+use serde_json::Value as Json;
+
+use crate::kind::{Exists, Info, Kind as _, Removal, Step};
+use crate::{cloudflare, github, google_workspace, resend};
+
+/// A resource: the account that holds it, and its kind with the name the provider tells it from
+/// its siblings by. The kind names the provider.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Resource {
+    /// The account: its directory's name under `services/<provider>/`, lower-case DNS labels
+    /// joined by dots.
+    pub account: String,
+    /// The kind and its name.
+    pub kind: Kind,
+}
+
+/// A kind of each provider, with the resource's name.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Kind {
+    /// A Cloudflare resource.
+    Cloudflare(cloudflare::Kind),
+    /// A GitHub resource.
+    Github(github::Kind),
+    /// A Resend resource.
+    Resend(resend::Kind),
+    /// A Google Workspace resource.
+    GoogleWorkspace(google_workspace::Kind),
+}
+
+/// A provider: the company whose API holds the owner's accounts, as OpenTofu names it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, strum::Display, strum::EnumString)]
+#[strum(serialize_all = "lowercase")]
+pub enum Provider {
+    /// Cloudflare: DNS records, zone settings and bot management.
+    Cloudflare,
+    /// GitHub: organizations, memberships, repositories and deploy keys.
+    Github,
+    /// Resend: sending domains.
+    Resend,
+    /// Google Workspace: a domain's users, their send-as addresses, and its groups.
+    #[strum(serialize = "google-workspace")]
+    GoogleWorkspace,
+}
+
+impl Kind {
+    /// Returns the provider whose API holds the kind.
+    #[must_use]
+    pub fn provider(&self) -> Provider {
+        match self {
+            Kind::Cloudflare(_) => Provider::Cloudflare,
+            Kind::Github(_) => Provider::Github,
+            Kind::Resend(_) => Provider::Resend,
+            Kind::GoogleWorkspace(_) => Provider::GoogleWorkspace,
+        }
+    }
+
+    /// Returns the kind's name, as its provider names it: `dns_record`, `repository`.
+    pub(crate) fn name(&self) -> &'static str {
+        match self {
+            Kind::Cloudflare(kind) => kind.into(),
+            Kind::Github(kind) => kind.into(),
+            Kind::Resend(kind) => kind.into(),
+            Kind::GoogleWorkspace(kind) => kind.into(),
+        }
+    }
+
+    /// Returns what the plan and the pass know of the kind, as its provider states it.
+    pub(crate) fn info(&self) -> &'static Info {
+        match self {
+            Kind::Cloudflare(kind) => kind.info(),
+            Kind::Github(kind) => kind.info(),
+            Kind::Resend(kind) => kind.info(),
+            Kind::GoogleWorkspace(kind) => kind.info(),
+        }
+    }
+
+    /// Returns whether `self`, a declared kind, names `listed`, a kind a provider's listing
+    /// holds, as its provider matches names.
+    pub(crate) fn names(&self, listed: &Kind) -> bool {
+        match (self, listed) {
+            (Kind::Cloudflare(kind), Kind::Cloudflare(listed)) => kind.names(listed),
+            (Kind::Github(kind), Kind::Github(listed)) => kind.names(listed),
+            (Kind::Resend(kind), Kind::Resend(listed)) => kind.names(listed),
+            (Kind::GoogleWorkspace(kind), Kind::GoogleWorkspace(listed)) => kind.names(listed),
+            _ => false,
+        }
+    }
+
+    /// Returns whether `held`, the value of `field` the provider holds, agrees with `declared`,
+    /// as the kind compares them.
+    pub(crate) fn agrees(&self, field: &str, held: Option<&Json>, declared: &Json) -> bool {
+        match self {
+            Kind::Cloudflare(kind) => kind.agrees(field, held, declared),
+            Kind::Github(kind) => kind.agrees(field, held, declared),
+            Kind::Resend(kind) => kind.agrees(field, held, declared),
+            Kind::GoogleWorkspace(kind) => kind.agrees(field, held, declared),
+        }
+    }
+
+    /// Returns whether the provider creates an object of this kind on request.
+    pub(crate) fn creates(&self) -> bool {
+        matches!(self.info().exists, Exists::OnRequest(_))
+    }
+
+    /// Returns whether belmont archives an object of this kind where it would delete one.
+    pub(crate) fn archives(&self) -> bool {
+        self.info().exists == Exists::OnRequest(Removal::Archive)
+    }
+
+    /// Returns the kind's step.
+    pub(crate) fn step(&self) -> Step {
+        self.info().step
+    }
+}
+
+impl fmt::Display for Resource {
+    /// Writes `<provider>/<account>/<kind>`.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let provider = self.kind.provider();
+        let account = &self.account;
+        match &self.kind {
+            Kind::Cloudflare(kind) => write!(f, "{provider}/{account}/{kind}"),
+            Kind::Github(kind) => write!(f, "{provider}/{account}/{kind}"),
+            Kind::Resend(kind) => write!(f, "{provider}/{account}/{kind}"),
+            Kind::GoogleWorkspace(kind) => write!(f, "{provider}/{account}/{kind}"),
+        }
+    }
+}

@@ -11,15 +11,6 @@ use serde_json::Value as Json;
 /// order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, strum::Display)]
 pub(crate) enum Step {
-    /// Compute Engine's static addresses.
-    #[strum(to_string = "google address")]
-    Address,
-    /// Compute Engine's instances.
-    #[strum(to_string = "google instance")]
-    Instance,
-    /// Compute Engine's firewall rules.
-    #[strum(to_string = "google firewall")]
-    Firewall,
     /// Cloudflare's DNS records.
     #[strum(to_string = "cloudflare dns_record")]
     DnsRecord,
@@ -44,22 +35,28 @@ pub(crate) enum Step {
     /// Resend's domains.
     #[strum(to_string = "resend domain")]
     Domain,
-    /// Google Workspace's users, with their aliases.
+    /// Google Workspace's users.
     #[strum(to_string = "google-workspace user")]
     User,
+    /// Google Workspace's aliases of a user.
+    #[strum(to_string = "google-workspace alias")]
+    Alias,
     /// Google Workspace's send-as addresses of a user.
     #[strum(to_string = "google-workspace send_as")]
     SendAs,
-    /// Google Workspace's groups, with their members and settings.
+    /// Google Workspace's groups, with their settings.
     #[strum(to_string = "google-workspace group")]
     Group,
+    /// Google Workspace's members of a group.
+    #[strum(to_string = "google-workspace member")]
+    Member,
 }
 
 /// When the pass makes a change: in its kind's step, or in that step's deletion, which runs after
 /// every step, the steps' deletions in reverse.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Phase {
-    /// A creation, an adoption, an update, a replacement, or a deletion that runs first.
+    /// A creation, an update or a replacement.
     Step(Step),
     /// A deletion or an archiving.
     Deletion(Reverse<Step>),
@@ -80,21 +77,21 @@ impl fmt::Display for Phase {
 pub(crate) enum Exists {
     /// The provider creates it on request, and belmont removes it as the [`Removal`] says.
     OnRequest(Removal),
-    /// It exists with its parent: belmont neither creates nor removes it, and orphans it.
+    /// It exists with its parent: belmont neither creates nor removes it.
     WithParent,
 }
 
 /// How belmont removes an object of a kind the provider creates on request.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Removal {
-    /// Deleted in its kind's deletion step, after every creation.
+    /// Deleted.
     Delete,
-    /// Deleted in its kind's own step, before its successor is created: a host's machine, so one
-    /// host's seed runs on one machine.
-    DeleteFirst,
-    /// Archived, then orphaned.
+    /// Archived: its field [`ARCHIVED`] set to true.
     Archive,
 }
+
+/// The field an archived object holds true.
+pub(crate) const ARCHIVED: &str = "archived";
 
 /// What a change of a resource of a kind does beside setting its fields, as the plan prints it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -125,9 +122,8 @@ pub(crate) struct Info {
     pub(crate) exists: Exists,
     /// The fields only a new object takes.
     pub(crate) replaced_by: &'static [&'static str],
-    /// The kinds whose objects may hold a field an object of this kind assigns: while one of
-    /// them can only be orphaned, an object of this kind is kept.
-    pub(crate) pointed_at_by: &'static [Step],
+    /// The fields whose change destroys or discloses something, set only once agreed to by name.
+    pub(crate) asked: &'static [&'static str],
     /// What a change does, as the plan prints it.
     pub(crate) effects: Effects,
 }
@@ -140,7 +136,7 @@ impl Info {
             step,
             exists: Exists::OnRequest(Removal::Delete),
             replaced_by: &[],
-            pointed_at_by: &[],
+            asked: &[],
             effects: Effects::PLAIN,
         }
     }
@@ -149,6 +145,11 @@ impl Info {
     pub(crate) fn replaces(&self, field: &str) -> bool {
         self.replaced_by.contains(&field)
     }
+
+    /// Returns whether a change of `field` destroys or discloses something.
+    pub(crate) fn asks(&self, field: &str) -> bool {
+        self.asked.contains(&field)
+    }
 }
 
 /// A provider's kind of resource.
@@ -156,8 +157,8 @@ pub(crate) trait Kind: PartialEq {
     /// Returns what the plan and the pass know of the kind.
     fn info(&self) -> &'static Info;
 
-    /// Returns whether `self`, a declared or owned kind, names `listed`, a kind the provider
-    /// lists: they are equal.
+    /// Returns whether `self`, a declared kind, names `listed`, a kind the provider lists: they
+    /// are equal.
     fn names(&self, listed: &Self) -> bool {
         self == listed
     }

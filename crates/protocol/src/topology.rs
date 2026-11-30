@@ -409,7 +409,7 @@ mod tests {
     #[test]
     fn topic_is_a_keyspace_name_within_the_logs_bound_and_none_of_belmonts_own() {
         let longest = "m".repeat(log::MAX_TOPIC);
-        for text in ["notes", "provision", "Home.user_1-a#b$c", longest.as_str()] {
+        for text in ["notes", "model", "Home.user_1-a#b$c", longest.as_str()] {
             assert_eq!(text.parse::<Topic>().expect(text).to_string(), text);
         }
         let longer = "m".repeat(log::MAX_TOPIC + 1);

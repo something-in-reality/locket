@@ -14,7 +14,7 @@ multiple-versions = "allow"
 deny = [
   { crate = "identity", wrappers = ["exec", "log", "protocol", "provision", "closure", "lock", "build", "daemon", "belmont"] },
   { crate = "nix:>=0.54", wrappers = ["protocol", "closure", "lock", "build", "daemon", "belmont"] },
-  { crate = "log:>=0.54", wrappers = ["log", "protocol", "provision", "daemon", "belmont"] },
+  { crate = "log:>=0.54", wrappers = ["log", "protocol", "daemon", "belmont"] },
   { crate = "object", wrappers = ["closure", "daemon", "belmont"] },
   { crate = "protocol", wrappers = ["closure", "lock", "build", "daemon", "belmont"] },
   { crate = "closure", wrappers = ["daemon", "belmont"] },

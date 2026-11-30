@@ -486,7 +486,7 @@ builder = "6a35dfdf21c63fe1292e01d2ac3ddc9174b6f7a456bead63d2c4f848189c6d4b"
 hosts = ["6a35dfdf21c63fe1292e01d2ac3ddc9174b6f7a456bead63d2c4f848189c6d4b"]
 
 # Who writes a topic, after the record at `at`: what the newest declaration's topology decides,
-# and for `declaration` and `provision` that no host does.
+# and for `declaration` that no host does.
 [[writes]]
 at = 18
 endpoint = "6a35dfdf21c63fe1292e01d2ac3ddc9174b6f7a456bead63d2c4f848189c6d4b"

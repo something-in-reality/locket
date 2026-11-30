@@ -36,19 +36,20 @@ protocol::Folds::failure
 protocol::Roles::new
 protocol::admission::Admission::is_signed
 
-# A provider's listing and the fold's query, which provision's integration test builds and
-# reads as a provider and a reader of the `provision` topic would.
+# The plan as provision's integration test and its doc example drive it, from what is declared
+# and what each account holds: a resource, its kind of each provider, and what an account lists.
+# `apply` reaches the plan through `Accounts::plan` and prints a resource through its `Display`.
+provision::Declaration::resources
+provision::Held
+provision::Plan::new
 provision::Listed.id
 provision::Listed.kind
 provision::Listed.fields
-provision::Listed.marked
+provision::Resource.account
+provision::Resource.kind
+provision::Kind
 provision::Kind::provider
-provision::Provisions::get
-provision::State
-# The decision as provision's integration test and its doc example drive it, from what is declared
-# and what the providers hold; `apply` reaches it through `Accounts::plan`.
-provision::Declaration::declared
-provision::Declared
-provision::Held
-provision::Listed
-provision::Plan::new
+provision::cloudflare::Kind
+provision::github::Kind
+provision::resend::Kind
+provision::google_workspace::Kind

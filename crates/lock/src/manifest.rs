@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use identity::{Name, RelayUrl};
 use nix::{FileSystemObject, FlakeRef, Platform};
-use protocol::{Role, Roles};
+use protocol::Roles;
 use serde::Deserialize;
 
 use crate::error::{Error, Result};
@@ -131,28 +131,6 @@ impl Document {
             )));
         }
         for (host, declared) in &self.hosts {
-            if declared.machine.instance().is_none() {
-                continue;
-            }
-            if Class::from(self.platform(host)) == Class::Darwin {
-                return Err(Error::declared(format!(
-                    "host `{host}`: expected an instance on a NixOS host alone, found one on a \
-                     darwin host"
-                )));
-            }
-            let held = self
-                .roles
-                .held(host)
-                .find(|role| matches!(role, Role::Log | Role::Object));
-            if let Some(role) = held {
-                return Err(Error::declared(format!(
-                    "host `{host}`: expected no instance on a host holding role `{role}`, found \
-                     one; replacing or removing the instance deletes its disk, and with it the \
-                     records the cluster's ownership of every provider resource is held in"
-                )));
-            }
-        }
-        for (host, declared) in &self.hosts {
             let bundles = declared
                 .modules
                 .iter()
@@ -248,6 +226,8 @@ impl Manifest {
 
 #[cfg(test)]
 mod tests {
+    use protocol::Role;
+
     use super::*;
 
     fn parse(text: &str) -> Result<Document> {
@@ -423,12 +403,6 @@ mod tests {
                 "hypervisor = \"a\"\nmemory = \"1GiB\"\ndisk = \"1GiB\"",
                 "expected its hypervisor to be a darwin host the cluster declares, found `a`",
             ),
-            (
-                "hypervisor = \"laptop\"\nmemory = \"1GiB\"\ndisk = \"1GiB\"\n\
-                 [hosts.dev.instance.google]\nmachine-type = \"e2-micro\"\n\
-                 zone = \"us-west1-b\"\nboot-disk-size = 10",
-                "expected one machine, an instance or a hypervisor, found both",
-            ),
         ] {
             let refusal = chain(&parse(&guest(keys)).expect_err(keys));
             assert!(refusal.contains(named), "{keys}: {refusal}");
@@ -442,37 +416,6 @@ mod tests {
         let document = parse(&text).expect("the declaration");
         assert_eq!(*document.roles.log(), name("012"));
         assert_eq!(document.platform(&name("012")), Platform::Aarch64Linux);
-    }
-
-    // A host that holds the log or an object store declares no instance, and a darwin host none
-    // at all.
-    #[test]
-    fn instance_is_a_nixos_host_of_no_store_role() {
-        let instance = "[hosts.b.instance.google]\nmachine-type = \"e2-micro\"\n\
-                        zone = \"us-west1-b\"\nboot-disk-size = 10\n";
-        let base = format!("{}{instance}", with("log = \"a\"\nobject = [\"c\"]"));
-        parse(&base).expect("an instance on a host of no role");
-        for (roles, role) in [
-            ("log = \"b\"", "log"),
-            ("log = \"a\"\nobject = [\"b\"]", "object"),
-        ] {
-            let text = format!("{}{instance}", with(roles));
-            let refusal = chain(&parse(&text).expect_err(roles));
-            assert!(
-                refusal.contains(&format!(
-                    "expected no instance on a host holding role `{role}`"
-                )) && refusal.contains("ownership"),
-                "{roles}: {refusal}"
-            );
-        }
-        let darwin = with_darwin("log = \"a\"")
-            + "[hosts.laptop.instance.google]\nmachine-type = \"e2-micro\"\n\
-               zone = \"us-west1-b\"\nboot-disk-size = 10\n";
-        let refusal = chain(&parse(&darwin).expect_err("an instance on a darwin host"));
-        assert!(
-            refusal.contains("expected an instance on a NixOS host alone"),
-            "{refusal}"
-        );
     }
 
     #[test]

@@ -10,17 +10,15 @@ use identity::{Credential, Id, Name, Names, RelayUrl, Root, Seed};
 use nix::{FileSystemObject, FlakeRef};
 use protocol::process::{File, RekeyedSecret};
 use protocol::{Topic, Topology};
-use provision::Provider;
-use secrecy::SecretString;
 use zeroize::Zeroizing;
 
 use crate::error::{Error, Result};
 use crate::file::{self, Rekey};
 use crate::host::{Class, Declared, Host};
-use crate::manifest::{CLUSTERS, Manifest};
+use crate::manifest::Manifest;
 use crate::resolution::{LOCK, Lock, StateVersion};
-use crate::secret::{DEFAULT, PROVIDERS, Secret, TOKEN};
-use crate::tree::{self, Imports};
+use crate::secret::Secret;
+use crate::tree::Imports;
 
 /// A cluster's declaration with its pinned identity: `cluster.toml` and `cluster.lock`, read
 /// together and resolved onto every host, with the infra directory it sits in.
@@ -56,7 +54,6 @@ pub struct Declaration {
     state_versions: BTreeMap<Name, StateVersion>,
     topology: Topology,
     hosts: BTreeMap<Name, Host>,
-    providers: provision::Declaration,
     directory: FileSystemObject,
 }
 
@@ -106,12 +103,10 @@ impl Declaration {
             .nixos()
             .map(|name| (name.clone(), cluster.child(name).id()))
             .collect();
-        let providers = manifest.providers(lock.cluster)?;
         // The topics the declaration's features own, each with the hosts that write it.
         let topics = BTreeMap::<Topic, BTreeSet<Name>>::new();
         let cluster = &document.cluster;
         Ok(Declaration {
-            providers,
             nixpkgs: cluster.nixpkgs.clone(),
             nix_darwin: cluster.nix_darwin.clone(),
             belmont: cluster.belmont.clone(),
@@ -241,32 +236,6 @@ impl Declaration {
         })
     }
 
-    /// Returns the provider accounts and each host's instance.
-    #[must_use]
-    pub fn providers(&self) -> &provision::Declaration {
-        &self.providers
-    }
-
-    /// Opens each provider account's client with its provider's token,
-    /// `providers/<provider>/token.secret`, opened under `root`. An account whose
-    /// provider's token is missing, fails to open or fails to read as text is held with why.
-    #[must_use]
-    pub fn accounts(&self, root: &Seed<Root>) -> provision::Accounts {
-        self.providers.open(|provider| self.token(root, provider))
-    }
-
-    /// Opens `provider`'s token under `root`.
-    fn token(&self, root: &Seed<Root>, provider: Provider) -> Result<SecretString> {
-        let secret = Secret::token(provider);
-        let opened = secret.open(root, &self.directory)?;
-        let text = std::str::from_utf8(&opened).map_err(|_| {
-            Error::declared(format!(
-                "reading the token {secret}: expected text, found other bytes"
-            ))
-        })?;
-        Ok(SecretString::from(text.to_owned()))
-    }
-
     /// Returns the cluster's topology: each host's name and id, and the hosts of each role.
     #[must_use]
     pub fn topology(&self) -> &Topology {
@@ -360,99 +329,6 @@ impl Manifest {
             fs_err::write(self.dir.join(LOCK), lock.to_string())?;
         }
         Declaration::new(self, lock, root, &imports)
-    }
-
-    /// Returns the provider accounts every cluster of the infra directory shares, read from
-    /// `providers/` at its root: each provider's directory holds its sealed token,
-    /// `token.secret`, which [`Declaration::accounts`] opens, and its accounts, each a directory
-    /// of `default.toml` and one `<name>.toml` per thing; and each NixOS host's instance; `id` is
-    /// the cluster's. A `providers/` directory within the cluster's is refused.
-    fn providers(&self, id: Id<identity::Cluster>) -> Result<provision::Declaration> {
-        let stray = Path::new(CLUSTERS).join(self.name.as_str()).join(PROVIDERS);
-        if tree::within(&self.directory, &stray).is_some() {
-            return Err(Error::declared(format!(
-                "expected the provider accounts at {PROVIDERS}/, the infra directory's root, \
-                 which every cluster shares, found {}/",
-                stray.display()
-            )));
-        }
-        let dir = Path::new(PROVIDERS);
-        let refused = |path: &Path| {
-            Error::declared(format!(
-                "expected {}/<provider>/{TOKEN} and <provider>/<account>/{DEFAULT}.toml with \
-                 <name>.toml beside it, found {}",
-                dir.display(),
-                path.display()
-            ))
-        };
-        let mut accounts = Vec::new();
-        if let Some(object) = tree::within(&self.directory, dir) {
-            let FileSystemObject::Directory(providers) = object else {
-                return Err(refused(dir));
-            };
-            for (provider, object) in providers {
-                let path = dir.join(provider);
-                let (Some(provider), FileSystemObject::Directory(entries)) =
-                    (provider.to_str(), object)
-                else {
-                    return Err(refused(&path));
-                };
-                if provider.parse::<Provider>().is_err() {
-                    return Err(Error::declared(format!(
-                        "expected each directory of {}/ to name a provider belmont provisions, \
-                         found `{provider}`",
-                        dir.display()
-                    )));
-                }
-                for (name, object) in entries {
-                    let path = path.join(name);
-                    let name = name.to_str().ok_or_else(|| refused(&path))?;
-                    match object {
-                        FileSystemObject::Regular { .. } if name == TOKEN => {}
-                        FileSystemObject::Directory(files) => {
-                            let mut default = None;
-                            let mut things = BTreeMap::new();
-                            for (file, object) in files {
-                                let path = path.join(file);
-                                let (Some(stem), FileSystemObject::Regular { contents, .. }) = (
-                                    file.to_str()
-                                        .and_then(|file| file.strip_suffix(".toml"))
-                                        .filter(|stem| !stem.is_empty()),
-                                    object,
-                                ) else {
-                                    return Err(refused(&path));
-                                };
-                                let text =
-                                    std::str::from_utf8(contents).map_err(|_| refused(&path))?;
-                                if stem == DEFAULT {
-                                    default = Some(text);
-                                } else {
-                                    things.insert(stem, text);
-                                }
-                            }
-                            let default = default
-                                .ok_or_else(|| refused(&path.join(format!("{DEFAULT}.toml"))))?;
-                            accounts.push(provision::Source {
-                                provider,
-                                account: name,
-                                default,
-                                files: things,
-                            });
-                        }
-                        _ => return Err(refused(&path)),
-                    }
-                }
-            }
-        }
-        let instances = self
-            .document
-            .hosts
-            .iter()
-            .filter_map(|(name, host)| Some((name.clone(), host.machine.instance()?.clone())))
-            .collect();
-        Ok(provision::Declaration::new(
-            &self.name, id, accounts, instances,
-        )?)
     }
 
     /// Resolves every host the declaration holds, of both classes, from the walked `imports`: each

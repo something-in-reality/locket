@@ -28,13 +28,14 @@ pub(crate) enum Seeding {
 }
 
 /// Reads the root seed, or, as `seeding` says, creates it at the seed's path when no seed is
-/// there and the cluster has no `cluster.lock`, which records the cluster under the seed it was
-/// written with.
+/// there, a cluster is declared, and the cluster has no `cluster.lock`, which records the
+/// cluster under the seed it was written with.
 ///
 /// # Errors
 ///
-/// The seed's path unnamed, a seed missing beside a `cluster.lock` or under
-/// [`Seeding::Refuse`], and the seed failing to read or to write.
+/// The seed's path unnamed, the clusters failing to read, a seed missing where no cluster is
+/// declared, beside a `cluster.lock` or under [`Seeding::Refuse`], and the seed failing to read
+/// or to write.
 pub(crate) fn root(settings: &Settings, seeding: Seeding) -> Result<Seed<Root>> {
     let path = settings.seed()?;
     if path
@@ -43,7 +44,9 @@ pub(crate) fn root(settings: &Settings, seeding: Seeding) -> Result<Seed<Root>> 
     {
         return settings.root();
     }
-    let (name, dir) = settings.cluster()?;
+    let Some((name, dir)) = settings.declared()? else {
+        return settings.root();
+    };
     let lock = dir.join(lock::LOCK);
     if lock
         .try_exists()

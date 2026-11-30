@@ -1,4 +1,4 @@
-//! lock: the one reader of a cluster's declaration.
+//! lock: the one reader of a cluster's declaration, and of the owner's accounts beside it.
 //!
 //! A cluster is `clusters/<name>/cluster.toml`, the declaration its owner writes, and
 //! `clusters/<name>/cluster.lock`, its pinned identity and what each host was first installed
@@ -11,12 +11,14 @@
 //! derives every id, writes `cluster.lock` when it changed, and returns the [`Declaration`]: every
 //! [`Host`] of either [`Class`] resolved, with the modules its imports name, the
 //! [`protocol::process::File`]s they manage, each secret rekeyed under the host's seed, its users,
-//! and the hypervisor it runs on as a [`Guest`]; the cluster's provider accounts, whose tokens
-//! [`Declaration::accounts`] opens; and the infra directory as the store holds it, which
-//! [`directory`] reads. The declaration's topology holds every NixOS host, the hosts of the
+//! and the hypervisor it runs on as a [`Guest`]; and the infra directory as the store holds it,
+//! which [`directory`] reads. The declaration's topology holds every NixOS host, the hosts of the
 //! cluster, and its roles; a darwin host is a Mac belmont composes and activates, and is in no
 //! topology. [`Declaration::record`] records the state version of each host new to
 //! `cluster.lock`, which the caller evaluates from the cluster's pinned inputs.
+//!
+//! [`services`] reads `services/` at the declaration's root, which no cluster holds, and opens
+//! each provider's sealed token under the root seed.
 //!
 //! # Examples
 //!
@@ -36,6 +38,7 @@ mod host;
 mod manifest;
 mod resolution;
 mod secret;
+mod services;
 mod tree;
 
 pub use declaration::Declaration;
@@ -44,4 +47,5 @@ pub use host::{Class, Guest, Host};
 pub use manifest::{CLUSTERS, MANIFEST};
 pub use resolution::{LOCK, Lock, StateVersion};
 pub use secret::Secret;
+pub use services::services;
 pub use tree::{HOME, directory};

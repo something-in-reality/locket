@@ -1,18 +1,18 @@
 //! `cloudflare`: the DNS records, settings and bot management of a zone.
 //!
-//! An account is a zone, `providers/cloudflare/<zone>/`. Its `default.toml` holds the zone's
+//! An account is a zone, `services/cloudflare/<zone>/`. Its `default.toml` holds the zone's
 //! settings and bot management, and each other `<name>.toml` a group of its records; a group's
 //! name is for people and is no part of a record's identity. The provider's token,
-//! `providers/cloudflare/token.secret`, is an API token with Zone Read and DNS Write on every
+//! `services/cloudflare/token.secret`, is an API token with Zone Read and DNS Write on every
 //! zone, and Zone Settings Write and Bot Management Write on a zone that declares either. A zone
 //! is found by its name; belmont creates and deletes no zone.
 //!
 //! ```toml
-//! # providers/cloudflare/012.dev/default.toml
+//! # services/cloudflare/012.dev/default.toml
 //! settings = { ssl = "strict", always_use_https = "on" }
 //! bot-management = { fight_mode = false }
 //!
-//! # providers/cloudflare/012.dev/mail.toml
+//! # services/cloudflare/012.dev/mail.toml
 //! [[records]]
 //! type     = "MX"
 //! name     = "012.dev"
@@ -22,7 +22,7 @@
 //! ```
 //!
 //! A record is identified by its type, name and content, and a CNAME, the one record at its
-//! name, by its type and name. A record's `comment` holds the cluster's id.
+//! name, by its type and name.
 //!
 //! A held record's name is read in full, lower case, without a trailing dot, and its content as
 //! the zone holds it. [`Kind::agrees`] compares a held value with a declared one: a CNAME target
@@ -30,28 +30,25 @@
 //! AAAA up to address notation, a setting's value as JSON, and a bot management field the zone's
 //! plan does not hold as agreeing. A record is changed by overwriting it whole, so its comment
 //! and tags are kept; a proxied record's TTL is 1. A setting is patched with its typed value and
-//! never deleted; bot management is written in part. A request is sent again, twice, on 408,
-//! 409, 429 and 5xx, after the response's `Retry-After`.
+//! never deleted; bot management is put whole, the held configuration with the declared fields
+//! laid over it. A request is sent again as [`http::again`] says.
 
 use std::collections::BTreeMap;
 use std::fmt;
 use std::net::Ipv6Addr;
-use std::time::Duration;
 
-use backon::{ExponentialBuilder, Retryable as _};
-use reqwest::header::{AUTHORIZATION, HeaderMap, RETRY_AFTER};
-use reqwest::{Method, StatusCode};
+use reqwest::Method;
+use reqwest::header::AUTHORIZATION;
 use secrecy::{ExposeSecret as _, SecretString};
+use serde::Deserialize;
 use serde::de::DeserializeOwned;
-use serde::{Deserialize, Serialize};
 use serde_json::{Value as Json, json};
 
-use crate::Mark;
 use crate::http::{self, Call, Failure};
 use crate::kind::{self, Exists, Info, Step};
 use crate::plan::{Fields, Listed};
-use crate::provider::{Context, Done, Provider};
-use crate::record::Kind as ResourceKind;
+use crate::provider::Provider;
+use crate::resource::Kind as ResourceKind;
 
 /// Cloudflare's API.
 const API: &str = "https://api.cloudflare.com/client/v4/";
@@ -59,27 +56,17 @@ const API: &str = "https://api.cloudflare.com/client/v4/";
 /// The field a record holds its content in.
 pub(crate) const CONTENT: &str = "content";
 
+/// The field that says whether Cloudflare proxies a record's name.
+const PROXIED: &str = "proxied";
+
 /// The field a setting holds its value in.
 const VALUE: &str = "value";
 
 /// How many objects one page of a list holds.
 const PER_PAGE: u32 = 100;
 
-/// How a request is sent again: twice, after half a second doubled per attempt up to eight
-/// seconds, with jitter.
-const RETRY: ExponentialBuilder = ExponentialBuilder::new()
-    .with_min_delay(Duration::from_millis(500))
-    .with_max_delay(Duration::from_secs(8))
-    .with_max_times(2)
-    .with_jitter();
-
-/// The longest `Retry-After` a retry honours.
-const RETRY_AFTER_CEILING: Duration = Duration::from_secs(60);
-
 /// A Cloudflare resource, with the name the zone tells it from its siblings by.
-#[derive(
-    Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, strum::IntoStaticStr,
-)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, strum::IntoStaticStr)]
 #[strum(serialize_all = "snake_case")]
 pub enum Kind {
     /// A DNS record of the zone, by its type, name and content.
@@ -88,8 +75,7 @@ pub enum Kind {
         r#type: String,
         /// The record's name, lower case, without a trailing dot.
         name: String,
-        /// The record's content; `None` names the one record of its type at its name: a CNAME,
-        /// or a record whose content the provider assigns.
+        /// The record's content; `None` names the one record of its type at its name: a CNAME.
         content: Option<String>,
     },
     /// A setting of the zone, by Cloudflare's id of it.
@@ -103,9 +89,13 @@ pub enum Kind {
 
 impl kind::Kind for Kind {
     /// Returns what the plan and the pass know of the kind. A setting and bot management exist
-    /// with their zone.
+    /// with their zone; a record's proxying is asked, as unproxying it discloses its origin's
+    /// address.
     fn info(&self) -> &'static Info {
-        const DNS_RECORD: Info = Info::new(Step::DnsRecord);
+        const DNS_RECORD: Info = Info {
+            asked: &[PROXIED],
+            ..Info::new(Step::DnsRecord)
+        };
         const SETTING: Info = Info {
             exists: Exists::WithParent,
             ..Info::new(Step::Setting)
@@ -286,7 +276,7 @@ impl Zone {
             }
             let optional = [
                 ("ttl", record.ttl.map(Json::from)),
-                ("proxied", record.proxied.map(Json::from)),
+                (PROXIED, record.proxied.map(Json::from)),
                 ("priority", record.priority.map(Json::from)),
             ];
             fields.extend(
@@ -357,7 +347,6 @@ struct CloudflareRecord {
     ttl: Option<u32>,
     proxied: Option<bool>,
     priority: Option<u16>,
-    comment: Option<String>,
 }
 
 /// A zone's setting, as Cloudflare holds it.
@@ -367,13 +356,12 @@ struct CloudflareSetting {
     value: Json,
 }
 
-/// One account's client: its token and its zones, and the cluster's mark.
+/// One account's client: its token and its zone.
 #[derive(Clone)]
 pub(crate) struct Client {
     http: reqwest::Client,
     token: SecretString,
     zone: String,
-    mark: Mark,
     api: String,
 }
 
@@ -496,34 +484,6 @@ fn object(fields: &Fields<Json>) -> Json {
     Json::Object(fields.clone().into_iter().collect())
 }
 
-/// Returns whether a response of `status` with `headers` is sent again: `x-should-retry` decides
-/// when present, otherwise 408, 409, 429 and every server error.
-fn should_retry(status: StatusCode, headers: &HeaderMap) -> bool {
-    match headers.get("x-should-retry").and_then(|v| v.to_str().ok()) {
-        Some("true") => true,
-        Some("false") => false,
-        _ => matches!(status.as_u16(), 408 | 409 | 429) || status.is_server_error(),
-    }
-}
-
-/// Returns the `Retry-After` seconds `headers` name, at most [`RETRY_AFTER_CEILING`].
-fn retry_after(headers: &HeaderMap) -> Option<Duration> {
-    headers
-        .get(RETRY_AFTER)
-        .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.trim().parse::<f64>().ok())
-        .filter(|seconds| seconds.is_finite() && *seconds >= 0.0)
-        .map(|seconds| Duration::from_secs_f64(seconds).min(RETRY_AFTER_CEILING))
-}
-
-/// A request's attempt that did not answer it: a response [`should_retry`] names, a lost
-/// connection, or a request that could not be made.
-enum Unanswered {
-    Again(reqwest::Response),
-    Lost(reqwest::Error),
-    Unsent(Failure),
-}
-
 /// Sets a proxied record's TTL to automatic, and refuses a proxied record whose declared TTL is
 /// another: Cloudflare controls a proxied record's TTL.
 fn automatic_when_proxied(body: &mut Json, fields: &Fields<Json>) -> Call<()> {
@@ -570,22 +530,22 @@ fn overwrite(current: Json, fields: &Fields<Json>) -> Call<Json> {
     Ok(body)
 }
 
-/// The fields of bot management's answer that the zone's plan assigns and a write does not take.
+/// The fields of bot management's answer that Cloudflare's reference names read-only, which a
+/// write does not take.
 const BOT_ASSIGNED: [&str; 2] = ["using_latest_model", "stale_zone_configuration"];
 
 impl Client {
-    /// Returns the client of the zone `zone` with `token`, marking what it creates with `mark`.
-    pub(crate) fn new(zone: &str, token: SecretString, mark: Mark) -> Client {
-        Client::at(zone, token, mark, API)
+    /// Returns the client of the zone `zone` with `token`.
+    pub(crate) fn new(zone: &str, token: SecretString) -> Client {
+        Client::at(zone, token, API)
     }
 
     /// Returns the client of the zone `zone` against the API at `api`.
-    pub(crate) fn at(zone: &str, token: SecretString, mark: Mark, api: &str) -> Client {
+    pub(crate) fn at(zone: &str, token: SecretString, api: &str) -> Client {
         Client {
             http: http::client(),
             token,
             zone: zone.to_owned(),
-            mark,
             api: api.to_owned(),
         }
     }
@@ -615,10 +575,8 @@ impl Client {
         })
     }
 
-    /// Sends `method` to `path` with `body` and reads the answer's result as `T`, with the
-    /// answer's paging. A response `should_retry` names and a lost connection (but a POST's, which
-    /// may have been served) are sent again as [`RETRY`] says, after the response's
-    /// `Retry-After` when it names one.
+    /// Sends `method` to `path` with `body`, again as [`http::again`] says, and reads the
+    /// answer's result as `T`, with the answer's paging.
     async fn call<T: DeserializeOwned>(
         &self,
         method: Method,
@@ -626,38 +584,8 @@ impl Client {
         query: &[(&str, String)],
         body: Option<&Json>,
     ) -> Call<(T, ResultInfo)> {
-        let method = &method;
-        let send = move || async move {
-            let request = self
-                .request(method, path, query, body)
-                .map_err(Unanswered::Unsent)?;
-            match request.send().await {
-                Ok(response) if should_retry(response.status(), response.headers()) => {
-                    Err(Unanswered::Again(response))
-                }
-                Ok(response) => Ok(response),
-                Err(error) => Err(Unanswered::Lost(error)),
-            }
-        };
-        let sent = send
-            .retry(RETRY)
-            .when(|unanswered| match unanswered {
-                Unanswered::Again(_) => true,
-                Unanswered::Lost(_) => *method != Method::POST,
-                Unanswered::Unsent(_) => false,
-            })
-            .adjust(|unanswered, backoff| match unanswered {
-                Unanswered::Again(response) => {
-                    backoff.map(|backoff| retry_after(response.headers()).unwrap_or(backoff))
-                }
-                _ => backoff,
-            })
-            .await;
-        let sent = match sent {
-            Ok(response) | Err(Unanswered::Again(response)) => Ok(response),
-            Err(Unanswered::Lost(error)) => Err(error),
-            Err(Unanswered::Unsent(failure)) => return Err(failure),
-        };
+        let request = self.request(&method, path, query, body)?;
+        let sent = http::send(&method, request).await;
         let answer: Answer<T> = http::read(sent, message).await?;
         Ok((answer.result, answer.result_info.unwrap_or_default()))
     }
@@ -717,7 +645,6 @@ impl Client {
     async fn records(&self, id: &str) -> Call<Vec<Listed>> {
         let zone = &self.zone;
         let records: Vec<CloudflareRecord> = self.list(&format!("zones/{id}/dns_records")).await?;
-        let mark = self.mark.to_string();
         Ok(records
             .into_iter()
             .map(|record| {
@@ -727,7 +654,7 @@ impl Client {
                     Fields::from([(String::from(CONTENT), Json::from(content.clone()))]);
                 let optional = [
                     ("ttl", record.ttl.map(Json::from)),
-                    ("proxied", record.proxied.map(Json::from)),
+                    (PROXIED, record.proxied.map(Json::from)),
                     ("priority", record.priority.map(Json::from)),
                 ];
                 fields.extend(
@@ -743,7 +670,6 @@ impl Client {
                     }),
                     id: record.id,
                     fields,
-                    marked: record.comment.as_deref() == Some(mark.as_str()),
                 }
             })
             .collect())
@@ -763,7 +689,6 @@ impl Client {
                     id: format!("{zone}/{}", setting.id),
                     kind: ResourceKind::Cloudflare(Kind::Setting { id: setting.id }),
                     fields: Fields::from([(String::from(VALUE), value)]),
-                    marked: false,
                 }
             })
             .collect())
@@ -783,7 +708,6 @@ impl Client {
             kind: ResourceKind::Cloudflare(Kind::BotManagement),
             id: id.to_owned(),
             fields,
-            marked: false,
         })
     }
 }
@@ -815,9 +739,9 @@ impl Provider for Client {
         Ok(listed)
     }
 
-    /// Creates the record `kind` with `fields`, marked, and returns its id. A record's TTL is
-    /// automatic and it is unproxied unless declared; a proxied record's TTL is automatic.
-    async fn create(&self, _: &mut Context<'_>, kind: &Kind, fields: &Fields<Json>) -> Call<Done> {
+    /// Creates the record `kind` with `fields`. A record's TTL is automatic and it is unproxied
+    /// unless declared; a proxied record's TTL is automatic.
+    async fn create(&self, kind: &Kind, fields: &Fields<Json>) -> Call<()> {
         let Kind::DnsRecord {
             r#type,
             name,
@@ -835,7 +759,6 @@ impl Provider for Client {
             "name": name,
             "ttl": 1,
             "proxied": false,
-            "comment": self.mark.to_string(),
         });
         if let Some(content) = content {
             body[CONTENT] = Json::from(content.clone());
@@ -845,30 +768,25 @@ impl Provider for Client {
         }
         automatic_when_proxied(&mut body, fields)?;
         let path = format!("zones/{id}/dns_records");
-        let (record, _): (CloudflareRecord, _) =
+        let (_, _): (CloudflareRecord, _) =
             self.call(Method::POST, &path, &[], Some(&body)).await?;
-        Ok(record.id.into())
+        Ok(())
     }
 
-    /// Sets `fields` of `kind`, held as `id`, and returns its id. A record is overwritten whole:
-    /// read, `fields` laid over it, written back. A setting is patched with its value, and bot
-    /// management written with `fields`, which it takes in part.
-    async fn update(
-        &self,
-        _: &mut Context<'_>,
-        kind: &Kind,
-        id: &str,
-        fields: &Fields<Json>,
-    ) -> Call<Done> {
+    /// Sets `fields` of `kind`, held as `held`. A record is overwritten whole: read, `fields`
+    /// laid over it, written back. A setting is patched with its value. Bot management is put
+    /// whole, as its reference leaves open whether a field the body omits keeps its value: the
+    /// configuration held, `fields` laid over it, less the read-only fields.
+    async fn update(&self, kind: &Kind, held: &Listed, fields: &Fields<Json>) -> Call<()> {
         let zone = self.zone_id().await?;
+        let id = &held.id;
         match kind {
             Kind::DnsRecord { .. } => {
                 let path = format!("zones/{zone}/dns_records/{id}");
                 let (current, _): (Json, _) = self.call(Method::GET, &path, &[], None).await?;
                 let body = overwrite(current, fields)?;
-                let (record, _): (CloudflareRecord, _) =
+                let (_, _): (CloudflareRecord, _) =
                     self.call(Method::PUT, &path, &[], Some(&body)).await?;
-                Ok(record.id.into())
             }
             Kind::Setting { id: setting, .. } => {
                 let value = fields.get(VALUE).ok_or_else(|| {
@@ -878,11 +796,12 @@ impl Provider for Client {
                 let (_, _): (Json, _) = self
                     .call(Method::PATCH, &path, &[], Some(&json!({ "value": value })))
                     .await?;
-                Ok(id.to_owned().into())
             }
             Kind::BotManagement => {
-                let writable: Fields<Json> = fields
+                let writable: Fields<Json> = held
+                    .fields
                     .iter()
+                    .chain(fields)
                     .filter(|(field, _)| !BOT_ASSIGNED.contains(&field.as_str()))
                     .map(|(field, value)| (field.clone(), value.clone()))
                     .collect();
@@ -890,31 +809,21 @@ impl Provider for Client {
                 let (_, _): (Json, _) = self
                     .call(Method::PUT, &path, &[], Some(&object(&writable)))
                     .await?;
-                Ok(id.to_owned().into())
             }
         }
-    }
-
-    /// Writes the cluster's mark on `kind`, held as `id`, where its kind holds one: a record's
-    /// comment. Returns its id.
-    async fn mark(&self, cx: &mut Context<'_>, kind: &Kind, id: &str) -> Call<Done> {
-        let comment = Fields::from([(String::from("comment"), Json::from(self.mark.to_string()))]);
-        match kind {
-            Kind::DnsRecord { .. } => self.update(cx, kind, id, &comment).await,
-            Kind::Setting { .. } | Kind::BotManagement => Ok(id.to_owned().into()),
-        }
+        Ok(())
     }
 
     /// Deletes the record `kind`, held as `id`. A setting and bot management exist with their
     /// zone and are not deleted: no call is made, and the resource keeps its last value.
-    async fn delete(&self, _: &mut Context<'_>, kind: &Kind, id: &str) -> Call<Done> {
+    async fn delete(&self, kind: &Kind, id: &str) -> Call<()> {
         let Kind::DnsRecord { .. } = kind else {
-            return Ok(id.to_owned().into());
+            return Ok(());
         };
         let zone = self.zone_id().await?;
         let path = format!("zones/{zone}/dns_records/{id}");
         let (_, _): (Json, _) = self.call(Method::DELETE, &path, &[], None).await?;
-        Ok(id.to_owned().into())
+        Ok(())
     }
 }
 
@@ -927,10 +836,9 @@ mod tests {
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
     use super::{
-        CONTENT, Call, Client, Failure, Fields, Group, Kind, Listed, Mark, Provider as _,
-        ResourceKind, ResultInfo, Zone, agrees, text,
+        CONTENT, Call, Client, Failure, Fields, Group, Kind, Listed, Provider as _, ResourceKind,
+        ResultInfo, Zone, agrees, text,
     };
-    use crate::provider::testing::context;
 
     const TOKEN: &str = "cloudflare-test-token";
 
@@ -984,19 +892,19 @@ mod tests {
         client.read(&kinds.iter().collect::<Vec<_>>()).await
     }
 
-    fn mark() -> Mark {
-        Mark::new(
-            "fade3997b67c26dd261cd77d56be7d1dd9e3482dcf9cd8bcf968b3a51bd3c7eb"
-                .parse()
-                .expect("an id"),
-        )
+    /// Returns a held object of the zone at `id`, as an update takes it.
+    fn listed(id: impl Into<String>) -> Listed {
+        Listed {
+            kind: ResourceKind::Cloudflare(Kind::BotManagement),
+            id: id.into(),
+            fields: Fields::new(),
+        }
     }
 
     fn client(server: &MockServer) -> Client {
         Client::at(
             "012.dev",
             SecretString::from(TOKEN),
-            mark(),
             &format!("{}/", server.uri()),
         )
     }
@@ -1210,33 +1118,14 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_record_is_marked_by_its_comment() {
-        let server = MockServer::start().await;
-        zone(&server).await;
-        let comment = mark().to_string();
-        Mock::given(method("GET"))
-            .and(path("/zones/z1/dns_records"))
-            .respond_with(page(json!([
-                { "id": "1", "type": "A", "name": "a.012.dev", "content": "192.0.2.1", "comment": comment },
-                { "id": "2", "type": "A", "name": "b.012.dev", "content": "192.0.2.2", "comment": "" },
-                { "id": "3", "type": "A", "name": "c.012.dev", "content": "192.0.2.3", "comment": null },
-            ])))
-            .mount(&server)
-            .await;
-        let held = read(&client(&server), "").await.expect("read");
-        let marked: Vec<bool> = held.iter().map(|listed| listed.marked).collect();
-        assert_eq!(marked, [true, false, false]);
-    }
-
-    #[tokio::test]
-    async fn a_record_is_created_marked_with_an_automatic_ttl_unproxied() {
+    async fn a_record_is_created_with_an_automatic_ttl_unproxied() {
         let server = MockServer::start().await;
         zone(&server).await;
         Mock::given(method("POST"))
             .and(path("/zones/z1/dns_records"))
             .and(body_json(json!({
                 "type": "MX", "name": "012.dev", "content": "aspmx.l.google.com", "ttl": 1,
-                "proxied": false, "comment": mark().to_string(), "priority": 0,
+                "proxied": false, "priority": 0,
             })))
             .respond_with(answer(json!({
                 "id": "m1", "type": "MX", "name": "012.dev", "content": "aspmx.l.google.com",
@@ -1244,16 +1133,13 @@ mod tests {
             .expect(1)
             .mount(&server)
             .await;
-        let id = client(&server)
+        client(&server)
             .create(
-                &mut context(),
                 &kind("MX", "012.dev", Some("aspmx.l.google.com")),
                 &fields(json!({ "priority": 0 })),
             )
             .await
-            .map(|done| done.id)
             .expect("created");
-        assert_eq!(id, "m1");
     }
 
     #[tokio::test]
@@ -1264,7 +1150,7 @@ mod tests {
             .and(path("/zones/z1/dns_records"))
             .and(body_json(json!({
                 "type": "A", "name": "www.012.dev", "content": "192.0.2.1", "ttl": 1,
-                "proxied": true, "comment": mark().to_string(),
+                "proxied": true,
             })))
             .respond_with(answer(json!({
                 "id": "a1", "type": "A", "name": "www.012.dev", "content": "192.0.2.1",
@@ -1275,18 +1161,12 @@ mod tests {
         let client = client(&server);
         let record = kind("A", "www.012.dev", Some("192.0.2.1"));
         client
-            .create(&mut context(), &record, &fields(json!({ "proxied": true })))
+            .create(&record, &fields(json!({ "proxied": true })))
             .await
-            .map(|done| done.id)
             .expect("created");
         let refused = client
-            .create(
-                &mut context(),
-                &record,
-                &fields(json!({ "proxied": true, "ttl": 300 })),
-            )
-            .await
-            .map(|done| done.id);
+            .create(&record, &fields(json!({ "proxied": true, "ttl": 300 })))
+            .await;
         assert!(matches!(refused, Err(Failure::Refused(message)) if message.contains("ttl")));
         let received = server.received_requests().await.expect("requests");
         assert_eq!(
@@ -1302,7 +1182,7 @@ mod tests {
     async fn an_update_overwrites_the_record_whole_keeping_its_comment_and_tags() {
         let server = MockServer::start().await;
         zone(&server).await;
-        let comment = mark().to_string();
+        let comment = "kept as written";
         Mock::given(method("GET"))
             .and(path("/zones/z1/dns_records/r1"))
             .respond_with(answer(json!({
@@ -1327,17 +1207,14 @@ mod tests {
             .expect(1)
             .mount(&server)
             .await;
-        let id = client(&server)
+        client(&server)
             .update(
-                &mut context(),
                 &kind("A", "cloud.012.dev", Some("192.0.2.1")),
-                "r1",
+                &listed("r1"),
                 &fields(json!({ "ttl": 3600 })),
             )
             .await
-            .map(|done| done.id)
             .expect("updated");
-        assert_eq!(id, "r1");
     }
 
     #[tokio::test]
@@ -1356,7 +1233,7 @@ mod tests {
             .and(path("/zones/z1/dns_records/r2"))
             .and(body_json(json!({
                 "type": "CNAME", "name": "send.012.dev", "content": "target.example.net",
-                "ttl": 1, "proxied": false, "tags": [], "comment": mark().to_string(),
+                "ttl": 300, "proxied": false, "tags": [],
             })))
             .respond_with(answer(json!({
                 "id": "r2", "type": "CNAME", "name": "send.012.dev", "content": "target.example.net",
@@ -1364,12 +1241,14 @@ mod tests {
             .expect(1)
             .mount(&server)
             .await;
-        let id = client(&server)
-            .mark(&mut context(), &kind("CNAME", "send.012.dev", None), "r2")
+        client(&server)
+            .update(
+                &kind("CNAME", "send.012.dev", None),
+                &listed("r2"),
+                &fields(json!({ "ttl": 300 })),
+            )
             .await
-            .map(|done| done.id)
-            .expect("marked");
-        assert_eq!(id, "r2");
+            .expect("updated");
     }
 
     #[tokio::test]
@@ -1397,13 +1276,11 @@ mod tests {
             .await;
         client(&server)
             .update(
-                &mut context(),
                 &kind("A", "www.012.dev", Some("192.0.2.1")),
-                "r3",
+                &listed("r3"),
                 &fields(json!({ "proxied": true })),
             )
             .await
-            .map(|done| done.id)
             .expect("updated");
     }
 
@@ -1417,16 +1294,10 @@ mod tests {
             .expect(1)
             .mount(&server)
             .await;
-        let id = client(&server)
-            .delete(
-                &mut context(),
-                &kind("A", "old.012.dev", Some("192.0.2.9")),
-                "r4",
-            )
+        client(&server)
+            .delete(&kind("A", "old.012.dev", Some("192.0.2.9")), "r4")
             .await
-            .map(|done| done.id)
             .expect("deleted");
-        assert_eq!(id, "r4");
     }
 
     #[tokio::test]
@@ -1469,6 +1340,8 @@ mod tests {
     }
 
     #[tokio::test]
+    // A conflict is sent again and a refusal is not; a create answered with a server error is
+    // not sent again, as it may have been made.
     async fn a_conflict_retries_and_a_refusal_does_not() {
         let server = MockServer::start().await;
         Mock::given(method("GET"))
@@ -1492,13 +1365,17 @@ mod tests {
         assert!(read(&client(&server), DEFAULT).await.is_err());
 
         let server = MockServer::start().await;
-        Mock::given(method("GET"))
-            .and(path("/zones"))
-            .respond_with(failure(500, 1, "no").insert_header("x-should-retry", "false"))
+        zone(&server).await;
+        Mock::given(method("POST"))
+            .and(path("/zones/z1/dns_records"))
+            .respond_with(failure(500, 1, "no").insert_header("retry-after", "0"))
             .expect(1)
             .mount(&server)
             .await;
-        assert!(read(&client(&server), DEFAULT).await.is_err());
+        let created = client(&server)
+            .create(&kind("A", "a.012.dev", Some("192.0.2.1")), &Fields::new())
+            .await;
+        assert!(matches!(created, Err(Failure::Unknown(_))), "{created:?}");
     }
 
     #[tokio::test]
@@ -1519,17 +1396,14 @@ mod tests {
                 .mount(&server)
                 .await;
             let kind = Kind::Setting { id: id.into() };
-            let held = client(&server)
+            client(&server)
                 .update(
-                    &mut context(),
                     &kind,
-                    &format!("012.dev/{id}"),
+                    &listed(format!("012.dev/{id}")),
                     &fields(json!({ "value": value })),
                 )
                 .await
-                .map(|done| done.id)
                 .expect("patched");
-            assert_eq!(held, format!("012.dev/{id}"));
         }
     }
 
@@ -1552,13 +1426,11 @@ mod tests {
         };
         let failed = client(&server)
             .update(
-                &mut context(),
                 &kind,
-                "012.dev/prefetch_preload",
+                &listed("012.dev/prefetch_preload"),
                 &fields(json!({ "value": "on" })),
             )
-            .await
-            .map(|done| done.id);
+            .await;
         assert_eq!(
             failed,
             Err(Failure::Refused(String::from(
@@ -1573,22 +1445,8 @@ mod tests {
         let client = client(&server);
         let setting = Kind::Setting { id: "ssl".into() };
         let bot = Kind::BotManagement;
-        assert_eq!(
-            client
-                .delete(&mut context(), &setting, "012.dev/ssl")
-                .await
-                .map(|done| done.id)
-                .as_deref(),
-            Ok("012.dev/ssl")
-        );
-        assert_eq!(
-            client
-                .delete(&mut context(), &bot, "z1")
-                .await
-                .map(|done| done.id)
-                .as_deref(),
-            Ok("z1")
-        );
+        assert_eq!(client.delete(&setting, "012.dev/ssl").await, Ok(()));
+        assert_eq!(client.delete(&bot, "z1").await, Ok(()));
         assert!(
             server
                 .received_requests()
@@ -1639,8 +1497,10 @@ mod tests {
         assert!(!agrees("ssl", json!("strict")));
     }
 
+    // Bot management is put whole: the held configuration, which keeps every field the
+    // declaration leaves out, with the declared fields over it, less the read-only fields.
     #[tokio::test]
-    async fn bot_management_is_put_and_a_plan_limited_field_is_no_drift() {
+    async fn bot_management_is_put_whole_and_a_plan_limited_field_is_no_drift() {
         let server = MockServer::start().await;
         zone(&server).await;
         Mock::given(method("GET"))
@@ -1665,7 +1525,10 @@ mod tests {
             .await;
         Mock::given(method("PUT"))
             .and(path("/zones/z1/bot_management"))
-            .and(body_json(json!({ "fight_mode": true })))
+            .and(body_json(json!({
+                "fight_mode": true, "enable_js": true,
+                "ai_agents": { "openai_agent": "block", "muse": "disabled" },
+            })))
             .respond_with(answer(json!({ "fight_mode": true })))
             .expect(1)
             .mount(&server)
@@ -1684,17 +1547,10 @@ mod tests {
         assert!(agrees("sbfm_likely_automated", json!("allow")));
         assert!(agrees("ai_agents", json!({ "openai_agent": "block" })));
         assert!(!agrees("fight_mode", json!(true)));
-        let id = client
-            .update(
-                &mut context(),
-                &kind,
-                "z1",
-                &fields(json!({ "fight_mode": true, "using_latest_model": true })),
-            )
+        client
+            .update(&kind, bot, &fields(json!({ "fight_mode": true })))
             .await
-            .map(|done| done.id)
             .expect("put");
-        assert_eq!(id, "z1");
     }
 
     #[test]
