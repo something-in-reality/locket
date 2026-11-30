@@ -8,6 +8,9 @@ identity::Parent::Child
 identity::Parent::CONTEXT
 # The seed of the doc examples of identity and of the crates above it.
 identity::Seed::generate
+# A key's raw bytes, as iroh's `PublicKey::as_bytes`; the daemon's builder test names a closure by
+# them.
+identity::Id::as_bytes
 
 # lock's integration test holds the cluster's id to the root seed; the tree walk is its own
 # doc example.
