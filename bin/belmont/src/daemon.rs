@@ -74,7 +74,7 @@ impl Command {
     ///
     /// The subscriber failing to start, and what the daemon or the switch returns.
     pub(crate) async fn run(self) -> Result<()> {
-        let filter = std::env::var("RUST_LOG").unwrap_or_else(|_| EVENTS.to_owned());
+        let filter = env::var("RUST_LOG").unwrap_or_else(|_| EVENTS.to_owned());
         subscriber(EnvFilter::new(filter))?;
         match self {
             Command::Daemon { config, secrets } => serve::serve(&config, &secrets).await,
