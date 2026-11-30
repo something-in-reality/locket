@@ -185,19 +185,21 @@ impl Index<Import<'_>> for Imports {
     }
 }
 
-/// Refuses what `hosts/` and `modules/` within `infra` hold that no host could import: below
-/// `hosts/`, anything but the directories `default`, `darwin` and `nixos`, and a directory below
-/// one of them named for a declared host, of `hosts`, other than at `hosts/<its class>/<name>`;
-/// below `modules/`, anything but a directory.
+/// Refuses each directory of `hosts/` within `infra` that no position names: directly below
+/// `hosts/`, any but `default`, `darwin` and `nixos`; below one of them, a directory named for a
+/// declared host, of `hosts`, other than at `hosts/<its class>/<name>`. Plain files directly below
+/// `hosts/` and `modules/` import nothing, and are skipped.
 pub(crate) fn layout(infra: &FileSystemObject, hosts: &BTreeMap<&str, Class>) -> Result<()> {
-    let entries = |root: Root| match within(infra, Path::new(<&str>::from(root))) {
-        Some(FileSystemObject::Directory(entries)) => Ok(Some(entries)),
-        None => Ok(None),
-        Some(_) => Err(Error::declared(format!(
-            "expected {root}/ to be a directory, found a file"
-        ))),
+    let positions = match within(infra, Path::new(<&str>::from(Root::Hosts))) {
+        Some(FileSystemObject::Directory(positions)) => Some(positions),
+        None => None,
+        Some(_) => {
+            return Err(Error::declared(String::from(
+                "expected hosts/ to be a directory, found a file",
+            )));
+        }
     };
-    for (position, object) in entries(Root::Hosts)?.into_iter().flatten() {
+    for (position, object) in positions.into_iter().flatten() {
         let named = position.to_string_lossy();
         let below = match object {
             FileSystemObject::Directory(below)
@@ -205,6 +207,7 @@ pub(crate) fn layout(infra: &FileSystemObject, hosts: &BTreeMap<&str, Class>) ->
             {
                 below
             }
+            FileSystemObject::Regular { .. } => continue,
             _ => {
                 return Err(Error::declared(format!(
                     "expected the directories hosts/default, hosts/darwin and hosts/nixos alone \
@@ -212,7 +215,10 @@ pub(crate) fn layout(infra: &FileSystemObject, hosts: &BTreeMap<&str, Class>) ->
                 )));
             }
         };
-        for name in below.keys() {
+        for (name, object) in below {
+            if !matches!(object, FileSystemObject::Directory(_)) {
+                continue;
+            }
             let name = name.to_string_lossy();
             let Some(class) = hosts.get(&*name) else {
                 continue;
@@ -224,14 +230,6 @@ pub(crate) fn layout(infra: &FileSystemObject, hosts: &BTreeMap<&str, Class>) ->
                     class = class.as_str()
                 )));
             }
-        }
-    }
-    for (name, object) in entries(Root::Modules)?.into_iter().flatten() {
-        if !matches!(object, FileSystemObject::Directory(_)) {
-            return Err(Error::declared(format!(
-                "expected bundles, directories, alone below modules/, found the file `modules/{}`",
-                name.to_string_lossy()
-            )));
         }
     }
     Ok(())
@@ -676,14 +674,13 @@ mod tests {
         }
     }
 
-    // `hosts/` holds `default`, `darwin` and `nixos` alone; a host's directory sits below its own
-    // class alone; `modules/` holds bundles alone.
+    // `hosts/` holds the directories `default`, `darwin` and `nixos` alone; a host's directory
+    // sits below its own class alone; plain files below `hosts/` and `modules/` are skipped.
     #[test]
     fn layout_refuses_what_no_host_imports() {
         let hosts = BTreeMap::from([("laptop", Class::Darwin), ("dev", Class::Nixos)]);
         for (path, named) in [
             ("hosts/linux/a.nix", "found `hosts/linux`"),
-            ("hosts/a.nix", "found `hosts/a.nix`"),
             (
                 "hosts/darwin/dev/a.nix",
                 "expected the directory of the nixos host `dev` at hosts/nixos/dev, found \
@@ -693,13 +690,15 @@ mod tests {
                 "hosts/default/laptop/a.nix",
                 "expected the directory of the darwin host `laptop` at hosts/darwin/laptop",
             ),
-            ("modules/a.nix", "found the file `modules/a.nix`"),
         ] {
             let infra = tempfile::tempdir().expect("a directory");
             write(infra.path(), "hosts/darwin/laptop/a.nix", "{ }\n");
             write(infra.path(), "hosts/nixos/dev/a.nix", "{ }\n");
             write(infra.path(), "hosts/default/a.nix", "{ }\n");
             write(infra.path(), "modules/shell/a.nix", "{ }\n");
+            write(infra.path(), "hosts/.DS_Store", "x\n");
+            write(infra.path(), "hosts/README.md", "x\n");
+            write(infra.path(), "modules/.DS_Store", "x\n");
             let tree = directory(infra.path()).expect("the directory");
             layout(&tree, &hosts).expect("the owner's layout");
             write(infra.path(), path, "{ }\n");

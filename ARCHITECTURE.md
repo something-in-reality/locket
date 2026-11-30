@@ -185,8 +185,9 @@ users      = ["dyl"]
   `hosts/` apply by position, and one that is absent applies nothing; a bundle or a user without
   its directory is refused, as is a bundle's name holding `/`. `hosts/` holds the directories
   `default`, `darwin` and `nixos` alone; a directory named for a declared host sits below its own
-  class alone, since below `hosts/default` or another class it would apply by position; and
-  `modules/` holds directories alone. `lock` refuses each before it walks the tree.
+  class alone, since below `hosts/default` or another class it would apply by position. `lock`
+  refuses each before it walks the tree; a plain file directly below `hosts/` or `modules/`, a
+  `.DS_Store` or a `README.md`, imports nothing.
 - An import is a set of modules: each fragment at its top, and each subdirectory, which is one
   module, imported as itself, when its only fragment is `default.nix`, and else a set of its own.
   A module states the packages it installs. A `home/` directory at any depth of an import holds
