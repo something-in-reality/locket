@@ -231,22 +231,28 @@ impl Declared {
     /// Returns every import, with its root and its carriers, in the order its files apply: its
     /// programs, its settings, then its users.
     pub(crate) fn imports(&self) -> impl Iterator<Item = Import<'_>> {
-        let carried = |root, names: &'_ [RootName]| {
-            names.iter().map(move |name| Import {
-                root,
-                name: name.as_str(),
-                carriers: &self.users,
-            })
-        };
         let users = self.users.iter().map(|user| Import {
             root: Root::Users,
             name: user.as_str(),
             carriers: std::slice::from_ref(user),
         });
-        carried(Root::Programs, &self.programs)
-            .chain(carried(Root::Settings, &self.settings))
+        carried(Root::Programs, &self.programs, &self.users)
+            .chain(carried(Root::Settings, &self.settings, &self.users))
             .chain(users)
     }
+}
+
+/// Returns each of `names` under `root` as an import `carriers` carry.
+fn carried<'a>(
+    root: Root,
+    names: &'a [RootName],
+    carriers: &'a [UserName],
+) -> impl Iterator<Item = Import<'a>> {
+    names.iter().map(move |name| Import {
+        root,
+        name: name.as_str(),
+        carriers,
+    })
 }
 
 /// A host of the cluster, of either class, resolved: its name and id, what it builds for, and
