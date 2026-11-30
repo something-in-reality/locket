@@ -1435,7 +1435,7 @@ pub(crate) mod testing {
         /// Returns a client over this stub, and the stub.
         pub(crate) fn client(self) -> (StorageControl, Arc<Buckets>) {
             let stub = Arc::new(self);
-            (StorageControl::from_stub(stub.clone()), stub)
+            (StorageControl::from_stub::<Buckets>(stub.clone()), stub)
         }
 
         /// Returns the calls made.
