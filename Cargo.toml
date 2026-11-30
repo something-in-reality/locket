@@ -50,6 +50,8 @@ strum = { version = "0.28", features = ["derive"] }
 # A size as a person writes one, `12GiB`, read into bytes.
 bytesize = { version = "2.3", features = ["serde"] }
 toml = "1.2.1"
+# A secret in memory, redacted from `Debug` and zeroed on drop: a provider's opened token.
+secrecy = "0.10"
 # Compile-fail tests: programs the types refuse, with the compiler's message recorded.
 trybuild = "1"
 anyhow = "1"

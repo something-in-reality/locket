@@ -25,9 +25,9 @@ mod settings;
 use std::io;
 use std::process::ExitCode;
 
+use ::build::{InputName, Update};
 use clap::{Parser, Subcommand};
 use identity::Name;
-use lock::{InputName, Update};
 
 use crate::exec::Target;
 use crate::settings::Settings;
@@ -135,7 +135,8 @@ enum Command {
 
 /// Parses the name of an input `--update` locks again.
 fn input(text: &str) -> Result<InputName, String> {
-    text.parse().map_err(|error: lock::Error| error.to_string())
+    text.parse()
+        .map_err(|error: ::build::Error| error.to_string())
 }
 
 /// What `belmont seed` does.

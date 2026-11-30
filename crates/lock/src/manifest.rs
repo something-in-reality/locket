@@ -14,7 +14,7 @@ use crate::host::{Class, Declared};
 use crate::tree::{self, Imports};
 
 /// The file a cluster's declaration is written in.
-pub(crate) const MANIFEST: &str = "cluster.toml";
+pub const MANIFEST: &str = "cluster.toml";
 
 /// The directory an infra directory holds its clusters in: a cluster is `<infra>/clusters/<name>`.
 pub const CLUSTERS: &str = "clusters";
@@ -25,24 +25,12 @@ pub const CLUSTERS: &str = "clusters";
 /// It names the nixpkgs the hosts build from, the nix-darwin its darwin hosts compose with,
 /// where belmont is fetched from, the NixOS release the NixOS hosts' state follows, the relay its
 /// endpoints use when it runs one, each role with the hosts that hold it, and each host with its
-/// platform, the bundles of `modules/` it lists, and its users. [`Manifest::flake`] derives and
-/// locks its inputs, and [`Manifest::lock`] resolves it into a
-/// [`Declaration`](crate::Declaration).
-///
-/// # Examples
-///
-/// ```no_run
-/// use lock::Manifest;
-///
-/// let manifest = Manifest::open("infra/clusters/dev")?;
-/// # Ok::<(), lock::Error>(())
-/// ```
+/// platform, the bundles of `modules/` it lists, and its users. [`Manifest::lock`] resolves it
+/// into a [`Declaration`](crate::Declaration).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Manifest {
+pub(crate) struct Manifest {
     /// The cluster's directory, `<infra>/clusters/<name>`.
     pub(crate) dir: PathBuf,
-    /// The infra directory on disk.
-    pub(crate) infra: PathBuf,
     /// The cluster's name: its directory's.
     pub(crate) name: Name,
     /// `cluster.toml`, parsed.
@@ -77,21 +65,6 @@ pub(crate) struct Cluster {
     pub(crate) relay: Option<RelayUrl>,
 }
 
-/// Returns the builder of a NixOS host on `platform` among `roles`' builders: the first builder
-/// whose own platform, as `platform_of` returns it, is `platform`; else the first builder, which
-/// builds the platform under emulation.
-pub(crate) fn builder(
-    roles: &Roles,
-    platform: Platform,
-    platform_of: impl Fn(&Name) -> Platform,
-) -> Option<&Name> {
-    let builders = roles.builder();
-    builders
-        .iter()
-        .find(|builder| platform_of(builder) == platform)
-        .or_else(|| builders.first())
-}
-
 impl Document {
     /// Returns the platform the host `name` builds for: its `system`, or for a guest its
     /// hypervisor's architecture on Linux.
@@ -114,20 +87,6 @@ impl Document {
         self.hosts
             .keys()
             .filter(|host| Class::from(self.platform(host)) == Class::Nixos)
-    }
-
-    /// Returns the platforms the builder `builder` builds for under emulation: those of the NixOS
-    /// hosts assigned to it other than its own.
-    pub(crate) fn emulated_systems(&self, builder: &Name) -> BTreeSet<Platform> {
-        let own = self.platform(builder);
-        self.nixos()
-            .map(|host| self.platform(host))
-            .filter(|platform| {
-                *platform != own
-                    && self::builder(&self.roles, *platform, |name| self.platform(name))
-                        == Some(builder)
-            })
-            .collect()
     }
 
     /// Holds the relations the types cannot state alone.
@@ -233,12 +192,6 @@ impl Document {
 }
 
 impl Manifest {
-    /// Returns `[cluster] belmont`: where belmont's commits are fetched from, without a revision.
-    #[must_use]
-    pub fn belmont(&self) -> &FlakeRef {
-        &self.document.cluster.belmont
-    }
-
     /// Reads the declaration of the cluster at `dir`, which is `<infra>/clusters/<name>`, and the
     /// infra directory it sits in.
     ///
@@ -248,7 +201,7 @@ impl Manifest {
     /// [`Error::Declared`] when the directory is no cluster's, holds a file of another kind than a
     /// regular file, a link or a directory, or the declaration's relations fail to hold, and
     /// [`Error::Toml`] when the document breaks the grammar.
-    pub fn open(dir: impl AsRef<Path>) -> Result<Self> {
+    pub(crate) fn open(dir: impl AsRef<Path>) -> Result<Self> {
         let dir = fs_err::canonicalize(dir.as_ref())?;
         let path = dir.join(MANIFEST);
         let infra = dir
@@ -273,7 +226,6 @@ impl Manifest {
         let document = Document::parse(&fs_err::read_to_string(&path)?, &path)?;
         Ok(Manifest {
             directory: tree::directory(&infra)?,
-            infra,
             dir,
             name,
             document,
@@ -398,11 +350,6 @@ mod tests {
             document.nixos().collect::<Vec<_>>(),
             [&name("a"), &name("b"), &name("c")]
         );
-        assert!(
-            !document
-                .emulated_systems(&name("a"))
-                .contains(&Platform::Aarch64Darwin)
-        );
         for roles in [
             "log = \"laptop\"",
             "log = \"a\"\nobject = [\"laptop\"]",
@@ -505,37 +452,6 @@ mod tests {
         let document = parse(&text).expect("the declaration");
         assert_eq!(*document.roles.log(), name("012"));
         assert_eq!(document.platform(&name("012")), Platform::Aarch64Linux);
-    }
-
-    // A NixOS host is built by the first builder of its own platform, else by the first builder,
-    // which then builds its platform under emulation.
-    #[test]
-    fn builder_is_the_first_of_the_hosts_platform() {
-        let document =
-            parse(&with("log = \"a\"\nbuilder = [\"b\", \"c\", \"a\"]")).expect("the declaration");
-        let assigned = |host: &str| {
-            let platform = document.platform(&name(host));
-            builder(&document.roles, platform, |name| document.platform(name)).cloned()
-        };
-        assert_eq!(assigned("a"), Some(name("a")));
-        assert_eq!(assigned("c"), Some(name("b")));
-        for host in ["a", "b", "c"] {
-            assert!(document.emulated_systems(&name(host)).is_empty(), "{host}");
-        }
-        let document =
-            parse(&with("log = \"a\"\nbuilder = [\"b\", \"c\"]")).expect("the declaration");
-        assert_eq!(
-            document.emulated_systems(&name("b")),
-            BTreeSet::from([Platform::Aarch64Linux])
-        );
-        assert!(document.emulated_systems(&name("c")).is_empty());
-        let document = parse(&with("log = \"a\"")).expect("the declaration");
-        assert_eq!(
-            builder(&document.roles, Platform::X86_64Linux, |name| {
-                document.platform(name)
-            }),
-            None
-        );
     }
 
     // A host that holds the log or an object store declares no instance, and a darwin host none

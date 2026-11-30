@@ -32,11 +32,11 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use anyhow::{Context as _, Result, anyhow, bail};
+use build::Update;
 use futures_util::future::{join_all, select_ok, try_join_all};
 use identity::{EndpointId, Format as _, Host, Id, Name, Root, Seed};
 use iroh::protocol::Router;
 use iroh_blobs::api::TempTag;
-use lock::Update;
 use log::{Offset, Record};
 use nix::{Daemon, Derivation, System};
 use object::Store;
@@ -51,8 +51,8 @@ use tokio::time::{Instant, sleep_until};
 use crate::bootstrap::{self, Here};
 use crate::cluster::{Cluster, answer, warn_skipped};
 use crate::columns::Columns;
-use crate::darwin;
 use crate::settings::Settings;
+use crate::{darwin, locked};
 
 /// How long an object host has to take the closures a `Declaration` names.
 const HOLD: Duration = Duration::from_secs(300);
@@ -92,7 +92,8 @@ pub(crate) async fn run(settings: &Settings, options: Options) -> Result<ExitCod
         replace,
     } = options;
     let root = bootstrap::root(settings)?;
-    let declaration = settings.flake(&root, &update).await?;
+    let declaration = settings.declaration(&root)?;
+    let belmont = locked::belmont(declaration.belmont())?;
     let name = declaration.name().clone();
     let mut daemon = Daemon::connect()
         .await
@@ -101,9 +102,13 @@ pub(crate) async fn run(settings: &Settings, options: Options) -> Result<ExitCod
     cluster
         .close_after(async {
     let declaration = &cluster.declaration;
-    let composition = build::Cluster::new(&mut daemon, declaration)
-        .await
-        .context("adding the infra directory to the nix store")?;
+    let composition =
+        build::Cluster::new(&mut daemon, declaration, &settings.infra, &belmont, &update)
+            .await
+            .context(
+                "locking the cluster's flake and adding it and the infra directory to the nix \
+                 store",
+            )?;
     let store = Store::memory(cluster.endpoint());
     let mut builds = BTreeMap::new();
     let mut held = Vec::new();
@@ -112,9 +117,7 @@ pub(crate) async fn run(settings: &Settings, options: Options) -> Result<ExitCod
         let evaluating = || format!("evaluating host `{host}`; nothing was appended");
         let declared = declaration.host(host)?;
         let derivation = composition.system(declared).await.with_context(evaluating)?;
-        let builder = declaration
-            .builder(declared)
-            .map(|builder| ids[builder.name()]);
+        let builder = build::builder(declaration, declared).map(|builder| ids[builder.name()]);
         let (build, tag) = add(&store, derivation, builder, &mut daemon)
             .await
             .with_context(evaluating)?;
@@ -165,7 +168,7 @@ pub(crate) async fn run(settings: &Settings, options: Options) -> Result<ExitCod
     }
     let providers = declaration.providers();
     #[expect(clippy::disallowed_methods, reason = "apply reads the accounts")]
-    let accounts = providers.open(&root);
+    let accounts = declaration.accounts(&root);
     let resources = match &declarations {
         Ok((.., provisions)) => {
             let provisions = provisions.borrow().clone();
