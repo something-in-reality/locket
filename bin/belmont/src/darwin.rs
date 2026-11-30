@@ -78,16 +78,13 @@ impl<'a> Mac<'a> {
         names(nodename, self.host.name())
     }
 
-    /// Evaluates the host's system through `composition`.
+    /// Evaluates the host's system through `flake`.
     ///
     /// # Errors
     ///
     /// The system failing to evaluate.
-    pub(crate) async fn system(
-        &self,
-        composition: &build::Flake<'_>,
-    ) -> Result<Derivation<System>> {
-        composition
+    pub(crate) async fn system(&self, flake: &build::Flake<'_>) -> Result<Derivation<System>> {
+        flake
             .system(self.host)
             .await
             .with_context(|| format!("evaluating the system of host `{}`", self.host.name()))

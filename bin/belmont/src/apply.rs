@@ -176,7 +176,7 @@ pub(crate) async fn run(settings: &Settings, options: Options) -> Result<ExitCod
         }
     };
     let applied = cluster.close_after(async {
-        let composition = build::Flake::new(
+        let flake = build::Flake::new(
             &mut daemon,
             &cluster.declaration,
             &settings.infra,
@@ -187,13 +187,13 @@ pub(crate) async fn run(settings: &Settings, options: Options) -> Result<ExitCod
         .context(
             "locking the cluster's flake and adding it and the infra directory to the nix store",
         );
-        let composition = match composition {
-            Ok(composition) => composition,
+        let flake = match flake {
+            Ok(flake) => flake,
             Err(error) => {
                 return sections(Err(error), services().await, &written, dry_run, &yes).await;
             }
         };
-        let machines = Context::new(&cluster, &composition, &root, &mut daemon)
+        let machines = Context::new(&cluster, &flake, &root, &mut daemon)
             .await
             .context("nothing was appended");
         sections(
@@ -416,11 +416,11 @@ impl Display for Plan {
 }
 
 /// What the machines section acts through once its plan is answered: the cluster and its log,
-/// the composition, the root seed, the local nix daemon, the closures held in memory, this Mac
+/// the flake, the root seed, the local nix daemon, the closures held in memory, this Mac
 /// with its system's derivation, and the log's folds when the log answered the plan.
 struct Context<'a> {
     cluster: &'a Cluster,
-    composition: &'a build::Flake<'a>,
+    flake: &'a build::Flake<'a>,
     root: &'a Seed<Root>,
     daemon: &'a mut Daemon,
     store: Store,
@@ -431,7 +431,7 @@ struct Context<'a> {
 }
 
 impl<'a> Context<'a> {
-    /// Evaluates every host of `cluster` through `composition` and `daemon` and adds its closure
+    /// Evaluates every host of `cluster` through `flake` and `daemon` and adds its closure
     /// to a store in memory, finds this Mac and its guests whose disk is absent, and folds the
     /// log; returns the plan decided and what acting on it takes.
     ///
@@ -441,7 +441,7 @@ impl<'a> Context<'a> {
     /// skipped declarations.
     async fn new(
         cluster: &'a Cluster,
-        composition: &'a build::Flake<'a>,
+        flake: &'a build::Flake<'a>,
         root: &'a Seed<Root>,
         daemon: &'a mut Daemon,
     ) -> Result<(Plan, Context<'a>)> {
@@ -453,10 +453,7 @@ impl<'a> Context<'a> {
         for (host, &id) in ids {
             let evaluating = || format!("evaluating host `{host}`");
             let declared = declaration.host(host)?;
-            let derivation = composition
-                .system(declared)
-                .await
-                .with_context(evaluating)?;
+            let derivation = flake.system(declared).await.with_context(evaluating)?;
             let builder = build::builder(declaration, declared).map(|builder| ids[builder.name()]);
             let (build, tag) = add(&store, derivation, builder, daemon)
                 .await
@@ -468,7 +465,7 @@ impl<'a> Context<'a> {
         let nodename = darwin::nodename();
         let mac = match Mac::find(declaration, root, &nodename) {
             Some(mac) => {
-                let derivation = mac.system(composition).await?;
+                let derivation = mac.system(flake).await?;
                 Some((mac, derivation))
             }
             None => None,
@@ -512,7 +509,7 @@ impl<'a> Context<'a> {
         };
         let context = Context {
             cluster,
-            composition,
+            flake,
             root,
             daemon,
             store,
@@ -541,7 +538,7 @@ impl Answers {
         let log_host = format!("the log's host `{}`", plan.log);
         let Context {
             cluster,
-            composition,
+            flake,
             root,
             daemon,
             store,
@@ -576,7 +573,7 @@ impl Answers {
                     .iter()
                     .map(|guest| cluster.declaration.host(guest))
                     .collect::<Result<Vec<_>, _>>()?;
-                bootstrap::guests(cluster, composition, root, host, &guests, daemon).await?;
+                bootstrap::guests(cluster, flake, root, host, &guests, daemon).await?;
             }
             let folded = match folded {
                 Some(folded) => folded,

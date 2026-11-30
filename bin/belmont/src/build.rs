@@ -43,8 +43,8 @@ pub(crate) async fn run(settings: &Settings, host: &Name) -> Result<()> {
             guest.hypervisor()
         );
     }
-    let (mut daemon, cluster) = composition(settings, &declaration, &belmont).await?;
-    let built = image(&cluster, &root, host, &mut daemon, path.clone()).await?;
+    let (mut daemon, flake) = flake(settings, &declaration, &belmont).await?;
+    let built = image(&flake, &root, host, &mut daemon, path.clone()).await?;
     let kind = if build::boots_own_image(&declaration, declared) {
         format!("host `{host}`'s own image")
     } else {
@@ -60,7 +60,7 @@ pub(crate) async fn run(settings: &Settings, host: &Name) -> Result<()> {
 /// Connects to the local nix daemon, locks the cluster's flake of `declaration` in the infra
 /// directory `settings` names with `belmont` its belmont, and adds it and the infra directory to
 /// the daemon's store.
-async fn composition<'a>(
+async fn flake<'a>(
     settings: &Settings,
     declaration: &'a lock::Declaration,
     belmont: &FlakeRef,
@@ -68,7 +68,7 @@ async fn composition<'a>(
     let mut daemon = Daemon::connect()
         .await
         .context("connecting to the local nix daemon")?;
-    let cluster = build::Flake::new(
+    let flake = build::Flake::new(
         &mut daemon,
         declaration,
         &settings.infra,
@@ -79,21 +79,21 @@ async fn composition<'a>(
     .context(
         "locking the cluster's flake and adding it and the infra directory to the nix store",
     )?;
-    Ok((daemon, cluster))
+    Ok((daemon, flake))
 }
 
-/// Builds the image `cluster` gives the NixOS host `host`, writes it with the host's credential
+/// Builds the image `flake` gives the NixOS host `host`, writes it with the host's credential
 /// to `path`, through a temporary file in its directory, and returns the image's store path.
 pub(crate) async fn image(
-    cluster: &build::Flake<'_>,
+    flake: &build::Flake<'_>,
     root: &Seed<Root>,
     host: &Name,
     daemon: &mut Daemon,
     path: PathBuf,
 ) -> Result<StorePath> {
-    let declared = cluster.declaration().host(host)?;
-    let credential = cluster.declaration().credential(root, declared)?;
-    let image = cluster
+    let declared = flake.declaration().host(host)?;
+    let credential = flake.declaration().credential(root, declared)?;
+    let image = flake
         .boot_image(declared)
         .await
         .with_context(|| format!("evaluating the image of host `{host}`"))?;

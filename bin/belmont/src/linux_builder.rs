@@ -130,7 +130,7 @@ pub(crate) struct LinuxBuilder {
 }
 
 impl LinuxBuilder {
-    /// Builds the Linux builder of `platform`, the Mac's, from the nixpkgs `cluster` evaluates
+    /// Builds the Linux builder of `platform`, the Mac's, from the nixpkgs `flake` evaluates
     /// with, through `daemon`; starts it from [`DIRECTORY`], creating the directory when absent
     /// and writing the key `root` derives there; and returns once its sshd answers.
     ///
@@ -140,7 +140,7 @@ impl LinuxBuilder {
     /// write, QEMU failing to start or exiting, and its sshd silent for [`BOOT`]; the console's
     /// last lines are in the error.
     pub(crate) async fn start(
-        cluster: &Flake<'_>,
+        flake: &Flake<'_>,
         root: &Seed<Root>,
         platform: Platform,
         daemon: &mut Daemon,
@@ -152,7 +152,7 @@ impl LinuxBuilder {
             .create(&directory)
             .with_context(|| format!("creating {}", directory.display()))?;
         let runner = Expression::new(EXPRESSION)
-            .argstr("cluster", cluster.reference())
+            .argstr("cluster", flake.reference())
             .argstr("system", platform)
             .argstr("memory", MEMORY)
             .argstr("cores", CORES)

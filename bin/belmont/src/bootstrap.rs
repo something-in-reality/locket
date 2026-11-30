@@ -84,7 +84,7 @@ pub(crate) fn root(settings: &Settings, seeding: Seeding) -> Result<Seed<Root>> 
 /// for the ten minutes [`answers`] waits.
 pub(crate) async fn guests(
     cluster: &Cluster,
-    composition: &build::Flake<'_>,
+    flake: &build::Flake<'_>,
     root: &Seed<Root>,
     mac: &lock::Host,
     absent: &[&lock::Host],
@@ -109,9 +109,9 @@ pub(crate) async fn guests(
             linux_builder::DISK,
             linux_builder::DIRECTORY
         );
-        Some(LinuxBuilder::start(composition, root, mac.platform(), daemon).await?)
+        Some(LinuxBuilder::start(flake, root, mac.platform(), daemon).await?)
     };
-    let written = images(composition, root, absent, builder.as_ref(), daemon).await;
+    let written = images(flake, root, absent, builder.as_ref(), daemon).await;
     if let Some(builder) = builder {
         builder.stop().await?;
         eprintln!("stopped the Linux builder");
@@ -137,7 +137,7 @@ pub(crate) async fn guests(
 /// Builds the image of each of `guests` and writes it as the guest's disk, through `daemon`, or
 /// through a connection that names `builder` when one runs.
 async fn images(
-    composition: &build::Flake<'_>,
+    flake: &build::Flake<'_>,
     root: &Seed<Root>,
     guests: &[&lock::Host],
     builder: Option<&LinuxBuilder>,
@@ -153,8 +153,7 @@ async fn images(
     };
     for guest in guests {
         let path = build::disk(guest.name());
-        let built =
-            crate::build::image(composition, root, guest.name(), daemon, path.clone()).await?;
+        let built = crate::build::image(flake, root, guest.name(), daemon, path.clone()).await?;
         eprintln!(
             "wrote {}: host `{}`'s disk, {built}",
             path.display(),
