@@ -287,7 +287,7 @@ fn cases() -> Vec<Case> {
              found `local-server`",
         ),
         edited(
-            "a bundle no directory holds",
+            "a module no directory holds",
             MANIFEST,
             "modules    = [\"shell\"]",
             "modules    = [\"ghost\"]",
@@ -493,7 +493,7 @@ fn hosts_resolve_their_roles_users_and_files() {
 
 // A darwin host is no host of the cluster: the topology does not name it, and it holds no
 // credential. It holds what its imports compose: `hosts/default`, `hosts/darwin`'s files,
-// `hosts/darwin/laptop`, its bundles, a bundle as a NixOS host listing it holds, and its users,
+// `hosts/darwin/laptop`, its modules, a module as a NixOS host listing it holds, and its users,
 // each file owned by the user that carries it.
 #[test]
 fn darwin_host_is_no_host_of_the_cluster() {

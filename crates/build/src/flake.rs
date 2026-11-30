@@ -359,7 +359,7 @@ mod tests {
 
     // A fragment states its inputs beside its modules, and the cluster's flake.nix holds them with
     // `[cluster]`'s, each following the cluster's inputs it declares; nix locks it into flake.lock
-    // beside cluster.toml, and the flake's directory holds both. Dropping the bundle drops its
+    // beside cluster.toml, and the flake's directory holds both. Dropping the module drops its
     // input, and one name stated with two references is refused, naming both files.
     #[tokio::test]
     #[ignore = "needs nix to read the fragments and lock the flake"]

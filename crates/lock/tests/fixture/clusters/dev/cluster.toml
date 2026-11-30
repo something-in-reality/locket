@@ -4,7 +4,7 @@
 #
 # hosts/default applies to every host, the files of hosts/darwin and hosts/nixos to every host of
 # their class, and hosts/darwin/laptop and hosts/nixos/dev-3 to that host alone. hosts/default
-# holds a home tree every user lands; hosts/nixos/dev-3 a sealed home file. A host lists bundles of modules/:
+# holds a home tree every user lands; hosts/nixos/dev-3 a sealed home file. A host lists modules:
 # `apps`, holding a module that states a flake input, and `shell`, holding a fragment and a leaf
 # subtree with a home file. Each user has a home tree, and `dyl` a sealed file of their own;
 # `dyl` is laptop's primary user, which runs dev-3 and whose folders dev-3 shares.

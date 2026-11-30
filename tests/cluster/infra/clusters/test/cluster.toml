@@ -1,7 +1,7 @@
 # The cluster test's cluster: two x86_64 QEMU guests on one network with no route out, each with
 # hosts/nixos's QEMU devices. `a` holds the log, the object store and the only builder, boots its
 # own image, and substitutes from the test's binary cache, its hosts/nixos/a; `b` holds no role,
-# boots the base image, and lists the bundle `reader`, to which the test adds one bundle at a
+# boots the base image, and lists the module `reader`, to which the test adds one module at a
 # time. Every endpoint reaches the others through the test's relay.
 
 [cluster]

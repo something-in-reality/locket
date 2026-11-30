@@ -29,7 +29,7 @@ pub(crate) enum Root {
     /// `hosts/`: applied by position, `hosts/default` to every host, the files of
     /// `hosts/<class>` to every host of the class, and `hosts/<class>/<name>` to that host.
     Hosts,
-    /// `modules/`: the bundles a host lists.
+    /// `modules/`: the modules a host lists.
     Modules,
     /// `users/`: the users a host carries.
     Users,
@@ -38,7 +38,7 @@ pub(crate) enum Root {
 /// The directory of `hosts/` that applies to every host.
 pub(crate) const DEFAULT: &str = "default";
 
-/// A bundle's name, a directory at the top level of `modules/`: lowercase letters, digits and
+/// A module's name, a directory at the top level of `modules/`: lowercase letters, digits and
 /// dashes.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Deserialize)]
 #[serde(try_from = "String")]
@@ -80,7 +80,7 @@ fn is_home(component: &OsStr) -> bool {
     component == HOME
 }
 
-/// One directory a host imports. `hosts/` applies by position and may be absent; a bundle and a
+/// One directory a host imports. `hosts/` applies by position and may be absent; a module and a
 /// user are named, and must exist.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Import<'a> {
@@ -90,7 +90,7 @@ pub(crate) enum Import<'a> {
     Class(Class),
     /// `hosts/<class>/<name>`: the host's alone.
     Host(Class, &'a Name),
-    /// `modules/<name>`: a bundle the host lists.
+    /// `modules/<name>`: a module the host lists.
     Module(&'a ModuleName),
     /// `users/<name>`: a user the host carries.
     User(&'a UserName),
@@ -565,7 +565,7 @@ mod tests {
     }
 
     fn module(text: &str) -> ModuleName {
-        ModuleName::try_from(text.to_owned()).expect("a bundle's name")
+        ModuleName::try_from(text.to_owned()).expect("a module's name")
     }
 
     // Walks `imports` within `infra`.
@@ -682,9 +682,9 @@ mod tests {
         assert_eq!(host.files[0].source, "hosts/darwin/laptop/home/.hushlogin");
     }
 
-    // A bundle and a user must exist, and each names its directory when absent.
+    // A module and a user must exist, and each names its directory when absent.
     #[test]
-    fn absent_bundle_or_user_is_refused() {
+    fn absent_module_or_user_is_refused() {
         let infra = tempfile::tempdir().expect("a directory");
         let ghost = module("ghost");
         let refusal = walked(infra.path(), &[Import::Module(&ghost)]).expect_err("absent");
@@ -699,9 +699,9 @@ mod tests {
         assert!(refusal.to_string().contains("`users/sam`"), "{refusal}");
     }
 
-    // A bundle's name is one directory of modules/.
+    // A module's name is one directory of modules/.
     #[test]
-    fn bundle_name_is_one_directory() {
+    fn module_name_is_one_directory() {
         for text in ["apps/alt", "", "Apps", "a_b"] {
             let refusal = ModuleName::try_from(text.to_owned()).expect_err(text);
             assert!(matches!(refusal, Error::Value { .. }), "{text}: {refusal}");

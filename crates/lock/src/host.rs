@@ -1,4 +1,4 @@
-//! A host: what `cluster.toml` declares of it (its platform, the bundles of modules it lists, its
+//! A host: what `cluster.toml` declares of it (its platform, the modules it lists, its
 //! users, the machine that runs it), its [`Class`], and [`Host`], what it resolves to.
 
 use bytesize::ByteSize;
@@ -46,7 +46,7 @@ impl Class {
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(try_from = "Fields")]
 pub(crate) struct Declared {
-    /// The bundles of `modules/` it lists.
+    /// The modules of `modules/` it lists.
     pub(crate) modules: Vec<ModuleName>,
     pub(crate) users: Vec<UserName>,
     /// The machine that runs it.
@@ -220,7 +220,7 @@ impl Guest {
 
 impl Declared {
     /// Returns every directory the host `name`, of `class`, imports, in the order its files
-    /// apply: `hosts/default`, `hosts/<class>`, `hosts/<class>/<name>`, the bundles it lists,
+    /// apply: `hosts/default`, `hosts/<class>`, `hosts/<class>/<name>`, the modules it lists,
     /// then its users.
     pub(crate) fn imports<'a>(
         &'a self,

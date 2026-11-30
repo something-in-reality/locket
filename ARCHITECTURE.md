@@ -61,7 +61,7 @@ users      = ["dyl"]
 
 - A host's `system` is its platform, and the platform decides its class: `nixos` on Linux,
   `darwin` on a Mac. A host imports `hosts/default`, the files of `hosts/<class>/`,
-  `hosts/<class>/<name>/`, each bundle of `modules/` it lists, and each user of `users/` it
+  `hosts/<class>/<name>/`, each module of `modules/` it lists, and each user of `users/` it
   lists. Each `.nix` file is `{ inputs?; nixos?; darwin?; }`. A directory whose only `.nix` file
   is `default.nix` is one module, imported as the directory; any other is a set of modules, and
   `hosts/<class>/` always is, since its directories are hosts'. A `home/` directory holds files
