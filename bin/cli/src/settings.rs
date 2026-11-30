@@ -2,6 +2,7 @@
 //! cluster, each an option or its environment variable. Every verb opens its declaration through
 //! [`Settings::declaration`].
 
+use std::io;
 use std::path::PathBuf;
 
 use anyhow::{Context as _, Result, anyhow, bail};
@@ -79,19 +80,23 @@ impl Settings {
     pub(crate) fn seed(&self) -> Result<&PathBuf> {
         self.seed.as_ref().ok_or_else(|| {
             anyhow!(
-                "expected the root seed's path, found none; name it with --seed or BELMONT_SEED"
+                "expected the root seed's path, found none; name it with --seed or BELMONT_SEED, \
+                 and create a seed there with `belmont seed new`"
             )
         })
     }
 
-    /// Reads the root seed.
+    /// Reads the root seed. A seed missing at its path is refused with the command that creates
+    /// one: only `belmont seed new` writes a seed.
     pub(crate) fn root(&self) -> Result<Seed<Root>> {
         let path = self.seed()?;
-        Seed::<Root>::load(path).with_context(|| {
-            format!(
-                "reading the root seed at {}; create one there with `belmont seed new`",
+        Seed::<Root>::load(path).map_err(|error| match error {
+            identity::Error::Io(error) if error.kind() == io::ErrorKind::NotFound => anyhow!(
+                "no root seed at {}; create one with `belmont seed new`",
                 path.display()
-            )
+            ),
+            error => anyhow::Error::from(error)
+                .context(format!("reading the root seed at {}", path.display())),
         })
     }
 
@@ -193,7 +198,30 @@ mod tests {
         let refused = unnamed.root().expect_err("no seed");
         assert_eq!(
             refused.to_string(),
-            "expected the root seed's path, found none; name it with --seed or BELMONT_SEED"
+            "expected the root seed's path, found none; name it with --seed or BELMONT_SEED, and \
+             create a seed there with `belmont seed new`"
         );
+    }
+
+    // A seed missing at its path is refused with the command that creates one, and nothing is
+    // written there.
+    #[test]
+    fn missing_seed_names_seed_new_and_creates_none() {
+        let dir = tempfile::tempdir().expect("a directory");
+        let path = dir.path().join("root.seed");
+        let settings = Settings {
+            infra: dir.path().to_owned(),
+            seed: Some(path.clone()),
+            cluster: None,
+        };
+        let refused = settings.root().expect_err("no seed");
+        assert_eq!(
+            refused.to_string(),
+            format!(
+                "no root seed at {}; create one with `belmont seed new`",
+                path.display()
+            )
+        );
+        assert!(!path.exists());
     }
 }
