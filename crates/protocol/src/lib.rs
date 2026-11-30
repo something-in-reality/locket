@@ -64,14 +64,3 @@ pub use relay::Relay;
 pub use semver::Version;
 pub use status::Status;
 pub use topology::{Role, Roles, Topic, Topology};
-
-/// Returns the version of this belmont: the workspace's, which every crate of a build shares, and
-/// which a host's process reports in its [`Status`].
-///
-/// # Panics
-///
-/// Never: cargo refuses a package version that is not a semantic version.
-#[must_use]
-pub fn version() -> Version {
-    Version::parse(env!("CARGO_PKG_VERSION")).expect("cargo's package version is a semver")
-}
