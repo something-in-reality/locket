@@ -1,13 +1,15 @@
-//! [`Lock`]: `clusters/<name>/cluster.lock`, what guards the seed, the log and the relay: the id
-//! of the cluster, the id of the log's host, and the cluster's relay. TOML, with a `version` read
-//! first and any other than this crate's refused by number.
+//! [`Lock`]: `clusters/<name>/cluster.lock`, what guards the seed, the log and the relay, and
+//! what each host was first installed with: the id of the cluster, the id of the log's host, the
+//! cluster's relay, and each host's [`StateVersion`]. TOML, with a `version` read first and any
+//! other than this crate's refused by number.
 
+use std::collections::BTreeMap;
 use std::fmt;
 use std::io;
 use std::path::Path;
 use std::str::FromStr;
 
-use identity::{Cluster, Host, Id, RelayUrl, Seed};
+use identity::{Cluster, Host, Id, Name, RelayUrl, Seed};
 use serde::{Deserialize, Serialize};
 
 use crate::error::{Error, Result};
@@ -21,9 +23,23 @@ const VERSION: u32 = 1;
 /// The line `cluster.lock` opens with.
 const HEADER: &str = "# Written by `belmont`: the identity cluster.toml is pinned to.\n";
 
-/// A cluster's pinned identity: `cluster.lock`. The cluster's id holds the file to its root seed,
-/// and the log's host and the relay, which the first lock pins, are refused once they move, since
-/// each imaged host's credential holds them.
+/// A host's `system.stateVersion`: the release of its class's module system it was first
+/// installed with, as that module system types it. A NixOS host's is nixpkgs' release, `"26.11"`;
+/// a darwin host's is nix-darwin's state version, `6`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum StateVersion {
+    /// A release, as NixOS states it.
+    Release(String),
+    /// A number, as nix-darwin states it.
+    Number(u32),
+}
+
+/// A cluster's pinned identity and its hosts' state versions: `cluster.lock`. The cluster's id
+/// holds the file to its root seed, and the log's host and the relay, which the first lock pins,
+/// are refused once they move, since each imaged host's credential holds them. Each host's state
+/// version is recorded once, by [`Declaration::record`](crate::Declaration::record), and kept
+/// while the declaration declares the host.
 ///
 /// `FromStr` and `Display` read and write the TOML document; [`Lock::read`] reads a cluster
 /// directory's. [`Declaration::open`](crate::Declaration::open) writes one. A verb that reaches a
@@ -34,6 +50,7 @@ pub struct Lock {
     pub(crate) cluster: Id<Cluster>,
     pub(crate) log: Id<Host>,
     pub(crate) relay: Option<RelayUrl>,
+    pub(crate) hosts: BTreeMap<Name, StateVersion>,
 }
 
 /// `cluster.lock` as written; the `version` key is the version.
@@ -42,6 +59,15 @@ pub struct Lock {
 struct Persisted {
     version: u32,
     cluster: ClusterTable,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    hosts: BTreeMap<Name, HostTable>,
+}
+
+/// A host's table: the state version it was first installed with.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
+struct HostTable {
+    state_version: StateVersion,
 }
 
 /// The cluster's table: its id, the id of the log's host, and its relay when it declares one.
@@ -132,11 +158,16 @@ impl FromStr for Lock {
         let Persisted {
             version: _,
             cluster,
+            hosts,
         } = toml::from_str(text).map_err(refused)?;
         Ok(Lock {
             cluster: cluster.id,
             log: cluster.log,
             relay: cluster.relay,
+            hosts: hosts
+                .into_iter()
+                .map(|(name, host)| (name, host.state_version))
+                .collect(),
         })
     }
 }
@@ -151,6 +182,14 @@ impl fmt::Display for Lock {
                 log: self.log,
                 relay: self.relay.clone(),
             },
+            hosts: self
+                .hosts
+                .iter()
+                .map(|(name, version)| {
+                    let state_version = version.clone();
+                    (name.clone(), HostTable { state_version })
+                })
+                .collect(),
         };
         let document = toml::to_string(&persisted).map_err(|_| fmt::Error)?;
         f.write_str(HEADER)?;
@@ -173,16 +212,28 @@ mod tests {
         identity::SecretKey::from_bytes(&bytes).public().to_string()
     }
 
+    fn state_version() -> impl Strategy<Value = StateVersion> {
+        prop_oneof![
+            "[0-9]{2}\\.[0-9]{2}".prop_map(StateVersion::Release),
+            (1..10u32).prop_map(StateVersion::Number),
+        ]
+    }
+
     fn lock() -> impl Strategy<Value = Lock> {
         (
             id::<Cluster>(),
             id::<Host>(),
             proptest::option::of("https://[a-z]{1,12}\\.example\\.org"),
+            proptest::collection::btree_map("[a-z][a-z0-9]{0,8}", state_version(), 0..4),
         )
-            .prop_map(|(cluster, log, relay)| Lock {
+            .prop_map(|(cluster, log, relay, hosts)| Lock {
                 cluster,
                 log,
                 relay: relay.map(|relay| relay.parse().expect("a relay's URL")),
+                hosts: hosts
+                    .into_iter()
+                    .map(|(name, version)| (name.parse().expect("a host's name"), version))
+                    .collect(),
             })
     }
 
@@ -215,12 +266,18 @@ mod tests {
             cluster: hex_id([1; 32]).parse().expect("an id"),
             log: hex_id([2; 32]).parse().expect("an id"),
             relay: None,
+            hosts: BTreeMap::from([("laptop".parse().expect("a name"), StateVersion::Number(6))]),
         };
         let text = lock.to_string();
+        assert!(
+            text.ends_with("[hosts.laptop]\nstate-version = 6\n"),
+            "{text}"
+        );
         for edited in [
             text.replacen("version = 1", "version = 1\ndigest = \"x\"", 1),
             text.replacen("[cluster]", "[cluster]\nname = \"dev\"", 1),
             format!("{text}[pins.a]\nreference = \"github:a/b\"\n"),
+            text.replacen("state-version = 6", "state-version = 6\nsystem = \"x\"", 1),
         ] {
             let refusal = edited.parse::<Lock>().expect_err(&edited);
             assert!(matches!(refusal, Error::Toml { .. }), "{refusal}");

@@ -7,7 +7,7 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use identity::{Name, UserName};
-use lock::{Declaration, Host};
+use lock::{Declaration, Host, StateVersion};
 use nix::Platform;
 use protocol::process::{Content, File, Process};
 use serde::Serialize;
@@ -26,10 +26,11 @@ pub fn disk(name: &Name) -> PathBuf {
     Path::new(GUESTS).join(name.as_str()).join("disk.raw")
 }
 
-/// What `lib.compose` reads of one host, the option tree `belmont`: its name, its platform, the
-/// name of the directories of managed files, `home/`, which a module's store copy leaves out, its modules, its users, the files
-/// it links to their store copies, and its class with what that class alone reads. The cluster's
-/// inputs reach `lib.compose` from the cluster's flake.
+/// What `lib.compose` reads of one host, the option tree `belmont`: its name, its platform, its
+/// state version, the name of the directories of managed files, `home/`, which a module's store
+/// copy leaves out, its modules, its users, the files it links to their store copies, and its
+/// class with what that class alone reads. The cluster's inputs reach `lib.compose` from the
+/// cluster's flake.
 ///
 /// The configuration holds what this host is and nothing of the rest of the cluster but its
 /// guests and the hypervisor it runs on. The base system's configuration names no host, which
@@ -42,6 +43,8 @@ pub(crate) struct Configuration {
     name: Option<Name>,
     /// The platform the system builds for.
     platform: Platform,
+    /// The system's `system.stateVersion`, as `cluster.lock` records it.
+    state_version: StateVersion,
     /// The name of the directories that hold managed files rather than module source, `home/`.
     files_directory: &'static str,
     /// The infra modules the host's imports hold.
@@ -63,10 +66,9 @@ pub(crate) struct Configuration {
     rename_all_fields = "kebab-case"
 )]
 enum Class {
-    /// A NixOS host: the release its state follows, the platforms it builds for under emulation,
-    /// the hypervisor it runs on when it is a guest, and [`Process`], what its process reads.
+    /// A NixOS host: the platforms it builds for under emulation, the hypervisor it runs on when
+    /// it is a guest, and [`Process`], what its process reads.
     Nixos {
-        state_version: String,
         emulated_systems: BTreeSet<Platform>,
         #[serde(skip_serializing_if = "Option::is_none")]
         hypervisor: Option<Hypervisor>,
@@ -110,10 +112,14 @@ fn shared(guest: &Host, hypervisor: &Host) -> Vec<UserName> {
 }
 
 impl Configuration {
-    /// Returns the configuration of `host`, a host of `declaration`: what its imports compose,
-    /// and of its class, on a NixOS host its process, which opens its secrets, and the hypervisor
-    /// it runs on, and on a darwin host its guests.
-    pub(crate) fn host(declaration: &Declaration, host: &Host) -> Self {
+    /// Returns the configuration of `host`, a host of `declaration` of state version
+    /// `state_version`: what its imports compose, and of its class, on a NixOS host its process,
+    /// which opens its secrets, and the hypervisor it runs on, and on a darwin host its guests.
+    pub(crate) fn host(
+        declaration: &Declaration,
+        host: &Host,
+        state_version: StateVersion,
+    ) -> Self {
         let (secrets, files): (Vec<File>, Vec<File>) = host
             .files()
             .iter()
@@ -122,7 +128,6 @@ impl Configuration {
         let shares = |guest: &lock::Guest| guest.shares().map(str::to_owned).collect();
         let class = match host.class() {
             lock::Class::Nixos => Class::Nixos {
-                state_version: declaration.state_version().to_owned(),
                 emulated_systems: builder::emulated_systems(declaration, host),
                 hypervisor: declaration.hypervisor(host).zip(host.guest()).map(
                     |(hypervisor, guest)| Hypervisor {
@@ -156,6 +161,7 @@ impl Configuration {
         Configuration {
             name: Some(host.name().clone()),
             platform: host.platform(),
+            state_version,
             files_directory: lock::HOME,
             modules: host.modules().to_vec(),
             users: host.users().to_vec(),
@@ -164,18 +170,18 @@ impl Configuration {
         }
     }
 
-    /// Returns the base system's configuration: no host, on `platform`, a Linux platform, from
-    /// `declaration`'s release.
-    pub(crate) fn base(declaration: &Declaration, platform: Platform) -> Self {
+    /// Returns the base system's configuration: no host, on `platform`, a Linux platform, of
+    /// state version `state_version`, the one of the host that boots it.
+    pub(crate) fn base(platform: Platform, state_version: StateVersion) -> Self {
         Configuration {
             name: None,
             platform,
+            state_version,
             files_directory: lock::HOME,
             modules: Vec::new(),
             users: Vec::new(),
             files: Vec::new(),
             class: Class::Nixos {
-                state_version: declaration.state_version().to_owned(),
                 emulated_systems: BTreeSet::new(),
                 hypervisor: None,
                 process: Process::default(),
@@ -247,28 +253,37 @@ mod tests {
         );
     }
 
-    // Each host of lock's fixture cluster, of both classes, renders its committed configuration,
-    // and so does the base system.
+    /// Returns `host`'s state version, which `cluster.lock` records.
+    fn recorded(declaration: &Declaration, host: &Host) -> StateVersion {
+        declaration
+            .state_version(host)
+            .cloned()
+            .expect("cluster.lock records the host's state version")
+    }
+
+    // Each host of lock's fixture cluster, of both classes, renders its committed configuration
+    // with the state version cluster.lock records, and so does the base system.
     #[test]
     fn configuration_is_the_known_answer() {
         let declaration = fixture_declaration();
         for host in declaration.hosts() {
-            known(
-                &here(),
-                host.name().as_str(),
-                &Configuration::host(&declaration, host),
-            );
+            let configuration =
+                Configuration::host(&declaration, host, recorded(&declaration, host));
+            known(&here(), host.name().as_str(), &configuration);
         }
+        let release = StateVersion::Release("26.11".to_owned());
         known(
             &here(),
             "base",
-            &Configuration::base(&declaration, Platform::Aarch64Linux),
+            &Configuration::base(Platform::Aarch64Linux, release),
         );
     }
 
     // Each host of the cluster test's cluster renders its committed configuration under the
     // known-answer root, and so does the base system: nix/tests/cluster.nix composes from these
-    // the images `belmont build` stamps in the test, so the test's `belmont` finds them built.
+    // the images `belmont build` stamps in the test, so the test's `belmont` finds them built. Its
+    // cluster.lock records no host, so the test's `belmont` records nixpkgs' release, which
+    // cluster.nix composes these with in place of the state version they hold.
     // The committed secrets are what `belmont secret` seals of the test's plaintexts under that
     // root; `BLESS=1` seals them again.
     #[test]
@@ -287,17 +302,15 @@ mod tests {
         let declaration = Declaration::open(dir.path().join("clusters/test"), &known_root())
             .expect("the cluster test's declaration");
         let renderings = cluster_test().join("configuration");
+        let release = StateVersion::Release("26.11".to_owned());
         for host in declaration.hosts() {
-            known(
-                &renderings,
-                host.name().as_str(),
-                &Configuration::host(&declaration, host),
-            );
+            let configuration = Configuration::host(&declaration, host, release.clone());
+            known(&renderings, host.name().as_str(), &configuration);
         }
         known(
             &renderings,
             "base",
-            &Configuration::base(&declaration, Platform::X86_64Linux),
+            &Configuration::base(Platform::X86_64Linux, release),
         );
     }
 }

@@ -91,9 +91,8 @@ impl Expression {
     /// Calls the expression with its arguments and returns the value of its attribute
     /// `attribute`, as `nix eval --json` prints it.
     ///
-    /// The evaluation reads files outside the store, as `--impure` allows, against the store
-    /// `dummy://`, which holds nothing and takes nothing: it reads no daemon and writes no store
-    /// path.
+    /// The evaluation reads files outside the store, as `--impure` allows, and the sources of a
+    /// locked flake's inputs from the store.
     ///
     /// # Errors
     ///
@@ -102,7 +101,7 @@ impl Expression {
     pub async fn value<T: DeserializeOwned>(&self, attribute: &str) -> Result<T> {
         let mut command = nix();
         command
-            .args(["eval", "--json", "--impure", "--store", "dummy://"])
+            .args(["eval", "--json", "--impure"])
             .args(["--expr", &self.text])
             .args(&self.args);
         let stdin = match &self.stdin {

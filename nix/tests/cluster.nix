@@ -46,12 +46,17 @@ let
   '';
 
   # What `name`'s committed configuration composes over the committed infra directory, with
-  # belmont's nixpkgs input as the cluster's: the system `belmont` evaluates in the test.
+  # belmont's nixpkgs input as the cluster's and its release as the state version, which the
+  # test's `belmont` records for each host new to cluster.lock: the system `belmont` evaluates in
+  # the test.
   build =
     name:
-    (self.lib.compose (lib.importTOML (directory + "/configuration/${name}.toml")) (
-      directory + "/infra"
-    ) { inherit (inputs) nixpkgs; }).config.system.build;
+    (self.lib.compose (
+      lib.importTOML (directory + "/configuration/${name}.toml")
+      // {
+        state-version = inputs.nixpkgs.lib.trivial.release;
+      }
+    ) (directory + "/infra") { inherit (inputs) nixpkgs; }).config.system.build;
 
   # What the cache serves: what nixpkgs builds of the inputs a builder takes to build a NixOS
   # system's own derivations beyond a running system's closure, listed as nixpkgs' installer

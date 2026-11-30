@@ -2,13 +2,13 @@
 //! directory whose secrets and `cluster.lock` are what authoring writes under the known-answer
 //! root. `BLESS=1` re-authors them.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 
 use identity::{Name, Root, Seed, UserName};
-use lock::{Class, Declaration, Error, Secret};
+use lock::{Class, Declaration, Error, Secret, StateVersion};
 use nix::FileSystemObject;
 use protocol::Role;
 use protocol::process::{Content, RekeyedSecret};
@@ -114,6 +114,15 @@ fn open(dir: &Path) -> lock::Result<Declaration> {
     Declaration::open(dir.join("clusters/dev"), &known_root())
 }
 
+/// The state versions the fixture's hosts were first installed with: NixOS 26.11 and nix-darwin's
+/// 6, as build evaluates them from the cluster's pinned inputs.
+fn first(class: Class) -> StateVersion {
+    match class {
+        Class::Nixos => StateVersion::Release("26.11".to_owned()),
+        Class::Darwin => StateVersion::Number(6),
+    }
+}
+
 // The committed secrets and lock are what authoring writes from the tree under the known-answer
 // root, byte for byte.
 #[test]
@@ -128,7 +137,10 @@ fn committed_fixture_is_what_authoring_writes() {
             .write(&root, dir.path(), plaintext)
             .expect("a secret");
     }
-    open(dir.path()).expect("the lock");
+    open(dir.path())
+        .expect("the lock")
+        .record(dir.path().join("clusters/dev"), first)
+        .expect("the state versions");
     if std::env::var_os("BLESS").is_some() {
         for (relative, _) in authored_files(&fixture()) {
             fs::remove_file(fixture().join(relative)).expect("a stale authored file");
@@ -771,9 +783,9 @@ fn relay_is_pinned_by_the_first_resolution() {
     let manifest = fs::read_to_string(dir.path().join(MANIFEST)).expect("cluster.toml");
     let declare = |relay: Option<&str>| {
         let stated = relay.map_or_else(String::new, |relay| format!("\nrelay = \"{relay}\""));
-        let version = "state-version = \"26.11\"";
-        assert!(manifest.contains(version));
-        let text = manifest.replacen(version, &format!("{version}{stated}"), 1);
+        let belmont = "belmont    = \"github:012-dev/belmont\"";
+        assert!(manifest.contains(belmont));
+        let text = manifest.replacen(belmont, &format!("{belmont}{stated}"), 1);
         fs::write(dir.path().join(MANIFEST), text).expect("cluster.toml");
     };
     let lock = dir.path().join("clusters/dev/cluster.lock");
@@ -986,4 +998,69 @@ async fn accounts_open_with_their_providers_token() {
         "expected each directory of providers/ to name a provider belmont provisions, found \
          `aws`"
     );
+}
+
+// A host's state version is recorded the first time it is locked and kept: recording again with
+// newer releases changes nothing. A host removed from the declaration leaves cluster.lock, and
+// declared again it is a new host, recorded with the release of then.
+#[test]
+fn state_version_is_recorded_once_per_host() {
+    let dir = fixture_copy();
+    let cluster = dir.path().join("clusters/dev");
+    let lock = dir.path().join(LOCKFILE);
+    let committed = fs::read_to_string(&lock).expect("cluster.lock");
+    let newer = |class| match class {
+        Class::Nixos => StateVersion::Release("27.05".to_owned()),
+        Class::Darwin => StateVersion::Number(7),
+    };
+    let declaration = open(dir.path()).expect("the fixture");
+    let dev_5 = declaration.host(&name("dev-5")).expect("the host");
+    assert_eq!(declaration.state_version(dev_5), Some(&first(Class::Nixos)));
+    let recorded = declaration
+        .record(&cluster, newer)
+        .expect("the state versions");
+    let laptop = declaration.host(&name("laptop")).expect("the host");
+    assert_eq!(recorded[laptop.name()], StateVersion::Number(6));
+    assert_eq!(fs::read_to_string(&lock).expect("cluster.lock"), committed);
+
+    let host = "\n[hosts.dev-5]\nsystem = \"aarch64-linux\"\n";
+    rewrite(dir.path(), MANIFEST, |text| {
+        assert!(text.contains(host));
+        text.replacen(host, "\n", 1)
+    });
+    let declaration = open(dir.path()).expect("dev-5 removed");
+    let removed = fs::read_to_string(&lock).expect("cluster.lock");
+    assert!(!removed.contains("[hosts.dev-5]"), "{removed}");
+    assert_eq!(
+        declaration
+            .record(&cluster, newer)
+            .expect("the state versions")
+            .len(),
+        3
+    );
+
+    rewrite(dir.path(), MANIFEST, |text| format!("{text}{host}"));
+    let declaration = open(dir.path()).expect("dev-5 declared again");
+    let dev_5 = declaration.host(&name("dev-5")).expect("the host");
+    assert_eq!(declaration.state_version(dev_5), None);
+    let recorded = declaration
+        .record(&cluster, newer)
+        .expect("the state versions");
+    let expected: BTreeMap<Name, StateVersion> = [
+        ("dev-3", first(Class::Nixos)),
+        ("dev-5", newer(Class::Nixos)),
+        ("laptop", first(Class::Darwin)),
+        ("local-server", first(Class::Nixos)),
+    ]
+    .into_iter()
+    .map(|(host, version)| (name(host), version))
+    .collect();
+    assert_eq!(recorded, expected);
+    let written = fs::read_to_string(&lock).expect("cluster.lock");
+    assert!(
+        written.contains("[hosts.dev-5]\nstate-version = \"27.05\"\n"),
+        "{written}"
+    );
+    let again = open(dir.path()).expect("the recorded lock");
+    assert_eq!(again.state_version(dev_5), Some(&newer(Class::Nixos)));
 }

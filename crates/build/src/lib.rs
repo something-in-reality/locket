@@ -16,7 +16,8 @@
 //! it before it is built; [`Cluster::image`] evaluates a NixOS host's disk image,
 //! [`Cluster::base_image`] the image of the system that composes no host, and
 //! [`Cluster::boot_image`] the one a new machine for a host boots, which [`boots_own_image`]
-//! decides. [`builder`] is the builder of a NixOS host's system. [`disk`] is where a guest's disk
+//! decides. [`Cluster::new`] records in `cluster.lock` the state version of each host new to it,
+//! which it evaluates from the locked flake, and every configuration carries its host's. [`builder`] is the builder of a NixOS host's system. [`disk`] is where a guest's disk
 //! sits on its hypervisor. Building an image reads where its ESP sits, and [`Image::stamp`]
 //! copies it with a host's credential.
 //!
