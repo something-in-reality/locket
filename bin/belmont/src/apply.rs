@@ -22,8 +22,9 @@
 //!   object host holds every closure the record names, makes the provider changes, and follows
 //!   the `deploy`, `status` and `diagnostic` topics, printing each change of a host's
 //!   [`Progress`] until every host it waits for runs its system or has failed, or until nothing
-//!   has been heard for [`QUIET`]. A failed build's line holds the last lines its builder
-//!   forwarded before the build's `Deploy`. It waits for each host the plan names changed or new,
+//!   has been heard for [`QUIET`]. A failed build's line holds nix's error from its `Deploy`, the
+//!   failed derivations and the lines that carry why, then the last lines its builder forwarded
+//!   before the `Deploy`. It waits for each host the plan names changed or new,
 //!   and each unchanged host that runs another system than its own as the plan is read; a
 //!   diagnostic from one of them or from its builder is heard.
 //!
