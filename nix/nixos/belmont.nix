@@ -1,21 +1,6 @@
-# services.belmont on NixOS: the host's one belmont process, a systemd unit.
-#
-# Importing the module runs the process. Its option `secrets` is read-only: the link the process
-# opens the host's secrets through, which it passes on the command line. The process's `--config`
-# is belmont.process as TOML: the users exec runs as, the managed files whose rekeyed secrets it
-# opens, and the roles; a change to anything else of the host leaves the unit unchanged, and a
-# switch reloads the process, which sends it SIGHUP. The
-# process binds the host's one endpoint under the key its credential's seed derives, from
-# /boot/belmont, which systemd hands it as the credential `belmont`.
-# It keeps its state in the unit's state directory, /var/lib/belmont, and opens the host's secrets
-# below `secrets`' directory, outside the unit's lifetime. The unit is of `Type=notify`: the process
-# notifies systemd once it serves. boot-complete.target requires belmont-boot-check.service, the
-# boot's check that the process serves, as systemd-boot-check-no-failures.service is a check of its
-# own: on a boot systemd counts, a process that fails to serve fails the check, which reboots the
-# host and leaves the boot unblessed, and after an entry's three boots systemd-boot boots the
-# generation before. The check runs once a boot, so after it a process that fails is restarted,
-# without a limit and without a reboot. exec.nix holds what the process's sshd needs of the
-# system.
+# services.belmont on NixOS: the host's one belmont process, a systemd unit of `Type=notify`, and
+# belmont-boot-check.service, the check a counted boot passes before systemd-boot blesses it.
+# exec.nix holds what the process's sshd needs of the system.
 {
   config,
   lib,
@@ -58,7 +43,11 @@ in
         # this is systemd's own hard limit, and the process exceeds the soft one installing a
         # closure of a few thousand paths.
         LimitNOFILE = 524288;
+        # The process notifies systemd once it serves.
         Type = "notify";
+        # `--config` is belmont.process as TOML: the users exec runs as, the managed files whose
+        # rekeyed secrets it opens, and the roles. A change to anything else of the host leaves the
+        # unit unchanged.
         ExecStart = utils.escapeSystemdExecArgs [
           (lib.getExe config.services.belmont.package)
           "daemon"
@@ -67,8 +56,10 @@ in
           "--secrets"
           config.services.belmont.secrets
         ];
+        # A switch reloads the process, which rereads `--config`.
         ExecReload = "${lib.getExe' pkgs.coreutils "kill"} -HUP $MAINPID";
         StateDirectory = "belmont";
+        # The seed the host's endpoint key derives from.
         LoadCredential = "belmont:/boot/belmont";
         Restart = "on-failure";
         RestartSec = "5s";
@@ -76,8 +67,9 @@ in
     };
 
     # The check a counted boot passes before it is blessed: ordered after the process's start, it
-    # succeeds while the process serves, and its failure reboots the host. It stays active for the
-    # boot and a switch leaves it alone, so it judges the boot and nothing after it.
+    # succeeds while the process serves, and its failure reboots the host, which after an entry's
+    # three boots boots the generation before. It stays active for the boot and a switch leaves it
+    # alone, so it judges the boot and nothing after it; later failures restart the process alone.
     systemd.services.belmont-boot-check = {
       description = "belmont serves on this boot";
       requiredBy = [ "boot-complete.target" ];
