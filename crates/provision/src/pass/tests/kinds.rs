@@ -348,7 +348,6 @@ async fn owners_are_adopted_and_brought_to_their_declaration() {
         Mock::given(method("GET"))
             .and(path("/github/orgs/012-dev/members"))
             .and(query_param("role", role))
-            .and(query_param("page", "1"))
             .respond_with(ok(members))
             .expect(1)
             .mount(&server)
