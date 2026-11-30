@@ -32,8 +32,8 @@ const CONFIG: &str = "sshd_config";
 /// [`Server::new`] writes what sshd reads into one directory: the host key, the authorized user
 /// key, and `sshd_config`, which names both and nothing under `/etc/ssh`. sshd authenticates the
 /// client by the user key alone, for the host's users and root, and gives each session the
-/// user's login shell: on Linux through PAM, whose `sshd` service the host's composition declares
-/// with a logind session, and on macOS through sshd's own login. A connection reaches the handler
+/// user's login shell through PAM, whose `sshd` service the host's composition declares with a
+/// logind session. A connection reaches the handler
 /// once the endpoint's hook admits its endpoint.
 ///
 /// # Examples
@@ -142,7 +142,7 @@ impl ProtocolHandler for Server {
 /// root by the authorized user key alone.
 fn sshd_config(directory: &Path, users: &[UserName]) -> String {
     let allowed = std::iter::once("root").chain(users.iter().map(UserName::as_str));
-    let mut lines = vec![
+    let lines = [
         format!("HostKey {}", directory.join(HOST_KEY).display()),
         format!(
             "AuthorizedKeysFile {}",
@@ -156,10 +156,8 @@ fn sshd_config(directory: &Path, users: &[UserName]) -> String {
         format!("ModuliFile {OPENSSH}/etc/ssh/moduli"),
         "Subsystem sftp internal-sftp".to_owned(),
         "PrintMotd no".to_owned(),
+        "UsePAM yes".to_owned(),
     ];
-    if cfg!(target_os = "linux") {
-        lines.push("UsePAM yes".to_owned());
-    }
     lines.iter().map(|line| format!("{line}\n")).collect()
 }
 
@@ -182,15 +180,11 @@ mod tests {
             "AuthenticationMethods publickey\n",
             "AllowUsers root dyl\n",
             "Subsystem sftp internal-sftp\n",
+            "UsePAM yes\n",
         ] {
             assert!(config.contains(expected), "{expected}: {config}");
         }
-        assert!(!config.contains("/etc/ssh"), "{config}");
-        assert_eq!(
-            config.contains("UsePAM yes"),
-            cfg!(target_os = "linux"),
-            "{config}"
-        );
+        assert!(!config.contains(" /etc/ssh"), "{config}");
     }
 
     // The server writes the host key for root alone, and the authorized key and the
