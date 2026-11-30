@@ -85,6 +85,9 @@ const OBJECT: &str = "disk.tar.gz";
 /// The URL prefix of an object as an image's raw disk names it.
 const STORAGE: &str = "https://storage.googleapis.com/";
 
+/// The name of an instance's access configuration, its external address.
+const NAT: &str = "External NAT";
+
 /// The priority of every firewall rule belmont creates.
 const PRIORITY: i32 = 1000;
 
@@ -119,7 +122,7 @@ pub enum Kind {
 impl Kind {
     /// Returns what the plan and the pass know of the kind. An address is released, and kept
     /// while a record that may point at it can only be orphaned; an instance is deleted with its
-    /// disk before its successor is created, and replaced for a new zone or address.
+    /// disk before its successor is created, and replaced for a new zone.
     pub(crate) fn info(&self) -> &'static Info {
         const ADDRESS_INFO: Info = Info {
             pointed_at_by: &[Step::DnsRecord],
@@ -131,7 +134,7 @@ impl Kind {
         };
         const INSTANCE: Info = Info {
             removal: Removal::DeleteFirst,
-            replaced_by: &["zone", ADDRESS],
+            replaced_by: &["zone"],
             effects: Effects {
                 update: Some("stops the instance, sets its machine type, and starts it"),
                 replace: "deletes the instance and its disk, then creates it",
@@ -1333,7 +1336,7 @@ impl Client {
         let project = &self.0.project;
         let access = model::AccessConfig::new()
             .set_type(model::access_config::Type::OneToOneNat)
-            .set_name("External NAT")
+            .set_name(NAT)
             .set_or_clear_nat_ip(machine.address.as_deref());
         let body = model::Instance::new()
             .set_name(name)
@@ -1370,8 +1373,8 @@ impl Client {
     }
 
     /// Brings the instance `name` in `zone` to the fields `machine` holds and runs it: grows its
-    /// boot disk in place, and when its machine type differs stops it, sets the type and starts
-    /// it. Each step holds when repeated, so an instance a failure left stopped is finished by the
+    /// boot disk in place, when its machine type differs stops it, sets the type and starts it,
+    /// and for a new external address replaces its access configuration with one at the address. Each step holds when repeated, so an instance a failure left stopped is finished by the
     /// next call. Returns its id.
     async fn update_instance(
         &self,
@@ -1462,6 +1465,52 @@ impl Client {
             })
             .await
             .map_err(|error| stopped(error, "starting it"))?;
+        }
+        if let Some(address) = machine.address.as_deref() {
+            let interface = current.network_interfaces.first();
+            let nic = interface
+                .and_then(|interface| interface.name.clone())
+                .unwrap_or_else(|| String::from("nic0"));
+            if let Some(held) = interface.and_then(|interface| interface.access_configs.first()) {
+                let config = held.name.as_deref().unwrap_or(NAT);
+                self.operate(&derived("unaddress"), |id| {
+                    services
+                        .instances
+                        .delete_access_config()
+                        .set_project(project)
+                        .set_zone(zone)
+                        .set_instance(name)
+                        .set_access_config(config)
+                        .set_network_interface(&nic)
+                        .set_request_id(id)
+                        .poller()
+                })
+                .await?;
+            }
+            let access = model::AccessConfig::new()
+                .set_type(model::access_config::Type::OneToOneNat)
+                .set_name(NAT)
+                .set_nat_ip(address);
+            self.operate(&derived("address"), |id| {
+                services
+                    .instances
+                    .add_access_config()
+                    .set_project(project)
+                    .set_zone(zone)
+                    .set_instance(name)
+                    .set_network_interface(&nic)
+                    .set_request_id(id)
+                    .set_body(access.clone())
+                    .poller()
+            })
+            .await
+            .map_err(|error| {
+                let failure = Failure::from(error);
+                Failure::Unknown(format!(
+                    "the instance has no external address; adding {address} failed: {}",
+                    failure.message()
+                ))
+            })?;
         }
         self.running(zone, name).await
     }
@@ -1941,7 +1990,7 @@ mod tests {
             name: String::from("belmont-012-cloud"),
         };
         let info = instance.info();
-        assert!(info.replaces("zone") && info.replaces(ADDRESS));
+        assert!(info.replaces("zone") && !info.replaces(ADDRESS));
         assert!(!info.replaces("boot-disk-size"));
         assert!(!info.replaces("machine-type"));
     }
@@ -2349,6 +2398,70 @@ mod tests {
             .await
             .expect_err("refused");
         assert!(matches!(failure, Failure::Refused(_)), "{failure:?}");
+    }
+
+    #[tokio::test]
+    async fn a_new_address_replaces_the_access_configuration_in_place() {
+        let server = MockServer::start().await;
+        let instances = format!("{PROJECT}/zones/us-west1-b/instances/belmont-012-cloud");
+        Mock::given(method("GET"))
+            .and(path(&instances))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "id": "12", "name": "belmont-012-cloud", "status": "RUNNING",
+                "machineType": format!("{PROJECT}/zones/us-west1-b/machineTypes/e2-micro"),
+                "networkInterfaces": [{ "name": "nic0", "accessConfigs": [
+                    { "name": "External NAT", "natIP": "203.0.113.7" },
+                ] }],
+            })))
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path(format!("{instances}/deleteAccessConfig")))
+            .and(query_param("accessConfig", "External NAT"))
+            .and(query_param("networkInterface", "nic0"))
+            .respond_with(done(12))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path(format!("{instances}/addAccessConfig")))
+            .and(query_param("networkInterface", "nic0"))
+            .and(body_partial_json(
+                json!({ "natIP": "203.0.113.9", "type": "ONE_TO_ONE_NAT" }),
+            ))
+            .respond_with(done(12))
+            .expect(1)
+            .mount(&server)
+            .await;
+        for step in ["stop", "start"] {
+            Mock::given(method("POST"))
+                .and(path(format!("{instances}/{step}")))
+                .respond_with(done(12))
+                .expect(0)
+                .mount(&server)
+                .await;
+        }
+        let (client, _) = client(&server, Buckets::default());
+        let machine = Machine {
+            address: Some(String::from("203.0.113.9")),
+            ..Machine::default()
+        };
+        client
+            .update_instance(
+                "us-west1-b",
+                "belmont-012-cloud",
+                &machine,
+                "11111111-1111-4111-8111-111111111111",
+            )
+            .await
+            .expect("readdressed");
+        let requests = server.received_requests().await.expect("recorded");
+        let order: Vec<&str> = requests
+            .iter()
+            .filter(|request| request.method.as_str() == "POST")
+            .map(|request| last(request.url.path()))
+            .collect();
+        assert_eq!(order, ["deleteAccessConfig", "addAccessConfig"]);
     }
 
     #[tokio::test]

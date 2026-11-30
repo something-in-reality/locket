@@ -883,8 +883,8 @@ pub struct Record<T> {
   it, so an owned resource the listing lacks is gone. Declared and held by nobody, a
   resource is `new`; one that exists only with its parent fails its step instead. Owned and
   held, it is `unchanged`, or `changes` with the declared fields that differ, an instance's
-  machine type and that it runs among them, and a domain's verification; a field only a new
-  object takes, an instance's zone or address, or `--replace <host>`, replaces it. Owned and
+  machine type, address and that it runs among them, and a domain's verification; a field only
+  a new object takes, an instance's zone, or `--replace <host>`, replaces it. Owned and
   no longer declared, it is `removed`; gone from the provider, its deletion is recorded.
   Pending, it is confirmed when the provider holds it with the cluster's id, and otherwise
   `pending`, which a person settles: create it again, or forget it. Declared and held with the
