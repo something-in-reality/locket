@@ -25,9 +25,10 @@ use serde_json::Value as Json;
 
 use crate::declaration::{Declaration, File};
 use crate::error::{Error, Result};
+use crate::http::{Call, Failure};
 use crate::kind::{Exists, Phase, Removal};
 use crate::plan::{Change, Difference, Entry, Fields, Held, Plan, Question, Value, text};
-use crate::provider::{Context, Done, DynProvider, Journal, Made};
+use crate::provider::{Context, Done, DynProvider, Journal, Made, Stop};
 use crate::record::{Action, Kind, Outcome, Provider, Provision, Provisions, Resource};
 use crate::{cloudflare, github, google, resend};
 
@@ -38,7 +39,7 @@ const READ: Duration = Duration::from_secs(60);
 /// declaration they hold.
 #[derive(Debug)]
 pub struct Accounts {
-    clients: BTreeMap<(Provider, String), Result<Box<dyn DynProvider>, String>>,
+    clients: BTreeMap<(Provider, String), Call<Box<dyn DynProvider>>>,
     declaration: Declaration,
 }
 
@@ -88,33 +89,32 @@ pub struct Passed {
 }
 
 impl Declaration {
-    /// Opens each account's client with its provider's token, which `token` returns opened or
-    /// says why it fails to open. An account whose provider's token fails, or fails to read as
-    /// its provider's credential, is held with why, and its step fails.
+    /// Opens each account's client with its provider's token, which `token` returns opened, once
+    /// per provider, or says why it fails to open. An account whose provider's token fails, or
+    /// fails to read as its provider's credential, is held with why, and its step fails.
     #[must_use]
-    pub fn open(
+    pub fn open<E: std::error::Error>(
         &self,
-        mut token: impl FnMut(Provider) -> Result<SecretString, String>,
+        mut token: impl FnMut(Provider) -> Result<SecretString, E>,
     ) -> Accounts {
+        let mut tokens = BTreeMap::new();
         let clients = self
             .accounts
             .iter()
             .map(|(key, file)| {
                 let (provider, account) = key;
-                let opened = token(*provider).and_then(|token| {
+                let token = tokens
+                    .entry(*provider)
+                    .or_insert_with(|| token(*provider).map_err(|error| refused(&error)));
+                let opened = token.clone().and_then(|token| {
                     let mark = self.mark.clone();
                     let text = token.expose_secret();
                     let bearer = || SecretString::from(text.trim().to_owned());
                     let client: Box<dyn DynProvider> = match file {
-                        File::Google(file) => {
-                            Box::new(google::Client::new(file, text, mark).map_err(|message| {
-                                Error::Token {
-                                    provider: *provider,
-                                    message,
-                                }
-                                .to_string()
-                            })?)
-                        }
+                        File::Google(file) => Box::new(
+                            google::Client::new(file, text, mark)
+                                .map_err(|error| refused(&error))?,
+                        ),
                         File::Cloudflare(_) => {
                             Box::new(cloudflare::Client::new(account, bearer(), mark))
                         }
@@ -142,7 +142,7 @@ impl Accounts {
                 client
                     .as_ref()
                     .err()
-                    .map(|why| (*provider, account.as_str(), why.as_str()))
+                    .map(|why| (*provider, account.as_str(), why.message()))
             })
     }
 
@@ -163,15 +163,17 @@ impl Accounts {
                 .map(|resource| &resource.kind);
             let scope: Vec<&Kind> = declared.chain(owned).collect();
             let read = async {
-                let listed = match client {
-                    Err(message) => return Err(message.clone()),
+                match client {
+                    Err(failure) => Err(failure.clone()),
                     Ok(client) => client.read(&scope).await,
-                };
-                listed.map_err(|failure| failure.message().to_owned())
+                }
             };
-            let read = tokio::time::timeout(READ, read)
-                .await
-                .unwrap_or_else(|_| Err(format!("did not answer within {} s", READ.as_secs())));
+            let read = tokio::time::timeout(READ, read).await.unwrap_or_else(|_| {
+                Err(Failure::Unknown(format!(
+                    "did not answer within {} s",
+                    READ.as_secs()
+                )))
+            });
             (key.clone(), read)
         });
         join_all(reads).await.into_iter().collect()
@@ -217,12 +219,14 @@ impl Accounts {
     }
 
     /// Returns the client of `resource`'s account, or why it has none.
-    fn client(&self, resource: &Resource) -> Result<&dyn DynProvider, String> {
+    fn client(&self, resource: &Resource) -> Call<&dyn DynProvider> {
         let key = (resource.kind.provider(), resource.account.clone());
         match self.clients.get(&key) {
             Some(Ok(client)) => Ok(client.as_ref()),
-            Some(Err(message)) => Err(message.clone()),
-            None => Err(String::from("its account is no longer declared")),
+            Some(Err(failure)) => Err(failure.clone()),
+            None => Err(Failure::Refused(String::from(
+                "its account is no longer declared",
+            ))),
         }
     }
 
@@ -231,18 +235,16 @@ impl Accounts {
     ///
     /// # Errors
     ///
-    /// The provider's refusal, or why it did not answer, when the output cannot be read.
-    pub async fn serial_output(&self, host: &Name, lines: usize) -> Result<String, String> {
-        let declared = self
-            .declaration
-            .declared(&BTreeSet::new())
-            .map_err(|error| error.to_string())?;
+    /// [`Error::Declared`] when `host` declares no instance, and [`Error::Call`] with the
+    /// provider's refusal, or why it did not answer, when the output cannot be read.
+    pub async fn serial_output(&self, host: &Name, lines: usize) -> Result<String> {
+        let declared = self.declaration.declared(&BTreeSet::new())?;
         let (resource, declared) = declared
             .iter()
             .find(|(resource, declared)| {
                 resource.kind.boots() && declared.host.as_ref() == Some(host)
             })
-            .ok_or_else(|| format!("host `{host}` declares no instance"))?;
+            .ok_or_else(|| Error::declared(format!("host `{host}` declares no instance")))?;
         let fields: Fields<Json> = declared
             .fields
             .iter()
@@ -254,8 +256,7 @@ impl Accounts {
         let output = self
             .client(resource)?
             .serial_output(&resource.kind, &fields)
-            .await
-            .map_err(|failure| failure.message().to_owned())?;
+            .await?;
         let all: Vec<&str> = output.lines().collect();
         Ok(all[all.len().saturating_sub(lines)..].join("\n"))
     }
@@ -335,20 +336,24 @@ impl Accounts {
         let mut stopped = None;
         'phases: for (phase, entries) in &phases {
             for entry in entries {
-                if let Err(message) = pass.change(entry).await? {
-                    pass.output
-                        .report(Event::Line(entry.resource.clone(), "failed", message));
-                    let rest: Vec<String> = phases
-                        .range((Excluded(*phase), Unbounded))
-                        .map(|(phase, _)| phase.to_string())
-                        .collect();
-                    stopped = Some(if rest.is_empty() {
-                        format!("stopped at {phase}")
-                    } else {
-                        format!("stopped at {phase}: {} did not run", rest.join(", "))
-                    });
-                    break 'phases;
-                }
+                let failure = match pass.change(entry).await {
+                    Ok(()) => continue,
+                    Err(Stop::Failed(failure)) => failure,
+                    Err(Stop::Append(error)) => return Err(error),
+                };
+                let detail = failure.to_string();
+                pass.output
+                    .report(Event::Line(entry.resource.clone(), "failed", detail));
+                let rest: Vec<String> = phases
+                    .range((Excluded(*phase), Unbounded))
+                    .map(|(phase, _)| phase.to_string())
+                    .collect();
+                stopped = Some(if rest.is_empty() {
+                    format!("stopped at {phase}")
+                } else {
+                    format!("stopped at {phase}: {} did not run", rest.join(", "))
+                });
+                break 'phases;
             }
         }
         Ok(Passed {
@@ -358,6 +363,17 @@ impl Accounts {
             left: pass.output.left,
         })
     }
+}
+
+/// Returns the refusal of an account whose token fails: `error` and each of its sources.
+fn refused(error: &dyn std::error::Error) -> Failure {
+    let chain = std::iter::successors(Some(error), |error| error.source());
+    Failure::Refused(
+        chain
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join(": "),
+    )
 }
 
 /// Returns the phase in which `entry`'s change calls its provider, with `removed` answering its
@@ -417,7 +433,7 @@ fn assigned(plan: &Plan) -> BTreeMap<Resource, Fields<Json>> {
 fn resolve<'v>(
     assigned: &BTreeMap<Resource, Fields<Json>>,
     fields: impl IntoIterator<Item = (&'v String, &'v Value)>,
-) -> Result<Fields<Json>, String> {
+) -> Call<Fields<Json>> {
     fields
         .into_iter()
         .map(|(field, value)| {
@@ -427,7 +443,7 @@ fn resolve<'v>(
                     .get(resource)
                     .and_then(|fields| fields.get(*of))
                     .cloned()
-                    .ok_or_else(|| format!("{resource} holds no {of}"))?,
+                    .ok_or_else(|| Failure::Refused(format!("{resource} holds no {of}")))?,
             };
             Ok((field.clone(), value))
         })
@@ -477,19 +493,17 @@ struct Pass<'a, J> {
 
 impl<J: Journal> Pass<'_, J> {
     /// Makes `entry`'s change through its account's client, each call recorded before and after
-    /// it, and reports it. Returns the failure's message when the change failed.
-    async fn change(&mut self, entry: &Entry) -> Result<Result<(), String>> {
+    /// it, and reports it.
+    async fn change(&mut self, entry: &Entry) -> Result<(), Stop> {
         let resource = &entry.resource;
         let replace = matches!(entry.question(), Some(Question::Replace(_)));
         if replace && !self.agreed.contains(resource) {
-            return Ok(Err(String::from(
+            return Err(Failure::Refused(String::from(
                 "its replacement deletes it, and was not agreed to",
-            )));
+            ))
+            .into());
         }
-        let client = match self.accounts.client(resource) {
-            Ok(client) => client,
-            Err(message) => return Ok(Err(message)),
-        };
+        let client = self.accounts.client(resource)?;
         let kind = &resource.kind;
         let machine = entry.machine();
         let image = machine
@@ -501,49 +515,38 @@ impl<J: Journal> Pass<'_, J> {
             .and_then(|declared| declared.host.as_ref());
         let declared = || match &entry.declared {
             Some(declared) => resolve(&self.assigned, &declared.fields),
-            None => Err(String::from("it is created only as declared")),
+            None => Err(Failure::Refused(String::from(
+                "it is created only as declared",
+            ))),
         };
         let held = entry.held_id();
         let mut cx = Context::new(resource, entry.held.as_ref(), host, image, &mut self.output);
         let (made, created) = match &entry.change {
-            Change::Failed(message) => return Ok(Err(message.clone())),
+            Change::Failed(failure) => return Err(failure.clone().into()),
             Change::Create { .. } | Change::Pending { .. } => {
-                let fields = match declared() {
-                    Ok(fields) => fields,
-                    Err(message) => return Ok(Err(message)),
-                };
+                let fields = declared()?;
                 (
                     client.replace(&mut cx, kind, None, &fields).await?,
                     Some(fields),
                 )
             }
             Change::Replace(_) => {
-                let fields = match declared() {
-                    Ok(fields) => fields,
-                    Err(message) => return Ok(Err(message)),
-                };
+                let fields = declared()?;
                 let made = client.replace(&mut cx, kind, Some(held.as_str()), &fields);
                 (made.await?, Some(fields))
             }
             Change::Adopt { id, differences } => {
-                let adopted = cx
-                    .record(Action::Import, async |cx| client.mark(cx, kind, id).await)
+                cx.record(Action::Import, async |cx| client.mark(cx, kind, id).await)
                     .await?;
-                if let Err(message) = adopted {
-                    return Ok(Err(message));
-                }
                 cx.line("adopted", id.clone());
                 if entry.replaced() {
-                    let fields = match declared() {
-                        Ok(fields) => fields,
-                        Err(message) => return Ok(Err(message)),
-                    };
+                    let fields = declared()?;
                     (
                         client.replace(&mut cx, kind, Some(id), &fields).await?,
                         Some(fields),
                     )
                 } else if differences.is_empty() {
-                    return Ok(Ok(()));
+                    return Ok(());
                 } else {
                     let updated = update(&mut cx, client, id, differences, &self.assigned);
                     (updated.await?, None)
@@ -555,33 +558,23 @@ impl<J: Journal> Pass<'_, J> {
             }
             Change::Remove { id: Some(id), .. } if kind.archives() => {
                 let archived = Fields::from([(String::from("archived"), Json::from(true))]);
-                let updated = cx
-                    .record(Action::Update, async |cx| {
-                        client.update(cx, kind, id, &archived).await
-                    })
-                    .await?;
-                if let Err(message) = updated {
-                    return Ok(Err(message));
-                }
+                cx.record(Action::Update, async |cx| {
+                    client.update(cx, kind, id, &archived).await
+                })
+                .await?;
                 cx.append(Action::Orphan, None).await?;
                 cx.line("archived", id.clone());
-                return Ok(Ok(()));
+                return Ok(());
             }
             Change::Remove { id: Some(id), .. } => {
-                let deleted = cx
-                    .record(Action::Delete, async |cx| client.delete(cx, kind, id).await)
+                cx.record(Action::Delete, async |cx| client.delete(cx, kind, id).await)
                     .await?;
-                if deleted.is_ok() {
-                    cx.line("deleted", String::new());
-                }
-                return Ok(deleted.map(drop));
+                cx.line("deleted", String::new());
+                return Ok(());
             }
-            _ => return Ok(Ok(())),
+            _ => return Ok(()),
         };
-        let Done { assigned, .. } = match made {
-            Ok(done) => done,
-            Err(message) => return Ok(Err(message)),
-        };
+        let Done { assigned, .. } = made;
         match created {
             Some(fields) => {
                 let detail = fields
@@ -601,7 +594,7 @@ impl<J: Journal> Pass<'_, J> {
                 self.restarted.extend(machine.cloned());
             }
         }
-        Ok(Ok(()))
+        Ok(())
     }
 }
 
@@ -617,10 +610,7 @@ async fn update(
     let changed = differences
         .iter()
         .map(|difference| (&difference.field, &difference.declared));
-    let fields = match resolve(assigned, changed) {
-        Ok(fields) => fields,
-        Err(message) => return Ok(Err(message)),
-    };
+    let fields = resolve(assigned, changed)?;
     let resource: &Resource = cx.resource;
     let kind = &resource.kind;
     let updated = cx
@@ -628,14 +618,12 @@ async fn update(
             client.update(cx, kind, id, &fields).await
         })
         .await?;
-    if updated.is_ok() {
-        let detail = differences
-            .iter()
-            .map(|difference| format!("{}: {}", difference.field, difference.declared))
-            .collect::<Vec<_>>()
-            .join(", ");
-        cx.line("updated", detail);
-    }
+    let detail = differences
+        .iter()
+        .map(|difference| format!("{}: {}", difference.field, difference.declared))
+        .collect::<Vec<_>>()
+        .join(", ");
+    cx.line("updated", detail);
     Ok(updated)
 }
 

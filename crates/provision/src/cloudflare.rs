@@ -255,21 +255,21 @@ impl Zone {
         self
     }
 
-    /// Returns the error of the zone `zone` when a record's name is not lower case, ends in a
-    /// dot, or lies outside the zone.
-    pub(crate) fn validate(&self, zone: &str) -> Result<(), String> {
+    /// Returns the refusal of the zone `zone`, declared in `dir`, when a record's name is not
+    /// lower case, ends in a dot, or lies outside the zone.
+    pub(crate) fn validate(&self, dir: &str, zone: &str) -> crate::Result<()> {
         for record in &self.records {
             let name = &record.name;
             if *name != normal(name) {
-                return Err(format!(
-                    "zone `{zone}`: expected a record's name lower case without a trailing dot, \
-                     found `{name}`"
-                ));
+                return Err(crate::Error::declared(format!(
+                    "{dir}/: zone `{zone}`: expected a record's name lower case without a \
+                     trailing dot, found `{name}`"
+                )));
             }
             if name != zone && !name.ends_with(&format!(".{zone}")) {
-                return Err(format!(
-                    "zone `{zone}`: expected a record's name in the zone, found `{name}`"
-                ));
+                return Err(crate::Error::declared(format!(
+                    "{dir}/: zone `{zone}`: expected a record's name in the zone, found `{name}`"
+                )));
             }
         }
         Ok(())
@@ -1709,7 +1709,7 @@ mod tests {
     #[test]
     fn a_record_is_keyed_by_its_content_except_a_cname() {
         let zone = declared(DEFAULT, &[WEB, MAIL]);
-        zone.validate("012.dev").expect("valid");
+        zone.validate("", "012.dev").expect("valid");
         let lines: Vec<String> = zone
             .resources()
             .iter()
@@ -1738,7 +1738,7 @@ mod tests {
             let group =
                 format!("[[records]]\ntype = \"A\"\nname = \"{name}\"\ncontent = \"203.0.113.7\"");
             assert!(
-                declared("", &[&group]).validate("012.dev").is_err(),
+                declared("", &[&group]).validate("", "012.dev").is_err(),
                 "{name}"
             );
         }

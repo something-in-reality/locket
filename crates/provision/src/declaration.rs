@@ -106,8 +106,7 @@ impl File {
                 let groups = parse_each::<cloudflare::Group>(dir, &source.files)?;
                 let zone = parse::<cloudflare::Zone>(&default, source.default)?
                     .with(groups.into_iter().map(|(_, group)| group));
-                zone.validate(source.account)
-                    .map_err(|message| Error::declared(format!("{dir}/: {message}")))?;
+                zone.validate(dir, source.account)?;
                 File::Cloudflare(zone)
             }
             Provider::Github => File::Github(

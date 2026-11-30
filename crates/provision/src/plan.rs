@@ -11,6 +11,7 @@ use log::Offset;
 use serde_json::Value as Json;
 
 use crate::declaration::Declared;
+use crate::http::Failure;
 use crate::kind::{Phase, Step};
 use crate::record::{Kind, Provider, Provisions, Resource, State};
 
@@ -35,7 +36,7 @@ pub struct Listed {
 
 /// What each account holds, by provider and account: every resource of the kinds belmont lists,
 /// or why the account could not be read.
-pub type Held = BTreeMap<(Provider, String), Result<Vec<Listed>, String>>;
+pub type Held = BTreeMap<(Provider, String), Result<Vec<Listed>, Failure>>;
 
 /// A declared field's value.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -149,7 +150,7 @@ pub enum Change {
     },
     /// Its account could not be read, or its kind exists only with its parent and the provider
     /// holds none: its step fails.
-    Failed(String),
+    Failed(Failure),
     /// Held without the cluster's id, and neither declared nor owned: it is printed and left
     /// alone.
     Unmanaged,
@@ -259,7 +260,7 @@ impl Entry {
                 "the create begun at {offset} by {author} has no outcome, and the provider holds \
                  nothing at its name"
             ),
-            Change::Failed(message) => message.clone(),
+            Change::Failed(failure) => failure.message().to_owned(),
             Change::Unmanaged => {
                 let fields = self.held.iter().flat_map(|held| &held.fields);
                 fields
@@ -487,10 +488,10 @@ impl Plan {
                 .map(|(_, resource)| resource.as_str())
                 .collect();
             if !pointing.is_empty() && matches!(entry.change, Change::Remove { id: Some(_), .. }) {
-                entry.change = Change::Failed(format!(
+                entry.change = Change::Failed(Failure::Refused(format!(
                     "kept: {} may point at it, and its account is no longer declared to delete it",
                     pointing.join(", ")
-                ));
+                )));
             }
         }
         entries.sort_by_key(|entry| {
@@ -560,7 +561,7 @@ fn change<'a>(
     let key = (resource.kind.provider(), resource.account.clone());
     let listed = match held.get(&key) {
         Some(Ok(listed)) => listed,
-        Some(Err(message)) => return Some((Change::Failed(message.clone()), None)),
+        Some(Err(failure)) => return Some((Change::Failed(failure.clone()), None)),
         None if declared.is_none() && state.is_some() => {
             let change = Change::Remove {
                 id: None,
@@ -569,7 +570,7 @@ fn change<'a>(
             return Some((change, None));
         }
         None => {
-            let change = Change::Failed(String::from("its account was not read"));
+            let change = Change::Failed(Failure::Refused(String::from("its account was not read")));
             return Some((change, None));
         }
     };
@@ -588,10 +589,10 @@ fn change<'a>(
         if resource.kind.creates() {
             Change::Create { gone }
         } else {
-            Change::Failed(format!(
+            Change::Failed(Failure::Refused(format!(
                 "the provider holds no {}, and creates none on request",
                 resource.kind.name()
-            ))
+            )))
         }
     };
     let removes = resource.kind.creates();

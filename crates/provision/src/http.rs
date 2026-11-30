@@ -3,7 +3,6 @@
 //! the provider sends of a request it read and declined, and an unknown outcome for a server's
 //! error, a timeout or a lost connection.
 
-use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -41,12 +40,16 @@ pub(crate) fn client() -> reqwest::Client {
         .expect("a client of a preconfigured rustls backend builds")
 }
 
-/// A call that did not succeed: the provider's refusal, or no answer read.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum Failure {
-    /// The provider answered no: its status, code and message.
+/// Why a resource's change failed: refused, by its provider or by belmont before any call, or
+/// with no answer read.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum Failure {
+    /// The provider answered no, with its status, code and message; or belmont made no call, and
+    /// says why.
+    #[error("refused: {0}")]
     Refused(String),
     /// No answer was read, or the provider failed to answer.
+    #[error("unknown: {0}")]
     Unknown(String),
 }
 
@@ -60,7 +63,8 @@ impl Failure {
     }
 
     /// Returns the failure's message.
-    pub(crate) fn message(&self) -> &str {
+    #[must_use]
+    pub fn message(&self) -> &str {
         match self {
             Failure::Refused(message) | Failure::Unknown(message) => message,
         }
@@ -70,16 +74,6 @@ impl Failure {
     /// request's URL, which may name what only the token should.
     pub(crate) fn sent(error: reqwest::Error) -> Failure {
         Failure::Unknown(error.without_url().to_string())
-    }
-}
-
-impl fmt::Display for Failure {
-    /// Writes `refused: <message>` or `unknown: <message>`.
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Failure::Refused(message) => write!(f, "refused: {message}"),
-            Failure::Unknown(message) => write!(f, "unknown: {message}"),
-        }
     }
 }
 

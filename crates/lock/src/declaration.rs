@@ -210,29 +210,20 @@ impl Declaration {
     /// Opens each provider account's client with its provider's token,
     /// `clusters/<name>/providers/<provider>/token.secret`, opened under `root`. An account whose
     /// provider's token is missing, fails to open or fails to read as text is held with why.
-    /// Each provider's token is opened once.
     #[must_use]
     pub fn accounts(&self, root: &Seed<Root>) -> provision::Accounts {
-        let mut opened = BTreeMap::new();
-        self.providers.open(|provider| {
-            opened
-                .entry(provider)
-                .or_insert_with(|| self.token(root, provider))
-                .clone()
-        })
+        self.providers.open(|provider| self.token(root, provider))
     }
 
-    /// Opens `provider`'s token under `root`, or returns why it fails to open.
-    fn token(&self, root: &Seed<Root>, provider: Provider) -> Result<SecretString, String> {
+    /// Opens `provider`'s token under `root`.
+    fn token(&self, root: &Seed<Root>, provider: Provider) -> Result<SecretString> {
         let secret = Secret::token(&self.name, provider);
-        let opened = secret.open(root, &self.directory).map_err(|error| {
-            std::iter::successors(Some(&error as &dyn std::error::Error), |e| e.source())
-                .map(ToString::to_string)
-                .collect::<Vec<_>>()
-                .join(": ")
+        let opened = secret.open(root, &self.directory)?;
+        let text = std::str::from_utf8(&opened).map_err(|_| {
+            Error::declared(format!(
+                "reading the token {secret}: expected text, found other bytes"
+            ))
         })?;
-        let text = std::str::from_utf8(&opened)
-            .map_err(|_| format!("reading the token {secret}: expected text, found other bytes"))?;
         Ok(SecretString::from(text.to_owned()))
     }
 

@@ -468,6 +468,7 @@ impl Answers {
         } = context;
         let Plan {
             record,
+            log: log_name,
             against,
             guests,
             resources,
@@ -563,7 +564,10 @@ impl Answers {
             writer
                 .append(provision)
                 .await
-                .map_err(|error| provision::Error::Append(format!("{log_host}: {error}")))
+                .map_err(|source| provision::Error::Append {
+                    host: log_name.clone(),
+                    source,
+                })
         };
         let report = |event: Event| match event {
             Event::Line(resource, word, detail) => {

@@ -279,7 +279,7 @@ fn cases() -> Vec<Case> {
             MANIFEST,
             "modules    = [\"shell\"]",
             "modules    = [\"ghost\"]",
-            declared,
+            |error| matches!(error, Error::Host { source, .. } if declared(source)),
             "host `dev-3`: expected a directory `modules/ghost`, found none",
         ),
         (

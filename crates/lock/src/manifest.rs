@@ -240,7 +240,10 @@ impl Manifest {
                     &self.directory,
                     declared.imports(host, classes[host.as_str()]),
                 )
-                .map_err(|error| Error::declared(format!("host `{host}`: {error}")))?;
+                .map_err(|source| Error::Host {
+                    host: host.clone(),
+                    source: Box::new(source),
+                })?;
         }
         Ok(imports)
     }

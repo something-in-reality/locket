@@ -71,8 +71,9 @@ impl<'a> Cluster<'a> {
     ///
     /// # Errors
     ///
-    /// [`Error::Inputs`](crate::Error::Inputs) when the fragments state an input that breaks its
-    /// grammar or one name with two references, [`Error::Io`](crate::Error::Io) when a file of
+    /// [`Error::Module`](crate::Error::Module) when a fragment states an input whose name breaks
+    /// its grammar, [`Error::Inputs`](crate::Error::Inputs) when the fragments state one name with
+    /// two references, [`Error::Io`](crate::Error::Io) when a file of
     /// the flake fails to read or write, and [`Error::Nix`](crate::Error::Nix) when nix fails to
     /// read the fragments or lock the flake, or the daemon refuses a tree.
     pub async fn new(

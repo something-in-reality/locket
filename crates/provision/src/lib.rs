@@ -73,6 +73,7 @@ use identity::Id;
 
 pub use declaration::{Declaration, Declared, Instance, Source};
 pub use error::{Error, Result};
+pub use http::Failure;
 pub use pass::{Accounts, Answers, Event, Passed, Settle};
 pub use plan::{Change, Entry, Held, Listed, Plan, Question};
 pub use record::{Action, Kind, Outcome, Provider, Provision, Provisions, Resource, State};

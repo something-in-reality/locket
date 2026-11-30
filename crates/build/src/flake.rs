@@ -251,8 +251,8 @@ struct Modules<'a> {
 ///
 /// # Errors
 ///
-/// [`Error::Inputs`] when an input's name breaks its grammar or one name is stated with two
-/// references, [`Error::Nix`] when a fragment fails to evaluate or nix fails to lock the flake,
+/// [`Error::Module`] when an input's name breaks its grammar, [`Error::Inputs`] when one name is
+/// stated with two references, [`Error::Nix`] when a fragment fails to evaluate or nix fails to lock the flake,
 /// as it does for a name `update` holds that is no input, [`Error::Lock`] when `flake.lock`
 /// fails to parse, and [`Error::Io`] when a file fails to read or write.
 pub(crate) async fn lock(
@@ -268,9 +268,7 @@ pub(crate) async fn lock(
         .flat_map(lock::Host::modules)
         .map(String::as_str)
         .collect();
-    let modules = toml::to_string(&Modules { modules }).map_err(|error| {
-        Error::Inputs(format!("expected the modules to render as TOML: {error}"))
-    })?;
+    let modules = toml::to_string(&Modules { modules }).map_err(Error::Modules)?;
     let stated: BTreeMap<String, BTreeMap<String, String>> = Expression::new(INPUTS)
         .argstr("infra", infra.display())
         .arg_from_stdin("modules", modules)
@@ -295,9 +293,10 @@ pub(crate) async fn lock(
     let mut fragments = BTreeMap::new();
     for (module, stated) in stated {
         for (name, reference) in stated {
-            let name: InputName = name
-                .parse()
-                .map_err(|error| Error::Inputs(format!("infra's `{module}`: {error}")))?;
+            let name: InputName = name.parse().map_err(|source| Error::Module {
+                module: module.clone(),
+                source: Box::new(source),
+            })?;
             let reference = FlakeRef::from(reference);
             if let Some((held, other)) = declared.get(&name) {
                 if *held != reference {

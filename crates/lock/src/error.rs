@@ -41,6 +41,14 @@ pub enum Error {
     /// undeclared host, an import no root holds, a path two sources claim.
     #[error("{0}")]
     Declared(String),
+    /// A host's imports break the tree's relations.
+    #[error("host `{host}`")]
+    Host {
+        /// The host.
+        host: Name,
+        /// What its imports break.
+        source: Box<Error>,
+    },
     /// The cluster declares no host of this name.
     #[error("expected a host `{host}` in cluster `{cluster}`, found none")]
     UnknownHost {
