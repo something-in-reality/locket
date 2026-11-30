@@ -13,7 +13,7 @@ use tokio::sync::watch;
 use tokio::time::Instant;
 use tracing::{debug, warn};
 
-use crate::backoff::Backoff;
+use super::backoff::Backoff;
 use crate::install;
 
 /// The prefix of the tags this task keeps: a closure's tag is `closure/<hash>`. The store's other

@@ -53,4 +53,3 @@ uzers.workspace = true
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 # `test-utils`: the derivations and systems of the tests.
 nix = { workspace = true, features = ["test-utils"] }
-tokio = { workspace = true, features = ["test-util"] }

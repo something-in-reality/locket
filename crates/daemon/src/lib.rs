@@ -14,12 +14,10 @@
 //! binds the endpoint and spawns the tasks; `systemd`, what binds the process to systemd and
 //! NixOS: the credential, the state directory, `sd_notify`, the journal, NixOS's links and the
 //! switch; `tasks`, converge, the builder and the blob store's tags, each reconciling on the
-//! log's folds; and what those share: the closure installer, the backoff, the trial and the
-//! secrets. The crate depends on neither `lock` nor `build`, which `deny.toml` holds: a running
+//! log's folds; and what those share: the closure installer, the trial and the secrets. The
+//! crate depends on neither `lock`, `build` nor `provision`, which `deny.toml` holds: a running
 //! host reads no declaration.
 
-#[cfg(target_os = "linux")]
-mod backoff;
 #[cfg(target_os = "linux")]
 mod install;
 #[cfg(target_os = "linux")]
@@ -70,17 +68,13 @@ impl Command {
     ///
     /// The subscriber failing to start, and what the daemon or the switch returns.
     pub async fn run(self) -> Result<()> {
+        #[cfg(target_os = "linux")]
+        systemd::subscriber()?;
         match self {
             #[cfg(target_os = "linux")]
-            Command::Daemon { config, secrets } => {
-                systemd::subscriber()?;
-                serve::serve(&config, &secrets).await
-            }
+            Command::Daemon { config, secrets } => serve::serve(&config, &secrets).await,
             #[cfg(target_os = "linux")]
-            Command::Switch(switch) => {
-                systemd::subscriber()?;
-                switch.run().await
-            }
+            Command::Switch(switch) => switch.run().await,
         }
     }
 }

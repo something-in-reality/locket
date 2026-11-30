@@ -78,9 +78,7 @@ impl Switch {
     /// going unconfirmed, the commit failing, the last reload failing, and `$STATE_DIRECTORY`
     /// missing.
     pub(crate) async fn run(self) -> Result<()> {
-        let state = std::env::var_os("STATE_DIRECTORY")
-            .map(PathBuf::from)
-            .context("expected $STATE_DIRECTORY, the host process's, found none")?;
+        let state = super::state()?;
         let running = fs_err::read_link(&self.current)?;
         let system = &self.system;
         let trial = trial::unconfirmed(&state, &self.system)

@@ -1,7 +1,8 @@
 //! The tasks that reconcile on the log's folds: [`converge`] on every host, [`blobs`] beside a
 //! blob store, and [`builder`] on a builder; and what they share, the nix daemon's connection and
-//! the wait for a record a task appended.
+//! the wait for a record a task appended, and the backoff after a failed reconcile.
 
+mod backoff;
 pub(crate) mod blobs;
 pub(crate) mod builder;
 pub(crate) mod converge;
@@ -13,14 +14,14 @@ use nix::Daemon;
 use tokio::sync::watch;
 
 /// The longest the nix daemon takes to accept a connection or answer a query.
-pub(crate) const DAEMON: Duration = Duration::from_mins(1);
+const DAEMON: Duration = Duration::from_mins(1);
 
 /// Connects to the nix daemon that holds the host's store.
 ///
 /// # Errors
 ///
 /// The connection failing, and outlasting [`DAEMON`].
-pub(crate) async fn daemon() -> Result<Daemon> {
+async fn daemon() -> Result<Daemon> {
     let connected = tokio::time::timeout(DAEMON, Daemon::connect())
         .await
         .with_context(|| format!("connecting to the nix daemon outlasted {DAEMON:?}"))?;
@@ -33,10 +34,7 @@ pub(crate) async fn daemon() -> Result<Daemon> {
 /// # Errors
 ///
 /// The fold outlasting the log's bound, [`log::ANSWER`], and the fold ending.
-pub(crate) async fn folded<S>(
-    fold: &mut watch::Receiver<S>,
-    holds: impl FnMut(&S) -> bool,
-) -> Result<()> {
+async fn folded<S>(fold: &mut watch::Receiver<S>, holds: impl FnMut(&S) -> bool) -> Result<()> {
     tokio::time::timeout(log::ANSWER, fold.wait_for(holds))
         .await
         .context("a fold holding the record this process appended")?

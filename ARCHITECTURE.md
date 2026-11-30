@@ -734,8 +734,8 @@ pub struct Record<T> {
   which binds the endpoint and spawns the tasks; `systemd`, what binds the process to systemd:
   the credential and state directory systemd hands the unit, the journal as its subscriber and
   its diagnostics, `sd_notify`, NixOS's links, and the switch's transient unit; `tasks`:
-  converge, the builder and the blob store's tags; and what they share: the installer, the
-  backoff, the trial and the secrets. The switch is the hidden subcommand `belmont switch`.
+  converge, the builder and the blob store's tags, with their backoff; and what they share: the
+  installer, the trial and the secrets. The switch is the hidden subcommand `belmont switch`.
 - A host stores what it derives. Each path its process writes, or has written for it, is a
   function of the log, of the host's closure or of what the host runs, but for two:
 

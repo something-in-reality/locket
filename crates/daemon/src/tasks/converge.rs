@@ -26,8 +26,8 @@ use tokio::signal::unix::Signal;
 use tokio::sync::watch;
 use tracing::{info, warn};
 
+use super::backoff::Backoff;
 use super::{daemon, folded};
-use crate::backoff::Backoff;
 use crate::install::{self, Installer};
 use crate::systemd::Paths;
 use crate::systemd::switch::Launcher;

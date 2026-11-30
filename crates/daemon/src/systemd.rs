@@ -2,7 +2,7 @@
 //! the unit, the journal as the process's subscriber and its diagnostics ([`journal`]),
 //! `sd_notify`, NixOS's links, and the switch's transient unit ([`switch`]).
 
-pub(crate) mod journal;
+mod journal;
 pub(crate) mod switch;
 
 use std::convert::Infallible;
