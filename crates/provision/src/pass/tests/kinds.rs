@@ -160,12 +160,31 @@ async fn a_zone_is_adopted_and_brought_to_its_declaration() {
         .expect(1)
         .mount(&server)
         .await;
-    for record in ["mx-1", "cname-1"] {
-        Mock::given(method("PATCH"))
-            .and(path(format!(
-                "/cloudflare/zones/zone-1/dns_records/{record}"
-            )))
-            .and(body_json(json!({ "comment": mark })))
+    for (record, held) in [
+        (
+            "mx-1",
+            json!({
+                "id": "mx-1", "type": "MX", "name": "012.dev", "content": "aspmx.l.google.com",
+                "priority": 1, "ttl": 300, "proxied": false, "comment": null,
+            }),
+        ),
+        (
+            "cname-1",
+            json!({
+                "id": "cname-1", "type": "CNAME", "name": "send.012.dev",
+                "content": "send.example.net", "ttl": 1, "proxied": false,
+            }),
+        ),
+    ] {
+        let at = format!("/cloudflare/zones/zone-1/dns_records/{record}");
+        Mock::given(method("GET"))
+            .and(path(at.as_str()))
+            .respond_with(answer(held))
+            .mount(&server)
+            .await;
+        Mock::given(method("PUT"))
+            .and(path(at.as_str()))
+            .and(body_partial_json(json!({ "comment": mark })))
             .respond_with(answer(json!({
                 "id": record, "type": "MX", "name": "012.dev", "content": "x",
             })))
@@ -173,9 +192,9 @@ async fn a_zone_is_adopted_and_brought_to_its_declaration() {
             .mount(&server)
             .await;
     }
-    Mock::given(method("PATCH"))
+    Mock::given(method("PUT"))
         .and(path("/cloudflare/zones/zone-1/dns_records/mx-1"))
-        .and(body_json(json!({ "ttl": 3600 })))
+        .and(body_partial_json(json!({ "ttl": 3600, "priority": 1 })))
         .respond_with(answer(json!({
             "id": "mx-1", "type": "MX", "name": "012.dev", "content": "aspmx.l.google.com",
         })))
