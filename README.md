@@ -42,27 +42,33 @@ belmont                             # each host: declared, progress, running
 belmont exec dev                    # a shell on the guest, over iroh
 ```
 
-The first `apply` takes each step whose result is absent, and a later one takes none:
+The first `apply` takes each step whose result is absent, and a later one takes none. It prints
+the whole plan first, then asks every question, and only then changes the machine, so a declined
+question or `--dry-run` has changed nothing:
 
 - **The seed.** With no seed at `BELMONT_SEED` and no `cluster.lock`, it creates the root seed
   there and says so. With a `cluster.lock` and no seed it refuses: the cluster is under another
   seed.
-- **The Mac.** It writes `flake.nix` and `flake.lock` beside `cluster.toml`, the cluster's
-  inputs as nix locks them, and `cluster.lock`: the cluster's id, the log's host and the relay. A
-  Mac is the darwin host its host name names. When it names none and one darwin host is
-  declared, `apply` asks at the terminal whether this Mac is that host, naming both, and goes on
-  only on yes; without a terminal it refuses, and `belmont build <host>` says so instead. When a guest of the Mac has no disk, `apply` activates the Mac's system first: sudo
-  asks for your password to set the system profile and run the system's `activate`, as
-  `darwin-rebuild switch` does. The system sets the Mac's host name, creates each guest's
-  directory, and runs for each guest a daemon that boots the guest's disk once it exists.
+- **The plan.** It writes `flake.nix` and `flake.lock` beside `cluster.toml`, the cluster's
+  inputs as nix locks them, and `cluster.lock`: the cluster's id, the log's host and the relay.
+  A Mac is the darwin host its host name names. The plan holds a line for each host, dev as
+  `new`, a guest this Mac creates, and the Mac's own line; dev holds the log and does not exist
+  yet, so the plan says the log did not answer, and the providers wait for the next `apply`.
+- **The questions.** When the Mac's name names no host and one darwin host is declared, `apply`
+  asks whether this Mac is that host, naming both, and goes on only on yes; without a terminal
+  it refuses, and `belmont build <host>` says so instead. A Mac whose name names its host is
+  never asked.
+- **The Mac.** sudo asks for your password to set the system profile and run the system's
+  `activate`, as `darwin-rebuild switch` does. The system sets the Mac's host name, creates each
+  guest's directory, and runs for each guest a daemon that boots the guest's disk once it exists.
 - **The guest's disk.** It builds dev's image and writes it to
   `/var/lib/belmont/guests/dev/disk.raw`. When nix on the Mac has no Linux builder, `apply` runs
   nixpkgs' `darwin.linux-builder` from the cluster's nixpkgs for the build, 6 GiB and 6 cores,
   as you, with its disk and key in `~/Library/Caches/belmont/linux-builder`, and stops it when
   the images are built. A failed bring-up keeps that directory, so the next `apply` starts the
   builder with the store it had; a bring-up that ends with every guest answering deletes it.
-- **The cluster.** It waits until dev answers, then plans, publishes and reports as every later
-  `apply` does.
+- **The cluster.** It waits until dev answers, reads the log again, then publishes and reports as
+  every later `apply` does.
 
 A NixOS host on a machine of its own is enrolled with its image: `belmont build server` writes
 `server.raw`, carrying its credential, which a disk takes with

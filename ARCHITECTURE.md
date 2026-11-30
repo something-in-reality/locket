@@ -278,11 +278,18 @@ users      = ["dyl"]
   and refuses a declaration that fails to parse, names a host that fails to evaluate, or names
   another host for the log than `cluster.lock` pins. It prints the plan, one line for each
   host: unchanged, changes, new, or removed, against the newest `Declaration` the log holds, or
-  against nothing, saying so, when the log does not answer, and on a Mac a line for its darwin
-  host against the system the Mac runs; then a line for each provider
-  resource that is not unchanged, as "Providers" states. `--dry-run` stops there.
-- On a Mac, `apply` then makes the Mac its darwin host, as "A darwin host on its Mac" states,
-  and prints its line: running, or failed with the error.
+  against nothing, saying so, when the log does not answer; each guest of the Mac whose disk is
+  absent as new, a guest the Mac creates; and on a Mac a line for its darwin host against the
+  system the Mac runs; then a line for each provider resource that is not unchanged, as
+  "Providers" states. `--dry-run` stops there, having changed nothing.
+- `apply` then asks every question before it changes anything: whether the Mac is the one darwin
+  host its name does not name, and the provider questions "Providers" states. A declined question
+  ends the run with nothing changed.
+- On a Mac, `apply` then makes the Mac its darwin host, as "A darwin host on its Mac" states, and
+  prints its line: running, or failed with the error, which ends the run with nothing appended;
+  then it brings up each guest whose disk is absent. When the log did not answer the plan, as on
+  a first run, whose log lives in a guest yet to exist, `apply` reads it again now, and the
+  providers wait for the next `apply` to plan them.
 - When the log's host or every object host is unreachable, `apply` stops with an error and
   appends nothing. Otherwise it appends a `Declaration`, changed or not, and the newest
   supersedes the ones before it. The append names the `Declaration` the plan was computed
@@ -413,11 +420,11 @@ users      = ["dyl"]
 - The Mac's system holds its users with their homes, its home files through hjem's launchd
   agent, belmont, and a launchd daemon for each guest. `belmont build <guest>` on the Mac writes a
   guest's disk, and launchd starts the guest once it is there.
-- `belmont apply` on the Mac brings up each guest whose disk is absent before it plans
-  (`bootstrap::guests`): it switches the Mac, which creates the guests' directories and daemons;
-  builds each guest's image and writes it as the guest's disk, as `belmont build <guest>` does;
-  and waits until each guest answers on exec's protocol. A disk present skips all of it, and a
-  dry run takes none of it.
+- `belmont apply` on the Mac brings up each guest whose disk is absent once the plan is printed,
+  its questions answered and the Mac switched, which creates the guests' directories and daemons
+  (`bootstrap::guests`): it builds each guest's image and writes it as the guest's disk, as
+  `belmont build <guest>` does, and waits until each guest answers on exec's protocol. A disk
+  present skips all of it, and a dry run takes none of it.
 - When nix on the Mac builds nothing for the guests' platform (`nix::Config`: its `system`,
   `extra-platforms` and the machines of `builders`), the images build on a Linux builder
   (`linux_builder`): nixpkgs' `darwin.linux-builder` of the cluster's nixpkgs, 6 GiB and 6 cores,

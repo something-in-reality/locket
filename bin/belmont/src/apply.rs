@@ -5,10 +5,14 @@
 //! opens the declaration, with the cluster's flake locked, this belmont its belmont and the
 //! inputs `--update` names locked again; evaluates the system of every host of the cluster to its
 //! derivation and adds the derivation's closure to a store in memory, and on a Mac the system of
-//! the darwin host the Mac is ([`bootstrap::here`]); unless a dry run, brings up each guest of the
-//! Mac whose disk is absent ([`bootstrap::guests`]); and prints the plan, one line per host against
-//! the newest `Declaration` the log holds, and the Mac's against the system it runs. Then it makes
-//! the Mac its host ([`darwin::switch`]), serves the closures, appends a
+//! the darwin host the Mac is ([`bootstrap::here`]); and prints the plan, one line per host
+//! against the newest `Declaration` the log holds, each guest of the Mac whose disk is absent as
+//! new ([`bootstrap::absent`]), and the Mac's against the system it runs. A dry run ends there.
+//! Then it asks each question, whether the Mac is the one darwin host its name does not name and
+//! what the provider changes adopt, delete and settle, and a declined one ends the run with
+//! nothing changed. Then it makes the Mac its host ([`darwin::switch`]), brings up each absent
+//! guest ([`bootstrap::guests`]), and reads the log again when it did not answer the plan, as on a
+//! first run, whose log lives in a guest yet to exist. Then it serves the closures, appends a
 //! `Declaration` conditional on the one the plan read, waits until an object host holds every
 //! closure the record names, and follows the `deploy`, `status` and `diagnostic` topics, printing
 //! each change of a host's [`Progress`] until every host it waits for runs its system or has
@@ -133,23 +137,25 @@ pub(crate) async fn run(settings: &Settings, options: Options) -> Result<ExitCod
              makes it one"
         );
     }
-    if let (Some(Here::Only(host)), false) = (here, dry_run) {
-        confirm(host.name())?;
-    }
-    if let (Some((host, derivation)), false) = (&mac, dry_run) {
-        bootstrap::guests(&cluster, &composition, &root, host, derivation, &mut daemon).await?;
-    }
+    let absent = match &mac {
+        Some((host, _)) => bootstrap::absent(declaration, host),
+        None => Vec::new(),
+    };
 
     let (log, log_host) = cluster.log();
     let log_host = format!("the log's host `{log_host}`");
-    let declarations = log.fold(Declaration::newest);
-    let statuses = log.fold(Statuses::insert);
-    let provisions = log.fold(Provisions::insert);
-    let folded =
-        async { Ok::<_, log::Error>((declarations.await?, statuses.await?, provisions.await?)) };
-    let declarations = answer(&log_host, folded)
-        .await
-        .and_then(|folded| folded.map_err(anyhow::Error::from));
+    let read = async || {
+        let declarations = log.fold(Declaration::newest);
+        let statuses = log.fold(Statuses::insert);
+        let provisions = log.fold(Provisions::insert);
+        let folded = async {
+            Ok::<_, log::Error>((declarations.await?, statuses.await?, provisions.await?))
+        };
+        answer(&log_host, folded)
+            .await
+            .and_then(|folded| folded.map_err(anyhow::Error::from))
+    };
+    let declarations = read().await;
     let newest = match &declarations {
         Ok((declarations, ..)) => declarations.borrow().clone(),
         Err(_) => None,
@@ -169,7 +175,7 @@ pub(crate) async fn run(settings: &Settings, options: Options) -> Result<ExitCod
             if !providers.is_empty() {
                 eprintln!(
                     "the providers are not planned: the plan reads what the cluster owns from \
-                     {log_host}"
+                     {log_host}; the next `belmont apply` plans them"
                 );
             }
             for (provider, account, why) in accounts.unopened() {
@@ -181,7 +187,13 @@ pub(crate) async fn run(settings: &Settings, options: Options) -> Result<ExitCod
     let plan = record.plan(newest.as_ref().map(|newest| &newest.payload));
     let mut planned: Vec<(&Name, Change, String)> = plan
         .iter()
-        .map(|(host, _, change, system)| (host, *change, system.to_string()))
+        .map(|(host, _, change, system)| {
+            if absent.iter().any(|guest| guest.name() == host) {
+                (host, Change::New, format!("{system} (a guest this Mac creates)"))
+            } else {
+                (host, *change, system.to_string())
+            }
+        })
         .collect();
     if let Some((host, derivation)) = &mac {
         let system = System::from(derivation);
@@ -247,26 +259,39 @@ pub(crate) async fn run(settings: &Settings, options: Options) -> Result<ExitCod
         );
     }
     if dry_run {
-        eprintln!("dry run: nothing appended");
+        eprintln!("dry run: nothing changed");
         return Ok(ExitCode::SUCCESS);
     }
-    let mut failed = false;
-    if let Some((host, derivation)) = &mac {
-        let switched = darwin::switch(declaration, host, &root, derivation, &mut daemon).await;
-        let (progress, detail) = match switched {
-            Ok(system) => (Progress::Running, system.to_string()),
-            Err(error) => {
-                failed = true;
-                let failure = Failure::Switch(format!("{error:#}"));
-                (Progress::Failed(failure), System::from(derivation).to_string())
-            }
-        };
-        println!("{}", line(&columns, host.name(), progress, detail));
+
+    if let Some(Here::Only(host)) = here {
+        confirm(host.name())?;
     }
-    let (declarations, statuses, provisions) = declarations.context("nothing was appended")?;
     adopt(&resources)?;
     let agreed = agreed(&resources, &delete)?;
     let settle = settle(&resources)?;
+
+    if let Some((host, derivation)) = &mac {
+        match darwin::switch(declaration, host, &root, derivation, &mut daemon).await {
+            Ok(system) => println!("{}", line(&columns, host.name(), Progress::Running, system)),
+            Err(error) => {
+                let failure = Progress::Failed(Failure::Switch(format!("{error:#}")));
+                let system = System::from(derivation);
+                println!("{}", line(&columns, host.name(), failure, system));
+                eprintln!("nothing was appended");
+                return Ok(ExitCode::FAILURE);
+            }
+        }
+        bootstrap::guests(&cluster, &composition, &root, host, &absent, &mut daemon).await?;
+    }
+    let (declarations, statuses, provisions) = match declarations {
+        Ok(folded) => folded,
+        Err(_) => {
+            let folded = read().await.context("nothing was appended")?;
+            warn_skipped(&log, &log_host).await?;
+            folded
+        }
+    };
+    let mut failed = false;
     let images = images(&resources, &cluster, &composition, &root, &mut daemon).await?;
     let hosts = declaration.topology().hosts();
     let waiting: Vec<_> = plan
