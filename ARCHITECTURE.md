@@ -36,10 +36,9 @@ The infra directory holds one or more clusters, each `clusters/<name>/cluster.to
 
 ```toml
 [cluster]
-nixpkgs       = "github:NixOS/nixpkgs/nixos-unstable"
-nix-darwin    = "github:nix-darwin/nix-darwin"
-belmont       = "github:012-dev/belmont"
-state-version = "26.11"
+nixpkgs    = "github:NixOS/nixpkgs/nixos-unstable"
+nix-darwin = "github:nix-darwin/nix-darwin"
+belmont    = "github:012-dev/belmont"
 
 [roles]
 log     = "dev"
@@ -66,8 +65,13 @@ users      = ["dyl"]
   lists. Each `.nix` file is `{ inputs?; nixos?; darwin?; }`. A `home/` directory holds files
   placed in each user's home; a `.secret` file is sealed.
 - Roles name NixOS hosts: `log` one host, `object` a set, `builder` an ordered list.
-- `cluster.lock`, beside it, pins the cluster's id, the log's host and the relay. The first lock
-  writes it; a declaration that moves the log or the relay is refused.
+- `cluster.lock`, beside it, pins the cluster's id, the log's host and the relay, and records
+  each host's `system.stateVersion`. The first lock writes it; a declaration that moves the log
+  or the relay is refused. `build`, once nix has locked the flake, evaluates the newest state
+  version of each class a host new to `cluster.lock` is of (nixpkgs' `lib.trivial.release`,
+  nix-darwin's `system.maxStateVersion`) and hands it to `Declaration::record`, which writes it;
+  a recorded host keeps its value across pin updates, and a host the declaration drops leaves
+  the file. compose sets `system.stateVersion` from it on both classes.
 - `lock` is the one reader of a declaration: it parses `cluster.toml`, walks the tree, and seals
   each secret again for the hosts that read it, and spawns no process. `build` derives the
   cluster's `flake.nix` (the inputs `[cluster]` and the fragments state), has nix lock it, and

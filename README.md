@@ -49,7 +49,8 @@ question or `--dry-run` has changed nothing:
   and says so. With a `cluster.lock` and no seed it refuses: the cluster is under another
   seed.
 - **The plan.** It writes `flake.nix` and `flake.lock` beside `cluster.toml`, the cluster's
-  inputs as nix locks them, and `cluster.lock`: the cluster's id, the log's host and the relay.
+  inputs as nix locks them, and `cluster.lock`: the cluster's id, the log's host, the relay, and
+  each host's state version.
   A Mac is the darwin host its host name names. The plan holds a line for each host, dev as
   `new`, a guest this Mac creates, and the Mac's own line; dev holds the log and does not exist
   yet, so the plan says the log did not answer, and the providers wait for the next `apply`.
@@ -137,10 +138,9 @@ every host that changes runs its system
 ```toml
 # clusters/home/cluster.toml
 [cluster]
-nixpkgs       = "github:NixOS/nixpkgs/nixos-unstable"
-nix-darwin    = "github:nix-darwin/nix-darwin"
-belmont       = "github:012-dev/belmont"
-state-version = "26.11"
+nixpkgs    = "github:NixOS/nixpkgs/nixos-unstable"
+nix-darwin = "github:nix-darwin/nix-darwin"
+belmont    = "github:012-dev/belmont"
 
 [roles]
 log     = "dev"
@@ -194,7 +194,11 @@ users/<name>/          a user, on each host that carries them
 `nix-darwin`, `belmont` and each input a module the hosts import states, each following the
 cluster's inputs of the same names that it declares, and nix locks it into `flake.lock`; `belmont apply --update`
 is `nix flake update`, and its `belmont` is always the belmont that runs. `cluster.lock` holds the
-cluster's id, the log's host and the relay, and the log stays on the host the first one names.
+cluster's id, the log's host and the relay, and the log stays on the host the first one names. It
+also records each host's `system.stateVersion` the first time the host is built: the release of
+the pinned nixpkgs for a NixOS host, nix-darwin's newest state version for a Mac. The value stays
+when the pins update; a host removed and declared again is recorded anew. A module that also sets
+`system.stateVersion` conflicts with it.
 
 Hosts and `belmont` find each other through iroh's relays, n0's by default, and then connect
 directly. A cluster that runs its own relay names it with `relay = "https://relay.example.org"`
