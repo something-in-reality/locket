@@ -24,7 +24,7 @@ let
   socket = user: "${directory user}/shpool.socket";
 in
 {
-  config = lib.mkIf cfg.enable {
+  config = {
     environment.etc."shpool/config.toml".source = toml.generate "shpool.toml" {
       # The terminal shows the shell as it draws itself.
       prompt_prefix = "";
