@@ -1,8 +1,8 @@
 //! `google`: Compute Engine's instances, static addresses and firewall rules, and the image an
 //! instance boots, staged through a Cloud Storage bucket.
 //!
-//! An account is `providers/google/<account>.toml`, which names the project, and its token is a
-//! service account's key as JSON. Compute Engine is called through `google-cloud-compute-v1` and
+//! An account is `providers/google/<account>/`, whose `default.toml` names the project. The
+//! provider's token, `providers/google/token.secret`, is a service account's key as JSON. Compute Engine is called through `google-cloud-compute-v1` and
 //! Cloud Storage through `google-cloud-storage`, both authenticated by `google-cloud-auth`; TLS
 //! is rustls on ring.
 //!
@@ -144,7 +144,7 @@ pub struct Instance {
     pub(crate) hostname: Option<String>,
 }
 
-/// `providers/google/<account>.toml`.
+/// `providers/google/<account>/default.toml`.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Account {

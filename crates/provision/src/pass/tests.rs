@@ -46,17 +46,17 @@ fn declaration(zone: Option<&str>) -> Declaration {
         Source {
             provider: "google",
             account: "012",
-            text: "project = \"belmont-012\"",
-            token: None,
+            default: "project = \"belmont-012\"",
+            files: BTreeMap::new(),
         },
         Source {
             provider: "cloudflare",
-            account: "012",
-            text: "[zones.\"012.dev\"]",
-            token: None,
+            account: "012.dev",
+            default: "",
+            files: BTreeMap::new(),
         },
     ];
-    Declaration::new(&name("012"), id, sources, instances).expect("the declaration")
+    Declaration::new(&name("012"), id, sources, [], instances).expect("the declaration")
 }
 
 /// The accounts of `declaration`, against the APIs `server` serves.
@@ -90,9 +90,12 @@ fn accounts_with(
     );
     let accounts = Accounts {
         clients: BTreeMap::from([
-            ((Provider::Google, name("012")), Ok(Client::Google(google))),
             (
-                (Provider::Cloudflare, name("012")),
+                (Provider::Google, String::from("012")),
+                Ok(Client::Google(google)),
+            ),
+            (
+                (Provider::Cloudflare, String::from("012.dev")),
                 Ok(Client::Cloudflare(cloudflare)),
             ),
         ]),
@@ -370,7 +373,7 @@ fn owned() -> (Provisions, Held) {
                 .iter()
                 .map(|listed| (Provider::Cloudflare, listed)),
         );
-    for (index, (_, listed)) in all.enumerate() {
+    for (index, (provider, listed)) in all.enumerate() {
         provisions.insert(log::Record {
             offset: Offset::from(index as u64 + 1),
             time: "2026-11-19T03:09:12Z".parse().expect("a time"),
@@ -379,7 +382,10 @@ fn owned() -> (Provisions, Held) {
                 .expect("an id"),
             payload: Provision {
                 resource: Resource {
-                    account: name("012"),
+                    account: match provider {
+                        Provider::Cloudflare => String::from("012.dev"),
+                        _ => String::from("012"),
+                    },
                     kind: declared(&listed.kind),
                 },
                 action: Action::Create,
@@ -388,8 +394,11 @@ fn owned() -> (Provisions, Held) {
         });
     }
     let held = Held::from([
-        ((Provider::Google, name("012")), Ok(google)),
-        ((Provider::Cloudflare, name("012")), Ok(cloudflare)),
+        ((Provider::Google, String::from("012")), Ok(google)),
+        (
+            (Provider::Cloudflare, String::from("012.dev")),
+            Ok(cloudflare),
+        ),
     ]);
     (provisions, held)
 }
@@ -472,8 +481,11 @@ async fn a_new_host_is_created_in_order_with_a_record_around_each_call() {
         .await;
 
     let held = Held::from([
-        ((Provider::Google, name("012")), Ok(Vec::new())),
-        ((Provider::Cloudflare, name("012")), Ok(Vec::new())),
+        ((Provider::Google, String::from("012")), Ok(Vec::new())),
+        (
+            (Provider::Cloudflare, String::from("012.dev")),
+            Ok(Vec::new()),
+        ),
     ]);
     let accounts = accounts(&declaration, &server);
     let (passed, recorded) =
@@ -489,8 +501,8 @@ async fn a_new_host_is_created_in_order_with_a_record_around_each_call() {
             "google/012/instance/belmont-012-cloud create 12",
             "google/012/firewall/belmont-012-cloud create",
             "google/012/firewall/belmont-012-cloud create 13",
-            "cloudflare/012/dns_record/012.dev/A/cloud.012.dev create",
-            "cloudflare/012/dns_record/012.dev/A/cloud.012.dev create 14",
+            "cloudflare/012.dev/dns_record/012.dev/A/cloud.012.dev create",
+            "cloudflare/012.dev/dns_record/012.dev/A/cloud.012.dev create 14",
         ]
     );
     let owned: Vec<State> = recorded
@@ -517,7 +529,7 @@ async fn a_new_host_is_created_in_order_with_a_record_around_each_call() {
             "google/012/address/us-west1/belmont-012-cloud created 203.0.113.7",
             "google/012/instance/belmont-012-cloud created 12",
             "google/012/firewall/belmont-012-cloud created 13",
-            "cloudflare/012/dns_record/012.dev/A/cloud.012.dev created content: 203.0.113.7",
+            "cloudflare/012.dev/dns_record/012.dev/A/cloud.012.dev created content: 203.0.113.7",
         ]
     );
     recorded.names_no_token();
@@ -592,7 +604,7 @@ async fn a_refused_change_stops_the_pass_at_its_step() {
         ]
     );
     let firewall = Resource {
-        account: name("012"),
+        account: String::from("012"),
         kind: Kind::Google(google::Kind::Firewall {
             name: "belmont-012-cloud".into(),
         }),
@@ -647,8 +659,8 @@ async fn a_removal_deletes_the_address_last_or_orphans_everything() {
         [
             "google/012/instance/belmont-012-cloud delete",
             "google/012/instance/belmont-012-cloud delete 12",
-            "cloudflare/012/dns_record/012.dev/A/cloud.012.dev delete",
-            "cloudflare/012/dns_record/012.dev/A/cloud.012.dev delete 14",
+            "cloudflare/012.dev/dns_record/012.dev/A/cloud.012.dev delete",
+            "cloudflare/012.dev/dns_record/012.dev/A/cloud.012.dev delete 14",
             "google/012/firewall/belmont-012-cloud delete",
             "google/012/firewall/belmont-012-cloud delete 13",
             "google/012/address/us-west1/belmont-012-cloud delete",
@@ -847,7 +859,7 @@ async fn a_read_lists_each_kind_and_deletes_leftover_staging() {
     assert!(stub.calls().contains(&String::from(
         "delete projects/_/buckets/belmont-00112233445566778899aabbccddeeff"
     )));
-    let google = held[&(Provider::Google, name("012"))]
+    let google = held[&(Provider::Google, String::from("012"))]
         .as_ref()
         .expect("read");
     assert_eq!(google.len(), 3);
@@ -855,7 +867,7 @@ async fn a_read_lists_each_kind_and_deletes_leftover_staging() {
     assert_eq!(google[0].fields["boot-disk-size"], "30");
     assert!(google[0].marked && google[1].marked && !google[2].marked);
     assert_eq!(google[2].fields["ingress"], "another policy");
-    let records = held[&(Provider::Cloudflare, name("012"))]
+    let records = held[&(Provider::Cloudflare, String::from("012.dev"))]
         .as_ref()
         .expect("read");
     assert!(
@@ -875,7 +887,7 @@ async fn a_read_lists_each_kind_and_deletes_leftover_staging() {
         unmanaged,
         [
             "google/012/firewall/default-allow-ssh",
-            "cloudflare/012/dns_record/012.dev/A/www.012.dev 198.51.100.1",
+            "cloudflare/012.dev/dns_record/012.dev/A/www.012.dev 198.51.100.1",
         ]
     );
     assert!(
@@ -913,8 +925,11 @@ async fn a_failed_wait_leaves_the_create_pending() {
         .mount(&server)
         .await;
     let held = Held::from([
-        ((Provider::Google, name("012")), Ok(Vec::new())),
-        ((Provider::Cloudflare, name("012")), Ok(Vec::new())),
+        ((Provider::Google, String::from("012")), Ok(Vec::new())),
+        (
+            (Provider::Cloudflare, String::from("012.dev")),
+            Ok(Vec::new()),
+        ),
     ]);
     let accounts = accounts(&declaration, &server);
     let (passed, recorded) =
@@ -929,7 +944,7 @@ async fn a_failed_wait_leaves_the_create_pending() {
         ]
     );
     let address = Resource {
-        account: name("012"),
+        account: String::from("012"),
         kind: Kind::Google(google::Kind::Address {
             region: "us-west1".into(),
             name: "belmont-012-cloud".into(),
@@ -945,7 +960,7 @@ async fn a_failed_wait_leaves_the_create_pending() {
 fn owned_with(field: &'static str, value: &str) -> (Provisions, Held) {
     let (provisions, mut held) = owned();
     let google = held
-        .get_mut(&(Provider::Google, name("012")))
+        .get_mut(&(Provider::Google, String::from("012")))
         .expect("google")
         .as_mut()
         .expect("read");
@@ -1056,14 +1071,17 @@ async fn a_record_the_listing_lacks_is_recorded_gone_before_its_address() {
             .await;
     }
     let (provisions, mut held) = owned();
-    held.insert((Provider::Cloudflare, name("012")), Ok(Vec::new()));
+    held.insert(
+        (Provider::Cloudflare, String::from("012.dev")),
+        Ok(Vec::new()),
+    );
     let accounts = accounts(&declaration, &server);
     let (passed, recorded) = pass(&accounts, &declaration, &provisions, &held, true).await;
     assert_eq!(passed.stopped, None);
     let lines = recorded.lines();
     let record = lines
         .iter()
-        .position(|line| line == "cloudflare/012/dns_record/012.dev/A/cloud.012.dev delete 14")
+        .position(|line| line == "cloudflare/012.dev/dns_record/012.dev/A/cloud.012.dev delete 14")
         .expect("the record's deletion");
     let address = lines
         .iter()
@@ -1090,11 +1108,11 @@ async fn an_address_is_kept_while_an_undeletable_record_may_point_at_it() {
     let google_only = [Source {
         provider: "google",
         account: "012",
-        text: "project = \"belmont-012\"",
-        token: None,
+        default: "project = \"belmont-012\"",
+        files: BTreeMap::new(),
     }];
     let declaration =
-        Declaration::new(&name("012"), id, google_only, BTreeMap::new()).expect("declared");
+        Declaration::new(&name("012"), id, google_only, [], BTreeMap::new()).expect("declared");
     for url in [
         format!("{PROJECT}/zones/us-west1-b/instances/belmont-012-cloud"),
         format!("{PROJECT}/global/firewalls/belmont-012-cloud"),
@@ -1114,7 +1132,7 @@ async fn an_address_is_kept_while_an_undeletable_record_may_point_at_it() {
         .mount(&server)
         .await;
     let (provisions, mut held) = owned();
-    held.remove(&(Provider::Cloudflare, name("012")));
+    held.remove(&(Provider::Cloudflare, String::from("012.dev")));
     let declared = declaration
         .declared(&provisions, &held, &BTreeSet::new())
         .expect("declared");
@@ -1132,7 +1150,7 @@ async fn an_address_is_kept_while_an_undeletable_record_may_point_at_it() {
     assert!(
         address
             .detail()
-            .starts_with("kept: cloudflare/012/dns_record"),
+            .starts_with("kept: cloudflare/012.dev/dns_record"),
         "{}",
         address.detail()
     );

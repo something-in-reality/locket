@@ -937,9 +937,10 @@ fn each_condition_alone_boots_the_host_its_own_image() {
 }
 
 /// The fixture's cluster with a host `cloud` on a Compute Engine instance named `cloud.012.dev`,
-/// and the two accounts it needs, the Google account's token sealed under the known-answer root.
+/// and the two accounts it needs, the Google project `dev` and the Cloudflare zone `012.dev`,
+/// with Google's token sealed under the known-answer root.
 fn with_providers(dir: &Path) {
-    let cluster = dir.join("clusters/dev");
+    let providers = dir.join("clusters/dev/providers");
     rewrite(dir, "clusters/dev/cluster.toml", |text| {
         format!(
             "{text}\n[hosts.cloud]\nsystem = \"x86_64-linux\"\n\n\
@@ -947,15 +948,15 @@ fn with_providers(dir: &Path) {
              zone = \"us-west1-b\"\nboot-disk-size = 30\nhostname = \"cloud.012.dev\"\n"
         )
     });
-    for (provider, text) in [
-        ("google", "project = \"belmont-012\"\n"),
-        ("cloudflare", "[zones.\"012.dev\"]\n"),
+    for (account, text) in [
+        ("google/dev", "project = \"belmont-012\"\n"),
+        ("cloudflare/012.dev", ""),
     ] {
-        let path = cluster.join("providers").join(provider);
-        fs::create_dir_all(&path).expect("the provider's directory");
-        fs::write(path.join("dev.toml"), text).expect("the account");
+        let path = providers.join(account);
+        fs::create_dir_all(&path).expect("the account's directory");
+        fs::write(path.join("default.toml"), text).expect("the account's settings");
     }
-    let token: Secret = "clusters/dev/providers/google/dev.secret"
+    let token: Secret = "clusters/dev/providers/google/token.secret"
         .parse()
         .expect("a token's path");
     token
@@ -963,9 +964,10 @@ fn with_providers(dir: &Path) {
         .expect("the sealed token");
 }
 
-// A cluster's accounts are read from its `providers/` directory with each token sealed, and a
-// host's instance derives its resources; an instance on a darwin host, a file of another name and
-// a token without its account are refused.
+// A cluster's accounts are read from its `providers/` tree beside each provider's sealed token,
+// and a host's instance derives its resources; an instance on a darwin host, a file under a
+// provider other than its token, an account without `default.toml`, and a file of an account
+// other than TOML are refused.
 #[test]
 fn providers_are_read_from_the_clusters_directory() {
     let dir = fixture_copy();
@@ -974,9 +976,12 @@ fn providers_are_read_from_the_clusters_directory() {
     let providers = declaration.providers();
     assert!(!providers.is_empty());
     let held = provision::Held::from([
-        ((provision::Provider::Google, name("dev")), Ok(Vec::new())),
         (
-            (provision::Provider::Cloudflare, name("dev")),
+            (provision::Provider::Google, String::from("dev")),
+            Ok(Vec::new()),
+        ),
+        (
+            (provision::Provider::Cloudflare, String::from("012.dev")),
             Ok(Vec::new()),
         ),
     ]);
@@ -990,7 +995,7 @@ fn providers_are_read_from_the_clusters_directory() {
             "google/dev/address/us-west1/belmont-dev-cloud",
             "google/dev/instance/belmont-dev-cloud",
             "google/dev/firewall/belmont-dev-cloud",
-            "cloudflare/dev/dns_record/012.dev/A/cloud.012.dev",
+            "cloudflare/012.dev/dns_record/012.dev/A/cloud.012.dev",
         ]
     );
 
@@ -1009,15 +1014,27 @@ fn providers_are_read_from_the_clusters_directory() {
         chain(&darwin)
     );
     for (case, file) in [
-        ("a file of another name", "notes.txt"),
-        ("a token without its account", "other.secret"),
+        ("a file under a provider", "google/notes.txt"),
+        ("a token of an account", "google/dev.secret"),
+        ("a token inside an account", "google/dev/token.secret"),
+        (
+            "a file of an account other than TOML",
+            "google/dev/notes.txt",
+        ),
+        (
+            "an account without default.toml",
+            "github/012-dev/website.toml",
+        ),
     ] {
         let refusal = refused(case, |dir| {
             with_providers(dir);
-            fs::write(dir.join("clusters/dev/providers/google").join(file), b"").expect("the file");
+            let path = dir.join("clusters/dev/providers").join(file);
+            fs::create_dir_all(path.parent().expect("a parent")).expect("the directory");
+            fs::write(path, b"").expect("the file");
         });
         assert!(
-            chain(&refusal).contains("<provider>/<account>.toml and <account>.secret"),
+            chain(&refusal)
+                .contains("<provider>/token.secret and <provider>/<account>/default.toml"),
             "{case}: {}",
             chain(&refusal)
         );

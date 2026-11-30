@@ -1,30 +1,33 @@
-//! `github`: the organizations, memberships, repositories and deploy keys of the owners an
-//! account declares.
+//! `github`: the organizations, memberships, repositories and deploy keys of an owner.
 //!
-//! An account is `providers/github/<account>.toml`, which names the owners its token reaches,
-//! and its token is a personal access token of the user it names. GitHub says whether an owner is
-//! that user or an organization. A field the declaration leaves out is GitHub's.
+//! An account is an owner, a user or an organization, `providers/github/<login>/`. Its
+//! `default.toml` holds the organization's settings, its members and the settings every
+//! repository of the owner shares; each other `<name>.toml` is the repository `<name>`, its own
+//! settings over the shared ones, and its deploy keys. The provider's token,
+//! `providers/github/token.secret`, is a personal access token that reaches every owner; GitHub
+//! says whether an owner is the token's user or an organization. A field the declaration leaves
+//! out is GitHub's.
 //!
 //! ```toml
-//! [owners.012-dev.organization]
+//! # providers/github/012-dev/default.toml
+//! [organization]
 //! blog = "012.dev"
 //!
-//! [owners.012-dev.members.something-in-reality]
+//! [members.something-in-reality]
 //! role = "admin"
 //!
-//! [owners.012-dev.repository]
+//! [repository]
 //! visibility = "private"
 //!
-//! [owners.012-dev.repositories.website]
+//! # providers/github/012-dev/website.toml
 //! description = "012.dev"
 //!
-//! [owners.012-dev.repositories.website.deploy-keys."deploy"]
+//! [deploy-keys."deploy"]
 //! key       = "ssh-ed25519 AAAA..."
 //! read_only = true
 //! ```
 //!
-//! `[repository]` holds the settings every repository of the owner shares, under each
-//! repository's own. GitHub holds no free field for the cluster's id on any of these kinds.
+//! GitHub holds no free field for the cluster's id on any of these kinds.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -181,15 +184,14 @@ pub(crate) fn replaces(kind: &Kind, field: &str) -> bool {
     matches!(kind, Kind::DeployKey { .. }) && matches!(field, "key" | "read_only")
 }
 
-/// `providers/github/<account>.toml`.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields)]
+/// An owner: the organization, members and repositories its directory declares.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Account {
-    /// The owners, by login.
+    /// The owner, by login.
     pub(crate) owners: BTreeMap<String, Owner>,
 }
 
-/// `[owners.<login>]`: a user or an organization.
+/// `<login>/default.toml`: a user or an organization, with the repositories of its other files.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Owner {
@@ -202,7 +204,7 @@ pub(crate) struct Owner {
     #[serde(default)]
     repository: Repository,
     /// The repositories, by name.
-    #[serde(default)]
+    #[serde(skip)]
     repositories: BTreeMap<String, RepositoryTable>,
 }
 
@@ -242,7 +244,7 @@ pub(crate) enum Role {
     Admin,
 }
 
-/// `[owners.<login>.members.<user>]`: a membership.
+/// `[members.<user>]`: a membership.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Member {
@@ -298,7 +300,7 @@ impl Repository {
     }
 }
 
-/// `[owners.<login>.repositories.<name>]`: a repository's settings beside its deploy keys.
+/// `<login>/<name>.toml`: a repository's settings beside its deploy keys.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(try_from = "RepositoryFile")]
 pub(crate) struct RepositoryTable {
@@ -308,7 +310,7 @@ pub(crate) struct RepositoryTable {
     deploy_keys: BTreeMap<String, DeployKey>,
 }
 
-/// A repository table as written: its deploy keys, and the remaining keys, its settings.
+/// A repository's file as written: its deploy keys, and the remaining keys, its settings.
 #[derive(Deserialize)]
 #[serde(rename_all = "kebab-case")]
 struct RepositoryFile {
@@ -329,7 +331,7 @@ impl TryFrom<RepositoryFile> for RepositoryTable {
     }
 }
 
-/// `[...deploy-keys."<title>"]`: a deploy key, in GitHub's fields.
+/// `[deploy-keys."<title>"]`: a deploy key, in GitHub's fields.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct DeployKey {
@@ -357,6 +359,18 @@ fn pick(object: &Json, names: &[&str]) -> Fields<Json> {
 }
 
 impl Account {
+    /// Returns the owner `login` declared by `owner`, holding `repositories`, each by name.
+    pub(crate) fn new(
+        login: &str,
+        mut owner: Owner,
+        repositories: impl IntoIterator<Item = (String, RepositoryTable)>,
+    ) -> Account {
+        owner.repositories.extend(repositories);
+        Account {
+            owners: BTreeMap::from([(login.to_owned(), owner)]),
+        }
+    }
+
     /// Returns the resources the account declares, each with its declared fields.
     pub(crate) fn resources(&self) -> Vec<(Kind, Fields<Json>)> {
         let mut resources = Vec::new();
@@ -486,7 +500,7 @@ enum Verb {
     Delete,
 }
 
-/// One account's client: octocrab, authenticated as the account's token, and its owners.
+/// One account's client: octocrab, authenticated as the provider's token, and its owner.
 #[derive(Clone)]
 pub(crate) struct Client {
     crab: Octocrab,
@@ -1135,7 +1149,7 @@ mod tests {
     use wiremock::matchers::{any, body_json, header, method, path, query_param};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
-    use super::{Account, Client, Edit, Kind, key_tokens};
+    use super::{Account, Client, Edit, Kind, Owner, RepositoryTable, key_tokens};
     use crate::api::Api;
     use crate::http::Failure;
     use crate::plan::{Fields, Listed};
@@ -1143,15 +1157,24 @@ mod tests {
 
     const TOKEN: &str = "ghp_token_that_names_nobody";
 
-    /// The account declared by `text`.
-    fn account(text: &str) -> Account {
-        toml::from_str(text).expect("an account")
+    /// The owner `login` declared by its `default.toml`, `default`, and its repositories'
+    /// files, each by name.
+    fn account(login: &str, default: &str, repositories: &[(&str, &str)]) -> Account {
+        let repositories = repositories.iter().map(|(name, text)| {
+            let repository = toml::from_str(text).expect("a repository");
+            ((*name).to_owned(), repository)
+        });
+        Account::new(
+            login,
+            toml::from_str(default).expect("an owner"),
+            repositories,
+        )
     }
 
-    /// The client of `text`'s account against `server`.
-    fn client(text: &str, server: &MockServer) -> Client {
+    /// The client of `account` against `server`.
+    fn client(account: &Account, server: &MockServer) -> Client {
         let api = format!("{}/github/", server.uri());
-        Client::at(&account(text), SecretString::from(TOKEN), &api)
+        Client::at(account, SecretString::from(TOKEN), &api)
     }
 
     /// The fields `value` states.
@@ -1275,7 +1298,7 @@ mod tests {
             .expect(1)
             .mount(&server)
             .await;
-        let github = client("[owners.someone]", &server);
+        let github = client(&account("someone", "", &[]), &server);
         let id = github
             .update(
                 &repository("someone", "notes"),
@@ -1293,7 +1316,7 @@ mod tests {
         serve(&server, "GET", "repos/o/a", refused(404, "Not Found")).await;
         serve(&server, "GET", "repos/o/b", refused(502, "Bad Gateway")).await;
         serve(&server, "GET", "repos/o/c", refused(429, "slow down")).await;
-        let github = client("[owners.o]", &server);
+        let github = client(&account("o", "", &[]), &server);
         let fields = given(json!({ "has_wiki": true }));
         let outcome = |name: &'static str| {
             let github = github.clone();
@@ -1327,7 +1350,7 @@ mod tests {
         )
         .await;
         serve_rest(&server, ok(json!({ "id": 22, "name": "x" }))).await;
-        let github = client("[owners.012-dev]", &server);
+        let github = client(&account("012-dev", "", &[]), &server);
         let fields = given(json!({
             "description": "d",
             "topics": ["a", "b"],
@@ -1380,7 +1403,7 @@ mod tests {
         )
         .await;
         serve_rest(&server, ok(json!({ "id": 31 }))).await;
-        let github = client("[owners.someone]", &server);
+        let github = client(&account("someone", "", &[]), &server);
         let id = github
             .create(&repository("someone", "notes"), &Fields::new())
             .await;
@@ -1478,7 +1501,7 @@ mod tests {
             .mount(&server)
             .await;
         serve(&server, "PATCH", "repos/o/r", ok(json!({ "id": 1 }))).await;
-        let github = client("[owners.o]", &server);
+        let github = client(&account("o", "", &[]), &server);
         let fields = given(json!({ "visibility": "private", "allow_forking": true }));
         let id = github.update(&repository("o", "r"), "1", &fields).await;
         assert_eq!(id, Ok(String::from("1")));
@@ -1511,7 +1534,7 @@ mod tests {
             .mount(&server)
             .await;
         serve_rest(&server, ok(json!({ "id": 1, "archived": false }))).await;
-        let github = client("[owners.o]", &server);
+        let github = client(&account("o", "", &[]), &server);
         let fields = given(json!({ "visibility": "public" }));
         let id = github.update(&repository("o", "r"), "1", &fields).await;
         assert_eq!(id, Ok(String::from("1")));
@@ -1535,7 +1558,7 @@ mod tests {
         )
         .await;
         serve_rest(&server, ok(json!({ "archived": false }))).await;
-        let github = client("[owners.o]", &server);
+        let github = client(&account("o", "", &[]), &server);
         let fields = given(json!({ "visibility": "public" }));
         let outcome = github.update(&repository("o", "r"), "1", &fields).await;
         assert_eq!(
@@ -1556,7 +1579,7 @@ mod tests {
             ok(json!({ "archived": true })),
         )
         .await;
-        let github = client("[owners.o]", &archived);
+        let github = client(&account("o", "", &[]), &archived);
         let fields = given(json!({ "description": "d", "visibility": "private" }));
         let id = github.update(&repository("o", "r"), "1", &fields).await;
         assert_eq!(id, Ok(String::from("1")));
@@ -1567,7 +1590,7 @@ mod tests {
 
         let archiving = MockServer::start().await;
         serve_rest(&archiving, ok(json!({ "id": 1 }))).await;
-        let github = client("[owners.o]", &archiving);
+        let github = client(&account("o", "", &[]), &archiving);
         let fields = given(json!({ "archived": true, "description": "d", "topics": ["t"] }));
         github
             .update(&repository("o", "r"), "1", &fields)
@@ -1590,7 +1613,7 @@ mod tests {
 
         let unarchiving = MockServer::start().await;
         serve_rest(&unarchiving, ok(json!({ "id": 1 }))).await;
-        let github = client("[owners.o]", &unarchiving);
+        let github = client(&account("o", "", &[]), &unarchiving);
         let fields = given(json!({ "archived": false, "description": "d" }));
         github
             .update(&repository("o", "r"), "1", &fields)
@@ -1615,7 +1638,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn no_repository_or_organization_is_deleted() {
         let server = MockServer::start().await;
-        let github = client("[owners.o]", &server);
+        let github = client(&account("o", "", &[]), &server);
         for kind in [
             repository("o", "r"),
             Kind::Organization { login: "o".into() },
@@ -1652,7 +1675,7 @@ mod tests {
             ResponseTemplate::new(201).set_body_json(json!({ "id": 42 })),
         )
         .await;
-        let github = client("[owners.o]", &server);
+        let github = client(&account("o", "", &[]), &server);
         let key = |repository: &str| Kind::DeployKey {
             owner: "o".into(),
             repository: repository.into(),
@@ -1722,14 +1745,12 @@ mod tests {
             ])),
         )
         .await;
-        let github = client(
-            r#"
-            [owners.someone.repositories.notes.deploy-keys.deploy]
+        let notes = r#"
+            [deploy-keys.deploy]
             key = "ssh-ed25519   AAAA   me@host and more"
             read_only = true
-            "#,
-            &server,
-        );
+        "#;
+        let github = client(&account("someone", "", &[("notes", notes)]), &server);
         let listed = github.read(&[]).await.expect("read");
         let keys: Vec<_> = held(&listed)
             .into_iter()
@@ -1756,7 +1777,7 @@ mod tests {
     async fn an_organizations_zero_values_are_sent_and_its_enterprise_flag_follows_the_plan() {
         let server = MockServer::start().await;
         serve_rest(&server, ok(json!({ "id": 7, "plan": { "name": "free" } }))).await;
-        let github = client("[owners.012-dev]", &server);
+        let github = client(&account("012-dev", "", &[]), &server);
         let organization = Kind::Organization {
             login: "012-dev".into(),
         };
@@ -1781,7 +1802,7 @@ mod tests {
 
         let off = MockServer::start().await;
         serve_rest(&off, ok(json!({ "id": 7, "plan": { "name": "free" } }))).await;
-        let github = client("[owners.012-dev]", &off);
+        let github = client(&account("012-dev", "", &[]), &off);
         let only = given(json!({ "members_can_create_internal_repositories": true }));
         github
             .update(&organization, "7", &only)
@@ -1798,7 +1819,7 @@ mod tests {
             ok(json!({ "id": 7, "plan": { "name": "enterprise" } })),
         )
         .await;
-        let github = client("[owners.012-dev]", &enterprise);
+        let github = client(&account("012-dev", "", &[]), &enterprise);
         github
             .update(&organization, "7", &only)
             .await
@@ -1837,11 +1858,8 @@ mod tests {
             json!([]),
         )
         .await;
-        let github = client(
-            "[owners.012-dev.organization]
-members_can_create_internal_repositories = true",
-            &server,
-        );
+        let default = "[organization]\nmembers_can_create_internal_repositories = true";
+        let github = client(&account("012-dev", default, &[]), &server);
         let listed = github.read(&[]).await.expect("read");
         assert_eq!(
             held(&listed),
@@ -1896,7 +1914,7 @@ members_can_create_internal_repositories = true",
             refused(403, "Must be an owner"),
         )
         .await;
-        let github = client("[owners.012-dev]", &server);
+        let github = client(&account("012-dev", "", &[]), &server);
         let fields = given(json!({ "role": "admin" }));
         for outcome in [
             github.create(&membership("someone"), &fields).await,
@@ -1956,17 +1974,15 @@ members_can_create_internal_repositories = true",
             refused(404, "Not Found"),
         )
         .await;
-        let github = client(
-            r#"
-            [owners.012-dev.members.Someone]
+        let default = r#"
+            [members.Someone]
             role = "member"
-            [owners.012-dev.members.Invited]
+            [members.Invited]
             role = "member"
-            [owners.012-dev.members.Absent]
+            [members.Absent]
             role = "member"
-            "#,
-            &server,
-        );
+        "#;
+        let github = client(&account("012-dev", default, &[]), &server);
         let listed = github.read(&[]).await.expect("read");
         let members: Vec<_> = held(&listed)
             .into_iter()
@@ -2014,7 +2030,7 @@ members_can_create_internal_repositories = true",
                 .insert_header("link", format!("<{next}>; rel=\"next\"").as_str()),
         )
         .await;
-        let github = client("[owners.o]", &server);
+        let github = client(&account("o", "", &[]), &server);
         let logins: Vec<String> = github
             .list("orgs/o/members")
             .await
@@ -2048,7 +2064,7 @@ members_can_create_internal_repositories = true",
             }])),
         )
         .await;
-        let github = client("[owners.someone.repositories.notes]", &server);
+        let github = client(&account("someone", "", &[("notes", "")]), &server);
         let listed = github.read(&[]).await.expect("read");
         assert_eq!(
             held(&listed),
@@ -2061,28 +2077,26 @@ members_can_create_internal_repositories = true",
 
     #[test]
     fn an_owner_declares_its_settings_members_repositories_and_keys() {
-        let account: Account = toml::from_str(
-            r#"
-            [owners.012-dev.organization]
+        let default = r#"
+            [organization]
             blog = "012.dev"
 
-            [owners.012-dev.members.someone]
+            [members.someone]
             role = "admin"
 
-            [owners.012-dev.repository]
+            [repository]
             visibility = "private"
             has_wiki = false
-
-            [owners.012-dev.repositories.website]
+        "#;
+        let website = r#"
             description = "012.dev"
             has_wiki = true
 
-            [owners.012-dev.repositories.website.deploy-keys."deploy"]
+            [deploy-keys."deploy"]
             key = "ssh-ed25519 AAAA"
             read_only = true
-            "#,
-        )
-        .expect("an account");
+        "#;
+        let account = account("012-dev", default, &[("website", website)]);
         let lines: Vec<String> = account
             .resources()
             .iter()
@@ -2104,14 +2118,19 @@ members_can_create_internal_repositories = true",
     #[test]
     fn a_field_github_does_not_take_is_refused() {
         for text in [
-            "[owners.a.repositories.notes]\nhas_discussions = false",
-            "[owners.a.repository]\nallow_merge_commit = true",
-            "[owners.a.organization]\nweb_commit_signoff_required = false",
-            "[owners.a.members.b]\nrole = \"owner\"",
-            "[owners.a.actions]\nenabled = true",
-            "[owners.a.repositories.notes.deploy-keys.k]\nkey = \"x\"\ncomment = \"y\"",
+            "[repository]\nallow_merge_commit = true",
+            "[organization]\nweb_commit_signoff_required = false",
+            "[members.b]\nrole = \"owner\"",
+            "[actions]\nenabled = true",
+            "[repositories.notes]\ndescription = \"x\"",
         ] {
-            assert!(toml::from_str::<Account>(text).is_err(), "{text}");
+            assert!(toml::from_str::<Owner>(text).is_err(), "{text}");
+        }
+        for text in [
+            "has_discussions = false",
+            "[deploy-keys.k]\nkey = \"x\"\ncomment = \"y\"",
+        ] {
+            assert!(toml::from_str::<RepositoryTable>(text).is_err(), "{text}");
         }
     }
 }

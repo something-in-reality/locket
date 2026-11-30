@@ -48,16 +48,17 @@ fn declaration(zone: &str) -> Declaration {
             Source {
                 provider: "google",
                 account: "012",
-                text: "project = \"belmont-012\"",
-                token: None,
+                default: "project = \"belmont-012\"",
+                files: BTreeMap::new(),
             },
             Source {
                 provider: "cloudflare",
-                account: "012",
-                text: "[zones.\"012.dev\"]",
-                token: None,
+                account: "012.dev",
+                default: "",
+                files: BTreeMap::new(),
             },
         ],
+        [],
         BTreeMap::from([(name("cloud"), instance)]),
     )
     .expect("the declaration")
@@ -65,7 +66,7 @@ fn declaration(zone: &str) -> Declaration {
 
 fn google(kind: google::Kind) -> Resource {
     Resource {
-        account: name("012"),
+        account: String::from("012"),
         kind: Kind::Google(kind),
     }
 }
@@ -91,7 +92,7 @@ fn firewall() -> Resource {
 
 fn record() -> Resource {
     Resource {
-        account: name("012"),
+        account: String::from("012.dev"),
         kind: Kind::Cloudflare(cloudflare::Kind::DnsRecord {
             zone: "012.dev".into(),
             r#type: "A".into(),
@@ -152,8 +153,11 @@ fn held(zone: &str, machine_type: &str) -> Vec<(Resource, Listed)> {
 /// Returns the table of what each account holds of `listed`.
 fn table(listed: &[(Resource, Listed)]) -> Held {
     let mut held = Held::from([
-        ((Provider::Google, name("012")), Ok(Vec::new())),
-        ((Provider::Cloudflare, name("012")), Ok(Vec::new())),
+        ((Provider::Google, String::from("012")), Ok(Vec::new())),
+        (
+            (Provider::Cloudflare, String::from("012.dev")),
+            Ok(Vec::new()),
+        ),
     ]);
     for (resource, listed) in listed {
         let key = (resource.kind.provider(), resource.account.clone());
@@ -447,16 +451,17 @@ fn removals_run_in_reverse_and_an_unmarked_resource_is_unmanaged() {
             Source {
                 provider: "google",
                 account: "012",
-                text: "project = \"belmont-012\"",
-                token: None,
+                default: "project = \"belmont-012\"",
+                files: BTreeMap::new(),
             },
             Source {
                 provider: "cloudflare",
-                account: "012",
-                text: "[zones.\"012.dev\"]",
-                token: None,
+                account: "012.dev",
+                default: "",
+                files: BTreeMap::new(),
             },
         ],
+        [],
         BTreeMap::new(),
     )
     .expect("the declaration");
@@ -519,7 +524,7 @@ fn removals_run_in_reverse_and_an_unmarked_resource_is_unmanaged() {
 fn an_unread_or_undeclared_account_fails_or_orphans() {
     let mut held = table(&[]);
     held.insert(
-        (Provider::Cloudflare, name("012")),
+        (Provider::Cloudflare, String::from("012.dev")),
         Err(String::from("403: 10000: Authentication error")),
     );
     let changed = changes(&declaration("us-west1-b"), &Provisions::default(), &held);
@@ -527,16 +532,17 @@ fn an_unread_or_undeclared_account_fails_or_orphans() {
         changed[&record()],
         Change::Failed(String::from("403: 10000: Authentication error"))
     );
-    held.remove(&(Provider::Cloudflare, name("012")));
+    held.remove(&(Provider::Cloudflare, String::from("012.dev")));
     let only_google = Declaration::new(
         &name("012"),
         cluster(),
         [Source {
             provider: "google",
             account: "012",
-            text: "project = \"belmont-012\"",
-            token: None,
+            default: "project = \"belmont-012\"",
+            files: BTreeMap::new(),
         }],
+        [],
         BTreeMap::new(),
     )
     .expect("the declaration");
@@ -669,13 +675,13 @@ fn a_provision_encodes_as_its_golden_bytes() {
     );
     assert_eq!(
         provision.to_string(),
-        "cloudflare/012/dns_record/012.dev/A/cloud.012.dev create abc"
+        "cloudflare/012.dev/dns_record/012.dev/A/cloud.012.dev create abc"
     );
     assert_eq!(<Provision as log::Payload>::TOPIC, "provision");
 }
 
 const GOLDEN: &str =
-    "00033031320100073031322e64657601410d636c6f75642e3031322e6465760000010003616263";
+    "00073031322e6465760100073031322e64657601410d636c6f75642e3031322e6465760000010003616263";
 
 // The marks: a record's comment and an address's description are `belmont` and the cluster's id
 // in lower-case base32; its 52 characters fit a Compute Engine label.
@@ -690,15 +696,16 @@ fn the_mark_is_the_clusters_id_in_base32() {
     );
 }
 
-// A declaration refuses an unknown provider, a misspelt key, an instance without an account of
-// its provider, and a hostname outside every declared zone.
+// A declaration refuses an unknown provider, a misspelt key, a file a provider does not take, an
+// account's name other than DNS labels, an instance without an account of its provider, a
+// hostname outside every declared zone, and a token of an unknown provider.
 #[test]
 fn a_declaration_refuses_what_its_relations_forbid() {
     let google = Source {
         provider: "google",
         account: "012",
-        text: "project = \"belmont-012\"",
-        token: None,
+        default: "project = \"belmont-012\"",
+        files: BTreeMap::new(),
     };
     let instance =
         |text: &str| -> provision::Instance { toml::from_str(text).expect("an instance") };
@@ -708,37 +715,76 @@ fn a_declaration_refuses_what_its_relations_forbid() {
     let named = instance(
         "google = { machine-type = \"e2-micro\", zone = \"us-west1-b\", boot-disk-size = 30, hostname = \"cloud.example.org\" }",
     );
-    let cases: [(Vec<Source<'_>>, Option<provision::Instance>, &str); 4] = [
+    let token: &[u8] = b"sealed";
+    type Case<'a> = (
+        Vec<Source<'a>>,
+        Vec<(&'a str, &'a [u8])>,
+        Option<provision::Instance>,
+        &'a str,
+    );
+    let cases: [Case<'_>; 7] = [
         (
             vec![Source {
                 provider: "aws",
-                ..google
+                ..google.clone()
             }],
+            vec![],
             None,
             "expected a provider",
         ),
         (
             vec![Source {
-                text: "projects = \"x\"",
-                ..google
+                default: "projects = \"x\"",
+                ..google.clone()
             }],
+            vec![],
             None,
-            "parsing clusters/012/providers/google/012.toml",
+            "parsing clusters/012/providers/google/012/default.toml",
         ),
         (
+            vec![Source {
+                files: BTreeMap::from([("other", "project = \"x\"")]),
+                ..google.clone()
+            }],
+            vec![],
+            None,
+            "expected default.toml alone",
+        ),
+        (
+            vec![Source {
+                account: "Belmont_012",
+                ..google.clone()
+            }],
+            vec![],
+            None,
+            "expected an account's name",
+        ),
+        (
+            vec![],
             vec![],
             Some(cloud),
             "expected an account under providers/google/",
         ),
-        (vec![google], Some(named), "to end in a zone"),
+        (
+            vec![google.clone()],
+            vec![],
+            Some(named),
+            "to end in a zone",
+        ),
+        (
+            vec![google],
+            vec![("aws", token)],
+            None,
+            "expected a provider",
+        ),
     ];
-    for (sources, instance, expected) in cases {
+    for (sources, tokens, instance, expected) in cases {
         let instances = instance
             .into_iter()
             .map(|instance| (name("cloud"), instance))
             .collect();
-        let refused =
-            Declaration::new(&name("012"), cluster(), sources, instances).expect_err(expected);
+        let refused = Declaration::new(&name("012"), cluster(), sources, tokens, instances)
+            .expect_err(expected);
         assert!(refused.to_string().contains(expected), "{refused}");
     }
     for text in [

@@ -1,9 +1,11 @@
 //! provision: the provider changes a cluster's declaration states, made by `belmont apply`.
 //!
-//! A provider account is one file and one sealed token under
-//! `clusters/<cluster>/providers/<provider>/`. The file declares the account's resources: a
-//! Cloudflare zone's records, settings and bot management, a GitHub owner's settings, members,
-//! repositories and deploy keys, a Resend domain. A host's `instance` table derives its own: the
+//! A provider's accounts are the directories under `clusters/<cluster>/providers/<provider>/`,
+//! beside the provider's one sealed token, `token.secret`. An account's `default.toml` holds its
+//! own settings and each other `<name>.toml` one thing of it, named by its file: a Cloudflare
+//! zone's settings and bot management and its groups of records; a GitHub owner's settings,
+//! members and shared repository settings, and its repositories with their deploy keys; a Resend
+//! domain. A host's `instance` table derives its own: the
 //! instance, and with `hostname`, a static address, a firewall rule that passes all ingress to the
 //! instance, and an `A` record in the declared zone the name ends in.
 //!
@@ -33,10 +35,16 @@
 //! let declaration = Declaration::new(
 //!     &"012".parse()?,
 //!     cluster,
-//!     [Source { provider: "google", account: "012", text: "project = \"belmont-012\"", token: None }],
+//!     [Source {
+//!         provider: "google",
+//!         account: "012",
+//!         default: "project = \"belmont-012\"",
+//!         files: BTreeMap::new(),
+//!     }],
+//!     [],
 //!     BTreeMap::from([("cloud".parse()?, instance)]),
 //! )?;
-//! let held = Held::from([((Provider::Google, "012".parse()?), Ok(Vec::new()))]);
+//! let held = Held::from([((Provider::Google, String::from("012")), Ok(Vec::new()))]);
 //! let declared = declaration.declared(&Provisions::default(), &held, &Default::default())?;
 //! let plan = provision::plan(&declared, &Provisions::default(), &held);
 //! assert_eq!(plan.len(), 1);

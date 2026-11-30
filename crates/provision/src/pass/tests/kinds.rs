@@ -1,4 +1,4 @@
-//! The kinds an account's file declares, read and changed against Cloudflare, GitHub and Resend
+//! The kinds an account's files declare, read and changed against Cloudflare, GitHub and Resend
 //! served on loopback: each object held without the cluster's id is adopted, marked where its
 //! kind holds the id, and brought to its declaration.
 
@@ -18,18 +18,28 @@ use crate::{Declaration, Source, cloudflare, github, plan, resend};
 
 const TOKEN: &str = "provider-test-token";
 
-/// The declaration of the cluster `012` with one account `012` of each `(provider, text)`.
-fn declaration(sources: &[(&'static str, &'static str)]) -> Declaration {
+/// An account: its provider, its name, its `default.toml`, and its other files, each by name.
+type Files = (
+    &'static str,
+    &'static str,
+    &'static str,
+    &'static [(&'static str, &'static str)],
+);
+
+/// The declaration of the cluster `012` with `accounts` and no token.
+fn declaration(accounts: &[Files]) -> Declaration {
     let id = "fade3997b67c26dd261cd77d56be7d1dd9e3482dcf9cd8bcf968b3a51bd3c7eb"
         .parse()
         .expect("an id");
-    let sources = sources.iter().map(|(provider, text)| Source {
-        provider,
-        account: "012",
-        text,
-        token: None,
-    });
-    Declaration::new(&name("012"), id, sources, BTreeMap::new()).expect("the declaration")
+    let sources = accounts
+        .iter()
+        .map(|&(provider, account, default, files)| Source {
+            provider,
+            account,
+            default,
+            files: files.iter().copied().collect(),
+        });
+    Declaration::new(&name("012"), id, sources, [], BTreeMap::new()).expect("the declaration")
 }
 
 /// The accounts of `declaration`, against the APIs `server` serves.
@@ -39,8 +49,8 @@ fn accounts(declaration: &Declaration, server: &MockServer) -> Accounts {
     let clients = declaration
         .accounts
         .iter()
-        .map(|(key, account)| {
-            let client = match &account.file {
+        .map(|(key, file)| {
+            let client = match file {
                 File::Cloudflare(file) => Client::Cloudflare(cloudflare::Client::at(
                     file,
                     token(),
@@ -50,8 +60,8 @@ fn accounts(declaration: &Declaration, server: &MockServer) -> Accounts {
                 File::Github(file) => {
                     Client::Github(github::Client::at(file, token(), &format!("{uri}/github/")))
                 }
-                File::Resend(_) => {
-                    Client::Resend(resend::Client::at(token(), &format!("{uri}/resend/")))
+                File::Resend(file) => {
+                    Client::Resend(resend::Client::at(file, token(), &format!("{uri}/resend/")))
                 }
                 File::Google(_) => panic!("these tests declare no Google account"),
             };
@@ -84,24 +94,27 @@ fn ok(body: serde_json::Value) -> ResponseTemplate {
     ResponseTemplate::new(200).set_body_json(body)
 }
 
-const CLOUDFLARE: &str = r#"
-[zones."012.dev"]
+const ZONE: &str = r#"
 settings = { ssl = "strict" }
 bot-management = { fight_mode = false }
+"#;
 
-[[zones."012.dev".records]]
+const MAIL: &str = r#"
+[[records]]
 type = "MX"
 name = "012.dev"
 content = "aspmx.l.google.com"
 priority = 1
 ttl = 3600
 
-[[zones."012.dev".records]]
+[[records]]
 type = "TXT"
 name = "012.dev"
 content = '"v=spf1 -all"'
+"#;
 
-[[zones."012.dev".records]]
+const SEND: &str = r#"
+[[records]]
 type = "CNAME"
 name = "send.012.dev"
 content = "send.example.net"
@@ -114,7 +127,12 @@ content = "send.example.net"
 #[tokio::test(flavor = "multi_thread")]
 async fn a_zone_is_adopted_and_brought_to_its_declaration() {
     let server = MockServer::start().await;
-    let declaration = declaration(&[("cloudflare", CLOUDFLARE)]);
+    let declaration = declaration(&[(
+        "cloudflare",
+        "012.dev",
+        ZONE,
+        &[("mail", MAIL), ("send", SEND)],
+    )]);
     let mark = declaration.mark.to_string();
     let bearer = format!("Bearer {TOKEN}");
     Mock::given(method("GET"))
@@ -240,13 +258,13 @@ async fn a_zone_is_adopted_and_brought_to_its_declaration() {
     assert_eq!(
         words(&declaration, &provisions, &held),
         [
-            "cloudflare/012/dns_record/012.dev/A/www.012.dev 198.51.100.1 unmanaged",
-            "cloudflare/012/dns_record/012.dev/CNAME/send.012.dev adopt",
-            "cloudflare/012/dns_record/012.dev/MX/012.dev aspmx.l.google.com adopt",
-            "cloudflare/012/dns_record/012.dev/TXT/012.dev \"v=spf1 -all\" new",
-            "cloudflare/012/setting/012.dev/ssl adopt",
-            "cloudflare/012/bot_management/012.dev adopt",
-            "cloudflare/012/dns_record/012.dev/TXT/old.012.dev \"stale\" removed",
+            "cloudflare/012.dev/dns_record/012.dev/A/www.012.dev 198.51.100.1 unmanaged",
+            "cloudflare/012.dev/dns_record/012.dev/CNAME/send.012.dev adopt",
+            "cloudflare/012.dev/dns_record/012.dev/MX/012.dev aspmx.l.google.com adopt",
+            "cloudflare/012.dev/dns_record/012.dev/TXT/012.dev \"v=spf1 -all\" new",
+            "cloudflare/012.dev/setting/012.dev/ssl adopt",
+            "cloudflare/012.dev/bot_management/012.dev adopt",
+            "cloudflare/012.dev/dns_record/012.dev/TXT/old.012.dev \"stale\" removed",
         ]
     );
     let (passed, recorded) = pass(&accounts, &declaration, &provisions, &held, true).await;
@@ -254,24 +272,24 @@ async fn a_zone_is_adopted_and_brought_to_its_declaration() {
     assert_eq!(
         recorded.lines(),
         [
-            "cloudflare/012/dns_record/012.dev/CNAME/send.012.dev import",
-            "cloudflare/012/dns_record/012.dev/CNAME/send.012.dev import cname-1",
-            "cloudflare/012/dns_record/012.dev/MX/012.dev aspmx.l.google.com import",
-            "cloudflare/012/dns_record/012.dev/MX/012.dev aspmx.l.google.com import mx-1",
-            "cloudflare/012/dns_record/012.dev/MX/012.dev aspmx.l.google.com update",
-            "cloudflare/012/dns_record/012.dev/MX/012.dev aspmx.l.google.com update mx-1",
-            "cloudflare/012/dns_record/012.dev/TXT/012.dev \"v=spf1 -all\" create",
-            "cloudflare/012/dns_record/012.dev/TXT/012.dev \"v=spf1 -all\" create txt-1",
-            "cloudflare/012/setting/012.dev/ssl import",
-            "cloudflare/012/setting/012.dev/ssl import 012.dev/ssl",
-            "cloudflare/012/setting/012.dev/ssl update",
-            "cloudflare/012/setting/012.dev/ssl update 012.dev/ssl",
-            "cloudflare/012/bot_management/012.dev import",
-            "cloudflare/012/bot_management/012.dev import zone-1",
-            "cloudflare/012/bot_management/012.dev update",
-            "cloudflare/012/bot_management/012.dev update zone-1",
-            "cloudflare/012/dns_record/012.dev/TXT/old.012.dev \"stale\" delete",
-            "cloudflare/012/dns_record/012.dev/TXT/old.012.dev \"stale\" delete old-1",
+            "cloudflare/012.dev/dns_record/012.dev/CNAME/send.012.dev import",
+            "cloudflare/012.dev/dns_record/012.dev/CNAME/send.012.dev import cname-1",
+            "cloudflare/012.dev/dns_record/012.dev/MX/012.dev aspmx.l.google.com import",
+            "cloudflare/012.dev/dns_record/012.dev/MX/012.dev aspmx.l.google.com import mx-1",
+            "cloudflare/012.dev/dns_record/012.dev/MX/012.dev aspmx.l.google.com update",
+            "cloudflare/012.dev/dns_record/012.dev/MX/012.dev aspmx.l.google.com update mx-1",
+            "cloudflare/012.dev/dns_record/012.dev/TXT/012.dev \"v=spf1 -all\" create",
+            "cloudflare/012.dev/dns_record/012.dev/TXT/012.dev \"v=spf1 -all\" create txt-1",
+            "cloudflare/012.dev/setting/012.dev/ssl import",
+            "cloudflare/012.dev/setting/012.dev/ssl import 012.dev/ssl",
+            "cloudflare/012.dev/setting/012.dev/ssl update",
+            "cloudflare/012.dev/setting/012.dev/ssl update 012.dev/ssl",
+            "cloudflare/012.dev/bot_management/012.dev import",
+            "cloudflare/012.dev/bot_management/012.dev import zone-1",
+            "cloudflare/012.dev/bot_management/012.dev update",
+            "cloudflare/012.dev/bot_management/012.dev update zone-1",
+            "cloudflare/012.dev/dns_record/012.dev/TXT/old.012.dev \"stale\" delete",
+            "cloudflare/012.dev/dns_record/012.dev/TXT/old.012.dev \"stale\" delete old-1",
         ]
     );
     names_no_token(&recorded);
@@ -284,10 +302,12 @@ async fn a_zone_is_adopted_and_brought_to_its_declaration() {
 fn a_setting_the_zone_lacks_fails() {
     let declaration = declaration(&[(
         "cloudflare",
-        "[zones.\"012.dev\"]\nsettings = { no_such_setting = \"on\" }",
+        "012.dev",
+        "settings = { no_such_setting = \"on\" }",
+        &[],
     )]);
     let held = Held::from([(
-        (crate::record::Provider::Cloudflare, name("012")),
+        (crate::record::Provider::Cloudflare, String::from("012.dev")),
         Ok(Vec::new()),
     )]);
     let declared = declaration
@@ -298,28 +318,36 @@ fn a_setting_the_zone_lacks_fails() {
     assert_eq!(entries[0].word(), "failed");
 }
 
-const GITHUB: &str = r#"
-[owners.012-dev.organization]
+const ORGANIZATION: &str = r#"
+[organization]
 blog = "012.dev"
 
-[owners.012-dev.members.someone]
+[members.someone]
 role = "admin"
 
-[owners.012-dev.repository]
+[repository]
 visibility = "private"
+"#;
 
-[owners.012-dev.repositories.website]
-description = "012.dev"
-
-[owners.012-dev.repositories.fresh]
-
-[owners.someone.repositories.notes]
+const NOTES: &str = r#"
 description = "Notes"
 
-[owners.someone.repositories.notes.deploy-keys."read"]
+[deploy-keys."read"]
 key = "ssh-ed25519 BBBB"
 read_only = true
 "#;
+
+/// The organization `012-dev` with the repositories `website` and `fresh`, and the user
+/// `someone` with `notes`.
+const OWNERS: [Files; 2] = [
+    (
+        "github",
+        "012-dev",
+        ORGANIZATION,
+        &[("website", "description = \"012.dev\""), ("fresh", "")],
+    ),
+    ("github", "someone", "", &[("notes", NOTES)]),
+];
 
 // An organization and a user: the organization's settings, a membership and the repositories
 // GitHub holds are adopted with no mark and set where they differ; a missing repository is
@@ -328,7 +356,7 @@ read_only = true
 #[tokio::test(flavor = "multi_thread")]
 async fn owners_are_adopted_and_brought_to_their_declaration() {
     let server = MockServer::start().await;
-    let declaration = declaration(&[("github", GITHUB)]);
+    let declaration = declaration(&OWNERS);
     let bearer = format!("Bearer {TOKEN}");
     Mock::given(method("GET"))
         .and(path("/github/users/012-dev"))
@@ -457,13 +485,13 @@ async fn owners_are_adopted_and_brought_to_their_declaration() {
     assert_eq!(
         words(&declaration, &provisions, &held),
         [
-            "github/012/organization/012-dev adopt",
-            "github/012/membership/012-dev/someone adopt",
-            "github/012/repository/012-dev/fresh new",
-            "github/012/repository/012-dev/website adopt",
-            "github/012/repository/someone/notes adopt",
-            "github/012/repository/someone/other unmanaged",
-            "github/012/deploy_key/someone/notes/read adopt",
+            "github/012-dev/organization/012-dev adopt",
+            "github/012-dev/membership/012-dev/someone adopt",
+            "github/012-dev/repository/012-dev/fresh new",
+            "github/012-dev/repository/012-dev/website adopt",
+            "github/someone/repository/someone/notes adopt",
+            "github/someone/repository/someone/other unmanaged",
+            "github/someone/deploy_key/someone/notes/read adopt",
         ]
     );
     let (passed, recorded) = pass(&accounts, &declaration, &provisions, &held, true).await;
@@ -471,26 +499,26 @@ async fn owners_are_adopted_and_brought_to_their_declaration() {
     assert_eq!(
         recorded.lines(),
         [
-            "github/012/organization/012-dev import",
-            "github/012/organization/012-dev import 7",
-            "github/012/organization/012-dev update",
-            "github/012/organization/012-dev update 7",
-            "github/012/membership/012-dev/someone import",
-            "github/012/membership/012-dev/someone import 012-dev/someone",
-            "github/012/membership/012-dev/someone update",
-            "github/012/membership/012-dev/someone update 012-dev/someone",
-            "github/012/repository/012-dev/fresh create",
-            "github/012/repository/012-dev/fresh create 22",
-            "github/012/repository/012-dev/website import",
-            "github/012/repository/012-dev/website import 21",
-            "github/012/repository/someone/notes import",
-            "github/012/repository/someone/notes import 31",
-            "github/012/deploy_key/someone/notes/read import",
-            "github/012/deploy_key/someone/notes/read import 41",
-            "github/012/deploy_key/someone/notes/read delete",
-            "github/012/deploy_key/someone/notes/read delete 41",
-            "github/012/deploy_key/someone/notes/read create",
-            "github/012/deploy_key/someone/notes/read create 42",
+            "github/012-dev/organization/012-dev import",
+            "github/012-dev/organization/012-dev import 7",
+            "github/012-dev/organization/012-dev update",
+            "github/012-dev/organization/012-dev update 7",
+            "github/012-dev/membership/012-dev/someone import",
+            "github/012-dev/membership/012-dev/someone import 012-dev/someone",
+            "github/012-dev/membership/012-dev/someone update",
+            "github/012-dev/membership/012-dev/someone update 012-dev/someone",
+            "github/012-dev/repository/012-dev/fresh create",
+            "github/012-dev/repository/012-dev/fresh create 22",
+            "github/012-dev/repository/012-dev/website import",
+            "github/012-dev/repository/012-dev/website import 21",
+            "github/someone/repository/someone/notes import",
+            "github/someone/repository/someone/notes import 31",
+            "github/someone/deploy_key/someone/notes/read import",
+            "github/someone/deploy_key/someone/notes/read import 41",
+            "github/someone/deploy_key/someone/notes/read delete",
+            "github/someone/deploy_key/someone/notes/read delete 41",
+            "github/someone/deploy_key/someone/notes/read create",
+            "github/someone/deploy_key/someone/notes/read create 42",
         ]
     );
     names_no_token(&recorded);
@@ -501,7 +529,7 @@ async fn owners_are_adopted_and_brought_to_their_declaration() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_user_other_than_the_tokens_fails_the_read() {
     let server = MockServer::start().await;
-    let declaration = declaration(&[("github", "[owners.someone-else.repositories.notes]")]);
+    let declaration = declaration(&[("github", "someone-else", "", &[("notes", "")])]);
     Mock::given(method("GET"))
         .and(path("/github/users/someone-else"))
         .respond_with(ok(
@@ -516,7 +544,10 @@ async fn a_user_other_than_the_tokens_fails_the_read() {
         .await;
     let accounts = accounts(&declaration, &server);
     let held = accounts.read(&Provisions::default()).await;
-    let read = &held[&(crate::record::Provider::Github, name("012"))];
+    let read = &held[&(
+        crate::record::Provider::Github,
+        String::from("someone-else"),
+    )];
     assert!(
         read.as_ref()
             .is_err_and(|message| message.contains("the token is `someone`'s")),
@@ -570,9 +601,9 @@ async fn removed_repository(server: &MockServer, archives: u64) {
 // archived and orphaned, and never deleted; not agreed to, it is orphaned with no call.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_removed_repository_is_archived_or_orphaned_and_never_deleted() {
-    let declaration = declaration(&[("github", "[owners.012-dev]")]);
+    let declaration = declaration(&[("github", "012-dev", "", &[])]);
     let repository = crate::Resource {
-        account: name("012"),
+        account: String::from("012-dev"),
         kind: crate::Kind::Github(github::Kind::Repository {
             owner: "012-dev".into(),
             name: "old".into(),
@@ -592,12 +623,16 @@ async fn a_removed_repository_is_archived_or_orphaned_and_never_deleted() {
             true,
             1,
             &[
-                "github/012/repository/012-dev/old update",
-                "github/012/repository/012-dev/old update 23",
-                "github/012/repository/012-dev/old orphan",
+                "github/012-dev/repository/012-dev/old update",
+                "github/012-dev/repository/012-dev/old update 23",
+                "github/012-dev/repository/012-dev/old orphan",
             ][..],
         ),
-        (false, 0, &["github/012/repository/012-dev/old orphan"][..]),
+        (
+            false,
+            0,
+            &["github/012-dev/repository/012-dev/old orphan"][..],
+        ),
     ] {
         let server = MockServer::start().await;
         removed_repository(&server, archives).await;
@@ -626,13 +661,13 @@ async fn a_removed_repository_is_archived_or_orphaned_and_never_deleted() {
 #[tokio::test(flavor = "multi_thread")]
 async fn githubs_client_deletes_no_repository() {
     use crate::api::Api as _;
-    let declaration = declaration(&[("github", "[owners.012-dev]")]);
+    let declaration = declaration(&[("github", "012-dev", "", &[])]);
     let server = MockServer::start().await;
     removed_repository(&server, 0).await;
     let accounts = accounts(&declaration, &server);
     let Some(Ok(Client::Github(client))) = accounts
         .clients
-        .get(&(crate::record::Provider::Github, name("012")))
+        .get(&(crate::record::Provider::Github, String::from("012-dev")))
     else {
         panic!("a GitHub client");
     };
@@ -665,20 +700,18 @@ async fn an_empty_cluster_plans_nothing_and_calls_no_provider() {
     assert!(requests.is_empty(), "{requests:?}");
 }
 
-const RESEND: &str = r#"
-[domains."012.dev"]
-region = "ap-northeast-1"
-
-[domains."mail.012.dev"]
-region = "us-east-1"
-"#;
+/// The domains `012.dev` and `mail.012.dev`, each an account.
+const DOMAINS: [Files; 2] = [
+    ("resend", "012.dev", "region = \"ap-northeast-1\"", &[]),
+    ("resend", "mail.012.dev", "region = \"us-east-1\"", &[]),
+];
 
 // A domain held in another region is adopted, deleted and created in its own; a missing domain
 // is created; once owned, a domain that is not verified is asked to verify.
 #[tokio::test(flavor = "multi_thread")]
 async fn domains_are_adopted_created_and_verified() {
     let server = MockServer::start().await;
-    let declaration = declaration(&[("resend", RESEND)]);
+    let declaration = declaration(&DOMAINS);
     let bearer = format!("Bearer {TOKEN}");
     Mock::given(method("GET"))
         .and(path("/resend/domains"))
@@ -690,7 +723,7 @@ async fn domains_are_adopted_created_and_verified() {
                 "created_at": "2026-01-01T00:00:00.000Z",
             }],
         })))
-        .expect(1)
+        .expect(2)
         .mount(&server)
         .await;
     Mock::given(method("GET"))
@@ -756,14 +789,14 @@ async fn domains_are_adopted_created_and_verified() {
     assert_eq!(
         recorded.lines(),
         [
-            "resend/012/domain/012.dev import",
-            "resend/012/domain/012.dev import d-1",
-            "resend/012/domain/012.dev delete",
-            "resend/012/domain/012.dev delete d-1",
-            "resend/012/domain/012.dev create",
-            "resend/012/domain/012.dev create d-2",
-            "resend/012/domain/mail.012.dev create",
-            "resend/012/domain/mail.012.dev create d-3",
+            "resend/012.dev/domain/012.dev import",
+            "resend/012.dev/domain/012.dev import d-1",
+            "resend/012.dev/domain/012.dev delete",
+            "resend/012.dev/domain/012.dev delete d-1",
+            "resend/012.dev/domain/012.dev create",
+            "resend/012.dev/domain/012.dev create d-2",
+            "resend/mail.012.dev/domain/mail.012.dev create",
+            "resend/mail.012.dev/domain/mail.012.dev create d-3",
         ]
     );
     names_no_token(&recorded);
@@ -778,7 +811,7 @@ async fn domains_are_adopted_created_and_verified() {
                 { "id": "d-3", "name": "mail.012.dev", "status": "verified", "region": "us-east-1" },
             ],
         })))
-        .expect(1)
+        .expect(2)
         .mount(&verifying)
         .await;
     for (id, name, status, region) in [
@@ -808,15 +841,15 @@ async fn domains_are_adopted_created_and_verified() {
     let held = accounts.read(&provisions).await;
     assert_eq!(
         words(&declaration, &provisions, &held),
-        ["resend/012/domain/012.dev changes"]
+        ["resend/012.dev/domain/012.dev changes"]
     );
     let (passed, recorded) = pass(&accounts, &declaration, &provisions, &held, true).await;
     assert_eq!(passed.stopped, None);
     assert_eq!(
         recorded.lines(),
         [
-            "resend/012/domain/012.dev update",
-            "resend/012/domain/012.dev update d-2",
+            "resend/012.dev/domain/012.dev update",
+            "resend/012.dev/domain/012.dev update d-2",
         ]
     );
 }
@@ -828,18 +861,18 @@ fn one_object_declared_twice_is_refused() {
     let id = "fade3997b67c26dd261cd77d56be7d1dd9e3482dcf9cd8bcf968b3a51bd3c7eb"
         .parse()
         .expect("an id");
-    let twice = "[[zones.\"012.dev\".records]]\ntype = \"A\"\nname = \"012.dev\"\ncontent = \
-                 \"203.0.113.7\"\n[[zones.\"012.dev\".records]]\ntype = \"A\"\nname = \
-                 \"012.dev\"\ncontent = \"203.0.113.7\"";
+    let record = "[[records]]\ntype = \"A\"\nname = \"cloud.012.dev\"\ncontent = \
+                  \"203.0.113.7\"";
     let refused = Declaration::new(
         &name("012"),
         id,
         [Source {
             provider: "cloudflare",
-            account: "012",
-            text: twice,
-            token: None,
+            account: "012.dev",
+            default: "",
+            files: BTreeMap::from([("mail", record), ("web", record)]),
         }],
+        [],
         BTreeMap::new(),
     )
     .expect_err("one record twice");
@@ -848,8 +881,6 @@ fn one_object_declared_twice_is_refused() {
         "{refused}"
     );
 
-    let record = "[[zones.\"012.dev\".records]]\ntype = \"A\"\nname = \"cloud.012.dev\"\ncontent \
-                  = \"203.0.113.7\"";
     let instance = toml::from_str(
         "google = { machine-type = \"e2-micro\", zone = \"us-west1-b\", boot-disk-size = 30, \
          hostname = \"cloud.012.dev\" }",
@@ -862,16 +893,17 @@ fn one_object_declared_twice_is_refused() {
             Source {
                 provider: "google",
                 account: "012",
-                text: "project = \"belmont-012\"",
-                token: None,
+                default: "project = \"belmont-012\"",
+                files: BTreeMap::new(),
             },
             Source {
                 provider: "cloudflare",
-                account: "012",
-                text: record,
-                token: None,
+                account: "012.dev",
+                default: "",
+                files: BTreeMap::from([("web", record)]),
             },
         ],
+        [],
         BTreeMap::from([(name("cloud"), instance)]),
     )
     .expect_err("an instance's record declared again");
@@ -879,4 +911,50 @@ fn one_object_declared_twice_is_refused() {
         refused.to_string().contains("names the object"),
         "{refused}"
     );
+}
+
+// Every account of a provider opens with the provider's one token,
+// `clusters/<cluster>/providers/<provider>/token.secret`: sealed, each account holds a client;
+// missing, each holds why, naming the token's path.
+#[tokio::test(flavor = "multi_thread")]
+async fn every_account_of_a_provider_opens_with_its_providers_token() {
+    use identity::{Format as _, Root, Seed};
+
+    use crate::record::Provider;
+
+    const PATH: &str = "clusters/012/providers/github/token.secret";
+    let root = Seed::<Root>::generate();
+    let missing = declaration(&OWNERS).open(&root);
+    let sealed = root.seal(&[PATH.as_bytes()], TOKEN.as_bytes()).encode();
+    let id = "fade3997b67c26dd261cd77d56be7d1dd9e3482dcf9cd8bcf968b3a51bd3c7eb"
+        .parse()
+        .expect("an id");
+    let sources = OWNERS
+        .iter()
+        .map(|&(provider, account, default, files)| Source {
+            provider,
+            account,
+            default,
+            files: files.iter().copied().collect(),
+        });
+    let opened = Declaration::new(
+        &name("012"),
+        id,
+        sources,
+        [("github", sealed.as_slice())],
+        BTreeMap::new(),
+    )
+    .expect("the declaration")
+    .open(&root);
+    for account in ["012-dev", "someone"] {
+        let key = (Provider::Github, String::from(account));
+        let Some(Err(message)) = missing.clients.get(&key) else {
+            panic!("{account}: no refusal");
+        };
+        assert!(message.contains(PATH), "{account}: {message}");
+        assert!(
+            matches!(opened.clients.get(&key), Some(Ok(Client::Github(_)))),
+            "{account}"
+        );
+    }
 }

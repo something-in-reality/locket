@@ -1,11 +1,13 @@
-//! [`Declaration`]: a cluster's provider accounts and its hosts' [`Instance`] tables, held to each
-//! other, and the resources they declare and derive.
+//! [`Declaration`]: a cluster's provider accounts, read from `providers/<provider>/<account>/`,
+//! and its hosts' [`Instance`] tables, held to each other, and the resources they declare and
+//! derive.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 use identity::{Cluster, Id, Name};
 use serde::Deserialize;
+use serde::de::DeserializeOwned;
 
 use crate::error::{Error, Result};
 use crate::plan::{self, Fields, Held, Value};
@@ -28,46 +30,105 @@ pub enum Instance {
     Google(google::Instance),
 }
 
-/// One account as the infra directory holds it: its provider's directory name, its file's stem,
-/// the file's text, and its token's sealed bytes when the token's file exists.
-#[derive(Debug, Clone, Copy)]
+/// One account as the infra directory holds it, `providers/<provider>/<account>/`: its
+/// provider's directory name, its own, and the text of its files.
+#[derive(Debug, Clone)]
 pub struct Source<'a> {
     /// The directory under `providers/`: the provider's name.
     pub provider: &'a str,
-    /// The file's stem: the account's name.
+    /// The directory under the provider's: the account's name.
     pub account: &'a str,
-    /// `<account>.toml`.
-    pub text: &'a str,
-    /// `<account>.secret`, sealed.
-    pub token: Option<&'a [u8]>,
+    /// `default.toml`: the account's own settings.
+    pub default: &'a str,
+    /// Each other `<name>.toml`, by name: one thing of the account, named by its file.
+    pub files: BTreeMap<&'a str, &'a str>,
 }
 
-/// One account: its file, parsed, and its token, sealed.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Account {
-    /// The file, parsed as its provider's grammar.
-    pub(crate) file: File,
-    /// The token's path, infra-relative: the associated data it is sealed with.
-    pub(crate) path: String,
-    /// The token's sealed bytes.
-    pub(crate) token: Option<Vec<u8>>,
-}
-
-/// An account's file, by provider.
+/// An account's files, parsed as its provider's grammar.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum File {
-    /// `providers/google/<account>.toml`.
+    /// `providers/google/<account>/`: a project.
     Google(google::Account),
-    /// `providers/cloudflare/<account>.toml`.
+    /// `providers/cloudflare/<zone>/`: a zone and its groups of records.
     Cloudflare(cloudflare::Account),
-    /// `providers/github/<account>.toml`.
+    /// `providers/github/<login>/`: an owner and its repositories.
     Github(github::Account),
-    /// `providers/resend/<account>.toml`.
+    /// `providers/resend/<domain>/`: a sending domain.
     Resend(resend::Account),
 }
 
+/// Returns `text`, the file `path`, parsed as `T`.
+fn parse<T: DeserializeOwned>(path: &str, text: &str) -> Result<T> {
+    toml::from_str(text).map_err(|source| Error::Toml {
+        path: PathBuf::from(path),
+        source,
+    })
+}
+
+/// Returns each file of `files`, in the account directory `dir`, parsed as `T`, by name.
+fn parse_each<T: DeserializeOwned>(
+    dir: &str,
+    files: &BTreeMap<&str, &str>,
+) -> Result<Vec<(String, T)>> {
+    files
+        .iter()
+        .map(|(name, text)| {
+            Ok((
+                (*name).to_owned(),
+                parse(&format!("{dir}/{name}.toml"), text)?,
+            ))
+        })
+        .collect()
+}
+
+/// Returns whether `name` is lower-case DNS labels joined by dots.
+fn labels(name: &str) -> bool {
+    name.split('.').all(|label| label.parse::<Name>().is_ok())
+}
+
 impl File {
-    /// Returns the resources the file declares, each with its declared fields.
+    /// Returns the files of `source`, the account directory `dir` of `provider`, parsed.
+    fn new(provider: Provider, dir: &str, source: &Source<'_>) -> Result<File> {
+        let default = format!("{dir}/default.toml");
+        let alone = || match source.files.keys().next() {
+            Some(name) => Err(Error::declared(format!(
+                "{dir}/: expected default.toml alone, as a {provider} account declares nothing \
+                 else, found {name}.toml"
+            ))),
+            None => Ok(()),
+        };
+        Ok(match provider {
+            Provider::Google => {
+                alone()?;
+                File::Google(parse(&default, source.default)?)
+            }
+            Provider::Cloudflare => {
+                let groups = parse_each::<cloudflare::Group>(dir, &source.files)?;
+                let file = cloudflare::Account::new(
+                    source.account,
+                    parse(&default, source.default)?,
+                    groups.into_iter().map(|(_, group)| group),
+                );
+                file.validate()
+                    .map_err(|message| Error::declared(format!("{dir}/: {message}")))?;
+                File::Cloudflare(file)
+            }
+            Provider::Github => File::Github(github::Account::new(
+                source.account,
+                parse(&default, source.default)?,
+                parse_each::<github::RepositoryTable>(dir, &source.files)?,
+            )),
+            Provider::Resend => {
+                alone()?;
+                File::Resend(resend::Account::new(
+                    source.account,
+                    parse(&default, source.default)?,
+                ))
+            }
+        })
+    }
+
+    /// Returns the resources the files declare, each with its declared fields.
     fn resources(&self) -> Vec<(Kind, Fields<Value>)> {
         let known = |(kind, fields): (Kind, Fields<serde_json::Value>)| {
             let fields = fields
@@ -97,17 +158,18 @@ impl File {
     }
 }
 
-/// A cluster's provider accounts and its hosts' instances.
+/// A cluster's provider accounts, each provider's sealed token, and its hosts' instances.
 ///
-/// A `Declaration` exists only if every account's file parses as its provider's grammar, every
-/// instance names a provider with exactly one account, every resource name fits its provider's
-/// limits, every `hostname` ends in a zone one account declares, and no two resources name one
-/// object.
+/// A `Declaration` exists only if every account's files parse as its provider's grammar, every
+/// account's name is lower-case DNS labels joined by dots, every instance names a provider with
+/// exactly one account, every resource name fits its provider's limits, every `hostname` ends in
+/// a zone one account declares, and no two resources name one object.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Declaration {
     cluster: Name,
     pub(crate) mark: Mark,
-    pub(crate) accounts: BTreeMap<(Provider, Name), Account>,
+    pub(crate) accounts: BTreeMap<(Provider, String), File>,
+    pub(crate) tokens: BTreeMap<Provider, Vec<u8>>,
     pub(crate) instances: BTreeMap<Name, Instance>,
 }
 
@@ -125,69 +187,66 @@ pub struct Declared {
 }
 
 impl Declaration {
-    /// Returns the declaration of the cluster `cluster`, whose id is `id`, with `accounts` and
-    /// each host's instance.
+    /// Returns the declaration of the cluster `cluster`, whose id is `id`, with `accounts`, the
+    /// sealed `tokens`, each `<provider>/token.secret` by provider, and each host's instance.
     ///
     /// # Errors
     ///
     /// [`Error::Toml`] when an account's file breaks its provider's grammar, and
-    /// [`Error::Declared`] when a provider is unknown, an account's name breaks the grammar of a
-    /// name, an account's file states what its provider forbids, an instance's provider has no
-    /// account or several, a resource name is longer than its provider allows, a `hostname` ends
-    /// in no declared zone, or two resources name one object.
+    /// [`Error::Declared`] when a provider is unknown, an account's name breaks the grammar of
+    /// DNS labels joined by dots, an account holds a file its provider does not take, an
+    /// account's file states what its provider forbids, an instance's provider has no account or
+    /// several, a resource name is longer than its provider allows, a `hostname` ends in no
+    /// declared zone, or two resources name one object.
     pub fn new<'a>(
         cluster: &Name,
         id: Id<Cluster>,
         accounts: impl IntoIterator<Item = Source<'a>>,
+        tokens: impl IntoIterator<Item = (&'a str, &'a [u8])>,
         instances: BTreeMap<Name, Instance>,
     ) -> Result<Declaration> {
-        let mut parsed = BTreeMap::new();
-        for source in accounts {
-            let provider: Provider = source.provider.parse().map_err(|_| {
+        let provider = |name: &str| {
+            name.parse::<Provider>().map_err(|_| {
                 Error::declared(format!(
                     "expected a provider of `google`, `cloudflare`, `github` or `resend` under \
-                     providers/, found `{}`",
-                    source.provider
+                     clusters/{cluster}/providers/, found `{name}`"
                 ))
-            })?;
-            let account: Name = source.account.parse().map_err(|error| {
-                Error::declared(format!(
-                    "providers/{provider}/{}.toml: {error}",
-                    source.account
-                ))
-            })?;
-            let relative = format!("clusters/{cluster}/providers/{provider}/{account}");
-            let toml = |source| Error::Toml {
-                path: PathBuf::from(format!("{relative}.toml")),
-                source,
-            };
-            let file = match provider {
-                Provider::Google => File::Google(toml::from_str(source.text).map_err(toml)?),
-                Provider::Cloudflare => {
-                    let file: cloudflare::Account = toml::from_str(source.text).map_err(toml)?;
-                    file.validate().map_err(|message| {
-                        Error::declared(format!("{relative}.toml: {message}"))
-                    })?;
-                    File::Cloudflare(file)
-                }
-                Provider::Github => File::Github(toml::from_str(source.text).map_err(toml)?),
-                Provider::Resend => File::Resend(toml::from_str(source.text).map_err(toml)?),
-            };
-            let account_file = Account {
-                file,
-                path: format!("{relative}.secret"),
-                token: source.token.map(<[u8]>::to_vec),
-            };
-            parsed.insert((provider, account), account_file);
+            })
+        };
+        let mut parsed = BTreeMap::new();
+        for source in accounts {
+            let provider = provider(source.provider)?;
+            let dir = format!("clusters/{cluster}/providers/{provider}/{}", source.account);
+            if !labels(source.account) {
+                return Err(Error::declared(format!(
+                    "{dir}/: expected an account's name as lower-case DNS labels joined by dots"
+                )));
+            }
+            let file = File::new(provider, &dir, &source)?;
+            parsed.insert((provider, source.account.to_owned()), file);
         }
+        let tokens = tokens
+            .into_iter()
+            .map(|(name, sealed)| Ok((provider(name)?, sealed.to_vec())))
+            .collect::<Result<_>>()?;
         let declaration = Declaration {
             cluster: cluster.clone(),
             mark: Mark::new(id),
             accounts: parsed,
+            tokens,
             instances,
         };
         declaration.validate()?;
         Ok(declaration)
+    }
+
+    /// Returns the infra-relative path of `provider`'s token: the associated data it is sealed
+    /// with.
+    pub(crate) fn token(&self, provider: Provider) -> String {
+        format!(
+            "clusters/{}/providers/{provider}/token.secret",
+            self.cluster
+        )
     }
 
     /// Holds the relations between the hosts and the accounts.
@@ -210,10 +269,7 @@ impl Declaration {
                 ))
             })?;
             if let Some(hostname) = &instance.hostname {
-                let labels = hostname
-                    .split('.')
-                    .all(|label| label.parse::<Name>().is_ok());
-                if !labels {
+                if !labels(hostname) {
                     return Err(Error::declared(format!(
                         "host `{host}`: expected `hostname` as lower-case DNS labels joined by \
                          dots, found `{hostname}`"
@@ -227,7 +283,7 @@ impl Declaration {
     }
 
     /// Returns the one account of `provider`, which `host`'s instance needs.
-    fn account(&self, provider: Provider, host: &Name) -> Result<&Name> {
+    fn account(&self, provider: Provider, host: &Name) -> Result<&String> {
         let mut accounts = self
             .accounts
             .keys()
@@ -246,11 +302,11 @@ impl Declaration {
 
     /// Returns the Cloudflare account and the zone `hostname`, the public name of `host`, ends
     /// in: the longest of the declared zones it ends in.
-    fn zone(&self, host: &Name, hostname: &str) -> Result<(&Name, &str)> {
+    fn zone(&self, host: &Name, hostname: &str) -> Result<(&String, &str)> {
         let zones = self
             .accounts
             .iter()
-            .flat_map(|((_, name), account)| match &account.file {
+            .flat_map(|((_, name), file)| match file {
                 File::Cloudflare(file) => file
                     .zones
                     .keys()
@@ -263,8 +319,8 @@ impl Declaration {
             .max_by_key(|(_, zone)| zone.len())
             .ok_or_else(|| {
                 Error::declared(format!(
-                    "host `{host}`: expected `hostname` to end in a zone an account under \
-                     providers/cloudflare/ declares, found `{hostname}`"
+                    "host `{host}`: expected `hostname` to end in a zone under \
+                     providers/cloudflare/, found `{hostname}`"
                 ))
             })
     }
@@ -320,7 +376,7 @@ impl Declaration {
             Ok(())
         };
         for ((_, account), file) in &self.accounts {
-            for (kind, fields) in file.file.resources() {
+            for (kind, fields) in file.resources() {
                 let resource = Resource {
                     account: account.clone(),
                     kind,
