@@ -11,22 +11,23 @@
 //!
 //! [`Declaration`] holds the accounts and each host's [`Instance`]. [`Declaration::open`] takes
 //! each provider's token, which `lock` opens under the root seed, into [`Accounts`], whose
-//! [`Accounts::read`] lists each kind the accounts hold. [`plan`] decides each resource's
-//! [`Change`] from what is declared, what the cluster owns (the fold of [`Provision`] records,
-//! [`Provisions`]) and what the providers hold; an object held without the cluster's id is
-//! adopted when `apply` is told to. [`Accounts::pass`] makes the changes as steps in
-//! one order, appending a [`Provision`] before each call and again with its outcome, and stops at
-//! the first change that fails.
+//! [`Accounts::read`] lists each kind the accounts hold. [`Accounts::plan`] reads them and
+//! decides, as [`Plan::new`], each resource's [`Change`] from what is declared, what the cluster
+//! owns (the fold of [`Provision`] records, [`Provisions`]) and what the providers hold; the
+//! plan's [`Question`]s are answered before its pass, and an object held without the cluster's
+//! id is adopted when they agree to it. [`Accounts::pass`] makes the changes as steps in one
+//! order, appending a [`Provision`] before each call and again with its outcome, and stops at the
+//! first change that fails.
 //!
 //! # Examples
 //!
 //! The plan of a declaration against an empty fold and accounts that hold nothing:
 //!
 //! ```
-//! use std::collections::BTreeMap;
+//! use std::collections::{BTreeMap, BTreeSet};
 //!
 //! use identity::{Root, Seed};
-//! use provision::{Change, Declaration, Held, Provider, Provisions, Source};
+//! use provision::{Change, Declaration, Held, Plan, Provider, Provisions, Source};
 //!
 //! let cluster = Seed::<Root>::generate().child(&"012".parse()?).id();
 //! let instance = toml::from_str(
@@ -44,11 +45,12 @@
 //!     BTreeMap::from([("cloud".parse()?, instance)]),
 //! )?;
 //! let held = Held::from([((Provider::Google, String::from("012")), Ok(Vec::new()))]);
-//! let declared = declaration.declared(&Provisions::default(), &held, &Default::default())?;
-//! let plan = provision::plan(&declared, &Provisions::default(), &held);
-//! assert_eq!(plan.len(), 1);
-//! assert_eq!(plan[0].resource.to_string(), "google/012/instance/belmont-012-cloud");
-//! assert!(matches!(plan[0].change, Change::Create { .. }));
+//! let declared = declaration.declared(&BTreeSet::new())?;
+//! let plan = Plan::new(&declared, &Provisions::default(), &held);
+//! let [entry] = plan.entries() else { panic!("one resource") };
+//! assert_eq!(entry.resource.to_string(), "google/012/instance/belmont-012-cloud");
+//! assert!(matches!(entry.change, Change::Create { .. }));
+//! assert_eq!(plan.questions().count(), 0);
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 
@@ -72,7 +74,7 @@ use identity::Id;
 pub use declaration::{Declaration, Declared, Instance, Source};
 pub use error::{Error, Result};
 pub use pass::{Accounts, Answers, Event, Passed, Settle};
-pub use plan::{Change, Entry, Held, Listed, plan};
+pub use plan::{Change, Entry, Held, Listed, Plan, Question};
 pub use record::{Action, Kind, Outcome, Provider, Provision, Provisions, Resource, State};
 
 /// The cluster's id as belmont writes it on what it creates: lower-case base32 of its 32 bytes,

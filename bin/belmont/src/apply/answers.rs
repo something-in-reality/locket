@@ -7,7 +7,7 @@ use std::io::{self, IsTerminal as _};
 
 use anyhow::{Result, bail};
 use identity::Name;
-use provision::{Entry, Resource, Settle};
+use provision::{Question, Settle};
 
 use super::Plan;
 
@@ -28,9 +28,8 @@ impl Plan {
     }
 
     /// Asks each question of the plan once, in order: whether this Mac, whose host name names no
-    /// declared host, is the one darwin host declared; whether to adopt the resources held
-    /// without the cluster's id; each removal and replacement `delete` does not agree to; and how
-    /// to settle creates without an outcome. A declined question ends the run.
+    /// declared host, is the one darwin host declared; then each [`Question`] of the provider
+    /// plan that `delete` does not answer. A declined question ends the run.
     ///
     /// # Errors
     ///
@@ -40,12 +39,25 @@ impl Plan {
         if let Some((nodename, host)) = self.confirms() {
             confirm(nodename, host)?;
         }
-        adopt(&self.resources)?;
-        let agreed = agreed(&self.resources, delete)?;
-        let settle = settle(&self.resources)?;
+        let questions: Vec<Question<'_>> = self.resources.questions().collect();
+        if let Some(unknown) = delete.iter().find(|named| {
+            !questions
+                .iter()
+                .filter_map(Question::resource)
+                .any(|resource| resource.to_string() == **named)
+        }) {
+            bail!(
+                "--delete names `{unknown}`, which the plan neither removes nor replaces; nothing \
+                 was appended"
+            );
+        }
+        let mut answered = provision::Answers::default();
+        for question in questions {
+            answer(question, delete, &mut answered)?;
+        }
         Ok(Answers {
             plan: self,
-            answered: provision::Answers { agreed, settle },
+            answered,
         })
     }
 }
@@ -94,93 +106,54 @@ fn confirm(nodename: &str, host: &Name) -> Result<()> {
     }
 }
 
-/// Returns the resources of `plan` whose question, [`Entry::asks`], is agreed to: each that
-/// `delete` names, and each other one asked per resource at a terminal. A removal may instead be
-/// orphaned; any other answer appends nothing.
-fn agreed(plan: &[Entry], delete: &BTreeSet<String>) -> Result<BTreeSet<Resource>> {
-    let asked: Vec<(&Entry, &str, String)> = plan
-        .iter()
-        .filter_map(|entry| Some((entry, entry.asks()?, entry.resource.to_string())))
-        .collect();
-    if let Some(unknown) = delete
-        .iter()
-        .find(|named| !asked.iter().any(|(.., resource)| resource == *named))
+/// Answers `question` into `answered`: a resource `delete` names is agreed to, and any other
+/// question is asked at a terminal. A removal may instead be orphaned; any other answer ends the
+/// run with nothing appended.
+fn answer(
+    question: Question<'_>,
+    delete: &BTreeSet<String>,
+    answered: &mut provision::Answers,
+) -> Result<()> {
+    if let Some(resource) = question.resource()
+        && delete.contains(&resource.to_string())
     {
-        bail!(
-            "--delete names `{unknown}`, which the plan neither removes nor replaces; nothing was \
-             appended"
-        );
-    }
-    let mut agreed = BTreeSet::new();
-    for (entry, verb, resource) in asked {
-        if delete.contains(&resource) {
-            agreed.insert(entry.resource.clone());
-            continue;
-        }
-        if !terminal() {
-            bail!(
-                "the plan would {verb} {resource} and standard input is no terminal; nothing was \
-                 appended; pass --delete '{resource}' to agree"
-            );
-        }
-        let orphans = entry.is_removal();
-        let choices = if orphans { "[y/o/N]" } else { "[y/N]" };
-        match ask(&format!(
-            "{verb} {resource} ({})? {choices}",
-            entry.detail()
-        ))? {
-            'y' => {
-                agreed.insert(entry.resource.clone());
-            }
-            'o' if orphans => {}
-            _ => bail!("nothing was appended"),
-        }
-    }
-    Ok(agreed)
-}
-
-/// Asks, at a terminal, whether to adopt each resource `plan` finds held without the cluster's
-/// id, and returns when the answer is yes or the plan adopts nothing.
-fn adopt(plan: &[Entry]) -> Result<()> {
-    let count = plan.iter().filter(|entry| entry.is_adoption()).count();
-    if count == 0 {
+        answered.agreed.insert(resource.clone());
         return Ok(());
     }
     if !terminal() {
-        bail!(
-            "the plan adopts {count} resources the providers hold without the cluster's id and \
-             standard input is no terminal; nothing was appended; run `belmont apply` at a \
-             terminal to adopt them"
-        );
+        match question {
+            Question::Adopt(count) => bail!(
+                "the plan adopts {count} resources the providers hold without the cluster's id \
+                 and standard input is no terminal; nothing was appended; run `belmont apply` at \
+                 a terminal to adopt them"
+            ),
+            Question::Remove(entry) | Question::Replace(entry) => bail!(
+                "the plan would {question} and standard input is no terminal; nothing was \
+                 appended; pass --delete '{}' to agree",
+                entry.resource
+            ),
+            Question::Settle(_) => bail!(
+                "{question} and standard input is no terminal; nothing was appended; run \
+                 `belmont apply` at a terminal to settle them"
+            ),
+        }
     }
-    match ask(&format!(
-        "adopt {count} resources the providers hold without the cluster's id? [y/N]"
-    ))? {
-        'y' => Ok(()),
+    let asked = match question {
+        Question::Adopt(_) => format!("{question}? [y/N]"),
+        Question::Remove(entry) => format!("{question} ({})? [y/o/N]", entry.detail()),
+        Question::Replace(entry) => format!("{question} ({})? [y/N]", entry.detail()),
+        Question::Settle(_) => {
+            format!("{question}; [c]reate them again, [f]orget them, or [N]")
+        }
+    };
+    match (question, ask(&asked)?) {
+        (Question::Adopt(_), 'y') | (Question::Remove(_), 'o') => {}
+        (Question::Remove(entry) | Question::Replace(entry), 'y') => {
+            answered.agreed.insert(entry.resource.clone());
+        }
+        (Question::Settle(_), 'c') => answered.settle = Settle::Create,
+        (Question::Settle(_), 'f') => answered.settle = Settle::Forget,
         _ => bail!("nothing was appended"),
     }
-}
-
-/// Returns the answer to the question of `plan`'s pending creates, asked at a terminal.
-fn settle(plan: &[Entry]) -> Result<Settle> {
-    let count = plan
-        .iter()
-        .filter(|entry| matches!(entry.change, provision::Change::Pending { .. }))
-        .count();
-    if count == 0 {
-        return Ok(Settle::Create);
-    }
-    if !terminal() {
-        bail!(
-            "{count} creates have no outcome and standard input is no terminal; nothing was \
-             appended; run `belmont apply` at a terminal to settle them"
-        );
-    }
-    match ask(&format!(
-        "{count} creates have no outcome; [c]reate them again, [f]orget them, or [N]"
-    ))? {
-        'c' => Ok(Settle::Create),
-        'f' => Ok(Settle::Forget),
-        _ => bail!("nothing was appended"),
-    }
+    Ok(())
 }

@@ -1,13 +1,13 @@
 //! The decision, replayed: a declaration, a recorded `provision` topic, and a table of what the
-//! providers hold, through `Declaration::declared` and `plan`, for every row of the decision.
+//! providers hold, through `Declaration::declared` and `Plan::new`, for every row of the decision.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use identity::{Format as _, Name};
 use log::{Offset, Record};
 use provision::{
-    Action, Change, Declaration, Held, Kind, Listed, Outcome, Provider, Provision, Provisions,
-    Resource, Source, State, cloudflare, google,
+    Action, Change, Declaration, Held, Kind, Listed, Outcome, Plan, Provider, Provision,
+    Provisions, Resource, Source, State, cloudflare, google,
 };
 
 /// The cluster `012`'s id.
@@ -204,11 +204,10 @@ fn plan(
     replace: &[&str],
 ) -> Vec<(String, &'static str, String)> {
     let replace: BTreeSet<Name> = replace.iter().map(|host| name(host)).collect();
-    let declared = declaration
-        .declared(provisions, held, &replace)
-        .expect("declared");
-    provision::plan(&declared, provisions, held)
-        .into_iter()
+    let declared = declaration.declared(&replace).expect("declared");
+    Plan::new(&declared, provisions, held)
+        .entries()
+        .iter()
         .map(|entry| (entry.resource.to_string(), entry.word(), entry.detail()))
         .collect()
 }
@@ -219,12 +218,11 @@ fn changes(
     provisions: &Provisions,
     held: &Held,
 ) -> BTreeMap<Resource, Change> {
-    let declared = declaration
-        .declared(provisions, held, &BTreeSet::new())
-        .expect("declared");
-    provision::plan(&declared, provisions, held)
-        .into_iter()
-        .map(|entry| (entry.resource, entry.change))
+    let declared = declaration.declared(&BTreeSet::new()).expect("declared");
+    Plan::new(&declared, provisions, held)
+        .entries()
+        .iter()
+        .map(|entry| (entry.resource.clone(), entry.change.clone()))
         .collect()
 }
 
@@ -301,7 +299,7 @@ fn owned_resources_compare_their_declared_fields() {
         String::from("--replace: deletes the instance and its disk, then creates it")
     )));
     let refused = declaration("us-west1-b")
-        .declared(&owned(), &held, &BTreeSet::from([name("dev")]))
+        .declared(&BTreeSet::from([name("dev")]))
         .expect_err("dev has no instance");
     assert!(
         refused.to_string().contains("declares no instance"),
@@ -514,6 +512,61 @@ fn removals_run_in_reverse_and_an_unmarked_resource_is_unmanaged() {
                 String::from("bears the cluster's id; the log names no owner")
             ),
         ]
+    );
+    let declared = empty.declared(&BTreeSet::new()).expect("declared");
+    let removed = Plan::new(&declared, &owned(), &table(&listed));
+    assert_eq!(
+        questions(&removed),
+        [
+            format!("delete {}", record()),
+            format!("delete {}", instance()),
+            format!("delete {}", address()),
+            format!("delete {}", orphan.0),
+        ]
+    );
+}
+
+/// Returns each question `plan` asks, as it names it.
+fn questions(plan: &Plan) -> Vec<String> {
+    plan.questions()
+        .map(|question| question.to_string())
+        .collect()
+}
+
+// The plan asks once whether to adopt what it adopts, once of each resource it replaces unless
+// `--replace` names its host, and once how to settle its pending creates.
+#[test]
+fn the_plan_asks_each_question_once() {
+    let mut unmarked = held("us-west1-b", "e2-micro");
+    for (_, listed) in &mut unmarked {
+        listed.marked = false;
+    }
+    let moved = declaration("us-west1-c")
+        .declared(&BTreeSet::new())
+        .expect("declared");
+    let adopted = Plan::new(&moved, &Provisions::default(), &table(&unmarked));
+    assert_eq!(
+        questions(&adopted),
+        [
+            String::from("adopt 4 resources the providers hold without the cluster's id"),
+            format!("replace {}", instance()),
+        ]
+    );
+
+    let held = table(&held("us-west1-b", "e2-micro"));
+    assert_eq!(questions(&Plan::new(&moved, &owned(), &held)).len(), 1);
+    let named = declaration("us-west1-c")
+        .declared(&BTreeSet::from([name("cloud")]))
+        .expect("declared");
+    assert!(questions(&Plan::new(&named, &owned(), &held)).is_empty());
+
+    let pending = fold(&[(address(), Action::Create, None)]);
+    let declared = declaration("us-west1-b")
+        .declared(&BTreeSet::new())
+        .expect("declared");
+    assert_eq!(
+        questions(&Plan::new(&declared, &pending, &table(&[]))),
+        ["1 creates have no outcome"]
     );
 }
 

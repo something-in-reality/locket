@@ -50,7 +50,7 @@ use protocol::{
     Build, Change, Closure, Declaration, Declarations, Deploy, Deploys, Diagnostic, Failure,
     Outcome, Progress, Statuses,
 };
-use provision::{Accounts, Entry, Event, Provision, Provisions};
+use provision::{Accounts, Event, Provision, Provisions};
 use tokio::sync::watch;
 use tokio::time::{Instant, sleep_until};
 
@@ -195,7 +195,8 @@ struct Plan {
     unnamed: Option<String>,
     /// The guests of this Mac whose disk is absent, which it creates.
     guests: BTreeSet<Name>,
-    resources: Vec<Entry>,
+    /// The provider changes.
+    resources: provision::Plan,
 }
 
 impl Plan {
@@ -227,6 +228,7 @@ impl Plan {
         let hosts = self.hosts();
         let resources: Vec<String> = self
             .resources
+            .entries()
             .iter()
             .map(|entry| entry.resource.to_string())
             .collect();
@@ -260,7 +262,7 @@ impl Plan {
     /// Returns how many of the resources at the providers change, are unchanged and are
     /// unmanaged; `None` when the plan holds none.
     fn count(&self) -> Option<String> {
-        let resources = &self.resources;
+        let resources = self.resources.entries();
         if resources.is_empty() {
             return None;
         }
@@ -290,6 +292,7 @@ impl Display for Plan {
         }
         for entry in self
             .resources
+            .entries()
             .iter()
             .filter(|entry| entry.change != provision::Change::Unchanged)
         {
@@ -386,7 +389,7 @@ impl<'a> Context<'a> {
         let resources = match &folded {
             Some((.., provisions)) => {
                 let provisions = provisions.borrow().clone();
-                resources(&accounts, providers, &provisions, replace).await?
+                accounts.plan(&provisions, replace).await?
             }
             None => {
                 if !providers.is_empty() {
@@ -398,7 +401,7 @@ impl<'a> Context<'a> {
                 for (provider, account, why) in accounts.unopened() {
                     eprintln!("{provider}/{account}: {why}");
                 }
-                Vec::new()
+                provision::Plan::default()
             }
         };
         let against = match &folded {
@@ -565,7 +568,6 @@ impl Answers {
         for note in accounts.sweep().await {
             eprintln!("{note}");
         }
-        let providers = cluster.declaration.providers();
         let mut writer = log
             .writer::<Provision>()
             .after(provisions.borrow().newest());
@@ -610,8 +612,7 @@ impl Answers {
             eprintln!("{stopped}");
         }
         let unmade: BTreeSet<&Name> = resources
-            .iter()
-            .filter_map(Entry::image)
+            .images()
             .filter(|host| !passed.created.contains(*host))
             .collect();
         let waiting: Vec<_> = waiting
@@ -648,7 +649,7 @@ impl Answers {
             } else {
                 failed = true;
                 let output = accounts
-                    .serial_output(providers, host, SERIAL_LINES)
+                    .serial_output(host, SERIAL_LINES)
                     .await
                     .unwrap_or_else(|error| {
                         format!("its serial output could not be read: {error}")
@@ -696,31 +697,18 @@ pub(crate) async fn answers(cluster: &Cluster, id: Id<Host>) -> bool {
 /// How many of an instance's last serial lines `apply` prints when its host never appeared.
 const SERIAL_LINES: usize = 40;
 
-/// Reads each account `accounts` opens, and returns the plan of `providers` against what
-/// `provisions` owns, with each host `replace` names replaced.
-async fn resources(
-    accounts: &Accounts,
-    providers: &provision::Declaration,
-    provisions: &Provisions,
-    replace: &BTreeSet<Name>,
-) -> Result<Vec<Entry>> {
-    let held = accounts.read(provisions).await;
-    let declared = providers.declared(provisions, &held, replace)?;
-    Ok(provision::plan(&declared, provisions, &held))
-}
-
 /// Builds the image of each host whose instance `plan` creates, stamped with its credential,
 /// as [`crate::build::image`] writes it, in a new temporary directory, and returns the directory
 /// with each image's path by host.
 async fn images(
-    plan: &[Entry],
+    plan: &provision::Plan,
     composition: &build::Cluster<'_>,
     root: &Seed<Root>,
     daemon: &mut Daemon,
 ) -> Result<(tempfile::TempDir, BTreeMap<Name, PathBuf>)> {
     let staging = tempfile::tempdir()?;
     let mut images = BTreeMap::new();
-    for host in plan.iter().filter_map(Entry::image) {
+    for host in plan.images() {
         eprintln!("building host `{host}`'s image");
         let path = staging.path().join(format!("{host}.raw"));
         crate::build::image(composition, root, host, daemon, path.clone()).await?;
@@ -1252,7 +1240,7 @@ mod tests {
             mac: None,
             unnamed: None,
             guests: BTreeSet::new(),
-            resources: Vec::new(),
+            resources: provision::Plan::default(),
         }
     }
 
