@@ -11,7 +11,6 @@ guests = []
 destination = "/home/dyl/.zshrc"
 owner = "dyl"
 group = "users"
-directories = []
 source = "programs/shell/zsh/home/.zshrc"
 
 [[files]]
@@ -19,14 +18,6 @@ destination = "/home/dyl/.config/git/config"
 owner = "dyl"
 group = "users"
 source = "users/dyl/home/.config/git/config"
-
-[[files.directories]]
-path = "/home/dyl/.config"
-mode = "0700"
-
-[[files.directories]]
-path = "/home/dyl/.config/git"
-mode = "0700"
 
 [hypervisor]
 users = ["sam"]
@@ -40,10 +31,6 @@ destination = "/home/dyl/.config/token"
 owner = "dyl"
 group = "users"
 
-[[process.files.directories]]
-path = "/home/dyl/.config"
-mode = "0700"
-
 [process.files.secret]
 sealed = "ACexki3veHKSPH1VGivRaehXwKjE2RChuXBn3SGKmfxhDMZokK2+u+A="
 associated-data = ["settings/tuning/home/.config/token.secret", "~/.config/token"]
@@ -52,14 +39,6 @@ associated-data = ["settings/tuning/home/.config/token.secret", "~/.config/token
 destination = "/home/dyl/.config/git/credentials"
 owner = "dyl"
 group = "users"
-
-[[process.files.directories]]
-path = "/home/dyl/.config"
-mode = "0700"
-
-[[process.files.directories]]
-path = "/home/dyl/.config/git"
-mode = "0700"
 
 [process.files.secret]
 sealed = "AC+W0QtpKvLNuHjl7TpgoDcFMr8Xu74V3AqUDQGnRtL9nbjL/Ev+ta+eGozBdgLEjg=="

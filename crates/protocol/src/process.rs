@@ -50,42 +50,18 @@ impl FromStr for Process {
     }
 }
 
-/// A file a host manages: where it lands, its owner and group, the directories created on the way,
-/// and what it holds.
+/// A file a host manages: where it lands, its owner and group, and what it holds.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct File {
     /// Where the file lands.
     pub destination: AbsolutePath,
-    /// The user that owns the file and the directories on the way.
+    /// The user that owns the file.
     pub owner: String,
-    /// The group the file and the directories on the way belong to.
+    /// The group the file belongs to.
     pub group: String,
-    /// The directories created on the way, shallowest first.
-    pub directories: Vec<Directory>,
     /// What the file holds.
     #[serde(flatten)]
     pub content: Content,
-}
-
-/// A directory created on the way to a file.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Directory {
-    /// The directory.
-    pub path: AbsolutePath,
-    /// The mode it is created with.
-    pub mode: Mode,
-}
-
-/// The mode a directory on the way to a file is created with, written as its octal digits.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Mode {
-    /// A directory below a user's home, the user's alone.
-    #[serde(rename = "0700")]
-    Owned,
-    /// A directory on the way to an absolute path, which every user reads.
-    #[serde(rename = "0755")]
-    System,
 }
 
 /// An absolute path of plain components: it begins at `/`, and none of its components is empty,
@@ -216,9 +192,8 @@ mod tests {
         }
     }
 
-    // The process reads what build renders, and refuses a field the type does not name, a mode
-    // other than the two a directory is created with, and a destination that leaves its
-    // directory.
+    // The process reads what build renders, and refuses a field the type does not name and a
+    // destination that leaves its directory.
     #[test]
     fn process_reads_its_rendering_and_refuses_an_unknown_field() {
         let seed = Seed::<identity::Root>::generate()
@@ -231,10 +206,6 @@ mod tests {
                 destination: path("/var/lib/token"),
                 owner: "root".to_owned(),
                 group: "root".to_owned(),
-                directories: vec![Directory {
-                    path: path("/var/lib"),
-                    mode: Mode::System,
-                }],
                 content: Content::Secret(RekeyedSecret {
                     sealed: seed.seal(&associated_data.each_ref().map(String::as_bytes), b"token"),
                     associated_data,
@@ -248,10 +219,8 @@ mod tests {
             "{rendered}"
         );
         assert_eq!(rendered.parse::<Process>().expect("the rendering"), process);
-        assert!(rendered.contains("mode = \"0755\""), "{rendered}");
         for (from, to) in [
             ("users = ", "modules = []\nusers = "),
-            ("mode = \"0755\"", "mode = \"0777\""),
             ("\"/var/lib/token\"", "\"/var/../token\""),
         ] {
             let edited = rendered.replacen(from, to, 1);

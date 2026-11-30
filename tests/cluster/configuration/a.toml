@@ -15,7 +15,6 @@ roles = ["log", "object", "builder"]
 destination = "/home/tester/.token"
 owner = "tester"
 group = "users"
-directories = []
 
 [process.files.secret]
 sealed = "ACLWSEsDgwjsXAU92bLM0ShJDHM35/Cqhy+PLLAUhHoC7idK"

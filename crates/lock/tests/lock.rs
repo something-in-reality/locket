@@ -577,14 +577,12 @@ fn darwin_host_is_no_host_of_the_cluster() {
         .files()
         .iter()
         .map(|file| {
-            let directories: Vec<_> = file.directories.iter().map(|d| d.path.as_str()).collect();
             let Content::Source(source) = &file.content else {
                 panic!("{} is a secret", file.destination);
             };
             (
                 file.destination.as_str(),
                 format!("{}:{}", file.owner, file.group),
-                directories,
                 source.as_str(),
             )
         })
@@ -595,19 +593,16 @@ fn darwin_host_is_no_host_of_the_cluster() {
             (
                 "/Users/sam/.zshrc",
                 "sam:staff".to_owned(),
-                vec![],
                 "programs/shell/zsh/home/.zshrc"
             ),
             (
                 "/Users/sam/.hushlogin",
                 "sam:staff".to_owned(),
-                vec![],
                 "settings/macbook-pro/home/.hushlogin"
             ),
             (
                 "/Users/sam/.config/git/config",
                 "sam:staff".to_owned(),
-                vec!["/Users/sam/.config", "/Users/sam/.config/git"],
                 "users/sam/home/.config/git/config"
             ),
         ]

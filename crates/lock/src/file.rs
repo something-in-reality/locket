@@ -1,12 +1,12 @@
 //! A host's managed files: each [`File`] of its imports' `home/` trees, resolved onto the host. A
-//! file lands below the home of every user that carries it, owned by that user, with the
-//! directories on the way; a secret is rekeyed for the host, sealed again under its seed with the
-//! associated data that opens it, and a plain file is a link to its store copy.
+//! file lands below the home of every user that carries it, owned by that user; a secret is
+//! rekeyed for the host, sealed again under its seed with the associated data that opens it, and a
+//! plain file is a link to its store copy.
 
 use std::collections::BTreeMap;
 
 use identity::Name;
-use protocol::process::{AbsolutePath, Content, Directory, File, Mode, RekeyedSecret};
+use protocol::process::{AbsolutePath, Content, File, RekeyedSecret};
 
 use crate::error::{Error, Result};
 use crate::host::{Class, Declared};
@@ -48,7 +48,6 @@ pub(crate) fn files(
                     destination: AbsolutePath::try_from(format!("{home}/{}", managed.destination))?,
                     owner: user.as_str().to_owned(),
                     group: class.users().to_owned(),
-                    directories: directories(&home, &managed.destination)?,
                     content: content.clone(),
                 };
                 let source = managed.source.as_str();
@@ -64,19 +63,4 @@ pub(crate) fn files(
         }
     }
     Ok(files)
-}
-
-/// Returns each proper ancestor of `below`, a path below `home`, as a directory its owner alone
-/// reads, shallowest first.
-fn directories(home: &str, below: &str) -> Result<Vec<Directory>> {
-    below
-        .match_indices('/')
-        .map(|(at, _)| {
-            let path = AbsolutePath::try_from(format!("{home}/{}", &below[..at]))?;
-            Ok(Directory {
-                path,
-                mode: Mode::Owned,
-            })
-        })
-        .collect()
 }

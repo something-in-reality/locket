@@ -9,14 +9,12 @@ emulated-systems = []
 destination = "/Users/sam/.zshrc"
 owner = "sam"
 group = "staff"
-directories = []
 source = "programs/shell/zsh/home/.zshrc"
 
 [[files]]
 destination = "/Users/sam/.hushlogin"
 owner = "sam"
 group = "staff"
-directories = []
 source = "settings/macbook-pro/home/.hushlogin"
 
 [[files]]
@@ -24,14 +22,6 @@ destination = "/Users/sam/.config/git/config"
 owner = "sam"
 group = "staff"
 source = "users/sam/home/.config/git/config"
-
-[[files.directories]]
-path = "/Users/sam/.config"
-mode = "0700"
-
-[[files.directories]]
-path = "/Users/sam/.config/git"
-mode = "0700"
 
 [[guests]]
 name = "dev-3"

@@ -15,7 +15,6 @@ roles = []
 destination = "/home/tester/greeting"
 owner = "tester"
 group = "users"
-directories = []
 
 [process.files.secret]
 sealed = "ABYmNXBlzYlsQ1LTIk+xEpIlfIC3TSIk"
@@ -25,7 +24,6 @@ associated-data = ["settings/reader/home/greeting.secret", "~/greeting"]
 destination = "/home/tester/.token"
 owner = "tester"
 group = "users"
-directories = []
 
 [process.files.secret]
 sealed = "ACJDRLUlG3GZ9ldyYxb/RcK3N1HkNI8p0gl1DUnVuw7ICMpz"
