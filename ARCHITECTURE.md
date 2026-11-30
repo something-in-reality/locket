@@ -90,8 +90,8 @@ users      = ["dyl"]
 - A **NixOS host** has an id and a credential, holds roles, is named by the topology, and runs
   one process, `belmont daemon`.
 - A **darwin host** is a Mac, a workstation. belmont composes its nix-darwin system (programs,
-  settings, home files, a service per guest) and activates it on the Mac, as `darwin-rebuild
-  switch` does. It has no id, credential, role or process, and is in no topology. The Mac is the
+  settings, home files, a launchd daemon per guest) and activates it on the Mac, as
+  `darwin-rebuild switch` does. It has no id, credential, role or process, and is in no topology. The Mac is the
   darwin host its host name names, and `belmont apply` alone makes it that host: on a Mac whose
   name names no host it asks, at a terminal, whether the Mac is the one darwin host declared.
 - A host that states `hypervisor`, `memory` and `disk` is a **guest**: a NixOS virtual machine
