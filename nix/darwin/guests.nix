@@ -1,9 +1,9 @@
 # The guests a darwin host runs, each a NixOS host of the cluster in a virtual machine of vfkit,
-# which compose lists in services.belmont.guests.
+# as belmont.guests lists them.
 #
 # Each guest gets the root launchd daemon `belmont-guest-<name>`, which launchd starts once the
 # guest's disk exists and starts again whenever vfkit exits. The guest's directory holds
-# `disk.raw`, the disk the option `image` names, which `belmont build <guest>` and `belmont apply`
+# `disk.raw`, the disk the guest's `image` names, which `belmont build <guest>` and `belmont apply`
 # write; activation creates the directory, root's and the group `admin`'s, mode 0770, and the two
 # above it, mode 0711, so an administrator's belmont writes the disk without root;
 # `efi-variables`, the firmware's variables, created anew at each start, since the disk alone
@@ -13,7 +13,7 @@
 # systemd-repart grows the pool into on the guest's next boot. The machine has every core of the
 # host, the guest's memory, the disk over virtio-blk, Apple's NAT with a MAC derived from the
 # guest's name, a virtio-rng entropy source, and each of the guest's shares of the home of each
-# of its users, the host's, over virtio-fs, under ../shares.nix's tag. On SIGTERM, which launchd
+# of the host's users over virtio-fs, under ../shares.nix's tag. On SIGTERM, which launchd
 # sends when it unloads the daemon, the script asks vfkit for the guest's ACPI power-off and waits
 # for vfkit to exit; vfkit receives no signal, since its own SIGTERM handler forces the machine
 # off after 5 s.
@@ -24,8 +24,8 @@
   ...
 }:
 let
-  cfg = config.services.belmont;
-  shares = import ../shares.nix lib;
+  cfg = config.belmont;
+  inherit (import ../shares.nix lib) shares;
 
   # A locally administered unicast MAC: 02, then the first five bytes of the name's SHA-256.
   mac =
@@ -43,7 +43,7 @@ let
       directory = dirOf guest.image;
       disk = guest.image;
       socket = "${directory}/vfkit.sock";
-      offered = shares guest.users guest.shares;
+      offered = shares cfg.users guest.shares;
     in
     lib.nameValuePair "belmont-guest-${guest.name}" {
       script = ''
@@ -93,41 +93,6 @@ let
     };
 in
 {
-  options.services.belmont.guests = lib.mkOption {
-    type = lib.types.listOf (
-      lib.types.submodule {
-        options = {
-          name = lib.mkOption {
-            type = lib.types.str;
-            description = "The guest's host name.";
-          };
-          memory = lib.mkOption {
-            type = lib.types.ints.positive;
-            description = "The guest's memory in bytes.";
-          };
-          disk = lib.mkOption {
-            type = lib.types.ints.positive;
-            description = "The size of the guest's disk in bytes.";
-          };
-          image = lib.mkOption {
-            type = lib.types.str;
-            description = "The path of the disk the guest boots from, which `belmont build` writes.";
-          };
-          users = lib.mkOption {
-            type = lib.types.listOf lib.types.str;
-            description = "The host's users, whose homes' folders the guest shares.";
-          };
-          shares = lib.mkOption {
-            type = lib.types.listOf lib.types.str;
-            description = "The folders below each user's home the guest mounts.";
-          };
-        };
-      }
-    );
-    readOnly = true;
-    description = "The guests the host runs as their hypervisor.";
-  };
-
   config = {
     launchd.daemons = lib.listToAttrs (map daemon cfg.guests);
 
