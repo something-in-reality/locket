@@ -32,9 +32,8 @@ const CONFIG: &str = "sshd_config";
 /// [`Server::new`] writes what sshd reads into one directory: the host key, the authorized user
 /// key, and `sshd_config`, which names both and nothing under `/etc/ssh`. sshd authenticates the
 /// client by the user key alone, for the host's users and root, and gives each session the
-/// user's login shell through PAM, whose `sshd` service the host's composition declares with a
-/// logind session. A connection reaches the handler
-/// once the endpoint's hook admits its endpoint.
+/// user's login shell through PAM, whose `sshd` service the host's system declares with a logind
+/// session. A connection reaches the handler once the endpoint's hook admits its endpoint.
 ///
 /// # Examples
 ///
