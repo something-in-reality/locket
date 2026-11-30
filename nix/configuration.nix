@@ -2,8 +2,8 @@
 # builtins.fromTOML, as one read-only submodule option: compose's definition is its one
 # definition, and every module reads it. This module declares the options both classes hold;
 # nixos/configuration.nix and darwin/configuration.nix add each class's own. Its name is the
-# hostname, its platform nixpkgs.hostPlatform, and every host carries the belmont that evaluated
-# it.
+# hostname and its platform nixpkgs.hostPlatform. services.belmont.package is the belmont the host
+# carries, by default the one that evaluated it.
 { self }:
 {
   config,
@@ -71,13 +71,20 @@ in
       };
     };
     readOnly = true;
+    internal = true;
     description = "The host's configuration, as build writes it.";
+  };
+
+  options.services.belmont.package = mkOption {
+    type = types.package;
+    default = self.packages.${pkgs.stdenv.hostPlatform.system}.belmont;
+    defaultText = lib.literalExpression "belmont.packages.\${pkgs.stdenv.hostPlatform.system}.belmont";
+    description = "The belmont package the host carries and runs.";
   };
 
   config = {
     nixpkgs.hostPlatform = cfg.platform;
-    nixpkgs.overlays = [ self.overlays.default ];
     networking.hostName = lib.mkIf (cfg.name != null) cfg.name;
-    environment.systemPackages = [ pkgs.belmont ];
+    environment.systemPackages = [ config.services.belmont.package ];
   };
 }

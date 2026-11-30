@@ -16,6 +16,7 @@
       toolchain =
         pkgs: (inputs.rust-overlay.lib.mkRustBin { } pkgs).fromRustupToolchainFile ../rust-toolchain.toml;
       craneLib = (inputs.crane.mkLib pkgs).overrideToolchain toolchain;
+      inherit (pkgs.stdenv) hostPlatform;
 
       # The workspace's Cargo sources, the fixtures its tests read, and the compiler messages its
       # compile-fail tests expect.
@@ -40,22 +41,24 @@
       commonArgs = {
         inherit src;
         strictDeps = true;
-        BELMONT_OPENSSH = openssh;
+        env.BELMONT_OPENSSH = openssh;
       };
       args = commonArgs // {
         cargoArtifacts = craneLib.buildDepsOnly commonArgs;
       };
 
-      # The workspace member `pname`'s binary, with `env` in its build environment.
+      # The workspace member `pname`'s binary, with `env` in its build environment and `passthru`
+      # beside it.
       binary =
-        pname: env:
+        pname: env: passthru:
         craneLib.buildPackage (
           args
-          // env
           // {
-            inherit pname;
+            inherit pname passthru;
+            env = args.env // env;
             cargoExtraArgs = "-p ${pname}";
             doCheck = false;
+            meta.mainProgram = pname;
           }
         );
 
@@ -69,10 +72,10 @@
       # checks, each built by name. The cluster test's `belmont` pins its source's store path,
       # which nix reads with no network, where the package built from a clean tree pins its
       # revision: the test's `belmont` is this source, and its pin is the other kind.
-      tests = lib.optionalAttrs (system == "x86_64-linux") {
+      tests = lib.optionalAttrs (hostPlatform.isLinux && hostPlatform.isx86_64) {
         cluster = import ./tests/cluster.nix {
           inherit self inputs pkgs;
-          belmont = binary "belmont" source;
+          belmont = binary "belmont" source { };
         };
       };
 
@@ -90,21 +93,19 @@
         # The `belmont` command, carrying its own pin: the source's store path and NAR hash, and
         # the revision when the tree is clean.
         belmont = binary "belmont" (
-          source
-          // lib.optionalAttrs (self ? rev) { BELMONT_REVISION = self.rev; }
-          // {
-            passthru = { inherit tests; };
-          }
-        );
+          source // lib.optionalAttrs (self ? rev) { BELMONT_REVISION = self.rev; }
+        ) { inherit tests; };
       };
 
-      devShells.default = pkgs.mkShell {
-        BELMONT_OPENSSH = openssh;
-        packages = [
-          (toolchain pkgs)
-          pkgs.cargo-nextest
-        ]
-        ++ tools;
+      # The toolchain, cargo-nextest, and the inputs of the checks that run the workspace's tests
+      # and its export walk.
+      devShells.default = craneLib.devShell {
+        checks = {
+          inherit (config.checks) nextest;
+        }
+        // lib.optionalAttrs hostPlatform.isLinux { inherit (config.checks) exports; };
+        packages = [ pkgs.cargo-nextest ];
+        env.BELMONT_OPENSSH = openssh;
       };
 
       checks = {
@@ -113,21 +114,37 @@
           args
           // {
             cargoClippyExtraArgs = "--all-targets -- --deny warnings";
-            # clippy reads only the clippy.toml nearest a crate and merges none, so a crate's own
-            # file replaces the root's for that crate: it restates every rule of the root's.
-            preBuild = ''
+          }
+        );
+        # clippy reads only the clippy.toml nearest a crate and merges none, so a crate's own file
+        # replaces the root's for that crate: it restates every rule of the root's.
+        clippy-toml =
+          pkgs.runCommand "clippy-toml"
+            {
+              src = lib.fileset.toSource {
+                root = ../.;
+                fileset = lib.fileset.fileFilter (
+                  file:
+                  lib.elem file.name [
+                    "clippy.toml"
+                    ".clippy.toml"
+                  ]
+                ) ../.;
+              };
+            }
+            ''
+              cd "$src"
               rules=$(grep -o 'path = "[^"]*"' clippy.toml | sort)
-              find . -path ./target -prune -o \( -name clippy.toml -o -name .clippy.toml \) -print |
+              find . \( -name clippy.toml -o -name .clippy.toml \) -print |
                 while read -r file; do
                   missing=$(comm -23 <(echo "$rules") <(grep -o 'path = "[^"]*"' "$file" | sort))
                   if [ -n "$missing" ]; then
                     echo "expected $file to restate every rule of the workspace's clippy.toml, which it replaces for its crate; it lacks:" $missing >&2
                     exit 1
                   fi
-                done || exit 1
+                done
+              touch "$out"
             '';
-          }
-        );
         nextest = craneLib.cargoNextest (
           args
           // {
@@ -149,7 +166,7 @@
           }
         );
       }
-      // lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
+      // lib.optionalAttrs hostPlatform.isLinux {
         # Every export another crate uses, or one nix/exports.allowed lists with the reason its
         # rustdoc states: rustdoc's JSON of each library crate, walked by nix/exports.py, against
         # rust-analyzer's SCIP index of the workspace. Linux's, where every binary's code compiles.
@@ -193,7 +210,7 @@
           assert !evaluates { belmont.files = [ ]; };
           pkgs.emptyFile;
       }
-      // lib.optionalAttrs pkgs.stdenv.hostPlatform.isDarwin {
+      // lib.optionalAttrs hostPlatform.isDarwin {
         # The darwin host of lock's fixture cluster on this platform, composed from the
         # configuration build renders of it, with this flake's nixpkgs and nix-darwin as the
         # cluster's.
@@ -209,7 +226,7 @@
         programs.nixfmt.enable = true;
         programs.rustfmt = {
           enable = true;
-          package = toolchain pkgs;
+          package = craneLib.rustfmt;
         };
         # The lock crate's fixture: its bytes are hashed into the lock committed beside it.
         settings.global.excludes = [ "crates/lock/tests/fixture/**" ];
