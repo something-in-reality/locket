@@ -59,6 +59,10 @@ const INFO: u8 = 3;
 /// The handshake's answer of a daemon that trusts this client.
 const TRUSTED: u64 = 1;
 
+/// The verbosity at which the daemon forwards a build's output: nix's `lvlError`, which a client
+/// with `verbose-build` on sends.
+const VERBOSE_BUILD: u64 = 0;
+
 /// The content addressing of a tree: its NAR, hashed with SHA-256.
 const RECURSIVE_SHA256: &str = "fixed:r:sha256";
 
@@ -68,6 +72,7 @@ const RECURSIVE_SHA256: &str = "fixed:r:sha256";
 enum Op {
     AddToStore = 7,
     AddTempRoot = 11,
+    SetOptions = 19,
     AddIndirectRoot = 12,
     QueryPathInfo = 26,
     NarFromPath = 38,
@@ -393,6 +398,52 @@ impl Daemon {
         operation!(self, |stream| acknowledged(&mut stream, request).await)
     }
 
+    /// Sets the settings of this connection's operations, as a nix client does before its first:
+    /// nix's defaults for the settings the protocol carries, `max-jobs` as `auto` sets it, and
+    /// each of `overrides` by its name, as `--option <name> <value>`, or a flag such as
+    /// `--builders`, passes one.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Restricted`] when `overrides` names a setting and the daemon withholds its trust
+    /// from this client, and [`Error::Daemon`], [`Error::Protocol`] and [`Error::Refused`] when
+    /// the daemon fails to answer.
+    pub async fn set_options<'a>(
+        &mut self,
+        overrides: impl IntoIterator<Item = (&'a str, &'a str)>,
+    ) -> Result<()> {
+        let overrides: Vec<(&str, &str)> = overrides.into_iter().collect();
+        if let Some((setting, _)) = overrides.first()
+            && !self.trusted
+        {
+            return Err(Error::Restricted {
+                setting: (*setting).to_owned(),
+            });
+        }
+        let jobs = std::thread::available_parallelism().map_or(1, |jobs| jobs.get() as u64);
+        let request = Request::new(Op::SetOptions as u64)
+            .number(0) // keepFailed
+            .number(0) // keepGoing
+            .number(0) // tryFallback
+            .number(u64::from(INFO)) // verbosity
+            .number(jobs) // maxBuildJobs
+            .number(0) // maxSilentTime
+            .number(1) // useBuildHook, which the daemon ignores
+            .number(VERBOSE_BUILD) // verboseBuild
+            .number(0) // logType, which the daemon ignores
+            .number(0) // printBuildTrace, which the daemon ignores
+            .number(0) // buildCores: every core
+            .number(1) // useSubstitutes
+            .number(overrides.len() as u64);
+        let request = overrides.iter().fold(request, |request, (name, value)| {
+            request.bytes(name).bytes(value)
+        });
+        operation!(self, |stream| {
+            request.write(&mut stream).await?;
+            stderr(&mut stream).await
+        })
+    }
+
     /// Adds `nar` to the store as the path `name`, addressed by the SHA-256 hash of the NAR, and
     /// returns what the store records of it.
     pub(crate) async fn add_to_store(&mut self, name: &str, nar: &[u8]) -> Result<PathInfo> {
@@ -686,6 +737,65 @@ mod tests {
         .await
         .expect_err("an operation the daemon never answers");
         assert!(closed(dropped.query_path_info(&store_path).await));
+    }
+
+    // Settings reach the daemon as nix's own client sends them, the protocol's fields and then each
+    // override by name, and the connection serves the next operation.
+    #[tokio::test]
+    async fn settings_carry_each_override_by_name() {
+        use tokio::io::AsyncReadExt as _;
+
+        let (mut daemon, mut server) = daemon(
+            Request::default()
+                .number(STDERR_LAST)
+                .number(STDERR_LAST)
+                .number(1),
+        )
+        .await;
+        let builders = "ssh-ng://builder@127.0.0.1:31022 aarch64-linux";
+        daemon
+            .set_options([("builders", builders), ("builders-use-substitutes", "true")])
+            .await
+            .expect("the settings");
+        let jobs = std::thread::available_parallelism().map_or(1, |jobs| jobs.get() as u64);
+        let mut expected = Vec::new();
+        Request::new(19)
+            .number(0)
+            .number(0)
+            .number(0)
+            .number(3)
+            .number(jobs)
+            .number(0)
+            .number(1)
+            .number(0)
+            .number(0)
+            .number(0)
+            .number(0)
+            .number(1)
+            .number(2)
+            .bytes("builders")
+            .bytes(builders)
+            .bytes("builders-use-substitutes")
+            .bytes("true")
+            .write(&mut expected)
+            .await
+            .expect("the expected request");
+        // The client's handshake: its greeting, its protocol, its features and two obsolete numbers.
+        let mut handshake = [0; 40];
+        server
+            .read_exact(&mut handshake)
+            .await
+            .expect("the handshake");
+        let mut sent = vec![0; expected.len()];
+        server.read_exact(&mut sent).await.expect("the request");
+        assert_eq!(sent, expected);
+        let store_path: StorePath = "/nix/store/7dcp118s2w5k5h55n3a8w8vyxyj1yyli-hello"
+            .parse()
+            .expect("a store path");
+        daemon
+            .add_temp_root(&store_path)
+            .await
+            .expect("the next operation");
     }
 
     // A NAR that fails its recorded hash closes the connection: the daemon's copy may be longer
