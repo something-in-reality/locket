@@ -40,20 +40,21 @@
       commonArgs = {
         inherit src;
         strictDeps = true;
-        BELMONT_OPENSSH = openssh;
+        env.BELMONT_OPENSSH = openssh;
       };
       args = commonArgs // {
         cargoArtifacts = craneLib.buildDepsOnly commonArgs;
       };
 
-      # The workspace member `pname`'s binary, with `env` in its build environment.
+      # The workspace member `pname`'s binary, with `env` in its build environment and `passthru`
+      # beside it.
       binary =
-        pname: env:
+        pname: env: passthru:
         craneLib.buildPackage (
           args
-          // env
           // {
-            inherit pname;
+            inherit pname passthru;
+            env = args.env // env;
             cargoExtraArgs = "-p ${pname}";
             doCheck = false;
           }
@@ -72,7 +73,7 @@
       tests = lib.optionalAttrs (system == "x86_64-linux") {
         cluster = import ./tests/cluster.nix {
           inherit self inputs pkgs;
-          belmont = binary "belmont" source;
+          belmont = binary "belmont" source { };
         };
       };
 
@@ -90,16 +91,12 @@
         # The `belmont` command, carrying its own pin: the source's store path and NAR hash, and
         # the revision when the tree is clean.
         belmont = binary "belmont" (
-          source
-          // lib.optionalAttrs (self ? rev) { BELMONT_REVISION = self.rev; }
-          // {
-            passthru = { inherit tests; };
-          }
-        );
+          source // lib.optionalAttrs (self ? rev) { BELMONT_REVISION = self.rev; }
+        ) { inherit tests; };
       };
 
       devShells.default = pkgs.mkShell {
-        BELMONT_OPENSSH = openssh;
+        env.BELMONT_OPENSSH = openssh;
         packages = [
           (toolchain pkgs)
           pkgs.cargo-nextest
