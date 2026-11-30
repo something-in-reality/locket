@@ -1,20 +1,22 @@
 //! [`Declaration`]: a cluster's declaration and its pinned identity, read together, held to each
-//! other, and resolved onto every host under the root seed. [`Manifest::lock`] writes
+//! other, and resolved onto every host under the root seed. [`Declaration::open`] writes
 //! `cluster.lock` when it changed, and opens the declaration.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use identity::{Credential, Id, Name, Names, RelayUrl, Root, Seed};
-use nix::FileSystemObject;
+use nix::{FileSystemObject, FlakeRef};
 use protocol::process::{File, RekeyedSecret};
-use protocol::{Role, Topic, Topology};
+use protocol::{Topic, Topology};
+use provision::Provider;
+use secrecy::SecretString;
 use zeroize::Zeroizing;
 
 use crate::error::{Error, Result};
 use crate::file::{self, Rekey};
 use crate::host::{Class, Declared, Host};
-use crate::manifest::{self, CLUSTERS, Manifest};
+use crate::manifest::{CLUSTERS, Manifest};
 use crate::resolution::{LOCK, Lock};
 use crate::secret::{DEFAULT, PROVIDERS, Secret, TOKEN};
 use crate::tree::{self, Imports};
@@ -26,16 +28,16 @@ use crate::tree::{self, Imports};
 /// `cluster.lock` holds to it: an id for the cluster and the log's host. Each [`Host`], of either
 /// class, holds what it composes and each secret it reads as a secret rekeyed under the host's
 /// seed. The topology names every NixOS host by its id: those are the hosts of the cluster. A
-/// darwin host is in no topology. [`Manifest::lock`] returns one.
+/// darwin host is in no topology. [`Declaration::open`] returns one.
 ///
 /// # Examples
 ///
 /// ```no_run
 /// use identity::{Root, Seed};
-/// use lock::Manifest;
+/// use lock::Declaration;
 ///
 /// let root = Seed::<Root>::load("root.seed")?;
-/// let declaration = Manifest::open("infra/clusters/dev")?.lock(&root)?;
+/// let declaration = Declaration::open("infra/clusters/dev", &root)?;
 /// for host in declaration.hosts() {
 ///     println!("{} ({}): {} files", host.name(), host.platform(), host.files().len());
 /// }
@@ -46,6 +48,9 @@ pub struct Declaration {
     name: Name,
     id: Id<identity::Cluster>,
     log: Id<identity::Host>,
+    nixpkgs: FlakeRef,
+    nix_darwin: Option<FlakeRef>,
+    belmont: FlakeRef,
     state_version: String,
     relay: Option<RelayUrl>,
     topology: Topology,
@@ -55,6 +60,28 @@ pub struct Declaration {
 }
 
 impl Declaration {
+    /// Reads the declaration of the cluster at `dir`, which is `<infra>/clusters/<name>`, with the
+    /// infra directory it sits in, resolves it under `root`, writes `cluster.lock` when it changed,
+    /// and returns the cluster with every host resolved.
+    ///
+    /// Every id derives from `root`. The log's host and the relay are the ones the first lock
+    /// pins. Each secret a host reads is opened under `root` and sealed under the host's seed as
+    /// the host resolves; sealing is deterministic, so an unchanged secret seals to unchanged
+    /// bytes.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Io`] and [`Error::Ignore`] when a file fails to read or write, [`Error::Toml`]
+    /// when `cluster.toml` or `cluster.lock` breaks its grammar, [`Error::Version`] when
+    /// `cluster.lock` is of another version, [`Error::Declared`] when the directory is no
+    /// cluster's, the declaration's relations fail to hold, an import fails to walk, a host fails
+    /// to compose or a secret fails to open under `root`, [`Error::Root`] when `cluster.lock`
+    /// records the cluster under another root, and [`Error::LogMoved`] and [`Error::RelayMoved`]
+    /// when `[roles] log` or `[cluster] relay` names another than `cluster.lock` pins.
+    pub fn open(dir: impl AsRef<Path>, root: &Seed<Root>) -> Result<Declaration> {
+        Manifest::open(dir)?.lock(root)
+    }
+
     /// Returns the cluster `manifest` declares with its pinned identity `lock`, under `root`, from
     /// the walked `imports`: resolves every host, and seals each secret a host reads under the
     /// host's seed.
@@ -80,9 +107,13 @@ impl Declaration {
         let providers = manifest.providers(lock.cluster)?;
         // The topics the declaration's features own, each with the hosts that write it.
         let topics = BTreeMap::<Topic, BTreeSet<Name>>::new();
+        let cluster = &document.cluster;
         Ok(Declaration {
             providers,
-            state_version: document.cluster.state_version.clone(),
+            nixpkgs: cluster.nixpkgs.clone(),
+            nix_darwin: cluster.nix_darwin.clone(),
+            belmont: cluster.belmont.clone(),
+            state_version: cluster.state_version.clone(),
             relay: lock.relay.clone(),
             topology: Topology::new(ids, document.roles.clone(), topics)?,
             name: manifest.name,
@@ -103,6 +134,25 @@ impl Declaration {
     #[must_use]
     pub fn id(&self) -> Id<identity::Cluster> {
         self.id
+    }
+
+    /// Returns `[cluster] nixpkgs`: the flake reference of the nixpkgs the hosts build from.
+    #[must_use]
+    pub fn nixpkgs(&self) -> &FlakeRef {
+        &self.nixpkgs
+    }
+
+    /// Returns `[cluster] nix-darwin`: the flake reference of the nix-darwin the darwin hosts
+    /// compose with, which a cluster with a darwin host states.
+    #[must_use]
+    pub fn nix_darwin(&self) -> Option<&FlakeRef> {
+        self.nix_darwin.as_ref()
+    }
+
+    /// Returns `[cluster] belmont`: where belmont's commits are fetched from, without a revision.
+    #[must_use]
+    pub fn belmont(&self) -> &FlakeRef {
+        &self.belmont
     }
 
     /// Returns the NixOS release the NixOS hosts' state follows, their `system.stateVersion`.
@@ -151,33 +201,39 @@ impl Declaration {
         })
     }
 
-    /// Returns the builder that builds the NixOS host `host`'s system: the first builder whose own
-    /// platform is the host's, else the first builder, which builds it under emulation. `None`
-    /// when the cluster has no builder.
-    #[must_use]
-    pub fn builder(&self, host: &Host) -> Option<&Host> {
-        manifest::builder(self.topology.roles(), host.platform, |name| {
-            self.hosts[name].platform
-        })
-        .map(|name| &self.hosts[name])
-    }
-
-    /// Returns whether a new machine for `host` boots its own image, which carries its closure:
-    /// whether no running host could build or serve its first closure. That is so when it holds
-    /// the log, is an object host, or builds its own system, or when no builder can build it.
-    #[must_use]
-    pub fn boots_own_image(&self, host: &Host) -> bool {
-        let mut held = self.topology.roles().held(host.name());
-        held.any(|role| matches!(role, Role::Log | Role::Object))
-            || self
-                .builder(host)
-                .is_none_or(|builder| builder.name() == host.name())
-    }
-
-    /// Returns the cluster's provider accounts, each token sealed, and each host's instance.
+    /// Returns the cluster's provider accounts and each host's instance.
     #[must_use]
     pub fn providers(&self) -> &provision::Declaration {
         &self.providers
+    }
+
+    /// Opens each provider account's client with its provider's token,
+    /// `clusters/<name>/providers/<provider>/token.secret`, opened under `root`. An account whose
+    /// provider's token is missing, fails to open or fails to read as text is held with why.
+    /// Each provider's token is opened once.
+    #[must_use]
+    pub fn accounts(&self, root: &Seed<Root>) -> provision::Accounts {
+        let mut opened = BTreeMap::new();
+        self.providers.open(|provider| {
+            opened
+                .entry(provider)
+                .or_insert_with(|| self.token(root, provider))
+                .clone()
+        })
+    }
+
+    /// Opens `provider`'s token under `root`, or returns why it fails to open.
+    fn token(&self, root: &Seed<Root>, provider: Provider) -> Result<SecretString, String> {
+        let secret = Secret::token(&self.name, provider);
+        let opened = secret.open(root, &self.directory).map_err(|error| {
+            std::iter::successors(Some(&error as &dyn std::error::Error), |e| e.source())
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join(": ")
+        })?;
+        let text = std::str::from_utf8(&opened)
+            .map_err(|_| format!("reading the token {secret}: expected text, found other bytes"))?;
+        Ok(SecretString::from(text.to_owned()))
     }
 
     /// Returns the cluster's topology: each host's name and id, and the hosts of each role.
@@ -224,22 +280,8 @@ impl Declaration {
 
 impl Manifest {
     /// Resolves the declaration under `root`, writes `cluster.lock` when it changed, and returns
-    /// the cluster with every host resolved.
-    ///
-    /// Every id derives from `root`. The log's host and the relay are the ones the first lock
-    /// pins. Each secret a host reads is opened under `root` and sealed under the host's seed as
-    /// the host resolves; sealing is deterministic, so an unchanged secret seals to unchanged
-    /// bytes.
-    ///
-    /// # Errors
-    ///
-    /// [`Error::Root`] when `cluster.lock` records the cluster under another root,
-    /// [`Error::LogMoved`] when `[roles] log` names another host than `cluster.lock` pins,
-    /// [`Error::RelayMoved`] when `[cluster] relay` names another relay than `cluster.lock` pins,
-    /// [`Error::Declared`] when an import fails to walk, a host fails to compose or a secret
-    /// fails to open under `root`, [`Error::Io`] when a file fails to read or write, and
-    /// [`Error::Version`] and [`Error::Toml`] when `cluster.lock` fails to read.
-    pub fn lock(self, root: &Seed<Root>) -> Result<Declaration> {
+    /// the cluster with every host resolved, as [`Declaration::open`] describes.
+    pub(crate) fn lock(self, root: &Seed<Root>) -> Result<Declaration> {
         let cluster = root.child(&self.name);
         let locked = Lock::read(&self.dir)?;
         if let Some(locked) = &locked
@@ -281,20 +323,16 @@ impl Manifest {
             log,
             relay,
         };
-        let mut manifest = self;
         if locked.as_ref() != Some(&lock) {
-            let text = lock.to_string();
-            fs_err::write(manifest.dir.join(LOCK), &text)?;
-            let relative = Path::new(CLUSTERS).join(manifest.name.as_str()).join(LOCK);
-            tree::write_within(&mut manifest.directory, &relative, text.into_bytes());
+            fs_err::write(self.dir.join(LOCK), lock.to_string())?;
         }
-        Declaration::new(manifest, lock, root, &imports)
+        Declaration::new(self, lock, root, &imports)
     }
 
     /// Returns the cluster's provider accounts, read from `clusters/<name>/providers/`: each
-    /// provider's directory holds its sealed token, `token.secret`, and its accounts, each a
-    /// directory of `default.toml` and one `<name>.toml` per thing; and each NixOS host's
-    /// instance; `id` is the cluster's.
+    /// provider's directory holds its sealed token, `token.secret`, which
+    /// [`Declaration::accounts`] opens, and its accounts, each a directory of `default.toml` and
+    /// one `<name>.toml` per thing; and each NixOS host's instance; `id` is the cluster's.
     fn providers(&self, id: Id<identity::Cluster>) -> Result<provision::Declaration> {
         let dir = Path::new(CLUSTERS).join(self.name.as_str()).join(PROVIDERS);
         let refused = |path: &Path| {
@@ -306,7 +344,6 @@ impl Manifest {
             ))
         };
         let mut accounts = Vec::new();
-        let mut tokens = Vec::new();
         if let Some(object) = tree::within(&self.directory, &dir) {
             let FileSystemObject::Directory(providers) = object else {
                 return Err(refused(&dir));
@@ -318,13 +355,18 @@ impl Manifest {
                 else {
                     return Err(refused(&path));
                 };
+                if provider.parse::<Provider>().is_err() {
+                    return Err(Error::declared(format!(
+                        "expected each directory of {}/ to name a provider belmont provisions, \
+                         found `{provider}`",
+                        dir.display()
+                    )));
+                }
                 for (name, object) in entries {
                     let path = path.join(name);
                     let name = name.to_str().ok_or_else(|| refused(&path))?;
                     match object {
-                        FileSystemObject::Regular { contents, .. } if name == TOKEN => {
-                            tokens.push((provider, contents.as_slice()));
-                        }
+                        FileSystemObject::Regular { .. } if name == TOKEN => {}
                         FileSystemObject::Directory(files) => {
                             let mut default = None;
                             let mut things = BTreeMap::new();
@@ -367,7 +409,7 @@ impl Manifest {
             .filter_map(|(name, host)| Some((name.clone(), host.instance.clone()?)))
             .collect();
         Ok(provision::Declaration::new(
-            &self.name, id, accounts, tokens, instances,
+            &self.name, id, accounts, instances,
         )?)
     }
 
@@ -389,7 +431,6 @@ impl Manifest {
             let host = Host {
                 name: name.clone(),
                 platform,
-                emulated_systems: document.emulated_systems(name),
                 modules,
                 users: declared.users.clone(),
                 files,

@@ -39,7 +39,7 @@ fn declaration(accounts: &[Files]) -> Declaration {
             default,
             files: files.iter().copied().collect(),
         });
-    Declaration::new(&name("012"), id, sources, [], BTreeMap::new()).expect("the declaration")
+    Declaration::new(&name("012"), id, sources, BTreeMap::new()).expect("the declaration")
 }
 
 /// The accounts of `declaration`, against the APIs `server` serves.
@@ -872,7 +872,6 @@ fn one_object_declared_twice_is_refused() {
             default: "",
             files: BTreeMap::from([("mail", record), ("web", record)]),
         }],
-        [],
         BTreeMap::new(),
     )
     .expect_err("one record twice");
@@ -903,7 +902,6 @@ fn one_object_declared_twice_is_refused() {
                 files: BTreeMap::from([("web", record)]),
             },
         ],
-        [],
         BTreeMap::from([(name("cloud"), instance)]),
     )
     .expect_err("an instance's record declared again");
@@ -913,45 +911,28 @@ fn one_object_declared_twice_is_refused() {
     );
 }
 
-// Every account of a provider opens with the provider's one token,
-// `clusters/<cluster>/providers/<provider>/token.secret`: sealed, each account holds a client;
-// missing, each holds why, naming the token's path.
+// Every account of a provider opens with the provider's one token: opened, each account holds a
+// client; failed, each holds why.
 #[tokio::test(flavor = "multi_thread")]
 async fn every_account_of_a_provider_opens_with_its_providers_token() {
-    use identity::{Format as _, Root, Seed};
+    use secrecy::SecretString;
 
     use crate::record::Provider;
 
-    const PATH: &str = "clusters/012/providers/github/token.secret";
-    let root = Seed::<Root>::generate();
-    let missing = declaration(&OWNERS).open(&root);
-    let sealed = root.seal(&[PATH.as_bytes()], TOKEN.as_bytes()).encode();
-    let id = "fade3997b67c26dd261cd77d56be7d1dd9e3482dcf9cd8bcf968b3a51bd3c7eb"
-        .parse()
-        .expect("an id");
-    let sources = OWNERS
-        .iter()
-        .map(|&(provider, account, default, files)| Source {
-            provider,
-            account,
-            default,
-            files: files.iter().copied().collect(),
-        });
-    let opened = Declaration::new(
-        &name("012"),
-        id,
-        sources,
-        [("github", sealed.as_slice())],
-        BTreeMap::new(),
-    )
-    .expect("the declaration")
-    .open(&root);
+    let declaration = declaration(&OWNERS);
+    let missing = declaration.open(|provider| Err(format!("no {provider} token")));
+    let mut asked = Vec::new();
+    let opened = declaration.open(|provider| {
+        asked.push(provider);
+        Ok(SecretString::from(TOKEN))
+    });
+    assert_eq!(asked, [Provider::Github, Provider::Github]);
     for account in ["012-dev", "someone"] {
         let key = (Provider::Github, String::from(account));
-        let Some(Err(message)) = missing.clients.get(&key) else {
-            panic!("{account}: no refusal");
-        };
-        assert!(message.contains(PATH), "{account}: {message}");
+        assert!(
+            matches!(missing.clients.get(&key), Some(Err(why)) if why == "no github token"),
+            "{account}"
+        );
         assert!(
             matches!(opened.clients.get(&key), Some(Ok(Client::Github(_)))),
             "{account}"

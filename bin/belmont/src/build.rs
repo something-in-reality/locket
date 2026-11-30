@@ -6,12 +6,13 @@
 use std::path::PathBuf;
 
 use anyhow::{Context as _, Result, bail};
+use build::Update;
 use identity::{Name, Root, Seed};
-use lock::{Class, Update};
+use lock::Class;
 use nix::{Daemon, StorePath};
 
-use crate::darwin;
 use crate::settings::Settings;
+use crate::{darwin, locked};
 
 /// Builds what the declaration gives `host` through the local nix daemon and its remote builders:
 /// a darwin host's system, which [`darwin::switch`] activates on this Mac, a guest's image at its
@@ -19,7 +20,8 @@ use crate::settings::Settings;
 /// Refuses when the image's file exists, and a darwin host elsewhere than on a Mac.
 pub(crate) async fn run(settings: &Settings, host: &Name) -> Result<()> {
     let root = settings.root()?;
-    let declaration = settings.flake(&root, &Update::default()).await?;
+    let declaration = settings.declaration(&root)?;
+    let belmont = locked::belmont(declaration.belmont())?;
     let declared = declaration.host(host)?;
     let path = match (declared.class(), declared.guest()) {
         (Class::Darwin, _) if !cfg!(target_os = "macos") => {
@@ -47,9 +49,17 @@ pub(crate) async fn run(settings: &Settings, host: &Name) -> Result<()> {
     let mut daemon = Daemon::connect()
         .await
         .context("connecting to the local nix daemon")?;
-    let cluster = build::Cluster::new(&mut daemon, &declaration)
-        .await
-        .context("adding the infra directory to the nix store")?;
+    let cluster = build::Cluster::new(
+        &mut daemon,
+        &declaration,
+        &settings.infra,
+        &belmont,
+        &Update::default(),
+    )
+    .await
+    .context(
+        "locking the cluster's flake and adding it and the infra directory to the nix store",
+    )?;
     let Some(path) = path else {
         let derivation = cluster
             .system(declared)
@@ -61,7 +71,7 @@ pub(crate) async fn run(settings: &Settings, host: &Name) -> Result<()> {
         return Ok(());
     };
     let built = image(&cluster, &root, host, &mut daemon, path.clone()).await?;
-    let kind = if declaration.boots_own_image(declared) {
+    let kind = if build::boots_own_image(&declaration, declared) {
         format!("host `{host}`'s own image")
     } else {
         format!("the base {} image", declared.platform())

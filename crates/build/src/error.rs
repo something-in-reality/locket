@@ -1,5 +1,6 @@
-//! The crate's error: the declaration refusing, nix failing to evaluate or to answer, a built image
-//! departing from the layout image.nix writes, and a disk failing to write.
+//! The crate's error: the fragments stating inputs the cluster's flake cannot hold, nix failing to
+//! evaluate, lock or answer, a built image departing from the layout image.nix writes, and a disk
+//! failing to write.
 
 use std::path::PathBuf;
 
@@ -13,9 +14,13 @@ pub enum Error {
     /// A file or directory failed to read or write.
     #[error(transparent)]
     Io(#[from] std::io::Error),
-    /// The declaration refused.
-    #[error(transparent)]
-    Lock(Box<lock::Error>),
+    /// The text breaks the grammar of an input's name.
+    #[error("expected an input's name: a letter, then letters, digits, `_` and `-`, found `{0}`")]
+    InputName(String),
+    /// The fragments state an input the cluster's flake cannot hold: a name that breaks its
+    /// grammar, or one name with two references.
+    #[error("{0}")]
+    Inputs(String),
     /// nix refused.
     #[error(transparent)]
     Nix(#[from] nix::Error),
@@ -52,10 +57,4 @@ pub enum Error {
         /// What the operating system refused.
         source: std::io::Error,
     },
-}
-
-impl From<lock::Error> for Error {
-    fn from(error: lock::Error) -> Self {
-        Error::Lock(Box::new(error))
-    }
 }

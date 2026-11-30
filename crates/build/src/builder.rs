@@ -1,0 +1,177 @@
+//! Which builder builds a NixOS host's system, the platforms a builder emulates for it, and the
+//! image a new machine for a host boots.
+
+use std::collections::BTreeSet;
+
+use lock::{Class, Declaration, Host};
+use nix::Platform;
+use protocol::Role;
+
+/// Returns the builder that builds the NixOS host `host`'s system among `declaration`'s builders:
+/// the first builder whose own platform is the host's, else the first builder, which builds it
+/// under emulation. `None` when the cluster has no builder.
+#[must_use]
+pub fn builder<'a>(declaration: &'a Declaration, host: &Host) -> Option<&'a Host> {
+    let mut builders = declaration
+        .topology()
+        .roles()
+        .builder()
+        .iter()
+        .filter_map(|name| declaration.host(name).ok());
+    builders
+        .clone()
+        .find(|builder| builder.platform() == host.platform())
+        .or_else(|| builders.next())
+}
+
+/// Returns the platforms `builder` builds for under emulation: those of the NixOS hosts it builds
+/// other than its own, NixOS's `boot.binfmt.emulatedSystems`.
+pub(crate) fn emulated_systems(declaration: &Declaration, builder: &Host) -> BTreeSet<Platform> {
+    declaration
+        .hosts()
+        .filter(|host| host.class() == Class::Nixos && host.platform() != builder.platform())
+        .filter(|host| {
+            self::builder(declaration, host).is_some_and(|built| built.name() == builder.name())
+        })
+        .map(Host::platform)
+        .collect()
+}
+
+/// Returns whether a new machine for `host` boots its own image, which carries its closure:
+/// whether no running host could build or serve its first closure. That is so when it holds the
+/// log, is an object host, or builds its own system, or when no builder can build it.
+#[must_use]
+pub fn boots_own_image(declaration: &Declaration, host: &Host) -> bool {
+    let mut held = declaration.topology().roles().held(host.name());
+    held.any(|role| matches!(role, Role::Log | Role::Object))
+        || builder(declaration, host).is_none_or(|builder| builder.name() == host.name())
+}
+
+#[cfg(test)]
+mod tests {
+    use identity::Name;
+    use std::fs;
+
+    use super::*;
+    use crate::cluster::tests::{copy, fixture, fixture_declaration, known_root};
+
+    fn name(text: &str) -> Name {
+        text.parse().expect("a name")
+    }
+
+    /// Opens the declaration of `cluster`, the text of a `cluster.toml` that imports nothing.
+    fn declared(cluster: &str) -> Declaration {
+        let infra = tempfile::tempdir().expect("a directory");
+        let dir = infra.path().join("clusters/dev");
+        fs::create_dir_all(&dir).expect("the cluster's directory");
+        fs::write(dir.join("cluster.toml"), cluster).expect("cluster.toml");
+        Declaration::open(&dir, &known_root()).expect("the declaration")
+    }
+
+    // A declaration with `roles` and three NixOS hosts, `a` on aarch64, `b` and `c` on x86_64,
+    // and a darwin host `laptop` on aarch64.
+    fn with(roles: &str) -> Declaration {
+        declared(&format!(
+            r#"
+            [cluster]
+            nixpkgs = "github:NixOS/nixpkgs/nixos-unstable"
+            nix-darwin = "github:nix-darwin/nix-darwin"
+            belmont = "github:012-dev/belmont"
+            state-version = "26.11"
+            [roles]
+            {roles}
+            [hosts.a]
+            system = "aarch64-linux"
+            [hosts.b]
+            system = "x86_64-linux"
+            [hosts.c]
+            system = "x86_64-linux"
+            [hosts.laptop]
+            system = "aarch64-darwin"
+            "#
+        ))
+    }
+
+    // A NixOS host is built by the first builder of its own platform, else by the first builder,
+    // which then builds its platform under emulation; a darwin host's platform is emulated by
+    // none.
+    #[test]
+    fn builder_is_the_first_of_the_hosts_platform() {
+        let declaration = with("log = \"a\"\nbuilder = [\"b\", \"c\", \"a\"]");
+        let host = |text: &str| declaration.host(&name(text)).expect("the host");
+        let assigned = |text: &str| builder(&declaration, host(text)).map(Host::name);
+        assert_eq!(assigned("a"), Some(&name("a")));
+        assert_eq!(assigned("c"), Some(&name("b")));
+        for text in ["a", "b", "c"] {
+            assert!(
+                emulated_systems(&declaration, host(text)).is_empty(),
+                "{text}"
+            );
+        }
+
+        let declaration = with("log = \"a\"\nbuilder = [\"b\", \"c\"]");
+        let host = |text: &str| declaration.host(&name(text)).expect("the host");
+        assert_eq!(
+            emulated_systems(&declaration, host("b")),
+            BTreeSet::from([Platform::Aarch64Linux])
+        );
+        assert!(emulated_systems(&declaration, host("c")).is_empty());
+
+        let declaration = with("log = \"a\"");
+        let host = |text: &str| declaration.host(&name(text)).expect("the host");
+        assert_eq!(builder(&declaration, host("b")), None);
+    }
+
+    // Each fixture host's builder: a builder builds its own system, and a plain host is built by
+    // the first builder of its platform.
+    #[test]
+    fn fixture_hosts_are_built_by_the_builders_of_their_platform() {
+        let declaration = fixture_declaration();
+        let host = |text: &str| declaration.host(&name(text)).expect("the host");
+        for text in ["local-server", "dev-3"] {
+            assert_eq!(builder(&declaration, host(text)), Some(host(text)));
+            assert!(emulated_systems(&declaration, host(text)).is_empty());
+        }
+        assert_eq!(builder(&declaration, host("dev-5")), Some(host("dev-3")));
+    }
+
+    /// Returns whether `host` boots its own image in a copy of lock's fixture whose
+    /// `cluster.toml` has `from` replaced by `to`, locked afresh.
+    fn own_image(host: &str, from: &str, to: &str) -> bool {
+        let infra = tempfile::tempdir().expect("a directory");
+        copy(&fixture(), infra.path());
+        let dir = infra.path().join("clusters/dev");
+        fs::remove_file(dir.join("cluster.lock")).expect("cluster.lock");
+        let manifest = fs::read_to_string(dir.join("cluster.toml")).expect("cluster.toml");
+        assert!(manifest.contains(from), "cluster.toml states `{from}`");
+        fs::write(dir.join("cluster.toml"), manifest.replacen(from, to, 1)).expect("cluster.toml");
+        let declaration = Declaration::open(&dir, &known_root()).expect("the edited fixture");
+        boots_own_image(
+            &declaration,
+            declaration.host(&name(host)).expect("the host"),
+        )
+    }
+
+    const OBJECT: &str = r#"object  = ["dev-3", "local-server"]"#;
+    const BUILDER: &str = r#"builder = ["dev-3", "local-server"]"#;
+
+    // The log's host, an object host and a builder of its own system boot their own images; a host
+    // built by another builder boots the base image.
+    #[test]
+    fn new_machine_boots_its_own_image_when_no_host_could_build_or_serve_it() {
+        for (host, own) in [("local-server", true), ("dev-3", true), ("dev-5", false)] {
+            assert_eq!(own_image(host, OBJECT, OBJECT), own, "{host}");
+        }
+    }
+
+    // Each condition alone gives the plain host its own image.
+    #[test]
+    fn each_condition_alone_boots_the_host_its_own_image() {
+        let log = (r#"log     = "dev-3""#, r#"log     = "dev-5""#);
+        let object = (OBJECT, r#"object  = ["dev-3", "local-server", "dev-5"]"#);
+        let builder = (BUILDER, r#"builder = ["dev-5", "dev-3", "local-server"]"#);
+        for (from, to) in [log, object, builder] {
+            assert!(own_image("dev-5", from, to), "{to}");
+        }
+    }
+}

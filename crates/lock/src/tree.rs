@@ -440,29 +440,6 @@ fn walk(object: &FileSystemObject, path: &Path, files: &mut Vec<File>) -> Result
     Ok(())
 }
 
-/// Sets the regular file `contents` at `relative`, below `directory`, whose directories exist.
-pub(crate) fn write_within(directory: &mut FileSystemObject, relative: &Path, contents: Vec<u8>) {
-    let mut entries = directory;
-    for name in relative.parent().into_iter().flat_map(Path::iter) {
-        let FileSystemObject::Directory(children) = entries else {
-            return;
-        };
-        let Some(child) = children.get_mut(name) else {
-            return;
-        };
-        entries = child;
-    }
-    if let (FileSystemObject::Directory(children), Some(name)) = (entries, relative.file_name()) {
-        children.insert(
-            name.to_owned(),
-            FileSystemObject::Regular {
-                executable: false,
-                contents,
-            },
-        );
-    }
-}
-
 /// Returns an infra-relative path as the input writes it.
 fn relative(path: &Path) -> String {
     path.to_string_lossy().into_owned()
