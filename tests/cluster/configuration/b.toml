@@ -2,6 +2,7 @@ name = "b"
 platform = "x86_64-linux"
 state-version = "26.11"
 modules = ["programs/vm/hardware.nix", "settings/reader", "users/tester"]
+users = ["tester"]
 emulated-systems = []
 files = []
 guests = []

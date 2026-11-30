@@ -2,6 +2,7 @@ name = "dev-3"
 platform = "aarch64-linux"
 state-version = "26.11"
 modules = ["programs/base/firewall.nix", "programs/base/openssh.nix", "programs/shell/tmux.nix", "programs/shell/zsh", "settings/tuning", "users/dyl"]
+users = ["dyl"]
 emulated-systems = []
 shares = ["code", ".config/belmont"]
 guests = []
@@ -32,7 +33,7 @@ users = ["sam"]
 
 [process]
 users = ["dyl"]
-roles = ["builder"]
+roles = ["log", "object", "builder"]
 
 [[process.files]]
 destination = "/home/dyl/.config/token"

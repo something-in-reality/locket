@@ -1,4 +1,5 @@
-# The guests a darwin host runs, each a NixOS host of the cluster in a virtual machine of vfkit.
+# The guests a darwin host runs, each a NixOS host of the cluster in a virtual machine of vfkit,
+# which compose lists in services.belmont.guests.
 #
 # Each guest gets the root launchd daemon `belmont-guest-<name>`, which launchd starts once the
 # guest's disk exists and starts again whenever vfkit exits. The guest's directory holds `image`,
@@ -11,7 +12,7 @@
 # declared size, which systemd-repart grows the pool into on the guest's next boot. The machine
 # has every core of the host, the guest's memory, the disk over virtio-blk, Apple's NAT with a MAC
 # derived from the guest's name, a virtio-rng entropy source, and each of the guest's shares of
-# each of the host's users' homes over virtio-fs, under ../shares.nix's tag. On SIGTERM, which
+# the home of each of its users, the host's, over virtio-fs, under ../shares.nix's tag. On SIGTERM, which
 # launchd sends when it unloads the daemon, the script asks vfkit for the guest's ACPI power-off
 # and waits for vfkit to exit; vfkit receives no signal, since its own SIGTERM handler forces the
 # machine off after 5 s.
@@ -41,7 +42,7 @@ let
       directory = dirOf guest.image;
       disk = guest.image;
       socket = "${directory}/vfkit.sock";
-      offered = shares cfg.process.users guest.shares;
+      offered = shares guest.users guest.shares;
     in
     lib.nameValuePair "belmont-guest-${guest.name}" {
       script = ''
@@ -110,6 +111,10 @@ in
           image = lib.mkOption {
             type = lib.types.str;
             description = "The path of the disk the guest boots from, which `belmont build` writes.";
+          };
+          users = lib.mkOption {
+            type = lib.types.listOf lib.types.str;
+            description = "The host's users, whose homes' folders the guest shares.";
           };
           shares = lib.mkOption {
             type = lib.types.listOf lib.types.str;

@@ -7,8 +7,8 @@
 //!
 //! nix reads the tree, the cluster's flake within it, and the host's configuration, which Rust
 //! resolves and passes as TOML on standard input. One constant expression applies the flake's
-//! belmont's `lib.compose` to the configuration, the tree and the flake's locked inputs, and the
-//! host's module writes the configuration's `process` table into the closure for the host's
+//! belmont's `lib.compose` to the configuration, the tree and the flake's locked inputs, and a
+//! NixOS host's module writes the configuration's `process` table into the closure for the host's
 //! process. [`Cluster::system`] evaluates a host's system, whose toplevel's store path identifies
 //! it before it is built; [`Cluster::image`] evaluates a NixOS host's disk image,
 //! [`Cluster::base_image`] the image of the system that composes no host, and

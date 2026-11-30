@@ -1,6 +1,8 @@
 # services.belmont on NixOS: the host's one belmont process, a systemd unit.
 #
-# ../belmont.nix holds the options. The process's `--config` is the `process` table as TOML: the
+# Importing the module runs the process. Its options are read-only: `secrets` is the link the
+# process opens the host's secrets through, which it passes on the command line, and `process` is
+# compose's. The process's `--config` is the `process` table as TOML: the
 # users exec runs as, the managed files whose rekeyed secrets it opens, and the roles; a change to
 # anything else of the host leaves the unit unchanged, and a switch reloads the process, which
 # sends it SIGHUP. The process binds the host's one endpoint under the key its
@@ -25,16 +27,23 @@ let
   toml = pkgs.formats.toml { };
 in
 {
-  imports = [
-    ../belmont.nix
-    ./exec.nix
-  ];
+  imports = [ ./exec.nix ];
+
+  options.services.belmont = {
+    secrets = lib.mkOption {
+      type = lib.types.path;
+      default = "/run/belmont-secrets";
+      readOnly = true;
+      description = "The link to the directory the process opens the host's secrets into.";
+    };
+    process = lib.mkOption {
+      inherit (toml) type;
+      readOnly = true;
+      description = "What the host's process reads: its users, its secrets and its roles.";
+    };
+  };
 
   config = {
-    # The belmont the system carries, which a host that switches to the system reads from its
-    # toplevel: it records the switch's trial at the version this belmont reads.
-    environment.etc."belmont/version".text = pkgs.belmont.version;
-
     systemd.services.belmont = {
       description = "belmont";
       wantedBy = [ "multi-user.target" ];

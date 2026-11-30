@@ -2,6 +2,7 @@ name = "laptop"
 platform = "aarch64-darwin"
 state-version = "26.11"
 modules = ["programs/alt", "programs/shell/tmux.nix", "programs/shell/zsh", "settings/macbook-pro", "users/sam"]
+users = ["sam"]
 emulated-systems = []
 
 [[files]]
@@ -37,9 +38,5 @@ name = "dev-3"
 memory = 12884901888
 disk = 68719476736
 image = "/var/lib/belmont/guests/dev-3/disk.raw"
-shares = ["code", ".config/belmont"]
-
-[process]
 users = ["sam"]
-files = []
-roles = ["log", "object", "builder"]
+shares = ["code", ".config/belmont"]

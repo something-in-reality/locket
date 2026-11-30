@@ -1,6 +1,7 @@
 platform = "aarch64-linux"
 state-version = "26.11"
 modules = []
+users = []
 emulated-systems = []
 files = []
 guests = []

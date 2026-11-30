@@ -2,6 +2,7 @@ name = "dev-5"
 platform = "aarch64-linux"
 state-version = "26.11"
 modules = ["programs/base/firewall.nix", "programs/base/openssh.nix"]
+users = []
 emulated-systems = []
 files = []
 guests = []

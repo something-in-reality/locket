@@ -2,6 +2,7 @@ name = "local-server"
 platform = "x86_64-linux"
 state-version = "26.11"
 modules = ["programs/base/firewall.nix", "programs/base/openssh.nix", "settings/tuning", "users/dyl"]
+users = ["dyl"]
 emulated-systems = []
 guests = []
 
