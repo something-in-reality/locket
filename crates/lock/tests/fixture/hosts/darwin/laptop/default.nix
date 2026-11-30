@@ -1,1 +1,1 @@
-{ darwin.system.stateVersion = 6; }
+{ darwin.networking.computerName = "laptop"; }

@@ -1,10 +1,10 @@
 name = "local-server"
 platform = "x86_64-linux"
+state-version = "26.11"
 files-directory = "home"
 modules = ["hosts/default/time.nix", "hosts/nixos/firewall.nix", "hosts/nixos/openssh.nix", "hosts/nixos/tuning.nix", "users/dyl/default.nix"]
 users = ["dyl"]
 class = "nixos"
-state-version = "26.11"
 emulated-systems = []
 
 [[files]]

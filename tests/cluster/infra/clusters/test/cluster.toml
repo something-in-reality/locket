@@ -5,10 +5,9 @@
 # time. Every endpoint reaches the others through the test's relay.
 
 [cluster]
-nixpkgs       = "github:NixOS/nixpkgs/nixos-unstable"
-belmont       = "github:012-dev/belmont"
-state-version = "26.11"
-relay         = "http://192.168.1.5:3340"
+nixpkgs = "github:NixOS/nixpkgs/nixos-unstable"
+belmont = "github:012-dev/belmont"
+relay   = "http://192.168.1.5:3340"
 
 [roles]
 log     = "a"

@@ -77,7 +77,6 @@ mod tests {
             nixpkgs = "github:NixOS/nixpkgs/nixos-unstable"
             nix-darwin = "github:nix-darwin/nix-darwin"
             belmont = "github:012-dev/belmont"
-            state-version = "26.11"
             [roles]
             {roles}
             [hosts.a]

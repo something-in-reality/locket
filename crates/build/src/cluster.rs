@@ -1,14 +1,17 @@
-//! [`Cluster`]: an opened declaration's infra directory and its locked flake in the store, ready
-//! to evaluate each host's system and image with the inputs the flake locks.
+//! [`Cluster`]: an opened declaration's infra directory and its locked flake in the store, with
+//! each host's state version, ready to evaluate each host's system and image with the inputs the
+//! flake locks.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Display;
 use std::path::Path;
 
-use lock::{Declaration, Host};
+use identity::Name;
+use lock::{CLUSTERS, Class, Declaration, Host, StateVersion};
 use nix::{Daemon, Derivation, Expression, FlakeRef, Output, Platform, System, Tree};
 
 use crate::configuration::Configuration;
-use crate::error::Result;
+use crate::error::{Error, Result};
 use crate::flake::{self, Update};
 use crate::image::Image;
 
@@ -19,6 +22,19 @@ const COMPOSE: &str = "{ infra, cluster, host }:
   let flake = builtins.getFlake cluster; in
   flake.inputs.belmont.lib.compose (builtins.fromTOML host) (builtins.fetchTree infra) flake.inputs";
 
+/// The expression whose attribute `nixos` or `darwin` is the newest state version that class's
+/// module system states in the cluster's flake: nixpkgs' release, and nix-darwin's
+/// `system.maxStateVersion`.
+const STATE_VERSION: &str = r#"{ cluster }:
+  let
+    inherit (builtins.getFlake cluster) inputs;
+    lib = import "${inputs.nixpkgs}/lib";
+  in
+  {
+    nixos = lib.trivial.release;
+    darwin = (import "${inputs.nix-darwin}/eval-config.nix" { inherit lib; modules = [ ]; }).config.system.maxStateVersion;
+  }"#;
+
 /// The attribute of a composed system its toplevel is.
 const TOPLEVEL: &str = "config.system.build.toplevel";
 
@@ -26,8 +42,8 @@ const TOPLEVEL: &str = "config.system.build.toplevel";
 const IMAGE: &str = "config.system.build.image";
 
 /// A cluster ready to evaluate: the [`Declaration`] it borrows, the infra directory it was read
-/// from as a tree in the store, and the cluster's `flake.nix` and `flake.lock` as a tree of their
-/// own, each pinned by its NAR hash.
+/// from as a tree in the store, the cluster's `flake.nix` and `flake.lock` as a tree of their
+/// own, each pinned by its NAR hash, and each host's state version as `cluster.lock` records it.
 ///
 /// Every output evaluates one constant expression: the cluster's belmont's `lib.compose` over a
 /// host's configuration, infra's tree and the cluster's locked inputs. Evaluation is pure and
@@ -61,20 +77,23 @@ pub struct Cluster<'a> {
     declaration: &'a Declaration,
     infra: Tree,
     flake: Tree,
+    state_versions: BTreeMap<Name, StateVersion>,
 }
 
 impl<'a> Cluster<'a> {
     /// Derives and locks the cluster's flake in the infra directory `infra`, which `declaration`
     /// was read from, with `belmont` as its belmont and the inputs `update` names locked again,
-    /// and adds the infra directory `declaration` was read with and the flake to the store
-    /// through `daemon`.
+    /// adds the infra directory `declaration` was read with and the flake to the store through
+    /// `daemon`, and records in `cluster.lock` the state version of each host new to it: the
+    /// newest its class's module system states in the flake.
     ///
     /// # Errors
     ///
-    /// [`Error::Inputs`](crate::Error::Inputs) when the fragments state an input that breaks its
-    /// grammar or one name with two references, [`Error::Io`](crate::Error::Io) when a file of
-    /// the flake fails to read or write, and [`Error::Nix`](crate::Error::Nix) when nix fails to
-    /// read the fragments or lock the flake, or the daemon refuses a tree.
+    /// [`Error::Inputs`] when the fragments state an input that breaks its grammar or one name
+    /// with two references, [`Error::Io`] when a file of the flake fails to read or write,
+    /// [`Error::Nix`] when nix fails to read the fragments, lock the flake or evaluate a state
+    /// version, or the daemon refuses a tree, and [`Error::Record`] when `cluster.lock` fails to
+    /// write.
     pub async fn new(
         daemon: &mut Daemon,
         declaration: &'a Declaration,
@@ -82,11 +101,17 @@ impl<'a> Cluster<'a> {
         belmont: &FlakeRef,
         update: &Update,
     ) -> Result<Self> {
-        let flake = flake::lock(declaration, infra, belmont, update).await?;
+        let flake = Tree::add(
+            daemon,
+            &flake::lock(declaration, infra, belmont, update).await?,
+        )
+        .await?;
+        let state_versions = state_versions(declaration, infra, &FlakeRef::from(&flake)).await?;
         Ok(Cluster {
             declaration,
             infra: Tree::add(daemon, declaration.directory()).await?,
-            flake: Tree::add(daemon, &flake).await?,
+            flake,
+            state_versions,
         })
     }
 
@@ -103,8 +128,7 @@ impl<'a> Cluster<'a> {
     ///
     /// [`Error::Nix`](crate::Error::Nix) when the evaluation fails.
     pub async fn system(&self, host: &Host) -> Result<Derivation<System>> {
-        self.compose(&Configuration::host(self.declaration, host), TOPLEVEL)
-            .await
+        self.compose(&self.configuration(host), TOPLEVEL).await
     }
 
     /// Evaluates `host`'s own image: its system's disk, which boots straight into it.
@@ -113,24 +137,28 @@ impl<'a> Cluster<'a> {
     ///
     /// [`Error::Nix`](crate::Error::Nix) when the evaluation fails.
     pub(crate) async fn image(&self, host: &Host) -> Result<Derivation<Image>> {
-        self.compose(&Configuration::host(self.declaration, host), IMAGE)
-            .await
+        self.compose(&self.configuration(host), IMAGE).await
     }
 
-    /// Evaluates the base image of `platform`: the disk of the system that composes no host,
-    /// which a host boots with its credential before it converges.
+    /// Evaluates the base image of `platform` for a host of state version `state_version`: the
+    /// disk of the system that composes no host, which the host boots with its credential before
+    /// it converges, and so the system its state is first installed with.
     ///
     /// # Errors
     ///
     /// [`Error::Nix`](crate::Error::Nix) when the evaluation fails.
-    pub(crate) async fn base_image(&self, platform: Platform) -> Result<Derivation<Image>> {
-        self.compose(&Configuration::base(self.declaration, platform), IMAGE)
-            .await
+    pub(crate) async fn base_image(
+        &self,
+        platform: Platform,
+        state_version: &StateVersion,
+    ) -> Result<Derivation<Image>> {
+        let configuration = Configuration::base(platform, state_version.clone());
+        self.compose(&configuration, IMAGE).await
     }
 
     /// Evaluates the image a new machine for `host` boots: its own image when
     /// [`boots_own_image`](crate::boots_own_image) says so, and otherwise the base image of its
-    /// platform, which [`Cluster::base_image`] evaluates.
+    /// platform and state version, which [`Cluster::base_image`] evaluates.
     ///
     /// # Errors
     ///
@@ -139,8 +167,24 @@ impl<'a> Cluster<'a> {
         if crate::boots_own_image(self.declaration, host) {
             self.image(host).await
         } else {
-            self.base_image(host.platform()).await
+            self.base_image(host.platform(), self.state_version(host))
+                .await
         }
+    }
+
+    /// Returns `host`'s state version, as `cluster.lock` records it.
+    ///
+    /// # Panics
+    ///
+    /// Panics when `host` is no host of the cluster's declaration, every one of which
+    /// [`Cluster::new`] records.
+    fn state_version(&self, host: &Host) -> &StateVersion {
+        &self.state_versions[host.name()]
+    }
+
+    /// Returns `host`'s configuration, with its state version.
+    fn configuration(&self, host: &Host) -> Configuration {
+        Configuration::host(self.declaration, host, self.state_version(host).clone())
     }
 
     /// Returns the reference to the cluster's flake in the store, whose inputs are the ones every
@@ -162,6 +206,33 @@ impl<'a> Cluster<'a> {
             .arg_from_stdin("host", configuration.to_string());
         Ok(expression.evaluate(attribute).await?)
     }
+}
+
+/// Returns each host of `declaration`, read from the infra directory `infra`, by its name with its
+/// state version: the one `cluster.lock` records, or for a host new to it, the newest its class's
+/// module system states in the cluster's flake `flake`, which `cluster.lock` records from then on.
+async fn state_versions(
+    declaration: &Declaration,
+    infra: &Path,
+    flake: &FlakeRef,
+) -> Result<BTreeMap<Name, StateVersion>> {
+    let classes: BTreeSet<Class> = declaration
+        .hosts()
+        .filter(|host| declaration.state_version(host).is_none())
+        .map(Host::class)
+        .collect();
+    let mut newest = BTreeMap::new();
+    for class in classes {
+        let version: StateVersion = Expression::new(STATE_VERSION)
+            .argstr("cluster", flake)
+            .value(class.as_str())
+            .await?;
+        newest.insert(class, version);
+    }
+    let dir = infra.join(CLUSTERS).join(declaration.name().as_str());
+    declaration
+        .record(dir, |class| newest[&class].clone())
+        .map_err(Error::Record)
 }
 
 #[cfg(test)]

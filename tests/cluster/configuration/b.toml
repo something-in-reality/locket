@@ -1,11 +1,11 @@
 name = "b"
 platform = "x86_64-linux"
+state-version = "26.11"
 files-directory = "home"
 modules = ["hosts/nixos/hardware.nix", "modules/reader/default.nix", "users/tester/default.nix"]
 users = ["tester"]
 files = []
 class = "nixos"
-state-version = "26.11"
 emulated-systems = []
 
 [process]
