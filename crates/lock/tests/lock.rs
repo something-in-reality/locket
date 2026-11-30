@@ -509,12 +509,12 @@ fn darwin_host_is_no_host_of_the_cluster() {
         [
             "hosts/default/time.nix",
             "hosts/darwin/dock.nix",
-            "hosts/darwin/laptop/default.nix",
+            "hosts/darwin/laptop",
             "modules/apps/alt",
             "modules/shell/tmux.nix",
             "modules/shell/zsh",
-            "users/sam/default.nix",
-            "users/dyl/default.nix"
+            "users/sam",
+            "users/dyl"
         ]
     );
     assert_eq!(
@@ -527,7 +527,7 @@ fn darwin_host_is_no_host_of_the_cluster() {
             "hosts/nixos/dev-3/console.nix",
             "modules/shell/tmux.nix",
             "modules/shell/zsh",
-            "users/dyl/default.nix"
+            "users/dyl"
         ]
     );
     let users: Vec<_> = laptop.users().iter().map(UserName::as_str).collect();

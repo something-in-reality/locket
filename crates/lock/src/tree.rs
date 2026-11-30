@@ -118,6 +118,12 @@ impl<'a> Import<'a> {
         matches!(self, Import::Default | Import::Class(_) | Import::Host(..))
     }
 
+    /// Returns whether the directory is a set of modules whatever it holds: `hosts/<class>`, whose
+    /// subdirectories are hosts' own. Every other import is read as [`nested`] reads a directory.
+    fn is_set(&self) -> bool {
+        matches!(self, Import::Class(_))
+    }
+
     /// Returns whether the import takes `entry`, an entry directly below its directory: every
     /// entry, less a directory of `hosts/<class>`, which is a host's own.
     fn takes(&self, entry: &FileSystemObject) -> bool {
@@ -165,6 +171,7 @@ impl Imports {
                 Some(FileSystemObject::Directory(entries)) => contents(
                     entries.iter().filter(|(_, entry)| import.takes(entry)),
                     &path,
+                    import.is_set(),
                 )?,
                 None if import.positional() => Contents::default(),
                 _ => {
@@ -285,17 +292,23 @@ impl ManagedFile {
     }
 }
 
-/// Walks `entries`, those the import at `dir` takes: its modules and its managed files.
+/// Walks `entries`, those the import at `dir` takes: its modules, as a set when `set` holds and
+/// else as [`nested`] reads a directory, and its managed files.
 fn contents<'a>(
     entries: impl Iterator<Item = (&'a OsString, &'a FileSystemObject)>,
     dir: &Path,
+    set: bool,
 ) -> Result<Contents> {
     let mut files = Vec::new();
     for (name, entry) in entries {
         walk(entry, &dir.join(name), &mut files)?;
     }
     Ok(Contents {
-        modules: group(dir, &files),
+        modules: if set {
+            group(dir, &files)
+        } else {
+            nested(dir, &files)
+        },
         files: managed_files(dir, &files),
     })
 }
@@ -335,9 +348,9 @@ fn group(dir: &Path, files: &[File]) -> Vec<String> {
     found
 }
 
-/// Returns the modules of `dir`, a directory below an import: the directory itself when its only
-/// `.nix` is `default.nix`, which makes its subdirectories its own implementation; else a set of
-/// modules, as [`group`] reads it.
+/// Returns the modules of `dir`: the directory itself, one module, when its only `.nix` is
+/// `default.nix`, which makes its other files and subdirectories its own implementation; else a
+/// set of modules, as [`group`] reads it.
 fn nested(dir: &Path, files: &[File]) -> Vec<String> {
     let (fragments, _) = children(dir, files);
     if !fragments.is_empty()
@@ -598,6 +611,36 @@ mod tests {
         );
         assert_eq!(contents.files.len(), 1);
         assert_eq!(contents.files[0].home(), "~/.zshrc");
+    }
+
+    // An import's top follows the rule of every directory below it: whose only fragment is
+    // `default.nix` is one module, imported as its directory with its other files, and its `home/`
+    // tree is managed as before. `hosts/<class>` stays a set, since its directories are hosts'.
+    #[test]
+    fn import_whose_only_fragment_is_default_is_one_module() {
+        let infra = tempfile::tempdir().expect("a directory");
+        write(infra.path(), "modules/firefox/default.nix", "{ }\n");
+        write(infra.path(), "modules/firefox/settings.toml", "a = 1\n");
+        write(infra.path(), "users/dyl/default.nix", "{ }\n");
+        write(infra.path(), "users/dyl/home/.config/token.secret", "x");
+        write(infra.path(), "hosts/darwin/default.nix", "{ }\n");
+        let firefox = bundle("firefox");
+        let dyl: UserName = "dyl".parse().expect("a user name");
+        let imports = [
+            Import::Bundle(&firefox),
+            Import::User(&dyl),
+            Import::Class(Class::Darwin),
+        ];
+        let walked = walked(infra.path(), &imports).expect("the walk");
+        assert_eq!(walked[Import::Bundle(&firefox)].modules, ["modules/firefox"]);
+        let user = &walked[Import::User(&dyl)];
+        assert_eq!(user.modules, ["users/dyl"]);
+        assert_eq!(user.files[0].source, "users/dyl/home/.config/token.secret");
+        assert_eq!(user.files[0].home(), "~/.config/token");
+        assert_eq!(
+            walked[Import::Class(Class::Darwin)].modules,
+            ["hosts/darwin/default.nix"]
+        );
     }
 
     // `hosts/<class>` applies its files to every host of the class, and leaves each directory to
