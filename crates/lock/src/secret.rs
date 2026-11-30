@@ -20,7 +20,8 @@ use crate::tree::{self, RootName};
 pub(crate) const SUFFIX: &str = ".secret";
 
 /// The grammar of a secret's source, as a refusal names it.
-const GRAMMAR: &str = "a sealed managed file, `hosts/<default|darwin|nixos>/…/home/…/<file>.secret`, \
+const GRAMMAR: &str = "a sealed managed file, \
+     `hosts/<default|darwin|nixos>/…/home/…/<file>.secret`, \
      `modules/<bundle>/…/home/…/<file>.secret` or `users/<user>/…/home/…/<file>.secret`, or a \
      provider account's token, `clusters/<cluster>/providers/<provider>/<account>.secret`";
 
