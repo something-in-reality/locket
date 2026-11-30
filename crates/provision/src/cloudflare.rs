@@ -1000,9 +1000,35 @@ mod tests {
         )
     }
 
+    /// Returns the client of `ACCOUNT` less its settings and bot management, whose reads list the
+    /// zone's records alone.
+    fn records_client(server: &MockServer) -> Client {
+        let mut account: Account = toml::from_str(ACCOUNT).expect("an account");
+        for zone in account.zones.values_mut() {
+            zone.settings.clear();
+            zone.bot_management = None;
+        }
+        Client::at(
+            &account,
+            SecretString::from(TOKEN),
+            mark(),
+            &format!("{}/", server.uri()),
+        )
+    }
+
     fn answer(result: Json) -> ResponseTemplate {
         ResponseTemplate::new(200).set_body_json(json!({
             "success": true, "errors": [], "messages": [], "result": result,
+        }))
+    }
+
+    /// Returns a list's one page, as Cloudflare answers it: the result and its paging.
+    fn page(result: Json) -> ResponseTemplate {
+        let count = result.as_array().map_or(0, Vec::len);
+        ResponseTemplate::new(200).set_body_json(json!({
+            "success": true, "errors": [], "messages": [], "result": result,
+            "result_info": { "page": 1, "per_page": 100, "count": count, "total_count": count,
+                             "total_pages": 1 },
         }))
     }
 
@@ -1144,7 +1170,7 @@ mod tests {
                 .mount(&server)
                 .await;
         }
-        let held = client(&server).read(&[]).await.expect("read");
+        let held = records_client(&server).read(&[]).await.expect("read");
         let ids: Vec<&str> = held.iter().map(|listed| listed.id.as_str()).collect();
         assert_eq!(ids, ["1", "2"]);
     }
@@ -1155,7 +1181,7 @@ mod tests {
         zone(&server).await;
         Mock::given(method("GET"))
             .and(path("/zones/z1/dns_records"))
-            .respond_with(answer(json!([
+            .respond_with(page(json!([
                 { "id": "1", "type": "A", "name": "Cloud.012.dev.", "content": "192.0.2.1" },
                 { "id": "2", "type": "A", "name": "www", "content": "192.0.2.2" },
                 { "id": "3", "type": "A", "name": "@", "content": "192.0.2.3" },
@@ -1163,7 +1189,7 @@ mod tests {
             ])))
             .mount(&server)
             .await;
-        let held = client(&server).read(&[]).await.expect("read");
+        let held = records_client(&server).read(&[]).await.expect("read");
         let names: Vec<String> = held
             .iter()
             .filter_map(|listed| match &listed.kind {
@@ -1183,7 +1209,7 @@ mod tests {
         zone(&server).await;
         Mock::given(method("GET"))
             .and(path("/zones/z1/dns_records"))
-            .respond_with(answer(json!([
+            .respond_with(page(json!([
                 { "id": "1", "type": "CNAME", "name": "send.012.dev",
                   "content": "Target.Example.NET.", "ttl": 1, "proxied": false },
                 { "id": "2", "type": "TXT", "name": "012.dev",
@@ -1196,7 +1222,7 @@ mod tests {
             ])))
             .mount(&server)
             .await;
-        let held = client(&server).read(&[]).await.expect("read");
+        let held = records_client(&server).read(&[]).await.expect("read");
         let by_id = |id: &str| held.iter().find(|listed| listed.id == id).expect("listed");
         assert_eq!(by_id("1").fields["content"], "target.example.net");
         assert_eq!(
@@ -1221,14 +1247,14 @@ mod tests {
         let comment = mark().to_string();
         Mock::given(method("GET"))
             .and(path("/zones/z1/dns_records"))
-            .respond_with(answer(json!([
+            .respond_with(page(json!([
                 { "id": "1", "type": "A", "name": "a.012.dev", "content": "192.0.2.1", "comment": comment },
                 { "id": "2", "type": "A", "name": "b.012.dev", "content": "192.0.2.2", "comment": "" },
                 { "id": "3", "type": "A", "name": "c.012.dev", "content": "192.0.2.3", "comment": null },
             ])))
             .mount(&server)
             .await;
-        let held = client(&server).read(&[]).await.expect("read");
+        let held = records_client(&server).read(&[]).await.expect("read");
         let marked: Vec<bool> = held.iter().map(|listed| listed.marked).collect();
         assert_eq!(marked, [true, false, false]);
     }
@@ -1437,7 +1463,7 @@ mod tests {
             .respond_with(answer(json!([])))
             .mount(&server)
             .await;
-        assert!(client(&server).read(&[]).await.is_ok());
+        assert!(records_client(&server).read(&[]).await.is_ok());
     }
 
     #[tokio::test]
