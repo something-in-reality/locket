@@ -7,6 +7,8 @@ use std::fmt;
 
 use serde_json::Value as Json;
 
+use crate::plan::Fields;
+
 /// A kind of each provider, in the order the pass creates them; it deletes them in the reverse
 /// order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, strum::Display)]
@@ -156,6 +158,12 @@ impl Info {
 pub(crate) trait Kind: PartialEq {
     /// Returns what the plan and the pass know of the kind.
     fn info(&self) -> &'static Info;
+
+    /// Returns the fields a create sends that the declaration leaves out, with the values the
+    /// provider module sends for them: none.
+    fn defaults(&self) -> Fields<Json> {
+        Fields::new()
+    }
 
     /// Returns whether `self`, a declared kind, names `listed`, a kind the provider lists: they
     /// are equal.

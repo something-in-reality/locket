@@ -6,6 +6,7 @@ use std::fmt;
 use serde_json::Value as Json;
 
 use crate::kind::{Exists, Info, Kind as _, Removal, Step};
+use crate::plan::Fields;
 use crate::{cloudflare, github, google_workspace, resend};
 
 /// A resource: the account that holds it, and its kind with the name the provider tells it from
@@ -99,6 +100,17 @@ impl Kind {
             Kind::Github(kind) => kind.agrees(field, held, declared),
             Kind::Resend(kind) => kind.agrees(field, held, declared),
             Kind::GoogleWorkspace(kind) => kind.agrees(field, held, declared),
+        }
+    }
+
+    /// Returns the fields a create of the kind sends that a declaration leaves out, with their
+    /// values.
+    pub(crate) fn defaults(&self) -> Fields<Json> {
+        match self {
+            Kind::Cloudflare(kind) => kind.defaults(),
+            Kind::Github(kind) => kind.defaults(),
+            Kind::Resend(kind) => kind.defaults(),
+            Kind::GoogleWorkspace(kind) => kind.defaults(),
         }
     }
 

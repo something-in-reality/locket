@@ -260,7 +260,8 @@ mod tests {
             services.to_string(),
             "cloudflare                         failed      expected the secret \
              services/cloudflare/token.secret, found none\n\
-             github/012-dev/repository/notes    new         description: Notes\n\
+             github/012-dev/repository/notes    new         description: Notes, visibility: \
+             private\n\
              github/012-dev/repository/old      undeclared  archived: false, description: retired\n\
              github/012-dev/repository/website  changes     description: old -> 012.dev\n"
         );

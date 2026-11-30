@@ -113,6 +113,17 @@ pub enum Kind {
 }
 
 impl kind::Kind for Kind {
+    /// Returns what a repository's create sends that the declaration leaves out: it is created
+    /// private.
+    fn defaults(&self) -> Fields<Json> {
+        match self {
+            Kind::Repository { .. } => {
+                Fields::from([(String::from(VISIBILITY), Json::from("private"))])
+            }
+            Kind::Organization | Kind::Membership { .. } | Kind::DeployKey { .. } => Fields::new(),
+        }
+    }
+
     /// Returns whether `self` names `listed`: a repository's name and a member's login agree in
     /// any case, as GitHub's do, and a deploy key's title exactly.
     fn names(&self, listed: &Kind) -> bool {

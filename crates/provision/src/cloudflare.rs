@@ -111,6 +111,18 @@ impl kind::Kind for Kind {
         }
     }
 
+    /// Returns what a record's create sends that the declaration leaves out: an automatic TTL,
+    /// unproxied.
+    fn defaults(&self) -> Fields<Json> {
+        match self {
+            Kind::DnsRecord { .. } => Fields::from([
+                (String::from("ttl"), Json::from(1)),
+                (String::from(PROXIED), Json::from(false)),
+            ]),
+            Kind::Setting { .. } | Kind::BotManagement => Fields::new(),
+        }
+    }
+
     /// Returns whether `self` names `listed`: they are equal, or both are records of one type
     /// and name whose contents are the same, or whose declared key leaves out the content.
     fn names(&self, listed: &Kind) -> bool {
