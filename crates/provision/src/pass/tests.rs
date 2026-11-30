@@ -15,6 +15,8 @@ use crate::plan::Listed;
 use crate::record::{Provisions, State};
 use crate::{Declaration, Source, plan};
 
+mod kinds;
+
 const PROJECT: &str = "/compute/projects/belmont-012";
 const GOOGLE_TOKEN: &str = "google-test-token";
 const CLOUDFLARE_TOKEN: &str = "cloudflare-test-token";
@@ -84,7 +86,7 @@ fn accounts(declaration: &Declaration, server: &MockServer) -> Accounts {
         &format!("{uri}/compute/"),
         &format!("{uri}/storage/"),
     );
-    let zones = BTreeMap::from([("012.dev".to_owned(), cloudflare::Zone {})]);
+    let zones = BTreeMap::from([("012.dev".to_owned(), cloudflare::Zone::default())]);
     let cloudflare = cloudflare::Client::at(
         &cloudflare::Account { zones },
         SecretString::from(CLOUDFLARE_TOKEN),
@@ -299,15 +301,31 @@ async fn pass(
     (passed, recorded)
 }
 
+/// Returns the kind the declaration names a listed `kind` by: an instance's `A` record leaves out
+/// its content, which the address assigns.
+fn declared(kind: &Kind) -> Kind {
+    match kind {
+        Kind::Cloudflare(cloudflare::Kind::DnsRecord {
+            zone, r#type, name, ..
+        }) => Kind::Cloudflare(cloudflare::Kind::DnsRecord {
+            zone: zone.clone(),
+            r#type: r#type.clone(),
+            name: name.clone(),
+            content: None,
+        }),
+        kind => kind.clone(),
+    }
+}
+
 /// What both accounts hold of `cloud` as created in `us-west1-b`, each owned at its id.
 fn owned() -> (Provisions, Held) {
     let mark = true;
-    let listed = |kind: Kind, id: &str, fields: &[(&'static str, &str)]| Listed {
+    let listed = |kind: Kind, id: &str, fields: &[(&str, &str)]| Listed {
         kind,
         id: id.into(),
         fields: fields
             .iter()
-            .map(|(field, value)| (*field, (*value).to_owned()))
+            .map(|(field, value)| ((*field).to_owned(), serde_json::Value::from(*value)))
             .collect(),
         marked: mark,
     };
@@ -345,6 +363,7 @@ fn owned() -> (Provisions, Held) {
             zone: "012.dev".into(),
             r#type: "A".into(),
             name: "cloud.012.dev".into(),
+            content: Some("203.0.113.7".into()),
         }),
         "14",
         &[("content", "203.0.113.7")],
@@ -368,7 +387,7 @@ fn owned() -> (Provisions, Held) {
             payload: Provision {
                 resource: Resource {
                     account: name("012"),
-                    kind: listed.kind.clone(),
+                    kind: declared(&listed.kind),
                 },
                 action: Action::Create,
                 outcome: Some(Outcome::Done(listed.id.clone())),
@@ -498,7 +517,7 @@ async fn a_new_host_is_created_in_order_with_a_record_around_each_call() {
             "google/012/address/us-west1/belmont-012-cloud created 203.0.113.7",
             "google/012/instance/belmont-012-cloud created 12",
             "google/012/firewall/belmont-012-cloud created 13",
-            "cloudflare/012/dns_record/012.dev/A/cloud.012.dev created 203.0.113.7",
+            "cloudflare/012/dns_record/012.dev/A/cloud.012.dev created content: 203.0.113.7",
         ]
     );
     recorded.names_no_token();
@@ -530,7 +549,7 @@ async fn a_refused_change_stops_the_pass_at_its_step() {
     let (provisions, mut held) = owned();
     let mut records = provisions.iter().filter(|(resource, _)| {
         !matches!(resource.kind, Kind::Google(google::Kind::Firewall { .. }))
-            && step(&resource.kind) != 3
+            && resource.kind.step() != 3
     });
     let provisions = {
         let mut kept = Provisions::default();
@@ -555,7 +574,7 @@ async fn a_refused_change_stops_the_pass_at_its_step() {
         listed
             .as_mut()
             .expect("read")
-            .retain(|listed| step(&listed.kind) < 2);
+            .retain(|listed| listed.kind.step() < 2);
     }
     let accounts = accounts(&declaration, &server);
     let (passed, recorded) =
@@ -837,7 +856,7 @@ async fn a_read_lists_each_kind_and_deletes_leftover_staging() {
     zone(&server).await;
     Mock::given(method("GET"))
         .and(path("/cloudflare/zones/zone-1/dns_records"))
-        .and(query_param("type", "A"))
+        .and(query_param("page", "1"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({
             "success": true, "result": [
                 { "id": "14", "type": "A", "name": "Cloud.012.dev.", "content": "203.0.113.7", "comment": description },
@@ -850,7 +869,7 @@ async fn a_read_lists_each_kind_and_deletes_leftover_staging() {
         .await;
     let accounts = accounts(&declaration, &server);
     let notes = accounts.sweep().await;
-    let held = accounts.read().await;
+    let held = accounts.read(&Provisions::default()).await;
     assert_eq!(
         notes,
         [
@@ -951,7 +970,9 @@ fn owned_with(field: &'static str, value: &str) -> (Provisions, Held) {
         .expect("google")
         .as_mut()
         .expect("read");
-    google[1].fields.insert(field, value.to_owned());
+    google[1]
+        .fields
+        .insert(field.to_owned(), serde_json::Value::from(value));
     (provisions, held)
 }
 
@@ -1031,10 +1052,11 @@ async fn a_machine_type_that_fails_partway_says_the_instance_is_stopped() {
     );
 }
 
-// A removed host's record that the listing does not hold is read by its id: standing, it is
-// deleted by a call before the address is released.
+// A removed host's record the listing lacks is gone, since the listing covers every zone the
+// account declares or owns a record in: its deletion is recorded with no call, before the address
+// is released.
 #[tokio::test(flavor = "multi_thread")]
-async fn an_unlisted_record_is_read_and_deleted_before_its_address() {
+async fn a_record_the_listing_lacks_is_recorded_gone_before_its_address() {
     let server = MockServer::start().await;
     let declaration = declaration(None);
     for url in [
@@ -1049,19 +1071,6 @@ async fn an_unlisted_record_is_read_and_deleted_before_its_address() {
             .mount(&server)
             .await;
     }
-    zone(&server).await;
-    Mock::given(method("GET"))
-        .and(path("/cloudflare/zones/zone-1/dns_records/14"))
-        .respond_with(answer(json!({ "id": "14" })))
-        .expect(1)
-        .mount(&server)
-        .await;
-    Mock::given(method("DELETE"))
-        .and(path("/cloudflare/zones/zone-1/dns_records/14"))
-        .respond_with(answer(json!({ "id": "14" })))
-        .expect(1)
-        .mount(&server)
-        .await;
     let (provisions, mut held) = owned();
     held.insert((Provider::Cloudflare, name("012")), Ok(Vec::new()));
     let accounts = accounts(&declaration, &server);
@@ -1078,6 +1087,13 @@ async fn an_unlisted_record_is_read_and_deleted_before_its_address() {
         .position(|line| line.starts_with("google/012/address/us-west1/belmont-012-cloud delete"))
         .expect("the address's deletion");
     assert!(record < address, "{lines:?}");
+    let requests = server.received_requests().await.expect("recorded");
+    assert!(
+        requests
+            .iter()
+            .all(|request| !request.url.path().starts_with("/cloudflare/")),
+        "{requests:?}"
+    );
 }
 
 // A removed host's record whose account is no longer declared can only be orphaned, so its

@@ -2,21 +2,13 @@
 //! holds and make the plan's changes in one pass.
 //!
 //! The pass first records what needs no call: confirmations, imports, deletions already done at
-//! the provider, and orphanings. Then it runs the steps in order:
-//!
-//! | # | Step |
-//! |---|---|
-//! | 1 | addresses: create |
-//! | 2 | instances: delete, then create, replace and update |
-//! | 3 | firewall rules: create |
-//! | 4 | DNS records: create and update |
-//! | 5 | DNS records: delete |
-//! | 6 | firewall rules: delete |
-//! | 7 | addresses: delete |
-//!
-//! so a record stands only over an address that stands, and one host's seed runs on one machine.
-//! Each change appends its `Provision`, makes the call, and appends the outcome. The first change
-//! that fails stops the pass.
+//! the provider, and orphanings. Then it runs one step for each kind of [`ORDER`] in order,
+//! creating, adopting, updating and replacing, then one for each kind in reverse, deleting:
+//! addresses, instances, firewall rules, Cloudflare's, GitHub's and Resend's kinds, then their
+//! deletions back to the firewall rules' and the addresses'. An instance is deleted in its own
+//! step, before its successor is created. So a record stands only over an address that stands,
+//! and one host's seed runs on one machine. Each change appends its `Provision`, makes the call,
+//! and appends the outcome. The first change that fails stops the pass.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
@@ -27,13 +19,14 @@ use futures_util::future::join_all;
 use identity::{Format as _, Name, Root, Sealed, Seed};
 use log::Offset;
 use secrecy::SecretString;
+use serde_json::Value as Json;
 
 use crate::declaration::{Declaration, File};
 use crate::error::{Error, Result};
 use crate::http::{Call, Failure};
-use crate::plan::{Change, Entry, Held, Value, step};
-use crate::record::{Action, Kind, Outcome, Provider, Provision, Resource};
-use crate::{cloudflare, google};
+use crate::plan::{Change, Difference, Entry, Fields, Held, Listed, Value, text};
+use crate::record::{Action, Kind, ORDER, Outcome, Provider, Provision, Provisions, Resource};
+use crate::{cloudflare, github, google, resend};
 
 /// How long an account has to answer its listing.
 const READ: Duration = Duration::from_secs(60);
@@ -45,6 +38,86 @@ enum Client {
     Google(google::Client),
     /// A Cloudflare account's.
     Cloudflare(cloudflare::Client),
+    /// A GitHub account's.
+    Github(github::Client),
+    /// A Resend account's.
+    Resend(resend::Client),
+}
+
+/// The failure of a call of a kind on another provider's client.
+fn mismatch() -> Failure {
+    Failure::Refused(String::from("its kind is not its account's"))
+}
+
+impl Client {
+    /// Lists what the account holds of the kinds it declares, and of `owned`, the kinds the
+    /// cluster owns or has begun to create in it.
+    async fn read(&self, owned: &[&Kind]) -> Call<Vec<Listed>> {
+        match self {
+            Client::Google(client) => client.read().await,
+            Client::Cloudflare(client) => {
+                let owned = owned.iter().filter_map(|kind| match kind {
+                    Kind::Cloudflare(kind) => Some(kind),
+                    _ => None,
+                });
+                client.read(owned).await
+            }
+            Client::Github(client) => {
+                let owned = owned.iter().filter_map(|kind| match kind {
+                    Kind::Github(kind) => Some(kind),
+                    _ => None,
+                });
+                client.read(owned).await
+            }
+            Client::Resend(client) => client.read().await,
+        }
+    }
+
+    /// Creates `kind` with `fields` and returns its id.
+    async fn create(&self, kind: &Kind, fields: &Fields<Json>) -> Call<String> {
+        match (self, kind) {
+            (Client::Cloudflare(client), Kind::Cloudflare(kind)) => {
+                client.create(kind, fields).await
+            }
+            (Client::Github(client), Kind::Github(kind)) => client.create(kind, fields).await,
+            (Client::Resend(client), Kind::Resend(kind)) => client.create(kind, fields).await,
+            _ => Err(mismatch()),
+        }
+    }
+
+    /// Sets `fields` of `kind`, held as `id`, and returns its id.
+    async fn update(&self, kind: &Kind, id: &str, fields: &Fields<Json>) -> Call<String> {
+        match (self, kind) {
+            (Client::Cloudflare(client), Kind::Cloudflare(kind)) => {
+                client.update(kind, id, fields).await
+            }
+            (Client::Github(client), Kind::Github(kind)) => client.update(kind, id, fields).await,
+            (Client::Resend(client), Kind::Resend(kind)) => client.update(kind, id, fields).await,
+            _ => Err(mismatch()),
+        }
+    }
+
+    /// Writes the cluster's id on `kind`, held as `id`, where its kind holds one, and returns its
+    /// id.
+    async fn mark(&self, kind: &Kind, id: &str) -> Call<String> {
+        match (self, kind) {
+            (Client::Cloudflare(client), Kind::Cloudflare(kind)) => client.mark(kind, id).await,
+            (Client::Google(_), Kind::Google(_))
+            | (Client::Github(_), Kind::Github(_))
+            | (Client::Resend(_), Kind::Resend(_)) => Ok(id.to_owned()),
+            _ => Err(mismatch()),
+        }
+    }
+
+    /// Deletes `kind`, held as `id`.
+    async fn delete(&self, kind: &Kind, id: &str) -> Call<String> {
+        match (self, kind) {
+            (Client::Cloudflare(client), Kind::Cloudflare(kind)) => client.delete(kind, id).await,
+            (Client::Github(client), Kind::Github(kind)) => client.delete(kind, id).await,
+            (Client::Resend(client), Kind::Resend(kind)) => client.delete(kind, id).await,
+            _ => Err(mismatch()),
+        }
+    }
 }
 
 /// The declared accounts, each with its token opened, or why it could not be.
@@ -84,7 +157,7 @@ pub enum Settle {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Event {
     /// A resource's line: its word, `created`, `updated`, `deleted`, `orphaned`, `imported`,
-    /// `confirmed` or `failed`, and its detail.
+    /// `adopted`, `confirmed`, `forgotten` or `failed`, and its detail.
     Line(Resource, &'static str, String),
     /// What the pass does between lines.
     Note(String),
@@ -136,6 +209,7 @@ impl Declaration {
                         message: String::from("expected text, found other bytes"),
                     })?;
                     let mark = self.mark.clone();
+                    let bearer = || SecretString::from(text.trim().to_owned());
                     Ok(match &account.file {
                         File::Google(file) => {
                             let key =
@@ -150,9 +224,10 @@ impl Declaration {
                             Client::Google(google::Client::new(file, Arc::new(key), mark))
                         }
                         File::Cloudflare(file) => {
-                            let token = SecretString::from(text.trim().to_owned());
-                            Client::Cloudflare(cloudflare::Client::new(file, token, mark))
+                            Client::Cloudflare(cloudflare::Client::new(file, bearer(), mark))
                         }
+                        File::Github(file) => Client::Github(github::Client::new(file, bearer())),
+                        File::Resend(_) => Client::Resend(resend::Client::new(bearer())),
                     })
                 };
                 (key.clone(), opened().map_err(|error| error.to_string()))
@@ -163,14 +238,24 @@ impl Declaration {
 }
 
 impl Accounts {
-    /// Lists what each account holds, the accounts at once, each within its bound.
-    pub async fn read(&self) -> Held {
+    /// Lists what each account holds, the accounts at once, each within its bound: the kinds it
+    /// declares and those `provisions` holds of it, so a resource the cluster owns and the
+    /// listing lacks is gone.
+    pub async fn read(&self, provisions: &Provisions) -> Held {
         let reads = self.clients.iter().map(|(key, client)| async move {
+            let (provider, account) = key;
+            let owned: Vec<&Kind> = provisions
+                .iter()
+                .map(|(resource, _)| resource)
+                .filter(|resource| {
+                    resource.account == *account && resource.kind.provider() == *provider
+                })
+                .map(|resource| &resource.kind)
+                .collect();
             let read = async {
                 let listed = match client {
                     Err(message) => return Err(message.clone()),
-                    Ok(Client::Google(client)) => client.read().await,
-                    Ok(Client::Cloudflare(client)) => client.read().await,
+                    Ok(client) => client.read(&owned).await,
                 };
                 listed.map_err(|failure| failure.message().to_owned())
             };
@@ -271,9 +356,7 @@ impl Accounts {
             let recorded = match (&entry.change, removal, settle) {
                 (Change::Confirm { id, .. }, ..) => Some((Action::Create, Some(id), "confirmed")),
                 (Change::Import { id }, ..) => Some((Action::Import, Some(id), "imported")),
-                (Change::Forget { id }, ..) if !is_record(entry) => {
-                    Some((Action::Delete, Some(id), "deleted"))
-                }
+                (Change::Forget { id }, ..) => Some((Action::Delete, Some(id), "deleted")),
                 (Change::Remove { id: None, .. }, ..)
                 | (Change::Remove { .. }, Removal::Orphan, _) => {
                     Some((Action::Orphan, None, "orphaned"))
@@ -311,7 +394,8 @@ impl Accounts {
             .iter()
             .filter_map(|entry| Some((phase(entry, removal, settle)?, entry)))
             .collect();
-        for (index, name) in STEPS.iter().enumerate() {
+        for index in 0..2 * ORDER.len() {
+            let name = step_name(index);
             let mut entries: Vec<&Entry> = phases
                 .iter()
                 .filter(|(phase, _)| *phase == index)
@@ -326,7 +410,7 @@ impl Accounts {
                         .map(|(phase, _)| *phase)
                         .filter(|phase| *phase > index)
                         .collect();
-                    let rest: Vec<&str> = rest.into_iter().map(|phase| STEPS[phase]).collect();
+                    let rest: Vec<String> = rest.into_iter().map(step_name).collect();
                     pass.passed.stopped = Some(if rest.is_empty() {
                         format!("stopped at {name}")
                     } else {
@@ -340,39 +424,44 @@ impl Accounts {
     }
 }
 
-/// Returns whether `entry`'s resource is a DNS record.
-fn is_record(entry: &Entry) -> bool {
-    matches!(entry.resource.kind, Kind::Cloudflare(_))
+/// Returns the name of the pass's step `index`: `<provider> <kind>` for the steps that create,
+/// and `<provider> <kind> deletion` for those that delete.
+fn step_name(index: usize) -> String {
+    let count = ORDER.len();
+    if index < count {
+        let (provider, kind) = ORDER[index];
+        format!("{provider} {kind}")
+    } else {
+        let (provider, kind) = ORDER[2 * count - 1 - index];
+        format!("{provider} {kind} deletion")
+    }
 }
 
-/// The steps of the pass, in order.
-const STEPS: [&str; 7] = [
-    "google address",
-    "google instance",
-    "google firewall",
-    "cloudflare dns_record",
-    "cloudflare dns_record deletion",
-    "google firewall deletion",
-    "google address deletion",
-];
-
-/// Returns the step of [`STEPS`] in which `entry`'s change calls its provider, with `removal`
-/// and `settle` answering its questions, or `None` when it calls none.
+/// Returns the step in which `entry`'s change calls its provider, with `removal` and `settle`
+/// answering its questions, or `None` when it calls none. A kind's creations and changes run in
+/// its step of [`ORDER`], its deletions in the reverse steps after them; an instance is deleted in
+/// its own step, before its successor is created.
 fn phase(entry: &Entry, removal: Removal, settle: Settle) -> Option<usize> {
     let deletes = match entry.change {
         Change::Failed(_) if entry.declared.is_none() => true,
-        Change::Create { .. } | Change::Replace(_) | Change::Update(_) | Change::Failed(_) => false,
+        Change::Create { .. }
+        | Change::Replace(_)
+        | Change::Update(_)
+        | Change::Adopt { .. }
+        | Change::Failed(_) => false,
         Change::Pending { .. } if settle == Settle::Create && entry.declared.is_some() => false,
         Change::Remove { id: Some(_), .. } if removal == Removal::Delete => true,
-        Change::Forget { .. } if is_record(entry) => true,
         _ => return None,
     };
-    Some(match (step(&entry.resource.kind), deletes) {
-        (1, _) => 1,
-        (position, false) => usize::from(position).min(3),
-        (3, true) => 4,
-        (2, true) => 5,
-        (_, true) => 6,
+    let position = entry.resource.kind.step();
+    let instance = matches!(
+        entry.resource.kind,
+        Kind::Google(google::Kind::Instance { .. })
+    );
+    Some(if deletes && !instance {
+        2 * ORDER.len() - 1 - position
+    } else {
+        position
     })
 }
 
@@ -383,6 +472,14 @@ impl Entry {
             Change::Confirm { id, .. } | Change::Import { id } => id.clone(),
             _ => self.detail(),
         }
+    }
+
+    /// Returns the provider's id of what the provider holds of it.
+    fn held_id(&self) -> String {
+        self.held
+            .as_ref()
+            .map(|held| held.id.clone())
+            .unwrap_or_default()
     }
 }
 
@@ -411,10 +508,8 @@ fn assigned(plan: &[Entry]) -> BTreeMap<Resource, String> {
         })
         .filter_map(|entry| {
             let held = entry.held.as_ref()?;
-            Some((
-                entry.resource.clone(),
-                held.fields.get(google::ADDRESS)?.clone(),
-            ))
+            let address = held.fields.get(google::ADDRESS)?.as_str()?;
+            Some((entry.resource.clone(), address.to_owned()))
         })
         .collect()
 }
@@ -448,131 +543,31 @@ impl Pass<'_> {
             (Change::Create { .. } | Change::Pending { .. }, client) => {
                 self.create(entry, client, append, report).await
             }
-            (Change::Replace(_), Client::Google(client)) => {
-                let Some(image) = self.stage(entry, client, report).await else {
-                    return Ok(Err(String::from("staging the image failed")));
-                };
-                let zone = held_field(entry, "zone");
-                let name = instance_name(resource);
-                let deleted = call(
-                    resource,
-                    Action::Delete,
-                    append,
-                    async |request_id: String| {
-                        client.delete_instance(&zone, &name, &request_id).await
-                    },
-                )
+            (Change::Replace(_), client) => self.replace(entry, client, append, report).await,
+            (Change::Adopt { id, differences }, client) => {
+                let adopted = call(resource, Action::Import, append, async |_: String| {
+                    client.mark(&resource.kind, id).await
+                })
                 .await?;
-                if let Err(message) = deleted {
-                    self.delete_image(client, &image).await;
+                if let Err(message) = adopted {
                     return Ok(Err(message));
                 }
-                report(Event::Line(
-                    resource.clone(),
-                    "deleted",
-                    String::from("its disk with it"),
-                ));
-                self.create_instance(entry, client, image, append, report)
-                    .await
+                report(Event::Line(resource.clone(), "adopted", id.clone()));
+                let replaced = differences
+                    .iter()
+                    .any(|difference| crate::plan::replaces(&resource.kind, &difference.field));
+                if replaced {
+                    self.replace(entry, client, append, report).await
+                } else if differences.is_empty() {
+                    Ok(Ok(()))
+                } else {
+                    self.update(entry, client, differences, append, report)
+                        .await
+                }
             }
             (Change::Update(differences), client) => {
-                let value = |field: &str| {
-                    differences
-                        .iter()
-                        .find(|difference| difference.field == field)
-                        .map(|difference| difference.declared.to_string())
-                };
-                let updated = match (client, &resource.kind) {
-                    (Client::Google(client), Kind::Google(google::Kind::Instance { name })) => {
-                        let zone = held_field(entry, "zone");
-                        let machine_type = entry
-                            .declared
-                            .as_ref()
-                            .and_then(|declared| self.declaration.google(&declared.host))
-                            .map(|instance| instance.machine_type.clone())
-                            .or_else(|| value("machine-type"))
-                            .unwrap_or_default();
-                        call(
-                            resource,
-                            Action::Update,
-                            append,
-                            async |request_id: String| {
-                                client
-                                    .set_machine_type(&zone, name, &machine_type, &request_id)
-                                    .await
-                            },
-                        )
-                        .await?
-                    }
-                    (
-                        Client::Cloudflare(client),
-                        Kind::Cloudflare(cloudflare::Kind::DnsRecord { zone, .. }),
-                    ) => {
-                        let content = match self.content(entry) {
-                            Ok(content) => content,
-                            Err(message) => return Ok(Err(message)),
-                        };
-                        let record = entry
-                            .held
-                            .as_ref()
-                            .map(|held| held.id.clone())
-                            .unwrap_or_default();
-                        call(resource, Action::Update, append, async |_: String| {
-                            client.update(zone, &record, &content).await
-                        })
-                        .await?
-                    }
-                    _ => Err(String::from("its kind holds no field to update")),
-                };
-                if updated.is_ok()
-                    && let (Kind::Google(google::Kind::Instance { .. }), Some(declared)) =
-                        (&resource.kind, &entry.declared)
-                {
-                    self.passed.restarted.insert(declared.host.clone());
-                }
-                Ok(updated.map(|_| {
-                    let detail = differences
-                        .iter()
-                        .map(|difference| format!("{}: {}", difference.field, difference.declared))
-                        .collect::<Vec<_>>()
-                        .join(", ");
-                    report(Event::Line(resource.clone(), "updated", detail));
-                }))
-            }
-            (Change::Forget { id }, Client::Cloudflare(client)) => {
-                let Kind::Cloudflare(cloudflare::Kind::DnsRecord { zone, .. }) = &resource.kind
-                else {
-                    return Ok(Err(String::from("its kind is not its account's")));
-                };
-                match client.get(zone, id).await {
-                    Ok(false) => {
-                        let provision = Provision {
-                            resource: resource.clone(),
-                            action: Action::Delete,
-                            outcome: Some(Outcome::Done(id.clone())),
-                        };
-                        append(&provision).await?;
-                        report(Event::Line(
-                            resource.clone(),
-                            "deleted",
-                            String::from("already gone"),
-                        ));
-                        Ok(Ok(()))
-                    }
-                    Ok(true) => {
-                        let deleted = call(resource, Action::Delete, append, async |_: String| {
-                            client.delete(zone, id).await
-                        })
-                        .await?;
-                        Ok(deleted.map(|_| {
-                            report(Event::Line(resource.clone(), "deleted", String::new()))
-                        }))
-                    }
-                    Err(failure) => Ok(Err(format!(
-                        "it is not listed, and reading it by its id failed: {}",
-                        failure.message()
-                    ))),
-                }
+                self.update(entry, client, differences, append, report)
+                    .await
             }
             (Change::Remove { id: Some(id), .. }, client) => {
                 let id = id.clone();
@@ -614,16 +609,12 @@ impl Pass<'_> {
                         )
                         .await?
                     }
-                    (
-                        Client::Cloudflare(client),
-                        Kind::Cloudflare(cloudflare::Kind::DnsRecord { zone, .. }),
-                    ) => {
+                    (client, kind) => {
                         call(resource, Action::Delete, append, async |_: String| {
-                            client.delete(zone, &id).await
+                            client.delete(kind, &id).await
                         })
                         .await?
                     }
-                    _ => Err(String::from("its kind is not its account's")),
                 };
                 Ok(
                     deleted
@@ -632,6 +623,126 @@ impl Pass<'_> {
             }
             _ => Ok(Ok(())),
         }
+    }
+
+    /// Deletes `entry`'s resource, then creates it as declared: an instance from its image, staged
+    /// while the old one runs.
+    async fn replace(
+        &mut self,
+        entry: &Entry,
+        client: &Client,
+        append: &mut impl AsyncFnMut(&Provision) -> Result<Offset>,
+        report: &mut impl FnMut(Event),
+    ) -> Result<Result<(), String>> {
+        let resource = &entry.resource;
+        if let Client::Google(client) = client {
+            let Some(image) = self.stage(entry, client, report).await else {
+                return Ok(Err(String::from("staging the image failed")));
+            };
+            let zone = held_field(entry, "zone");
+            let name = instance_name(resource);
+            let deleted = call(
+                resource,
+                Action::Delete,
+                append,
+                async |request_id: String| client.delete_instance(&zone, &name, &request_id).await,
+            )
+            .await?;
+            if let Err(message) = deleted {
+                self.delete_image(client, &image).await;
+                return Ok(Err(message));
+            }
+            report(Event::Line(
+                resource.clone(),
+                "deleted",
+                String::from("its disk with it"),
+            ));
+            return self
+                .create_instance(entry, client, image, append, report)
+                .await;
+        }
+        let id = entry.held_id();
+        let deleted = call(resource, Action::Delete, append, async |_: String| {
+            client.delete(&resource.kind, &id).await
+        })
+        .await?;
+        if let Err(message) = deleted {
+            return Ok(Err(message));
+        }
+        report(Event::Line(resource.clone(), "deleted", id));
+        self.create(entry, client, append, report).await
+    }
+
+    /// Sets the declared fields of `entry`'s resource that `differences` names.
+    async fn update(
+        &mut self,
+        entry: &Entry,
+        client: &Client,
+        differences: &[Difference],
+        append: &mut impl AsyncFnMut(&Provision) -> Result<Offset>,
+        report: &mut impl FnMut(Event),
+    ) -> Result<Result<(), String>> {
+        let resource = &entry.resource;
+        let updated = match (client, &resource.kind) {
+            (Client::Google(client), Kind::Google(google::Kind::Instance { name })) => {
+                let zone = held_field(entry, "zone");
+                let machine_type = entry
+                    .declared
+                    .as_ref()
+                    .and_then(|declared| declared.host.as_ref())
+                    .and_then(|host| self.declaration.google(host))
+                    .map(|instance| instance.machine_type.clone())
+                    .or_else(|| {
+                        differences
+                            .iter()
+                            .find(|difference| difference.field == "machine-type")
+                            .map(|difference| difference.declared.to_string())
+                    })
+                    .unwrap_or_default();
+                call(
+                    resource,
+                    Action::Update,
+                    append,
+                    async |request_id: String| {
+                        client
+                            .set_machine_type(&zone, name, &machine_type, &request_id)
+                            .await
+                    },
+                )
+                .await?
+            }
+            (Client::Google(_), _) => Err(String::from("its kind holds no field to update")),
+            (client, kind) => {
+                let fields = match self.resolve(
+                    differences
+                        .iter()
+                        .map(|difference| (&difference.field, &difference.declared)),
+                ) {
+                    Ok(fields) => fields,
+                    Err(message) => return Ok(Err(message)),
+                };
+                let id = entry.held_id();
+                call(resource, Action::Update, append, async |_: String| {
+                    client.update(kind, &id, &fields).await
+                })
+                .await?
+            }
+        };
+        if updated.is_ok()
+            && let (Kind::Google(google::Kind::Instance { .. }), Some(declared)) =
+                (&resource.kind, &entry.declared)
+            && let Some(host) = &declared.host
+        {
+            self.passed.restarted.insert(host.clone());
+        }
+        Ok(updated.map(|_| {
+            let detail = differences
+                .iter()
+                .map(|difference| format!("{}: {}", difference.field, difference.declared))
+                .collect::<Vec<_>>()
+                .join(", ");
+            report(Event::Line(resource.clone(), "updated", detail));
+        }))
     }
 
     /// Creates `entry`'s resource.
@@ -682,23 +793,28 @@ impl Pass<'_> {
                 )
                 .await?
             }
-            (
-                Client::Cloudflare(client),
-                Kind::Cloudflare(cloudflare::Kind::DnsRecord { zone, r#type, name }),
-            ) => {
-                let content = match self.content(entry) {
-                    Ok(content) => content,
+            (Client::Google(_), _) => Err(String::from("its kind is not its account's")),
+            (client, kind) => {
+                let Some(declared) = &entry.declared else {
+                    return Ok(Err(String::from("it is created only as declared")));
+                };
+                let fields = match self.resolve(declared.fields.iter()) {
+                    Ok(fields) => fields,
                     Err(message) => return Ok(Err(message)),
                 };
                 let created = call(resource, Action::Create, append, async |_: String| {
-                    client.create(zone, r#type, name, &content).await
+                    client.create(kind, &fields).await
                 })
                 .await?;
+                let detail = fields
+                    .iter()
+                    .map(|(field, value)| format!("{field}: {}", text(value)))
+                    .collect::<Vec<_>>()
+                    .join(", ");
                 return Ok(
-                    created.map(|_| report(Event::Line(resource.clone(), "created", content)))
+                    created.map(|_| report(Event::Line(resource.clone(), "created", detail)))
                 );
             }
-            _ => Err(String::from("its kind is not its account's")),
         };
         Ok(created.map(|id| report(Event::Line(resource.clone(), "created", id))))
     }
@@ -711,8 +827,7 @@ impl Pass<'_> {
         client: &google::Client,
         report: &mut impl FnMut(Event),
     ) -> Option<google::Image> {
-        let declared = entry.declared.as_ref()?;
-        let host = &declared.host;
+        let host = entry.declared.as_ref()?.host.as_ref()?;
         let instance = self.declaration.google(host)?;
         let Some(raw) = self.images.get(host) else {
             report(Event::Note(format!(
@@ -765,7 +880,11 @@ impl Pass<'_> {
         let Some(declared) = entry.declared.as_ref() else {
             return Ok(Err(String::from("an instance is created only as declared")));
         };
-        let host = declared.host.clone();
+        let Some(host) = declared.host.clone() else {
+            return Ok(Err(String::from(
+                "an instance is created only as a host declares it",
+            )));
+        };
         let Some(instance) = self.declaration.google(&host) else {
             return Ok(Err(format!("host `{host}` declares no instance")));
         };
@@ -816,22 +935,27 @@ impl Pass<'_> {
         }
     }
 
-    /// Returns the content of `entry`'s record: the declared value, or the address its address
+    /// Returns `fields` with each value known: a declared value, or the address its address
     /// holds.
-    fn content(&self, entry: &Entry) -> Result<String, String> {
-        let declared = entry
-            .declared
-            .as_ref()
-            .and_then(|declared| declared.fields.get(cloudflare::CONTENT));
-        match declared {
-            Some(Value::Known(content)) => Ok(content.clone()),
-            Some(Value::Assigned(address)) => self
-                .assigned
-                .get(address)
-                .cloned()
-                .ok_or_else(|| format!("{address} holds no address")),
-            None => Err(String::from("a record is created only as declared")),
-        }
+    fn resolve<'v>(
+        &self,
+        fields: impl IntoIterator<Item = (&'v String, &'v Value)>,
+    ) -> Result<Fields<Json>, String> {
+        fields
+            .into_iter()
+            .map(|(field, value)| {
+                let value = match value {
+                    Value::Known(value) => value.clone(),
+                    Value::Assigned(address) => self
+                        .assigned
+                        .get(address)
+                        .cloned()
+                        .map(Json::from)
+                        .ok_or_else(|| format!("{address} holds no address"))?,
+                };
+                Ok((field.clone(), value))
+            })
+            .collect()
     }
 }
 
@@ -843,7 +967,7 @@ fn instance_name(resource: &Resource) -> String {
             | google::Kind::Address { name, .. }
             | google::Kind::Firewall { name },
         ) => name.clone(),
-        Kind::Cloudflare(_) => String::new(),
+        _ => String::new(),
     }
 }
 
@@ -853,7 +977,7 @@ fn held_field(entry: &Entry, field: &str) -> String {
         .held
         .as_ref()
         .and_then(|held| held.fields.get(field))
-        .cloned();
+        .map(text);
     held.or_else(|| {
         let declared = entry.declared.as_ref()?.fields.get(field)?;
         Some(declared.to_string())

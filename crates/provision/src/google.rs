@@ -90,6 +90,17 @@ pub enum Kind {
     },
 }
 
+impl Kind {
+    /// Returns the kind's name: `address`, `instance` or `firewall`.
+    pub(crate) fn name(&self) -> &'static str {
+        match self {
+            Kind::Address { .. } => "address",
+            Kind::Instance { .. } => "instance",
+            Kind::Firewall { .. } => "firewall",
+        }
+    }
+}
+
 impl fmt::Display for Kind {
     /// Writes `address/<region>/<name>`, `instance/<name>` or `firewall/<name>`.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -141,20 +152,26 @@ impl Instance {
     /// Returns the declared fields of the instance: its machine, and that it runs.
     pub(crate) fn fields(&self) -> Fields<Value> {
         Fields::from([
-            ("machine-type", Value::Known(self.machine_type.clone())),
-            ("zone", Value::Known(self.zone.clone())),
             (
-                "boot-disk-size",
-                Value::Known(self.boot_disk_size.to_string()),
+                String::from("machine-type"),
+                Value::Known(Json::from(self.machine_type.clone())),
             ),
-            ("status", Value::Known(String::from("RUNNING"))),
+            (
+                String::from("zone"),
+                Value::Known(Json::from(self.zone.clone())),
+            ),
+            (
+                String::from("boot-disk-size"),
+                Value::Known(Json::from(self.boot_disk_size.to_string())),
+            ),
+            (String::from("status"), Value::Known(Json::from("RUNNING"))),
         ])
     }
 }
 
 /// Returns the declared fields of a firewall rule.
 pub(crate) fn firewall_fields() -> Fields<Value> {
-    Fields::from([(INGRESS, Value::Known(String::from(INGRESS_ALL)))])
+    Fields::from([(String::from(INGRESS), Value::Known(Json::from(INGRESS_ALL)))])
 }
 
 /// Returns whether a change of `field` of a resource of `kind` needs a new resource: an
@@ -493,12 +510,15 @@ impl Client {
         let instances = instances.into_iter().map(|instance| {
             let disk = instance.disks.iter().find(|disk| disk.boot);
             let mut fields = Fields::from([
-                ("machine-type", last(&instance.machine_type).to_owned()),
-                ("zone", last(&instance.zone).to_owned()),
-                ("status", instance.status.clone()),
+                (
+                    String::from("machine-type"),
+                    Json::from(last(&instance.machine_type)),
+                ),
+                (String::from("zone"), Json::from(last(&instance.zone))),
+                (String::from("status"), Json::from(instance.status.clone())),
             ]);
             if let Some(size) = disk.and_then(|disk| disk.disk_size_gb.clone()) {
-                fields.insert("boot-disk-size", size);
+                fields.insert(String::from("boot-disk-size"), Json::from(size));
             }
             Listed {
                 kind: ResourceKind::Google(Kind::Instance {
@@ -517,7 +537,7 @@ impl Client {
                 name: address.name,
             }),
             id: address.id,
-            fields: Fields::from([(ADDRESS, address.address)]),
+            fields: Fields::from([(String::from(ADDRESS), Json::from(address.address))]),
         });
         let firewalls = firewalls.into_iter().map(|firewall| {
             let all = firewall
@@ -535,7 +555,7 @@ impl Client {
                     name: firewall.name,
                 }),
                 id: firewall.id,
-                fields: Fields::from([(INGRESS, ingress.to_owned())]),
+                fields: Fields::from([(String::from(INGRESS), Json::from(ingress))]),
             }
         });
         Ok(instances.chain(addresses).chain(firewalls).collect())

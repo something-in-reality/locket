@@ -8,7 +8,7 @@ use identity::{EndpointId, Format, Name};
 use log::{Offset, Payload, Record};
 use serde::{Deserialize, Serialize};
 
-use crate::{cloudflare, google};
+use crate::{cloudflare, github, google, resend};
 
 /// One change at a provider. A `belmont` process the cluster's key signed appends it before it
 /// asks the provider, with no outcome, and again with the outcome.
@@ -59,6 +59,10 @@ pub enum Kind {
     Google(google::Kind),
     /// A Cloudflare resource.
     Cloudflare(cloudflare::Kind),
+    /// A GitHub resource.
+    Github(github::Kind),
+    /// A Resend resource.
+    Resend(resend::Kind),
 }
 
 /// A provider, as OpenTofu names it.
@@ -69,9 +73,29 @@ pub enum Kind {
 pub enum Provider {
     /// Google Cloud: Compute Engine and Cloud Storage.
     Google,
-    /// Cloudflare: DNS.
+    /// Cloudflare: DNS records, zone settings and bot management.
     Cloudflare,
+    /// GitHub: organizations, memberships, repositories and deploy keys.
+    Github,
+    /// Resend: sending domains.
+    Resend,
 }
+
+/// Each kind of each provider, as `(provider, kind)`, in the order the pass creates them; it
+/// deletes them in the reverse order.
+pub(crate) const ORDER: [(Provider, &str); 11] = [
+    (Provider::Google, "address"),
+    (Provider::Google, "instance"),
+    (Provider::Google, "firewall"),
+    (Provider::Cloudflare, "dns_record"),
+    (Provider::Cloudflare, "setting"),
+    (Provider::Cloudflare, "bot_management"),
+    (Provider::Github, "organization"),
+    (Provider::Github, "membership"),
+    (Provider::Github, "repository"),
+    (Provider::Github, "deploy_key"),
+    (Provider::Resend, "domain"),
+];
 
 impl Kind {
     /// Returns the provider whose API holds the kind. Public for `tests/plan.rs`, which keys
@@ -81,7 +105,54 @@ impl Kind {
         match self {
             Kind::Google(_) => Provider::Google,
             Kind::Cloudflare(_) => Provider::Cloudflare,
+            Kind::Github(_) => Provider::Github,
+            Kind::Resend(_) => Provider::Resend,
         }
+    }
+
+    /// Returns the kind's name, as its provider names it: `dns_record`, `repository`.
+    pub(crate) fn name(&self) -> &'static str {
+        match self {
+            Kind::Google(kind) => kind.name(),
+            Kind::Cloudflare(kind) => kind.name(),
+            Kind::Github(kind) => kind.name(),
+            Kind::Resend(kind) => kind.name(),
+        }
+    }
+
+    /// Returns whether `self`, a declared or owned kind, names `listed`, a kind a provider's
+    /// listing holds: they are equal, or `self` is a DNS record whose key leaves out the content.
+    pub(crate) fn names(&self, listed: &Kind) -> bool {
+        match (self, listed) {
+            (Kind::Cloudflare(kind), Kind::Cloudflare(listed)) => kind.names(listed),
+            _ => self == listed,
+        }
+    }
+
+    /// Returns whether the provider creates an object of this kind on request. A zone's setting,
+    /// its bot management and an organization exist with their parent.
+    pub(crate) fn creates(&self) -> bool {
+        !matches!(
+            self,
+            Kind::Cloudflare(
+                cloudflare::Kind::Setting { .. } | cloudflare::Kind::BotManagement { .. }
+            ) | Kind::Github(github::Kind::Organization { .. })
+        )
+    }
+
+    /// Returns whether the provider deletes an object of this kind on request: each kind it
+    /// creates.
+    pub(crate) fn deletes(&self) -> bool {
+        self.creates()
+    }
+
+    /// Returns the position of the kind's step in [`ORDER`].
+    pub(crate) fn step(&self) -> usize {
+        let kind = (self.provider(), self.name());
+        ORDER
+            .iter()
+            .position(|listed| *listed == kind)
+            .expect("ORDER holds every kind")
     }
 }
 
@@ -91,7 +162,8 @@ impl Kind {
 pub enum Action {
     /// Create the resource.
     Create,
-    /// Own a resource the provider holds, with no call to the provider.
+    /// Own a resource the provider holds: with no call when it bears the cluster's id, and with
+    /// the call that writes the id where its kind holds one when it is adopted.
     Import,
     /// Set the declared fields that differ.
     Update,
@@ -112,8 +184,11 @@ pub enum Outcome {
     Unknown(String),
 }
 
+/// Version 2 keys a DNS record by its content and adds GitHub's and Resend's kinds, and keeps no
+/// version before.
 impl Format for Provision {
     const NAME: &'static str = "a provision record";
+    const VERSION: u32 = 2;
 }
 
 impl Payload for Provision {
@@ -128,6 +203,8 @@ impl fmt::Display for Resource {
         match &self.kind {
             Kind::Google(kind) => write!(f, "{provider}/{account}/{kind}"),
             Kind::Cloudflare(kind) => write!(f, "{provider}/{account}/{kind}"),
+            Kind::Github(kind) => write!(f, "{provider}/{account}/{kind}"),
+            Kind::Resend(kind) => write!(f, "{provider}/{account}/{kind}"),
         }
     }
 }

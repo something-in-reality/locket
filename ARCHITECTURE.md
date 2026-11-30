@@ -747,23 +747,62 @@ pub struct Record<T> {
 ## Providers
 
 - A provider is a service whose API holds resources for the cluster, named as OpenTofu names
-  it: `google`, `cloudflare`. An account is one file,
+  it: `google`, `cloudflare`, `github`, `resend`. An account is one file,
   `clusters/<cluster>/providers/<provider>/<account>.toml`, and one token, `<account>.secret`
-  beside it, sealed with `belmont secret`. A Google account's file names its project and its
-  token is a service account's key; a Cloudflare account's file names its zones and its token
-  is an API token with Zone Read and DNS Write on them. `belmont apply` opens the tokens with
-  the root seed, and no other verb opens one. No host holds a token.
+  beside it, sealed with `belmont secret`. `belmont apply` opens the tokens with the root seed,
+  and no other verb opens one. No host holds a token.
+  - A Google account's file names its project, and its token is a service account's key.
+  - A Cloudflare account's file names its zones, each with its records, settings and bot
+    management, and its token is an API token with Zone Read and DNS Write on them, and Zone
+    Settings Write and Bot Management Write where a zone declares either.
+  - A GitHub account's file names the owners its token reaches, each with an organization's
+    settings and members, the settings its repositories share, and its repositories with their
+    deploy keys; its token is a personal access token of the user it names. GitHub says
+    whether an owner is that user or an organization.
+  - A Resend account's file names its sending domains, each with its region, and its token is
+    an API key with full access.
+
+  ```toml
+  # providers/cloudflare/main.toml
+  [zones."012.dev"]
+  settings       = { ssl = "strict", always_use_https = "on" }
+  bot-management = { fight_mode = false }
+
+  [[zones."012.dev".records]]
+  type     = "MX"
+  name     = "012.dev"
+  content  = "aspmx.l.google.com"
+  priority = 1
+
+  # providers/github/main.toml
+  [owners.012-dev.members.someone]
+  role = "admin"
+
+  [owners.012-dev.repositories.website]
+  description = "012.dev"
+
+  # providers/resend/main.toml
+  [domains."012.dev"]
+  region = "ap-northeast-1"
+  ```
+
 - A resource is one object a provider's API holds, of a kind the provider names: an
-  `instance`, an `address`, a `firewall`, a `dns_record`. It has a name, declared fields that
-  belmont holds it to, and assigned fields the provider sets: its id, an address. A field the
-  declaration leaves out is the provider's.
-- A host's `instance` table derives its resources: the instance
-  `belmont-<cluster>-<host>`; and with `hostname`, a static address of that name in the
+  `instance`, an `address`, a `firewall`, a `dns_record`, a `setting`, a `bot_management`, an
+  `organization`, a `membership`, a `repository`, a `deploy_key`, a `domain`. It has a name,
+  declared fields that belmont holds it to, and assigned fields the provider sets: its id, an
+  address. A field the declaration leaves out is the provider's. A DNS record is named by its
+  type, name and content, and a CNAME, the one record at its name, by its type and name; belmont
+  compares a record's content, TTL, proxying and priority. A zone's setting and bot management
+  and an organization exist with their parent: the provider creates and deletes none on request.
+  A change of a deploy key's key or of a domain's region needs a new object.
+- An account's file declares its resources, and a host's `instance` table derives its own: the
+  instance `belmont-<cluster>-<host>`; and with `hostname`, a static address of that name in the
   zone's region, a firewall rule of that name that passes all ingress to the instance, and an
-  `A` record of the name in the declared zone it ends in. The host's own firewall, which NixOS
-  enables, states its ports. A darwin host has no instance, and neither has a host holding the
-  log or an object store: replacing or removing its instance would delete the records that hold
-  the cluster's ownership.
+  `A` record of the name in the declared zone it ends in, named without its content, which the
+  address assigns. The host's own firewall, which NixOS enables, states its ports. A darwin host
+  has no instance, and neither has a host holding the log or an object store: replacing or
+  removing its instance would delete the records that hold the cluster's ownership. Two
+  declarations of one object are refused.
 
   ```toml
   [nixos.hosts.cloud.instance.google]
@@ -773,40 +812,46 @@ pub struct Record<T> {
   hostname       = "cloud.012.dev"
   ```
 
-- A key belmont defines is kebab case. A key that is the provider's data, a zone's name, keeps
-  the provider's spelling.
+- A key belmont defines is kebab case. A key that is the provider's data, a zone's name or a
+  provider's field, keeps the provider's spelling.
 - `Provision` is the record of one change at a provider. `apply` appends it before it asks
   the provider, naming the resource and the action, and again with the outcome: done, with
   the provider's id; refused, when the provider answered no; unknown, when no answer came. A
-  resource is pending from the record of its creation, owned from a done outcome, and
-  neither after a refusal, a deletion or an orphaning. The cluster changes and deletes only
+  resource is pending from the record of its creation or adoption, owned from a done outcome,
+  and neither after a refusal, a deletion or an orphaning. The cluster changes and deletes only
   what it owns, and finds it at the provider by its id. A Compute Engine call carries a request
   id derived from its record's offset, so the same call sent again is the same operation.
-- belmont writes the cluster's id, lower-case base32, on what it creates: an instance's and an
-  image's and a bucket's label `belmont-cluster`, and `belmont <id>` as an address's and a
-  firewall rule's `description` and a Cloudflare record's `comment`. A resource that bears it
-  and that the log does not name is the cluster's, which is how a cluster whose log was lost
-  finds its resources.
-- `apply` reads each account with one list per kind, the accounts at once, and plans. Declared
-  and held by nobody, a resource is `new`. Owned and held, it is `unchanged`, or `changes` with
-  the declared fields that differ, an instance's machine type and that it runs among them; a
-  change of an instance's zone or boot disk, or
-  `--replace <host>`, replaces the instance. Owned and no longer declared, it is `removed`.
+- belmont writes the cluster's id, lower-case base32, on what it creates where the kind holds
+  it: an instance's and an image's and a bucket's label `belmont-cluster`, and `belmont <id>` as
+  an address's and a firewall rule's `description` and a Cloudflare record's `comment`. A
+  resource that bears it and that the log does not name is the cluster's, which is how a cluster
+  whose log was lost finds the resources that bear it.
+- `apply` reads each account with one list per kind, the accounts at once, and plans. An
+  account lists the zones and owners its file declares and those of every resource the cluster
+  owns in it, so an owned resource the listing lacks is gone. Declared and held by nobody, a
+  resource is `new`; one that exists only with its parent fails its step instead. Owned and
+  held, it is `unchanged`, or `changes` with the declared fields that differ, an instance's
+  machine type and that it runs among them, and a domain's verification; a field only a new
+  object takes, an instance's zone or boot disk, or `--replace <host>`, replaces it. Owned and
+  no longer declared, it is `removed`; gone from the provider, its deletion is recorded.
   Pending, it is confirmed when the provider holds it with the cluster's id, and otherwise
   `pending`, which a person settles: create it again, or forget it. Declared and held with the
-  cluster's id while the log names no owner, it is `import`. Held at a declared name without
-  the cluster's id, it is `conflict`, which ends `apply` before anything is appended. A
-  resource neither declared nor owned is left alone and is not printed.
-- A plan that removes a resource asks before anything is appended: delete it, orphan it,
-  which leaves it at the provider and ends the cluster's ownership, or neither, which ends
-  `apply`. Without a terminal, `--delete` answers. A resource whose account is no longer
-  declared can only be orphaned.
+  cluster's id while the log names no owner, it is `import`. Declared and held at its name
+  without the cluster's id, it is `adopt`. A resource neither declared nor owned is left alone
+  and is not printed.
+- A plan asks before anything is appended, once for each question it holds. Adopting: the
+  cluster owns each such resource, `apply` writes the cluster's id on it where its kind holds
+  one, and sets the declared fields that differ, replacing it when one needs a new object; no
+  answer ends `apply`, and without a terminal `apply` ends. Removing: delete each resource,
+  orphan it, which leaves it at the provider and ends the cluster's ownership, or neither, which
+  ends `apply`; without a terminal, `--delete` answers. A resource whose account is no longer
+  declared, or whose kind the provider deletes on no request, can only be orphaned.
 - `apply` appends the `Declaration`, then makes the changes as steps in one order: addresses;
-  instances, each deletion before a creation; firewall rules; records; then the deletions of
-  records, firewall rules and addresses. A record the listing does not hold is read by its id
-  and deleted by a call when it stands. An address is released only after every removed record
-  is deleted or read as gone; while a removed record's account is no longer declared, the
-  address is kept and its line says why. A record therefore stands only over an address that
+  instances, each deletion before a creation; firewall rules; DNS records; zone settings; bot
+  management; organizations; memberships; repositories; deploy keys; domains; then the
+  deletions of the same kinds in reverse. An address is released only after every removed
+  record is deleted or read as gone; while a removed record's account is no longer declared,
+  the address is kept and its line says why. A record therefore stands only over an address that
   stands, and one host's seed runs on one machine. The first change that fails stops the pass,
   and `apply` names the steps that did not run. An account that cannot be read fails its
   step.
@@ -822,12 +867,13 @@ pub struct Record<T> {
   machine; a host that does not within the follow bound is failed, with the last lines of the
   instance's serial output.
 - Nothing a provider assigns reaches a host's system: `apply` evaluates the hosts and appends
-  the `Declaration` before it asks a provider for a change. A change is recorded before it is
-  asked, so the log's host is no instance `apply` creates.
+  the `Declaration` before it asks a provider for a change, and no credential a provider mints
+  is a resource. A change is recorded before it is asked, so the log's host is no instance
+  `apply` creates.
 - `provision` owns the providers, each one module with its account's grammar, its kinds and
-  its calls over `reqwest`, with `gcp_auth` exchanging Google's key for a token, and owns
-  `Provision`, its fold and the plan's decision. Removing a provider is removing its module
-  and its lines in `provision`.
+  its calls over `reqwest`, each request naming belmont as its agent, with `gcp_auth`
+  exchanging Google's key for a token, and owns `Provision`, its fold and the plan's decision.
+  Removing a provider is removing its module and its lines in `provision`.
 
 ## Exec
 
@@ -901,8 +947,6 @@ Each returns as its own designed addition, in this order of intent. Its research
 - An object host that keeps another consumer's content: the declaration states the prefixes a
   store keeps, and the tags task removes every prefix no consumer claims, so a tag never
   outlives the consumer that set it.
-- A zone's own records, a sending domain at Resend and repositories at GitHub, each a module
-  of `provision`.
 - Moving the log to another host; replication of the log.
 - Whether built systems rest in the blob store or in nix stores alone, decided with apps.
 
@@ -914,7 +958,7 @@ crates/nix/          store types, the daemon client, evaluation, nix's structure
 crates/log/          the writer and the fold; `server`: the irpc service over fjall
 crates/object/       the blob store: blobs and hash sequences, fetched, tagged and served
 crates/protocol/     the records, the topology, admission, the relay preset, the decisions, the process's configuration
-crates/provision/    provider accounts, Provision and its fold, the plan's decision, the pass; `google`, `cloudflare`
+crates/provision/    provider accounts, Provision and its fold, the plan's decision, the pass; `google`, `cloudflare`, `github`, `resend`
 crates/closure/      a nix closure in the blob store, added from and installed into nix's store
 crates/lock/         the declaration, the tree walk, the inputs, resolutions, secrets
 crates/build/        Cluster, the host's configuration, evaluation, images and disks

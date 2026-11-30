@@ -1,5 +1,5 @@
 //! [`Declaration`]: a cluster's provider accounts and its hosts' [`Instance`] tables, held to each
-//! other, and the resources they derive.
+//! other, and the resources they declare and derive.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
@@ -10,7 +10,7 @@ use serde::Deserialize;
 use crate::error::{Error, Result};
 use crate::plan::{self, Fields, Held, Value};
 use crate::record::{Kind, Provider, Provisions, Resource};
-use crate::{Mark, cloudflare, google};
+use crate::{Mark, cloudflare, github, google, resend};
 
 /// A host's `instance` table: the machine a provider runs for it.
 ///
@@ -60,13 +60,49 @@ pub(crate) enum File {
     Google(google::Account),
     /// `providers/cloudflare/<account>.toml`.
     Cloudflare(cloudflare::Account),
+    /// `providers/github/<account>.toml`.
+    Github(github::Account),
+    /// `providers/resend/<account>.toml`.
+    Resend(resend::Account),
+}
+
+impl File {
+    /// Returns the resources the file declares, each with its declared fields.
+    fn resources(&self) -> Vec<(Kind, Fields<Value>)> {
+        let known = |(kind, fields): (Kind, Fields<serde_json::Value>)| {
+            let fields = fields
+                .into_iter()
+                .map(|(field, value)| (field, Value::Known(value)))
+                .collect();
+            (kind, fields)
+        };
+        match self {
+            File::Google(_) => Vec::new(),
+            File::Cloudflare(file) => file
+                .resources()
+                .into_iter()
+                .map(|(kind, fields)| known((Kind::Cloudflare(kind), fields)))
+                .collect(),
+            File::Github(file) => file
+                .resources()
+                .into_iter()
+                .map(|(kind, fields)| known((Kind::Github(kind), fields)))
+                .collect(),
+            File::Resend(file) => file
+                .resources()
+                .into_iter()
+                .map(|(kind, fields)| known((Kind::Resend(kind), fields)))
+                .collect(),
+        }
+    }
 }
 
 /// A cluster's provider accounts and its hosts' instances.
 ///
 /// A `Declaration` exists only if every account's file parses as its provider's grammar, every
 /// instance names a provider with exactly one account, every resource name fits its provider's
-/// limits, and every `hostname` ends in a zone one account declares.
+/// limits, every `hostname` ends in a zone one account declares, and no two resources name one
+/// object.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Declaration {
     cluster: Name,
@@ -75,12 +111,13 @@ pub struct Declaration {
     pub(crate) instances: BTreeMap<Name, Instance>,
 }
 
-/// A resource as the declaration derives it: the host it derives from, the fields belmont holds
+/// A resource as the declaration states it: the host it derives from, the fields belmont holds
 /// it to, and whether `--replace` names its host.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Declared {
-    /// The host whose `instance` table derives it.
-    pub(crate) host: Name,
+    /// The host whose `instance` table derives it; `None` for a resource an account's file
+    /// declares.
+    pub(crate) host: Option<Name>,
     /// The declared fields, each known or assigned by another resource.
     pub(crate) fields: Fields<Value>,
     /// Whether the plan replaces it whatever its fields.
@@ -95,9 +132,9 @@ impl Declaration {
     ///
     /// [`Error::Toml`] when an account's file breaks its provider's grammar, and
     /// [`Error::Declared`] when a provider is unknown, an account's name breaks the grammar of a
-    /// name, two hosts derive one name, an instance's provider has no account or several, a
-    /// resource name is longer than its provider allows, or a `hostname` ends in no declared
-    /// zone.
+    /// name, an account's file states what its provider forbids, an instance's provider has no
+    /// account or several, a resource name is longer than its provider allows, a `hostname` ends
+    /// in no declared zone, or two resources name one object.
     pub fn new<'a>(
         cluster: &Name,
         id: Id<Cluster>,
@@ -108,7 +145,8 @@ impl Declaration {
         for source in accounts {
             let provider: Provider = source.provider.parse().map_err(|_| {
                 Error::declared(format!(
-                    "expected a provider of `google` or `cloudflare` under providers/, found `{}`",
+                    "expected a provider of `google`, `cloudflare`, `github` or `resend` under \
+                     providers/, found `{}`",
                     source.provider
                 ))
             })?;
@@ -126,8 +164,14 @@ impl Declaration {
             let file = match provider {
                 Provider::Google => File::Google(toml::from_str(source.text).map_err(toml)?),
                 Provider::Cloudflare => {
-                    File::Cloudflare(toml::from_str(source.text).map_err(toml)?)
+                    let file: cloudflare::Account = toml::from_str(source.text).map_err(toml)?;
+                    file.validate().map_err(|message| {
+                        Error::declared(format!("{relative}.toml: {message}"))
+                    })?;
+                    File::Cloudflare(file)
                 }
+                Provider::Github => File::Github(toml::from_str(source.text).map_err(toml)?),
+                Provider::Resend => File::Resend(toml::from_str(source.text).map_err(toml)?),
             };
             let account_file = Account {
                 file,
@@ -178,6 +222,7 @@ impl Declaration {
                 self.zone(host, hostname)?;
             }
         }
+        self.declared(&Provisions::default(), &Held::new(), &BTreeSet::new())?;
         Ok(())
     }
 
@@ -211,7 +256,7 @@ impl Declaration {
                     .keys()
                     .map(|zone| (name, zone.as_str()))
                     .collect(),
-                File::Google(_) => Vec::new(),
+                File::Google(_) | File::Github(_) | File::Resend(_) => Vec::new(),
             });
         zones
             .filter(|(_, zone)| hostname == *zone || hostname.ends_with(&format!(".{zone}")))
@@ -236,14 +281,16 @@ impl Declaration {
         self.accounts.is_empty()
     }
 
-    /// Returns the resources the hosts' instances derive, each with its declared fields, by
-    /// resource. A field another resource assigns, the address of an `A` record, is the value
-    /// `held` holds for the resource `provisions` owns, or [`Value::Assigned`] until that
-    /// resource exists. Each host `replace` names has its instance replaced.
+    /// Returns the resources the accounts' files declare and the hosts' instances derive, each
+    /// with its declared fields, by resource. A field another resource assigns, the address of an
+    /// `A` record, is the value `held` holds for the resource `provisions` owns, or
+    /// [`Value::Assigned`] until that resource exists. Each host `replace` names has its instance
+    /// replaced.
     ///
     /// # Errors
     ///
-    /// [`Error::Declared`] when `replace` names a host without an instance.
+    /// [`Error::Declared`] when `replace` names a host without an instance, or two resources
+    /// name one object.
     pub fn declared(
         &self,
         provisions: &Provisions,
@@ -259,6 +306,33 @@ impl Declaration {
             )));
         }
         let mut declared = BTreeMap::new();
+        let mut insert = |resource: Resource, with: Declared| {
+            let named = declared.keys().find(|other: &&Resource| {
+                other.account == resource.account
+                    && (other.kind.names(&resource.kind) || resource.kind.names(&other.kind))
+            });
+            if let Some(named) = named {
+                return Err(Error::declared(format!(
+                    "{resource} names the object {named} names"
+                )));
+            }
+            declared.insert(resource, with);
+            Ok(())
+        };
+        for ((_, account), file) in &self.accounts {
+            for (kind, fields) in file.file.resources() {
+                let resource = Resource {
+                    account: account.clone(),
+                    kind,
+                };
+                let with = Declared {
+                    host: None,
+                    fields,
+                    replace: false,
+                };
+                insert(resource, with)?;
+            }
+        }
         for (host, instance) in &self.instances {
             let Instance::Google(instance) = instance;
             let account = self.account(Provider::Google, host)?.clone();
@@ -268,14 +342,14 @@ impl Declaration {
                 kind: Kind::Google(kind),
             };
             let with = |fields, replace| Declared {
-                host: host.clone(),
+                host: Some(host.clone()),
                 fields,
                 replace,
             };
-            declared.insert(
+            insert(
                 resource(google::Kind::Instance { name: name.clone() }),
                 with(instance.fields(), replace.contains(host)),
-            );
+            )?;
             let Some(hostname) = &instance.hostname else {
                 continue;
             };
@@ -285,11 +359,11 @@ impl Declaration {
                     .to_owned(),
                 name: name.clone(),
             });
-            declared.insert(address.clone(), with(Fields::new(), false));
-            declared.insert(
+            insert(address.clone(), with(Fields::new(), false))?;
+            insert(
                 resource(google::Kind::Firewall { name }),
                 with(google::firewall_fields(), false),
-            );
+            )?;
             let (dns, zone) = self.zone(host, hostname)?;
             let content = plan::assigned(provisions, held, &address, google::ADDRESS)
                 .map_or_else(|| Value::Assigned(address.clone()), Value::Known);
@@ -299,12 +373,16 @@ impl Declaration {
                     zone: zone.to_owned(),
                     r#type: String::from("A"),
                     name: hostname.clone(),
+                    content: None,
                 }),
             };
-            declared.insert(
+            insert(
                 record,
-                with(Fields::from([(cloudflare::CONTENT, content)]), false),
-            );
+                with(
+                    Fields::from([(String::from(cloudflare::CONTENT), content)]),
+                    false,
+                ),
+            )?;
         }
         Ok(declared)
     }

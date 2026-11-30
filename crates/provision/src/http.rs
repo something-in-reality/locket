@@ -16,8 +16,11 @@ const REQUEST: Duration = Duration::from_secs(60);
 /// How long one request has to connect.
 const CONNECT: Duration = Duration::from_secs(15);
 
+/// The `User-Agent` every request names, which GitHub and Resend require.
+const USER_AGENT: &str = concat!("belmont/", env!("CARGO_PKG_VERSION"));
+
 /// Returns the client every provider's calls go through: rustls on ring with the Mozilla roots,
-/// each request bounded.
+/// each request bounded and naming belmont as its agent.
 pub(crate) fn client() -> reqwest::Client {
     let roots = rustls::RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
     let tls = rustls::ClientConfig::builder_with_provider(Arc::new(
@@ -29,6 +32,7 @@ pub(crate) fn client() -> reqwest::Client {
     .with_no_client_auth();
     reqwest::Client::builder()
         .tls_backend_preconfigured(tls)
+        .user_agent(USER_AGENT)
         .connect_timeout(CONNECT)
         .timeout(REQUEST)
         .build()

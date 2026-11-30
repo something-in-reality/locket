@@ -6,24 +6,27 @@ use std::fmt;
 
 use identity::{EndpointId, Name};
 use log::Offset;
+use serde_json::Value as Json;
 
 use crate::declaration::Declared;
 use crate::record::{Kind, Provider, Provisions, Resource, State};
-use crate::{cloudflare, google};
+use crate::{cloudflare, github, google, resend};
 
-/// A resource's fields by name, as belmont's grammar spells them.
-pub(crate) type Fields<V> = BTreeMap<&'static str, V>;
+/// A resource's fields by name: belmont's spelling for a field it defines, and the provider's
+/// for the provider's own.
+pub(crate) type Fields<V> = BTreeMap<String, V>;
 
 /// One resource a provider holds, as one list of its kind returns it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Listed {
     /// Its kind and name.
     pub kind: Kind,
-    /// The provider's id of it. `Listed`'s fields are public for `tests/plan.rs`, which states
-    /// what a provider holds as a provider's listing answers it.
+    /// The provider's id of it, unique among the listed resources of its kind. `Listed`'s fields
+    /// are public for `tests/plan.rs`, which states what a provider holds as a provider's listing
+    /// answers it.
     pub id: String,
     /// The fields the declaration states, and those the provider assigns, as held.
-    pub fields: Fields<String>,
+    pub fields: Fields<Json>,
     /// Whether it bears the cluster's id.
     pub marked: bool,
 }
@@ -36,7 +39,7 @@ pub type Held = BTreeMap<(Provider, Name), Result<Vec<Listed>, String>>;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Value {
     /// Known as the plan is made.
-    Known(String),
+    Known(Json),
     /// Assigned by the provider to another resource, which the pass creates first: an `A`
     /// record's address.
     Assigned(Resource),
@@ -45,9 +48,18 @@ pub enum Value {
 impl fmt::Display for Value {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Value::Known(value) => f.pad(value),
+            Value::Known(value) => f.pad(&text(value)),
             Value::Assigned(resource) => write!(f, "the address of {resource}"),
         }
+    }
+}
+
+/// Returns `value` as a line shows it: a string as itself, any other value as JSON.
+pub(crate) fn text(value: &Json) -> String {
+    match value {
+        Json::String(text) => text.clone(),
+        Json::Null => String::from("none"),
+        value => value.to_string(),
     }
 }
 
@@ -55,11 +67,24 @@ impl fmt::Display for Value {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Difference {
     /// The field.
-    pub field: &'static str,
-    /// What the provider holds.
-    pub held: String,
+    pub field: String,
+    /// What the provider holds; null when it holds none.
+    pub held: Json,
     /// What the declaration states.
     pub declared: Value,
+}
+
+impl fmt::Display for Difference {
+    /// Writes `<field>: <held> -> <declared>`.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "{}: {} -> {}",
+            self.field,
+            text(&self.held),
+            self.declared
+        )
+    }
 }
 
 /// What `apply` does with one resource.
@@ -80,6 +105,15 @@ pub enum Change {
         /// The provider's id.
         id: String,
     },
+    /// Declared, owned by nobody, and held at its name without the cluster's id: asked once, it
+    /// is owned, marked where its kind holds the cluster's id, and its declared fields that
+    /// differ are set.
+    Adopt {
+        /// The provider's id.
+        id: String,
+        /// The declared fields whose held values differ.
+        differences: Vec<Difference>,
+    },
     /// Declared, and held by nobody: it is created.
     Create {
         /// The id the cluster owned that the provider no longer holds.
@@ -92,8 +126,8 @@ pub enum Change {
     Replace(Vec<Difference>),
     /// No longer declared: it is deleted or orphaned, as the question answers.
     Remove {
-        /// The provider's id; `None` when its account is no longer declared, so it can only be
-        /// orphaned.
+        /// The provider's id; `None` when it can only be orphaned: its account is no longer
+        /// declared, or its kind is never deleted.
         id: Option<String>,
         /// Whether it bears the cluster's id and the log names no owner.
         unnamed: bool,
@@ -110,10 +144,8 @@ pub enum Change {
         /// The endpoint that appended it.
         author: EndpointId,
     },
-    /// Held at a declared name without the cluster's id: `apply` ends before anything is
-    /// appended.
-    Conflict(String),
-    /// Its account could not be read: its step fails.
+    /// Its account could not be read, or its kind exists only with its parent and the provider
+    /// holds none: its step fails.
     Failed(String),
 }
 
@@ -130,19 +162,28 @@ pub struct Entry {
     pub(crate) held: Option<Listed>,
 }
 
+/// Returns `differences` as a line shows them, joined by commas.
+fn joined(differences: &[Difference]) -> String {
+    differences
+        .iter()
+        .map(Difference::to_string)
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
 impl Entry {
-    /// Returns the word of the resource's line: `unchanged`, `import`, `new`, `changes`,
-    /// `removed`, `pending`, `conflict` or `failed`.
+    /// Returns the word of the resource's line: `unchanged`, `import`, `adopt`, `new`,
+    /// `changes`, `removed`, `pending` or `failed`.
     #[must_use]
     pub fn word(&self) -> &'static str {
         match self.change {
             Change::Unchanged | Change::Confirm { .. } => "unchanged",
             Change::Import { .. } => "import",
+            Change::Adopt { .. } => "adopt",
             Change::Create { .. } => "new",
             Change::Update(_) | Change::Replace(_) => "changes",
             Change::Remove { .. } | Change::Forget { .. } => "removed",
             Change::Pending { .. } => "pending",
-            Change::Conflict(_) => "conflict",
             Change::Failed(_) => "failed",
         }
     }
@@ -157,53 +198,61 @@ impl Entry {
                 .collect::<Vec<_>>()
                 .join(", ")
         };
-        let differences = |differences: &[Difference]| {
-            differences
-                .iter()
-                .map(|difference| {
-                    format!(
-                        "{}: {} -> {}",
-                        difference.field, difference.held, difference.declared
-                    )
-                })
-                .collect::<Vec<_>>()
-                .join(", ")
-        };
+        let kind = &self.resource.kind;
         match &self.change {
             Change::Unchanged => String::new(),
             Change::Confirm { offset, .. } => format!("confirms the create begun at {offset}"),
             Change::Import { .. } => String::from("bears the cluster's id"),
+            Change::Adopt { id, differences } if differences.is_empty() => {
+                format!("{id} is held without the cluster's id")
+            }
+            Change::Adopt { id, differences } => {
+                let replaced = differences
+                    .iter()
+                    .any(|difference| replaces(kind, &difference.field));
+                let effect = if replaced {
+                    format!("; {}", replace_effect(kind))
+                } else {
+                    String::new()
+                };
+                format!(
+                    "{id} is held without the cluster's id; {}{effect}",
+                    joined(differences)
+                )
+            }
             Change::Create { gone: None } => fields(),
             Change::Create { gone: Some(id) } => {
                 format!("the provider no longer holds {id}; {}", fields())
             }
-            Change::Update(changed) => match update_effect(&self.resource.kind) {
-                Some(effect) => format!("{}; {effect}", differences(changed)),
-                None => differences(changed),
+            Change::Update(changed) => match update_effect(kind) {
+                Some(effect) => format!("{}; {effect}", joined(changed)),
+                None => joined(changed),
             },
             Change::Replace(changed) if changed.is_empty() => {
-                String::from("--replace: deletes the instance and its disk, then creates it")
+                format!("--replace: {}", replace_effect(kind))
             }
-            Change::Replace(changed) => format!(
-                "{}; deletes the instance and its disk, then creates it",
-                differences(changed)
-            ),
+            Change::Replace(changed) => {
+                format!("{}; {}", joined(changed), replace_effect(kind))
+            }
+            Change::Remove { id: None, .. } if !kind.deletes() => {
+                format!(
+                    "the provider keeps a {}; it can only be orphaned",
+                    kind.name()
+                )
+            }
             Change::Remove { id: None, .. } => {
                 String::from("the account is no longer declared; it can only be orphaned")
             }
             Change::Remove { unnamed: true, .. } => {
                 String::from("bears the cluster's id; the log names no owner")
             }
-            Change::Remove { .. } => remove_effect(&self.resource.kind).to_owned(),
-            Change::Forget { .. } if matches!(self.resource.kind, Kind::Cloudflare(_)) => {
-                String::from("not listed; read by its id, and deleted if it stands")
-            }
+            Change::Remove { .. } => remove_effect(kind).to_owned(),
             Change::Forget { .. } => String::from("already gone"),
             Change::Pending { offset, author } => format!(
                 "the create begun at {offset} by {author} has no outcome, and the provider holds \
                  nothing at its name"
             ),
-            Change::Conflict(message) | Change::Failed(message) => message.clone(),
+            Change::Failed(message) => message.clone(),
         }
     }
 
@@ -211,6 +260,12 @@ impl Entry {
     #[must_use]
     pub fn is_removal(&self) -> bool {
         matches!(self.change, Change::Remove { .. })
+    }
+
+    /// Returns whether the plan asks before it adopts this resource.
+    #[must_use]
+    pub fn is_adoption(&self) -> bool {
+        matches!(self.change, Change::Adopt { .. })
     }
 
     /// Returns the host whose instance the pass creates from an image: one new or replaced.
@@ -224,7 +279,7 @@ impl Entry {
         self.declared
             .as_ref()
             .filter(|_| creates && instance)
-            .map(|declared| &declared.host)
+            .and_then(|declared| declared.host.as_ref())
     }
 }
 
@@ -234,7 +289,18 @@ fn update_effect(kind: &Kind) -> Option<&'static str> {
         Kind::Google(google::Kind::Instance { .. }) => {
             Some("stops the instance, sets its machine type, and starts it")
         }
-        Kind::Google(_) | Kind::Cloudflare(_) => None,
+        Kind::Resend(resend::Kind::Domain { .. }) => Some("asks Resend to verify it"),
+        _ => None,
+    }
+}
+
+/// Returns what replacing a resource of `kind` does.
+fn replace_effect(kind: &Kind) -> &'static str {
+    match kind {
+        Kind::Google(google::Kind::Instance { .. }) => {
+            "deletes the instance and its disk, then creates it"
+        }
+        _ => "deletes it, then creates it",
     }
 }
 
@@ -243,26 +309,27 @@ fn remove_effect(kind: &Kind) -> &'static str {
     match kind {
         Kind::Google(google::Kind::Instance { .. }) => "deletes the instance and its disk",
         Kind::Google(google::Kind::Address { .. }) => "releases the address",
-        Kind::Google(google::Kind::Firewall { .. }) | Kind::Cloudflare(_) => "deletes it",
+        Kind::Github(github::Kind::Repository { .. }) => "deletes the repository and its history",
+        _ => "deletes it",
     }
 }
 
 /// Returns whether a change of `field` of a resource of `kind` needs a new resource.
-fn replaces(kind: &Kind, field: &str) -> bool {
+pub(crate) fn replaces(kind: &Kind, field: &str) -> bool {
     match kind {
         Kind::Google(kind) => google::replaces(kind, field),
+        Kind::Github(kind) => github::replaces(kind, field),
+        Kind::Resend(kind) => resend::replaces(kind, field),
         Kind::Cloudflare(_) => false,
     }
 }
 
-/// Returns the position of `kind`'s step in the pass's order.
-pub(crate) fn step(kind: &Kind) -> u8 {
-    match kind {
-        Kind::Google(google::Kind::Address { .. }) => 0,
-        Kind::Google(google::Kind::Instance { .. }) => 1,
-        Kind::Google(google::Kind::Firewall { .. }) => 2,
-        Kind::Cloudflare(cloudflare::Kind::DnsRecord { .. }) => 3,
-    }
+/// Returns what `listed` holds of the owned `resource`: the resource of its kind whose id is
+/// `id`.
+fn by_id<'a>(listed: &'a [Listed], resource: &Resource, id: &str) -> Option<&'a Listed> {
+    listed
+        .iter()
+        .find(|listed| listed.id == id && listed.kind.name() == resource.kind.name())
 }
 
 /// Returns what `held` holds of `resource`: the listed resource whose id the cluster owns, or
@@ -271,10 +338,10 @@ fn find<'a>(provisions: &Provisions, held: &'a Held, resource: &Resource) -> Opt
     let key = (resource.kind.provider(), resource.account.clone());
     let listed = held.get(&key)?.as_ref().ok()?;
     match provisions.get(resource) {
-        Some(State::Owned(id)) => listed.iter().find(|listed| listed.id == *id),
+        Some(State::Owned(id)) => by_id(listed, resource, id),
         _ => listed
             .iter()
-            .find(|listed| listed.kind == resource.kind && listed.marked),
+            .find(|listed| resource.kind.names(&listed.kind) && listed.marked),
     }
 }
 
@@ -284,7 +351,7 @@ pub(crate) fn assigned(
     held: &Held,
     resource: &Resource,
     field: &str,
-) -> Option<String> {
+) -> Option<Json> {
     find(provisions, held, resource)?.fields.get(field).cloned()
 }
 
@@ -313,6 +380,11 @@ pub fn plan(
         resources.extend(
             marked
                 .filter(|listed| !owned.contains(listed.id.as_str()))
+                .filter(|listed| {
+                    !declared.keys().any(|resource| {
+                        resource.account == *account && resource.kind.names(&listed.kind)
+                    })
+                })
                 .map(|listed| Resource {
                     account: account.clone(),
                     kind: listed.kind.clone(),
@@ -335,8 +407,10 @@ pub fn plan(
     let unreachable: Vec<String> = entries
         .iter()
         .filter(|entry| {
-            matches!(entry.resource.kind, Kind::Cloudflare(_))
-                && matches!(entry.change, Change::Remove { id: None, .. })
+            matches!(
+                entry.resource.kind,
+                Kind::Cloudflare(cloudflare::Kind::DnsRecord { .. })
+            ) && matches!(entry.change, Change::Remove { id: None, .. })
         })
         .map(|entry| entry.resource.to_string())
         .collect();
@@ -355,13 +429,13 @@ pub fn plan(
         }
     }
     entries.sort_by_key(|entry| {
-        let position = step(&entry.resource.kind);
+        let position = entry.resource.kind.step();
         let removal = matches!(entry.change, Change::Remove { .. } | Change::Forget { .. })
             || (entry.declared.is_none() && matches!(entry.change, Change::Failed(_)));
         (
             removal,
             if removal {
-                u8::MAX - position
+                usize::MAX - position
             } else {
                 position
             },
@@ -395,16 +469,30 @@ fn change<'a>(
             return Some((change, None));
         }
     };
-    let at_name = listed.iter().find(|listed| listed.kind == resource.kind);
+    let at_name = listed
+        .iter()
+        .find(|listed| resource.kind.names(&listed.kind));
     let by_id = match state {
-        Some(State::Owned(id)) => listed.iter().find(|listed| listed.id == *id),
+        Some(State::Owned(id)) => by_id(listed, resource, id),
         _ => None,
     };
-    let unmarked = |listed: &Listed| {
-        Change::Conflict(format!(
-            "the provider holds {} at its name without the cluster's id",
-            listed.id
-        ))
+    let adopt = |declared: &Declared, listed: &Listed| Change::Adopt {
+        id: listed.id.clone(),
+        differences: differences(declared, listed),
+    };
+    let create = |gone: Option<String>| {
+        if resource.kind.creates() {
+            Change::Create { gone }
+        } else {
+            Change::Failed(format!(
+                "the provider holds no {}, and creates none on request",
+                resource.kind.name()
+            ))
+        }
+    };
+    let remove = |id: &str, unnamed: bool| Change::Remove {
+        id: resource.kind.deletes().then(|| id.to_owned()),
+        unnamed,
     };
     let change = match (declared, state) {
         (Some(declared), Some(State::Owned(id))) => match by_id {
@@ -413,70 +501,63 @@ fn change<'a>(
                 Some(listed) if listed.marked => Change::Import {
                     id: listed.id.clone(),
                 },
-                Some(listed) => unmarked(listed),
-                None => Change::Create {
-                    gone: Some(id.clone()),
-                },
+                Some(listed) => adopt(declared, listed),
+                None => create(Some(id.clone())),
             },
         },
-        (Some(_), Some(State::Pending { offset, author })) => match at_name {
+        (Some(declared), Some(State::Pending { offset, author })) => match at_name {
             Some(listed) if listed.marked => Change::Confirm {
                 id: listed.id.clone(),
                 offset: *offset,
             },
-            Some(listed) => Change::Conflict(format!(
-                "the create begun at {offset} by {author} has no outcome, and the provider holds \
-                 {} at its name without the cluster's id",
-                listed.id
-            )),
+            Some(listed) => adopt(declared, listed),
             None => Change::Pending {
                 offset: *offset,
                 author: *author,
             },
         },
-        (Some(_), None) => match at_name {
+        (Some(declared), None) => match at_name {
             Some(listed) if listed.marked => Change::Import {
                 id: listed.id.clone(),
             },
-            Some(listed) => unmarked(listed),
-            None => Change::Create { gone: None },
+            Some(listed) => adopt(declared, listed),
+            None => create(None),
         },
         (None, Some(State::Owned(id))) => match by_id {
-            Some(listed) => Change::Remove {
-                id: Some(listed.id.clone()),
-                unnamed: false,
-            },
+            Some(listed) => remove(&listed.id, false),
             None => Change::Forget { id: id.clone() },
         },
         (None, Some(State::Pending { offset, author })) => Change::Pending {
             offset: *offset,
             author: *author,
         },
-        (None, None) => Change::Remove {
-            id: Some(at_name.filter(|listed| listed.marked)?.id.clone()),
-            unnamed: true,
-        },
+        (None, None) => remove(&at_name.filter(|listed| listed.marked)?.id, true),
     };
     Some((change, by_id.or(at_name)))
 }
 
-/// Returns the change of an owned `resource`, held as `listed`, against its declaration.
-fn compare(resource: &Resource, declared: &Declared, listed: &Listed) -> Change {
-    let differences: Vec<Difference> = declared
+/// Returns the declared fields of `declared` whose values `listed` does not hold.
+fn differences(declared: &Declared, listed: &Listed) -> Vec<Difference> {
+    declared
         .fields
         .iter()
         .filter(|(field, value)| {
             !matches!(value, Value::Known(value) if listed.fields.get(*field) == Some(value))
         })
         .map(|(field, value)| Difference {
-            field,
+            field: field.clone(),
             held: listed.fields.get(field).cloned().unwrap_or_default(),
             declared: value.clone(),
         })
-        .collect();
+        .collect()
+}
+
+/// Returns the change of an owned `resource`, held as `listed`, against its declaration.
+fn compare(resource: &Resource, declared: &Declared, listed: &Listed) -> Change {
+    let differences = differences(declared, listed);
     let replaced = differences
         .iter()
-        .any(|difference| replaces(&resource.kind, difference.field));
+        .any(|difference| replaces(&resource.kind, &difference.field));
     if declared.replace || replaced {
         Change::Replace(differences)
     } else if differences.is_empty() {
