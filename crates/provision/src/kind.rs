@@ -66,8 +66,8 @@ impl fmt::Display for Phase {
 /// How an object of a kind comes to exist.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Exists {
-    /// The provider creates it on request, and belmont removes it as [`Removal`] says.
-    OnRequest,
+    /// The provider creates it on request, and belmont removes it as the [`Removal`] says.
+    OnRequest(Removal),
     /// It exists with its parent: belmont neither creates nor removes it, and orphans it.
     WithParent,
 }
@@ -109,10 +109,8 @@ impl Effects {
 pub(crate) struct Info {
     /// The kind's step.
     pub(crate) step: Step,
-    /// How an object of it comes to exist.
+    /// How an object of it comes to exist, and how belmont removes one.
     pub(crate) exists: Exists,
-    /// How belmont removes one.
-    pub(crate) removal: Removal,
     /// The fields only a new object takes.
     pub(crate) replaced_by: &'static [&'static str],
     /// The kinds whose objects may hold a field an object of this kind assigns: while one of
@@ -128,8 +126,7 @@ impl Info {
     pub(crate) const fn new(step: Step) -> Info {
         Info {
             step,
-            exists: Exists::OnRequest,
-            removal: Removal::Delete,
+            exists: Exists::OnRequest(Removal::Delete),
             replaced_by: &[],
             pointed_at_by: &[],
             effects: Effects::PLAIN,

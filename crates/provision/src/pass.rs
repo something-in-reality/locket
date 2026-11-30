@@ -25,7 +25,7 @@ use serde_json::Value as Json;
 
 use crate::declaration::{Declaration, File};
 use crate::error::{Error, Result};
-use crate::kind::{Phase, Removal};
+use crate::kind::{Exists, Phase, Removal};
 use crate::plan::{Change, Difference, Entry, Fields, Held, Value, text};
 use crate::provider::{Context, Done, DynProvider, Journal, Made};
 use crate::record::{Action, Kind, Outcome, Provider, Provision, Provisions, Resource};
@@ -377,11 +377,13 @@ fn phase(entry: &Entry, removed: bool, settle: Settle) -> Option<Phase> {
         _ => return None,
     };
     let info = entry.resource.kind.info();
-    Some(if deletes && info.removal != Removal::DeleteFirst {
-        Phase::Deletion(Reverse(info.step))
-    } else {
-        Phase::Step(info.step)
-    })
+    Some(
+        if deletes && info.exists != Exists::OnRequest(Removal::DeleteFirst) {
+            Phase::Deletion(Reverse(info.step))
+        } else {
+            Phase::Step(info.step)
+        },
+    )
 }
 
 impl Entry {

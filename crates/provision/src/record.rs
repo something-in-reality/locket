@@ -127,12 +127,12 @@ impl Kind {
 
     /// Returns whether the provider creates an object of this kind on request.
     pub(crate) fn creates(&self) -> bool {
-        self.info().exists == Exists::OnRequest
+        matches!(self.info().exists, Exists::OnRequest(_))
     }
 
     /// Returns whether belmont archives an object of this kind where it would delete one.
     pub(crate) fn archives(&self) -> bool {
-        self.info().removal == Removal::Archive
+        self.info().exists == Exists::OnRequest(Removal::Archive)
     }
 
     /// Returns whether the kind is a host's machine, which boots the host's stamped image.

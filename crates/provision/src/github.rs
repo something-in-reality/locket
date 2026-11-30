@@ -153,7 +153,7 @@ impl Kind {
         };
         const MEMBERSHIP: Info = Info::new(Step::Membership);
         const REPOSITORY: Info = Info {
-            removal: Removal::Archive,
+            exists: Exists::OnRequest(Removal::Archive),
             effects: Effects {
                 remove: "archives the repository, then ends the cluster's ownership of it",
                 ..Effects::PLAIN

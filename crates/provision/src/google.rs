@@ -45,7 +45,7 @@ use tokio::time::Instant;
 
 use crate::Mark;
 use crate::http::{Call, Failure};
-use crate::kind::{Effects, Info, Removal, Step};
+use crate::kind::{Effects, Exists, Info, Removal, Step};
 use crate::plan::{Fields, Listed, Value};
 use crate::provider::{self, Context, Done, Made, Provider};
 use crate::record::Kind as ResourceKind;
@@ -133,7 +133,7 @@ impl Kind {
             ..Info::new(Step::Address)
         };
         const INSTANCE: Info = Info {
-            removal: Removal::DeleteFirst,
+            exists: Exists::OnRequest(Removal::DeleteFirst),
             replaced_by: &["zone"],
             effects: Effects {
                 update: Some("stops the instance, sets its machine type, and starts it"),
