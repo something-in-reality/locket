@@ -1,4 +1,4 @@
-//! [`System`]: a NixOS system, by the store path of its toplevel.
+//! [`System`]: a host's system, NixOS or darwin, by the store path of its toplevel.
 
 use std::fmt;
 use std::path::Path;
@@ -9,8 +9,8 @@ use crate::derivation::{Derivation, Output};
 use crate::error::{Error, Result};
 use crate::store_path::StorePath;
 
-/// A NixOS system: the store path of its toplevel, `config.system.build.toplevel`, which
-/// switching activates.
+/// A host's system, of either class: the store path of its toplevel,
+/// `config.system.build.toplevel`, which a switch activates on NixOS and on darwin alike.
 ///
 /// A system comes from its derivation: [`Derivation::build`] returns the one it built, and
 /// `From<&Derivation<System>>` the one a derivation names before it is built, as a record carries

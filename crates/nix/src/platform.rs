@@ -5,18 +5,18 @@ use strum::{Display, EnumString};
 
 use crate::error::Error;
 
-/// A platform belmont builds for: an architecture on Linux, as nix spells the pair and nixpkgs'
-/// `hostPlatform` takes it. `Display`, `FromStr` and serde use that spelling.
+/// A platform belmont builds for: an architecture on Linux or on Darwin, as nix spells the pair
+/// and nixpkgs' `hostPlatform` takes it. `Display`, `FromStr` and serde use that spelling.
 ///
 /// # Examples
 ///
 /// ```
 /// use nix::Platform;
 ///
-/// let platform: Platform = "aarch64-linux".parse()?;
-/// assert_eq!(platform, Platform::Aarch64Linux);
-/// assert_eq!(platform.to_string(), "aarch64-linux");
-/// assert!("aarch64-darwin".parse::<Platform>().is_err());
+/// let platform: Platform = "aarch64-darwin".parse()?;
+/// assert_eq!(platform, Platform::Aarch64Darwin);
+/// assert_eq!(platform.to_string(), "aarch64-darwin");
+/// assert!("riscv64-linux".parse::<Platform>().is_err());
 /// # Ok::<(), nix::Error>(())
 /// ```
 #[derive(
@@ -41,9 +41,18 @@ pub enum Platform {
     /// 64-bit ARM Linux, `aarch64-linux`.
     #[strum(serialize = "aarch64-linux")]
     Aarch64Linux,
+    /// 64-bit x86 Darwin, `x86_64-darwin`.
+    #[strum(serialize = "x86_64-darwin")]
+    X86_64Darwin,
+    /// 64-bit ARM Darwin, `aarch64-darwin`.
+    #[strum(serialize = "aarch64-darwin")]
+    Aarch64Darwin,
 }
 
-/// Returns the refusal of `text`, which names a platform outside the two belmont builds for.
+/// Returns the refusal of `text`, which names a platform outside the four belmont builds for.
 fn refused(text: &str) -> Error {
-    Error::value("`x86_64-linux` or `aarch64-linux`", text)
+    Error::value(
+        "`x86_64-linux`, `aarch64-linux`, `x86_64-darwin` or `aarch64-darwin`",
+        text,
+    )
 }
