@@ -257,12 +257,12 @@ users      = ["dyl"]
 - Secrets are sealed at rest. `belmont secret` seals plaintext under the root seed with its source
   path as associated data. As `belmont` opens the declaration, it opens each secret a host reads
   and rekeys it: seals it again under that host's seed, with its source and its path below the
-  home, `~/<path>`, as associated data. A NixOS host's rekeyed secret is part of its system and is kept nowhere else;
-  equal inputs seal to equal bytes, so an unchanged secret leaves the system unchanged. The
-  host's process opens its rekeyed secrets into a new directory held in memory, each at
-  `<owner>/<path>`, owned by its user and that user's group as the system's account data states
-  them and readable by no one else, and swaps one link to that directory, so a secret stays
-  readable across a switch.
+  home, `~/<path>`, as associated data. A NixOS host's rekeyed secret is part of its system and
+  is kept nowhere else; equal inputs seal to equal bytes, so an unchanged secret leaves the
+  system unchanged. The host's process opens its rekeyed secrets into a new directory held in
+  memory, each at `<owner>/<path>`, owned by its user and that user's group as the system's
+  account data states them and readable by no one else, and swaps one link to that directory, so
+  a secret stays readable across a switch.
 - A managed file is its owner, a user the host carries, and its path below the owner's home, and
   is hjem's file of that user, which hjem places below the home the system states for the user:
   a link to its copy in the nix store, or for a NixOS host's secret, to its opened secret below
