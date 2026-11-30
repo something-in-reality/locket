@@ -154,9 +154,9 @@ fn write_credential(credential: &Credential, path: &Path) -> Result<()> {
 }
 
 /// Returns the one root command that enrols a Mac: it installs the credential at `credential`
-/// where the host process reads it, creates the directory of the Mac's guests' disks, sets the
-/// system profile to `system` and runs the system's `activate`, which is what nix-darwin's
-/// `darwin-rebuild switch` runs once it has built a system.
+/// where the host process reads it, creates the directory of the Mac's guests' disks, runs the
+/// system's `activate`, and sets the system profile to `system` once the activation succeeds, as
+/// the host process's switch does.
 fn enrolment(credential: &Path, system: &StorePath) -> Result<String> {
     let quote = |word: &str| {
         shlex::try_quote(word)
@@ -170,8 +170,8 @@ fn enrolment(credential: &Path, system: &StorePath) -> Result<String> {
         format!("install -m 0400 -o root -g wheel {credential} {CREDENTIAL}"),
         format!("install -d -m 0711 -o root -g wheel {STATE}"),
         format!("install -d -m 0770 -o root -g admin {GUESTS}"),
-        format!("nix-env --profile {SYSTEM_PROFILE} --set {system}"),
         format!("{system}/activate"),
+        format!("nix-env --profile {SYSTEM_PROFILE} --set {system}"),
     ]
     .join(" && ");
     Ok(format!("sudo -H sh -c {}", quote(&script)?))
@@ -203,11 +203,12 @@ mod tests {
         expected.push("/Users/someone/my infra/laptop.credential");
         expected.extend(
             "/etc/belmont/credential && install -d -m 0711 -o root -g wheel /var/lib/belmont && \
-             install -d -m 0770 -o root -g admin /var/lib/belmont/guests && nix-env --profile \
-             /nix/var/nix/profiles/system --set"
+             install -d -m 0770 -o root -g admin /var/lib/belmont/guests &&"
                 .split_whitespace(),
         );
-        expected.extend([system.as_str(), "&&", activate.as_str()]);
+        expected.push(activate.as_str());
+        expected.extend("&& nix-env --profile /nix/var/nix/profiles/system --set".split_whitespace());
+        expected.push(system.as_str());
         let script = shlex::split(&words[4]).expect("the script's words");
         assert_eq!(script, expected);
     }

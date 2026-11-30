@@ -1,8 +1,7 @@
 //! `belmont-host switch` on macOS against fake systems in this machine's store: each system's
 //! `activate` and the `launchctl` on the switch's `PATH` are scripts that record their calls and
-//! exit as the case needs, the profile is a temporary one that `nix-env` sets, and the running
-//! system is a link to a fake system. The test stands for the host process: it records the trial
-//! converge records. The trial's bytes are framed by hand, as its golden test frames them.
+//! exit as the case needs, and the profile is a temporary one that `nix-env` sets. The test stands
+//! for the host process: it records the trial converge records. The trial's bytes are framed by hand, as its golden test frames them.
 
 #![cfg(target_os = "macos")]
 use std::fs::OpenOptions;
@@ -23,15 +22,15 @@ fn trial(path: &Path, phase: &[u8]) -> Vec<u8> {
     [&[2, length][..], path.as_bytes(), phase].concat()
 }
 
-/// A temporary directory holding a profile, a state directory, the link to the running system,
-/// the fake `launchctl` and the record of every call.
+/// A temporary directory holding a profile, a state directory, the fake `launchctl` and the record
+/// of every call.
 struct Host {
     dir: tempfile::TempDir,
 }
 
 impl Host {
-    /// Returns a host whose profile and running system are a system named `old`, and whose
-    /// `launchctl kill` exits with `kill`.
+    /// Returns a host whose profile names a system named `old`, and whose `launchctl kill` exits
+    /// with `kill`.
     fn new(kill: u8) -> (Host, PathBuf) {
         let host = Host {
             dir: tempfile::tempdir().expect("a directory"),
@@ -59,7 +58,6 @@ impl Host {
             .status()
             .expect("nix-env runs");
         assert!(set.success(), "setting the profile: {set}");
-        std::os::unix::fs::symlink(&old, host.path("current-system")).expect("a link");
         (host, old)
     }
 
@@ -119,8 +117,6 @@ impl Host {
             .arg(system)
             .arg("--profile")
             .arg(self.profile())
-            .arg("--current")
-            .arg(self.path("current-system"))
             .arg("--state")
             .arg(self.path("state"))
             .env("PATH", std::env::join_paths(paths).expect("a PATH"))
@@ -156,11 +152,11 @@ fn script(path: &Path, body: &str) {
     fs_err::set_permissions(path, mode).expect("an executable");
 }
 
-// A switch sets the profile, activates the system, removes its trial, and reloads the host
+// A switch activates the system, sets the profile, removes its trial, and reloads the host
 // process.
 #[test]
 #[ignore = "needs this machine's nix daemon to set a profile"]
-fn switch_sets_the_profile_activates_and_reloads() {
+fn switch_activates_sets_the_profile_and_reloads() {
     let (host, _) = Host::new(0);
     let new = host.system("new", 0);
     let output = host.switch(&new);
@@ -176,9 +172,9 @@ fn switch_sets_the_profile_activates_and_reloads() {
     );
 }
 
-// A failed activation records the failure in place of the trial, sets the profile back to the
-// system it named, activates the system that was running, reloads the host process, and fails
-// with the activation's error.
+// A failed activation records the failure in place of the trial, leaves the profile on the system
+// it named, activates that system, reloads the host process, and fails with the activation's
+// error.
 #[test]
 #[ignore = "needs this machine's nix daemon to set a profile"]
 fn failed_activation_switches_back() {

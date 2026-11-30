@@ -30,7 +30,7 @@ use tracing_subscriber::EnvFilter;
 /// The link to the system the host runs, which nix-darwin's activation writes.
 const CURRENT_SYSTEM: &str = "/run/current-system";
 
-/// The system profile, which `darwin-rebuild` sets. nix-darwin's `activate-system` daemon links
+/// The system profile, which the switch sets once a system activates. nix-darwin's `activate-system` daemon links
 /// [`CURRENT_SYSTEM`] to the system it names at each boot, so it is also the system the host
 /// booted.
 const SYSTEM_PROFILE: &str = "/nix/var/nix/profiles/system";

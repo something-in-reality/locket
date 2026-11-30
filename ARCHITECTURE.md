@@ -333,10 +333,10 @@ users        = ["dyl"]
   local nix daemon, links it at `./<host>` as a garbage collector root, writes the host's
   credential to `./<host>.credential` with mode 0600, and prints one root command,
   `sudo -H sh -c '…'`, that installs the credential at `/etc/belmont/credential`, creates
-  `/var/lib/belmont` (mode 0711) and its `guests` directory, sets the system profile with
-  `nix-env --set` and runs the system's `activate`, which is what nix-darwin's
-  `darwin-rebuild switch` runs once it has built a system. belmont runs none of it and holds no
-  privilege on the Mac; from then on the host process converges the Mac.
+  `/var/lib/belmont` (mode 0711) and its `guests` directory, runs the system's `activate`, and
+  sets the system profile with `nix-env --set` once the activation succeeds, in the order of the
+  host process's switch. belmont runs none of it and holds no privilege on the Mac; from then on
+  the host process converges the Mac.
 - Rust resolves one configuration per host of either class, `build::Configuration`, and passes
   it as TOML on standard input, which `lib.compose` reads with `builtins.fromTOML`: the host's
   name, platform, nixpkgs and nix-darwin pins and state version, its modules, packages and
@@ -689,11 +689,13 @@ pub struct Record<T> {
   stderr, forwards no diagnostics, and holds its opened secrets on a RAM disk that `hdiutil`
   attaches, as agenix and sops-nix do, since macOS's `/run` is on disk. It reads the system it
   runs from `/run/current-system`, and the system it booted from the system profile, which
-  nix-darwin's boot activates. A switch on macOS is `darwin-rebuild switch`'s: once it reads the
-  trial converge recorded, `nix-env --set` on the system profile, then the system's `activate`,
-  with no trial activation; it removes the trial when both succeed, and otherwise records the
-  failure in place of the trial, sets the profile back and activates the system that was
-  running, so the host appends the failed `Status` as on NixOS. It runs as a process of its own
+  nix-darwin's boot activates. A switch on macOS tries, then commits, as on NixOS: once it reads
+  the trial converge recorded, it runs the system's `activate`, which finds its system by its own
+  store path and reads no profile, then sets the system profile with `nix-env --set`; it removes
+  the trial when both succeed, and otherwise records the failure in place of the trial and
+  activates the system the profile names, so the host appends the failed `Status` as on NixOS. A
+  switch cut short between the two leaves the profile on the system before, so the host runs a
+  system it has not committed and converge switches again by itself. It runs as a process of its own
   process group, which outlives the reload of the host's launchd daemon, holds a lock in the
   state directory while it runs, which converge's start waits for and its wait reads, and then
   signals the host process with `launchctl kill SIGHUP`, or starts it with `launchctl

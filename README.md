@@ -37,7 +37,7 @@ belmont seed new                    # the root seed
 belmont build laptop                # resolves cluster.lock; links ./laptop, the Mac's system, writes
                                     # ./laptop.credential, and prints the root command that enrols it
 sudo -H sh -c '...'                 # the printed line: installs /etc/belmont/credential, creates
-                                    # /var/lib/belmont/guests, sets the system profile, activates
+                                    # /var/lib/belmont/guests, activates, sets the system profile
 belmont apply --dry-run             # the plan, which says apply writes dev's disk
 belmont apply                       # writes dev's disk, publishes, then each host's build and switch
 belmont                             # each host: declared, progress, running

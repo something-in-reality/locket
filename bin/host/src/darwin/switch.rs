@@ -1,14 +1,15 @@
-//! [`Switch`]: `belmont-host switch <system>` on macOS, which activates as `darwin-rebuild switch`
-//! does: `nix-env --set` on the system profile, then the system's `activate`. macOS has no trial
-//! activation and no boot check, so the switch sets the profile before it activates.
+//! [`Switch`]: `belmont-host switch <system>` on macOS, which tries, then commits, as the switch
+//! on Linux does: the system's `activate`, then `nix-env --set` on the system profile once the
+//! activation succeeds. nix-darwin's `activate` finds its system by its own store path and reads
+//! no profile, so the profile names only systems that activated, and a switch cut short between
+//! the two leaves the profile on the system before, which converge switches from again.
 //!
-//! The switch acts on the [`Trial`](crate::trial::Trial) converge records, as on Linux, and activates nothing until it
-//! reads it. A switch that succeeds removes the trial, and the host process reads the committed
-//! system it left. A switch that fails records the failure in place of the trial, sets the profile
-//! to the system it named before, activates the system that was running, and returns its failure;
-//! the host process appends the failed `Status`. Either way it then reloads the host process,
-//! which observes the host again: `launchctl kill SIGHUP`, or `launchctl kickstart` when the
-//! process is stopped.
+//! The switch acts on the [`Trial`](crate::trial::Trial) converge records, as on Linux, and
+//! activates nothing until it reads it. A switch that succeeds removes the trial, and the host
+//! process reads the committed system it left. A switch that fails records the failure in place of
+//! the trial, activates the system the profile names, and returns its failure; the host process
+//! appends the failed `Status`. Either way it then reloads the host process, which observes the
+//! host again: `launchctl kill SIGHUP`, or `launchctl kickstart` when the process is stopped.
 //!
 //! Converge starts the switch as a process of its own process group ([`start`]): an activation
 //! that changes the host process's daemon unloads it, and launchd ends the processes of the
@@ -25,7 +26,7 @@ use nix::{Profile, StorePath, System};
 use tokio::process::Command;
 use tracing::{info, warn};
 
-use super::{CURRENT_SYSTEM, Paths, SERVICE, STATE, SYSTEM_PROFILE};
+use super::{Paths, SERVICE, STATE, SYSTEM_PROFILE};
 use crate::trial::{self, POLL, Phase};
 
 /// The file in the state directory a switch holds locked while it runs.
@@ -51,9 +52,6 @@ pub(crate) struct Switch {
     /// The system profile.
     #[arg(long, default_value = SYSTEM_PROFILE)]
     profile: PathBuf,
-    /// The link to the system the host runs.
-    #[arg(long, default_value = CURRENT_SYSTEM)]
-    current: PathBuf,
     /// The state directory, which holds the switch's lock and its trial.
     #[arg(long, default_value = STATE)]
     state: PathBuf,
@@ -63,20 +61,18 @@ pub(crate) struct Switch {
 }
 
 impl Switch {
-    /// Once it reads the trial converge recorded for the system, sets the profile to the system
-    /// and activates it, and removes the trial; when either fails, records the failure in place
-    /// of the trial, sets the profile to the system it named before and activates the system that
-    /// was running. Then reloads the host process.
+    /// Once it reads the trial converge recorded for the system, activates the system, sets the
+    /// profile to it, and removes the trial; when either fails, records the failure in place of
+    /// the trial and activates the system the profile names. Then reloads the host process.
     ///
     /// # Errors
     ///
     /// Another switch running or the trial staying unrecorded, in which case nothing is
-    /// activated; the profile or the link to the running system failing to read; the switch
-    /// failing, with the failure to record it and the way back's failure beside it; and the
-    /// trial's removal or the reload after a successful switch failing.
+    /// activated; the profile failing to read; the switch failing, with the failure to record it
+    /// and the way back's failure beside it; and the trial's removal or the reload after a
+    /// successful switch failing.
     pub(crate) async fn run(self) -> Result<()> {
         let _lock = lock(&self.state)?;
-        let running = fs_err::read_link(&self.current)?;
         let committed = fs_err::canonicalize(&self.profile)?;
         let committed: StorePath = committed
             .to_str()
@@ -86,7 +82,7 @@ impl Switch {
         let trial = trial::unconfirmed(&self.state, system)
             .await
             .context("expected the trial converge records, found none: nothing was activated")?;
-        info!(%system, running = %running.display(), "switching");
+        info!(%system, %committed, "switching");
         let Err(mut error) = self.switch_to().await else {
             trial::remove(&self.state)?;
             return reload(&self.service)
@@ -98,12 +94,9 @@ impl Switch {
         if let Err(unrecorded) = trial::record(&self.state, &failed) {
             error = error.context(format!("recording the failure failed: {unrecorded:#}"));
         }
-        if let Err(back) = self.back(&committed, &running).await {
-            warn!(running = %running.display(), error = format!("{back:#}"), "switching back failed");
-            error = error.context(format!(
-                "switching back to {} failed: {back:#}",
-                running.display()
-            ));
+        if let Err(back) = activate(&PathBuf::from(&committed)).await {
+            warn!(%committed, error = format!("{back:#}"), "switching back failed");
+            error = error.context(format!("switching back to {committed} failed: {back:#}"));
         }
         if let Err(reload) = reload(&self.service).await {
             warn!(error = format!("{reload:#}"), "reloading the host process");
@@ -111,16 +104,10 @@ impl Switch {
         Err(error)
     }
 
-    /// Sets the profile to the system, then activates it.
+    /// Activates the system, then sets the profile to it.
     async fn switch_to(&self) -> Result<()> {
-        set_profile(&self.profile, &self.system).await?;
-        activate(&PathBuf::from(&self.system)).await
-    }
-
-    /// Sets the profile to `committed`, then activates `running`.
-    async fn back(&self, committed: &StorePath, running: &Path) -> Result<()> {
-        set_profile(&self.profile, committed).await?;
-        activate(running).await
+        activate(&PathBuf::from(&self.system)).await?;
+        set_profile(&self.profile, &self.system).await
     }
 }
 
@@ -146,8 +133,6 @@ pub(crate) async fn start(paths: &Paths, state: &Path, system: &System) -> Resul
         .arg(PathBuf::from(system.store_path()))
         .arg("--profile")
         .arg(&paths.profile)
-        .arg("--current")
-        .arg(&paths.current)
         .arg("--state")
         .arg(state)
         .stdin(Stdio::null())
