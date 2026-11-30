@@ -437,9 +437,9 @@ fn an_unowned_resource_at_a_declared_name_is_imported_or_adopted() {
 
 // A host's removal plans its record, firewall, instance and address removed, deletions in
 // reverse order; one already gone is forgotten; one the cluster's id marks and the log does not
-// name is offered; one unmarked is left alone.
+// name is offered; one unmarked is planned unmanaged, with what it holds, and left alone.
 #[test]
-fn removals_run_in_reverse_and_touch_nothing_else() {
+fn removals_run_in_reverse_and_an_unmarked_resource_is_unmanaged() {
     let empty = Declaration::new(
         &name("012"),
         cluster(),
@@ -478,11 +478,16 @@ fn removals_run_in_reverse_and_touch_nothing_else() {
     orphan.1.kind = orphan.0.kind.clone();
     orphan.1.id = "22".into();
     orphan.1.marked = true;
-    listed.extend([stranger, orphan.clone()]);
+    listed.extend([stranger.clone(), orphan.clone()]);
     let planned = plan(&empty, &owned(), &table(&listed), &[]);
     assert_eq!(
         planned,
         [
+            (
+                stranger.0.to_string(),
+                "unmanaged",
+                String::from("address: 203.0.113.7")
+            ),
             (record().to_string(), "removed", String::from("deletes it")),
             (
                 firewall().to_string(),
@@ -644,7 +649,7 @@ fn the_fold_owns_only_what_a_provider_returned_an_id_for() {
     );
 }
 
-// A `Provision` encodes as postcard at version 2, golden, and reads as one line.
+// A `Provision` encodes as postcard at version 1, golden, and reads as one line.
 #[test]
 fn a_provision_encodes_as_its_golden_bytes() {
     let provision = Provision {
@@ -670,7 +675,7 @@ fn a_provision_encodes_as_its_golden_bytes() {
 }
 
 const GOLDEN: &str =
-    "01033031320100073031322e64657601410d636c6f75642e3031322e6465760000010003616263";
+    "00033031320100073031322e64657601410d636c6f75642e3031322e6465760000010003616263";
 
 // The marks: a record's comment and an address's description are `belmont` and the cluster's id
 // in lower-case base32; its 52 characters fit a Compute Engine label.

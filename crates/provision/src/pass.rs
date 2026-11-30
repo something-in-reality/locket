@@ -21,6 +21,7 @@ use log::Offset;
 use secrecy::SecretString;
 use serde_json::Value as Json;
 
+use crate::api::Api;
 use crate::declaration::{Declaration, File};
 use crate::error::{Error, Result};
 use crate::http::{Call, Failure};
@@ -56,20 +57,26 @@ impl Client {
         match self {
             Client::Google(client) => client.read().await,
             Client::Cloudflare(client) => {
-                let owned = owned.iter().filter_map(|kind| match kind {
-                    Kind::Cloudflare(kind) => Some(kind),
-                    _ => None,
-                });
-                client.read(owned).await
+                let owned: Vec<&cloudflare::Kind> = owned
+                    .iter()
+                    .filter_map(|kind| match kind {
+                        Kind::Cloudflare(kind) => Some(kind),
+                        _ => None,
+                    })
+                    .collect();
+                client.read(&owned).await
             }
             Client::Github(client) => {
-                let owned = owned.iter().filter_map(|kind| match kind {
-                    Kind::Github(kind) => Some(kind),
-                    _ => None,
-                });
-                client.read(owned).await
+                let owned: Vec<&github::Kind> = owned
+                    .iter()
+                    .filter_map(|kind| match kind {
+                        Kind::Github(kind) => Some(kind),
+                        _ => None,
+                    })
+                    .collect();
+                client.read(&owned).await
             }
-            Client::Resend(client) => client.read().await,
+            Client::Resend(client) => client.read(&[]).await,
         }
     }
 
@@ -102,9 +109,9 @@ impl Client {
     async fn mark(&self, kind: &Kind, id: &str) -> Call<String> {
         match (self, kind) {
             (Client::Cloudflare(client), Kind::Cloudflare(kind)) => client.mark(kind, id).await,
-            (Client::Google(_), Kind::Google(_))
-            | (Client::Github(_), Kind::Github(_))
-            | (Client::Resend(_), Kind::Resend(_)) => Ok(id.to_owned()),
+            (Client::Github(client), Kind::Github(kind)) => client.mark(kind, id).await,
+            (Client::Resend(client), Kind::Resend(kind)) => client.mark(kind, id).await,
+            (Client::Google(_), Kind::Google(_)) => Ok(id.to_owned()),
             _ => Err(mismatch()),
         }
     }
@@ -126,28 +133,22 @@ pub struct Accounts {
     clients: BTreeMap<(Provider, Name), Result<Client, String>>,
 }
 
-/// The answer to the removal question.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Removal {
-    /// Delete each removed resource at its provider.
-    Delete,
-    /// Leave each at its provider and end the cluster's ownership.
-    Orphan,
-}
-
 /// The answers a person gave to the plan's questions.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Answers {
-    /// The removal question's.
-    pub removal: Removal,
+    /// Each resource whose question, [`Entry::asks`], was agreed to: a removal deleted, or
+    /// archived for a repository, and a replacement deleted and created again. Any other removal
+    /// is orphaned, and any other replacement fails its step.
+    pub agreed: BTreeSet<Resource>,
     /// The pending creates' question's.
     pub settle: Settle,
 }
 
 /// The answer to the question a pending create asks.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Settle {
     /// Create each declared resource again.
+    #[default]
     Create,
     /// End each pending create, which the next plan decides afresh.
     Forget,
@@ -156,8 +157,8 @@ pub enum Settle {
 /// What the pass reports as it goes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Event {
-    /// A resource's line: its word, `created`, `updated`, `deleted`, `orphaned`, `imported`,
-    /// `adopted`, `confirmed`, `forgotten` or `failed`, and its detail.
+    /// A resource's line: its word, `created`, `updated`, `deleted`, `archived`, `orphaned`,
+    /// `imported`, `adopted`, `confirmed`, `forgotten` or `failed`, and its detail.
     Line(Resource, &'static str, String),
     /// What the pass does between lines.
     Note(String),
@@ -334,7 +335,7 @@ impl Accounts {
         Ok(all[all.len().saturating_sub(lines)..].join("\n"))
     }
 
-    /// Makes the changes of `plan`, a plan of `declaration`, with `answers` to its removals and
+    /// Makes the changes of `plan`, a plan of `declaration`, with `answers` to its questions and
     /// its pending creates. An instance is created from the stamped disk
     /// `images` holds for its host. Each change appends through `append`, which appends
     /// conditionally on the topic's newest record, and `report` hears each line and note.
@@ -351,20 +352,20 @@ impl Accounts {
         mut append: impl AsyncFnMut(&Provision) -> Result<Offset>,
         mut report: impl FnMut(Event),
     ) -> Result<Passed> {
-        let Answers { removal, settle } = answers;
+        let Answers { agreed, settle } = &answers;
+        let settle = *settle;
         for entry in plan {
-            let recorded = match (&entry.change, removal, settle) {
-                (Change::Confirm { id, .. }, ..) => Some((Action::Create, Some(id), "confirmed")),
-                (Change::Import { id }, ..) => Some((Action::Import, Some(id), "imported")),
-                (Change::Forget { id }, ..) => Some((Action::Delete, Some(id), "deleted")),
-                (Change::Remove { id: None, .. }, ..)
-                | (Change::Remove { .. }, Removal::Orphan, _) => {
-                    Some((Action::Orphan, None, "orphaned"))
-                }
-                (Change::Pending { .. }, _, Settle::Forget) => {
+            let removed = agreed.contains(&entry.resource);
+            let recorded = match (&entry.change, settle) {
+                (Change::Confirm { id, .. }, _) => Some((Action::Create, Some(id), "confirmed")),
+                (Change::Import { id }, _) => Some((Action::Import, Some(id), "imported")),
+                (Change::Forget { id }, _) => Some((Action::Delete, Some(id), "deleted")),
+                (Change::Remove { id: None, .. }, _) => Some((Action::Orphan, None, "orphaned")),
+                (Change::Remove { .. }, _) if !removed => Some((Action::Orphan, None, "orphaned")),
+                (Change::Pending { .. }, Settle::Forget) => {
                     Some((Action::Orphan, None, "forgotten"))
                 }
-                (Change::Pending { .. }, _, Settle::Create) if entry.declared.is_none() => {
+                (Change::Pending { .. }, Settle::Create) if entry.declared.is_none() => {
                     Some((Action::Orphan, None, "forgotten"))
                 }
                 _ => None,
@@ -386,13 +387,17 @@ impl Accounts {
         let mut pass = Pass {
             accounts: self,
             declaration,
+            agreed,
             images,
             assigned: assigned(plan),
             passed: Passed::default(),
         };
         let phases: Vec<(usize, &Entry)> = plan
             .iter()
-            .filter_map(|entry| Some((phase(entry, removal, settle)?, entry)))
+            .filter_map(|entry| {
+                let removed = agreed.contains(&entry.resource);
+                Some((phase(entry, removed, settle)?, entry))
+            })
             .collect();
         for index in 0..2 * ORDER.len() {
             let name = step_name(index);
@@ -437,11 +442,11 @@ fn step_name(index: usize) -> String {
     }
 }
 
-/// Returns the step in which `entry`'s change calls its provider, with `removal` and `settle`
-/// answering its questions, or `None` when it calls none. A kind's creations and changes run in
-/// its step of [`ORDER`], its deletions in the reverse steps after them; an instance is deleted in
-/// its own step, before its successor is created.
-fn phase(entry: &Entry, removal: Removal, settle: Settle) -> Option<usize> {
+/// Returns the step in which `entry`'s change calls its provider, with `removed` answering its
+/// removal and `settle` its pending create, or `None` when it calls none. A kind's creations and
+/// changes run in its step of [`ORDER`], its deletions and archivings in the reverse steps after
+/// them; an instance is deleted in its own step, before its successor is created.
+fn phase(entry: &Entry, removed: bool, settle: Settle) -> Option<usize> {
     let deletes = match entry.change {
         Change::Failed(_) if entry.declared.is_none() => true,
         Change::Create { .. }
@@ -450,7 +455,7 @@ fn phase(entry: &Entry, removal: Removal, settle: Settle) -> Option<usize> {
         | Change::Adopt { .. }
         | Change::Failed(_) => false,
         Change::Pending { .. } if settle == Settle::Create && entry.declared.is_some() => false,
-        Change::Remove { id: Some(_), .. } if removal == Removal::Delete => true,
+        Change::Remove { id: Some(_), .. } if removed => true,
         _ => return None,
     };
     let position = entry.resource.kind.step();
@@ -518,6 +523,8 @@ fn assigned(plan: &[Entry]) -> BTreeMap<Resource, String> {
 struct Pass<'a> {
     accounts: &'a Accounts,
     declaration: &'a Declaration,
+    /// The resources whose question was agreed to.
+    agreed: &'a BTreeSet<Resource>,
     images: &'a BTreeMap<Name, PathBuf>,
     /// Each address's IPv4 address, as held or as its creation assigned it.
     assigned: BTreeMap<Resource, String>,
@@ -534,6 +541,11 @@ impl Pass<'_> {
         report: &mut impl FnMut(Event),
     ) -> Result<Result<(), String>> {
         let resource = &entry.resource;
+        if entry.asks() == Some("replace") && !self.agreed.contains(resource) {
+            return Ok(Err(String::from(
+                "its replacement deletes it, and was not agreed to",
+            )));
+        }
         let client = match self.accounts.client(resource) {
             Ok(client) => client,
             Err(failure) => return Ok(Err(failure.message().to_owned())),
@@ -609,6 +621,9 @@ impl Pass<'_> {
                         )
                         .await?
                     }
+                    (client, kind) if kind.archives() => {
+                        return self.archive(entry, client, &id, append, report).await;
+                    }
                     (client, kind) => {
                         call(resource, Action::Delete, append, async |_: String| {
                             client.delete(kind, &id).await
@@ -623,6 +638,35 @@ impl Pass<'_> {
             }
             _ => Ok(Ok(())),
         }
+    }
+
+    /// Archives `entry`'s removed resource, held as `id`, then ends the cluster's ownership of
+    /// it.
+    async fn archive(
+        &mut self,
+        entry: &Entry,
+        client: &Client,
+        id: &str,
+        append: &mut impl AsyncFnMut(&Provision) -> Result<Offset>,
+        report: &mut impl FnMut(Event),
+    ) -> Result<Result<(), String>> {
+        let resource = &entry.resource;
+        let archived = Fields::from([(String::from("archived"), Json::from(true))]);
+        let updated = call(resource, Action::Update, append, async |_: String| {
+            client.update(&resource.kind, id, &archived).await
+        })
+        .await?;
+        if let Err(message) = updated {
+            return Ok(Err(message));
+        }
+        let orphan = Provision {
+            resource: resource.clone(),
+            action: Action::Orphan,
+            outcome: None,
+        };
+        append(&orphan).await?;
+        report(Event::Line(resource.clone(), "archived", id.to_owned()));
+        Ok(Ok(()))
     }
 
     /// Deletes `entry`'s resource, then creates it as declared: an instance from its image, staged

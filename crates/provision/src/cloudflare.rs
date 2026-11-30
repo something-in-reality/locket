@@ -31,6 +31,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value as Json, json};
 
 use crate::Mark;
+use crate::api::Api;
 use crate::http::{self, Call, Failure};
 use crate::plan::{Fields, Listed};
 use crate::record::Kind as ResourceKind;
@@ -452,21 +453,22 @@ impl Client {
             .await?
             .ok_or_else(|| Failure::Refused(format!("the token reaches no zone `{zone}`")))
     }
+}
+
+impl Api for Client {
+    type Kind = Kind;
 
     /// Lists the records of each zone the account declares or `owned` names, and the settings
     /// and bot management of each that declares or owns them. A zone only `owned` names that the
     /// token no longer reaches holds nothing.
-    pub(crate) async fn read<'a>(
-        &self,
-        owned: impl IntoIterator<Item = &'a Kind>,
-    ) -> Call<Vec<Listed>> {
+    async fn read(&self, owned: &[&Kind]) -> Call<Vec<Listed>> {
         let mut zones: BTreeMap<&str, Reads> = BTreeMap::new();
         for (zone, declared) in &self.zones {
             let reads = zones.entry(zone).or_default();
             reads.settings |= !declared.settings.is_empty();
             reads.bot_management |= declared.bot_management.is_some();
         }
-        for kind in owned {
+        for kind in owned.iter().copied() {
             let reads = zones.entry(kind.zone()).or_default();
             reads.settings |= matches!(kind, Kind::Setting { .. });
             reads.bot_management |= matches!(kind, Kind::BotManagement { .. });
@@ -544,7 +546,7 @@ impl Client {
 
     /// Creates the record `kind` with `fields`, marked, and returns its id. A record's TTL is
     /// automatic and it is unproxied unless declared.
-    pub(crate) async fn create(&self, kind: &Kind, fields: &Fields<Json>) -> Call<String> {
+    async fn create(&self, kind: &Kind, fields: &Fields<Json>) -> Call<String> {
         let Kind::DnsRecord {
             zone,
             r#type,
@@ -578,12 +580,7 @@ impl Client {
     }
 
     /// Sets `fields` of `kind`, held as `id`, and returns its id.
-    pub(crate) async fn update(
-        &self,
-        kind: &Kind,
-        id: &str,
-        fields: &Fields<Json>,
-    ) -> Call<String> {
+    async fn update(&self, kind: &Kind, id: &str, fields: &Fields<Json>) -> Call<String> {
         let zone = self.zone(kind.zone()).await?;
         match kind {
             Kind::DnsRecord { .. } => {
@@ -613,7 +610,7 @@ impl Client {
 
     /// Writes the cluster's mark on `kind`, held as `id`, where its kind holds one: a record's
     /// comment. Returns its id.
-    pub(crate) async fn mark(&self, kind: &Kind, id: &str) -> Call<String> {
+    async fn mark(&self, kind: &Kind, id: &str) -> Call<String> {
         let comment = Fields::from([(String::from("comment"), Json::from(self.mark.to_string()))]);
         match kind {
             Kind::DnsRecord { .. } => self.update(kind, id, &comment).await,
@@ -622,7 +619,7 @@ impl Client {
     }
 
     /// Deletes the record `kind`, held as `id`.
-    pub(crate) async fn delete(&self, kind: &Kind, id: &str) -> Call<String> {
+    async fn delete(&self, kind: &Kind, id: &str) -> Call<String> {
         let Kind::DnsRecord { zone, .. } = kind else {
             return Err(Failure::Refused(format!(
                 "Cloudflare deletes no {} on request",

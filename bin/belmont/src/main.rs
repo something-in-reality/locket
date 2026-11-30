@@ -38,7 +38,7 @@ use crate::settings::Settings;
     version,
     about = "Declared clusters of NixOS hosts and Macs",
     override_usage = "belmont                    each host: declared, progress, running
-       belmont apply [--update [<name>...]] [--dry-run] [--delete] [--replace <host>...]
+       belmont apply [--update [<name>...]] [--dry-run] [--delete <resource>...] [--replace <host>...]
                                   plan, publish, make the provider changes, and report each
                                   build and switch
        belmont build <host>       enrol a host: a new machine's image, or a Mac's system and
@@ -63,7 +63,7 @@ struct Arguments {
 enum Command {
     /// plan, publish, make the provider changes, and report each build and switch
     #[command(
-        override_usage = "belmont apply [--update [<name>...]] [--dry-run] [--delete] [--replace <host>...]"
+        override_usage = "belmont apply [--update [<name>...]] [--dry-run] [--delete <resource>...] [--replace <host>...]"
     )]
     Apply {
         /// Resolve the named inputs' pins again, as `nixpkgs` or a fragment's input; alone, every pin
@@ -72,9 +72,10 @@ enum Command {
         /// Print the plan, and append nothing
         #[arg(long)]
         dry_run: bool,
-        /// Delete the resources the plan removes, when standard input is no terminal to ask at
-        #[arg(long)]
-        delete: bool,
+        /// Agree to the deletion of the resource, as the plan prints it, that the plan removes or
+        /// replaces, when standard input is no terminal to ask at; a repository is archived
+        #[arg(long, value_name = "resource")]
+        delete: Vec<String>,
         /// Replace the host's machine: its instance, deleted with its disk, or a guest's disk,
         /// then create it again
         #[arg(long, value_name = "host")]
@@ -185,7 +186,7 @@ async fn run(arguments: Arguments) -> anyhow::Result<ExitCode> {
             let options = apply::Options {
                 update,
                 dry_run,
-                delete,
+                delete: delete.into_iter().collect(),
                 replace: replace.into_iter().collect(),
             };
             return apply::run(settings, options).await;
@@ -271,6 +272,7 @@ mod tests {
         }) = command(&[
             "apply",
             "--delete",
+            "github/012/repository/012-dev/notes",
             "--replace",
             "cloud",
             "--replace",
@@ -279,7 +281,7 @@ mod tests {
         else {
             panic!("expected apply");
         };
-        assert!(delete);
+        assert_eq!(delete, ["github/012/repository/012-dev/notes"]);
         assert_eq!(
             replace.iter().map(Name::as_str).collect::<Vec<_>>(),
             ["cloud", "dev-3"]

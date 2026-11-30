@@ -35,6 +35,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value as Json, json};
 
+use crate::api::Api;
 use crate::http::{self, Call, Failure};
 use crate::plan::{Fields, Listed};
 use crate::record::Kind as ResourceKind;
@@ -504,16 +505,16 @@ impl Client {
             .ok_or_else(|| Failure::Refused(format!("GitHub holds no owner `{login}`")))?;
         Ok(owner.r#type == "Organization")
     }
+}
+
+impl Api for Client {
+    type Kind = Kind;
 
     /// Lists, for each owner the account declares or `owned` names, an organization's settings
     /// and members, the owner's repositories, and the deploy keys of each repository that
     /// declares or owns one. An owner only `owned` names that GitHub no longer holds holds
     /// nothing.
-    pub(crate) async fn read<'a>(
-        &self,
-        owned: impl IntoIterator<Item = &'a Kind>,
-    ) -> Call<Vec<Listed>> {
-        let owned: Vec<&Kind> = owned.into_iter().collect();
+    async fn read(&self, owned: &[&Kind]) -> Call<Vec<Listed>> {
         let mut owners: BTreeSet<&str> = self.owners.keys().map(String::as_str).collect();
         owners.extend(owned.iter().map(|kind| kind.owner()));
         let mut keyed: BTreeSet<(&str, &str)> = owned
@@ -633,7 +634,7 @@ impl Client {
 
     /// Creates `kind` with `fields` and returns its id. A repository is created private, then
     /// given its declared fields.
-    pub(crate) async fn create(&self, kind: &Kind, fields: &Fields<Json>) -> Call<String> {
+    async fn create(&self, kind: &Kind, fields: &Fields<Json>) -> Call<String> {
         match kind {
             Kind::Organization { .. } => Err(Failure::Refused(String::from(
                 "GitHub creates no organization on request",
@@ -668,12 +669,7 @@ impl Client {
     }
 
     /// Sets `fields` of `kind`, held as `id`, and returns its id.
-    pub(crate) async fn update(
-        &self,
-        kind: &Kind,
-        id: &str,
-        fields: &Fields<Json>,
-    ) -> Call<String> {
+    async fn update(&self, kind: &Kind, id: &str, fields: &Fields<Json>) -> Call<String> {
         let body = object(fields);
         match kind {
             Kind::Organization { login } => {
@@ -697,18 +693,19 @@ impl Client {
         }
     }
 
-    /// Deletes `kind`, held as `id`.
-    pub(crate) async fn delete(&self, kind: &Kind, id: &str) -> Call<String> {
+    /// Deletes `kind`, held as `id`: a membership or a deploy key. belmont deletes no
+    /// organization, and archives a repository where it would delete one.
+    async fn delete(&self, kind: &Kind, id: &str) -> Call<String> {
         let path = match kind {
-            Kind::Organization { .. } => {
-                return Err(Failure::Refused(String::from(
-                    "belmont deletes no organization",
+            Kind::Organization { .. } | Kind::Repository { .. } => {
+                return Err(Failure::Refused(format!(
+                    "belmont deletes no {}",
+                    kind.name()
                 )));
             }
             Kind::Membership { organization, user } => {
                 format!("orgs/{organization}/memberships/{user}")
             }
-            Kind::Repository { owner, name } => format!("repos/{owner}/{name}"),
             Kind::DeployKey {
                 owner, repository, ..
             } => format!("repos/{owner}/{repository}/keys/{id}"),

@@ -11,7 +11,7 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 
 use super::{Recorded, answer, name, pass};
 use crate::declaration::File;
-use crate::pass::{Accounts, Client, Removal};
+use crate::pass::{Accounts, Client};
 use crate::plan::{Change, Held};
 use crate::record::Provisions;
 use crate::{Declaration, Source, cloudflare, github, plan, resend};
@@ -110,7 +110,7 @@ content = "send.example.net"
 // A zone's records, settings and bot management: a record held without the mark is adopted with
 // its comment written and its TTL set; a missing record is created marked; a setting and the bot
 // management are adopted and set with no mark; a marked record no declaration names is deleted;
-// an unmarked record no declaration names is left alone.
+// an unmarked record no declaration names is planned unmanaged and left alone.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_zone_is_adopted_and_brought_to_its_declaration() {
     let server = MockServer::start().await;
@@ -221,6 +221,7 @@ async fn a_zone_is_adopted_and_brought_to_its_declaration() {
     assert_eq!(
         words(&declaration, &provisions, &held),
         [
+            "cloudflare/012/dns_record/012.dev/A/www.012.dev 198.51.100.1 unmanaged",
             "cloudflare/012/dns_record/012.dev/CNAME/send.012.dev adopt",
             "cloudflare/012/dns_record/012.dev/MX/012.dev aspmx.l.google.com adopt",
             "cloudflare/012/dns_record/012.dev/TXT/012.dev \"v=spf1 -all\" new",
@@ -229,8 +230,7 @@ async fn a_zone_is_adopted_and_brought_to_its_declaration() {
             "cloudflare/012/dns_record/012.dev/TXT/old.012.dev \"stale\" removed",
         ]
     );
-    let (passed, recorded) =
-        pass(&accounts, &declaration, &provisions, &held, Removal::Delete).await;
+    let (passed, recorded) = pass(&accounts, &declaration, &provisions, &held, true).await;
     assert_eq!(passed.stopped, None);
     assert_eq!(
         recorded.lines(),
@@ -305,7 +305,7 @@ read_only = true
 // An organization and a user: the organization's settings, a membership and the repositories
 // GitHub holds are adopted with no mark and set where they differ; a missing repository is
 // created private, then given its fields; a deploy key whose key differs is adopted, deleted and
-// created again; the user's undeclared repository is left alone.
+// created again; the user's undeclared repository is planned unmanaged and left alone.
 #[tokio::test(flavor = "multi_thread")]
 async fn owners_are_adopted_and_brought_to_their_declaration() {
     let server = MockServer::start().await;
@@ -444,11 +444,11 @@ async fn owners_are_adopted_and_brought_to_their_declaration() {
             "github/012/repository/012-dev/fresh new",
             "github/012/repository/012-dev/website adopt",
             "github/012/repository/someone/notes adopt",
+            "github/012/repository/someone/other unmanaged",
             "github/012/deploy_key/someone/notes/read adopt",
         ]
     );
-    let (passed, recorded) =
-        pass(&accounts, &declaration, &provisions, &held, Removal::Delete).await;
+    let (passed, recorded) = pass(&accounts, &declaration, &provisions, &held, true).await;
     assert_eq!(passed.stopped, None);
     assert_eq!(
         recorded.lines(),
@@ -504,6 +504,147 @@ async fn a_user_other_than_the_tokens_fails_the_read() {
             .is_err_and(|message| message.contains("the token is `someone`'s")),
         "{read:?}"
     );
+}
+
+/// Mounts on `server` an organization `012-dev` with no members and one repository, `old`,
+/// held as 23, which the PATCH that archives it answers `archives` times.
+async fn removed_repository(server: &MockServer, archives: u64) {
+    Mock::given(method("GET"))
+        .and(path("/github/users/012-dev"))
+        .respond_with(ok(
+            json!({ "login": "012-dev", "id": 7, "type": "Organization" }),
+        ))
+        .mount(server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/github/orgs/012-dev"))
+        .respond_with(ok(json!({ "login": "012-dev", "id": 7 })))
+        .mount(server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/github/orgs/012-dev/members"))
+        .respond_with(ok(json!([])))
+        .mount(server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/github/orgs/012-dev/repos"))
+        .respond_with(ok(json!([{
+            "id": 23, "name": "old", "owner": { "login": "012-dev" }, "archived": false,
+        }])))
+        .mount(server)
+        .await;
+    Mock::given(method("PATCH"))
+        .and(path("/github/repos/012-dev/old"))
+        .and(body_json(json!({ "archived": true })))
+        .respond_with(ok(json!({ "id": 23, "name": "old", "archived": true })))
+        .expect(archives)
+        .mount(server)
+        .await;
+    Mock::given(method("DELETE"))
+        .and(path("/github/repos/012-dev/old"))
+        .respond_with(ResponseTemplate::new(204))
+        .expect(0)
+        .mount(server)
+        .await;
+}
+
+// A repository the cluster owns and no longer declares asks `archive`: agreed to, it is
+// archived and orphaned, and never deleted; not agreed to, it is orphaned with no call.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_removed_repository_is_archived_or_orphaned_and_never_deleted() {
+    let declaration = declaration(&[("github", "[owners.012-dev]")]);
+    let repository = crate::Resource {
+        account: name("012"),
+        kind: crate::Kind::Github(github::Kind::Repository {
+            owner: "012-dev".into(),
+            name: "old".into(),
+        }),
+    };
+    let provisions = Recorded {
+        provisions: vec![crate::Provision {
+            resource: repository.clone(),
+            action: crate::Action::Create,
+            outcome: Some(crate::Outcome::Done("23".into())),
+        }],
+        events: Vec::new(),
+    }
+    .fold();
+    for (agree, archives, lines) in [
+        (
+            true,
+            1,
+            &[
+                "github/012/repository/012-dev/old update",
+                "github/012/repository/012-dev/old update 23",
+                "github/012/repository/012-dev/old orphan",
+            ][..],
+        ),
+        (false, 0, &["github/012/repository/012-dev/old orphan"][..]),
+    ] {
+        let server = MockServer::start().await;
+        removed_repository(&server, archives).await;
+        let accounts = accounts(&declaration, &server);
+        let held = accounts.read(&provisions).await;
+        let declared = declaration
+            .declared(&provisions, &held, &Default::default())
+            .expect("declared");
+        let entries = plan(&declared, &provisions, &held);
+        assert_eq!(entries.len(), 1, "{entries:?}");
+        assert_eq!(entries[0].resource, repository);
+        assert_eq!(entries[0].word(), "removed");
+        assert_eq!(entries[0].asks(), Some("archive"));
+        assert_eq!(
+            entries[0].detail(),
+            "archives the repository, then ends the cluster's ownership of it"
+        );
+        let (passed, recorded) = pass(&accounts, &declaration, &provisions, &held, agree).await;
+        assert_eq!(passed.stopped, None);
+        assert_eq!(recorded.lines(), lines);
+        assert_eq!(recorded.fold().get(&repository), None);
+    }
+}
+
+// GitHub's client refuses to delete a repository whatever asks it.
+#[tokio::test(flavor = "multi_thread")]
+async fn githubs_client_deletes_no_repository() {
+    use crate::api::Api as _;
+    let declaration = declaration(&[("github", "[owners.012-dev]")]);
+    let server = MockServer::start().await;
+    removed_repository(&server, 0).await;
+    let accounts = accounts(&declaration, &server);
+    let Some(Ok(Client::Github(client))) = accounts
+        .clients
+        .get(&(crate::record::Provider::Github, name("012")))
+    else {
+        panic!("a GitHub client");
+    };
+    let kind = github::Kind::Repository {
+        owner: "012-dev".into(),
+        name: "old".into(),
+    };
+    let refused = client.delete(&kind, "23").await.expect_err("refused");
+    assert!(
+        refused.message().contains("deletes no repository"),
+        "{refused:?}"
+    );
+}
+
+// A cluster that declares no provider file and no instance, and owns nothing, reads nothing and
+// plans nothing.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_empty_cluster_plans_nothing_and_calls_no_provider() {
+    let server = MockServer::start().await;
+    let declaration = declaration(&[]);
+    let accounts = accounts(&declaration, &server);
+    let provisions = Provisions::default();
+    let held = accounts.read(&provisions).await;
+    assert!(held.is_empty(), "{held:?}");
+    let declared = declaration
+        .declared(&provisions, &held, &Default::default())
+        .expect("declared");
+    assert!(plan(&declared, &provisions, &held).is_empty());
+    let requests = server.received_requests().await.expect("requests recorded");
+    assert!(requests.is_empty(), "{requests:?}");
 }
 
 const RESEND: &str = r#"
@@ -573,8 +714,7 @@ async fn domains_are_adopted_created_and_verified() {
         "d-1 is held without the cluster's id; region: us-east-1 -> ap-northeast-1, status: \
          pending -> verified; deletes it, then creates it"
     );
-    let (passed, recorded) =
-        pass(&accounts, &declaration, &provisions, &held, Removal::Delete).await;
+    let (passed, recorded) = pass(&accounts, &declaration, &provisions, &held, true).await;
     assert_eq!(passed.stopped, None);
     assert_eq!(
         recorded.lines(),
@@ -619,8 +759,7 @@ async fn domains_are_adopted_created_and_verified() {
         words(&declaration, &provisions, &held),
         ["resend/012/domain/012.dev changes"]
     );
-    let (passed, recorded) =
-        pass(&accounts, &declaration, &provisions, &held, Removal::Delete).await;
+    let (passed, recorded) = pass(&accounts, &declaration, &provisions, &held, true).await;
     assert_eq!(passed.stopped, None);
     assert_eq!(
         recorded.lines(),
