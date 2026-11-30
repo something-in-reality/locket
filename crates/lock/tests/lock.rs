@@ -390,7 +390,7 @@ fn rekeyed_secret_opens_at_its_host_and_associated_data_alone() {
     let declaration = open(&fixture()).expect("the fixture");
     let cluster = known_root().child(&name("dev"));
     let rekeyed = rekeyed(&declaration);
-    assert_eq!(rekeyed.len(), 3, "{rekeyed:?}");
+    assert_eq!(rekeyed.len(), 4, "{rekeyed:?}");
     for (host, secret, plaintext) in &rekeyed {
         let [source, destination] = &secret.associated_data;
         let associated_data = [source.as_bytes(), destination.as_bytes()];
