@@ -4,7 +4,9 @@
 # The ESP holds systemd-boot at the fallback path, one entry booting the system, and its kernel and
 # initrd. The pool holds the system's closure, nix's database of it, and the system profile with
 # the system as its first generation, so the first boot is an ordinary boot. The first switch
-# rewrites the ESP with systemd-boot-builder.py's own entries and collects the image's.
+# writes systemd-boot-builder.py's own entries, and its garbage collection removes the image's
+# entry, kernel and initrd: it removes each file of /EFI/nixos and each entry matching
+# `nixos-.+\.conf` that no generation's entry names.
 {
   config,
   lib,
@@ -19,8 +21,8 @@ let
   kernel = "${config.boot.kernelPackages.kernel}/${config.system.boot.loader.kernelFile}";
   initrd = "${config.system.build.initialRamdisk}/${config.system.boot.loader.initrdFile}";
 
-  # The entry that boots the system.
-  entry = pkgs.writeText "nixos.conf" ''
+  # The entry that boots the system, with the prefix systemd-boot-builder.py names its own with.
+  entry = pkgs.writeText "nixos-generation-1.conf" ''
     title ${config.system.nixos.distroName}
     sort-key ${config.boot.loader.systemd-boot.sortKey}
     version Generation 1
@@ -86,7 +88,7 @@ in
         contents = {
           "/EFI/BOOT/BOOT${lib.toUpper efiArch}.EFI".source =
             "${config.systemd.package}/lib/systemd/boot/efi/systemd-boot${efiArch}.efi";
-          "/loader/entries/nixos.conf".source = entry;
+          "/loader/entries/nixos-generation-1.conf".source = entry;
           "/EFI/nixos/kernel.efi".source = kernel;
           "/EFI/nixos/initrd.efi".source = initrd;
         };
