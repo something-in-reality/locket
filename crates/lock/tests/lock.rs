@@ -298,7 +298,8 @@ fn cases() -> Vec<Case> {
             "a host's directory below another class",
             Box::new(|dir| {
                 fs::create_dir_all(dir.join("hosts/darwin/dev-3")).expect("a directory");
-                fs::write(dir.join("hosts/darwin/dev-3/console.nix"), "{ }\n").expect("a .nix file");
+                fs::write(dir.join("hosts/darwin/dev-3/console.nix"), "{ }\n")
+                    .expect("a .nix file");
             }),
             declared,
             "found `hosts/darwin/dev-3`, and the darwin hosts declared are `laptop`",

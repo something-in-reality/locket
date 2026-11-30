@@ -1,6 +1,6 @@
 //! `belmont exec [<user>@]<host> [-- <command>]`: OpenSSH's `ssh` to a host of the cluster, a
 //! NixOS host the topology names; and `belmont proxy <host>`, the `ProxyCommand` its connection
-//! runs through. A darwin host is no host of the cluster and serves no exec.
+//! runs through. A darwin host serves no exec.
 //!
 //! `exec` opens the declaration, writes the client's configuration for every host of the cluster
 //! to `~/.ssh/belmont/<cluster>/`, each host's keys derived from the root seed, then replaces
@@ -121,11 +121,7 @@ fn id(declaration: &lock::Declaration, host: &Name) -> Result<Id<Host>> {
         .hosts()
         .get(host)
         .copied()
-        .with_context(|| {
-            format!(
-                "host `{host}` is a darwin host, which is no host of the cluster and serves no exec"
-            )
-        })
+        .with_context(|| format!("host `{host}` is a darwin host, which serves no exec"))
 }
 
 /// Returns the directory of the cluster `name`'s client configuration: `~/.ssh/belmont/<name>`.
