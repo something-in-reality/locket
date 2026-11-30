@@ -32,7 +32,6 @@ nix::Tree::nar_hash
 protocol::process::RelativePath::as_str
 protocol::Folds::failure
 protocol::Roles::new
-protocol::admission::SIGNED
 protocol::admission::Admission::is_signed
 
 # A provider's listing and the fold's query, which provision's integration test builds and

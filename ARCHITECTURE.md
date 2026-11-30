@@ -134,11 +134,10 @@ as Kubernetes' `resourceVersion` does. Appends are at least once, so every fold 
 | `Provision` | `provision` | a `belmont` the cluster's key signed | one change at a provider and its outcome |
 
 - The newest `Declaration` is the cluster's declaration, and its topology the one source of who
-  may do what. Any other topic is written by the hosts the topology states for it, so a payload
-  defined outside `protocol` is written through a host's log with no change to `protocol`.
-  `admission::SIGNED` names the topics a signed `belmont` writes, and `Topology` the rest.
-  - **If `refactor/r4` merges:** each topic's writers are one value defined with the topic,
-    `SIGNED` and `Own` go, and `topology` no longer imports from `admission`.
+  may do what. One rule in `protocol` decides who writes a topic: `deploy` the builders, `status`
+  and `diagnostic` every host, and every other topic a signed `belmont` and the hosts the
+  topology states for it; no host writes `declaration`. A payload defined outside `protocol` is
+  therefore written through a host's log with no change to `protocol`.
 - Every persisted value is an `identity::Format`: a version, then postcard, decoded only from its
   canonical bytes. A belmont reads each format at its own version and the one before. While any
   host's newest `Status` reports an older belmont, `apply` writes its `Declaration` at the
