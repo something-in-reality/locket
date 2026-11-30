@@ -1,15 +1,17 @@
-//! A darwin host on its Mac: the one path `belmont build <host>` and `belmont apply` take to make
-//! the Mac the host.
+//! A darwin host on its Mac: [`Mac`], the one value `belmont build <host>` and `belmont apply`
+//! take to make the Mac the host.
 //!
 //! The Mac is the darwin host the first label of its host name names, which the host's system
-//! sets ([`here`]). `belmont build <host>` makes the Mac that host whatever its name, so the first
+//! sets, or, while its name names none, the one darwin host declared ([`Mac::find`]).
+//! `belmont build <host>` makes the Mac that host whatever its name ([`Mac::new`]), so the first
 //! activation needs no other step; from then on `belmont apply` on the Mac finds it by name.
-//! [`switch`] writes the host's secrets, each opened with the host's seed into its destination in
-//! its owner's home, mode 0600, as the user belmont runs as, who owns each of them, and removes
-//! each destination it wrote before that the declaration no longer names, as the user's manifest
-//! of written secrets lists them; then, when the system differs from the one the Mac runs, it
-//! builds the system with the local nix daemon and runs, through `sudo`, what `darwin-rebuild
-//! switch` runs: `nix-env --set` on the system profile, then the system's `activate`.
+//! [`Mac::switch`] writes the host's secrets, each opened with the host's seed into its
+//! destination in its owner's home, mode 0600, as the user belmont runs as, who owns each of them,
+//! and removes each destination it wrote before that the declaration no longer names, as the
+//! user's manifest of written secrets lists them; then, when the system differs from the one the
+//! Mac runs, it builds the system with the local nix daemon and runs, through `sudo`, what
+//! `darwin-rebuild switch` runs: `nix-env --set` on the system profile, then the system's
+//! `activate`.
 
 use std::collections::BTreeSet;
 use std::ffi::OsStr;
@@ -23,6 +25,7 @@ use anyhow::{Context as _, Result, bail};
 use identity::{Host, Name, Root, Seed};
 use lock::{Class, Declaration};
 use nix::{Daemon, Derivation, System};
+use protocol::Change;
 use protocol::process::{Content, File};
 use tokio::process::Command;
 
@@ -44,17 +47,144 @@ const STATE: &str = "Library/Application Support/belmont";
 /// The manifest of the secrets written for a cluster, below its directory in [`STATE`].
 const MANIFEST: &str = "secrets";
 
-/// Returns the darwin host of `declaration` this Mac is: the one the first label of its host name
-/// names, in any case. `None` on a Mac whose name names none, and on any machine but a Mac.
-pub(crate) fn here(declaration: &Declaration) -> Option<&lock::Host> {
-    if !cfg!(target_os = "macos") {
-        return None;
+/// This Mac as a darwin host of the cluster: the host, its seed, and its system's derivation.
+pub(crate) struct Mac<'a> {
+    declaration: &'a Declaration,
+    host: &'a lock::Host,
+    seed: Seed<Host>,
+    derivation: Derivation<System>,
+}
+
+impl<'a> Mac<'a> {
+    /// Returns this Mac as the darwin host of `composition`'s declaration that the first label of
+    /// its host name names, in any case, or, when it names none, the one darwin host declared,
+    /// as [`Mac::new`] returns it. `None` when the declaration holds neither, and on any machine
+    /// but a Mac.
+    ///
+    /// # Errors
+    ///
+    /// The host's system failing to evaluate.
+    pub(crate) async fn find(
+        composition: &build::Cluster<'a>,
+        root: &Seed<Root>,
+    ) -> Result<Option<Mac<'a>>> {
+        if !cfg!(target_os = "macos") {
+            return Ok(None);
+        }
+        match host_of(composition.declaration(), &nodename()) {
+            Some(host) => Mac::new(composition, root, host).await.map(Some),
+            None => Ok(None),
+        }
     }
-    let nodename = nodename();
-    declaration
-        .hosts()
-        .filter(|host| host.class() == Class::Darwin)
-        .find(|host| names(&nodename, host.name()))
+
+    /// Returns this Mac as the darwin host `host` of `composition`'s declaration, whatever its
+    /// host name: the host's seed, which `root` derives, and its system's derivation.
+    ///
+    /// # Errors
+    ///
+    /// Any machine but a Mac, and the host's system failing to evaluate.
+    pub(crate) async fn new(
+        composition: &build::Cluster<'a>,
+        root: &Seed<Root>,
+        host: &'a lock::Host,
+    ) -> Result<Mac<'a>> {
+        if !cfg!(target_os = "macos") {
+            bail!(
+                "host `{}` is a darwin host, whose system builds and activates on its Mac",
+                host.name()
+            );
+        }
+        let declaration = composition.declaration();
+        let derivation = composition
+            .system(host)
+            .await
+            .with_context(|| format!("evaluating the system of host `{}`", host.name()))?;
+        Ok(Mac {
+            declaration,
+            host,
+            seed: root.child(declaration.name()).child(host.name()),
+            derivation,
+        })
+    }
+
+    /// Returns the host.
+    pub(crate) fn host(&self) -> &'a lock::Host {
+        self.host
+    }
+
+    /// Returns the host's system.
+    pub(crate) fn system(&self) -> System {
+        System::from(&self.derivation)
+    }
+
+    /// Returns whether this Mac's host name names the host.
+    pub(crate) fn named(&self) -> bool {
+        names(&nodename(), self.host.name())
+    }
+
+    /// Returns how the host's system differs from the one the Mac runs: new before nix-darwin's
+    /// first activation.
+    pub(crate) fn change(&self) -> Change {
+        match running() {
+            None => Change::New,
+            Some(running) if running == self.system() => Change::Unchanged,
+            Some(_) => Change::Changes,
+        }
+    }
+
+    /// Returns the guests of the host, which run on this Mac.
+    pub(crate) fn guests(&self) -> impl Iterator<Item = &'a lock::Host> + use<'a> {
+        self.declaration.guests(self.host)
+    }
+
+    /// Makes this Mac the host: writes its secrets, opened with the host's seed, and when its
+    /// system is other than the one the Mac runs, builds it through `daemon` and activates it.
+    /// Returns the system the Mac then runs.
+    ///
+    /// # Errors
+    ///
+    /// A secret owned by another user than this process's, or failing to open, write or remove,
+    /// in which case nothing is activated; the build failing; and `sudo` setting the profile or
+    /// activating failing.
+    pub(crate) async fn switch(&self, daemon: &mut Daemon) -> Result<System> {
+        let home = std::env::home_dir().context("expected the user's home, found none")?;
+        let manifest = home
+            .join(STATE)
+            .join(self.declaration.name().as_str())
+            .join(MANIFEST);
+        secrets(self.host.files(), &self.seed, &manifest)?;
+        let system = self.system();
+        if running().as_ref() == Some(&system) {
+            return Ok(system);
+        }
+        let link = tempfile::tempdir()?;
+        let system = self
+            .derivation
+            .build(daemon, &link.path().join("system"))
+            .await
+            .with_context(|| format!("building the system of host `{}`", self.host.name()))?;
+        activate(&system).await?;
+        Ok(system)
+    }
+}
+
+/// Returns the darwin host of `declaration` that `nodename` names, or, when it names none, the
+/// one darwin host declared.
+fn host_of<'a>(declaration: &'a Declaration, nodename: &str) -> Option<&'a lock::Host> {
+    let darwin = || {
+        declaration
+            .hosts()
+            .filter(|host| host.class() == Class::Darwin)
+    };
+    darwin()
+        .find(|host| names(nodename, host.name()))
+        .or_else(|| {
+            let mut darwin = darwin();
+            match (darwin.next(), darwin.next()) {
+                (Some(host), None) => Some(host),
+                _ => None,
+            }
+        })
 }
 
 /// Returns this machine's host name.
@@ -75,44 +205,8 @@ fn names(nodename: &str, name: &Name) -> bool {
 }
 
 /// Returns the system the Mac runs, or `None` before nix-darwin's first activation.
-pub(crate) fn running() -> Option<System> {
+fn running() -> Option<System> {
     System::from_link(CURRENT_SYSTEM).ok()
-}
-
-/// Makes this Mac the darwin host `host` of `declaration`: writes its secrets, opened with the
-/// host's seed under `root`, and when `derivation`, the host's system, is other than the one the
-/// Mac runs, builds it through `daemon` and activates it. Returns the system the Mac then runs.
-///
-/// # Errors
-///
-/// A secret owned by another user than this process's, or failing to open, write or remove, in
-/// which case nothing is activated; the build failing; and `sudo` setting the profile or
-/// activating failing.
-pub(crate) async fn switch(
-    declaration: &Declaration,
-    host: &lock::Host,
-    root: &Seed<Root>,
-    derivation: &Derivation<System>,
-    daemon: &mut Daemon,
-) -> Result<System> {
-    let seed = root.child(declaration.name()).child(host.name());
-    let home = std::env::home_dir().context("expected the user's home, found none")?;
-    let manifest = home
-        .join(STATE)
-        .join(declaration.name().as_str())
-        .join(MANIFEST);
-    secrets(host.files(), &seed, &manifest)?;
-    let system = System::from(derivation);
-    if running().as_ref() == Some(&system) {
-        return Ok(system);
-    }
-    let link = tempfile::tempdir()?;
-    let system = derivation
-        .build(daemon, &link.path().join("system"))
-        .await
-        .with_context(|| format!("building the system of host `{}`", host.name()))?;
-    activate(&system).await?;
-    Ok(system)
 }
 
 /// Writes each secret among `files`, opened with `seed`, to its destination with mode 0600,

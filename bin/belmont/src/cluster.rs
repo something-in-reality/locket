@@ -4,10 +4,10 @@
 use std::fmt::Display;
 use std::future::Future;
 
-use anyhow::{Context as _, Result, anyhow};
+use anyhow::{Context as _, Result};
 use identity::{EndpointId, Name, Root, Seed};
 use iroh::Endpoint;
-use log::{ANSWER, Log, Offset, Record, Undecoded};
+use log::{Log, Offset, Record, Undecoded};
 use protocol::admission::Client;
 use protocol::{Declaration, Relay};
 
@@ -69,14 +69,6 @@ impl Cluster {
     }
 }
 
-/// Awaits `future` for the log's bound, [`ANSWER`], which is `belmont`'s for every host, and
-/// refuses with `host` named when it takes longer.
-pub(crate) async fn answer<T>(host: impl Display, future: impl Future<Output = T>) -> Result<T> {
-    tokio::time::timeout(ANSWER, future)
-        .await
-        .map_err(|_| anyhow!("{host} did not answer within {} s", ANSWER.as_secs()))
-}
-
 /// The newest record of the `declaration` topic that this belmont skips, with why, while no
 /// record it reads is newer: the cluster's declaration is then one this process does not act on.
 type Skipped = Option<(Offset, String)>;
@@ -92,7 +84,7 @@ fn skipped(skipped: &mut Skipped, record: Record<Undecoded<Declaration>>) {
 /// belmont skips, with its offset and the reason: the hosts that read it act on it, and this
 /// process acts on the newest it reads. `host` names the log's host.
 pub(crate) async fn warn_skipped(log: &Log, host: impl Display) -> Result<()> {
-    let folded = answer(host, log.fold(skipped)).await??;
+    let folded = log.fold(skipped).await.with_context(|| host.to_string())?;
     if let Some((offset, reason)) = &*folded.borrow() {
         eprintln!(
             "the newest record of `declaration`, at offset {offset}, is skipped: {reason}; this \
@@ -110,18 +102,6 @@ mod tests {
     use identity::Format as _;
 
     use super::*;
-
-    // `belmont` waits for a host as long as the log's client waits for the log, and no longer.
-    #[tokio::test(start_paused = true)]
-    async fn answer_waits_the_logs_bound() {
-        let started = tokio::time::Instant::now();
-        let refused = answer("the log's host `a`", std::future::pending::<()>()).await;
-        assert_eq!(started.elapsed(), ANSWER);
-        let refused = refused
-            .expect_err("a host that does not answer")
-            .to_string();
-        assert_eq!(refused, "the log's host `a` did not answer within 30 s");
-    }
 
     // The newest record of the topic is the skipped one only while it fails to read: a
     // readable record after it leaves none, and a record that fails after a readable one is it.

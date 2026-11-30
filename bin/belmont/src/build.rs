@@ -10,11 +10,11 @@ use identity::{Name, Root, Seed};
 use lock::{Class, Update};
 use nix::{Daemon, StorePath};
 
-use crate::darwin;
+use crate::darwin::Mac;
 use crate::settings::Settings;
 
 /// Builds what the declaration gives `host` through the local nix daemon and its remote builders:
-/// a darwin host's system, which [`darwin::switch`] activates on this Mac, a guest's image at its
+/// a darwin host's system, which [`Mac::switch`] activates on this Mac, a guest's image at its
 /// disk on its hypervisor, or a NixOS host's image at `./<host>.raw`, as [`image`] writes each.
 /// Refuses when the image's file exists, and a darwin host elsewhere than on a Mac.
 pub(crate) async fn run(settings: &Settings, host: &Name) -> Result<()> {
@@ -22,9 +22,6 @@ pub(crate) async fn run(settings: &Settings, host: &Name) -> Result<()> {
     let declaration = settings.flake(&root, &Update::default()).await?;
     let declared = declaration.host(host)?;
     let path = match (declared.class(), declared.guest()) {
-        (Class::Darwin, _) if !cfg!(target_os = "macos") => {
-            bail!("host `{host}` is a darwin host, whose system builds and activates on its Mac")
-        }
         (Class::Darwin, _) => None,
         (Class::Nixos, Some(_)) => Some(build::disk(host)),
         (Class::Nixos, None) => Some(PathBuf::from(format!("{host}.raw"))),
@@ -51,12 +48,8 @@ pub(crate) async fn run(settings: &Settings, host: &Name) -> Result<()> {
         .await
         .context("adding the infra directory to the nix store")?;
     let Some(path) = path else {
-        let derivation = cluster
-            .system(declared)
-            .await
-            .with_context(|| format!("evaluating the system of host `{host}`"))?;
-        let system =
-            darwin::switch(&declaration, declared, &root, &derivation, &mut daemon).await?;
+        let mac = Mac::new(&cluster, &root, declared).await?;
+        let system = mac.switch(&mut daemon).await?;
         println!("this Mac is host `{host}`, running {system}");
         return Ok(());
     };

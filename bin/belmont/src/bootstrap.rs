@@ -2,9 +2,6 @@
 //! result is absent, so a cluster that runs takes none of them.
 //!
 //! - [`root`]: the root seed, created when neither it nor the cluster's `cluster.lock` exists.
-//! - [`here`]: the darwin host this Mac is, by its host name, or the one darwin host declared,
-//!   which `apply` asks the user to confirm.
-//! - [`absent`]: the guests of this Mac with no disk, which the plan shows as new.
 //! - [`guests`]: once the Mac runs its system, which creates the guests' directories and their
 //!   launchd daemons, each absent guest's image built, on a [`LinuxBuilder`] when nix on the Mac
 //!   builds nothing for Linux, and written as its disk, which launchd boots; and the guest awaited
@@ -12,12 +9,10 @@
 
 use anyhow::{Context as _, Result, bail};
 use identity::{Root, Seed};
-use lock::{Class, Declaration};
 use nix::{Config, Daemon};
 
 use crate::apply::answers;
 use crate::cluster::Cluster;
-use crate::darwin;
 use crate::linux_builder::{self, LinuxBuilder};
 use crate::seed;
 use crate::settings::Settings;
@@ -56,56 +51,6 @@ pub(crate) fn root(settings: &Settings) -> Result<Seed<Root>> {
         path.display()
     );
     Ok(root)
-}
-
-/// The darwin host of a cluster this Mac is, or may be.
-#[derive(Debug, Clone, Copy)]
-pub(crate) enum Here<'a> {
-    /// The host this Mac's host name names.
-    Named(&'a lock::Host),
-    /// The one darwin host declared, while this Mac's host name names none: `apply` asks whether
-    /// this Mac is that host before it changes anything.
-    Only(&'a lock::Host),
-}
-
-impl<'a> Here<'a> {
-    /// Returns the host.
-    pub(crate) fn host(self) -> &'a lock::Host {
-        match self {
-            Here::Named(host) | Here::Only(host) => host,
-        }
-    }
-}
-
-/// Returns the darwin host of `declaration` this Mac is: the one its host name names, or, when it
-/// names none, the one darwin host declared. `None` on any machine but a Mac, and when the
-/// declaration holds no darwin host or several, none of which the Mac's name names.
-pub(crate) fn here(declaration: &Declaration) -> Option<Here<'_>> {
-    if let Some(host) = darwin::here(declaration) {
-        return Some(Here::Named(host));
-    }
-    if !cfg!(target_os = "macos") {
-        return None;
-    }
-    let mut darwin = declaration
-        .hosts()
-        .filter(|host| host.class() == Class::Darwin);
-    match (darwin.next(), darwin.next()) {
-        (Some(host), None) => Some(Here::Only(host)),
-        _ => None,
-    }
-}
-
-/// Returns the guests of `mac`, this Mac's host, of `declaration` whose disk is absent.
-pub(crate) fn absent<'a>(declaration: &'a Declaration, mac: &lock::Host) -> Vec<&'a lock::Host> {
-    declaration
-        .hosts()
-        .filter(|host| {
-            host.guest()
-                .is_some_and(|guest| guest.hypervisor() == mac.name())
-        })
-        .filter(|host| !build::disk(host.name()).exists())
-        .collect()
 }
 
 /// Brings up `absent`, the guests of `mac`, this Mac's host, whose disk is absent, once the Mac
