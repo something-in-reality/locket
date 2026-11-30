@@ -1,8 +1,6 @@
 //! A host: what `cluster.toml` declares of it (its platform, the bundles of modules it lists, its
 //! users, the machine that runs it), its [`Class`], and [`Host`], what it resolves to.
 
-use std::collections::BTreeSet;
-
 use bytesize::ByteSize;
 use identity::{Name, UserName};
 use nix::Platform;
@@ -242,8 +240,8 @@ impl Declared {
     }
 }
 
-/// A host the declaration composes, of either class, resolved: its name, what it builds for, and
-/// under emulation, what its imports compose, its users, and the hypervisor it runs on as a
+/// A host the declaration composes, of either class, resolved: its name, what it builds for,
+/// what its imports compose, its users, and the hypervisor it runs on as a
 /// guest. A NixOS host is a host of the cluster: the topology names it by its id and holds the
 /// roles it holds. A darwin host is a Mac whose system belmont composes and activates, and is in
 /// no topology.
@@ -253,7 +251,6 @@ impl Declared {
 pub struct Host {
     pub(crate) name: Name,
     pub(crate) platform: Platform,
-    pub(crate) emulated_systems: BTreeSet<Platform>,
     pub(crate) modules: Vec<String>,
     pub(crate) users: Vec<UserName>,
     pub(crate) files: Vec<File>,
@@ -278,13 +275,6 @@ impl Host {
     #[must_use]
     pub fn class(&self) -> Class {
         Class::from(self.platform)
-    }
-
-    /// Returns the platforms the host builds for under emulation, as a builder: those of the
-    /// hosts assigned to it other than its own, NixOS's `boot.binfmt.emulatedSystems`.
-    #[must_use]
-    pub fn emulated_systems(&self) -> &BTreeSet<Platform> {
-        &self.emulated_systems
     }
 
     /// Returns the `.nix` fragments its imports hold, infra-relative, in import order.

@@ -12,6 +12,8 @@ use nix::Platform;
 use protocol::process::{Content, File, Process};
 use serde::Serialize;
 
+use crate::builder;
+
 /// The directory of a hypervisor's guests, each in its own directory `<name>/`, which the
 /// hypervisor's system creates at activation.
 const GUESTS: &str = "/var/lib/belmont/guests";
@@ -107,7 +109,7 @@ impl Configuration {
             name: Some(host.name().clone()),
             modules: host.modules().to_vec(),
             users: host.users().to_vec(),
-            emulated_systems: host.emulated_systems().clone(),
+            emulated_systems: builder::emulated_systems(declaration, host),
             shares: host.guest().map(shares),
             files,
             guests: declaration
@@ -164,10 +166,10 @@ mod tests {
     use std::fs;
     use std::path::{Path, PathBuf};
 
-    use lock::{Manifest, Secret};
+    use lock::Secret;
 
     use super::*;
-    use crate::cluster::tests::{fixture_declaration, known_root};
+    use crate::cluster::tests::{copy, fixture_declaration, known_root};
 
     /// The renderings of lock's fixture cluster.
     fn here() -> PathBuf {
@@ -186,20 +188,6 @@ mod tests {
         ("modules/reader/home/greeting.secret", b"first\n"),
         ("users/tester/home/.token.secret", b"a token for tester"),
     ];
-
-    /// Copies the directory `from` into `to`.
-    fn copy(from: &Path, to: &Path) {
-        for entry in fs::read_dir(from).expect("a directory") {
-            let entry = entry.expect("an entry");
-            let target = to.join(entry.file_name());
-            if entry.file_type().expect("a type").is_dir() {
-                fs::create_dir_all(&target).expect("a directory");
-                copy(&entry.path(), &target);
-            } else {
-                fs::copy(entry.path(), &target).expect("a copy");
-            }
-        }
-    }
 
     /// Holds `configuration` to the committed rendering `name` in `dir`; `BLESS=1` rewrites it.
     fn known(dir: &Path, name: &str, configuration: &Configuration) {
@@ -265,9 +253,7 @@ mod tests {
         }
         let dir = tempfile::tempdir().expect("a directory");
         copy(&infra, dir.path());
-        let declaration = Manifest::open(dir.path().join("clusters/test"))
-            .expect("the cluster test's declaration")
-            .lock(&known_root())
+        let declaration = Declaration::open(dir.path().join("clusters/test"), &known_root())
             .expect("the cluster test's declaration");
         let renderings = cluster_test().join("configuration");
         for host in declaration.hosts() {

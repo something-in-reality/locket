@@ -15,9 +15,9 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use futures_util::future::join_all;
-use identity::{Format as _, Name, Root, Sealed, Seed};
+use identity::Name;
 use log::Offset;
-use secrecy::SecretString;
+use secrecy::{ExposeSecret as _, SecretString};
 use serde_json::Value as Json;
 
 use crate::api::Api;
@@ -178,57 +178,41 @@ pub struct Passed {
 }
 
 impl Declaration {
-    /// Opens each account's client with its provider's token, opened under `root`. An account
-    /// whose provider's token is missing, fails to open or fails to read as its provider's
-    /// credential is held with why, and its step fails.
+    /// Opens each account's client with its provider's token, which `token` returns opened or
+    /// says why it fails to open. An account whose provider's token fails, or fails to read as
+    /// its provider's credential, is held with why, and its step fails.
     #[must_use]
-    pub fn open(&self, root: &Seed<Root>) -> Accounts {
+    pub fn open(
+        &self,
+        mut token: impl FnMut(Provider) -> Result<SecretString, String>,
+    ) -> Accounts {
         let clients = self
             .accounts
             .iter()
             .map(|(key, file)| {
                 let (provider, _) = key;
-                let opened = || -> Result<Client> {
-                    let path = self.token(*provider);
-                    let sealed = self.tokens.get(provider).ok_or_else(|| {
-                        Error::declared(format!(
-                            "expected the token {path}, found none; seal it with `belmont secret \
-                             {path}`"
-                        ))
-                    })?;
-                    let sealed = Sealed::decode(sealed).map_err(|source| Error::Sealed {
-                        path: path.clone(),
-                        source,
-                    })?;
-                    let plaintext =
-                        root.open(&[path.as_bytes()], &sealed)
-                            .map_err(|source| Error::Sealed {
-                                path: path.clone(),
-                                source,
-                            })?;
-                    let text = std::str::from_utf8(&plaintext).map_err(|_| Error::Token {
-                        path: path.clone(),
-                        message: String::from("expected text, found other bytes"),
-                    })?;
+                let opened = token(*provider).and_then(|token| {
                     let mark = self.mark.clone();
+                    let text = token.expose_secret();
                     let bearer = || SecretString::from(text.trim().to_owned());
                     Ok(match file {
-                        File::Google(file) => {
-                            Client::Google(google::Client::new(file, text, mark).map_err(
-                                |message| Error::Token {
-                                    path: path.clone(),
+                        File::Google(file) => Client::Google(
+                            google::Client::new(file, text, mark).map_err(|message| {
+                                Error::Token {
+                                    provider: *provider,
                                     message,
-                                },
-                            )?)
-                        }
+                                }
+                                .to_string()
+                            })?,
+                        ),
                         File::Cloudflare(file) => {
                             Client::Cloudflare(cloudflare::Client::new(file, bearer(), mark))
                         }
                         File::Github(file) => Client::Github(github::Client::new(file, bearer())),
                         File::Resend(file) => Client::Resend(resend::Client::new(file, bearer())),
                     })
-                };
-                (key.clone(), opened().map_err(|error| error.to_string()))
+                });
+                (key.clone(), opened)
             })
             .collect();
         Accounts { clients }

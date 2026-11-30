@@ -138,9 +138,9 @@ once, where it is written.
   pinned to: the cluster's id, which holds the file to its root seed, and the id of the log's
   host and the cluster's relay, which the first lock pins and which every imaged host's
   credential holds. A host's id is derived from the seed wherever it is read.
-  `lock::Manifest::lock` reads both, writes `cluster.lock` when it changed, and returns one typed
-  value, `lock::Declaration`. Every verb opens its declaration through it. Rust reads the
-  declaration and walks the tree; nix parses neither.
+  `lock::Declaration::open` reads both, writes `cluster.lock` when it changed, and returns one
+  typed value, `lock::Declaration`; it spawns no process. Every verb opens its declaration
+  through it. Rust reads the declaration and walks the tree; nix parses neither.
 
 ```toml
 [cluster]
@@ -235,7 +235,7 @@ users      = ["dyl"]
 - A fragment states the flake inputs its modules read beside its modules,
   `inputs.<name> = "<flake reference>";`, and its modules receive `inputs.<name>`. One name holds
   one reference across the declaration, and a second is refused, naming both files.
-- The cluster's inputs are a flake. `lock::Manifest::flake` derives `flake.nix` beside
+- The cluster's inputs are a flake. `build::Cluster::new` derives `flake.nix` beside
   `cluster.toml`, holding inputs alone: `nixpkgs`, `nix-darwin`, `belmont`, and each input a
   fragment the hosts import states, which one evaluation of nix over the infra directory on disk
   reads. Every input's own input of the name of a cluster input follows the cluster's: each
@@ -244,7 +244,7 @@ users      = ["dyl"]
   --update` is `nix flake update`, and `belmont apply --update <name>` locks the inputs it
   names. An input no fragment states any longer leaves `flake.nix`, and nix drops it from
   `flake.lock`. The files are written where nixd, `nix repl` and `nix flake` read them as any
-  flake, and both reach the store with the infra directory. Two evaluations of an unchanged
+  flake, and both reach the store as a tree of their own. Two evaluations of an unchanged
   directory by one belmont give the same systems.
 - The cluster's `belmont` is the `belmont` that runs: `flake.nix` names it by its own locked
   reference, `[cluster] belmont` at its commit, or its source's store path when it was built from
@@ -253,8 +253,8 @@ users      = ["dyl"]
   applies it. `apply` and `build` derive and lock the flake; the other verbs read neither.
 - A NixOS host's system is built by the first builder whose own platform is the host's, and when
   there is none by the first builder under emulation. The assignment is a function of the
-  declaration, which `apply` computes and the `Declaration` names. A darwin host's system is built
-  by the local nix of the Mac that activates it.
+  declaration, `build::builder`, which `apply` computes. A darwin host's system is built by the
+  local nix of the Mac that activates it.
 - Secrets are sealed at rest. `belmont secret` seals plaintext under the root seed with its source
   path as associated data. As `belmont` opens the declaration, it opens each secret a host reads
   and rekeys it: seals it again under that host's seed, with its source and destination as
@@ -314,9 +314,9 @@ users      = ["dyl"]
 - A host's system is identified by its toplevel's store path. belmont computes no build hash.
 - The chain is typed: `lock::Declaration` → `Cluster` → `Derivation<T>` → `System` or `Image`,
   each value made only by the step before it. A `System` is a host's of either class.
-  - `build::Cluster::new` adds the infra directory the declaration was read with to the nix
-    store, with the cluster's `flake.nix` and `flake.lock`. `belmont apply` and `belmont build`
-    evaluate through it alike.
+  - `build::Cluster::new` derives and locks the cluster's flake, and adds the infra directory
+    the declaration was read with and the flake to the nix store. `belmont apply` and
+    `belmont build` evaluate through it alike.
   - `Cluster` evaluates `system(host)`, of either class, and of a NixOS host `image(host)` and
     `base_image(platform)`, into a `nix::Derivation<T>`, whose `out_path` identifies the output
     before it is built.
@@ -793,8 +793,10 @@ pub struct Record<T> {
   directory: `default.toml` holds the account's own settings, and each other `<name>.toml` one
   thing of the account, named by its file and holding that thing alone. An account directory
   without `default.toml`, a file other than TOML in one, and a file under a provider other than
-  `token.secret` are refused. `belmont apply` opens the tokens with the root seed, and no other
-  verb opens one. No host holds a token.
+  `token.secret`, and a directory naming no provider, are refused. `lock` reads the directory and
+  `provision` the grammar of an account's files. `belmont apply` opens the tokens with the root
+  seed, through `lock::Declaration::accounts`, and no other verb opens one. No host holds a
+  token.
   - A Google account is a project: `default.toml` names it, and the token is a service
     account's key.
   - A Cloudflare account is a zone, named by its directory: `default.toml` holds its settings
@@ -1037,8 +1039,8 @@ crates/object/       the blob store: blobs and hash sequences, fetched, tagged a
 crates/protocol/     the records, the topology, admission, the relay preset, the decisions, the process's configuration
 crates/provision/    provider accounts, Provision and its fold, the plan's decision, the pass; `google`, `cloudflare`, `github`, `resend`
 crates/closure/      a nix closure in the blob store, added from and installed into nix's store
-crates/lock/         the declaration, the tree walk, the cluster's flake, cluster.lock, secrets
-crates/build/        Cluster, the host's configuration, evaluation, images and disks
+crates/lock/         the declaration, the tree walk, cluster.lock, secrets and provider tokens; no process
+crates/build/        the cluster's flake, Cluster, the builder choice, the host's configuration, evaluation, images and disks
 crates/exec/         OpenSSH over iroh: the keys a host's seed derives, sshd per stream, ssh's configuration and proxy
 bin/belmont/         belmont, the one program: the verbs, `darwin`: a Mac made its darwin host, `bootstrap` and `linux_builder`: what `apply` brings up on a Mac, and `daemon`: each NixOS host's process
 nix/                 the workspace's flake module, lib.compose, the NixOS module, the darwin guests, the cluster test
