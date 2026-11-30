@@ -144,7 +144,7 @@ A host imports directories by name. Each `.nix` file holds its modules by class,
 features/<name>/   what a host does; a directory with at most default.nix also installs <name>
 settings/<name>/   how a host is configured
 users/<name>/      a user, on each host that imports it
-.../home/          files managed in the home of each user the host carries; .../root/ at /
+.../home/          files managed in the home of each user the host carries, through hjem
 *.secret           a file sealed by `belmont secret`
 ```
 
