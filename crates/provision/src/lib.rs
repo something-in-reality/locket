@@ -1,13 +1,14 @@
 //! provision: the provider changes a cluster's declaration states, made by `belmont apply`.
 //!
-//! A provider's accounts are the directories under `clusters/<cluster>/providers/<provider>/`,
-//! beside the provider's one sealed token, `token.secret`. An account's `default.toml` holds its
-//! own settings and each other `<name>.toml` one thing of it, named by its file: a Cloudflare
-//! zone's settings and bot management and its groups of records; a GitHub owner's settings,
-//! members and shared repository settings, and its repositories with their deploy keys; a Resend
-//! domain. A host's `instance` table derives its own: the
-//! instance, and with `hostname`, a static address, a firewall rule that passes all ingress to the
-//! instance, and an `A` record in the declared zone the name ends in.
+//! A provider's accounts are the directories under `providers/<provider>/`, at the infra
+//! directory's root and shared by every cluster, beside the provider's one sealed token,
+//! `token.secret`. An account's `default.toml` holds its own settings and each other
+//! `<name>.toml` one thing of it, named by its file: a Cloudflare zone's settings and bot
+//! management and its groups of records; a GitHub owner's settings, members and shared repository
+//! settings, and its repositories with their deploy keys; a Resend domain. A host's `instance`
+//! table derives its own: the instance, and with `hostname`, a static address, a firewall rule
+//! that passes all ingress to the instance, and an `A` record in the declared zone the name ends
+//! in.
 //!
 //! [`Declaration`] holds the accounts and each host's [`Instance`]. [`Declaration::open`] takes
 //! each provider's token, which `lock` opens under the root seed, into [`Accounts`], whose

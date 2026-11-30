@@ -14,7 +14,6 @@ use zeroize::Zeroizing;
 
 use crate::error::{Error, Result};
 use crate::host::Class;
-use crate::manifest::CLUSTERS;
 use crate::tree::{self, RootName};
 
 /// The suffix that marks a sealed source, which comes off its path below a home.
@@ -24,9 +23,9 @@ pub(crate) const SUFFIX: &str = ".secret";
 const GRAMMAR: &str = "a sealed managed file, \
      `hosts/<default|darwin|nixos>/…/home/…/<file>.secret`, \
      `modules/<bundle>/…/home/…/<file>.secret` or `users/<user>/…/home/…/<file>.secret`, or a \
-     provider's token, `clusters/<cluster>/providers/<provider>/token.secret`";
+     provider's token, `providers/<provider>/token.secret`";
 
-/// The directory of a cluster's providers, within the cluster's.
+/// The directory of the provider accounts every cluster shares, at the infra directory's root.
 pub(crate) const PROVIDERS: &str = "providers";
 
 /// A provider's sealed token, within the provider's directory.
@@ -43,11 +42,11 @@ pub(crate) fn sealed_stem(name: &str) -> Option<&str> {
 
 /// A secret: the infra-relative path of a sealed file in a `home/` tree below
 /// `hosts/<default|darwin|nixos>`, `modules/<bundle>` or `users/<user>`, or of a provider's
-/// token, `clusters/<cluster>/providers/<provider>/token.secret`.
+/// token, `providers/<provider>/token.secret`.
 ///
 /// `TryFrom<&Path>` and `FromStr` parse the path: plain names joined by `/`, and either a
-/// directory of `hosts/`, `modules/` or `users/` with a `home/` tree below it, or a cluster's
-/// `providers/` directory with a provider's directory and its `token.secret` below it; and a file
+/// directory of `hosts/`, `modules/` or `users/` with a `home/` tree below it, or `providers/`
+/// with a provider's directory and its `token.secret` below it; and a file
 /// named with the `.secret` suffix. The file holds the secret sealed under the root with the path
 /// as associated data. A host reads the first kind; `belmont apply` alone opens the second.
 ///
@@ -89,12 +88,9 @@ impl Secret {
         Ok(())
     }
 
-    /// Returns the token of `provider` in the cluster `cluster`,
-    /// `clusters/<cluster>/providers/<provider>/token.secret`.
-    pub(crate) fn token(cluster: &Name, provider: impl fmt::Display) -> Self {
-        Secret(format!(
-            "{CLUSTERS}/{cluster}/{PROVIDERS}/{provider}/{TOKEN}"
-        ))
+    /// Returns the token of `provider`, `providers/<provider>/token.secret`.
+    pub(crate) fn token(provider: impl fmt::Display) -> Self {
+        Secret(format!("{PROVIDERS}/{provider}/{TOKEN}"))
     }
 
     /// Opens the secret's file within `infra`, the infra directory, under `root`, with its path
@@ -148,11 +144,8 @@ impl TryFrom<&Path> for Secret {
             })
             .collect::<Option<Vec<&str>>>()
             .ok_or_else(refused)?;
-        if let [CLUSTERS, cluster, PROVIDERS, provider, file] = names.as_slice() {
-            let named = [cluster, provider]
-                .iter()
-                .all(|name| name.parse::<Name>().is_ok());
-            return if named && *file == TOKEN {
+        if let [PROVIDERS, provider, file] = names.as_slice() {
+            return if provider.parse::<Name>().is_ok() && *file == TOKEN {
                 Ok(Secret(names.join("/")))
             } else {
                 Err(refused())
@@ -205,7 +198,7 @@ mod tests {
             "hosts/nixos/dev/home/.config/token.secret",
             "modules/shell/zsh/home/.netrc.secret",
             "users/_build/home/key.secret",
-            "clusters/012/providers/google/token.secret",
+            "providers/google/token.secret",
         ] {
             let secret: Secret = source.parse().expect(source);
             assert_eq!(secret.to_string(), source);
@@ -226,12 +219,13 @@ mod tests {
             "users/dyl/home/../home/.netrc.secret",
             "./users/dyl/home/.netrc.secret",
             "clusters/dev/root/token.secret",
-            "clusters/dev/providers/google/012.secret",
-            "clusters/dev/providers/google/token.toml",
-            "clusters/dev/providers/Google/token.secret",
-            "clusters/dev/providers/google/012/token.secret",
-            "clusters/dev/providers/token.secret",
-            "clusters/dev/accounts/google/token.secret",
+            "providers/google/012.secret",
+            "providers/google/token.toml",
+            "providers/Google/token.secret",
+            "providers/google/012/token.secret",
+            "providers/token.secret",
+            "clusters/dev/providers/google/token.secret",
+            "accounts/google/token.secret",
         ] {
             let refusal = source.parse::<Secret>().expect_err(source);
             assert!(

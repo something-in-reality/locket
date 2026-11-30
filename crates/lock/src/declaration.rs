@@ -201,14 +201,14 @@ impl Declaration {
         })
     }
 
-    /// Returns the cluster's provider accounts and each host's instance.
+    /// Returns the provider accounts and each host's instance.
     #[must_use]
     pub fn providers(&self) -> &provision::Declaration {
         &self.providers
     }
 
     /// Opens each provider account's client with its provider's token,
-    /// `clusters/<name>/providers/<provider>/token.secret`, opened under `root`. An account whose
+    /// `providers/<provider>/token.secret`, opened under `root`. An account whose
     /// provider's token is missing, fails to open or fails to read as text is held with why.
     /// Each provider's token is opened once.
     #[must_use]
@@ -224,7 +224,7 @@ impl Declaration {
 
     /// Opens `provider`'s token under `root`, or returns why it fails to open.
     fn token(&self, root: &Seed<Root>, provider: Provider) -> Result<SecretString, String> {
-        let secret = Secret::token(&self.name, provider);
+        let secret = Secret::token(provider);
         let opened = secret.open(root, &self.directory).map_err(|error| {
             std::iter::successors(Some(&error as &dyn std::error::Error), |e| e.source())
                 .map(ToString::to_string)
@@ -324,12 +324,21 @@ impl Manifest {
         Declaration::new(self, lock, root, &imports)
     }
 
-    /// Returns the cluster's provider accounts, read from `clusters/<name>/providers/`: each
-    /// provider's directory holds its sealed token, `token.secret`, which
-    /// [`Declaration::accounts`] opens, and its accounts, each a directory of `default.toml` and
-    /// one `<name>.toml` per thing; and each NixOS host's instance; `id` is the cluster's.
+    /// Returns the provider accounts every cluster of the infra directory shares, read from
+    /// `providers/` at its root: each provider's directory holds its sealed token,
+    /// `token.secret`, which [`Declaration::accounts`] opens, and its accounts, each a directory
+    /// of `default.toml` and one `<name>.toml` per thing; and each NixOS host's instance; `id` is
+    /// the cluster's. A `providers/` directory within the cluster's is refused.
     fn providers(&self, id: Id<identity::Cluster>) -> Result<provision::Declaration> {
-        let dir = Path::new(CLUSTERS).join(self.name.as_str()).join(PROVIDERS);
+        let stray = Path::new(CLUSTERS).join(self.name.as_str()).join(PROVIDERS);
+        if tree::within(&self.directory, &stray).is_some() {
+            return Err(Error::declared(format!(
+                "expected the provider accounts at {PROVIDERS}/, the infra directory's root, \
+                 which every cluster shares, found {}/",
+                stray.display()
+            )));
+        }
+        let dir = Path::new(PROVIDERS);
         let refused = |path: &Path| {
             Error::declared(format!(
                 "expected {}/<provider>/{TOKEN} and <provider>/<account>/{DEFAULT}.toml with \
@@ -339,9 +348,9 @@ impl Manifest {
             ))
         };
         let mut accounts = Vec::new();
-        if let Some(object) = tree::within(&self.directory, &dir) {
+        if let Some(object) = tree::within(&self.directory, dir) {
             let FileSystemObject::Directory(providers) = object else {
-                return Err(refused(&dir));
+                return Err(refused(dir));
             };
             for (provider, object) in providers {
                 let path = dir.join(provider);
