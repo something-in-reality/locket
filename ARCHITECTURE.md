@@ -936,8 +936,11 @@ pub struct Record<T> {
   `replace`, which deletes what a resource replaces and then creates it, and which Google
   overrides to stage an instance's image first; and `sweep`. A create returns the provider's id
   and the fields it assigned, an address's IPv4 address, which the resources that take it
-  resolve. The pass reaches every provider through `provider::DynProvider` and nothing else. The
-  wire is each provider's own client where one fits: GitHub's through `octocrab`, Resend's
+  resolve. The pass reaches every provider through `provider::DynProvider` and nothing else.
+  Each kind states once, in its provider's module, a `kind::Info`: its step, whether it exists
+  on request or with its parent, how it is removed (deleted, deleted before its successor, or
+  archived), the fields only a new object takes, the kinds that may point at it, and what the
+  plan prints of its changes; the pass's order and the plan's rules derive from it. The wire is each provider's own client where one fits: GitHub's through `octocrab`, Resend's
   domains through `resend-rs` beside a `reqwest` read, Google's through its official crates,
   `google-cloud-compute-v1`, `google-cloud-storage` and `google-cloud-auth`, and Cloudflare's,
   which has no Rust client, over `reqwest`. Every client runs on rustls with ring. Removing a
