@@ -59,8 +59,7 @@ pub(crate) trait DynProvider: fmt::Debug {
     ) -> LocalBoxFuture<'a, Call<()>>;
 
     /// [`Provider::delete`].
-    fn delete<'a>(&'a self, kind: &'a resource::Kind, id: &'a str)
-    -> LocalBoxFuture<'a, Call<()>>;
+    fn delete<'a>(&'a self, kind: &'a resource::Kind, id: &'a str) -> LocalBoxFuture<'a, Call<()>>;
 }
 
 /// Returns `kind` as `P`'s. An account's client is keyed by the provider of the kinds it holds,
@@ -97,11 +96,7 @@ impl<P: Provider> DynProvider for P {
         Box::pin(Provider::update(self, own::<P>(kind), held, fields))
     }
 
-    fn delete<'a>(
-        &'a self,
-        kind: &'a resource::Kind,
-        id: &'a str,
-    ) -> LocalBoxFuture<'a, Call<()>> {
+    fn delete<'a>(&'a self, kind: &'a resource::Kind, id: &'a str) -> LocalBoxFuture<'a, Call<()>> {
         Box::pin(Provider::delete(self, own::<P>(kind), id))
     }
 }

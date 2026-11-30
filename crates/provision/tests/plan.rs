@@ -23,7 +23,9 @@ fn lines(plan: &Plan) -> Vec<String> {
 
 /// Returns each question `plan` asks.
 fn questions(plan: &Plan) -> Vec<String> {
-    plan.questions().map(|question| question.to_string()).collect()
+    plan.questions()
+        .map(|question| question.to_string())
+        .collect()
 }
 
 /// Returns the declaration of the Workspace domain `012.dev` with `files`.
@@ -91,18 +93,15 @@ fn a_workspace_user_is_compared_and_deleted_only_when_asked_by_name() {
         panic!("one question");
     };
     assert_eq!(question.to_string(), format!("delete {}", user("other")));
-    assert!(question.detail().contains("mailbox"), "{}", question.detail());
+    assert!(
+        question.detail().contains("mailbox"),
+        "{}",
+        question.detail()
+    );
 
     let renamed = workspace(&[("someone", "[user]\ngivenName = \"Someone\"")]);
     let plan = Plan::new(renamed.resources(), &held);
-    assert_eq!(
-        plan.entries()[0].change,
-        Change::Update(vec![provision::Difference {
-            field: String::from("givenName"),
-            held: json!("Some"),
-            declared: json!("Someone"),
-        }])
-    );
+    assert!(matches!(plan.entries()[0].change, Change::Update(_)));
     assert_eq!(
         lines(&plan)[0],
         format!("{} changes givenName: Some -> Someone", user("someone"))

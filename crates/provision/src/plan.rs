@@ -38,8 +38,7 @@ pub struct Listed {
 
 /// What each provider's accounts hold, by provider: why its token failed, or by account every
 /// resource of the kinds belmont lists, or why the account could not be read.
-pub type Held =
-    BTreeMap<Provider, Result<BTreeMap<String, Result<Vec<Listed>, Failure>>, Failure>>;
+pub type Held = BTreeMap<Provider, Result<BTreeMap<String, Result<Vec<Listed>, Failure>>, Failure>>;
 
 /// Returns `value` as a line shows it: a string as itself, any other value as JSON.
 pub(crate) fn text(value: &Json) -> String {
@@ -63,11 +62,11 @@ pub(crate) fn shown<'a>(fields: impl IntoIterator<Item = (&'a String, &'a Json)>
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Difference {
     /// The field.
-    pub field: String,
+    pub(crate) field: String,
     /// What the account holds; null when it holds none.
-    pub held: Json,
+    pub(crate) held: Json,
     /// What the declaration states.
-    pub declared: Json,
+    pub(crate) declared: Json,
 }
 
 impl fmt::Display for Difference {
@@ -161,7 +160,10 @@ impl Entry {
     /// it when it is undeclared and not already archived.
     pub(crate) fn question(&self) -> Option<Question<'_>> {
         let archived = || {
-            let held = self.held.as_ref().and_then(|held| held.fields.get(ARCHIVED));
+            let held = self
+                .held
+                .as_ref()
+                .and_then(|held| held.fields.get(ARCHIVED));
             self.resource.kind.archives() && held == Some(&Json::Bool(true))
         };
         match &self.change {
@@ -282,16 +284,17 @@ impl Plan {
             })
             .collect();
         for ((provider, account), listed) in &read {
-            let undeclared = listed
-                .iter()
-                .filter(|listed| listed.kind.creates())
-                .filter(|listed| {
-                    !declared.keys().any(|resource| {
-                        resource.kind.provider() == *provider
-                            && resource.account == *account
-                            && resource.kind.names(&listed.kind)
-                    })
-                });
+            let undeclared =
+                listed
+                    .iter()
+                    .filter(|listed| listed.kind.creates())
+                    .filter(|listed| {
+                        !declared.keys().any(|resource| {
+                            resource.kind.provider() == *provider
+                                && resource.account == *account
+                                && resource.kind.names(&listed.kind)
+                        })
+                    });
             entries.extend(undeclared.map(|listed| Entry {
                 resource: Resource {
                     account: (*account).to_owned(),

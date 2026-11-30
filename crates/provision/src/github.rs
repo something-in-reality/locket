@@ -83,9 +83,7 @@ const REPOSITORY_FIELDS: [&str; 6] = [
 ];
 
 /// A GitHub resource, with the names its owner tells it from its siblings by.
-#[derive(
-    Debug, Clone, PartialEq, Eq, PartialOrd, Ord, strum::IntoStaticStr,
-)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, strum::IntoStaticStr)]
 #[strum(serialize_all = "snake_case")]
 pub enum Kind {
     /// The organization's settings.
@@ -1143,7 +1141,9 @@ mod tests {
             .await;
         let github = client(&account("someone", "", &[]), &server);
         let id = github
-            .update(&repository("notes"), &at("5"),
+            .update(
+                &repository("notes"),
+                &at("5"),
                 &given(json!({ "has_wiki": true })),
             )
             .await;
@@ -1162,11 +1162,7 @@ mod tests {
         let outcome = |name: &'static str| {
             let github = github.clone();
             let fields = fields.clone();
-            async move {
-                github
-                    .update(&repository(name), &at("1"), &fields)
-                    .await
-            }
+            async move { github.update(&repository(name), &at("1"), &fields).await }
         };
         assert_eq!(
             outcome("a").await,
@@ -1201,9 +1197,7 @@ mod tests {
             "has_wiki": false,
             "visibility": "internal",
         }));
-        let id = github
-            .create(&repository("x"), &fields)
-            .await;
+        let id = github.create(&repository("x"), &fields).await;
         assert_eq!(id, Ok(()));
         assert_eq!(
             calls(&server).await,
@@ -1238,9 +1232,7 @@ mod tests {
         .await;
         serve_rest(&server, ok(created(31, "notes"))).await;
         let github = client(&account("someone", "", &[]), &server);
-        let id = github
-            .create(&repository("notes"), &Fields::new())
-            .await;
+        let id = github.create(&repository("notes"), &Fields::new()).await;
         assert_eq!(id, Ok(()));
         assert_eq!(
             calls(&server).await,
@@ -1267,9 +1259,7 @@ mod tests {
         .await;
         let github = client(&account("o", "", &[]), &server);
         let fields = given(json!({ "visibility": "private" }));
-        let id = github
-            .update(&repository("r"), &at("1"), &fields)
-            .await;
+        let id = github.update(&repository("r"), &at("1"), &fields).await;
         assert_eq!(id, Ok(()));
         assert_eq!(
             calls(&server).await,
@@ -1296,9 +1286,7 @@ mod tests {
         serve_rest(&server, ok(json!({ "id": 1, "archived": false }))).await;
         let github = client(&account("o", "", &[]), &server);
         let fields = given(json!({ "visibility": "public" }));
-        let id = github
-            .update(&repository("r"), &at("1"), &fields)
-            .await;
+        let id = github.update(&repository("r"), &at("1"), &fields).await;
         assert_eq!(id, Ok(()));
         let patches = calls(&server)
             .await
@@ -1322,9 +1310,7 @@ mod tests {
         serve_rest(&server, ok(json!({ "archived": false }))).await;
         let github = client(&account("o", "", &[]), &server);
         let fields = given(json!({ "visibility": "public" }));
-        let outcome = github
-            .update(&repository("r"), &at("1"), &fields)
-            .await;
+        let outcome = github.update(&repository("r"), &at("1"), &fields).await;
         assert_eq!(
             outcome,
             Err(Failure::Refused(String::from("422: Validation Failed")))
@@ -1347,9 +1333,7 @@ mod tests {
         serve_rest(&archived, ok(json!({ "id": 1 }))).await;
         let github = client(&account("o", "", &[]), &archived);
         let fields = given(json!({ "description": "d" }));
-        let id = github
-            .update(&repository("r"), &at("1"), &fields)
-            .await;
+        let id = github.update(&repository("r"), &at("1"), &fields).await;
         assert_eq!(id, Ok(()));
         assert_eq!(
             calls(&archived).await,
@@ -1418,9 +1402,7 @@ mod tests {
         let server = MockServer::start().await;
         let github = client(&account("o", "", &[]), &server);
         for kind in [repository("r"), Kind::Organization] {
-            let outcome = github
-                .delete(&kind, "1")
-                .await;
+            let outcome = github.delete(&kind, "1").await;
             assert!(matches!(outcome, Err(Failure::Refused(_))), "{outcome:?}");
         }
         assert!(calls(&server).await.is_empty());
@@ -1471,12 +1453,7 @@ mod tests {
             title: "deploy".into(),
         };
         let fields = given(json!({ "key": "ssh-ed25519 AAAA me@host", "read_only": true }));
-        assert_eq!(
-            github
-                .create(&key("open"), &fields)
-                .await,
-            Ok(())
-        );
+        assert_eq!(github.create(&key("open"), &fields).await, Ok(()));
         assert_eq!(
             calls(&server).await,
             [(
@@ -1485,17 +1462,10 @@ mod tests {
             )]
         );
         assert!(matches!(
-            github
-                .update(&key("open"), &at("42"), &fields)
-                .await,
+            github.update(&key("open"), &at("42"), &fields).await,
             Err(Failure::Refused(_))
         ));
-        assert_eq!(
-            github
-                .delete(&key("archived"), "41")
-                .await,
-            Ok(())
-        );
+        assert_eq!(github.delete(&key("archived"), "41").await, Ok(()));
         assert_eq!(
             calls(&server).await[1..],
             [
@@ -1608,9 +1578,7 @@ mod tests {
             "has_repository_projects": false,
             "members_can_create_internal_repositories": true,
         }));
-        let id = github
-            .update(&organization, &at("7"), &fields)
-            .await;
+        let id = github.update(&organization, &at("7"), &fields).await;
         assert_eq!(id, Ok(()));
         assert_eq!(
             calls(&server).await,
@@ -1656,15 +1624,11 @@ mod tests {
         );
 
         assert!(matches!(
-            github
-                .create(&organization, &Fields::new())
-                .await,
+            github.create(&organization, &Fields::new()).await,
             Err(Failure::Refused(_))
         ));
         assert!(matches!(
-            github
-                .delete(&organization, "7")
-                .await,
+            github.delete(&organization, "7").await,
             Err(Failure::Refused(_))
         ));
     }
@@ -1748,13 +1712,9 @@ mod tests {
         let github = client(&account("012-dev", "", &[]), &server);
         let fields = given(json!({ "role": "admin" }));
         for outcome in [
+            github.create(&membership("someone"), &fields).await,
             github
-                .create(&membership("someone"), &fields)
-                .await,
-            github
-                .update(&membership("someone"), &at("012-dev/someone"),
-                    &fields,
-                )
+                .update(&membership("someone"), &at("012-dev/someone"), &fields)
                 .await,
         ] {
             assert_eq!(outcome, Ok(()));
@@ -1773,15 +1733,11 @@ mod tests {
             Ok(())
         );
         assert_eq!(
-            github
-                .delete(&membership("gone"), "012-dev/gone")
-                .await,
+            github.delete(&membership("gone"), "012-dev/gone").await,
             Ok(())
         );
         assert!(matches!(
-            github
-                .delete(&membership("owner"), "012-dev/owner")
-                .await,
+            github.delete(&membership("owner"), "012-dev/owner").await,
             Err(Failure::Refused(_))
         ));
     }

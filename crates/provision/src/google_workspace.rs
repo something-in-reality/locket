@@ -120,9 +120,7 @@ const MEMBERS: &str = "members";
 const GROUP_SETTINGS: &str = "settings";
 
 /// A Google Workspace resource of the account's domain, by the local part of its address.
-#[derive(
-    Debug, Clone, PartialEq, Eq, PartialOrd, Ord, strum::IntoStaticStr,
-)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, strum::IntoStaticStr)]
 #[strum(serialize_all = "snake_case")]
 pub enum Kind {
     /// A user, with its aliases.

@@ -45,9 +45,7 @@ const STATUS: &str = "status";
 const VERIFIED: &str = "verified";
 
 /// A Resend resource of the account's domain.
-#[derive(
-    Debug, Clone, PartialEq, Eq, PartialOrd, Ord, strum::IntoStaticStr,
-)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, strum::IntoStaticStr)]
 #[strum(serialize_all = "snake_case")]
 pub enum Kind {
     /// The sending domain the account is.
@@ -279,9 +277,13 @@ impl Provider for Client {
                 "Resend changes no field of a domain but its verification",
             )));
         }
-        retried(|| self.sdk.domains.verify(&held.id, VerifyDomainOptions::new()))
-            .await
-            .map(drop)
+        retried(|| {
+            self.sdk
+                .domains
+                .verify(&held.id, VerifyDomainOptions::new())
+        })
+        .await
+        .map(drop)
     }
 
     /// Deletes the domain held as `id`.
@@ -408,12 +410,7 @@ mod tests {
             .mount(&server)
             .await;
         let fields = Fields::from([(String::from("region"), json!("ap-northeast-1"))]);
-        assert_eq!(
-            client(&server)
-                .create(&Kind::Domain, &fields)
-                .await,
-            Ok(())
-        );
+        assert_eq!(client(&server).create(&Kind::Domain, &fields).await, Ok(()));
     }
 
     // A verification Resend declines leaves the create done: the plan then holds an update.
@@ -434,12 +431,7 @@ mod tests {
             .mount(&server)
             .await;
         let fields = Fields::from([(String::from("region"), json!("ap-northeast-1"))]);
-        assert_eq!(
-            client(&server)
-                .create(&Kind::Domain, &fields)
-                .await,
-            Ok(())
-        );
+        assert_eq!(client(&server).create(&Kind::Domain, &fields).await, Ok(()));
     }
 
     // A rate-limited verification is repeated after the wait Resend names.
@@ -522,32 +514,21 @@ mod tests {
             .await;
         let client = client(&server);
         let kind = Kind::Domain;
+        assert_eq!(client.delete(&kind, "d-1").await, Ok(()));
         assert_eq!(
-            client
-                .delete(&kind, "d-1")
-                .await,
-            Ok(())
-        );
-        assert_eq!(
-            client
-                .delete(&kind, "d-2")
-                .await,
+            client.delete(&kind, "d-2").await,
             Err(Failure::Unknown(String::from("500: down")))
         );
         let fields = Fields::from([(String::from("region"), json!("us-east-1"))]);
         assert_eq!(
-            client
-                .create(&kind, &fields)
-                .await,
+            client.create(&kind, &fields).await,
             Err(Failure::Refused(String::from(
                 "403: The 012.dev domain has been registered already."
             )))
         );
         let mars = Fields::from([(String::from("region"), json!("mars-1"))]);
         assert!(matches!(
-            client
-                .create(&kind, &mars)
-                .await,
+            client.create(&kind, &mars).await,
             Err(Failure::Refused(_))
         ));
     }

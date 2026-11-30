@@ -468,7 +468,10 @@ async fn owners_are_brought_to_their_declaration() {
             "github/someone/repository/other undeclared",
         ]
     );
-    let questions: Vec<String> = plan.questions().map(|question| question.to_string()).collect();
+    let questions: Vec<String> = plan
+        .questions()
+        .map(|question| question.to_string())
+        .collect();
     assert_eq!(
         questions,
         [
@@ -476,7 +479,12 @@ async fn owners_are_brought_to_their_declaration() {
             "archive github/someone/repository/other",
         ]
     );
-    let agreed = BTreeSet::from([plan.questions().next().expect("a question").resource().clone()]);
+    let agreed = BTreeSet::from([plan
+        .questions()
+        .next()
+        .expect("a question")
+        .resource()
+        .clone()]);
     let mut lines = Vec::new();
     accounts
         .pass(&plan, &agreed, |resource, word, _| {
@@ -578,11 +586,7 @@ async fn an_undeclared_repository_is_archived_when_agreed_and_never_deleted() {
         kind: Kind::Github(github::Kind::Repository { name: "old".into() }),
     };
     for (agree, archives, lines) in [
-        (
-            true,
-            1,
-            &["github/012-dev/repository/old archived 23"][..],
-        ),
+        (true, 1, &["github/012-dev/repository/old archived 23"][..]),
         (false, 0, &[][..]),
     ] {
         let server = MockServer::start().await;
@@ -774,8 +778,10 @@ async fn a_domain_in_another_region_is_replaced_only_when_agreed() {
     );
     assert_eq!(
         lines,
-        ["resend/012.dev/domain failed refused: its replacement deletes it; agree at a terminal \
-          or with --delete 'resend/012.dev/domain'"]
+        [
+            "resend/012.dev/domain failed refused: its replacement deletes it; agree at a terminal \
+          or with --delete 'resend/012.dev/domain'"
+        ]
     );
 }
 
@@ -788,7 +794,10 @@ fn one_object_declared_twice_is_refused() {
     let short = "[[records]]\ntype = \"AAAA\"\nname = \"v6.012.dev\"\ncontent = \"2001:db8::1\"";
     let long = "[[records]]\ntype = \"AAAA\"\nname = \"v6.012.dev\"\ncontent = \
                 \"2001:0db8:0000:0000:0000:0000:0000:0001\"";
-    for files in [[("mail", record), ("web", record)], [("long", long), ("short", short)]] {
+    for files in [
+        [("mail", record), ("web", record)],
+        [("long", long), ("short", short)],
+    ] {
         let refused = Declaration::new([Source {
             provider: "cloudflare",
             account: "012.dev",
@@ -831,7 +840,10 @@ async fn every_account_of_a_provider_opens_with_its_providers_token() {
             kind: Kind::Github(github::Kind::Organization),
         };
         let client = opened.client(&resource).expect("a client");
-        assert!(format!("{client:?}").starts_with("github::Client"), "{account}");
+        assert!(
+            format!("{client:?}").starts_with("github::Client"),
+            "{account}"
+        );
     }
 }
 
@@ -854,8 +866,17 @@ fn only_a_kind_created_on_request_is_undeclared() {
         ]),
     )]);
     let held = Held::from([(Provider::Github, Ok(accounts))]);
-    let plan = Plan::new(declaration(&[("github", "012-dev", "", &[])]).resources(), &held);
-    assert_eq!(words(&plan), ["github/012-dev/membership/someone undeclared"]);
-    let questions: Vec<String> = plan.questions().map(|question| question.to_string()).collect();
+    let plan = Plan::new(
+        declaration(&[("github", "012-dev", "", &[])]).resources(),
+        &held,
+    );
+    assert_eq!(
+        words(&plan),
+        ["github/012-dev/membership/someone undeclared"]
+    );
+    let questions: Vec<String> = plan
+        .questions()
+        .map(|question| question.to_string())
+        .collect();
     assert_eq!(questions, ["delete github/012-dev/membership/someone"]);
 }

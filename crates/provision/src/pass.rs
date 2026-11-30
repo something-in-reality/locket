@@ -47,8 +47,11 @@ impl Declaration {
         &self,
         mut token: impl FnMut(Provider) -> Result<SecretString, E>,
     ) -> Accounts {
-        let providers: BTreeSet<Provider> =
-            self.accounts.keys().map(|(provider, _)| *provider).collect();
+        let providers: BTreeSet<Provider> = self
+            .accounts
+            .keys()
+            .map(|(provider, _)| *provider)
+            .collect();
         let clients = providers
             .into_iter()
             .map(|provider| {

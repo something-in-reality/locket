@@ -42,8 +42,8 @@ use backon::{ExponentialBuilder, Retryable as _};
 use reqwest::header::{AUTHORIZATION, HeaderMap, RETRY_AFTER};
 use reqwest::{Method, StatusCode};
 use secrecy::{ExposeSecret as _, SecretString};
-use serde::de::DeserializeOwned;
 use serde::Deserialize;
+use serde::de::DeserializeOwned;
 use serde_json::{Value as Json, json};
 
 use crate::http::{self, Call, Failure};
@@ -76,9 +76,7 @@ const RETRY: ExponentialBuilder = ExponentialBuilder::new()
 const RETRY_AFTER_CEILING: Duration = Duration::from_secs(60);
 
 /// A Cloudflare resource, with the name the zone tells it from its siblings by.
-#[derive(
-    Debug, Clone, PartialEq, Eq, PartialOrd, Ord, strum::IntoStaticStr,
-)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, strum::IntoStaticStr)]
 #[strum(serialize_all = "snake_case")]
 pub enum Kind {
     /// A DNS record of the zone, by its type, name and content.
@@ -900,8 +898,8 @@ mod tests {
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
     use super::{
-        CONTENT, Call, Client, Failure, Fields, Group, Kind, Listed, Provider as _,
-        ResourceKind, ResultInfo, Zone, agrees, text,
+        CONTENT, Call, Client, Failure, Fields, Group, Kind, Listed, Provider as _, ResourceKind,
+        ResultInfo, Zone, agrees, text,
     };
 
     const TOKEN: &str = "cloudflare-test-token";
@@ -1229,10 +1227,7 @@ mod tests {
             .await
             .expect("created");
         let refused = client
-            .create(
-                &record,
-                &fields(json!({ "proxied": true, "ttl": 300 })),
-            )
+            .create(&record, &fields(json!({ "proxied": true, "ttl": 300 })))
             .await;
         assert!(matches!(refused, Err(Failure::Refused(message)) if message.contains("ttl")));
         let received = server.received_requests().await.expect("requests");
@@ -1362,10 +1357,7 @@ mod tests {
             .mount(&server)
             .await;
         client(&server)
-            .delete(
-                &kind("A", "old.012.dev", Some("192.0.2.9")),
-                "r4",
-            )
+            .delete(&kind("A", "old.012.dev", Some("192.0.2.9")), "r4")
             .await
             .expect("deleted");
     }
