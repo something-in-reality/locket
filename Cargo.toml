@@ -134,3 +134,15 @@ zeroize = { version = "1", features = ["serde"] }
 futures-util = "0.3"
 tokio-util = { version = "0.7", features = ["io", "io-util"] }
 bytes = "1"
+
+# The crates that hash a closure's bytes as `apply` adds it: sha2 checks each NAR the nix daemon
+# sends against its path's hash, and iroh-blobs hashes each blob it stores with blake3 over
+# bao-tree's outboard. Unoptimised, they hash at a few MB/s.
+[profile.dev.package.sha2]
+opt-level = 3
+
+[profile.dev.package.blake3]
+opt-level = 3
+
+[profile.dev.package.bao-tree]
+opt-level = 3
