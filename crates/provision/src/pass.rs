@@ -12,7 +12,6 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::time::Duration;
 
 use futures_util::future::join_all;
@@ -213,16 +212,12 @@ impl Declaration {
                     let bearer = || SecretString::from(text.trim().to_owned());
                     Ok(match &account.file {
                         File::Google(file) => {
-                            let key =
-                                gcp_auth::CustomServiceAccount::from_json(text).map_err(|_| {
-                                    Error::Token {
-                                        path: path.clone(),
-                                        message: String::from(
-                                            "expected a service account's key as JSON",
-                                        ),
-                                    }
-                                })?;
-                            Client::Google(google::Client::new(file, Arc::new(key), mark))
+                            Client::Google(google::Client::new(file, text, mark).map_err(
+                                |message| Error::Token {
+                                    path: path.clone(),
+                                    message,
+                                },
+                            )?)
                         }
                         File::Cloudflare(file) => {
                             Client::Cloudflare(cloudflare::Client::new(file, bearer(), mark))
@@ -730,26 +725,23 @@ impl Pass<'_> {
         let updated = match (client, &resource.kind) {
             (Client::Google(client), Kind::Google(google::Kind::Instance { name })) => {
                 let zone = held_field(entry, "zone");
-                let machine_type = entry
+                let Some(instance) = entry
                     .declared
                     .as_ref()
                     .and_then(|declared| declared.host.as_ref())
                     .and_then(|host| self.declaration.google(host))
-                    .map(|instance| instance.machine_type.clone())
-                    .or_else(|| {
-                        differences
-                            .iter()
-                            .find(|difference| difference.field == "machine-type")
-                            .map(|difference| difference.declared.to_string())
-                    })
-                    .unwrap_or_default();
+                else {
+                    return Ok(Err(String::from(
+                        "an instance is updated only as a host declares it",
+                    )));
+                };
                 call(
                     resource,
                     Action::Update,
                     append,
                     async |request_id: String| {
                         client
-                            .set_machine_type(&zone, name, &machine_type, &request_id)
+                            .update_instance(&zone, name, instance, &request_id)
                             .await
                     },
                 )
