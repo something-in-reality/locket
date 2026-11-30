@@ -103,7 +103,7 @@ impl Declaration {
             .nixos()
             .map(|name| (name.clone(), cluster.child(name).id()))
             .collect();
-        // The topics the declaration's features own, each with the hosts that write it.
+        // The declaration states no topic beyond the hosts' own records, and so no host writes one.
         let topics = BTreeMap::<Topic, BTreeSet<Name>>::new();
         let cluster = &document.cluster;
         Ok(Declaration {
