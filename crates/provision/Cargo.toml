@@ -40,6 +40,8 @@ octocrab = { version = "0.54.9", default-features = false, features = [
   "timeout",
 ] }
 http = "1"
+# Resend's SDK over belmont's own `reqwest` client: rustls on ring, not its default native TLS.
+resend-rs = { version = "0.38", default-features = false }
 # Google's token exchange: a service account key for an hour's access token.
 gcp_auth = "0.12.7"
 # A token in memory, redacted from `Debug`.
