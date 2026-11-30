@@ -30,7 +30,7 @@ nix::Tree::store_path
 # through.
 protocol::process::AbsolutePath::as_str
 protocol::Declaration::build
-protocol::Statuses::failure
+protocol::Folds::failure
 protocol::Roles::new
 protocol::admission::SIGNED
 

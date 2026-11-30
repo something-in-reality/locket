@@ -709,9 +709,9 @@ impl Report {
     }
 
     /// Reads each host's progress from the folds and `declaration`, the newest `Declaration`,
-    /// and returns each host whose progress changed, with its line's detail. A host's `Deploy`
-    /// counts once the declaration fold holds the report's declaration. A failed build's detail
-    /// holds the build's log from `diagnostics`.
+    /// and returns each host whose progress changed, with its line's detail. Progress is read
+    /// once the declaration fold holds the report's declaration. A failed build's detail holds
+    /// the build's log from `diagnostics`.
     fn update(
         &mut self,
         declaration: Option<&Record<Declaration>>,
@@ -719,14 +719,20 @@ impl Report {
         statuses: &Statuses,
         diagnostics: &Diagnostics,
     ) -> Vec<(Name, Progress, String)> {
-        let declaration = declaration.filter(|newest| newest.offset == self.declaration);
+        let Some(declaration) = declaration.filter(|newest| newest.offset == self.declaration)
+        else {
+            return Vec::new();
+        };
+        let folds = protocol::Folds::new(declaration, deploys, statuses);
         let mut changed = Vec::new();
         for (host, (id, system, printed)) in &mut self.hosts {
             if printed.is_final() {
                 continue;
             }
-            let deploy = declaration.and_then(|declaration| deploys.get(declaration, *id));
-            let progress = statuses.progress(*id, system, self.declaration, deploy);
+            let Some(progress) = folds.progress(*id) else {
+                continue;
+            };
+            let deploy = folds.deploy(*id);
             if progress != *printed {
                 let detail = match (&progress, deploy) {
                     (Progress::Failed(failure @ Failure::Build(_)), Some(deploy)) => {
