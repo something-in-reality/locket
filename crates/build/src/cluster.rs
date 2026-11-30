@@ -121,17 +121,22 @@ impl<'a> Cluster<'a> {
         }
     }
 
+    /// Returns the reference to the cluster's flake in infra's tree, whose inputs are the ones
+    /// every evaluation reads.
+    #[must_use]
+    pub fn flake(&self) -> FlakeRef {
+        FlakeRef::from(&self.infra).dir(&format!("{CLUSTERS}/{}", self.declaration.name()))
+    }
+
     /// Evaluates `attribute` of the system `configuration` composes.
     async fn compose<T: Output>(
         &self,
         configuration: &impl Display,
         attribute: &str,
     ) -> Result<Derivation<T>> {
-        let infra = FlakeRef::from(&self.infra);
-        let cluster = infra.dir(&format!("{CLUSTERS}/{}", self.declaration.name()));
         let expression = Expression::new(COMPOSE)
-            .argstr("infra", infra)
-            .argstr("cluster", cluster)
+            .argstr("infra", FlakeRef::from(&self.infra))
+            .argstr("cluster", self.flake())
             .arg_from_stdin("host", configuration.to_string());
         Ok(expression.evaluate(attribute).await?)
     }

@@ -48,5 +48,6 @@ pub use error::{Error, Result};
 pub use host::{Class, Guest, Host};
 pub use input::{InputName, Update};
 pub use manifest::{CLUSTERS, Manifest};
+pub use resolution::LOCK;
 pub use secret::Secret;
 pub use tree::directory;

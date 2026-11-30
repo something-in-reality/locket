@@ -12,8 +12,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::{Error, Result};
 
-/// The file a cluster's pinned identity is written to.
-pub(crate) const LOCK: &str = "cluster.lock";
+/// The file a cluster's pinned identity is written to, beside its `cluster.toml`.
+pub const LOCK: &str = "cluster.lock";
 
 /// The version of `cluster.lock` this crate writes and reads.
 const VERSION: u32 = 1;
