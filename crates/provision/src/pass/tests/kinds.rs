@@ -3,6 +3,7 @@
 //! kind holds the id, and brought to its declaration.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::io;
 
 use secrecy::SecretString;
 use serde_json::json;
@@ -566,7 +567,7 @@ async fn a_user_other_than_the_tokens_fails_the_read() {
     )];
     assert!(
         read.as_ref()
-            .is_err_and(|message| message.contains("the token is `someone`'s")),
+            .is_err_and(|failure| failure.message().contains("the token is `someone`'s")),
         "{read:?}"
     );
 }
@@ -963,8 +964,8 @@ fn one_object_declared_twice_is_refused() {
     );
 }
 
-// Every account of a provider opens with the provider's one token: opened, each account holds a
-// client; failed, each holds why.
+// Every account of a provider opens with the provider's one token, asked for once: opened, each
+// account holds a client; failed, each holds why.
 #[tokio::test(flavor = "multi_thread")]
 async fn every_account_of_a_provider_opens_with_its_providers_token() {
     use secrecy::SecretString;
@@ -972,17 +973,18 @@ async fn every_account_of_a_provider_opens_with_its_providers_token() {
     use crate::record::Provider;
 
     let declaration = declaration(&OWNERS);
-    let missing = declaration.open(|provider| Err(format!("no {provider} token")));
+    let missing =
+        declaration.open(|provider| Err(io::Error::other(format!("no {provider} token"))));
     let mut asked = Vec::new();
     let opened = declaration.open(|provider| {
         asked.push(provider);
-        Ok(SecretString::from(TOKEN))
+        Ok::<_, io::Error>(SecretString::from(TOKEN))
     });
-    assert_eq!(asked, [Provider::Github, Provider::Github]);
+    assert_eq!(asked, [Provider::Github]);
     for account in ["012-dev", "someone"] {
         let key = (Provider::Github, String::from(account));
         assert!(
-            matches!(missing.clients.get(&key), Some(Err(why)) if why == "no github token"),
+            matches!(missing.clients.get(&key), Some(Err(why)) if why.message() == "no github token"),
             "{account}"
         );
         assert!(

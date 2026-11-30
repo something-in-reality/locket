@@ -13,9 +13,9 @@
 
 use std::collections::BTreeSet;
 use std::ffi::OsStr;
-use std::fs::{DirBuilder, Permissions};
+use std::fs::DirBuilder;
 use std::io::{self, Write as _};
-use std::os::unix::fs::{DirBuilderExt as _, PermissionsExt as _};
+use std::os::unix::fs::DirBuilderExt as _;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 
@@ -248,8 +248,8 @@ fn written(manifest: &Path) -> Result<BTreeSet<PathBuf>> {
     }
 }
 
-/// Writes `contents` to `path` with mode 0600, through a temporary file beside it that replaces
-/// whatever `path` held.
+/// Writes `contents` to `path` with mode 0600, whole, in its directory, which is created when
+/// absent.
 fn write(path: &Path, contents: &[u8]) -> Result<()> {
     let parent = path
         .parent()
@@ -258,12 +258,7 @@ fn write(path: &Path, contents: &[u8]) -> Result<()> {
         .recursive(true)
         .mode(DIRECTORY)
         .create(parent)?;
-    let mut file = tempfile::NamedTempFile::new_in(parent)?;
-    file.as_file()
-        .set_permissions(Permissions::from_mode(SECRET))?;
-    file.write_all(contents)?;
-    file.as_file().sync_all()?;
-    file.persist(path)?;
+    identity::file::write(path, SECRET, |file| file.write_all(contents))?;
     Ok(())
 }
 
@@ -301,6 +296,8 @@ async fn sudo<'a>(program: &OsStr, args: impl IntoIterator<Item = &'a OsStr>) ->
 
 #[cfg(test)]
 mod tests {
+    use std::os::unix::fs::PermissionsExt as _;
+
     use super::*;
 
     // A machine is the host whose name is the first label of its host name, in any case.

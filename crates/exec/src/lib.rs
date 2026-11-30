@@ -37,18 +37,10 @@ fn program(name: &str) -> PathBuf {
     Path::new(OPENSSH).join("bin").join(name)
 }
 
-/// Writes `contents` to `path` with `mode`: to a temporary file beside it, then renamed over it, so
-/// a reader sees the old file or the new one.
+/// Writes `contents` to `path` with `mode`, whole: [`identity::file::write`].
 fn write(path: &Path, contents: &[u8], mode: u32) -> Result<()> {
     use std::io::Write as _;
-    use std::os::unix::fs::PermissionsExt as _;
 
-    let directory = path.parent().unwrap_or(Path::new("."));
-    let mut file = tempfile::NamedTempFile::new_in(directory)?;
-    file.as_file()
-        .set_permissions(std::fs::Permissions::from_mode(mode))?;
-    file.write_all(contents)?;
-    file.as_file().sync_all()?;
-    file.persist(path).map_err(|error| error.error)?;
+    identity::file::write(path, mode, |file| file.write_all(contents))?;
     Ok(())
 }

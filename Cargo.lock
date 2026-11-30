@@ -2574,6 +2574,7 @@ dependencies = [
  "postcard",
  "proptest",
  "serde",
+ "serde_with",
  "tempfile",
  "thiserror 2.0.21",
  "trybuild",

@@ -8,7 +8,7 @@
 
 use std::fs::Permissions;
 use std::io::Write as _;
-use std::os::unix::fs::{PermissionsExt as _, chown};
+use std::os::unix::fs::{PermissionsExt as _, chown, fchown};
 use std::path::Path;
 
 use anyhow::{Context as _, Result};
@@ -56,15 +56,11 @@ pub(crate) fn open(files: &[File], seed: &Seed<Host>, link: &Path) -> Result<()>
         fs_err::create_dir_all(parent)?;
         chown(&owned, Some(uid), Some(gid))?;
         fs_err::set_permissions(&owned, Permissions::from_mode(OWNER))?;
-        let mut opened = tempfile::NamedTempFile::new_in(parent)?;
-        opened.write_all(&plaintext)?;
-        opened
-            .as_file()
-            .set_permissions(Permissions::from_mode(MODE))?;
-        chown(opened.path(), Some(uid), Some(gid))?;
-        opened
-            .persist(&path)
-            .with_context(|| format!("writing {}", path.display()))?;
+        identity::file::write(&path, MODE, |opened| {
+            opened.write_all(&plaintext)?;
+            fchown(&*opened, Some(uid), Some(gid))
+        })
+        .with_context(|| format!("writing {}", path.display()))?;
     }
     let swapped = generations.join(".link");
     if swapped.exists() {

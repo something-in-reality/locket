@@ -404,22 +404,15 @@ impl Shared {
     /// connection once the host admits this endpoint.
     async fn present(&self, endpoint: &Endpoint, host: EndpointId) -> Option<Connection> {
         let presented = async {
-            let connection = endpoint
-                .connect(host, ALPN)
-                .await
-                .map_err(|e| e.to_string())?;
-            let (mut send, mut recv) = connection.open_bi().await.map_err(|e| e.to_string())?;
-            send.write_all(&self.signature.to_bytes())
-                .await
-                .map_err(|e| e.to_string())?;
-            send.finish().map_err(|e| e.to_string())?;
-            let answer = recv.read_to_end(1).await.map_err(|e| e.to_string())?;
+            let connection = endpoint.connect(host, ALPN).await?;
+            let (mut send, mut recv) = connection.open_bi().await?;
+            send.write_all(&self.signature.to_bytes()).await?;
+            send.finish()?;
+            let answer = recv.read_to_end(1).await?;
             if answer == [ADMITTED] {
-                Ok(connection)
+                Ok::<_, Box<dyn std::error::Error + Send + Sync>>(connection)
             } else {
-                Err(format!(
-                    "expected the host to admit this endpoint, found {answer:?}"
-                ))
+                Err(format!("expected the host to admit this endpoint, found {answer:?}").into())
             }
         };
         presented

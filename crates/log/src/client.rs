@@ -14,7 +14,7 @@
 
 use std::convert::Infallible;
 use std::marker::PhantomData;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use backon::{BackoffBuilder as _, ExponentialBackoff, ExponentialBuilder};
@@ -180,10 +180,7 @@ impl Outage {
     /// [`ANSWER`]. Returns how long remains until then while it is unlogged, which bounds the
     /// caller's wait before its next attempt, so an outage of [`ANSWER`] is logged as it ends.
     fn lost(&self) -> Option<Duration> {
-        let mut away = self
-            .away
-            .lock()
-            .expect("the outage's lock is never poisoned");
+        let mut away = self.away.lock().unwrap_or_else(PoisonError::into_inner);
         let (since, logged) = away.get_or_insert((Instant::now(), false));
         if *logged {
             return None;
@@ -206,7 +203,7 @@ impl Outage {
         let away = self
             .away
             .lock()
-            .expect("the outage's lock is never poisoned")
+            .unwrap_or_else(PoisonError::into_inner)
             .take();
         if let Some((_, true)) = away {
             info!("the log at {} answers again", self.log);

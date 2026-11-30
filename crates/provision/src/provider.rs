@@ -17,7 +17,7 @@ use identity::Name;
 use log::Offset;
 use serde_json::Value as Json;
 
-use crate::error::Result;
+use crate::error::{Error, Result};
 use crate::http::{Call, Failure};
 use crate::pass::Event;
 use crate::plan::{Fields, Listed};
@@ -42,8 +42,20 @@ impl From<String> for Done {
     }
 }
 
-/// The result of a change: what its last call made, or the message of why it failed.
-pub(crate) type Made = Result<Result<Done, String>>;
+/// Why a change ended short of what it asked: it failed, which stops the pass at its step, or a
+/// record was not appended, which ends the pass with the error.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum Stop {
+    /// The change failed.
+    #[error(transparent)]
+    Failed(#[from] Failure),
+    /// A record was not appended.
+    #[error(transparent)]
+    Append(#[from] Error),
+}
+
+/// The result of a change: what its last call made.
+pub(crate) type Made = Result<Done, Stop>;
 
 /// Where a change appends its records, reports, and holds the staging it failed to delete.
 pub(crate) trait Journal {
@@ -124,8 +136,7 @@ impl<'a> Context<'a, ()> {
     }
 
     /// Makes one call of the resource: appends its record of `action`, makes `call` under the
-    /// record's offset, and appends the outcome. Returns what the call made, or the failure's
-    /// message.
+    /// record's offset, and appends the outcome. Returns what the call made.
     pub(crate) async fn record(
         &mut self,
         action: Action,
@@ -148,10 +159,10 @@ impl<'a> Context<'a, ()> {
         let made = call(&mut cx).await;
         provision.outcome = Some(match &made {
             Ok(done) => Outcome::Done(done.id.clone()),
-            Err(failure) => failure.clone().outcome(),
+            Err(failure) => Outcome::from(failure.clone()),
         });
         self.journal.append(&provision).await?;
-        Ok(made.map_err(|failure| failure.to_string()))
+        made.map_err(Stop::Failed)
     }
 }
 
@@ -225,14 +236,10 @@ pub(crate) async fn replace<P: Provider + ?Sized>(
     fields: &Fields<Json>,
 ) -> Made {
     if let Some(id) = id {
-        if let Err(message) = cx
-            .record(Action::Delete, async |cx| {
-                provider.delete(cx, kind, id).await
-            })
-            .await?
-        {
-            return Ok(Err(message));
-        }
+        cx.record(Action::Delete, async |cx| {
+            provider.delete(cx, kind, id).await
+        })
+        .await?;
         cx.line("deleted", id.to_owned());
     }
     cx.record(Action::Create, async |cx| {

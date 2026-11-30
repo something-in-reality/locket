@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use identity::{Format as _, Name};
 use log::{Offset, Record};
 use provision::{
-    Action, Change, Declaration, Held, Kind, Listed, Outcome, Plan, Provider, Provision,
+    Action, Change, Declaration, Failure, Held, Kind, Listed, Outcome, Plan, Provider, Provision,
     Provisions, Resource, Source, State, cloudflare, google, google_workspace,
 };
 
@@ -670,12 +670,16 @@ fn an_unread_or_undeclared_account_fails_or_orphans() {
     let mut held = table(&[]);
     held.insert(
         (Provider::Cloudflare, String::from("012.dev")),
-        Err(String::from("403: 10000: Authentication error")),
+        Err(Failure::Refused(String::from(
+            "403: 10000: Authentication error",
+        ))),
     );
     let changed = changes(&declaration("us-west1-b"), &Provisions::default(), &held);
     assert_eq!(
         changed[&record()],
-        Change::Failed(String::from("403: 10000: Authentication error"))
+        Change::Failed(Failure::Refused(String::from(
+            "403: 10000: Authentication error"
+        )))
     );
     held.remove(&(Provider::Cloudflare, String::from("012.dev")));
     let only_google = Declaration::new(

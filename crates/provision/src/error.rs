@@ -2,6 +2,8 @@
 
 use std::path::PathBuf;
 
+use identity::Name;
+
 /// What provisioning refuses or fails at.
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -17,17 +19,25 @@ pub enum Error {
     #[error("{0}")]
     Declared(String),
     /// A provider's token fails to read as its credential.
-    #[error("reading the {provider} token: {message}")]
+    #[error("reading the {provider} token")]
     Token {
         /// The token's provider.
         provider: crate::Provider,
         /// What the provider's credential refused, with nothing of the token.
-        message: String,
+        source: Box<dyn std::error::Error + Send + Sync>,
     },
     /// The log did not take a `Provision` record: a conflict with another run's, a refusal, or
     /// no answer.
-    #[error("appending a provision record: {0}")]
-    Append(String),
+    #[error("appending a provision record to the log's host `{host}`")]
+    Append {
+        /// The log's host.
+        host: Name,
+        /// What the log answered.
+        source: log::Error,
+    },
+    /// A provider's call failed, or belmont made none.
+    #[error(transparent)]
+    Call(#[from] crate::Failure),
     /// A file of an image failed to read or write.
     #[error(transparent)]
     Io(#[from] std::io::Error),

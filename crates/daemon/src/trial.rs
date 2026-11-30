@@ -133,17 +133,15 @@ pub(crate) async fn unconfirmed(state: &Path, system: &StorePath) -> Result<Tria
         .with_context(|| format!("no trial of {system} within {RECORD:?}"))
 }
 
-/// Writes `trial` as the trial `state` records, and syncs it, so a reboot keeps it.
+/// Writes `trial` as the trial `state` records, whole, so a reboot keeps it.
 ///
 /// # Errors
 ///
 /// The file failing to write.
 pub(crate) fn record(state: &Path, trial: &Trial) -> Result<()> {
-    let mut file = tempfile::NamedTempFile::new_in(state)?;
-    file.write_all(&trial.encode())?;
-    file.as_file().sync_all()?;
-    file.persist(state.join(FILE))?;
-    fs_err::File::open(state)?.sync_all()?;
+    identity::file::write(state.join(FILE), 0o600, |file| {
+        file.write_all(&trial.encode())
+    })?;
     Ok(())
 }
 

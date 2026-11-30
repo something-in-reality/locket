@@ -626,14 +626,18 @@ impl Client {
     ///
     /// # Errors
     ///
-    /// Why `key` is not a service account's key as JSON.
-    pub(crate) fn new(account: &Account, key: &str, mark: Mark) -> Result<Client, String> {
+    /// [`Error::Token`](crate::Error::Token) when `key` is not a service account's key as JSON.
+    pub(crate) fn new(account: &Account, key: &str, mark: Mark) -> crate::Result<Client> {
         install_ring();
+        let token = |source| crate::Error::Token {
+            provider: crate::Provider::Google,
+            source,
+        };
         let key: Json = serde_json::from_str(key)
-            .map_err(|_| String::from("expected a service account's key as JSON"))?;
+            .map_err(|_| token("expected a service account's key as JSON".into()))?;
         let credentials = service_account::Builder::new(key)
             .build()
-            .map_err(|error| format!("expected a service account's key: {error}"))?;
+            .map_err(|error| token(error.into()))?;
         Ok(Client::at(account, credentials, mark, Route::google()))
     }
 
@@ -1692,7 +1696,7 @@ impl Provider for Client {
             return provider::replace(self, cx, kind, id, fields).await;
         };
         let Some(image) = self.staged(cx, name, fields).await else {
-            return Ok(Err(String::from("staging the image failed")));
+            return Err(Failure::Refused(String::from("staging the image failed")).into());
         };
         let mut staged = fields.clone();
         staged.insert(String::from(IMAGE), Json::from(image.0.clone()));

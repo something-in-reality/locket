@@ -1,5 +1,5 @@
 [workspace]
-resolver = "2"
+resolver = "3"
 members = [
   "crates/*",
   "bin/belmont",
@@ -7,8 +7,10 @@ members = [
 
 [workspace.package]
 edition = "2024"
+rust-version = "1.100"
 version = "0.61.0"
 license = "MIT OR Apache-2.0"
+publish = false
 
 # The name crane gives the virtual workspace's builds, the dependency-only build among them.
 [workspace.metadata.crane]
@@ -118,15 +120,10 @@ clap = { version = "4", features = ["derive", "env"] }
 rustix = { version = "1", features = ["fs"] }
 # A word quoted for a POSIX shell.
 shlex = "2"
-tokio = { version = "1", features = [
-  "rt-multi-thread",
-  "macros",
-  "time",
-  "signal",
-  "fs",
-  "sync",
-  "process",
-] }
+# The SSH keys in OpenSSH's encoding: a private key file and an `authorized_keys` line.
+ssh-key = { version = "0.7.0-rc.12", default-features = false, features = ["alloc", "ed25519"] }
+# Each crate enables the features it uses.
+tokio = { version = "1", default-features = false }
 # Libraries emit, binaries subscribe: `tracing` everywhere, the subscriber only in binaries.
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }

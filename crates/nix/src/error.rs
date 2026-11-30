@@ -15,7 +15,6 @@ pub type Result<T, E = Error> = std::result::Result<T, E>;
 
 /// What `nix` refuses.
 #[derive(Debug, thiserror::Error)]
-#[non_exhaustive]
 pub enum Error {
     /// nix failed to start, or what it read or wrote failed to transfer.
     #[error("running `{command}`")]

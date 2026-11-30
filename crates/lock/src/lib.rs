@@ -24,7 +24,7 @@
 //! use identity::{Root, Seed};
 //! use lock::Declaration;
 //!
-//! let root = Seed::<Root>::load("root.seed")?;
+//! let root = Seed::<Root>::read("root.seed")?;
 //! let declaration = Declaration::open("infra/clusters/dev", &root)?;
 //! # Ok::<(), lock::Error>(())
 //! ```

@@ -10,7 +10,6 @@ pub type Result<T, E = Error> = std::result::Result<T, E>;
 
 /// What `log` refuses.
 #[derive(Debug, thiserror::Error)]
-#[non_exhaustive]
 pub enum Error {
     /// The log refused an append or a subscription: an author outside a topic's writers, or a
     /// topic's name outside the log's bounds.
@@ -64,6 +63,20 @@ pub enum Error {
         /// What the decoding refused.
         source: identity::Error,
     },
+}
+
+impl Error {
+    /// Returns whether the log answered nothing within its bound: [`Error::TimedOut`].
+    #[must_use]
+    pub fn is_timeout(&self) -> bool {
+        matches!(self, Error::TimedOut { .. })
+    }
+
+    /// Returns whether the log refused the request: [`Error::Refused`].
+    #[must_use]
+    pub fn is_refused(&self) -> bool {
+        matches!(self, Error::Refused { .. })
+    }
 }
 
 #[cfg(feature = "server")]

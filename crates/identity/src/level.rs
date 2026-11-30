@@ -49,17 +49,17 @@ pub trait Parent: Level {
 }
 
 /// The root level: the seed of whoever runs `belmont`, which derives every cluster.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Root {}
 
 /// The cluster level: the cluster's seed, which derives its hosts. Its endpoint key signs the
 /// endpoint id of each `belmont` process the cluster's hosts admit.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Cluster {}
 
 /// The host level: one machine's seed, the last level, whose endpoint key is the host's one
 /// endpoint.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Host {}
 
 impl Level for Root {

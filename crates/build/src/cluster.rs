@@ -89,11 +89,11 @@ impl<'a> Cluster<'a> {
     ///
     /// # Errors
     ///
-    /// [`Error::Inputs`] when the fragments state an input that breaks its grammar or one name
-    /// with two references, [`Error::Io`] when a file of the flake fails to read or write,
-    /// [`Error::Nix`] when nix fails to read the fragments, lock the flake or evaluate a state
-    /// version, or the daemon refuses a tree, and [`Error::Record`] when `cluster.lock` fails to
-    /// write.
+    /// [`Error::Module`] when a fragment states an input whose name breaks its grammar,
+    /// [`Error::Inputs`] when the fragments state one name with two references, [`Error::Io`] when
+    /// a file of the flake fails to read or write, [`Error::Nix`] when nix fails to read the
+    /// fragments, lock the flake or evaluate a state version, or the daemon refuses a tree, and
+    /// [`Error::Record`] when `cluster.lock` fails to write.
     pub async fn new(
         daemon: &mut Daemon,
         declaration: &'a Declaration,
@@ -255,7 +255,7 @@ pub(crate) mod tests {
         let path = dir.path().join("root.seed");
         let hex: String = (0u8..32).map(|byte| format!("{byte:02x}")).collect();
         fs::write(&path, hex).expect("the root seed file");
-        Seed::load(&path).expect("the known-answer root")
+        Seed::read(&path).expect("the known-answer root")
     }
 
     /// Copies the directory `from` into `to`.

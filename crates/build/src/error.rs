@@ -9,7 +9,6 @@ pub type Result<T, E = Error> = std::result::Result<T, E>;
 
 /// What `build` refuses.
 #[derive(Debug, thiserror::Error)]
-#[non_exhaustive]
 pub enum Error {
     /// A file or directory failed to read or write.
     #[error(transparent)]
@@ -17,10 +16,20 @@ pub enum Error {
     /// The text breaks the grammar of an input's name.
     #[error("expected an input's name: a letter, then letters, digits, `_` and `-`, found `{0}`")]
     InputName(String),
-    /// The fragments state an input the cluster's flake cannot hold: a name that breaks its
-    /// grammar, or one name with two references.
+    /// The fragments state one input name with two references.
     #[error("{0}")]
     Inputs(String),
+    /// A module's fragment states an input the cluster's flake cannot hold.
+    #[error("infra's `{module}`")]
+    Module {
+        /// The module.
+        module: String,
+        /// What its fragment states.
+        source: Box<Error>,
+    },
+    /// The list of modules fails to render as TOML.
+    #[error("expected the modules to render as TOML")]
+    Modules(#[source] toml::ser::Error),
     /// nix refused.
     #[error(transparent)]
     Nix(#[from] nix::Error),
@@ -58,14 +67,6 @@ pub enum Error {
         /// The disk.
         path: PathBuf,
         /// What the FAT filesystem refused.
-        source: std::io::Error,
-    },
-    /// A written file failed to take its place at its destination, which a file may already hold.
-    #[error("persisting {}", .path.display())]
-    Persist {
-        /// The destination.
-        path: PathBuf,
-        /// What the operating system refused.
         source: std::io::Error,
     },
 }

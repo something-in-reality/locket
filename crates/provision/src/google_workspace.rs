@@ -556,14 +556,18 @@ impl Client {
     ///
     /// # Errors
     ///
-    /// Why `key` is not a service account's key as JSON.
-    pub(crate) fn new(domain: &str, account: &Domain, key: &str) -> Result<Client, String> {
+    /// [`Error::Token`](crate::Error::Token) when `key` is not a service account's key as JSON.
+    pub(crate) fn new(domain: &str, account: &Domain, key: &str) -> crate::Result<Client> {
         http::install_ring();
+        let token = |source| crate::Error::Token {
+            provider: crate::Provider::GoogleWorkspace,
+            source,
+        };
         let key: Json = serde_json::from_str(key)
-            .map_err(|_| String::from("expected a service account's key as JSON"))?;
+            .map_err(|_| token("expected a service account's key as JSON".into()))?;
         let signer = service_account::Builder::new(key)
             .build_signer()
-            .map_err(|error| format!("expected a service account's key: {error}"))?;
+            .map_err(|error| token(error.into()))?;
         Ok(Client::at(domain, &account.admin, signer, Route::google()))
     }
 

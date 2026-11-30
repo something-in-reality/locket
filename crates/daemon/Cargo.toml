@@ -3,6 +3,8 @@ name = "daemon"
 version.workspace = true
 license.workspace = true
 edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
 
 [lints]
 workspace = true
@@ -38,10 +40,17 @@ sd-notify.workspace = true
 serde.workspace = true
 # The journal's entries, as `journalctl --output=json` writes them.
 serde_json.workspace = true
-# The opened secrets, the trial and the journal's cursor, each written whole before it replaces
-# its path.
+# A generation's directory of opened secrets, and the unnamed file that tests the cursor's disk.
 tempfile.workspace = true
-tokio = { workspace = true, features = ["io-util"] }
+tokio = { workspace = true, features = [
+  "io-util",
+  "macros",
+  "process",
+  "rt",
+  "signal",
+  "sync",
+  "time",
+] }
 # `journalctl`'s output as lines of a bounded length.
 tokio-util = { workspace = true, features = ["codec"] }
 tracing.workspace = true
@@ -53,3 +62,4 @@ uzers.workspace = true
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 # `test-utils`: the derivations and systems of the tests.
 nix = { workspace = true, features = ["test-utils"] }
+tokio = { workspace = true, features = ["rt-multi-thread"] }

@@ -153,7 +153,7 @@ where
 {
     loop {
         match log.fold(f.clone()).await {
-            Err(log::Error::TimedOut { .. }) => {}
+            Err(error) if error.is_timeout() => {}
             folded => return Ok(folded?),
         }
     }

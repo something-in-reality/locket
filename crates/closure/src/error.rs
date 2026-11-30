@@ -12,7 +12,6 @@ pub type Result<T, E = Error> = std::result::Result<T, E>;
 
 /// What `closure` refuses.
 #[derive(Debug, thiserror::Error)]
-#[non_exhaustive]
 pub enum Error {
     /// The blob store refused.
     #[error(transparent)]
@@ -61,6 +60,24 @@ pub enum Error {
         /// What it holds.
         found: String,
     },
+}
+
+impl Error {
+    /// Returns whether the operation that failed is worth trying again as it is: a provider was
+    /// unreachable or none is named, or the nix daemon's connection failed. A store that refused,
+    /// a provider that was reached and lacks the closure, and a closure that fails to read or to
+    /// install are not.
+    #[must_use]
+    pub fn is_transient(&self) -> bool {
+        match self {
+            Error::Connect { .. } | Error::NoProvider { .. } => true,
+            Error::Fetch { .. } | Error::Metadata { .. } | Error::Layout { .. } => false,
+            Error::Object(error) => !matches!(error, object::Error::Store(_)),
+            Error::Nix(error) => {
+                !matches!(error, nix::Error::Refused { .. } | nix::Error::Source(_))
+            }
+        }
+    }
 }
 
 impl From<iroh_blobs::api::RequestError> for Error {

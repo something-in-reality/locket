@@ -279,8 +279,7 @@ impl Seed<Root> {
     /// Returns a root seed of 32 bytes from the operating system's random source.
     ///
     /// The seed exists only in the returned value. [`Seed::create_new`] writes a new root seed
-    /// file, and [`Seed::load`] reads one. Public for the examples and tests of the crates that
-    /// derive from a root, which need one without a file.
+    /// file, and [`Seed::read`] reads one.
     ///
     /// # Examples
     ///
@@ -319,7 +318,7 @@ impl Seed<Root> {
     /// let path = dir.path().join("root.seed");
     ///
     /// let root = Seed::<Root>::create_new(&path)?;
-    /// assert_eq!(Seed::<Root>::load(&path)?.id(), root.id());
+    /// assert_eq!(Seed::<Root>::read(&path)?.id(), root.id());
     /// assert!(Seed::<Root>::create_new(&path).is_err());
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
@@ -366,8 +365,8 @@ impl Seed<Root> {
     /// let path = dir.path().join("root.seed");
     /// std::fs::write(&path, format!("{}\n", "07".repeat(32)))?;
     ///
-    /// let root = Seed::<Root>::load(&path)?;
-    /// assert_eq!(root.id(), Seed::<Root>::load(&path)?.id());
+    /// let root = Seed::<Root>::read(&path)?;
+    /// assert_eq!(root.id(), Seed::<Root>::read(&path)?.id());
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
     ///
@@ -375,7 +374,7 @@ impl Seed<Root> {
     ///
     /// [`Error::Io`] when the file fails to read, and [`Error::Seed`] when its contents are other
     /// than 64 hex characters.
-    pub fn load(path: impl AsRef<Path>) -> Result<Self> {
+    pub fn read(path: impl AsRef<Path>) -> Result<Self> {
         let path = path.as_ref();
         let contents = Zeroizing::new(fs_err::read(path)?);
         let mut bytes = Zeroizing::new([0; 32]);
@@ -444,7 +443,7 @@ mod tests {
     }
 
     #[test]
-    fn load_refuses_contents_other_than_a_seed() {
+    fn read_refuses_contents_other_than_a_seed() {
         let dir = tempfile::tempdir().expect("a temporary directory");
         let path = dir.path().join("root.seed");
         let short = "07".repeat(31);
@@ -460,10 +459,10 @@ mod tests {
         ];
         for contents in contents {
             std::fs::write(&path, contents).expect("writing the seed file");
-            let refusal = Seed::<Root>::load(&path).expect_err("contents other than a seed");
+            let refusal = Seed::<Root>::read(&path).expect_err("contents other than a seed");
             assert!(matches!(refusal, Error::Seed { .. }), "{refusal}");
         }
-        let refusal = Seed::<Root>::load(dir.path().join("absent")).expect_err("no file");
+        let refusal = Seed::<Root>::read(dir.path().join("absent")).expect_err("no file");
         assert!(matches!(refusal, Error::Io(_)), "{refusal}");
     }
 
@@ -481,7 +480,7 @@ mod tests {
         let contents = std::fs::read(&path).expect("the seed file");
         assert_eq!((contents.len(), contents.last()), (65, Some(&b'\n')));
         assert_eq!(
-            Seed::<Root>::load(&path).expect("the seed").id(),
+            Seed::<Root>::read(&path).expect("the seed").id(),
             created.id()
         );
 
@@ -491,7 +490,7 @@ mod tests {
             "{refusal}"
         );
         assert_eq!(
-            Seed::<Root>::load(&path).expect("the seed").id(),
+            Seed::<Root>::read(&path).expect("the seed").id(),
             created.id()
         );
     }
@@ -509,7 +508,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("a temporary directory");
         let path = dir.path().join("root.seed");
         std::fs::write(&path, hex::encode(host.as_bytes())).expect("writing the seed file");
-        let as_root = Seed::<Root>::load(&path).expect("32 bytes in hex");
+        let as_root = Seed::<Root>::read(&path).expect("32 bytes in hex");
         assert!(matches!(as_root.open(aad, &sealed), Err(Error::Open)));
         assert_ne!(
             as_root.endpoint_key().public(),

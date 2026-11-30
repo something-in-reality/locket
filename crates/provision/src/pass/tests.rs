@@ -3,6 +3,7 @@
 //! changes fails its mock's expectation.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::io;
 use std::sync::Arc;
 
 use serde_json::json;
@@ -1287,7 +1288,8 @@ async fn an_address_is_kept_while_an_undeletable_record_may_point_at_it() {
 // An account whose provider's token fails to open is unopened, holding why the token failed.
 #[test]
 fn an_account_without_its_token_is_unopened() {
-    let accounts = declaration(None).open(|provider| Err(format!("no {provider} token")));
+    let accounts =
+        declaration(None).open(|provider| Err(io::Error::other(format!("no {provider} token"))));
     let unopened: Vec<(Provider, &str, &str)> = accounts.unopened().collect();
     assert_eq!(
         unopened,

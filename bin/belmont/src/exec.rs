@@ -116,12 +116,16 @@ fn threaded(mut input: impl io::Read + Send + 'static) -> io::Result<UnixStream>
 /// The declaration declaring no such host, or declaring it a darwin host, which serves no exec.
 fn id(declaration: &lock::Declaration, host: &Name) -> Result<Id<Host>> {
     declaration.host(host)?;
-    match declaration.topology().hosts().get(host) {
-        Some(id) => Ok(*id),
-        None => bail!(
-            "host `{host}` is a darwin host, which is no host of the cluster and serves no exec"
-        ),
-    }
+    declaration
+        .topology()
+        .hosts()
+        .get(host)
+        .copied()
+        .with_context(|| {
+            format!(
+                "host `{host}` is a darwin host, which is no host of the cluster and serves no exec"
+            )
+        })
 }
 
 /// Returns the directory of the cluster `name`'s client configuration: `~/.ssh/belmont/<name>`.

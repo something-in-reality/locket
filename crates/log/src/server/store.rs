@@ -282,14 +282,14 @@ fn record(key: &[u8], value: &[u8]) -> Result<Record<Vec<u8>>> {
 fn newest_in<'a>(held: &'a mut HashMap<String, Newest>, keyspace: &Keyspace) -> Result<&'a Newest> {
     let name: &str = keyspace.name();
     if !held.contains_key(name) {
-        let stored = match keyspace.last_key_value() {
-            Some(guard) => {
+        let stored = keyspace
+            .last_key_value()
+            .map(|guard| {
                 let (key, value) = guard.into_inner()?;
                 let record = record(&key, &value)?;
-                Some((record.offset, record.author, record.payload))
-            }
-            None => None,
-        };
+                Ok::<_, Error>((record.offset, record.author, record.payload))
+            })
+            .transpose()?;
         held.insert(name.to_owned(), stored);
     }
     Ok(&held[name])

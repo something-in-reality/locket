@@ -470,8 +470,6 @@ fn relative(path: &Path) -> String {
 /// assert_eq!(entries.keys().collect::<Vec<_>>(), [".gitignore"]);
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
-///
-/// Public for `tests/lock.rs`, which reads a fixture's tree as the lock does.
 pub fn directory(path: impl AsRef<Path>) -> Result<FileSystemObject> {
     let path = path.as_ref();
     let mut root = BTreeMap::new();

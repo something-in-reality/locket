@@ -105,7 +105,7 @@ impl Switch {
                 .await
                 .context("reloading the host process to report the committed system");
         };
-        warn!(%system, error = format!("{error:#}"), "switching back");
+        warn!(%system, error = %format_args!("{error:#}"), "switching back");
         let failed = trial.with(Phase::Failed(format!("{error:#}")));
         if let Err(unrecorded) = trial::record(&state, &failed) {
             error = error.context(format!("recording the failure failed: {unrecorded:#}"));
@@ -119,7 +119,7 @@ impl Switch {
             ));
         }
         if let Err(reload) = reload().await {
-            warn!(error = format!("{reload:#}"), "reloading the host process");
+            warn!(error = %format_args!("{reload:#}"), "reloading the host process");
         }
         Err(error)
     }

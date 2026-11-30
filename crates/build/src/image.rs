@@ -2,8 +2,8 @@
 //! with a host's credential.
 //!
 //! Stamping copies a whole disk, so it blocks, as `std::fs` does: an async caller runs it with
-//! `tokio::task::spawn_blocking`. It writes a temporary file beside its destination and persists
-//! it there once complete, refusing a file already there.
+//! `tokio::task::spawn_blocking`. It writes the disk whole with [`identity::file::create_new`],
+//! refusing a file already at its destination.
 
 use std::fs::File;
 use std::io::{self, Seek as _, SeekFrom, Write as _};
@@ -13,7 +13,6 @@ use std::path::{Path, PathBuf};
 use identity::Credential;
 use nix::{Derivation, Output, StorePath};
 use serde::Deserialize;
-use tempfile::NamedTempFile;
 
 use crate::error::{Error, Result};
 
@@ -90,21 +89,19 @@ impl Image {
     ///
     /// # Errors
     ///
-    /// [`Error::Io`] when the image fails to read or the copy fails to write, [`Error::Fat`] when
-    /// the ESP fails to read or write as FAT, and [`Error::Persist`] when the copy fails to take
-    /// its place, which includes a file already at `path`.
+    /// [`Error::Io`] when the image fails to read, the copy fails to write or to take its place,
+    /// which includes a file already at `path`, and [`Error::Fat`] when the ESP fails to read or
+    /// write as FAT.
     pub fn stamp(&self, credential: &Credential, path: impl AsRef<Path>) -> Result<()> {
         let path = path.as_ref();
-        let mut disk = NamedTempFile::new_in(directory(path))?;
-        let mut image = fs_err::File::open(PathBuf::from(&self.store_path).join(DISK))?;
-        io::copy(&mut image, disk.as_file_mut())?;
-        write_credential(disk.as_file_mut(), self.esp.clone(), credential).map_err(|source| {
-            Error::Fat {
+        identity::file::create_new(path, 0o600, |disk| {
+            let mut image = fs_err::File::open(PathBuf::from(&self.store_path).join(DISK))?;
+            io::copy(&mut image, disk)?;
+            write_credential(disk, self.esp.clone(), credential).map_err(|source| Error::Fat {
                 path: path.to_owned(),
                 source,
-            }
-        })?;
-        persist(disk, path)
+            })
+        })
     }
 }
 
@@ -123,23 +120,6 @@ impl Output for Image {
         let esp = esp(&PathBuf::from(&store_path).join(PARTITIONS))?;
         Ok(Image { store_path, esp })
     }
-}
-
-/// Returns the directory a file at `path` is written in.
-fn directory(path: &Path) -> &Path {
-    path.parent()
-        .filter(|parent| !parent.as_os_str().is_empty())
-        .unwrap_or(Path::new("."))
-}
-
-/// Persists `file` at `path`, refusing a file already there.
-fn persist(file: NamedTempFile, path: &Path) -> Result<()> {
-    file.persist_noclobber(path)
-        .map(drop)
-        .map_err(|error| Error::Persist {
-            path: path.to_owned(),
-            source: error.error,
-        })
 }
 
 /// Returns the byte range of the ESP that `partitions`, systemd-repart's description of a disk,

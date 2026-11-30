@@ -10,7 +10,6 @@ pub type Result<T, E = Error> = std::result::Result<T, E>;
 
 /// What `protocol` refuses.
 #[derive(Debug, thiserror::Error)]
-#[non_exhaustive]
 pub enum Error {
     /// A role names a host the topology lacks.
     #[error("expected role `{role}` to name a host of the topology, found `{found}`")]

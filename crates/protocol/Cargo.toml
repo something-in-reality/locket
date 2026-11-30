@@ -3,6 +3,8 @@ name = "protocol"
 version.workspace = true
 license.workspace = true
 edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
 
 [lints]
 workspace = true
@@ -31,7 +33,7 @@ thiserror.workspace = true
 # The process's configuration, as TOML.
 toml.workspace = true
 # The declaration fold an admission reads.
-tokio = { workspace = true, features = ["sync"] }
+tokio = { workspace = true, features = ["sync", "time"] }
 tracing.workspace = true
 # A rekeyed secret's plaintext.
 zeroize.workspace = true

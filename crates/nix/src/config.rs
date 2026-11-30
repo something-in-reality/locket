@@ -12,7 +12,7 @@ use crate::error::{Error, Result};
 use crate::platform::Platform;
 
 /// The platforms nix on this machine builds for: its own `system`, its `extra-platforms`, and the
-/// systems of each machine its `builders` setting names.
+/// systems of each machine its `builders` setting names, each a [`Platform`] belmont names.
 ///
 /// # Examples
 ///
@@ -28,7 +28,7 @@ use crate::platform::Platform;
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Config {
-    platforms: BTreeSet<String>,
+    platforms: BTreeSet<Platform>,
 }
 
 /// What `nix config show --json` prints of the settings [`Config`] reads.
@@ -59,16 +59,19 @@ impl Config {
             .await?
             .json()?;
         let system = shown.system.value;
-        let mut platforms = builders(&shown.builders.value, &system, &machines)?;
-        platforms.extend(shown.extra_platforms.value);
-        platforms.insert(system);
+        let platforms = builders(&shown.builders.value, &system, &machines)?
+            .into_iter()
+            .chain(shown.extra_platforms.value)
+            .chain([system])
+            .filter_map(|platform| platform.parse().ok())
+            .collect();
         Ok(Config { platforms })
     }
 
     /// Returns whether nix on this machine builds for `platform`, itself or on a builder.
     #[must_use]
     pub fn builds(&self, platform: Platform) -> bool {
-        self.platforms.contains(&platform.to_string())
+        self.platforms.contains(&platform)
     }
 }
 

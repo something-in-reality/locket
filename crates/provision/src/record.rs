@@ -90,8 +90,7 @@ pub enum Provider {
 }
 
 impl Kind {
-    /// Returns the provider whose API holds the kind. Public for `tests/plan.rs`, which keys
-    /// what each account holds by it.
+    /// Returns the provider whose API holds the kind.
     #[must_use]
     pub fn provider(&self) -> Provider {
         match self {
@@ -299,12 +298,12 @@ impl Provisions {
             (Action::Delete, Some(Outcome::Done(_))) | (Action::Orphan, _) => {
                 self.states.remove(&resource);
             }
-            _ => {}
+            (Action::Create | Action::Import | Action::Update, _)
+            | (Action::Delete, None | Some(Outcome::Refused(_) | Outcome::Unknown(_))) => {}
         }
     }
 
-    /// Returns what the fold holds of `resource`. Public for `tests/plan.rs`, which holds the
-    /// fold's state of each resource to its known answer.
+    /// Returns what the fold holds of `resource`.
     #[must_use]
     pub fn get(&self, resource: &Resource) -> Option<&State> {
         self.states.get(resource)
