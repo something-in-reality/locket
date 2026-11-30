@@ -1,7 +1,7 @@
 name = "dev-3"
 platform = "aarch64-linux"
 state-version = "26.11"
-modules = ["hosts/default/time.nix", "hosts/nixos/firewall.nix", "hosts/nixos/openssh.nix", "hosts/nixos/tuning", "hosts/nixos/dev-3/console.nix", "modules/shell/tmux.nix", "modules/shell/zsh", "users/dyl/default.nix"]
+modules = ["hosts/default/time.nix", "hosts/nixos/firewall.nix", "hosts/nixos/openssh.nix", "hosts/nixos/tuning.nix", "hosts/nixos/dev-3/console.nix", "modules/shell/tmux.nix", "modules/shell/zsh", "users/dyl/default.nix"]
 users = ["dyl"]
 emulated-systems = []
 shares = ["code", ".config/belmont"]
@@ -38,8 +38,8 @@ owner = "dyl"
 group = "users"
 
 [process.files.secret]
-sealed = "ACdfceqoanjz0DA5o6PlB/KhUiIzz8KtBKOsyzQuFVn1OY8F+Cl+GTE="
-associated-data = ["hosts/nixos/tuning/home/.config/token.secret", "~/.config/token"]
+sealed = "ACEAj5+5BqYYAmtYPKS7uEKqCWJB7X66GQKE+LyBClCfFRQ="
+associated-data = ["hosts/nixos/dev-3/home/.config/token.secret", "~/.config/token"]
 
 [[process.files]]
 destination = "/home/dyl/.config/git/credentials"

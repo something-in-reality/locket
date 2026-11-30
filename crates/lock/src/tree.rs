@@ -3,7 +3,7 @@
 //! and nix reads its result as given.
 
 use std::borrow::Cow;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::ops::Index;
@@ -26,8 +26,8 @@ use crate::secret;
 )]
 #[strum(serialize_all = "lowercase")]
 pub(crate) enum Root {
-    /// `hosts/`: applied by position, `hosts/default` to every host, `hosts/<class>` to every
-    /// host of the class, and `hosts/<class>/<name>` to that host.
+    /// `hosts/`: applied by position, `hosts/default` to every host, the files of
+    /// `hosts/<class>` to every host of the class, and `hosts/<class>/<name>` to that host.
     Hosts,
     /// `modules/`: the bundles a host lists.
     Modules,
@@ -85,7 +85,7 @@ fn is_home(component: &OsStr) -> bool {
 pub(crate) enum Import<'a> {
     /// `hosts/default`: every host's.
     Default,
-    /// `hosts/<class>`: every host of the class's, less each directory named for a host.
+    /// `hosts/<class>`: every host of the class's, its files alone; each directory is a host's.
     Class(Class),
     /// `hosts/<class>/<name>`: the host's alone.
     Host(Class, &'a Name),
@@ -117,6 +117,15 @@ impl<'a> Import<'a> {
         matches!(self, Import::Default | Import::Class(_) | Import::Host(..))
     }
 
+    /// Returns whether the import takes `entry`, an entry directly below its directory: every
+    /// entry, less a directory of `hosts/<class>`, which is a host's own.
+    fn takes(&self, entry: &FileSystemObject) -> bool {
+        !matches!(
+            (self, entry),
+            (Import::Class(_), FileSystemObject::Directory(_))
+        )
+    }
+
     /// Returns the users that carry the directory's `home/` files, of `users`, the host's: a
     /// user's own directory is carried by that user, every other by every user of the host.
     pub(crate) fn carriers(&self, users: &'a [UserName]) -> &'a [UserName] {
@@ -140,25 +149,22 @@ pub(crate) struct Imports(BTreeMap<PathBuf, Contents>);
 
 impl Imports {
     /// Walks each of `imports` within `infra`, the infra directory, that is yet to be walked, and
-    /// keeps it. `hosts` names every declared host, whose directories `hosts/<class>` leaves to
-    /// the host.
+    /// keeps it.
     pub(crate) fn walk<'a>(
         &mut self,
         infra: &FileSystemObject,
         imports: impl IntoIterator<Item = Import<'a>>,
-        hosts: &BTreeSet<&str>,
     ) -> Result<()> {
         for import in imports {
             let path = import.path();
             if self.0.contains_key(&path) {
                 continue;
             }
-            let except = match import {
-                Import::Class(_) => hosts.clone(),
-                _ => BTreeSet::new(),
-            };
             let walked = match within(infra, &path) {
-                Some(object @ FileSystemObject::Directory(_)) => contents(object, &path, &except)?,
+                Some(FileSystemObject::Directory(entries)) => contents(
+                    entries.iter().filter(|(_, entry)| import.takes(entry)),
+                    &path,
+                )?,
                 None if import.positional() => Contents::default(),
                 _ => {
                     return Err(Error::declared(format!(
@@ -185,56 +191,68 @@ impl Index<Import<'_>> for Imports {
     }
 }
 
-/// Refuses what `hosts/` and `modules/` within `infra` hold that no host could import: below
-/// `hosts/`, anything but the directories `default`, `darwin` and `nixos`, and a directory below
-/// one of them named for a declared host, of `hosts`, other than at `hosts/<its class>/<name>`;
-/// below `modules/`, anything but a directory.
+/// Refuses each directory of `hosts/` within `infra` that no position names: directly below
+/// `hosts/`, any but `default`, `darwin` and `nixos`; directly below `hosts/<class>/`, one that
+/// names no host of that class among `hosts`. Plain files there import nothing, and are skipped.
 pub(crate) fn layout(infra: &FileSystemObject, hosts: &BTreeMap<&str, Class>) -> Result<()> {
-    let entries = |root: Root| match within(infra, Path::new(<&str>::from(root))) {
-        Some(FileSystemObject::Directory(entries)) => Ok(Some(entries)),
-        None => Ok(None),
-        Some(_) => Err(Error::declared(format!(
-            "expected {root}/ to be a directory, found a file"
-        ))),
+    let root = <&str>::from(Root::Hosts);
+    let positions = match within(infra, Path::new(root)) {
+        Some(FileSystemObject::Directory(positions)) => positions,
+        None => return Ok(()),
+        Some(_) => {
+            return Err(Error::declared(format!(
+                "expected {root}/ to be a directory, found a file"
+            )));
+        }
     };
-    for (position, object) in entries(Root::Hosts)?.into_iter().flatten() {
-        let named = position.to_string_lossy();
-        let below = match object {
-            FileSystemObject::Directory(below)
-                if [DEFAULT, Class::Darwin.as_str(), Class::Nixos.as_str()].contains(&&*named) =>
-            {
-                below
-            }
-            _ => {
-                return Err(Error::declared(format!(
-                    "expected the directories hosts/default, hosts/darwin and hosts/nixos alone \
-                     below hosts/, found `hosts/{named}`"
-                )));
-            }
+    for (position, object) in positions {
+        let FileSystemObject::Directory(below) = object else {
+            continue;
         };
-        for name in below.keys() {
+        let position = position.to_string_lossy();
+        let class = match &*position {
+            DEFAULT => continue,
+            named => [Class::Darwin, Class::Nixos]
+                .into_iter()
+                .find(|class| class.as_str() == named)
+                .ok_or_else(|| {
+                    Error::declared(format!(
+                        "expected the directories {root}/default, {root}/darwin and {root}/nixos \
+                         alone below {root}/, found `{root}/{named}`"
+                    ))
+                })?,
+        };
+        let declared: Vec<&str> = hosts
+            .iter()
+            .filter(|(_, of)| **of == class)
+            .map(|(name, _)| *name)
+            .collect();
+        for (name, object) in below {
             let name = name.to_string_lossy();
-            let Some(class) = hosts.get(&*name) else {
-                continue;
-            };
-            if named != class.as_str() {
+            if matches!(object, FileSystemObject::Directory(_)) && !declared.contains(&&*name) {
                 return Err(Error::declared(format!(
-                    "expected the directory of the {class} host `{name}` at \
-                     hosts/{class}/{name}, found hosts/{named}/{name}, which applies by position",
+                    "expected each directory of {root}/{class}/ to be a {class} host's own, \
+                     found `{root}/{class}/{name}`, and the {class} hosts declared are {}; \
+                     what applies to every {class} host is a file of {root}/{class}/",
+                    listed(&declared),
                     class = class.as_str()
                 )));
             }
         }
     }
-    for (name, object) in entries(Root::Modules)?.into_iter().flatten() {
-        if !matches!(object, FileSystemObject::Directory(_)) {
-            return Err(Error::declared(format!(
-                "expected bundles, directories, alone below modules/, found the file `modules/{}`",
-                name.to_string_lossy()
-            )));
-        }
-    }
     Ok(())
+}
+
+/// Returns `names` as a refusal lists them: each in backticks, or `none`.
+fn listed(names: &[&str]) -> String {
+    if names.is_empty() {
+        return String::from("none");
+    }
+    names
+        .iter()
+        .map(|name| format!("`{name}`"))
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 /// What one import holds, walked: the modules nix imports, and the files it manages.
@@ -266,17 +284,14 @@ impl ManagedFile {
     }
 }
 
-/// Walks `object`, the directory at `dir`, less its entries named in `except`: its modules and
-/// its managed files.
-fn contents(object: &FileSystemObject, dir: &Path, except: &BTreeSet<&str>) -> Result<Contents> {
-    let FileSystemObject::Directory(entries) = object else {
-        unreachable!("an import is a directory");
-    };
+/// Walks `entries`, those the import at `dir` takes: its modules and its managed files.
+fn contents<'a>(
+    entries: impl Iterator<Item = (&'a OsString, &'a FileSystemObject)>,
+    dir: &Path,
+) -> Result<Contents> {
     let mut files = Vec::new();
     for (name, entry) in entries {
-        if !except.contains(&*name.to_string_lossy()) {
-            walk(entry, &dir.join(name), &mut files)?;
-        }
+        walk(entry, &dir.join(name), &mut files)?;
     }
     Ok(Contents {
         modules: group(dir, &files),
@@ -564,13 +579,12 @@ mod tests {
         RootName::try_from(text.to_owned()).expect("a bundle's name")
     }
 
-    // Walks `imports` within `infra`, with `hosts` declared.
-    fn walked(infra: &Path, imports: &[Import<'_>], hosts: &[&str]) -> Result<Imports> {
+    // Walks `imports` within `infra`.
+    fn walked(infra: &Path, imports: &[Import<'_>]) -> Result<Imports> {
         let mut walked = Imports::default();
         walked.walk(
             &directory(infra).expect("the directory"),
             imports.iter().copied(),
-            &hosts.iter().copied().collect(),
         )?;
         Ok(walked)
     }
@@ -593,7 +607,7 @@ mod tests {
             "{}\n",
         );
         let shell = bundle("shell");
-        let walked = walked(infra.path(), &[Import::Bundle(&shell)], &[]).expect("the walk");
+        let walked = walked(infra.path(), &[Import::Bundle(&shell)]).expect("the walk");
         let contents = &walked[Import::Bundle(&shell)];
         assert_eq!(
             contents.modules,
@@ -610,19 +624,15 @@ mod tests {
         assert_eq!(contents.files[0].home(), "~/.zshrc");
     }
 
-    // `hosts/<class>` applies to every host of the class less each directory named for a host,
-    // which `hosts/<class>/<name>` reads for that host alone; an absent `hosts/` directory applies
+    // `hosts/<class>` applies its files to every host of the class, and leaves each directory to
+    // its host, which `hosts/<class>/<name>` reads alone; an absent `hosts/` directory applies
     // nothing.
     #[test]
-    fn class_directory_leaves_each_hosts_directory_to_its_host() {
+    fn class_directory_leaves_each_directory_to_its_host() {
         let infra = tempfile::tempdir().expect("a directory");
         write(infra.path(), "hosts/darwin/dock.nix", "{ }\n");
-        write(infra.path(), "hosts/darwin/displays/default.nix", "{ }\n");
-        write(
-            infra.path(),
-            "hosts/darwin/displays/DisplayProductID-4231",
-            "x\n",
-        );
+        write(infra.path(), "hosts/darwin/displays.nix", "{ }\n");
+        write(infra.path(), "hosts/darwin/.DS_Store", "x\n");
         write(
             infra.path(),
             "hosts/darwin/laptop/state-version.nix",
@@ -636,13 +646,13 @@ mod tests {
             Import::Host(Class::Darwin, &laptop),
             Import::Class(Class::Nixos),
         ];
-        let walked = walked(infra.path(), &imports, &["laptop", "dev"]).expect("the walk");
+        let walked = walked(infra.path(), &imports).expect("the walk");
         assert_eq!(walked[Import::Default], Contents::default());
         assert_eq!(walked[Import::Class(Class::Nixos)], Contents::default());
         let class = &walked[Import::Class(Class::Darwin)];
         assert_eq!(
             class.modules,
-            ["hosts/darwin/dock.nix", "hosts/darwin/displays"]
+            ["hosts/darwin/displays.nix", "hosts/darwin/dock.nix"]
         );
         assert!(class.files.is_empty());
         let host = &walked[Import::Host(Class::Darwin, &laptop)];
@@ -655,7 +665,7 @@ mod tests {
     fn absent_bundle_or_user_is_refused() {
         let infra = tempfile::tempdir().expect("a directory");
         let ghost = bundle("ghost");
-        let refusal = walked(infra.path(), &[Import::Bundle(&ghost)], &[]).expect_err("absent");
+        let refusal = walked(infra.path(), &[Import::Bundle(&ghost)]).expect_err("absent");
         assert!(
             refusal
                 .to_string()
@@ -663,7 +673,7 @@ mod tests {
             "{refusal}"
         );
         let user: UserName = "sam".parse().expect("a user's name");
-        let refusal = walked(infra.path(), &[Import::User(&user)], &[]).expect_err("absent");
+        let refusal = walked(infra.path(), &[Import::User(&user)]).expect_err("absent");
         assert!(refusal.to_string().contains("`users/sam`"), "{refusal}");
     }
 
@@ -676,30 +686,40 @@ mod tests {
         }
     }
 
-    // `hosts/` holds `default`, `darwin` and `nixos` alone; a host's directory sits below its own
-    // class alone; `modules/` holds bundles alone.
+    // Below `hosts/`, a directory is `default`, `darwin` or `nixos`, and below `hosts/<class>/`, a
+    // declared host of the class; plain files there and below `modules/` are skipped, and
+    // `hosts/default/` takes directories of any name.
     #[test]
-    fn layout_refuses_what_no_host_imports() {
+    fn layout_refuses_a_directory_no_position_names() {
         let hosts = BTreeMap::from([("laptop", Class::Darwin), ("dev", Class::Nixos)]);
+        let owners = |infra: &Path| {
+            write(infra, "hosts/darwin/laptop/a.nix", "{ }\n");
+            write(infra, "hosts/darwin/displays.nix", "{ }\n");
+            write(infra, "hosts/nixos/dev/a.nix", "{ }\n");
+            write(infra, "hosts/default/a.nix", "{ }\n");
+            write(infra, "hosts/default/laptop/a.nix", "{ }\n");
+            write(infra, "hosts/.DS_Store", "x\n");
+            write(infra, "hosts/README.md", "x\n");
+            write(infra, "modules/.DS_Store", "x\n");
+            write(infra, "modules/shell/a.nix", "{ }\n");
+        };
         for (path, named) in [
             ("hosts/linux/a.nix", "found `hosts/linux`"),
-            ("hosts/a.nix", "found `hosts/a.nix`"),
             (
                 "hosts/darwin/dev/a.nix",
-                "expected the directory of the nixos host `dev` at hosts/nixos/dev, found \
-                 hosts/darwin/dev",
+                "found `hosts/darwin/dev`, and the darwin hosts declared are `laptop`",
             ),
             (
-                "hosts/default/laptop/a.nix",
-                "expected the directory of the darwin host `laptop` at hosts/darwin/laptop",
+                "hosts/darwin/displays/a.nix",
+                "what applies to every darwin host is a file of hosts/darwin/",
             ),
-            ("modules/a.nix", "found the file `modules/a.nix`"),
+            (
+                "hosts/nixos/laptop/a.nix",
+                "found `hosts/nixos/laptop`, and the nixos hosts declared are `dev`",
+            ),
         ] {
             let infra = tempfile::tempdir().expect("a directory");
-            write(infra.path(), "hosts/darwin/laptop/a.nix", "{ }\n");
-            write(infra.path(), "hosts/nixos/dev/a.nix", "{ }\n");
-            write(infra.path(), "hosts/default/a.nix", "{ }\n");
-            write(infra.path(), "modules/shell/a.nix", "{ }\n");
+            owners(infra.path());
             let tree = directory(infra.path()).expect("the directory");
             layout(&tree, &hosts).expect("the owner's layout");
             write(infra.path(), path, "{ }\n");
@@ -721,7 +741,7 @@ mod tests {
             "sealed\n",
         );
         write(infra.path(), "hosts/default/home/.secret", "plain\n");
-        let walked = walked(infra.path(), &[Import::Default], &[]).expect("the walk");
+        let walked = walked(infra.path(), &[Import::Default]).expect("the walk");
         let managed: Vec<_> = walked[Import::Default]
             .files
             .iter()
@@ -752,7 +772,7 @@ mod tests {
         let at = infra.path().join("modules/dev/linked");
         std::os::unix::fs::symlink("/dev/null", &at).expect("a link");
         let dev = bundle("dev");
-        let refusal = walked(infra.path(), &[Import::Bundle(&dev)], &[]).expect_err("a link");
+        let refusal = walked(infra.path(), &[Import::Bundle(&dev)]).expect_err("a link");
         assert!(
             refusal.to_string().contains("found the symbolic link"),
             "{refusal}"

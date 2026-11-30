@@ -9,7 +9,7 @@ use anyhow::{Context as _, Result, anyhow, bail};
 use identity::{Name, Root, Seed};
 use lock::{CLUSTERS, Manifest, Update};
 
-use crate::pin;
+use crate::locked;
 
 /// Where `belmont` finds the declaration and the root seed.
 #[derive(Debug, Clone, PartialEq, Eq, clap::Args)]
@@ -116,7 +116,7 @@ impl Settings {
     ) -> Result<lock::Declaration> {
         let mut manifest = self.manifest()?;
         let reference = manifest.belmont();
-        let belmont = pin::belmont(reference).ok_or_else(|| {
+        let belmont = locked::belmont(reference).ok_or_else(|| {
             anyhow!(
                 "this belmont was built outside belmont's flake, so it has no locked reference \
                  for the cluster's flake; build it with `nix build {reference}#belmont`"

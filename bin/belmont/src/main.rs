@@ -18,7 +18,7 @@ mod darwin;
 mod exec;
 mod hosts;
 mod linux_builder;
-mod pin;
+mod locked;
 mod read;
 mod secret;
 mod seed;
