@@ -56,8 +56,7 @@ question or `--dry-run` has changed nothing:
   yet, so the plan says the log did not answer, and the providers wait for the next `apply`.
 - **The questions.** When the Mac's name names no host and one darwin host is declared, `apply`
   asks whether this Mac is that host, naming both, and goes on only on yes; without a terminal
-  it refuses, and `belmont build <host>` says so instead. A Mac whose name names its host is
-  never asked.
+  it refuses and says it asks at a terminal. A Mac whose name names its host is never asked.
 - **The Mac.** sudo asks for your password to set the system profile and run the system's
   `activate`, as `darwin-rebuild switch` does. The system sets the Mac's host name, creates each
   guest's directory, yours as the Mac's primary user (`system.primaryUser`, which a Mac with
@@ -97,8 +96,8 @@ belmont                    each host: declared, progress, running
 belmont apply [--update [<name>...]] [--dry-run] [--delete <resource>...] [--replace <host>...]
                            bring up what is absent, plan, publish, make the provider
                            changes, switch this Mac, and report each build and switch
-belmont build <host>       enrol a host: a new machine's image, a guest's disk on its
-                           hypervisor, or on a Mac a darwin host's system, activated
+belmont build <host>       enrol a NixOS host: a new machine's image, or a guest's disk
+                           on its hypervisor
 belmont exec [<user>@]<host> [-- <command>]
                            ssh to a host, through iroh
 belmont read <topic> [--follow]

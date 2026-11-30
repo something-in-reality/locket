@@ -87,7 +87,7 @@ impl Switch {
         info!(%system, running = %running.display(), "trying");
         #[expect(
             clippy::disallowed_methods,
-            reason = "the switch syncs every filesystem with sync"
+            reason = "spawns `sync`, which the systemd module owns"
         )]
         let mut sync = Command::new("sync");
         run(&mut sync, PROFILE).await?;
@@ -207,7 +207,7 @@ impl Launcher {
         let program = std::env::current_exe().context("locating this program")?;
         #[expect(
             clippy::disallowed_methods,
-            reason = "the host binary alone speaks to systemd, and the switch is a transient unit"
+            reason = "spawns `systemd-run`, which the systemd module owns"
         )]
         let mut command = Command::new(&self.systemd_run);
         command
@@ -240,7 +240,7 @@ impl Launcher {
     pub(crate) async fn running(&self) -> Result<bool> {
         #[expect(
             clippy::disallowed_methods,
-            reason = "the host binary alone speaks to systemd, and asks it whether the switch runs"
+            reason = "spawns `systemctl`, which the systemd module owns"
         )]
         let mut command = Command::new(&self.systemctl);
         command
@@ -277,7 +277,7 @@ async fn confirmed(state: &Path, trial: &Trial) -> Result<()> {
 async fn activate(system: &Path, action: &str) -> Result<()> {
     #[expect(
         clippy::disallowed_methods,
-        reason = "the switch runs the system's own switch-to-configuration"
+        reason = "spawns `switch-to-configuration`, which the systemd module owns"
     )]
     let mut activate = Command::new(system.join("bin/switch-to-configuration"));
     activate.arg(action).env("NIXOS_INSTALL_BOOTLOADER", "0");
@@ -289,7 +289,7 @@ async fn activate(system: &Path, action: &str) -> Result<()> {
 async fn reload() -> Result<()> {
     #[expect(
         clippy::disallowed_methods,
-        reason = "the host binary alone speaks to systemd, and the switch reloads the host's unit"
+        reason = "spawns `systemctl`, which the systemd module owns"
     )]
     let mut reload = Command::new("systemctl");
     reload.args(["reload-or-restart", UNIT]);

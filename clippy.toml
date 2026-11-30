@@ -3,31 +3,13 @@
 # restates every rule of this file beside them, and `checks.clippy` refuses a clippy.toml that
 # lacks one.
 #
-# One owner per external tool: a process is spawned only by the owner of its tool.
-#
-#   crates/nix                           `nix`, `nix daemon --stdio` and `nix-env`: every program
-#                                        of nix's, and the `nix-env` command darwin.rs runs under
-#                                        `sudo`
-#   crates/exec                          OpenSSH's `sshd` and `ssh`, from belmont's closure
-#   crates/daemon/src/systemd/switch.rs  `sync`, `switch-to-configuration`, `systemctl`, and
-#                                        `systemd-run`, which starts the switch
-#   crates/daemon/src/systemd/journal.rs `journalctl`
-#   bin/belmont/src/darwin.rs            `sudo`, which sets a Mac's system profile and runs its
-#                                        system's `activate`
-#   bin/belmont/src/linux_builder.rs     nixpkgs' `run-nixos-vm`, which runs the Linux builder of
-#                                        a Mac under QEMU
-#
-# A test spawns the program it drives, and prepares a fixture with nix's own tools on a test
-# store.
-#
-# What clippy allows is where an `#[expect(clippy::disallowed_methods, reason = ..)]` stands, and
-# every rule of this file shares that one lint. So each expectation stands on the one statement
-# that makes the call, the narrowest scope clippy offers, and allows nothing beside it; a
-# statement that stops making the call fails as an unfulfilled expectation.
+# One owner per external tool: `Command::new` is refused everywhere, and each permitted site
+# carries `#[expect(clippy::disallowed_methods, reason = "spawns `<program>`, which <owner> owns")]`
+# on the one statement that makes the call, so a new spawn and a site that stops spawning each fail.
 #
 # One opener of a provider's token: `belmont apply`, where it reads the accounts.
 disallowed-methods = [
   { path = "lock::Declaration::accounts", allow-invalid = true, reason = "only `belmont apply` opens a provider's token; see clippy.toml" },
-  { path = "std::process::Command::new", reason = "a process is spawned by the one owner of its tool; see clippy.toml" },
-  { path = "tokio::process::Command::new", reason = "a process is spawned by the one owner of its tool; see clippy.toml" },
+  { path = "std::process::Command::new", reason = "a process is spawned by the owner of its program, under an `#[expect]` naming it" },
+  { path = "tokio::process::Command::new", reason = "a process is spawned by the owner of its program, under an `#[expect]` naming it" },
 ]

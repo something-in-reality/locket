@@ -368,8 +368,8 @@ impl<'a> Context<'a> {
         };
         if mac.is_none() && cfg!(target_os = "macos") {
             eprintln!(
-                "this Mac is no darwin host of the cluster by its host name; `belmont build \
-                 <host>` makes it one"
+                "this Mac is no darwin host of the cluster by its host name, and `belmont apply` \
+                 asks for one only when the cluster declares one darwin host"
             );
         }
         let guests = mac
@@ -1009,11 +1009,9 @@ async fn reachable(cluster: &Cluster) -> Result<Vec<(Name, EndpointId)>> {
 #[cfg(test)]
 mod tests {
     use std::path::Path;
-    use std::process::Stdio;
 
     use nix::StorePath;
     use protocol::Status;
-    use tokio::process::Command;
 
     use super::*;
 
@@ -1036,31 +1034,6 @@ mod tests {
             }
         }
 
-        /// Runs `nix-store` on this store with `arguments`, and returns the store paths it prints.
-        async fn query(&self, arguments: &[&str]) -> BTreeSet<StorePath> {
-            #[expect(
-                clippy::disallowed_methods,
-                reason = "the test prepares its fixture with nix's own tools"
-            )]
-            let mut query = Command::new("nix-store");
-            query.arg("--store").arg(&self.root).args(arguments);
-            lines(&mut query).await
-        }
-    }
-
-    /// Runs `command` and returns the store paths it prints, one per line.
-    async fn lines(command: &mut Command) -> BTreeSet<StorePath> {
-        let output = command
-            .stderr(Stdio::inherit())
-            .output()
-            .await
-            .expect("runs");
-        assert!(output.status.success(), "{command:?}: {}", output.status);
-        String::from_utf8(output.stdout)
-            .expect("utf-8")
-            .lines()
-            .map(|line| line.parse().expect("a store path"))
-            .collect()
     }
 
     /// Two hosts' systems on two platforms, each built from a dependency of its own platform and
@@ -1087,44 +1060,20 @@ mod tests {
     async fn published_closure_is_the_derivations_requisites() {
         let mut evaluated = TestStore::new().await;
         let instantiate = |attribute: &str| {
-            #[expect(
-                clippy::disallowed_methods,
-                reason = "the test prepares its fixture with nix's own tools"
-            )]
-            let mut command = Command::new("nix-instantiate");
-            command
-                .arg("--store")
-                .arg(&evaluated.root)
-                .args(["--expr", SYSTEMS, "--attr", attribute]);
-            command
+            let expression = format!("({SYSTEMS}).{attribute}");
+            nix::test_utils::instantiate::<System>(&evaluated.root, &expression)
         };
-        let drv_path = lines(&mut instantiate("x86_64"))
-            .await
-            .pop_first()
-            .expect("a .drv");
-        let other = lines(&mut instantiate("aarch64"))
-            .await
-            .pop_first()
-            .expect("a .drv");
-        let out_path = evaluated
-            .query(&["--query", "--outputs", &drv_path.to_string()])
-            .await
-            .pop_first()
-            .expect("an output");
+        let derivation = instantiate("x86_64");
+        let other = instantiate("aarch64");
         let endpoint = iroh::Endpoint::builder(iroh::endpoint::presets::Minimal)
             .relay_mode(iroh::RelayMode::Disabled)
             .bind()
             .await
             .expect("an endpoint");
         let store = Store::memory(&endpoint);
-        let (build, _tag) = add(
-            &store,
-            nix::test_utils::derivation(drv_path.clone(), out_path),
-            Some(id(A)),
-            &mut evaluated.daemon,
-        )
-        .await
-        .expect("the closure");
+        let (build, _tag) = add(&store, derivation.clone(), Some(id(A)), &mut evaluated.daemon)
+            .await
+            .expect("the closure");
 
         let mut installed = TestStore::new().await;
         closure::install(
@@ -1136,24 +1085,10 @@ mod tests {
         )
         .await
         .expect("the installation");
-        let requisites = evaluated
-            .query(&["--query", "--requisites", &drv_path.to_string()])
-            .await;
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "the test lists a store's paths with nix's own tools"
-        )]
-        let held = lines(
-            Command::new("nix")
-                .args(["--extra-experimental-features", "nix-command"])
-                .args(["path-info", "--all", "--store"])
-                .arg(&installed.root),
-        )
-        .await;
+        let requisites = nix::test_utils::requisites(&evaluated.root, derivation.drv_path());
+        let held = nix::test_utils::held(&installed.root);
         assert_eq!(held, requisites);
-        let foreign = evaluated
-            .query(&["--query", "--requisites", &other.to_string()])
-            .await;
+        let foreign = nix::test_utils::requisites(&evaluated.root, other.drv_path());
         let shared: Vec<_> = held.intersection(&foreign).collect();
         assert_eq!(shared.len(), 1, "only the shared source: {shared:?}");
         assert!(shared[0].to_string().ends_with("-shared"), "{shared:?}");

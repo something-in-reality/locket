@@ -1,7 +1,7 @@
-//! `belmont build <host>`: a host's enrolment. For a NixOS host, the image a new machine boots,
-//! stamped with its credential; for a guest, that image written as its disk where its
-//! hypervisor's service boots it; for a darwin host, its system, activated on the Mac it runs on,
-//! which becomes the host.
+//! `belmont build <host>`: a NixOS host's enrolment. For a host on a machine of its own, the
+//! image the machine boots, stamped with its credential; for a guest, that image written as its
+//! disk where its hypervisor's service boots it. A darwin host boots no image: `belmont apply` on
+//! its Mac makes the Mac that host.
 
 use std::path::PathBuf;
 
@@ -11,28 +11,22 @@ use identity::{Name, Root, Seed};
 use lock::Class;
 use nix::{Daemon, FlakeRef, StorePath};
 
-use crate::darwin::Mac;
 use crate::locked;
 use crate::settings::Settings;
 
-/// Builds what the declaration gives `host` through the local nix daemon and its remote builders:
-/// a darwin host's system, which [`Mac::switch`] activates on this Mac, a guest's image at its
-/// disk on its hypervisor, or a NixOS host's image at `./<host>.raw`, as [`image`] writes each.
-/// Refuses when the image's file exists, and a darwin host elsewhere than on a Mac.
+/// Builds the image the declaration gives the NixOS host `host` through the local nix daemon and
+/// its remote builders, and writes it, as [`image`] does, at a guest's disk on its hypervisor or
+/// at `./<host>.raw`. Refuses a darwin host, and an image whose file exists.
 pub(crate) async fn run(settings: &Settings, host: &Name) -> Result<()> {
     let root = settings.root()?;
     let declaration = settings.declaration(&root)?;
     let belmont = locked::belmont(declaration.belmont())?;
     let declared = declaration.host(host)?;
     let path = match (declared.class(), declared.guest()) {
-        (Class::Darwin, _) => {
-            let mac = Mac::new(&declaration, &root, declared)?;
-            let (mut daemon, cluster) = composition(settings, &declaration, &belmont).await?;
-            let derivation = mac.system(&cluster).await?;
-            let system = mac.switch(&derivation, &mut daemon).await?;
-            println!("this Mac is host `{host}`, running {system}");
-            return Ok(());
-        }
+        (Class::Darwin, _) => bail!(
+            "host `{host}` is a darwin host, which boots no image; `belmont apply` on its Mac \
+             makes the Mac that host"
+        ),
         (Class::Nixos, Some(_)) => build::disk(host),
         (Class::Nixos, None) => PathBuf::from(format!("{host}.raw")),
     };

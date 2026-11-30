@@ -71,15 +71,8 @@ impl Host {
             ),
         );
         let old = host.system("old", 0);
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "the test prepares its fixture with nix's own tools"
-        )]
-        let set = Command::new("nix-env")
-            .arg("--profile")
-            .arg(host.profile())
-            .arg("--set")
-            .arg(&old)
+        let set = nix::Profile::new(host.profile())
+            .set_command(&old.to_string_lossy().parse::<nix::StorePath>().expect("a store path"))
             .status()
             .expect("nix-env runs");
         assert!(set.success(), "setting the profile: {set}");
@@ -117,17 +110,7 @@ impl Host {
                 self.path("calls").display()
             ),
         );
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "the test prepares its fixture with nix's own tools"
-        )]
-        let added = Command::new("nix-store")
-            .arg("--add")
-            .arg(&system)
-            .output()
-            .expect("nix-store runs");
-        assert!(added.status.success(), "adding {name}: {}", added.status);
-        PathBuf::from(String::from_utf8(added.stdout).expect("utf-8").trim())
+        PathBuf::from(&nix::test_utils::add(&system))
     }
 
     /// Records the unconfirmed trial of `system`, as converge does once it started the switch,
@@ -145,7 +128,7 @@ impl Host {
         paths.extend(std::env::split_paths(&path));
         #[expect(
             clippy::disallowed_methods,
-            reason = "the test runs belmont, the program it tests"
+            reason = "the test spawns `belmont`, the program it tests"
         )]
         let mut switch = Command::new(env!("CARGO_BIN_EXE_belmont"));
         switch

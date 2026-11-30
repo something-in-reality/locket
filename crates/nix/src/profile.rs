@@ -32,7 +32,7 @@ impl Profile {
     pub fn set_command(&self, store_path: &StorePath) -> std::process::Command {
         #[expect(
             clippy::disallowed_methods,
-            reason = "this crate is where every program of nix's is spawned"
+            reason = "builds the command of `nix-env`, which this crate owns"
         )]
         let mut command = std::process::Command::new("nix-env");
         command
