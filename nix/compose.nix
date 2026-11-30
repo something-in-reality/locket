@@ -155,7 +155,7 @@ let
           boot.kernel.sysctl."kernel.hostname" = lib.mkIf (name != null) name;
           system.stateVersion = host.state-version;
           users.users = lib.genAttrs host.users (_: {
-            isNormalUser = true;
+            isNormalUser = lib.mkDefault true;
           });
           boot.binfmt.emulatedSystems = host.emulated-systems;
           services.belmont = {
