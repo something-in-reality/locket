@@ -1033,7 +1033,6 @@ mod tests {
                 _dir: dir,
             }
         }
-
     }
 
     /// Two hosts' systems on two platforms, each built from a dependency of its own platform and
@@ -1071,9 +1070,14 @@ mod tests {
             .await
             .expect("an endpoint");
         let store = Store::memory(&endpoint);
-        let (build, _tag) = add(&store, derivation.clone(), Some(id(A)), &mut evaluated.daemon)
-            .await
-            .expect("the closure");
+        let (build, _tag) = add(
+            &store,
+            derivation.clone(),
+            Some(id(A)),
+            &mut evaluated.daemon,
+        )
+        .await
+        .expect("the closure");
 
         let mut installed = TestStore::new().await;
         closure::install(

@@ -72,7 +72,11 @@ impl Host {
         );
         let old = host.system("old", 0);
         let set = nix::Profile::new(host.profile())
-            .set_command(&old.to_string_lossy().parse::<nix::StorePath>().expect("a store path"))
+            .set_command(
+                &old.to_string_lossy()
+                    .parse::<nix::StorePath>()
+                    .expect("a store path"),
+            )
             .status()
             .expect("nix-env runs");
         assert!(set.success(), "setting the profile: {set}");

@@ -282,7 +282,10 @@ async fn activate(system: &System) -> Result<()> {
 
 /// Runs `program` with `args` as root through `sudo -H`, its standard streams this process's.
 async fn sudo<'a>(program: &OsStr, args: impl IntoIterator<Item = &'a OsStr>) -> Result<()> {
-    #[expect(clippy::disallowed_methods, reason = "spawns `sudo`, which the darwin module owns")]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "spawns `sudo`, which the darwin module owns"
+    )]
     let mut sudo = Command::new("sudo");
     sudo.arg("-H")
         .arg(program)

@@ -41,12 +41,11 @@ pub fn instantiate<T: Output>(store: &Path, expression: &str) -> Derivation<T> {
         .arg(store)
         .args(["--expr", expression]);
     let drv_path = one(&mut instantiate);
-    let out_path = one(
-        nix_store()
-            .arg("--store")
-            .arg(store)
-            .args(["--query", "--outputs", &drv_path.to_string()]),
-    );
+    let out_path = one(nix_store().arg("--store").arg(store).args([
+        "--query",
+        "--outputs",
+        &drv_path.to_string(),
+    ]));
     derivation(drv_path, out_path)
 }
 
@@ -58,12 +57,11 @@ pub fn instantiate<T: Output>(store: &Path, expression: &str) -> Derivation<T> {
 /// `nix-store` failing.
 #[must_use]
 pub fn requisites(store: &Path, path: &StorePath) -> BTreeSet<StorePath> {
-    printed(
-        nix_store()
-            .arg("--store")
-            .arg(store)
-            .args(["--query", "--requisites", &path.to_string()]),
-    )
+    printed(nix_store().arg("--store").arg(store).args([
+        "--query",
+        "--requisites",
+        &path.to_string(),
+    ]))
 }
 
 /// Returns every store path the store at `store` holds, as `nix path-info --all` lists them.
@@ -73,7 +71,10 @@ pub fn requisites(store: &Path, path: &StorePath) -> BTreeSet<StorePath> {
 /// `nix` failing.
 #[must_use]
 pub fn held(store: &Path) -> BTreeSet<StorePath> {
-    #[expect(clippy::disallowed_methods, reason = "spawns `nix`, which this crate owns")]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "spawns `nix`, which this crate owns"
+    )]
     let mut nix = Command::new("nix");
     nix.args(["--extra-experimental-features", "nix-command"])
         .args(["path-info", "--all", "--store"])
@@ -104,7 +105,10 @@ fn nix_store() -> Command {
 fn one(command: &mut Command) -> StorePath {
     let mut printed = printed(command);
     let path = printed.pop_first().expect("a store path");
-    assert!(printed.is_empty(), "{command:?} printed more than one store path");
+    assert!(
+        printed.is_empty(),
+        "{command:?} printed more than one store path"
+    );
     path
 }
 
