@@ -115,8 +115,15 @@ pub(crate) async fn serve(config: &Path, secrets: &Path) -> Result<()> {
         if let Some(store) = &store
             && process.roles.contains(&Role::Builder)
         {
-            let builder = builder::Builder::new(host, &state, store.clone(), &log, forwarded)?;
-            tasks.spawn(builder.run(installer.clone(), folds));
+            let builder = builder::Builder::new(
+                host,
+                &state,
+                store.clone(),
+                &log,
+                forwarded,
+                installer.clone(),
+            )?;
+            tasks.spawn(builder.run(folds));
         }
         match tasks.join_next().await.context("the process's tasks")? {
             Ok(ended) => ended,

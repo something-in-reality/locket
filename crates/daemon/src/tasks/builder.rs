@@ -32,7 +32,7 @@ use protocol::{Build, Closure, Declaration, Deploy, Deploys};
 use tokio::sync::watch;
 use tracing::{info, warn};
 
-use super::backoff::Backoff;
+use super::backoff::{Backoff, Reconcile};
 use super::{DAEMON, Folds, daemon, folded};
 use crate::install::{self, Installer};
 
@@ -59,12 +59,13 @@ pub(crate) struct Builder {
     tags: BTreeMap<Id<Host>, TempTag>,
     pending: BTreeMap<Id<Host>, Deploy>,
     forwarded: watch::Receiver<Timestamp>,
+    installer: Installer,
 }
 
 impl Builder {
     /// Returns the builder `host`, keeping its out-links below `state`, adding closures to `store`,
-    /// appending to `log`, and reading from `forwarded` how far the journal's forwarder has
-    /// come.
+    /// appending to `log`, reading from `forwarded` how far the journal's forwarder has come, and
+    /// installing derivations with `installer`.
     ///
     /// # Errors
     ///
@@ -75,6 +76,7 @@ impl Builder {
         store: Store,
         log: &Log,
         forwarded: watch::Receiver<Timestamp>,
+        installer: Installer,
     ) -> Result<Builder> {
         let dir = state.join("builder");
         fs_err::create_dir_all(dir.join("systems"))?;
@@ -86,26 +88,17 @@ impl Builder {
             tags: BTreeMap::new(),
             pending: BTreeMap::new(),
             forwarded,
+            installer,
         })
     }
 
-    /// Reconciles on `folds` ([`Backoff::run`]), installing derivations with `installer`.
+    /// Reconciles on `folds` ([`Backoff::run`]).
     ///
     /// # Errors
     ///
     /// A fold ending.
-    pub(crate) async fn run(
-        mut self,
-        installer: Installer,
-        mut folds: Folds,
-    ) -> Result<Infallible> {
-        let mut backoff = Backoff::default();
-        backoff
-            .run("builder", &mut folds, async |folds: &mut Folds| {
-                let mut daemon = daemon().await?;
-                self.reconcile(&installer, folds, &mut daemon).await
-            })
-            .await
+    pub(crate) async fn run(mut self, mut folds: Folds) -> Result<Infallible> {
+        Backoff::default().run(&mut self, &mut folds).await
     }
 
     /// Builds each host [`protocol::Folds::unbuilt`] names for this builder through `daemon`,
@@ -116,12 +109,7 @@ impl Builder {
     /// # Errors
     ///
     /// The fold failing to hold an appended `Deploy`, and any failure but a build's own.
-    async fn reconcile(
-        &mut self,
-        installer: &Installer,
-        folds: &mut Folds,
-        daemon: &mut Daemon,
-    ) -> Result<()> {
+    async fn reconcile_through(&mut self, folds: &mut Folds, daemon: &mut Daemon) -> Result<()> {
         let Some(declaration) = folds.declaration() else {
             return Ok(());
         };
@@ -140,7 +128,7 @@ impl Builder {
             .chain([declaration.author])
             .collect();
         for (host, build) in unbuilt {
-            let built = self.build(host, &build, installer, &providers, daemon);
+            let built = self.build(host, &build, &providers, daemon);
             let mut newest = folds.declarations.clone();
             let system = build.system();
             let undeclared = newest.wait_for(|newest| {
@@ -267,7 +255,6 @@ impl Builder {
         &self,
         host: Id<Host>,
         build: &Build,
-        installer: &Installer,
         providers: &[EndpointId],
         daemon: &mut Daemon,
     ) -> Result<Result<System, String>> {
@@ -277,7 +264,8 @@ impl Builder {
             .await
             .with_context(|| format!("the nix daemon's answer outlasted {DAEMON:?}"))??;
         if held.is_none() {
-            let installed = installer
+            let installed = self
+                .installer
                 .install(
                     derivation.drv_path(),
                     build.closure,
@@ -302,6 +290,16 @@ impl Builder {
                 derivation.out_path()
             ))),
         }
+    }
+}
+
+impl Reconcile for Builder {
+    const TASK: &'static str = "builder";
+
+    /// Reconciles through a new connection to the nix daemon ([`Builder::reconcile_through`]).
+    async fn reconcile(&mut self, folds: &mut Folds) -> Result<()> {
+        let mut daemon = daemon().await?;
+        self.reconcile_through(folds, &mut daemon).await
     }
 }
 
@@ -449,7 +447,9 @@ mod tests {
         let log = server.client(&builder_endpoint);
         let (_, forwarded) = watch::channel(Timestamp::MAX);
         let store = Store::memory(&builder_endpoint);
-        let task = Builder::new(builder, state.path(), store, &log, forwarded).expect("a builder");
+        let installer = Installer::new(builder_endpoint, Some(store.clone()));
+        let task = Builder::new(builder, state.path(), store, &log, forwarded, installer)
+            .expect("a builder");
         let systems = state.path().join("builder/systems");
         let linked = || -> BTreeSet<String> {
             let entries = fs_err::read_dir(&systems).expect("the out-links");
@@ -519,8 +519,9 @@ mod tests {
         };
         let (_, forwarded) = watch::channel(Timestamp::MAX);
         let store = Store::memory(&builder_endpoint);
-        let mut task =
-            Builder::new(builder, state.path(), store, &log, forwarded).expect("a builder");
+        let installer = Installer::new(builder_endpoint, Some(store.clone()));
+        let mut task = Builder::new(builder, state.path(), store, &log, forwarded, installer)
+            .expect("a builder");
         let mut deploys = log.fold(Deploys::insert).await.expect("the fold");
         let unbuilt = |deploys: &Deploys| {
             let statuses = Statuses::default();
@@ -599,8 +600,8 @@ mod tests {
         let store = Store::memory(&builder_endpoint);
         let installer = Installer::new(builder_endpoint, Some(store.clone()));
         let (_, forwarded) = watch::channel(Timestamp::MAX);
-        let mut task =
-            Builder::new(builder, state.path(), store, &log, forwarded).expect("a builder");
+        let mut task = Builder::new(builder, state.path(), store, &log, forwarded, installer)
+            .expect("a builder");
         let deploys = log.fold(Deploys::insert).await.expect("the fold");
         let statuses = log.fold(Statuses::insert).await.expect("the fold");
         let mut folds = Folds::new(declarations, deploys, statuses);
@@ -609,7 +610,7 @@ mod tests {
             tokio::time::sleep(Duration::from_secs(2)).await;
             declared.send_replace(Some(declaration(1, BTreeMap::new())));
         };
-        let reconcile = task.reconcile(&installer, &mut folds, &mut builder_store.daemon);
+        let reconcile = task.reconcile_through(&mut folds, &mut builder_store.daemon);
         let (reconciled, ()) = tokio::join!(
             tokio::time::timeout(Duration::from_secs(30), reconcile),
             superseding
@@ -746,8 +747,8 @@ mod tests {
         let store = Store::memory(&builder_endpoint);
         let installer = Installer::new(builder_endpoint, Some(store.clone()));
         let (_, forwarded) = watch::channel(Timestamp::MAX);
-        let mut task =
-            Builder::new(builder, state.path(), store, &log, forwarded).expect("a builder");
+        let mut task = Builder::new(builder, state.path(), store, &log, forwarded, installer)
+            .expect("a builder");
         authorized.store(true, Ordering::SeqCst);
         let mut records = log
             .fold(Vec::<Record<Deploy>>::push)
@@ -757,7 +758,7 @@ mod tests {
         let statuses = log.fold(Statuses::insert).await.expect("the fold");
         let mut folds = Folds::new(declarations, deploys, statuses);
 
-        task.reconcile(&installer, &mut folds, &mut builder_store.daemon)
+        task.reconcile_through(&mut folds, &mut builder_store.daemon)
             .await
             .expect("the reconcile");
         records
@@ -802,7 +803,7 @@ mod tests {
 
         // A second reconcile waits for the fold to hold the last `Deploy`, then has nothing to
         // build.
-        task.reconcile(&installer, &mut folds, &mut builder_store.daemon)
+        task.reconcile_through(&mut folds, &mut builder_store.daemon)
             .await
             .expect("the second reconcile");
         let mut writer = log.writer::<Deploy>();
