@@ -39,10 +39,6 @@ const SYSTEM_PROFILE: &str = "/nix/var/nix/profiles/system";
 /// traverse it and list nothing: enrolment's `guests` directory below it is the admin group's.
 const STATE: &str = "/var/lib/belmont";
 
-/// The directory that holds each user's shpool socket, on disk, since macOS clears `/run` at
-/// boot and nix-darwin's activation runs at no boot.
-pub(crate) const SESSIONS: &str = "/var/lib/shpool";
-
 /// The host's credential: a file root owns and reads alone, where enrolment installs it.
 const CREDENTIAL: &str = "/etc/belmont/credential";
 

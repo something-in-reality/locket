@@ -70,8 +70,8 @@ enum Command {
         /// destination links through.
         #[arg(long)]
         secrets: PathBuf,
-        /// The directory that holds each user's shpool socket.
-        #[arg(long, default_value = platform::SESSIONS)]
+        /// The directory that holds each user's shpool socket: `services.belmont.sessions`.
+        #[arg(long)]
         sessions: PathBuf,
     },
     /// Switches the host to `system`, and switches back on failure.

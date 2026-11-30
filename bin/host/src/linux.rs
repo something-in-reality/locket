@@ -34,9 +34,6 @@ const BOOTED_SYSTEM: &str = "/run/booted-system";
 /// The system profile, which names the boot loader's default.
 const SYSTEM_PROFILE: &str = "/nix/var/nix/profiles/system";
 
-/// The directory that holds each user's shpool socket: `services.belmont.sessions`.
-pub(crate) const SESSIONS: &str = "/run/shpool";
-
 /// What converge reads the host from and reaches systemd with: NixOS's links and systemd's
 /// programs, by default.
 #[derive(Debug, Clone)]
