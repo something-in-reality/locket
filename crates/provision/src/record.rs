@@ -153,6 +153,11 @@ impl Kind {
         matches!(self, Kind::Github(github::Kind::Repository { .. }))
     }
 
+    /// Returns whether the kind is a host's machine, which boots the host's stamped image.
+    pub(crate) fn boots(&self) -> bool {
+        matches!(self, Kind::Google(google::Kind::Instance { .. }))
+    }
+
     /// Returns the position of the kind's step in [`ORDER`].
     pub(crate) fn step(&self) -> usize {
         let kind = (self.provider(), self.name());

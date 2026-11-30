@@ -40,16 +40,16 @@ pub type Held = BTreeMap<(Provider, String), Result<Vec<Listed>, String>>;
 pub enum Value {
     /// Known as the plan is made.
     Known(Json),
-    /// Assigned by the provider to another resource, which the pass creates first: an `A`
-    /// record's address.
-    Assigned(Resource),
+    /// The field of another resource that its provider assigns, which the pass creates first:
+    /// an address's IPv4 address, which an `A` record and an instance take.
+    Assigned(Resource, &'static str),
 }
 
 impl fmt::Display for Value {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Value::Known(value) => f.pad(&text(value)),
-            Value::Assigned(resource) => write!(f, "the address of {resource}"),
+            Value::Assigned(resource, field) => write!(f, "the {field} of {resource}"),
         }
     }
 }
@@ -274,17 +274,22 @@ impl Entry {
         matches!(self.change, Change::Remove { .. })
     }
 
+    /// Returns whether an adoption's differences include a field only a new resource takes.
+    pub(crate) fn replaced(&self) -> bool {
+        match &self.change {
+            Change::Adopt { differences, .. } => differences
+                .iter()
+                .any(|difference| replaces(&self.resource.kind, &difference.field)),
+            _ => false,
+        }
+    }
+
     /// Returns what `apply` asks before this resource's change, per resource: `delete` or
     /// `archive` for a removal the provider can take, and `replace` for a replacement that
     /// `--replace` does not name. `None` when its change deletes nothing.
     #[must_use]
     pub fn asks(&self) -> Option<&'static str> {
         let kind = &self.resource.kind;
-        let replaced = |differences: &[Difference]| {
-            differences
-                .iter()
-                .any(|difference| replaces(kind, &difference.field))
-        };
         let named = self
             .declared
             .as_ref()
@@ -293,7 +298,7 @@ impl Entry {
             Change::Remove { id: Some(_), .. } if kind.archives() => Some("archive"),
             Change::Remove { id: Some(_), .. } => Some("delete"),
             Change::Replace(_) if !named => Some("replace"),
-            Change::Adopt { differences, .. } if replaced(differences) => Some("replace"),
+            Change::Adopt { .. } if self.replaced() => Some("replace"),
             _ => None,
         }
     }
@@ -304,18 +309,19 @@ impl Entry {
         matches!(self.change, Change::Adopt { .. })
     }
 
-    /// Returns the host whose instance the pass creates from an image: one new or replaced.
+    /// Returns the host whose machine this resource is.
+    pub(crate) fn machine(&self) -> Option<&Name> {
+        self.declared
+            .as_ref()
+            .filter(|_| self.resource.kind.boots())
+            .and_then(|declared| declared.host.as_ref())
+    }
+
+    /// Returns the host whose machine the pass creates from an image: one new or replaced.
     #[must_use]
     pub fn image(&self) -> Option<&Name> {
         let creates = matches!(self.change, Change::Create { .. } | Change::Replace(_));
-        let instance = matches!(
-            self.resource.kind,
-            Kind::Google(google::Kind::Instance { .. })
-        );
-        self.declared
-            .as_ref()
-            .filter(|_| creates && instance)
-            .and_then(|declared| declared.host.as_ref())
+        self.machine().filter(|_| creates)
     }
 }
 
@@ -370,8 +376,9 @@ fn by_id<'a>(listed: &'a [Listed], resource: &Resource, id: &str) -> Option<&'a 
         .find(|listed| listed.id == id && listed.kind.name() == resource.kind.name())
 }
 
-/// Returns what `held` holds of `resource`: the listed resource whose id the cluster owns, or
-/// else the one at its name that bears the cluster's id.
+/// Returns what `held` holds of the declared `resource`, as its plan finds it: the listed
+/// resource whose id the cluster owns, or else the one at its name, which the plan confirms,
+/// imports or adopts.
 fn find<'a>(provisions: &Provisions, held: &'a Held, resource: &Resource) -> Option<&'a Listed> {
     let key = (resource.kind.provider(), resource.account.clone());
     let listed = held.get(&key)?.as_ref().ok()?;
@@ -379,7 +386,7 @@ fn find<'a>(provisions: &Provisions, held: &'a Held, resource: &Resource) -> Opt
         Some(State::Owned(id)) => by_id(listed, resource, id),
         _ => listed
             .iter()
-            .find(|listed| resource.kind.names(&listed.kind) && listed.marked),
+            .find(|listed| resource.kind.names(&listed.kind)),
     }
 }
 

@@ -11,8 +11,10 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 
 use super::{Recorded, answer, name, pass};
 use crate::declaration::File;
-use crate::pass::{Accounts, Client};
+use crate::pass::Accounts;
 use crate::plan::{Change, Held};
+use crate::provider::DynProvider;
+use crate::provider::testing::context;
 use crate::record::Provisions;
 use crate::{Declaration, Source, cloudflare, github, plan, resend};
 
@@ -50,18 +52,18 @@ fn accounts(declaration: &Declaration, server: &MockServer) -> Accounts {
         .accounts
         .iter()
         .map(|(key, file)| {
-            let client = match file {
-                File::Cloudflare(file) => Client::Cloudflare(cloudflare::Client::at(
+            let client: Box<dyn DynProvider> = match file {
+                File::Cloudflare(file) => Box::new(cloudflare::Client::at(
                     file,
                     token(),
                     declaration.mark.clone(),
                     &format!("{uri}/cloudflare/"),
                 )),
                 File::Github(file) => {
-                    Client::Github(github::Client::at(file, token(), &format!("{uri}/github/")))
+                    Box::new(github::Client::at(file, token(), &format!("{uri}/github/")))
                 }
                 File::Resend(file) => {
-                    Client::Resend(resend::Client::at(file, token(), &format!("{uri}/resend/")))
+                    Box::new(resend::Client::at(file, token(), &format!("{uri}/resend/")))
                 }
                 File::Google(_) => panic!("these tests declare no Google account"),
             };
@@ -660,25 +662,91 @@ async fn a_removed_repository_is_archived_or_orphaned_and_never_deleted() {
 // GitHub's client refuses to delete a repository whatever asks it.
 #[tokio::test(flavor = "multi_thread")]
 async fn githubs_client_deletes_no_repository() {
-    use crate::api::Api as _;
     let declaration = declaration(&[("github", "012-dev", "", &[])]);
     let server = MockServer::start().await;
     removed_repository(&server, 0).await;
     let accounts = accounts(&declaration, &server);
-    let Some(Ok(Client::Github(client))) = accounts
+    let Some(Ok(client)) = accounts
         .clients
         .get(&(crate::record::Provider::Github, String::from("012-dev")))
     else {
         panic!("a GitHub client");
     };
-    let kind = github::Kind::Repository {
+    let kind = crate::record::Kind::Github(github::Kind::Repository {
         owner: "012-dev".into(),
         name: "old".into(),
-    };
-    let refused = client.delete(&kind, "23").await.expect_err("refused");
+    });
+    let refused = client
+        .delete(&mut context(), &kind, "23")
+        .await
+        .expect_err("refused");
     assert!(
         refused.message().contains("deletes no repository"),
         "{refused:?}"
+    );
+}
+
+// An account's read lists the domains the cluster owns in it beside those it declares, so an
+// owned domain no longer declared is planned removed, and another domain is not read.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_owned_domain_no_longer_declared_is_read() {
+    let server = MockServer::start().await;
+    let declaration = declaration(&[("resend", "012.dev", "region = \"us-east-1\"", &[])]);
+    Mock::given(method("GET"))
+        .and(path("/resend/domains"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "object": "list",
+            "data": [
+                { "id": "d-1", "name": "012.dev", "status": "verified", "region": "us-east-1",
+                  "created_at": "2026-01-01T00:00:00.000Z" },
+                { "id": "d-2", "name": "old.012.dev", "status": "verified",
+                  "region": "us-east-1", "created_at": "2026-01-01T00:00:00.000Z" },
+                { "id": "d-3", "name": "other.dev", "status": "verified", "region": "us-east-1",
+                  "created_at": "2026-01-01T00:00:00.000Z" },
+            ],
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    for (id, name) in [("d-1", "012.dev"), ("d-2", "old.012.dev")] {
+        Mock::given(method("GET"))
+            .and(path(format!("/resend/domains/{id}")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "object": "domain", "id": id, "name": name, "status": "verified",
+                "region": "us-east-1", "records": [],
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+    }
+    let domain = |name: &str| crate::record::Resource {
+        account: String::from("012.dev"),
+        kind: crate::record::Kind::Resend(resend::Kind::Domain {
+            name: String::from(name),
+        }),
+    };
+    let mut provisions = Provisions::default();
+    for (offset, (name, id)) in [("012.dev", "d-1"), ("old.012.dev", "d-2")]
+        .into_iter()
+        .enumerate()
+    {
+        provisions.insert(log::Record {
+            offset: log::Offset::from(offset as u64 + 1),
+            time: "2026-11-19T03:09:12Z".parse().expect("a time"),
+            author: "ebaa9f5f7f2559d8cc403adfaecdf7385e66f00746721c8201f4548b3167aa98"
+                .parse()
+                .expect("an endpoint id"),
+            payload: crate::record::Provision {
+                resource: domain(name),
+                action: crate::record::Action::Create,
+                outcome: Some(crate::record::Outcome::Done(String::from(id))),
+            },
+        });
+    }
+    let held = accounts(&declaration, &server).read(&provisions).await;
+    assert_eq!(
+        words(&declaration, &provisions, &held),
+        [format!("{} removed", domain("old.012.dev"))]
     );
 }
 
@@ -952,9 +1020,6 @@ async fn every_account_of_a_provider_opens_with_its_providers_token() {
             panic!("{account}: no refusal");
         };
         assert!(message.contains(PATH), "{account}: {message}");
-        assert!(
-            matches!(opened.clients.get(&key), Some(Ok(Client::Github(_)))),
-            "{account}"
-        );
+        assert!(matches!(opened.clients.get(&key), Some(Ok(_))), "{account}");
     }
 }

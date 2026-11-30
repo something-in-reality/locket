@@ -45,9 +45,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value as Json, json};
 
 use crate::Mark;
-use crate::api::Api;
 use crate::http::{self, Call, Failure};
 use crate::plan::{Fields, Listed};
+use crate::provider::{Context, Done, Provider};
 use crate::record::Kind as ResourceKind;
 
 /// Cloudflare's API.
@@ -827,8 +827,15 @@ impl Client {
     }
 }
 
-impl Api for Client {
+impl Provider for Client {
     type Kind = Kind;
+
+    fn kind(kind: &ResourceKind) -> Option<&Kind> {
+        match kind {
+            ResourceKind::Cloudflare(kind) => Some(kind),
+            _ => None,
+        }
+    }
 
     /// Lists the records of each zone the account declares or `owned` names, and the settings
     /// and bot management of each that declares or owns them. A zone only `owned` names that the
@@ -870,7 +877,7 @@ impl Api for Client {
 
     /// Creates the record `kind` with `fields`, marked, and returns its id. A record's TTL is
     /// automatic and it is unproxied unless declared; a proxied record's TTL is automatic.
-    async fn create(&self, kind: &Kind, fields: &Fields<Json>) -> Call<String> {
+    async fn create(&self, _: &mut Context<'_>, kind: &Kind, fields: &Fields<Json>) -> Call<Done> {
         let Kind::DnsRecord {
             zone,
             r#type,
@@ -901,13 +908,19 @@ impl Api for Client {
         let path = format!("zones/{id}/dns_records");
         let (record, _): (CloudflareRecord, _) =
             self.call(Method::POST, &path, &[], Some(&body)).await?;
-        Ok(record.id)
+        Ok(record.id.into())
     }
 
     /// Sets `fields` of `kind`, held as `id`, and returns its id. A record is overwritten whole:
     /// read, `fields` laid over it, written back. A setting is patched with its value, and bot
     /// management written with `fields`, which it takes in part.
-    async fn update(&self, kind: &Kind, id: &str, fields: &Fields<Json>) -> Call<String> {
+    async fn update(
+        &self,
+        _: &mut Context<'_>,
+        kind: &Kind,
+        id: &str,
+        fields: &Fields<Json>,
+    ) -> Call<Done> {
         let zone = self.zone(kind.zone()).await?;
         match kind {
             Kind::DnsRecord { .. } => {
@@ -916,7 +929,7 @@ impl Api for Client {
                 let body = overwrite(current, fields)?;
                 let (record, _): (CloudflareRecord, _) =
                     self.call(Method::PUT, &path, &[], Some(&body)).await?;
-                Ok(record.id)
+                Ok(record.id.into())
             }
             Kind::Setting { id: setting, .. } => {
                 let value = fields.get(VALUE).ok_or_else(|| {
@@ -926,7 +939,7 @@ impl Api for Client {
                 let (_, _): (Json, _) = self
                     .call(Method::PATCH, &path, &[], Some(&json!({ "value": value })))
                     .await?;
-                Ok(id.to_owned())
+                Ok(id.to_owned().into())
             }
             Kind::BotManagement { .. } => {
                 let writable: Fields<Json> = fields
@@ -938,31 +951,31 @@ impl Api for Client {
                 let (_, _): (Json, _) = self
                     .call(Method::PUT, &path, &[], Some(&object(&writable)))
                     .await?;
-                Ok(id.to_owned())
+                Ok(id.to_owned().into())
             }
         }
     }
 
     /// Writes the cluster's mark on `kind`, held as `id`, where its kind holds one: a record's
     /// comment. Returns its id.
-    async fn mark(&self, kind: &Kind, id: &str) -> Call<String> {
+    async fn mark(&self, cx: &mut Context<'_>, kind: &Kind, id: &str) -> Call<Done> {
         let comment = Fields::from([(String::from("comment"), Json::from(self.mark.to_string()))]);
         match kind {
-            Kind::DnsRecord { .. } => self.update(kind, id, &comment).await,
-            Kind::Setting { .. } | Kind::BotManagement { .. } => Ok(id.to_owned()),
+            Kind::DnsRecord { .. } => self.update(cx, kind, id, &comment).await,
+            Kind::Setting { .. } | Kind::BotManagement { .. } => Ok(id.to_owned().into()),
         }
     }
 
     /// Deletes the record `kind`, held as `id`. A setting and bot management exist with their
     /// zone and are not deleted: no call is made, and the resource keeps its last value.
-    async fn delete(&self, kind: &Kind, id: &str) -> Call<String> {
+    async fn delete(&self, _: &mut Context<'_>, kind: &Kind, id: &str) -> Call<Done> {
         let Kind::DnsRecord { zone, .. } = kind else {
-            return Ok(id.to_owned());
+            return Ok(id.to_owned().into());
         };
         let zone = self.zone(zone).await?;
         let path = format!("zones/{zone}/dns_records/{id}");
         let (_, _): (Json, _) = self.call(Method::DELETE, &path, &[], None).await?;
-        Ok(id.to_owned())
+        Ok(id.to_owned().into())
     }
 }
 
@@ -976,9 +989,10 @@ mod tests {
     use std::collections::BTreeMap;
 
     use super::{
-        Account, Api, Client, Failure, Fields, Group, Kind, Mark, ResourceKind, ResultInfo, Zone,
-        agrees, text,
+        Account, Client, Failure, Fields, Group, Kind, Mark, Provider as _, ResourceKind,
+        ResultInfo, Zone, agrees, text,
     };
+    use crate::provider::testing::context;
 
     const TOKEN: &str = "cloudflare-test-token";
 
@@ -1312,10 +1326,12 @@ mod tests {
             .await;
         let id = client(&server)
             .create(
+                &mut context(),
                 &kind("MX", "012.dev", Some("aspmx.l.google.com")),
                 &fields(json!({ "priority": 0 })),
             )
             .await
+            .map(|done| done.id)
             .expect("created");
         assert_eq!(id, "m1");
     }
@@ -1339,12 +1355,18 @@ mod tests {
         let client = client(&server);
         let record = kind("A", "www.012.dev", Some("192.0.2.1"));
         client
-            .create(&record, &fields(json!({ "proxied": true })))
+            .create(&mut context(), &record, &fields(json!({ "proxied": true })))
             .await
+            .map(|done| done.id)
             .expect("created");
         let refused = client
-            .create(&record, &fields(json!({ "proxied": true, "ttl": 300 })))
-            .await;
+            .create(
+                &mut context(),
+                &record,
+                &fields(json!({ "proxied": true, "ttl": 300 })),
+            )
+            .await
+            .map(|done| done.id);
         assert!(matches!(refused, Err(Failure::Refused(message)) if message.contains("ttl")));
         let received = server.received_requests().await.expect("requests");
         assert_eq!(
@@ -1387,11 +1409,13 @@ mod tests {
             .await;
         let id = client(&server)
             .update(
+                &mut context(),
                 &kind("A", "cloud.012.dev", Some("192.0.2.1")),
                 "r1",
                 &fields(json!({ "ttl": 3600 })),
             )
             .await
+            .map(|done| done.id)
             .expect("updated");
         assert_eq!(id, "r1");
     }
@@ -1421,8 +1445,9 @@ mod tests {
             .mount(&server)
             .await;
         let id = client(&server)
-            .mark(&kind("CNAME", "send.012.dev", None), "r2")
+            .mark(&mut context(), &kind("CNAME", "send.012.dev", None), "r2")
             .await
+            .map(|done| done.id)
             .expect("marked");
         assert_eq!(id, "r2");
     }
@@ -1452,11 +1477,13 @@ mod tests {
             .await;
         client(&server)
             .update(
+                &mut context(),
                 &kind("A", "www.012.dev", Some("192.0.2.1")),
                 "r3",
                 &fields(json!({ "proxied": true })),
             )
             .await
+            .map(|done| done.id)
             .expect("updated");
     }
 
@@ -1471,8 +1498,13 @@ mod tests {
             .mount(&server)
             .await;
         let id = client(&server)
-            .delete(&kind("A", "old.012.dev", Some("192.0.2.9")), "r4")
+            .delete(
+                &mut context(),
+                &kind("A", "old.012.dev", Some("192.0.2.9")),
+                "r4",
+            )
             .await
+            .map(|done| done.id)
             .expect("deleted");
         assert_eq!(id, "r4");
     }
@@ -1572,11 +1604,13 @@ mod tests {
             };
             let held = client(&server)
                 .update(
+                    &mut context(),
                     &kind,
                     &format!("012.dev/{id}"),
                     &fields(json!({ "value": value })),
                 )
                 .await
+                .map(|done| done.id)
                 .expect("patched");
             assert_eq!(held, format!("012.dev/{id}"));
         }
@@ -1602,11 +1636,13 @@ mod tests {
         };
         let failed = client(&server)
             .update(
+                &mut context(),
                 &kind,
                 "012.dev/prefetch_preload",
                 &fields(json!({ "value": "on" })),
             )
-            .await;
+            .await
+            .map(|done| done.id);
         assert_eq!(
             failed,
             Err(Failure::Refused(String::from(
@@ -1627,10 +1663,21 @@ mod tests {
             zone: "012.dev".into(),
         };
         assert_eq!(
-            client.delete(&setting, "012.dev/ssl").await.as_deref(),
+            client
+                .delete(&mut context(), &setting, "012.dev/ssl")
+                .await
+                .map(|done| done.id)
+                .as_deref(),
             Ok("012.dev/ssl")
         );
-        assert_eq!(client.delete(&bot, "z1").await.as_deref(), Ok("z1"));
+        assert_eq!(
+            client
+                .delete(&mut context(), &bot, "z1")
+                .await
+                .map(|done| done.id)
+                .as_deref(),
+            Ok("z1")
+        );
         assert!(
             server
                 .received_requests()
@@ -1728,11 +1775,13 @@ mod tests {
         };
         let id = client
             .update(
+                &mut context(),
                 &kind,
                 "z1",
                 &fields(json!({ "fight_mode": true, "using_latest_model": true })),
             )
             .await
+            .map(|done| done.id)
             .expect("put");
         assert_eq!(id, "z1");
     }

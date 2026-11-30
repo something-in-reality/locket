@@ -344,7 +344,6 @@ pub(crate) async fn run(settings: &Settings, options: Options) -> Result<ExitCod
         Event::Note(note) => eprintln!("{note}"),
     };
     let pass = accounts.pass(
-        providers,
         &resources,
         Answers { agreed, settle },
         &images.1,
