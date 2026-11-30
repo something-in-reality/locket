@@ -1,10 +1,12 @@
 //! `belmont apply [--update [<name>...]] [--dry-run]`: plan, publish, and report each build and
 //! switch.
 //!
-//! It opens the declaration, with the cluster's flake locked, this belmont its belmont and the
+//! It reads the root seed, or creates it for a cluster yet to be locked ([`bootstrap::root`]);
+//! opens the declaration, with the cluster's flake locked, this belmont its belmont and the
 //! inputs `--update` names locked again; evaluates the system of every host of the cluster to its
 //! derivation and adds the derivation's closure to a store in memory, and on a Mac the system of
-//! the darwin host the Mac is ([`darwin::here`]); and prints the plan, one line per host against
+//! the darwin host the Mac is ([`bootstrap::here`]); unless a dry run, brings up each guest of the
+//! Mac whose disk is absent ([`bootstrap::guests`]); and prints the plan, one line per host against
 //! the newest `Declaration` the log holds, and the Mac's against the system it runs. Then it makes
 //! the Mac its host ([`darwin::switch`]), serves the closures, appends a
 //! `Declaration` conditional on the one the plan read, waits until an object host holds every
@@ -42,6 +44,7 @@ use provision::{Accounts, Answers, Entry, Event, Provision, Provisions, Resource
 use tokio::sync::watch;
 use tokio::time::{Instant, sleep_until};
 
+use crate::bootstrap;
 use crate::cluster::{Cluster, answer, warn_skipped};
 use crate::columns::Columns;
 use crate::darwin;
@@ -84,7 +87,7 @@ pub(crate) async fn run(settings: &Settings, options: Options) -> Result<ExitCod
         delete,
         replace,
     } = options;
-    let root = settings.root()?;
+    let root = bootstrap::root(settings)?;
     let declaration = settings.flake(&root, &update).await?;
     let name = declaration.name().clone();
     let mut daemon = Daemon::connect()
@@ -115,7 +118,7 @@ pub(crate) async fn run(settings: &Settings, options: Options) -> Result<ExitCod
         held.push(tag);
     }
     let record = Declaration::new(declaration.topology().clone(), builds)?;
-    let mac = match darwin::here(declaration) {
+    let mac = match bootstrap::here(declaration) {
         Some(host) => {
             let evaluating = || format!("evaluating host `{}`; nothing was appended", host.name());
             let derivation = composition.system(host).await.with_context(evaluating)?;
@@ -128,6 +131,9 @@ pub(crate) async fn run(settings: &Settings, options: Options) -> Result<ExitCod
             "this Mac is no darwin host of the cluster by its host name; `belmont build <host>` \
              makes it one"
         );
+    }
+    if let (Some((host, derivation)), false) = (&mac, dry_run) {
+        bootstrap::guests(&cluster, &composition, &root, host, derivation, &mut daemon).await?;
     }
 
     let (log, log_host) = cluster.log();
@@ -427,7 +433,7 @@ pub(crate) async fn run(settings: &Settings, options: Options) -> Result<ExitCod
 
 /// Returns whether the host `id` answers on exec's protocol within [`QUIET`], tried every
 /// [`log::ANSWER`]: after its instance was created, replaced or restarted, only its new machine can.
-async fn answers(cluster: &Cluster, id: Id<Host>) -> bool {
+pub(crate) async fn answers(cluster: &Cluster, id: Id<Host>) -> bool {
     let tries = async {
         loop {
             let connecting = cluster.endpoint().connect(EndpointId::from(id), exec::ALPN);

@@ -75,7 +75,7 @@ pub(crate) async fn run(settings: &Settings, host: &Name) -> Result<()> {
 
 /// Builds the image `cluster` gives the NixOS host `host`, writes it with the host's credential
 /// to `path`, through a temporary file in its directory, and returns the image's store path.
-async fn image(
+pub(crate) async fn image(
     cluster: &build::Cluster<'_>,
     root: &Seed<Root>,
     host: &Name,

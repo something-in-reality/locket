@@ -1,5 +1,7 @@
 //! `belmont seed new`: the root seed, created at the seed's path.
 
+use std::path::Path;
+
 use anyhow::{Context as _, Result};
 use identity::{Root, Seed};
 
@@ -8,6 +10,13 @@ use crate::settings::Settings;
 /// Creates the root seed at the seed's path, refusing a file already there.
 pub(crate) fn run(settings: &Settings) -> Result<()> {
     let path = settings.seed()?;
+    create(path)?;
+    println!("created the root seed at {}", path.display());
+    Ok(())
+}
+
+/// Creates a root seed at `path`, and the directories above it, refusing a file already there.
+pub(crate) fn create(path: &Path) -> Result<Seed<Root>> {
     if let Some(parent) = path
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())
@@ -19,7 +28,5 @@ pub(crate) fn run(settings: &Settings) -> Result<()> {
             "creating the root seed at {}; a seed already there is kept",
             path.display()
         )
-    })?;
-    println!("created the root seed at {}", path.display());
-    Ok(())
+    })
 }

@@ -8,6 +8,7 @@
 //! is the process systemd runs on a NixOS host, and the module `daemon` holds it.
 
 mod apply;
+mod bootstrap;
 mod build;
 mod cluster;
 mod columns;
@@ -16,6 +17,7 @@ mod daemon;
 mod darwin;
 mod exec;
 mod hosts;
+mod linux_builder;
 mod pin;
 mod read;
 mod secret;
