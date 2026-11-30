@@ -78,8 +78,8 @@ impl<T: Output> Derivation<T> {
     ///
     /// # Errors
     ///
-    /// [`Error::Refused`] when the build fails, [`Error::Daemon`] and [`Error::Protocol`] when the
-    /// daemon fails to answer, [`Error::OutLink`] when the link fails to write, and whatever
+    /// [`Error::Build`] when nix reports the build failed, [`Error::Daemon`], [`Error::Protocol`]
+    /// and [`Error::Refused`] when the daemon fails to answer, [`Error::OutLink`] when the link fails to write, and whatever
     /// [`Output::from_derivation`] refuses.
     pub async fn build(&self, daemon: &mut Daemon, out_link: &Path) -> Result<T, T::Error> {
         daemon.add_temp_root(&self.out_path).await?;

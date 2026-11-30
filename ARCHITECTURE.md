@@ -90,8 +90,10 @@ users      = ["dyl"]
   `belmont apply` on a Mac whose name names no host asks whether it is the one darwin host
   declared.
 - A host that states `hypervisor`, `memory` and `disk` is a **guest**: a NixOS virtual machine
-  on that Mac, which runs it as a launchd daemon running vfkit, booting the guest's disk once it
-  exists. `shares` are folders of the Mac's users' homes, mounted at the same path.
+  on that Mac, which runs it as a launchd daemon running vfkit as the Mac's primary user, booting
+  the guest's disk once it exists; the guest's directory, `/var/lib/belmont/guests/<name>`, and
+  every file the guest writes on the Mac are that user's. `shares` are folders of that user's
+  home, mounted at the same path.
 - **Enrolment** is a disk. `belmont build <host>` writes a NixOS host's image with its credential,
   or a guest's disk on its hypervisor. `belmont apply` on a Mac brings up each absent guest
   itself, on a temporary Linux builder (nixpkgs' `darwin.linux-builder`) when nix on the Mac

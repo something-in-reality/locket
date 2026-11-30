@@ -253,7 +253,7 @@ async fn evaluate(name: &str, script: &str) -> Derivation<System> {
 }
 
 // A derivation builds through this machine's daemon, its out-link points at its output, and a
-// builder that fails is refused with its status.
+// builder that fails is a failed build with its status.
 #[tokio::test]
 #[ignore = "needs this machine's nix daemon to build"]
 async fn derivation_builds_through_the_daemon() {
@@ -279,7 +279,7 @@ async fn derivation_builds_through_the_daemon() {
         .await
         .expect_err("a failing builder");
     assert!(
-        matches!(&refusal, nix::Error::Refused { message } if message.contains("permanent-failure")),
+        matches!(&refusal, nix::Error::Build { message } if message.contains("permanent-failure")),
         "{refusal}"
     );
 }

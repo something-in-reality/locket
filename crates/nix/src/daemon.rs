@@ -52,9 +52,14 @@ const STDERR_STOP_ACTIVITY: u64 = 0x5354_4f50;
 /// An activity reported a result.
 const STDERR_RESULT: u64 = 0x5253_4c54;
 
-/// The verbosity of a message the daemon logs: nix's `lvlInfo`, the level `STDERR_NEXT` stands
-/// for, since it carries a message's text alone.
+/// nix's `lvlError`, the verbosity of a message the daemon logs that nix renders as an error.
+const ERROR: u8 = 0;
+
+/// nix's `lvlInfo`, the verbosity of any other message the daemon logs.
 const INFO: u8 = 3;
+
+/// The prefix nix renders an error's message with.
+const ERROR_PREFIX: &str = "error:";
 
 /// The handshake's answer of a daemon that trusts this client.
 const TRUSTED: u64 = 1;
@@ -124,8 +129,8 @@ impl<T: AsyncRead + AsyncWrite + Send + Unpin> Connection for T {}
 type Stream = BufStream<Box<dyn Connection>>;
 
 /// Runs `$body` as one operation over the connection `$daemon` holds, bound to `$stream`. An
-/// operation that succeeds, that the daemon refuses, or whose NAR fails to read returns the
-/// connection; any other end, dropping the operation among them, closes it, and an operation on
+/// operation that succeeds, that the daemon refuses, whose build fails, or whose NAR fails to read
+/// returns the connection; any other end, dropping the operation among them, closes it, and an operation on
 /// a closed connection fails with [`Error::Daemon`].
 macro_rules! operation {
     ($daemon:expr, |$stream:ident| $body:expr) => {{
@@ -136,7 +141,7 @@ macro_rules! operation {
         let result: Result<_> = async { $body }.await;
         if matches!(
             result,
-            Ok(_) | Err(Error::Refused { .. } | Error::Source(_))
+            Ok(_) | Err(Error::Refused { .. } | Error::Build { .. } | Error::Source(_))
         ) {
             $daemon.stream = Some($stream);
         }
@@ -148,8 +153,8 @@ macro_rules! operation {
 ///
 /// [`Daemon::connect`] dials the daemon's socket and [`Daemon::spawn`] starts a daemon over a
 /// store of its own, each through the protocol's handshake. Each operation holds the connection
-/// while it runs. An operation the daemon completes or refuses, or whose NAR fails to read, leaves the
-/// connection ready for the next; any other failure, or dropping the operation, closes it, and
+/// while it runs. An operation the daemon completes or refuses, whose build fails, or whose NAR
+/// fails to read, leaves the connection ready for the next; any other failure, or dropping the operation, closes it, and
 /// every later operation fails with [`Error::Daemon`].
 ///
 /// # Examples
@@ -440,7 +445,8 @@ impl Daemon {
         });
         operation!(self, |stream| {
             request.write(&mut stream).await?;
-            stderr(&mut stream).await
+            stderr(&mut stream).await?;
+            Ok(())
         })
     }
 
@@ -460,6 +466,10 @@ impl Daemon {
     }
 
     /// Builds the output `output` of the derivation `drv_path`.
+    ///
+    /// A build nix reports failed is [`Error::Build`]: each derivation that failed with its
+    /// status and nix's reason, the errors the daemon logged, among them each failed dependency's,
+    /// and the last lines of the build's log that name an error or a signal.
     pub(crate) async fn build_paths_with_results(
         &mut self,
         drv_path: &StorePath,
@@ -471,7 +481,7 @@ impl Daemon {
             .number(0);
         operation!(self, |stream| {
             request.write(&mut stream).await?;
-            stderr(&mut stream).await?;
+            let log = stderr(&mut stream).await?;
             let results = wire::number(&mut stream).await?;
             let mut failures = Vec::new();
             for _ in 0..results {
@@ -506,8 +516,9 @@ impl Daemon {
             if failures.is_empty() {
                 Ok(())
             } else {
-                Err(Error::Refused {
-                    message: failures.join("\n"),
+                failures.push(log.message());
+                Err(Error::Build {
+                    message: failures.join("\n").trim_end().to_owned(),
                 })
             }
         })
@@ -553,8 +564,8 @@ async fn framed(
     let (mut reader, mut writer) = tokio::io::split(stream);
     let (sent, done) = tokio::join!(wire::frames(source, &mut writer), stderr(&mut reader));
     match (sent?, done) {
-        (Ok(()), done) => done,
-        (Err(source), Ok(()) | Err(Error::Refused { .. })) => Err(Error::Source(source)),
+        (Ok(()), done) => done.map(drop),
+        (Err(source), Ok(_) | Err(Error::Refused { .. })) => Err(Error::Source(source)),
         (Err(_), Err(error)) => Err(error),
     }
 }
@@ -593,17 +604,20 @@ async fn path_info(
 }
 
 /// Reads the frames the daemon sends while it works onto the operation's log, until it reports
-/// the operation done, or refused.
-async fn stderr(reader: &mut (impl AsyncRead + Unpin)) -> Result<()> {
+/// the operation done, and returns the log, or the refusal.
+async fn stderr(reader: &mut (impl AsyncRead + Unpin)) -> Result<Log> {
     let mut log = Log::new();
     loop {
         match wire::number(reader).await? {
-            STDERR_LAST => return Ok(()),
+            STDERR_LAST => return Ok(log),
             STDERR_ERROR => return Err(refusal(reader).await?),
             STDERR_NEXT => {
                 let msg = wire::string(reader).await?;
+                let error = anstream::adapter::strip_str(&msg)
+                    .to_string()
+                    .starts_with(ERROR_PREFIX);
                 log.event(Event::Msg {
-                    level: INFO,
+                    level: if error { ERROR } else { INFO },
                     msg: msg.trim_end().to_owned(),
                 });
             }

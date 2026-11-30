@@ -2,7 +2,8 @@
 //! `nixpkgs`, `nix-darwin` and `belmont` by their keys, and a fragment states its own beside its
 //! modules, `inputs.<name> = "<flake reference>";`, which its modules read as `inputs.<name>`.
 //! One name holds one reference across the declaration. [`lock`] writes `flake.nix` beside
-//! `cluster.toml`, holding the inputs alone, and nix locks it into `flake.lock`.
+//! `cluster.toml`, holding the inputs alone, and nix locks it into `flake.lock`, which tells the
+//! inputs each input declares and so which of them follow the cluster's.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
@@ -11,7 +12,7 @@ use std::path::Path;
 use std::str::FromStr;
 
 use lock::{CLUSTERS, Declaration, MANIFEST};
-use nix::{Expression, FileSystemObject, FlakeRef};
+use nix::{Expression, FileSystemObject, FlakeRef, LockFile};
 
 use crate::error::{Error, Result};
 
@@ -117,8 +118,9 @@ struct Input {
 }
 
 /// The cluster's `flake.nix`: its inputs alone, the cluster's first and then the fragments', and
-/// no outputs. Each input's own input named as a cluster input follows the cluster's: each
-/// cluster input follows those before it, and each fragment's input follows every one.
+/// no outputs. Each input's own input named as a cluster input follows the cluster's, where the
+/// lock shows the input declares it: a cluster input may follow those before it, and a fragment's
+/// input every one.
 ///
 /// `Display` writes the file.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -128,26 +130,41 @@ pub(crate) struct Flake {
 
 impl Flake {
     /// Returns the flake of the cluster inputs `cluster`, in their order, and the fragments'
-    /// inputs `fragments`, each by name.
+    /// inputs `fragments`, each by name, with the follows `lock` shows each input declares. An
+    /// input `lock` lacks follows none.
     fn new(
         cluster: impl IntoIterator<Item = (InputName, FlakeRef)>,
         fragments: impl IntoIterator<Item = (InputName, FlakeRef)>,
+        lock: Option<&LockFile>,
     ) -> Self {
+        let input = |name: InputName, reference, followed: &[InputName]| {
+            let declared: BTreeSet<&str> = lock
+                .and_then(|lock| lock.inputs(name.as_str()))
+                .into_iter()
+                .flatten()
+                .collect();
+            let follows = followed
+                .iter()
+                .filter(|followed| declared.contains(followed.as_str()))
+                .cloned()
+                .collect();
+            Input {
+                name,
+                reference,
+                follows,
+            }
+        };
         let mut inputs = Vec::new();
         let mut followed = Vec::new();
         for (name, reference) in cluster {
-            inputs.push(Input {
-                name: name.clone(),
-                reference,
-                follows: followed.clone(),
-            });
+            inputs.push(input(name.clone(), reference, followed.as_slice()));
             followed.push(name);
         }
-        inputs.extend(fragments.into_iter().map(|(name, reference)| Input {
-            name,
-            reference,
-            follows: followed.clone(),
-        }));
+        inputs.extend(
+            fragments
+                .into_iter()
+                .map(|(name, reference)| input(name, reference, followed.as_slice())),
+        );
         Flake { inputs }
     }
 }
@@ -195,6 +212,25 @@ fn path_reference(path: &Path) -> FlakeRef {
     FlakeRef::from(text)
 }
 
+/// Returns the lock file at `path`, or `None` when it is absent.
+///
+/// # Errors
+///
+/// [`Error::Io`] when it fails to read, and [`Error::Lock`] when it fails to parse.
+fn read_lock(path: &Path) -> Result<Option<LockFile>> {
+    let bytes = match fs_err::read(path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error.into()),
+    };
+    serde_json::from_slice(&bytes)
+        .map(Some)
+        .map_err(|source| Error::Lock {
+            path: path.to_owned(),
+            source,
+        })
+}
+
 /// The list of modules [`INPUTS`] reads, as TOML.
 #[derive(serde::Serialize)]
 struct Modules<'a> {
@@ -208,14 +244,17 @@ struct Modules<'a> {
 ///
 /// The inputs are `[cluster]`'s and those the fragments the hosts import state, which one
 /// evaluation of nix over the infra directory on disk reads. An input no fragment states any
-/// longer leaves `flake.nix`, and nix drops it from `flake.lock`.
+/// longer leaves `flake.nix`, and nix drops it from `flake.lock`. An input follows a cluster
+/// input only where `flake.lock` shows it declares one; when the lock nix writes shows other
+/// follows than the flake it locked, as for an input new to it, the flake is written and locked
+/// again with them.
 ///
 /// # Errors
 ///
 /// [`Error::Inputs`] when an input's name breaks its grammar or one name is stated with two
 /// references, [`Error::Nix`] when a fragment fails to evaluate or nix fails to lock the flake,
-/// as it does for a name `update` holds that is no input, and [`Error::Io`] when a file fails to
-/// read or write.
+/// as it does for a name `update` holds that is no input, [`Error::Lock`] when `flake.lock`
+/// fails to parse, and [`Error::Io`] when a file fails to read or write.
 pub(crate) async fn lock(
     declaration: &Declaration,
     infra: &Path,
@@ -273,9 +312,12 @@ pub(crate) async fn lock(
             fragments.insert(name, reference);
         }
     }
-    let text = Flake::new(cluster, fragments).to_string();
-
     let path = dir.join(FLAKE);
+    let lock_path = dir.join(FLAKE_LOCK);
+    let flake = |lock: Option<&LockFile>| {
+        Flake::new(cluster.iter().cloned(), fragments.clone(), lock).to_string()
+    };
+    let mut text = flake(read_lock(&lock_path)?.as_ref());
     let written = match fs_err::read_to_string(&path) {
         Ok(written) => Some(written),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
@@ -289,6 +331,12 @@ pub(crate) async fn lock(
         Update::Every => reference.update(std::iter::empty::<&str>()).await?,
         Update::Named(names) if names.is_empty() => reference.lock().await?,
         Update::Named(names) => reference.update(names).await?,
+    }
+    let locked = flake(read_lock(&lock_path)?.as_ref());
+    if locked != text {
+        text = locked;
+        fs_err::write(&path, &text)?;
+        reference.lock().await?;
     }
     let regular = |contents: Vec<u8>| FileSystemObject::Regular {
         executable: false,
@@ -311,9 +359,9 @@ mod tests {
     use crate::cluster::tests::{copy, fixture, known_root};
 
     // A fragment states its inputs beside its modules, and the cluster's flake.nix holds them with
-    // `[cluster]`'s, each following the cluster's inputs; nix locks it into flake.lock beside
-    // cluster.toml, and the flake's directory holds both. Dropping the bundle drops its input, and
-    // one name stated with two references is refused, naming both files.
+    // `[cluster]`'s, each following the cluster's inputs it declares; nix locks it into flake.lock
+    // beside cluster.toml, and the flake's directory holds both. Dropping the bundle drops its
+    // input, and one name stated with two references is refused, naming both files.
     #[tokio::test]
     #[ignore = "needs nix to read the fragments and lock the flake"]
     async fn flake_holds_the_inputs_the_fragments_state() {
@@ -382,18 +430,36 @@ mod tests {
         )
     }
 
-    // The flake holds the cluster's inputs, each following those before it, then each fragment's,
-    // following every cluster input.
+    // The flake holds the cluster's inputs, then each fragment's. Where the lock shows an input
+    // declares a cluster input, a cluster input's follows one before it and a fragment's input's
+    // follows any; an input the lock lacks follows none.
     #[test]
-    fn flake_follows_the_clusters_inputs() {
-        let flake = Flake::new(
-            [
-                input("nixpkgs", "github:NixOS/nixpkgs/nixos-unstable"),
-                input("nix-darwin", "github:nix-darwin/nix-darwin"),
-                input("belmont", "path:/nix/store/x-source?narHash=sha256-A="),
-            ],
-            [input("alt", "github:something-in-reality/alt")],
-        );
+    fn flake_follows_the_clusters_inputs_each_input_declares() {
+        let cluster = [
+            input("nixpkgs", "github:NixOS/nixpkgs/nixos-unstable"),
+            input("nix-darwin", "github:nix-darwin/nix-darwin"),
+            input("belmont", "path:/nix/store/x-source?narHash=sha256-A="),
+        ];
+        let fragments = [input("alt", "github:something-in-reality/alt")];
+        let lock: LockFile = serde_json::from_str(
+            r#"{
+              "nodes": {
+                "nixpkgs": {},
+                "nix-darwin": { "inputs": { "nixpkgs": ["nixpkgs"] } },
+                "belmont": { "inputs": { "nixpkgs": ["nixpkgs"], "nix-darwin": ["nix-darwin"], "crane": "crane" } },
+                "crane": {},
+                "alt": { "inputs": { "belmont": ["belmont"], "systems": "systems" } },
+                "systems": {},
+                "root": { "inputs": { "nixpkgs": "nixpkgs", "nix-darwin": "nix-darwin", "belmont": "belmont", "alt": "alt" } }
+              },
+              "root": "root",
+              "version": 7
+            }"#,
+        )
+        .expect("a lock file");
+        let unlocked = Flake::new(cluster.clone(), fragments.clone(), None);
+        assert!(unlocked.inputs.iter().all(|input| input.follows.is_empty()));
+        let flake = Flake::new(cluster, fragments, Some(&lock));
         assert_eq!(
             flake.to_string(),
             r#"# Written by `belmont` from cluster.toml and the inputs its modules state.
@@ -413,8 +479,6 @@ mod tests {
     };
     "alt" = {
       url = "github:something-in-reality/alt";
-      inputs."nixpkgs".follows = "nixpkgs";
-      inputs."nix-darwin".follows = "nix-darwin";
       inputs."belmont".follows = "belmont";
     };
   };

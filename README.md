@@ -60,7 +60,9 @@ question or `--dry-run` has changed nothing:
   never asked.
 - **The Mac.** sudo asks for your password to set the system profile and run the system's
   `activate`, as `darwin-rebuild switch` does. The system sets the Mac's host name, creates each
-  guest's directory, and runs for each guest a daemon that boots the guest's disk once it exists.
+  guest's directory, yours as the Mac's primary user (`system.primaryUser`, which a Mac with
+  guests sets), and runs for each guest, as you, a daemon that boots the guest's disk once it
+  exists.
 - **The guest's disk.** It builds dev's image and writes it to
   `/var/lib/belmont/guests/dev/disk.raw`. When nix on the Mac has no Linux builder, `apply` runs
   nixpkgs' `darwin.linux-builder` from the cluster's nixpkgs for the build, 6 GiB, 6 cores and
@@ -189,7 +191,7 @@ users/<name>/          a user, on each host that carries them
 `belmont` reads the directory as it stands, less what its ignore files exclude. `apply` and
 `build` write `flake.nix` beside `cluster.toml`, holding the cluster's inputs alone, `nixpkgs`,
 `nix-darwin`, `belmont` and each input a module the hosts import states, each following the
-cluster's inputs of the same names, and nix locks it into `flake.lock`; `belmont apply --update`
+cluster's inputs of the same names that it declares, and nix locks it into `flake.lock`; `belmont apply --update`
 is `nix flake update`, and its `belmont` is always the belmont that runs. `cluster.lock` holds the
 cluster's id, the log's host and the relay, and the log stays on the host the first one names.
 

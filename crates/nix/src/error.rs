@@ -1,6 +1,7 @@
 //! The crate's error: nix failing to start or exiting unsuccessfully, a printed document departing
 //! from the shape a verb reads, text breaking nix's grammar for a value, and the daemon failing to
-//! answer, refusing an operation, or withholding the trust an operation takes.
+//! answer, refusing an operation, reporting a build failed, or withholding the trust an operation
+//! takes.
 
 use std::io;
 use std::path::PathBuf;
@@ -69,6 +70,14 @@ pub enum Error {
     #[error("expected the nix daemon to complete the operation, found it refusing: {message}")]
     Refused {
         /// The daemon's reason, stripped of its styling.
+        message: String,
+    },
+    /// nix reports a build failed: the derivations that failed and the lines that carry why.
+    #[error("expected nix to build, found the build failing:\n{message}")]
+    Build {
+        /// Each failed derivation with its status and nix's reason, the errors nix logged, and
+        /// the last lines of the build's log that name an error or a signal, stripped of their
+        /// styling.
         message: String,
     },
     /// The daemon withholds its trust from this client, which adding a path without a signature

@@ -6,13 +6,14 @@
 //! [`protocol::Folds::unbuilt`] names for this builder. For each host it installs the
 //! derivation's closure unless the store holds the system already, builds the derivation rooted
 //! at an out-link in the state directory, adds the system's closure to the blob store, and appends
-//! a `Deploy`. A failed build appends a `Deploy` holding the error once the journal's forwarder
-//! has forwarded the build's log, or after [`FORWARDED`] without it, so on the log a failed
-//! build's output precedes its `Deploy` unless the forwarder is that far behind.
+//! a `Deploy`. A build nix reports failed, or one that outlasts [`BUILD`], appends a `Deploy`
+//! holding nix's error, which names the failed derivations and the lines that carry why, once the
+//! journal's forwarder has forwarded the build's log, or after [`FORWARDED`] without it, so on the
+//! log a failed build's output precedes its `Deploy` unless the forwarder is that far behind.
 //! So does a derivation's closure that fails to install from the providers that were reached,
-//! and a built system the blob store fails to take, and an out-link that fails to write. Any
-//! other failure, of the daemon's connection, of reaching a provider or of the log, fails the
-//! reconcile, so it runs again after a backoff. A `Deploy` the log fails to take is kept and
+//! and a built system the blob store fails to take. Any other failure, of the nix daemon, which
+//! includes its refusing an operation and its stopping mid-build, of reaching a provider or of
+//! the log, fails the reconcile, so it runs again after a backoff. A `Deploy` the log fails to take is kept and
 //! appended by the next reconcile, before anything is built: a build runs once for its record.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -254,14 +255,14 @@ impl Builder {
 
     /// Installs the closure of `build`'s derivation from `providers` unless the store holds its
     /// system, and builds the system, rooted at `host`'s out-link. Returns inside `Ok` the failure
-    /// a `Deploy` records: the daemon refusing the build, the out-link failing to write, the
-    /// build outlasting [`BUILD`], or the derivation's closure failing to install from providers
-    /// that were reached.
+    /// a `Deploy` records: nix reporting the build failed, the build outlasting [`BUILD`], or the
+    /// derivation's closure failing to install from providers that were reached.
     ///
     /// # Errors
     ///
-    /// Any other failure, which fails the reconcile: an installation that [`retries`], the
-    /// daemon's connection breaking, or its answer outlasting [`DAEMON`].
+    /// Any other failure, which fails the reconcile: an installation that [`retries`], the daemon
+    /// refusing an operation or its connection breaking, its answer outlasting [`DAEMON`], and the
+    /// out-link failing to write.
     async fn build(
         &self,
         host: Id<Host>,
@@ -294,9 +295,7 @@ impl Builder {
         let built = derivation.build(daemon, &out_link);
         match tokio::time::timeout(BUILD, built).await {
             Ok(Ok(system)) => Ok(Ok(system)),
-            Ok(Err(error @ (nix::Error::Refused { .. } | nix::Error::OutLink { .. }))) => {
-                Ok(Err(format!("{:#}", anyhow::Error::from(error))))
-            }
+            Ok(Err(error @ nix::Error::Build { .. })) => Ok(Err(error.to_string())),
             Ok(Err(error)) => Err(error.into()),
             Err(_) => Ok(Err(format!(
                 "building {} outlasted {BUILD:?}",
