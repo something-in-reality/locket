@@ -1,6 +1,7 @@
 //! [`plan`]: the decision, one pure function from what is declared, what the cluster owns and
 //! what the providers hold to each resource's [`Change`].
 
+use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
@@ -9,8 +10,8 @@ use log::Offset;
 use serde_json::Value as Json;
 
 use crate::declaration::Declared;
+use crate::kind::{Phase, Step};
 use crate::record::{Kind, Provider, Provisions, Resource, State};
-use crate::{cloudflare, github, google, resend};
 
 /// A resource's fields by name: belmont's spelling for a field it defines, and the provider's
 /// for the provider's own.
@@ -216,7 +217,7 @@ impl Entry {
                     .iter()
                     .any(|difference| replaces(kind, &difference.field));
                 let effect = if replaced {
-                    format!("; {}", replace_effect(kind))
+                    format!("; {}", kind.info().effects.replace)
                 } else {
                     String::new()
                 };
@@ -229,15 +230,15 @@ impl Entry {
             Change::Create { gone: Some(id) } => {
                 format!("the provider no longer holds {id}; {}", fields())
             }
-            Change::Update(changed) => match update_effect(kind) {
+            Change::Update(changed) => match kind.info().effects.update {
                 Some(effect) => format!("{}; {effect}", joined(changed)),
                 None => joined(changed),
             },
             Change::Replace(changed) if changed.is_empty() => {
-                format!("--replace: {}", replace_effect(kind))
+                format!("--replace: {}", kind.info().effects.replace)
             }
             Change::Replace(changed) => {
-                format!("{}; {}", joined(changed), replace_effect(kind))
+                format!("{}; {}", joined(changed), kind.info().effects.replace)
             }
             Change::Remove { id: None, .. } if !kind.creates() => {
                 format!(
@@ -251,7 +252,7 @@ impl Entry {
             Change::Remove { unnamed: true, .. } => {
                 String::from("bears the cluster's id; the log names no owner")
             }
-            Change::Remove { .. } => remove_effect(kind).to_owned(),
+            Change::Remove { .. } => kind.info().effects.remove.to_owned(),
             Change::Forget { .. } => String::from("already gone"),
             Change::Pending { offset, author } => format!(
                 "the create begun at {offset} by {author} has no outcome, and the provider holds \
@@ -325,47 +326,9 @@ impl Entry {
     }
 }
 
-/// Returns what an update of a resource of `kind` does beside setting its fields.
-fn update_effect(kind: &Kind) -> Option<&'static str> {
-    match kind {
-        Kind::Google(google::Kind::Instance { .. }) => {
-            Some("stops the instance, sets its machine type, and starts it")
-        }
-        Kind::Resend(resend::Kind::Domain { .. }) => Some("asks Resend to verify it"),
-        _ => None,
-    }
-}
-
-/// Returns what replacing a resource of `kind` does.
-fn replace_effect(kind: &Kind) -> &'static str {
-    match kind {
-        Kind::Google(google::Kind::Instance { .. }) => {
-            "deletes the instance and its disk, then creates it"
-        }
-        _ => "deletes it, then creates it",
-    }
-}
-
-/// Returns what deleting a resource of `kind` does.
-fn remove_effect(kind: &Kind) -> &'static str {
-    match kind {
-        Kind::Google(google::Kind::Instance { .. }) => "deletes the instance and its disk",
-        Kind::Google(google::Kind::Address { .. }) => "releases the address",
-        Kind::Github(github::Kind::Repository { .. }) => {
-            "archives the repository, then ends the cluster's ownership of it"
-        }
-        _ => "deletes it",
-    }
-}
-
 /// Returns whether a change of `field` of a resource of `kind` needs a new resource.
 pub(crate) fn replaces(kind: &Kind, field: &str) -> bool {
-    match kind {
-        Kind::Google(kind) => google::replaces(kind, field),
-        Kind::Github(kind) => github::replaces(kind, field),
-        Kind::Resend(kind) => resend::replaces(kind, field),
-        Kind::Cloudflare(_) => false,
-    }
+    kind.info().replaces(field)
 }
 
 /// Returns what `listed` holds of the owned `resource`: the resource of its kind whose id is
@@ -452,42 +415,33 @@ pub fn plan(
             })
         })
         .collect();
-    let unreachable: Vec<String> = entries
+    let orphaned: Vec<(Step, String)> = entries
         .iter()
-        .filter(|entry| {
-            matches!(
-                entry.resource.kind,
-                Kind::Cloudflare(cloudflare::Kind::DnsRecord { .. })
-            ) && matches!(entry.change, Change::Remove { id: None, .. })
-        })
-        .map(|entry| entry.resource.to_string())
+        .filter(|entry| matches!(entry.change, Change::Remove { id: None, .. }))
+        .map(|entry| (entry.resource.kind.step(), entry.resource.to_string()))
         .collect();
-    if !unreachable.is_empty() {
-        for entry in &mut entries {
-            if matches!(
-                entry.resource.kind,
-                Kind::Google(google::Kind::Address { .. })
-            ) && matches!(entry.change, Change::Remove { id: Some(_), .. })
-            {
-                entry.change = Change::Failed(format!(
-                    "kept: {} may point at it, and its account is no longer declared to delete it",
-                    unreachable.join(", ")
-                ));
-            }
+    for entry in &mut entries {
+        let pointing: Vec<&str> = orphaned
+            .iter()
+            .filter(|(step, _)| entry.resource.kind.info().pointed_at_by.contains(step))
+            .map(|(_, resource)| resource.as_str())
+            .collect();
+        if !pointing.is_empty() && matches!(entry.change, Change::Remove { id: Some(_), .. }) {
+            entry.change = Change::Failed(format!(
+                "kept: {} may point at it, and its account is no longer declared to delete it",
+                pointing.join(", ")
+            ));
         }
     }
     entries.sort_by_key(|entry| {
-        let position = entry.resource.kind.step();
+        let step = entry.resource.kind.step();
         let removal = matches!(entry.change, Change::Remove { .. } | Change::Forget { .. })
             || (entry.declared.is_none() && matches!(entry.change, Change::Failed(_)));
-        (
-            removal,
-            if removal {
-                usize::MAX - position
-            } else {
-                position
-            },
-        )
+        if removal {
+            Phase::Deletion(Reverse(step))
+        } else {
+            Phase::Step(step)
+        }
     });
     entries
 }
@@ -538,7 +492,7 @@ fn change<'a>(
             ))
         }
     };
-    let removes = resource.kind.deletes() || resource.kind.archives();
+    let removes = resource.kind.creates();
     let remove = |id: &str, unnamed: bool| Change::Remove {
         id: removes.then(|| id.to_owned()),
         unnamed,

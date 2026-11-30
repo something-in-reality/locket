@@ -2,16 +2,18 @@
 //! holds and make the plan's changes in one pass.
 //!
 //! The pass first records what needs no call: confirmations, imports, deletions already done at
-//! the provider, and orphanings. Then it runs one step for each kind of [`ORDER`] in order,
-//! creating, adopting, updating and replacing, then one for each kind in reverse, deleting:
-//! addresses, instances, firewall rules, Cloudflare's, GitHub's and Resend's kinds, then their
-//! deletions back to the firewall rules' and the addresses'. A host's machine is deleted in its
-//! own step, before its successor is created. So a record stands only over an address that
+//! the provider, and orphanings. Then it runs one step for each kind in the order of
+//! [`Step`](crate::kind::Step), creating, adopting, updating and replacing, then one for each
+//! kind in reverse, deleting: addresses, instances, firewall rules, Cloudflare's, GitHub's and
+//! Resend's kinds, then their deletions back to the firewall rules' and the addresses'. A host's
+//! machine is deleted in its own step, before its successor is created. So a record stands only over an address that
 //! stands, and one host's seed runs on one machine. Each call appends its `Provision`, is made
 //! through the account's [`DynProvider`], and appends the outcome. The first change that fails
 //! stops the pass.
 
+use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Bound::{Excluded, Unbounded};
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -23,9 +25,10 @@ use serde_json::Value as Json;
 
 use crate::declaration::{Declaration, File};
 use crate::error::{Error, Result};
+use crate::kind::{Phase, Removal};
 use crate::plan::{Change, Difference, Entry, Fields, Held, Value, text};
 use crate::provider::{Context, Done, DynProvider, Journal, Made};
-use crate::record::{Action, Kind, ORDER, Outcome, Provider, Provision, Provisions, Resource};
+use crate::record::{Action, Kind, Outcome, Provider, Provision, Provisions, Resource};
 use crate::{cloudflare, github, google, resend};
 
 /// How long an account has to answer its listing.
@@ -319,38 +322,32 @@ impl Accounts {
             restarted: BTreeSet::new(),
             output,
         };
-        let phases: Vec<(usize, &Entry)> = plan
-            .iter()
-            .filter_map(|entry| {
-                let removed = agreed.contains(&entry.resource);
-                Some((phase(entry, removed, settle)?, entry))
-            })
-            .collect();
-        let mut stopped = None;
-        'steps: for index in 0..2 * ORDER.len() {
-            let name = step_name(index);
-            let mut entries: Vec<&Entry> = phases
-                .iter()
-                .filter(|(phase, _)| *phase == index)
-                .map(|(_, entry)| *entry)
-                .collect();
+        let mut phases: BTreeMap<Phase, Vec<&Entry>> = BTreeMap::new();
+        for entry in plan {
+            let removed = agreed.contains(&entry.resource);
+            if let Some(phase) = phase(entry, removed, settle) {
+                phases.entry(phase).or_default().push(entry);
+            }
+        }
+        for entries in phases.values_mut() {
             entries.sort_by_key(|entry| !entry.is_removal());
+        }
+        let mut stopped = None;
+        'phases: for (phase, entries) in &phases {
             for entry in entries {
                 if let Err(message) = pass.change(entry).await? {
                     pass.output
                         .report(Event::Line(entry.resource.clone(), "failed", message));
-                    let rest: BTreeSet<usize> = phases
-                        .iter()
-                        .map(|(phase, _)| *phase)
-                        .filter(|phase| *phase > index)
+                    let rest: Vec<String> = phases
+                        .range((Excluded(*phase), Unbounded))
+                        .map(|(phase, _)| phase.to_string())
                         .collect();
-                    let rest: Vec<String> = rest.into_iter().map(step_name).collect();
                     stopped = Some(if rest.is_empty() {
-                        format!("stopped at {name}")
+                        format!("stopped at {phase}")
                     } else {
-                        format!("stopped at {name}: {} did not run", rest.join(", "))
+                        format!("stopped at {phase}: {} did not run", rest.join(", "))
                     });
-                    break 'steps;
+                    break 'phases;
                 }
             }
         }
@@ -363,24 +360,11 @@ impl Accounts {
     }
 }
 
-/// Returns the name of the pass's step `index`: `<provider> <kind>` for the steps that create,
-/// and `<provider> <kind> deletion` for those that delete.
-fn step_name(index: usize) -> String {
-    let count = ORDER.len();
-    if index < count {
-        let (provider, kind) = ORDER[index];
-        format!("{provider} {kind}")
-    } else {
-        let (provider, kind) = ORDER[2 * count - 1 - index];
-        format!("{provider} {kind} deletion")
-    }
-}
-
-/// Returns the step in which `entry`'s change calls its provider, with `removed` answering its
+/// Returns the phase in which `entry`'s change calls its provider, with `removed` answering its
 /// removal and `settle` its pending create, or `None` when it calls none. A kind's creations and
-/// changes run in its step of [`ORDER`], its deletions and archivings in the reverse steps after
-/// them; a host's machine is deleted in its own step, before its successor is created.
-fn phase(entry: &Entry, removed: bool, settle: Settle) -> Option<usize> {
+/// changes run in its step, its deletions and archivings in its step's deletion, unless its
+/// removal is [`Removal::DeleteFirst`].
+fn phase(entry: &Entry, removed: bool, settle: Settle) -> Option<Phase> {
     let deletes = match entry.change {
         Change::Failed(_) if entry.declared.is_none() => true,
         Change::Create { .. }
@@ -392,11 +376,11 @@ fn phase(entry: &Entry, removed: bool, settle: Settle) -> Option<usize> {
         Change::Remove { id: Some(_), .. } if removed => true,
         _ => return None,
     };
-    let position = entry.resource.kind.step();
-    Some(if deletes && !entry.resource.kind.boots() {
-        2 * ORDER.len() - 1 - position
+    let info = entry.resource.kind.info();
+    Some(if deletes && info.removal != Removal::DeleteFirst {
+        Phase::Deletion(Reverse(info.step))
     } else {
-        position
+        Phase::Step(info.step)
     })
 }
 

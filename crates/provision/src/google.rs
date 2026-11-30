@@ -45,6 +45,7 @@ use tokio::time::Instant;
 
 use crate::Mark;
 use crate::http::{Call, Failure};
+use crate::kind::{Effects, Info, Removal, Step};
 use crate::plan::{Fields, Listed, Value};
 use crate::provider::{self, Context, Done, Made, Provider};
 use crate::record::Kind as ResourceKind;
@@ -91,7 +92,10 @@ const PRIORITY: i32 = 1000;
 const GIB: u64 = 1 << 30;
 
 /// A Compute Engine resource, with the name the project tells it from its siblings by.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[derive(
+    Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, strum::IntoStaticStr,
+)]
+#[strum(serialize_all = "snake_case")]
 pub enum Kind {
     /// A static external address of a region.
     Address {
@@ -113,12 +117,33 @@ pub enum Kind {
 }
 
 impl Kind {
-    /// Returns the kind's name: `address`, `instance` or `firewall`.
-    pub(crate) fn name(&self) -> &'static str {
+    /// Returns what the plan and the pass know of the kind. An address is released, and kept
+    /// while a record that may point at it can only be orphaned; an instance is deleted with its
+    /// disk before its successor is created, and replaced for a new zone or address.
+    pub(crate) fn info(&self) -> &'static Info {
+        const ADDRESS_INFO: Info = Info {
+            pointed_at_by: &[Step::DnsRecord],
+            effects: Effects {
+                remove: "releases the address",
+                ..Effects::PLAIN
+            },
+            ..Info::new(Step::Address)
+        };
+        const INSTANCE: Info = Info {
+            removal: Removal::DeleteFirst,
+            replaced_by: &["zone", ADDRESS],
+            effects: Effects {
+                update: Some("stops the instance, sets its machine type, and starts it"),
+                replace: "deletes the instance and its disk, then creates it",
+                remove: "deletes the instance and its disk",
+            },
+            ..Info::new(Step::Instance)
+        };
+        const FIREWALL: Info = Info::new(Step::Firewall);
         match self {
-            Kind::Address { .. } => "address",
-            Kind::Instance { .. } => "instance",
-            Kind::Firewall { .. } => "firewall",
+            Kind::Address { .. } => &ADDRESS_INFO,
+            Kind::Instance { .. } => &INSTANCE,
+            Kind::Firewall { .. } => &FIREWALL,
         }
     }
 }
@@ -240,12 +265,6 @@ impl Machine {
 /// Returns the declared fields of a firewall rule.
 pub(crate) fn firewall_fields() -> Fields<Value> {
     Fields::from([(String::from(INGRESS), Value::Known(Json::from(INGRESS_ALL)))])
-}
-
-/// Returns whether a change of `field` of a resource of `kind` needs a new resource: an
-/// instance's zone or external address. A boot disk grows in place.
-pub(crate) fn replaces(kind: &Kind, field: &str) -> bool {
-    matches!(kind, Kind::Instance { .. }) && (field == "zone" || field == ADDRESS)
 }
 
 /// Returns the last segment of a resource's URL, which Compute Engine gives a zone, a region
@@ -1921,9 +1940,10 @@ mod tests {
         let instance = Kind::Instance {
             name: String::from("belmont-012-cloud"),
         };
-        assert!(replaces(&instance, "zone"));
-        assert!(!replaces(&instance, "boot-disk-size"));
-        assert!(!replaces(&instance, "machine-type"));
+        let info = instance.info();
+        assert!(info.replaces("zone") && info.replaces(ADDRESS));
+        assert!(!info.replaces("boot-disk-size"));
+        assert!(!info.replaces("machine-type"));
     }
 
     #[test]

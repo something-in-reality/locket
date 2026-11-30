@@ -11,6 +11,7 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 
 use super::*;
 use crate::declaration::Instance;
+use crate::kind::Step;
 use crate::plan::Listed;
 use crate::record::{Provisions, State};
 use crate::{Declaration, Source, plan};
@@ -683,7 +684,7 @@ async fn a_refused_change_stops_the_pass_at_its_step() {
     let (provisions, mut held) = owned();
     let mut records = provisions.iter().filter(|(resource, _)| {
         !matches!(resource.kind, Kind::Google(google::Kind::Firewall { .. }))
-            && resource.kind.step() != 3
+            && resource.kind.step() != Step::DnsRecord
     });
     let provisions = {
         let mut kept = Provisions::default();
@@ -708,7 +709,7 @@ async fn a_refused_change_stops_the_pass_at_its_step() {
         listed
             .as_mut()
             .expect("read")
-            .retain(|listed| listed.kind.step() < 2);
+            .retain(|listed| listed.kind.step() < Step::Firewall);
     }
     let accounts = accounts(&declaration, &server);
     let (passed, recorded) = pass(&accounts, &declaration, &provisions, &held, true).await;

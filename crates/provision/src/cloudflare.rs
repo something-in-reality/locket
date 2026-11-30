@@ -46,6 +46,7 @@ use serde_json::{Value as Json, json};
 
 use crate::Mark;
 use crate::http::{self, Call, Failure};
+use crate::kind::{Exists, Info, Step};
 use crate::plan::{Fields, Listed};
 use crate::provider::{Context, Done, Provider};
 use crate::record::Kind as ResourceKind;
@@ -72,7 +73,10 @@ const BACKOFF_CEILING: Duration = Duration::from_secs(8);
 const RETRY_AFTER_CEILING: Duration = Duration::from_secs(60);
 
 /// A Cloudflare resource, with the name the zone tells it from its siblings by.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[derive(
+    Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, strum::IntoStaticStr,
+)]
+#[strum(serialize_all = "snake_case")]
 pub enum Kind {
     /// A DNS record of a zone, by its type, name and content.
     DnsRecord {
@@ -101,12 +105,22 @@ pub enum Kind {
 }
 
 impl Kind {
-    /// Returns the kind's name: `dns_record`, `setting` or `bot_management`.
-    pub(crate) fn name(&self) -> &'static str {
+    /// Returns what the plan and the pass know of the kind. A setting and bot management exist
+    /// with their zone.
+    pub(crate) fn info(&self) -> &'static Info {
+        const DNS_RECORD: Info = Info::new(Step::DnsRecord);
+        const SETTING: Info = Info {
+            exists: Exists::WithParent,
+            ..Info::new(Step::Setting)
+        };
+        const BOT_MANAGEMENT: Info = Info {
+            exists: Exists::WithParent,
+            ..Info::new(Step::BotManagement)
+        };
         match self {
-            Kind::DnsRecord { .. } => "dns_record",
-            Kind::Setting { .. } => "setting",
-            Kind::BotManagement { .. } => "bot_management",
+            Kind::DnsRecord { .. } => &DNS_RECORD,
+            Kind::Setting { .. } => &SETTING,
+            Kind::BotManagement { .. } => &BOT_MANAGEMENT,
         }
     }
 
@@ -887,7 +901,7 @@ impl Provider for Client {
         else {
             return Err(Failure::Refused(format!(
                 "Cloudflare creates no {} on request",
-                kind.name()
+                <&str>::from(kind)
             )));
         };
         let id = self.zone(zone).await?;

@@ -32,6 +32,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value as Json;
 
 use crate::http::{self, Call, Failure};
+use crate::kind::{Effects, Info, Step};
 use crate::plan::{Fields, Listed};
 use crate::provider::{Context, Done, Provider};
 use crate::record::Kind as ResourceKind;
@@ -58,7 +59,10 @@ const CAPABILITIES: &str = "capabilities";
 const VERIFIED: &str = "verified";
 
 /// A Resend resource, by its name.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[derive(
+    Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, strum::IntoStaticStr,
+)]
+#[strum(serialize_all = "snake_case")]
 pub enum Kind {
     /// A sending domain.
     Domain {
@@ -68,10 +72,19 @@ pub enum Kind {
 }
 
 impl Kind {
-    /// Returns the kind's name: `domain`.
-    pub(crate) fn name(&self) -> &'static str {
+    /// Returns what the plan and the pass know of the kind: a domain's region needs a new domain,
+    /// and its update asks Resend to verify it.
+    pub(crate) fn info(&self) -> &'static Info {
+        const DOMAIN: Info = Info {
+            replaced_by: &[REGION],
+            effects: Effects {
+                update: Some("asks Resend to verify it"),
+                ..Effects::PLAIN
+            },
+            ..Info::new(Step::Domain)
+        };
         match self {
-            Kind::Domain { .. } => "domain",
+            Kind::Domain { .. } => &DOMAIN,
         }
     }
 }
@@ -83,12 +96,6 @@ impl fmt::Display for Kind {
             Kind::Domain { name } => write!(f, "domain/{name}"),
         }
     }
-}
-
-/// Returns whether a change of `field` of a resource of `kind` needs a new resource: a domain's
-/// region.
-pub(crate) fn replaces(kind: &Kind, field: &str) -> bool {
-    matches!(kind, Kind::Domain { .. }) && field == REGION
 }
 
 /// A sending domain, as its directory declares it.
@@ -456,7 +463,7 @@ mod tests {
     use wiremock::matchers::{body_partial_json, header, method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
-    use super::{Account, Client, Domain, Kind, Record, relative, replaces, unquoted};
+    use super::{Account, Client, Domain, Kind, Record, relative, unquoted};
     use crate::http::Failure;
     use crate::plan::Fields;
     use crate::provider::Provider as _;
@@ -510,8 +517,8 @@ mod tests {
 
     #[test]
     fn only_the_region_replaces_a_domain() {
-        assert!(replaces(&domain("012.dev"), "region"));
-        assert!(!replaces(&domain("012.dev"), "status"));
+        assert!(domain("012.dev").info().replaces("region"));
+        assert!(!domain("012.dev").info().replaces("status"));
     }
 
     #[test]

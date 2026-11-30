@@ -59,6 +59,7 @@ mod error;
 pub mod github;
 pub mod google;
 mod http;
+mod kind;
 mod pass;
 mod plan;
 mod provider;

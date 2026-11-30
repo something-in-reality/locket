@@ -41,6 +41,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value as Json, json};
 
 use crate::http::{Call, Failure};
+use crate::kind::{Effects, Exists, Info, Removal, Step};
 use crate::plan::{Fields, Listed};
 use crate::provider::{Context, Done, Provider};
 use crate::record::Kind as ResourceKind;
@@ -106,7 +107,10 @@ const STRATEGIES: [(&str, [&str; 2]); 2] = [
 ];
 
 /// A GitHub resource, with the names its owner tells it from its siblings by.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[derive(
+    Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, strum::IntoStaticStr,
+)]
+#[strum(serialize_all = "snake_case")]
 pub enum Kind {
     /// An organization's settings.
     Organization {
@@ -139,13 +143,32 @@ pub enum Kind {
 }
 
 impl Kind {
-    /// Returns the kind's name: `organization`, `membership`, `repository` or `deploy_key`.
-    pub(crate) fn name(&self) -> &'static str {
+    /// Returns what the plan and the pass know of the kind. An organization exists with its
+    /// owner; a repository is archived, never deleted; GitHub changes none of a deploy key's
+    /// fields.
+    pub(crate) fn info(&self) -> &'static Info {
+        const ORGANIZATION: Info = Info {
+            exists: Exists::WithParent,
+            ..Info::new(Step::Organization)
+        };
+        const MEMBERSHIP: Info = Info::new(Step::Membership);
+        const REPOSITORY: Info = Info {
+            removal: Removal::Archive,
+            effects: Effects {
+                remove: "archives the repository, then ends the cluster's ownership of it",
+                ..Effects::PLAIN
+            },
+            ..Info::new(Step::Repository)
+        };
+        const DEPLOY_KEY: Info = Info {
+            replaced_by: &["key", "read_only"],
+            ..Info::new(Step::DeployKey)
+        };
         match self {
-            Kind::Organization { .. } => "organization",
-            Kind::Membership { .. } => "membership",
-            Kind::Repository { .. } => "repository",
-            Kind::DeployKey { .. } => "deploy_key",
+            Kind::Organization { .. } => &ORGANIZATION,
+            Kind::Membership { .. } => &MEMBERSHIP,
+            Kind::Repository { .. } => &REPOSITORY,
+            Kind::DeployKey { .. } => &DEPLOY_KEY,
         }
     }
 
@@ -176,12 +199,6 @@ impl fmt::Display for Kind {
             } => write!(f, "deploy_key/{owner}/{repository}/{title}"),
         }
     }
-}
-
-/// Returns whether a change of `field` of a resource of `kind` needs a new resource: GitHub
-/// changes none of a deploy key's fields.
-pub(crate) fn replaces(kind: &Kind, field: &str) -> bool {
-    matches!(kind, Kind::DeployKey { .. }) && matches!(field, "key" | "read_only")
 }
 
 /// An owner: the organization, members and repositories its directory declares.
@@ -1136,7 +1153,7 @@ impl Provider for Client {
             Kind::Organization { .. } | Kind::Repository { .. } => {
                 return Err(Failure::Refused(format!(
                     "belmont deletes no {}",
-                    kind.name()
+                    <&str>::from(kind)
                 )));
             }
             Kind::Membership { organization, user } => {
