@@ -10,7 +10,7 @@ use crate::settings::Settings;
 /// Creates the root seed at the seed's path, refusing a file already there.
 pub(crate) fn run(settings: &Settings) -> Result<()> {
     let path = settings.seed()?;
-    create(path)?;
+    create(&path)?;
     println!("created the root seed at {}", path.display());
     Ok(())
 }

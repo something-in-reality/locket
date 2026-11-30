@@ -36,7 +36,6 @@ NixOS hosts):
 
 ```sh
 nix shell path:<belmont checkout>   # belmont, which the cluster's flake names as its belmont
-export BELMONT_SEED=~/.config/belmont/seed   # or --seed <path> on each command
 belmont apply                       # from nothing to the cluster running
 belmont                             # each host: declared, progress, running
 belmont exec dev                    # a shell on the guest, over iroh
@@ -46,8 +45,8 @@ The first `apply` takes each step whose result is absent, and a later one takes 
 the whole plan first, then asks every question, and only then changes the machine, so a declined
 question or `--dry-run` has changed nothing:
 
-- **The seed.** With no seed at `BELMONT_SEED` and no `cluster.lock`, it creates the root seed
-  there and says so. With a `cluster.lock` and no seed it refuses: the cluster is under another
+- **The seed.** With no seed at its path and no `cluster.lock`, it creates the root seed there
+  and says so. With a `cluster.lock` and no seed it refuses: the cluster is under another
   seed.
 - **The plan.** It writes `flake.nix` and `flake.lock` beside `cluster.toml`, the cluster's
   inputs as nix locks them, and `cluster.lock`: the cluster's id, the log's host and the relay.
@@ -108,7 +107,8 @@ belmont daemon --config <path> --secrets <path>
 ```
 
 `--infra <path>` (`BELMONT_INFRA`, else the current directory) names the infra directory,
-`--seed <path>` (`BELMONT_SEED`) the root seed, which has no default, and `--cluster <name>`
+`--seed <path>` (`BELMONT_SEED`, else `belmont/seed` below `$XDG_CONFIG_HOME` or `~/.config`,
+on Linux and macOS alike) the root seed, and `--cluster <name>`
 (`BELMONT_CLUSTER`) the cluster when the directory declares several.
 
 `belmont apply` prints one line per host on standard output, `<host> <word> <detail>`, and what
