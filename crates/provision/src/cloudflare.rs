@@ -25,12 +25,13 @@
 //! name, by its type and name. A record's `comment` holds the cluster's id.
 //!
 //! A held record's name is read in full, lower case, without a trailing dot, and its content as
-//! the declaration writes it when both are the same: a CNAME target up to case and one trailing
-//! dot, a TXT up to quoting and splitting into 255-byte strings, an AAAA up to address notation.
-//! A record is changed by overwriting it whole, so its comment and tags are kept; a proxied
-//! record's TTL is 1. A setting is patched with its typed value and never deleted; bot
-//! management is written in part, and a declared field its plan does not hold reads as declared.
-//! A request is sent again, twice, on 408, 409, 429 and 5xx, after the response's `Retry-After`.
+//! the zone holds it. [`Kind::agrees`] compares a held value with a declared one: a CNAME target
+//! up to case and one trailing dot, a TXT up to quoting and splitting into 255-byte strings, an
+//! AAAA up to address notation, a setting's value as JSON, and a bot management field the zone's
+//! plan does not hold as agreeing. A record is changed by overwriting it whole, so its comment
+//! and tags are kept; a proxied record's TTL is 1. A setting is patched with its typed value and
+//! never deleted; bot management is written in part. A request is sent again, twice, on 408,
+//! 409, 429 and 5xx, after the response's `Retry-After`.
 
 use std::collections::BTreeMap;
 use std::fmt;
