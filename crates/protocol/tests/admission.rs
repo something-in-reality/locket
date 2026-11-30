@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::time::Duration;
 
+use futures_util::future::join_all;
 use identity::{Cluster, EndpointId, Format, Host, Id, Root, SecretKey, Seed, Signature};
 use iroh::address_lookup::memory::MemoryLookup;
 use iroh::endpoint::{Builder, Connection, ConnectionError, presets};
@@ -303,35 +304,40 @@ async fn unsigned_admission_connections_are_bounded() {
         reason = "the test measures how long the host keeps an unsigned connection"
     )]
     let opened = tokio::time::Instant::now();
+    // The host counts each connection in its own task, so which of the five it refuses is the
+    // order those tasks run in.
     let mut connections = Vec::new();
-    for _ in 0..4 {
+    for _ in 0..5 {
         let connection = silent.connect(host, admission::ALPN).await;
         connections.push(connection.expect("an admission connection"));
     }
-
-    let past = silent.connect(host, admission::ALPN).await;
-    let past = past.expect("an admission connection");
-    let closed = tokio::time::timeout(Duration::from_secs(2), past.closed()).await;
-    assert!(
-        matches!(&closed, Ok(ConnectionError::ApplicationClosed(close)) if close.error_code == 4u32.into()),
-        "the fifth connection: {closed:?}"
-    );
     let client = Client::bind(builder(&lookup, LOOPBACK), &cluster, [])
         .await
         .expect("the client");
     assert!(reaches(client.endpoint(), host).await);
 
-    for connection in &connections {
+    let closes = join_all(connections.iter().map(async |connection| {
         let closed = tokio::time::timeout(WAIT, connection.closed()).await;
-        assert!(
-            matches!(&closed, Ok(ConnectionError::ApplicationClosed(close)) if close.error_code == 3u32.into()),
-            "a connection that presents nothing: {closed:?}"
-        );
-    }
+        let code = match &closed {
+            Ok(ConnectionError::ApplicationClosed(close)) => Some(u64::from(close.error_code)),
+            _ => None,
+        };
+        (code, opened.elapsed())
+    }))
+    .await;
+    let mut codes: Vec<_> = closes.iter().map(|(code, _)| *code).collect();
+    codes.sort_unstable();
+    assert_eq!(
+        codes,
+        [Some(3), Some(3), Some(3), Some(3), Some(4)],
+        "four connections that present nothing, and one past the bound: {closes:?}"
+    );
     assert!(
-        opened.elapsed() >= Duration::from_secs(4),
-        "{:?}",
-        opened.elapsed()
+        closes.iter().all(|(code, at)| match code {
+            Some(4) => *at < Duration::from_secs(2),
+            _ => *at >= Duration::from_secs(4),
+        }),
+        "the one past the bound closed at once, the others at their bound: {closes:?}"
     );
     let again = silent.connect(host, admission::ALPN).await;
     let again = again.expect("an admission connection");
