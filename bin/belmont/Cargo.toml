@@ -17,8 +17,8 @@ clap.workspace = true
 # The closure of each host's derivation, which `apply` adds to its store and a record names, and
 # the closures a builder adds and a host installs.
 closure.workspace = true
-# Commands and sessions on a host, and the daemon's exec service.
-exec = { workspace = true, features = ["server"] }
+# ssh to a host over iroh, and the daemon's sshd.
+exec.workspace = true
 fs-err.workspace = true
 futures-util.workspace = true
 hex.workspace = true

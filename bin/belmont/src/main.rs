@@ -43,11 +43,12 @@ use crate::settings::Settings;
                                   build and switch
        belmont build <host>       enrol a host: a new machine's image, or a Mac's system and
                                   the root command that activates it
-       belmont exec [[<user>@]<host> [-- <command>]]
+       belmont exec [<user>@]<host> [-- <command>]
+                                  ssh to a host, through iroh
        belmont read <topic> [--follow]
        belmont secret <path>      seal a secret from standard input
        belmont seed new           create the root seed
-       belmont daemon --config <path> --secrets <path> --sessions <path>
+       belmont daemon --config <path> --secrets <path>
                                   a host's process, which its service manager runs",
     help_template = "{about}\n\n{usage-heading} {usage}\n\nOptions:\n{options}"
 )]
@@ -86,15 +87,23 @@ enum Command {
         #[arg(value_name = "host")]
         host: Name,
     },
-    /// run a command or open a session on a host; alone, list each host's sessions
-    #[command(override_usage = "belmont exec [[<user>@]<host> [-- <command>]]")]
+    /// ssh to a host, through iroh: a command, or the user's login shell
+    #[command(override_usage = "belmont exec [<user>@]<host> [-- <command>]")]
     Exec {
         /// The host, as `<host>` or `<user>@<host>`; the user defaults to the local user's name
         #[arg(value_name = "[<user>@]<host>")]
-        target: Option<Target>,
-        /// The command to run, its standard streams wired to this terminal's
-        #[arg(last = true, requires = "target", value_name = "command")]
+        target: Target,
+        /// The command to run, its words passed as given and its standard streams wired to this
+        /// terminal's
+        #[arg(last = true, value_name = "command")]
         command: Vec<String>,
+    },
+    /// the ssh ProxyCommand `belmont exec` configures: standard streams to a host's exec
+    #[command(hide = true)]
+    Proxy {
+        /// The host
+        #[arg(value_name = "host")]
+        host: Name,
     },
     /// print a topic's records, one per line
     #[command(override_usage = "belmont read <topic> [--follow]")]
@@ -192,8 +201,9 @@ async fn run(arguments: Arguments) -> anyhow::Result<ExitCode> {
         }
         Some(Command::Build { host }) => build::run(settings, &host).await?,
         Some(Command::Exec { target, command }) => {
-            return exec::run(settings, target, command).await;
+            match exec::run(settings, target, command).await? {}
         }
+        Some(Command::Proxy { host }) => exec::proxy(settings, &host).await?,
         Some(Command::Read { topic, follow }) => read::run(settings, topic, follow).await?,
         Some(Command::Secret { path }) => secret::run(settings, &path)?,
         Some(Command::Seed { command: Seed::New }) => seed::run(settings)?,
@@ -310,15 +320,7 @@ mod tests {
 
     #[test]
     fn exec_takes_a_target_then_a_command_after_the_boundary() {
-        let Some(Command::Exec {
-            target,
-            command: argv,
-        }) = command(&["exec"])
-        else {
-            panic!("expected exec");
-        };
-        assert!(target.is_none() && argv.is_empty());
-
+        assert!(parse(&["exec"]).is_err());
         let Some(Command::Exec {
             target,
             command: argv,
@@ -326,7 +328,6 @@ mod tests {
         else {
             panic!("expected exec");
         };
-        let target = target.expect("a target");
         assert_eq!(
             (target.user.as_deref(), target.host.as_str()),
             (None, "dev-3")
@@ -340,7 +341,6 @@ mod tests {
         else {
             panic!("expected exec");
         };
-        let target = target.expect("a target");
         assert_eq!(
             (target.user.as_deref(), target.host.as_str()),
             (Some("root"), "dev-3")
@@ -379,26 +379,23 @@ mod tests {
 
     #[test]
     fn daemon_takes_its_paths() {
-        let Some(Command::Daemon(daemon::Command::Daemon {
-            config,
-            secrets,
-            sessions,
-        })) = command(&[
-            "daemon",
-            "--config",
-            "/c",
-            "--secrets",
-            "/s",
-            "--sessions",
-            "/var/lib/shpool",
-        ])
+        let Some(Command::Daemon(daemon::Command::Daemon { config, secrets })) =
+            command(&["daemon", "--config", "/c", "--secrets", "/s"])
         else {
             panic!("expected daemon");
         };
         assert_eq!(config, std::path::Path::new("/c"));
         assert_eq!(secrets, std::path::Path::new("/s"));
-        assert_eq!(sessions, std::path::Path::new("/var/lib/shpool"));
-        assert!(parse(&["daemon", "--config", "/c", "--secrets", "/s"]).is_err());
+        assert!(parse(&["daemon", "--config", "/c"]).is_err());
+    }
+
+    #[test]
+    fn proxy_takes_a_host_name() {
+        let Some(Command::Proxy { host }) = command(&["proxy", "dev-3"]) else {
+            panic!("expected proxy");
+        };
+        assert_eq!(host.as_str(), "dev-3");
+        assert!(parse(&["proxy"]).is_err());
     }
 
     #[test]
