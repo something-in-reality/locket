@@ -210,7 +210,7 @@ users        = ["dyl"]
   and rekeys it: seals it again under that host's seed, with its source and destination as
   associated data. The rekeyed secret is part of the host's system and is kept nowhere else;
   equal inputs seal to equal bytes, so an unchanged secret leaves the system unchanged. The
-  host's process opens its rekeyed secrets into a new directory on a tmpfs, each owned by its
+  host's process opens its rekeyed secrets into a new directory held in memory, each owned by its
   user and readable by no one else, and swaps one link to that directory, so a secret stays
   readable across a switch. Each destination is a link to its opened secret.
 - A managed file that is not a secret is a link to its copy in the nix store.
