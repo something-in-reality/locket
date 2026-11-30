@@ -1,8 +1,7 @@
 # The code map of ARCHITECTURE.md as cargo-deny bans: each crate of the workspace names the crates
 # that depend on it directly, and a dependency from any other crate fails `cargo deny check bans`,
 # which `nix flake check` runs. A running host reads no declaration: `lock`, `build` and
-# `provision` name no `daemon` among their dependents. A crate whose tests enable a feature of its
-# own names itself.
+# `provision` name no `daemon` among their dependents.
 #
 # `nix` and `log` carry a version requirement, `name:requirement`, which the workspace's crate
 # meets and no crates.io package of either name reaches.
@@ -14,7 +13,7 @@ multiple-versions = "allow"
 deny = [
   { crate = "identity", wrappers = ["exec", "log", "protocol", "provision", "closure", "lock", "build", "daemon", "belmont"] },
   { crate = "nix:>=0.54", wrappers = ["protocol", "closure", "lock", "build", "daemon", "belmont"] },
-  { crate = "log:>=0.54", wrappers = ["log", "protocol", "provision", "daemon", "belmont"] },
+  { crate = "log:>=0.54", wrappers = ["protocol", "provision", "daemon", "belmont"] },
   { crate = "object", wrappers = ["closure", "daemon", "belmont"] },
   { crate = "protocol", wrappers = ["closure", "lock", "build", "daemon", "belmont"] },
   { crate = "closure", wrappers = ["daemon", "belmont"] },

@@ -3,6 +3,8 @@ name = "belmont"
 version.workspace = true
 license.workspace = true
 edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
 
 [lints]
 workspace = true
@@ -39,11 +41,22 @@ rustix = { workspace = true, features = ["process", "system"] }
 # ssh's command line and `ProxyCommand`, their words quoted for the shell.
 shlex.workspace = true
 # The Linux builder's key, in OpenSSH's format.
-ssh-key = { version = "0.7.0-rc.12", default-features = false, features = ["alloc", "ed25519"] }
+ssh-key.workspace = true
 # The out-link that roots an image or a darwin system while `build` and `apply` use it, and a
 # darwin host's secrets, each written whole before it replaces its path.
 tempfile.workspace = true
-tokio = { workspace = true, features = ["macros", "rt-multi-thread", "io-std", "io-util", "signal", "time", "process", "net"] }
+tokio = { workspace = true, features = [
+  "fs",
+  "io-std",
+  "io-util",
+  "macros",
+  "net",
+  "process",
+  "rt-multi-thread",
+  "signal",
+  "sync",
+  "time",
+] }
 tracing.workspace = true
 tracing-subscriber.workspace = true
 uzers.workspace = true
@@ -54,7 +67,3 @@ zeroize.workspace = true
 nix = { workspace = true, features = ["test-utils"] }
 # The daemon of a test store, served over a child's standard streams.
 tokio = { workspace = true, features = ["process", "test-util"] }
-
-[[bin]]
-name = "belmont"
-path = "src/main.rs"

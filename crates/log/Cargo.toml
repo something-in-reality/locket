@@ -3,6 +3,8 @@ name = "log"
 version.workspace = true
 license.workspace = true
 edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
 
 [lints]
 workspace = true
@@ -23,15 +25,18 @@ irpc.workspace = true
 jiff.workspace = true
 serde.workspace = true
 thiserror.workspace = true
-tokio = { workspace = true, features = ["sync", "rt", "time"] }
+tokio = { workspace = true, features = ["macros", "rt", "sync", "time"] }
 tracing.workspace = true
 
 [dev-dependencies]
-# The integration test serves the log in process.
-log = { path = ".", features = ["server"] }
 tempfile.workspace = true
 trybuild.workspace = true
 # The tests of the client's bound pause the clock.
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "test-util"] }
 # The events appends emit, counted.
 tracing-subscriber.workspace = true
+
+# The integration test serves the log in process.
+[[test]]
+name = "log"
+required-features = ["server"]

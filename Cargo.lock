@@ -3327,7 +3327,6 @@ dependencies = [
  "iroh",
  "irpc",
  "jiff 1.0.1",
- "log 0.61.0",
  "serde",
  "tempfile",
  "thiserror 2.0.21",
