@@ -25,7 +25,7 @@ use protocol::{Closure, Declaration, Status, Statuses};
 use tokio::signal::unix::Signal;
 use tracing::{info, warn};
 
-use super::backoff::Backoff;
+use super::backoff::{Backoff, Reconcile};
 use super::{Folds, daemon, folded};
 use crate::install::{self, Installer};
 use crate::systemd::Paths;
@@ -145,67 +145,13 @@ impl Converge {
         let mut backoff = Backoff::default();
         self.observe().await?;
         loop {
-            let reconciles = backoff.run("converge", &mut folds, async |folds: &mut Folds| {
-                self.reconcile(folds).await
-            });
+            let reconciles = backoff.run(&mut self, &mut folds);
             tokio::select! {
                 ended = reconciles => return ended,
                 _ = hangups.recv() => {}
             }
             self.observe().await?;
             info!(running = %self.running, "observed the host again");
-        }
-    }
-
-    /// Once the newest `Declaration` names this host: reports; waits for a switch under way and
-    /// observes what it left; then installs the host's target ([`Converge::target`]), if any,
-    /// and starts the switch to it; and so on until no switch runs and none is due.
-    ///
-    /// A switch's reload of this process ends the reconcile, so the wait for a switch ends by
-    /// itself only when the switch ended without its reload: killed, or failing to reload. What it
-    /// left is then read as at any observation. A host left on a system it has not committed is
-    /// therefore switched to its target again, unless that switch failed.
-    ///
-    /// An installation ends once the newest `Declaration` names its system for no host
-    /// (`Declaration::names`).
-    async fn reconcile(&mut self, folds: &mut Folds) -> Result<()> {
-        let Some(declaration) = folds.declaration() else {
-            return Ok(());
-        };
-        if declaration.payload.topology().name(self.host).is_none() {
-            return Ok(());
-        }
-        loop {
-            self.report(&declaration, folds).await?;
-            if self.switching().await? {
-                while self.switching().await? {
-                    tokio::time::sleep(POLL).await;
-                }
-                self.observe().await?;
-                info!(running = %self.running, "the switch ended; observed the host again");
-                continue;
-            }
-            let Some((system, closure)) = self.target(&declaration, folds) else {
-                return Ok(());
-            };
-            let providers = install::providers(&declaration).collect();
-            let mut daemon = daemon().await?;
-            let install =
-                self.installer
-                    .install(system.store_path(), closure, providers, &mut daemon);
-            let mut newest = folds.declarations.clone();
-            let undeclared = newest.wait_for(|newest| {
-                let named = newest.as_ref().map(|newest| newest.payload.names(&system));
-                named != Some(true)
-            });
-            tokio::select! {
-                installed = install => installed?,
-                _ = undeclared => {
-                    info!(%system, "the newest declaration names the system for no host; leaving the installation");
-                    return Ok(());
-                }
-            }
-            self.switch(&system, &declaration, folds).await?;
         }
     }
 
@@ -304,6 +250,62 @@ impl Converge {
         let unrecorded = format!("recording the trial of the switch: {error:#}");
         let failure = Status::new(system.clone(), Err(unrecorded));
         self.append(declaration, folds, &failure).await
+    }
+}
+
+impl Reconcile for Converge {
+    const TASK: &'static str = "converge";
+
+    /// Once the newest `Declaration` names this host: reports; waits for a switch under way and
+    /// observes what it left; then installs the host's target ([`Converge::target`]), if any,
+    /// and starts the switch to it; and so on until no switch runs and none is due.
+    ///
+    /// A switch's reload of this process ends the reconcile, so the wait for a switch ends by
+    /// itself only when the switch ended without its reload: killed, or failing to reload. What it
+    /// left is then read as at any observation. A host left on a system it has not committed is
+    /// therefore switched to its target again, unless that switch failed.
+    ///
+    /// An installation ends once the newest `Declaration` names its system for no host
+    /// (`Declaration::names`).
+    async fn reconcile(&mut self, folds: &mut Folds) -> Result<()> {
+        let Some(declaration) = folds.declaration() else {
+            return Ok(());
+        };
+        if declaration.payload.topology().name(self.host).is_none() {
+            return Ok(());
+        }
+        loop {
+            self.report(&declaration, folds).await?;
+            if self.switching().await? {
+                while self.switching().await? {
+                    tokio::time::sleep(POLL).await;
+                }
+                self.observe().await?;
+                info!(running = %self.running, "the switch ended; observed the host again");
+                continue;
+            }
+            let Some((system, closure)) = self.target(&declaration, folds) else {
+                return Ok(());
+            };
+            let providers = install::providers(&declaration).collect();
+            let mut daemon = daemon().await?;
+            let install =
+                self.installer
+                    .install(system.store_path(), closure, providers, &mut daemon);
+            let mut newest = folds.declarations.clone();
+            let undeclared = newest.wait_for(|newest| {
+                let named = newest.as_ref().map(|newest| newest.payload.names(&system));
+                named != Some(true)
+            });
+            tokio::select! {
+                installed = install => installed?,
+                _ = undeclared => {
+                    info!(%system, "the newest declaration names the system for no host; leaving the installation");
+                    return Ok(());
+                }
+            }
+            self.switch(&system, &declaration, folds).await?;
+        }
     }
 }
 

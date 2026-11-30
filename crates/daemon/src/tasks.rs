@@ -1,7 +1,7 @@
 //! The tasks that reconcile on the log's folds: [`converge`] on every host, [`blobs`] beside a
 //! blob store, and [`builder`] on a builder; and what they share: the [`Folds`] each reconciles
-//! on, the driver that runs each reconcile ([`backoff::Backoff::run`]), the nix daemon's
-//! connection, and the wait for a record a task appended.
+//! on, each task's reconcile ([`backoff::Reconcile`]) and its driver ([`backoff::Backoff::run`]),
+//! the nix daemon's connection, and the wait for a record a task appended.
 
 mod backoff;
 pub(crate) mod blobs;
