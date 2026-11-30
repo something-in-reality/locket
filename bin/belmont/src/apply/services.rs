@@ -9,7 +9,7 @@ use std::path::Path;
 
 use anyhow::{Context as _, Result, bail};
 use identity::{Root, Seed};
-use provision::{Accounts, Change, Question, Resource, SERVICES};
+use provision::{Accounts, Change, Resource, SERVICES};
 
 use super::answers::{ask, terminal};
 use super::line;
@@ -86,9 +86,9 @@ impl Services {
         let failed = count(|change| matches!(change, Change::Failed(_))) + self.plan.unread().len();
         format!(
             "services: {} new, {} change, {} undeclared, {} unchanged, {failed} failed",
-            count(|change| matches!(change, Change::Create)),
-            count(|change| matches!(change, Change::Update(_) | Change::Replace(_))),
-            count(|change| matches!(change, Change::Undeclared)),
+            count(|change| matches!(change, Change::Create(_))),
+            count(|change| matches!(change, Change::Update { .. } | Change::Replace { .. })),
+            count(|change| matches!(change, Change::Undeclared(_))),
             count(|change| matches!(change, Change::Unchanged)),
         )
     }
@@ -98,34 +98,45 @@ impl Services {
         !self.plan.unread().is_empty()
     }
 
-    /// Asks each question of the plan once, by its resource's name: at a terminal, whether to
-    /// remove each undeclared resource and to replace each resource that needs it; a resource
-    /// `delete` names is agreed to without asking. A question not agreed to leaves its resource
-    /// as it is held.
+    /// Refuses each name of `delete` that names no resource the plan asks of.
     ///
     /// # Errors
     ///
-    /// `delete` naming a resource the plan neither removes nor replaces, and the terminal failing
-    /// to read.
-    pub(super) fn ask(self, delete: &BTreeSet<String>) -> Result<Agreed> {
-        let questions: Vec<Question<'_>> = self.plan.questions().collect();
-        if let Some(unknown) = delete.iter().find(|named| {
-            !questions
-                .iter()
-                .any(|question| question.resource().to_string() == **named)
-        }) {
+    /// `delete` naming a resource the plan asks nothing of.
+    pub(super) fn named(&self, delete: &BTreeSet<String>) -> Result<()> {
+        let asked: BTreeSet<String> = self
+            .plan
+            .questions()
+            .map(|question| question.resource().to_string())
+            .collect();
+        if let Some(unknown) = delete.difference(&asked).next() {
             bail!(
-                "--delete names `{unknown}`, which the plan neither removes nor replaces; nothing \
-                 was changed"
+                "--delete names `{unknown}`, of which the plan asks nothing; nothing was changed"
             );
         }
+        Ok(())
+    }
+
+    /// Asks each question of the plan once, by its resource's name: whether to remove each
+    /// undeclared resource, to replace each resource that needs it, and to make each change that
+    /// destroys or discloses something. A resource `delete` names is agreed to, and the question
+    /// with what agreeing does is printed; any other is asked at a terminal. A question not agreed
+    /// to leaves its resource as it is held.
+    ///
+    /// # Errors
+    ///
+    /// `delete` naming a resource the plan asks nothing of, and the terminal failing to read.
+    pub(super) fn ask(self, delete: &BTreeSet<String>) -> Result<Agreed> {
+        self.named(delete)?;
         let mut agreed = BTreeSet::new();
-        for question in questions {
+        for question in self.plan.questions() {
             let resource = question.resource();
+            let detail = question.detail();
             let agree = if delete.contains(&resource.to_string()) {
+                eprintln!("{question} ({detail}): agreed by --delete");
                 true
             } else if terminal() {
-                ask(&format!("{question} ({})? [y/N]", question.detail()))? == 'y'
+                ask(&format!("{question} ({detail})? [y/N]"))? == 'y'
             } else {
                 eprintln!(
                     "left as it is: {question}; standard input is no terminal to ask at; pass \

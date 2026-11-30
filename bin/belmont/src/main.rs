@@ -76,8 +76,9 @@ enum Command {
         /// Print the plan, and append nothing
         #[arg(long)]
         dry_run: bool,
-        /// Agree to the deletion of the resource, as the plan prints it, that the plan removes or
-        /// replaces, when standard input is no terminal to ask at; a repository is archived
+        /// Agree to the question the plan asks of the resource, as the plan prints it: its
+        /// deletion (a repository's archiving), its replacement, or a change that destroys or
+        /// discloses something
         #[arg(long, value_name = "resource")]
         delete: Vec<String>,
     },

@@ -102,8 +102,9 @@ pub(crate) struct Options {
     pub(crate) delete: BTreeSet<String>,
 }
 
-/// Applies the declaration `settings` names: plans both sections, prints them, and unless
-/// `options` names a dry run, asks and publishes each. An infra directory that declares no
+/// Applies the declaration `settings` names: plans both sections, the services last so their
+/// plan is read just before it is answered, prints them, and unless `options` names a dry run,
+/// asks and publishes each. An infra directory that declares no
 /// cluster has an empty machines section. Returns the run's exit code: a failure unless both
 /// sections succeed.
 ///
@@ -117,11 +118,11 @@ pub(crate) async fn run(settings: &Settings, options: Options) -> Result<ExitCod
         delete,
     } = options;
     let root = bootstrap::root(settings)?;
-    let services = Services::plan(&settings.infra, &root).await;
+    let services = || Services::plan(&settings.infra, &root);
     let (cluster, belmont, mut daemon) = match open(settings, &root).await {
         Ok(Some(opened)) => opened,
-        Ok(None) => return Ok(sections(Ok(None), services, dry_run, &delete).await),
-        Err(error) => return Ok(sections(Err(error), services, dry_run, &delete).await),
+        Ok(None) => return Ok(sections(Ok(None), services().await, dry_run, &delete).await),
+        Err(error) => return Ok(sections(Err(error), services().await, dry_run, &delete).await),
     };
     let applied = cluster.close_after(async {
         let composition = build::Cluster::new(
@@ -137,12 +138,12 @@ pub(crate) async fn run(settings: &Settings, options: Options) -> Result<ExitCod
         );
         let composition = match composition {
             Ok(composition) => composition,
-            Err(error) => return sections(Err(error), services, dry_run, &delete).await,
+            Err(error) => return sections(Err(error), services().await, dry_run, &delete).await,
         };
         let machines = Context::new(&cluster, &composition, &root, &mut daemon)
             .await
             .context("nothing was appended");
-        sections(machines.map(Some), services, dry_run, &delete).await
+        sections(machines.map(Some), services().await, dry_run, &delete).await
     });
     Ok(applied.await)
 }
@@ -177,7 +178,8 @@ fn reported<T>(section: &str, result: Result<T>, failed: &mut bool) -> Option<T>
 }
 
 /// Prints the plans of `machines`, `None` when no cluster is declared, and `services`, each its
-/// section's or why it has none, and
+/// section's or why it has none; a dry run refuses a `delete` that names nothing the plan asks
+/// of; and
 /// unless `dry_run` asks each section's questions, `delete` agreeing to the removals it names,
 /// and publishes the services, then the machines. A failure of one section is reported and the
 /// other runs on. Returns the run's exit code: the machines' when it is a failure, as an
@@ -205,6 +207,9 @@ async fn sections(
         failed |= services.unread();
     }
     if dry_run {
+        if let Some(services) = &services {
+            reported("services", services.named(delete), &mut failed);
+        }
         eprintln!("dry run: nothing changed");
         return if failed {
             ExitCode::FAILURE
@@ -1419,8 +1424,8 @@ mod tests {
     }
 
     // An infra directory that declares no cluster has an empty machines section: `apply` plans
-    // and publishes the services alone and succeeds, a dry run too; a provider it cannot read
-    // fails the run.
+    // and publishes the services alone and succeeds, a dry run too; a dry run's `--delete` that
+    // names nothing the plan asks of, and a provider it cannot read, fail the run.
     #[tokio::test]
     async fn no_cluster_declared_is_an_empty_machines_section() {
         let infra = tempfile::tempdir().expect("a directory");
@@ -1440,6 +1445,17 @@ mod tests {
             let code = run(&settings, options).await.expect("a run");
             assert_eq!(code, ExitCode::SUCCESS, "dry run: {dry_run}");
         }
+        let unknown = Options {
+            dry_run: true,
+            delete: BTreeSet::from([String::from("github/012-dev/repository/notes")]),
+            ..Options::default()
+        };
+        let code = run(&settings, unknown).await.expect("a run");
+        assert_eq!(
+            code,
+            ExitCode::FAILURE,
+            "a dry run refuses a --delete of nothing asked"
+        );
         let zone = infra.path().join("services/cloudflare/012.dev");
         fs_err::create_dir_all(&zone).expect("an account");
         fs_err::write(zone.join("default.toml"), "").expect("its settings");
