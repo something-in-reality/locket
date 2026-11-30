@@ -149,7 +149,7 @@ impl Accounts {
     /// Lists what each account holds, the accounts at once, each within its bound: the kinds it
     /// declares or derives and those `provisions` holds of it, so a resource the cluster owns and
     /// the listing lacks is gone.
-    pub async fn read(&self, provisions: &Provisions) -> Held {
+    pub(crate) async fn read(&self, provisions: &Provisions) -> Held {
         let scope = &self.declaration.scope();
         let reads = self.clients.iter().map(|(key, client)| async move {
             let (provider, account) = key;
