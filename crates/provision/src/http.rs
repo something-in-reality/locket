@@ -75,7 +75,7 @@ impl From<Failure> for Outcome {
 impl Failure {
     /// Returns the failure's message.
     #[must_use]
-    pub fn message(&self) -> &str {
+    pub(crate) fn message(&self) -> &str {
         match self {
             Failure::Refused(message) | Failure::Unknown(message) => message,
         }
