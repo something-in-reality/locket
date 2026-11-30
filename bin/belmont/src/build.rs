@@ -21,6 +21,7 @@ use crate::{darwin, locked};
 pub(crate) async fn run(settings: &Settings, host: &Name) -> Result<()> {
     let root = settings.root()?;
     let declaration = settings.declaration(&root)?;
+    let belmont = locked::belmont(declaration.belmont())?;
     let declared = declaration.host(host)?;
     let path = match (declared.class(), declared.guest()) {
         (Class::Darwin, _) if !cfg!(target_os = "macos") => {
@@ -48,7 +49,6 @@ pub(crate) async fn run(settings: &Settings, host: &Name) -> Result<()> {
     let mut daemon = Daemon::connect()
         .await
         .context("connecting to the local nix daemon")?;
-    let belmont = locked::belmont(declaration.belmont())?;
     let cluster = build::Cluster::new(
         &mut daemon,
         &declaration,

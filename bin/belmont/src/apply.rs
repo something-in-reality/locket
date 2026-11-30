@@ -93,6 +93,7 @@ pub(crate) async fn run(settings: &Settings, options: Options) -> Result<ExitCod
     } = options;
     let root = bootstrap::root(settings)?;
     let declaration = settings.declaration(&root)?;
+    let belmont = locked::belmont(declaration.belmont())?;
     let name = declaration.name().clone();
     let mut daemon = Daemon::connect()
         .await
@@ -101,7 +102,6 @@ pub(crate) async fn run(settings: &Settings, options: Options) -> Result<ExitCod
     cluster
         .close_after(async {
     let declaration = &cluster.declaration;
-    let belmont = locked::belmont(declaration.belmont())?;
     let composition =
         build::Cluster::new(&mut daemon, declaration, &settings.infra, &belmont, &update)
             .await
