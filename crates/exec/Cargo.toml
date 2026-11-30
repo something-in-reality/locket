@@ -8,7 +8,8 @@ edition.workspace = true
 workspace = true
 
 [features]
-# The exec service on Linux: commands through a login shell, sessions through each user's shpool.
+# The exec service on Linux and macOS: commands through a login shell, sessions through each
+# user's shpool.
 server = ["dep:pty-process", "dep:serde_json", "dep:shpool-protocol", "dep:uzers", "dep:which"]
 
 [dependencies]
@@ -26,8 +27,6 @@ thiserror.workspace = true
 tokio = { workspace = true, features = ["io-util", "signal", "sync", "fs", "rt"] }
 tokio-util.workspace = true
 tracing.workspace = true
-
-[target.'cfg(target_os = "linux")'.dependencies]
 # A pseudo-terminal on tokio, its child a session leader with the terminal as controlling tty.
 pty-process = { version = "0.5.4", features = ["async"], optional = true }
 # The sessions `shpool list --json` prints.
@@ -35,8 +34,8 @@ serde_json = { workspace = true, optional = true }
 shpool-protocol = { version = "0.4.4", optional = true }
 # The server's own user, from the passwd database.
 uzers = { workspace = true, optional = true }
-# `shpool` and `runuser` resolved on the server's PATH, the absolute programs a cleared
-# environment runs.
+# `shpool` and the platform's user switch resolved on the server's PATH, the absolute programs a
+# cleared environment runs.
 which = { version = "8", optional = true }
 
 [dev-dependencies]
@@ -44,8 +43,6 @@ hex.workspace = true
 # The golden bytes of the wire format, as irpc encodes it.
 postcard = { workspace = true, features = ["alloc"] }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
-
-[target.'cfg(target_os = "linux")'.dev-dependencies]
 # The integration test serves exec in process, and drives each session client through a
 # pseudo-terminal of its own.
 exec = { path = ".", features = ["server"] }

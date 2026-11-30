@@ -2,10 +2,9 @@
 //! loopback with relays disabled. The endpoints are bare: each binds under a key of the test's
 //! own, and the server answers the endpoint ids the test names, with no cluster, no seed and no
 //! other crate of the workspace. The server runs as the test's own user, so every command and
-//! shpool request runs without `runuser`; the virtual-machine test covers the switch as root.
+//! shpool request runs without the platform's user switch; the virtual-machine test covers the
+//! switch as root.
 //! The user's shpool daemon runs from the test, on a socket of its own, in the test's environment.
-
-#![cfg(target_os = "linux")]
 
 use std::collections::BTreeSet;
 use std::io;
@@ -429,8 +428,12 @@ async fn sessions_outlive_their_clients() {
     let lister = host.client(2).await;
 
     let refused = lister.list(&user).await.expect_err("no daemon");
+    #[cfg(target_os = "linux")]
+    let start = format!("systemctl start shpool@{user}.socket");
+    #[cfg(target_os = "macos")]
+    let start = format!("launchctl kickstart system/org.nixos.shpool-{user}");
     assert!(
-        matches!(&refused, Error::Refused { reason } if reason.contains(&format!("systemctl start shpool@{user}.socket"))),
+        matches!(&refused, Error::Refused { reason } if reason.contains(&start)),
         "{refused}"
     );
     let _daemon = shpool(&user, sockets.path()).await;

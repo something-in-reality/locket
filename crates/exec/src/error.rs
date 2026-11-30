@@ -56,7 +56,8 @@ pub enum Error {
     },
     /// A program the server runs is absent from its PATH.
     #[error(
-        "expected `{program}` on the PATH of the unit serving exec; the exec NixOS module puts it there"
+        "expected `{program}` on the PATH of the service serving exec; the host's composition puts \
+         it there"
     )]
     Program {
         /// The program.
@@ -74,9 +75,11 @@ pub enum Error {
         source: std::io::Error,
     },
     /// The user's shpool daemon answered no request.
+    #[cfg(feature = "server")]
     #[error(
         "expected shpool's daemon for `{user}` at {socket}, found it failing: {stderr}; start it \
-         with `systemctl start shpool@{user}.socket`"
+         with `{start}`",
+        start = crate::server::platform::start(.user)
     )]
     Shpool {
         /// The user.
@@ -90,11 +93,11 @@ pub enum Error {
     #[error("reading shpool's list of sessions")]
     Sessions(#[source] Box<dyn std::error::Error + Send + Sync>),
     /// Opening or sizing a session's pseudo-terminal failed.
-    #[cfg(all(feature = "server", target_os = "linux"))]
+    #[cfg(feature = "server")]
     #[error("opening the session's pseudo-terminal")]
     Terminal(#[from] pty_process::Error),
     /// The session a client asked to attach again is no longer listed: its shell exited.
-    #[cfg(all(feature = "server", target_os = "linux"))]
+    #[cfg(feature = "server")]
     #[error("expected the session `{session}`, found it ended")]
     Ended {
         /// The session's name.
@@ -120,7 +123,7 @@ impl Error {
     }
 
     /// Returns the error and each of its sources, joined as one line: the reason a server sends.
-    #[cfg(all(feature = "server", target_os = "linux"))]
+    #[cfg(feature = "server")]
     pub(crate) fn reason(&self) -> String {
         let mut reason = self.to_string();
         let mut source = std::error::Error::source(self);

@@ -1,7 +1,7 @@
-//! Commands as another unix user: `runuser --user` when the server runs as root, else the server's
-//! own user alone.
+//! Commands as another unix user: the platform's [`SWITCH`] when the server runs as root, else the
+//! server's own user alone.
 //!
-//! [`as_user`] is the one place the server switches user. Its root branch, which `runuser` serves
+//! [`as_user`] is the one place the server switches user. Its root branch, which the switch serves
 //! with the user's uid, gid and supplementary groups, runs in the virtual-machine test; the
 //! integration tests run the server as an ordinary user, through the other branch.
 
@@ -10,39 +10,40 @@ use std::path::Path;
 use tokio::process::Command;
 use uzers::os::unix::UserExt as _;
 
+use super::platform::{self, SWITCH};
 use crate::error::{Error, Result};
 
 /// The POSIX shell that loads a login environment.
 const SH: &str = "/bin/sh";
 
-/// The variables `runuser --user` sets from the user's passwd entry.
+/// The variables the switch sets from the user's passwd entry.
 const PASSWD_VARIABLES: [&str; 3] = ["HOME", "USER", "LOGNAME"];
 
 /// Returns a command that runs `program`, an absolute path, as `user` in an environment holding
 /// only the user's `HOME`, `USER` and `LOGNAME`.
 ///
-/// As root, the command is `runuser --user <user> -- <program>`. As another user, it is `program`
-/// itself, only for the server's own user, the passwd entry of its effective user id, with those
-/// variables from that entry, as `runuser` sets them.
+/// As root, the command is [`SWITCH`] with [`platform::switch`]'s arguments, then `program`. As
+/// another user, it is `program` itself, only for the server's own user, the passwd entry of its
+/// effective user id, with those variables from that entry, as the switch sets them.
 ///
 /// # Errors
 ///
-/// [`Error::Program`] when `runuser` is absent from the server's PATH, and [`Error::Switch`] when
+/// [`Error::Program`] when [`SWITCH`] is absent from the server's PATH, and [`Error::Switch`] when
 /// the server runs as another user than root and `user`.
 pub(crate) fn as_user(user: &str, program: &Path) -> Result<Command> {
     if rustix::process::geteuid().is_root() {
-        let runuser = which::which("runuser").map_err(|source| Error::Program {
-            program: "runuser",
+        let switch = which::which(SWITCH).map_err(|source| Error::Program {
+            program: SWITCH,
             source: source.into(),
         })?;
         #[expect(
             clippy::disallowed_methods,
-            reason = "exec runs a request's program as its user through runuser"
+            reason = "exec runs a request's program as its user through the platform's switch"
         )]
-        let mut command = Command::new(runuser);
+        let mut command = Command::new(switch);
         command
             .env_clear()
-            .args(["--user", user, "--"])
+            .args(platform::switch(user))
             .arg(program);
         return Ok(command);
     }

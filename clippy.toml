@@ -7,7 +7,8 @@
 #
 #   crates/nix                           `nix`, `nix daemon --stdio` and `nix-env`: every program
 #                                        of nix's
-#   crates/exec/src/server/user.rs       `runuser`, and the program a request runs as its user
+#   crates/exec/src/server/user.rs       `runuser` or `sudo`, and the program a request runs as its
+#                                        user
 #   bin/host/src/linux/switch.rs         `sync`, `switch-to-configuration`, `systemctl`, and
 #                                        `systemd-run`, which starts the switch
 #   bin/host/src/linux/journal.rs        `journalctl`

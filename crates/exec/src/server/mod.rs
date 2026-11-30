@@ -1,5 +1,7 @@
-//! exec's service on Linux: [`Server`], the protocol handler routed on [`ALPN`](crate::ALPN).
+//! exec's service on Linux and macOS: [`Server`], the protocol handler routed on
+//! [`ALPN`](crate::ALPN). [`platform`] holds what differs between the two.
 
+pub(crate) mod platform;
 mod shpool;
 mod user;
 
@@ -37,11 +39,11 @@ type Answers = dyn Fn(&EndpointId) -> bool + Send + Sync;
 /// It answers a connection only from an endpoint the function admits as the connection opens,
 /// and closes any other with the reason. A request names a user among `users`, or root. A command
 /// runs in the user's login environment; a session attaches `shpool` to the daemon whose socket
-/// is `<sockets>/<user>/shpool.socket`, which the exec NixOS module runs as
-/// `shpool@<user>.service` with `sockets` the directory `services.belmont.sessions` names.
+/// is `<sockets>/<user>/shpool.socket`, which the host's composition runs as the user: the
+/// `shpool@<user>` systemd unit on NixOS, the `org.nixos.shpool-<user>` launchd daemon on macOS.
 ///
-/// As root, the service runs every program through `runuser --user`; as another user, it serves
-/// that user alone.
+/// As root, the service runs every program through the platform's user switch, `runuser` on Linux
+/// and `sudo` on macOS; as another user, it serves that user alone.
 ///
 /// # Examples
 ///

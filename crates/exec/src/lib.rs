@@ -5,17 +5,18 @@
 //! [`Client::session`] opens the user's login shell in a local terminal, held by a session that
 //! outlives the connection; [`Client::list`] returns the user's [`Session`]s.
 //!
-//! The `server` feature, on Linux, serves exec: [`server::Server`] is an iroh protocol handler
-//! that answers the endpoints a function admits, for the users the host declares and root. A
-//! command runs as `/bin/sh -l -c 'exec "$@"' sh <argv...>`: a login shell that loads the
+//! The `server` feature, on Linux and macOS, serves exec: [`server::Server`] is an iroh protocol
+//! handler that answers the endpoints a function admits, for the users the host declares and root.
+//! A command runs as `/bin/sh -l -c 'exec "$@"' sh <argv...>`: a login shell that loads the
 //! environment and executes the vector unparsed. A session is `shpool attach` in a
-//! pseudo-terminal, against the user's shpool daemon, which the exec NixOS module runs as its own
-//! systemd unit, so sessions survive a restart of the host process.
+//! pseudo-terminal, against the user's shpool daemon, which the host's composition runs as a
+//! service of its own, a systemd unit or a launchd daemon, so sessions survive a restart of the
+//! host process.
 
 mod client;
 mod error;
 mod protocol;
-#[cfg(all(feature = "server", target_os = "linux"))]
+#[cfg(feature = "server")]
 pub mod server;
 
 pub use client::Client;

@@ -818,8 +818,11 @@ pub struct Record<T> {
   names another, as `user@host`.
 - exec logs each request as its user and whether it is a command or a session. A command's
   arguments reach no journal and no record.
-- shpool holds the sessions, as each user's own systemd service, so a terminal keeps its own
-  scrollback and keys, and a session survives a restart of the host process. When a session's
+- A request runs as its user through the platform's switch from root: `runuser --user` on Linux,
+  `sudo --user` on macOS. A command is `/bin/sh -l` executing the argument vector unparsed.
+- shpool holds the sessions, as each user's own service, a systemd unit on NixOS and a launchd
+  daemon on macOS, so a terminal keeps its own scrollback and keys, and a session survives a
+  restart of the host process. When a session's
   connection ends and the session has not, as when its host's process restarts, a laptop
   sleeps or a network changes, the client connects and attaches the same session again: the host
   names the session it attached, and the client asks for it by name, taking it from a stale
