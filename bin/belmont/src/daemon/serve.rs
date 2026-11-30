@@ -19,8 +19,8 @@ use tokio::sync::watch;
 use tokio::task::JoinSet;
 use tracing::info;
 
-use crate::install::Installer;
-use crate::{blobs, builder, converge, platform, secrets};
+use crate::daemon::install::Installer;
+use crate::daemon::{blobs, builder, converge, platform, secrets};
 
 /// The longest the nix daemon takes to accept a connection or answer a query.
 pub(crate) const DAEMON: Duration = Duration::from_mins(1);

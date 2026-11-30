@@ -2,8 +2,7 @@
 resolver = "2"
 members = [
   "crates/*",
-  "bin/cli",
-  "bin/host",
+  "bin/belmont",
 ]
 
 [workspace.package]

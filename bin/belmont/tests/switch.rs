@@ -1,4 +1,4 @@
-//! `belmont-host switch` against fake systems in this machine's store: each system's
+//! `belmont switch` against fake systems in this machine's store: each system's
 //! `switch-to-configuration` and `systemctl` are scripts that record their calls and exit as the
 //! case needs, the profile is a temporary one that `nix-env` sets, and the running system is a
 //! link to a fake system. The test stands for the host process: it records the trial converge
@@ -162,16 +162,16 @@ impl Host {
         self.run(system)
     }
 
-    /// Runs `belmont-host switch <system>` against this host, confirmed within 2 s.
+    /// Runs `belmont switch <system>` against this host, confirmed within 2 s.
     fn run(&self, system: &Path) -> Output {
         let path = std::env::var_os("PATH").expect("a PATH");
         let mut paths = vec![self.path("bin")];
         paths.extend(std::env::split_paths(&path));
         #[expect(
             clippy::disallowed_methods,
-            reason = "the test runs belmont-host, the program it tests"
+            reason = "the test runs belmont, the program it tests"
         )]
-        let mut switch = Command::new(env!("CARGO_BIN_EXE_belmont-host"));
+        let mut switch = Command::new(env!("CARGO_BIN_EXE_belmont"));
         switch
             .arg("switch")
             .arg(system)
@@ -183,7 +183,7 @@ impl Host {
             .env("STATE_DIRECTORY", self.path("state"))
             .env("PATH", std::env::join_paths(paths).expect("a PATH"))
             .output()
-            .expect("belmont-host runs")
+            .expect("belmont runs")
     }
 
     /// Returns the system the profile points at.

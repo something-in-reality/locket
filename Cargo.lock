@@ -388,6 +388,7 @@ name = "belmont"
 version = "0.61.0"
 dependencies = [
  "anyhow",
+ "backon",
  "build",
  "clap",
  "closure",
@@ -406,35 +407,10 @@ dependencies = [
  "protocol",
  "provision",
  "rustix",
- "shlex",
- "tempfile",
- "tokio",
- "tracing-subscriber",
- "zeroize",
-]
-
-[[package]]
-name = "belmont-host"
-version = "0.61.0"
-dependencies = [
- "anyhow",
- "backon",
- "clap",
- "closure",
- "exec",
- "fs-err",
- "futures-util",
- "identity",
- "iroh",
- "iroh-blobs",
- "jiff 1.0.1",
- "log 0.61.0",
- "nix",
- "object",
- "protocol",
  "sd-notify",
  "serde",
  "serde_json",
+ "shlex",
  "tempfile",
  "tokio",
  "tokio-util",
@@ -442,6 +418,7 @@ dependencies = [
  "tracing-journald",
  "tracing-subscriber",
  "uzers",
+ "zeroize",
 ]
 
 [[package]]

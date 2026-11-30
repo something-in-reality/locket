@@ -207,7 +207,8 @@ mod tests {
                 .split_whitespace(),
         );
         expected.push(activate.as_str());
-        expected.extend("&& nix-env --profile /nix/var/nix/profiles/system --set".split_whitespace());
+        expected
+            .extend("&& nix-env --profile /nix/var/nix/profiles/system --set".split_whitespace());
         expected.push(system.as_str());
         let script = shlex::split(&words[4]).expect("the script's words");
         assert_eq!(script, expected);

@@ -299,7 +299,7 @@ mod tests {
     // unit names the unit it is about.
     #[test]
     fn entries_read_as_diagnostics() {
-        let process = r#"{"__CURSOR":"s=1;i=2","__REALTIME_TIMESTAMP":"1794994200123456","PRIORITY":"4","_SYSTEMD_UNIT":"belmont.service","SYSLOG_IDENTIFIER":"belmont-host","MESSAGE":"building","F_HOST":"fade","F_ERROR":"exit 1","TARGET":"belmont_host","CODE_LINE":"155"}"#;
+        let process = r#"{"__CURSOR":"s=1;i=2","__REALTIME_TIMESTAMP":"1794994200123456","PRIORITY":"4","_SYSTEMD_UNIT":"belmont.service","SYSLOG_IDENTIFIER":"belmont","MESSAGE":"building","F_HOST":"fade","F_ERROR":"exit 1","TARGET":"belmont::daemon::builder","CODE_LINE":"155"}"#;
         let entry: Entry = serde_json::from_str(process).expect("an entry");
         let (cursor, diagnostic) = entry.diagnostic().expect("a diagnostic");
         assert_eq!(cursor, "s=1;i=2");

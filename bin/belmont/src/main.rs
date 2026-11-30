@@ -1,15 +1,17 @@
-//! belmont: the command that declares, publishes and reaches a cluster.
+//! belmont: the command that declares, publishes and reaches a cluster, and each host's process.
 //!
 //! `main` parses the command line and dispatches to one verb, each a module with one `run`. The
 //! verbs share what they reach the cluster with, each built once: the [`Settings`] the command
 //! line or the environment names, through which every verb opens its declaration, and
 //! `cluster::Cluster`: the declaration, and this process's endpoint, which the cluster's key
-//! admits to each host, and through it the cluster's log.
+//! admits to each host, and through it the cluster's log. `belmont daemon` is the process a
+//! host's service manager runs, and the module [`daemon`] holds it.
 
 mod apply;
 mod build;
 mod cluster;
 mod columns;
+mod daemon;
 mod exec;
 mod guest;
 mod hosts;
@@ -34,7 +36,7 @@ use crate::settings::Settings;
 #[command(
     name = "belmont",
     version,
-    about = "Declared clusters of NixOS hosts",
+    about = "Declared clusters of NixOS hosts and Macs",
     override_usage = "belmont                    each host: declared, progress, running
        belmont apply [--update [<name>...]] [--dry-run] [--delete] [--replace <host>...]
                                   plan, publish, make the provider changes, and report each
@@ -44,7 +46,9 @@ use crate::settings::Settings;
        belmont exec [[<user>@]<host> [-- <command>]]
        belmont read <topic> [--follow]
        belmont secret <path>      seal a secret from standard input
-       belmont seed new           create the root seed",
+       belmont seed new           create the root seed
+       belmont daemon --config <path> --secrets <path> --sessions <path>
+                                  a host's process, which its service manager runs",
     help_template = "{about}\n\n{usage-heading} {usage}\n\nOptions:\n{options}"
 )]
 struct Arguments {
@@ -113,6 +117,8 @@ enum Command {
         #[command(subcommand)]
         command: Seed,
     },
+    #[command(flatten)]
+    Daemon(daemon::Command),
 }
 
 /// Parses the name of an input whose pin `--update` resolves again. The belmont pin is the commit
@@ -138,15 +144,19 @@ enum Seed {
 
 #[tokio::main]
 async fn main() -> ExitCode {
-    // Errors reach the terminal through `run`'s result; `RUST_LOG` turns on the libraries' events.
-    let filter = tracing_subscriber::EnvFilter::builder()
-        .with_default_directive(tracing_subscriber::filter::LevelFilter::OFF.into())
-        .from_env_lossy();
-    tracing_subscriber::fmt()
-        .with_env_filter(filter)
-        .with_writer(io::stderr)
-        .init();
-    match run(Arguments::parse()).await {
+    let arguments = Arguments::parse();
+    // A verb's errors reach the terminal through `run`'s result, and `RUST_LOG` turns on the
+    // libraries' events; the daemon's events reach the platform's log through its own subscriber.
+    if !matches!(arguments.command, Some(Command::Daemon(_))) {
+        let filter = tracing_subscriber::EnvFilter::builder()
+            .with_default_directive(tracing_subscriber::filter::LevelFilter::OFF.into())
+            .from_env_lossy();
+        tracing_subscriber::fmt()
+            .with_env_filter(filter)
+            .with_writer(io::stderr)
+            .init();
+    }
+    match run(arguments).await {
         Ok(code) => code,
         Err(error) if is_broken_pipe(&error) => ExitCode::SUCCESS,
         Err(error) => {
@@ -187,6 +197,7 @@ async fn run(arguments: Arguments) -> anyhow::Result<ExitCode> {
         Some(Command::Read { topic, follow }) => read::run(settings, topic, follow).await?,
         Some(Command::Secret { path }) => secret::run(settings, &path)?,
         Some(Command::Seed { command: Seed::New }) => seed::run(settings)?,
+        Some(Command::Daemon(command)) => command.run().await?,
     }
     Ok(ExitCode::SUCCESS)
 }
@@ -364,6 +375,30 @@ mod tests {
         };
         assert_eq!(path.to_string(), "users/dyl/home/.netrc.secret");
         assert!(parse(&["secret", "users/dyl/.netrc"]).is_err());
+    }
+
+    #[test]
+    fn daemon_takes_its_paths() {
+        let Some(Command::Daemon(daemon::Command::Daemon {
+            config,
+            secrets,
+            sessions,
+        })) = command(&[
+            "daemon",
+            "--config",
+            "/c",
+            "--secrets",
+            "/s",
+            "--sessions",
+            "/var/lib/shpool",
+        ])
+        else {
+            panic!("expected daemon");
+        };
+        assert_eq!(config, std::path::Path::new("/c"));
+        assert_eq!(secrets, std::path::Path::new("/s"));
+        assert_eq!(sessions, std::path::Path::new("/var/lib/shpool"));
+        assert!(parse(&["daemon", "--config", "/c", "--secrets", "/s"]).is_err());
     }
 
     #[test]

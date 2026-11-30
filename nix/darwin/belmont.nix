@@ -18,9 +18,8 @@ let
   cfg = config.services.belmont;
   toml = pkgs.formats.toml { };
 
-  # The host process's package and the program in it.
-  package = pkgs.belmont-host;
-  program = lib.getExe' package "belmont-host";
+  # belmont, whose `daemon` is the host process.
+  package = pkgs.belmont;
 in
 {
   imports = [
@@ -39,8 +38,8 @@ in
 
     launchd.daemons.belmont = {
       command = lib.escapeShellArgs [
-        program
-        "serve"
+        (lib.getExe' package "belmont")
+        "daemon"
         "--config"
         (toml.generate "belmont.toml" cfg.process)
         "--secrets"

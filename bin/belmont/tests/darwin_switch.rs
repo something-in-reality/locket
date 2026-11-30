@@ -1,4 +1,4 @@
-//! `belmont-host switch` on macOS against fake systems in this machine's store: each system's
+//! `belmont switch` on macOS against fake systems in this machine's store: each system's
 //! `activate` and the `launchctl` on the switch's `PATH` are scripts that record their calls and
 //! exit as the case needs, and the profile is a temporary one that `nix-env` sets. The test stands
 //! for the host process: it records the trial converge records. The trial's bytes are framed by hand, as its golden test frames them.
@@ -96,22 +96,22 @@ impl Host {
     }
 
     /// Records the unconfirmed trial of `system`, as converge does once it started the switch,
-    /// and runs `belmont-host switch <system>` against this host.
+    /// and runs `belmont switch <system>` against this host.
     fn switch(&self, system: &Path) -> Output {
         fs_err::write(self.path("state/trial"), trial(system, UNCONFIRMED)).expect("a trial");
         self.switch_unrecorded(system)
     }
 
-    /// Runs `belmont-host switch <system>` against this host.
+    /// Runs `belmont switch <system>` against this host.
     fn switch_unrecorded(&self, system: &Path) -> Output {
         let path = std::env::var_os("PATH").expect("a PATH");
         let mut paths = vec![self.path("bin")];
         paths.extend(std::env::split_paths(&path));
         #[expect(
             clippy::disallowed_methods,
-            reason = "the test runs belmont-host, the program it tests"
+            reason = "the test runs belmont, the program it tests"
         )]
-        let mut switch = Command::new(env!("CARGO_BIN_EXE_belmont-host"));
+        let mut switch = Command::new(env!("CARGO_BIN_EXE_belmont"));
         switch
             .arg("switch")
             .arg(system)
@@ -121,7 +121,7 @@ impl Host {
             .arg(self.path("state"))
             .env("PATH", std::env::join_paths(paths).expect("a PATH"))
             .output()
-            .expect("belmont-host runs")
+            .expect("belmont runs")
     }
 
     /// Returns the bytes of the trial the switch left, if any.

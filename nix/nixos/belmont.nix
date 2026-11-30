@@ -36,7 +36,7 @@ in
 
     # The belmont the system carries, which a host that switches to the system reads from its
     # toplevel: it records the switch's trial at the version this belmont reads.
-    environment.etc."belmont/version".text = pkgs.belmont-host.version;
+    environment.etc."belmont/version".text = pkgs.belmont.version;
 
     systemd.services.belmont = {
       description = "belmont";
@@ -60,7 +60,7 @@ in
         LimitNOFILE = 524288;
         Type = "notify";
         ExecStart = lib.concatStringsSep " " [
-          "${pkgs.belmont-host}/bin/belmont-host serve"
+          "${lib.getExe' pkgs.belmont "belmont"} daemon"
           "--config ${toml.generate "belmont.toml" cfg.process}"
           "--secrets ${cfg.secrets}"
           "--sessions ${cfg.sessions}"

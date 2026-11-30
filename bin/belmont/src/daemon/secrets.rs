@@ -31,7 +31,7 @@ const GENERATION: &str = ".tmp";
 /// to be held, and the directories or the link failing to write.
 pub(crate) fn open(files: &[File], seed: &Seed<Host>, link: &Path) -> Result<()> {
     let generations = link.with_extension("d");
-    crate::platform::memory_directory(&generations)?;
+    crate::daemon::platform::memory_directory(&generations)?;
     let directory = tempfile::Builder::new()
         .prefix(GENERATION)
         .permissions(Permissions::from_mode(0o755))

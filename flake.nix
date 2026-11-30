@@ -35,7 +35,7 @@
       flake.lib.compose = import ./nix/compose.nix { inherit self; };
       # belmont's packages in a host's package set, as this flake builds them for its platform.
       flake.overlays.default = final: _: {
-        inherit (self.packages.${final.stdenv.hostPlatform.system}) belmont belmont-host;
+        inherit (self.packages.${final.stdenv.hostPlatform.system}) belmont;
       };
     };
 }

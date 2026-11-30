@@ -3,12 +3,13 @@
 # `nix flake check` runs. A new edge is added here when ARCHITECTURE.md's order permits it.
 #
 # The order is `identity`, then `nix`, then `log` and `object`, then `protocol` and `provision`,
-# then `closure` and `lock`, then `build`, then `belmont`. `provision` depends on `identity` and
-# `log` alone, and only `lock` and `belmont` depend on it. `object` and `exec` depend on no crate
-# of the workspace, so neither is named among another crate's dependents, and `object`'s one
-# dependent below the binaries is `closure`, which only the binaries depend on: `protocol` links
-# no blob store. `belmont-host` is absent from `lock`'s and `build`'s: a running host reads no
-# declaration. A crate whose tests enable a feature of its own names itself.
+# then `closure` and `lock`, then `build`, then `belmont`, the one binary. `provision` depends on
+# `identity` and `log` alone, and only `lock` and `belmont` depend on it. `object` and `exec`
+# depend on no crate of the workspace, so neither is named among another crate's dependents, and
+# `object`'s one dependent below the binary is `closure`, which only the binary depends on:
+# `protocol` links no blob store. A running host reads no declaration: the deny check also holds
+# the binary's `daemon` module to naming neither `lock` nor `build`. A crate whose tests enable a
+# feature of its own names itself.
 #
 # `nix` and `log` carry a version requirement, `name:requirement`, which the workspace's crate
 # meets and no crates.io package of either name reaches.
@@ -18,14 +19,14 @@ all-features = true
 [bans]
 multiple-versions = "allow"
 deny = [
-  { crate = "identity", wrappers = ["log", "protocol", "provision", "closure", "lock", "build", "belmont", "belmont-host"] },
-  { crate = "nix:>=0.54", wrappers = ["protocol", "closure", "lock", "build", "belmont", "belmont-host"] },
-  { crate = "log:>=0.54", wrappers = ["log", "protocol", "provision", "belmont", "belmont-host"] },
-  { crate = "object", wrappers = ["closure", "belmont", "belmont-host"] },
-  { crate = "protocol", wrappers = ["closure", "lock", "build", "belmont", "belmont-host"] },
-  { crate = "closure", wrappers = ["belmont", "belmont-host"] },
+  { crate = "identity", wrappers = ["log", "protocol", "provision", "closure", "lock", "build", "belmont"] },
+  { crate = "nix:>=0.54", wrappers = ["protocol", "closure", "lock", "build", "belmont"] },
+  { crate = "log:>=0.54", wrappers = ["log", "protocol", "provision", "belmont"] },
+  { crate = "object", wrappers = ["closure", "belmont"] },
+  { crate = "protocol", wrappers = ["closure", "lock", "build", "belmont"] },
+  { crate = "closure", wrappers = ["belmont"] },
   { crate = "provision", wrappers = ["lock", "belmont"] },
   { crate = "lock", wrappers = ["build", "belmont"] },
   { crate = "build", wrappers = ["belmont"] },
-  { crate = "exec", wrappers = ["exec", "belmont", "belmont-host"] },
+  { crate = "exec", wrappers = ["exec", "belmont"] },
 ]

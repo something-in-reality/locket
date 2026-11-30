@@ -161,6 +161,9 @@ mod tests {
     #[test]
     fn disk_is_named_after_its_guest() {
         let dev: Name = "dev".parse().expect("a name");
-        assert_eq!(path(&dev), Path::new("/var/lib/belmont/guests/dev/disk.raw"));
+        assert_eq!(
+            path(&dev),
+            Path::new("/var/lib/belmont/guests/dev/disk.raw")
+        );
     }
 }

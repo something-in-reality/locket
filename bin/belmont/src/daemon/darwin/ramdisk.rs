@@ -134,7 +134,7 @@ mod tests {
     // to it stay, and its root takes the mode.
     #[test]
     #[ignore = "attaches and mounts a RAM disk, which a nix build's sandbox refuses; run with \
-                `nix develop -c cargo nextest run -p belmont-host --run-ignored only ramdisk`"]
+                `nix develop -c cargo nextest run -p belmont --run-ignored only ramdisk`"]
     fn ram_disk_mounts_once_at_its_directory() {
         let dir = tempfile::tempdir().expect("a directory");
         let secrets = dir.path().join("secrets.d");

@@ -72,14 +72,17 @@ belmont apply --update nixpkgs                   # resolve the nixpkgs pin again
 
 ```
 belmont                    each host: declared, progress, running
-belmont apply [--update [<name>...]] [--dry-run]
-                           plan, publish, and report each build and switch
+belmont apply [--update [<name>...]] [--dry-run] [--delete] [--replace <host>...]
+                           plan, publish, make the provider changes, and report each build
+                           and switch
 belmont build <host>       enrol a host: a new machine's image, or a Mac's system and
                            the root command that activates it
 belmont exec [[<user>@]<host> [-- <command>]]
 belmont read <topic> [--follow]
 belmont secret <path>      seal a secret from standard input
 belmont seed new           create the root seed
+belmont daemon --config <path> --secrets <path> --sessions <path>
+                           a host's process, which its service manager runs
 ```
 
 `--infra <path>` (`BELMONT_INFRA`, else the current directory) names the infra directory,

@@ -9,11 +9,11 @@
 #                                        of nix's
 #   crates/exec/src/server/user.rs       `runuser` or `sudo`, and the program a request runs as its
 #                                        user
-#   bin/host/src/linux/switch.rs         `sync`, `switch-to-configuration`, `systemctl`, and
-#                                        `systemd-run`, which starts the switch
-#   bin/host/src/linux/journal.rs        `journalctl`
-#   bin/host/src/darwin/switch.rs        `activate`, `launchctl`, and the host binary's own switch
-#   bin/host/src/darwin/ramdisk.rs       `hdiutil`, `newfs_hfs`, `mount`
+#   bin/belmont/src/daemon/linux/switch.rs  `sync`, `switch-to-configuration`, `systemctl`, and
+#                                           `systemd-run`, which starts the switch
+#   bin/belmont/src/daemon/linux/journal.rs `journalctl`
+#   bin/belmont/src/daemon/darwin/switch.rs `activate`, `launchctl`, and belmont's own switch
+#   bin/belmont/src/daemon/darwin/ramdisk.rs `hdiutil`, `newfs_hfs`, `mount`
 #
 # A test spawns the program it drives, and prepares a fixture with nix's own tools on a test
 # store.

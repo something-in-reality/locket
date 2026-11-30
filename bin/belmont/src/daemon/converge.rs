@@ -10,7 +10,7 @@
 //! of the system it runs once a new fold of the log resolves, and appends the `Status` of the
 //! system the host runs once that system is committed. While a switch runs it waits for it. It
 //! then reads `Deploys::switch` for the system the host has committed: when that names a system,
-//! it installs the system's closure, starts `belmont-host switch` through the platform
+//! it installs the system's closure, starts `belmont switch` through the platform
 //! ([`switch::start`]), and records the trial the switch waits for.
 
 use std::convert::Infallible;
@@ -25,11 +25,11 @@ use tokio::signal::unix::Signal;
 use tokio::sync::watch;
 use tracing::{info, warn};
 
-use crate::backoff::Backoff;
-use crate::install::{self, Installer};
-use crate::platform::{Paths, switch};
-use crate::serve::{daemon, folded};
-use crate::trial::{self, POLL, Phase, Trial};
+use crate::daemon::backoff::Backoff;
+use crate::daemon::install::{self, Installer};
+use crate::daemon::platform::{Paths, switch};
+use crate::daemon::serve::{daemon, folded};
+use crate::daemon::trial::{self, POLL, Phase, Trial};
 
 /// Where a system states the belmont it carries, below its toplevel: every belmont that reads
 /// this version of the trial states it, and a system that states none carries one before.

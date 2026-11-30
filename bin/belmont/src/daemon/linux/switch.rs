@@ -1,4 +1,4 @@
-//! [`Switch`]: `belmont-host switch <system>`, the switch converge starts as a transient systemd
+//! [`Switch`]: `belmont switch <system>`, the switch converge starts as a transient systemd
 //! unit ([`start`]), so it outlives the restart of the process the activation may cause, and asks
 //! systemd about ([`running`]).
 //!
@@ -37,7 +37,7 @@ use tokio::process::Command;
 use tracing::{info, warn};
 
 use super::{CURRENT_SYSTEM, Paths, SWITCH_UNIT, SYSTEM_PROFILE, UNIT};
-use crate::trial::{self, POLL, Phase, Trial};
+use crate::daemon::trial::{self, POLL, Phase, Trial};
 
 /// The longest `systemd-run` takes to start the switch, and `systemctl` to answer whether it
 /// runs.
@@ -165,7 +165,7 @@ impl Switch {
     }
 }
 
-/// Starts `belmont-host switch <system>` as the transient unit with `paths.systemd_run`, as
+/// Starts `belmont switch <system>` as the transient unit with `paths.systemd_run`, as
 /// `nixos-rebuild` starts `switch-to-configuration`, with this unit's `PATH` and `state` as its
 /// state directory. systemd holds one unit of the name, so a switch under way refuses the next.
 ///

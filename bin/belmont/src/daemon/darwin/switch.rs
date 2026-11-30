@@ -1,10 +1,10 @@
-//! [`Switch`]: `belmont-host switch <system>` on macOS, which tries, then commits, as the switch
+//! [`Switch`]: `belmont switch <system>` on macOS, which tries, then commits, as the switch
 //! on Linux does: the system's `activate`, then `nix-env --set` on the system profile once the
 //! activation succeeds. nix-darwin's `activate` finds its system by its own store path and reads
 //! no profile, so the profile names only systems that activated, and a switch cut short between
 //! the two leaves the profile on the system before, which converge switches from again.
 //!
-//! The switch acts on the [`Trial`](crate::trial::Trial) converge records, as on Linux, and
+//! The switch acts on the [`Trial`](crate::daemon::trial::Trial) converge records, as on Linux, and
 //! activates nothing until it reads it. A switch that succeeds removes the trial, and the host
 //! process reads the committed system it left. A switch that fails records the failure in place of
 //! the trial, activates the system the profile names, and returns its failure; the host process
@@ -27,7 +27,7 @@ use tokio::process::Command;
 use tracing::{info, warn};
 
 use super::{Paths, SERVICE, STATE, SYSTEM_PROFILE};
-use crate::trial::{self, POLL, Phase};
+use crate::daemon::trial::{self, POLL, Phase};
 
 /// The file in the state directory a switch holds locked while it runs.
 const LOCK: &str = "switch.lock";
@@ -111,7 +111,7 @@ impl Switch {
     }
 }
 
-/// Starts `belmont-host switch <system>` as a process of its own process group, reading the host
+/// Starts `belmont switch <system>` as a process of its own process group, reading the host
 /// from `paths` and holding its lock and trial in `state`, with this process's environment and
 /// its output this process's, and returns once the switch holds its lock, as `systemd-run`
 /// returns once its unit is started, leaving it running. Called within the runtime, which reaps
