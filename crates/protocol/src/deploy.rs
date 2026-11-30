@@ -24,7 +24,6 @@ pub struct Deploy {
 
 impl Format for Deploy {
     const NAME: &'static str = "a deploy";
-    const VERSION: u32 = 2;
 }
 
 impl Payload for Deploy {

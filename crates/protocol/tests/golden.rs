@@ -6,7 +6,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use identity::{Format, Host, Id, Name};
 use log::Offset;
 use nix::{StorePath, System};
-use protocol::status::v1;
 use protocol::{
     Build, Closure, Declaration, Deploy, Diagnostic, Priority, Roles, Status, Topology, Version,
 };
@@ -47,7 +46,7 @@ fn known<T: Format + PartialEq + std::fmt::Debug>(record: &T, known: &str) {
     assert_eq!(&T::decode(&bytes).expect("the vector decodes"), record);
 }
 
-// Version 3, then the topology: one host and its id; the log, one object host and one builder,
+// Version 1, then the topology: one host and its id; the log, one object host and one builder,
 // each by name; and one topic with its one writer, by name. Then the builds: one, by its host's
 // id: the derivation's `.drv` and output paths, the closure's 32 bytes, and the builder's id as a
 // present option.
@@ -76,7 +75,7 @@ fn declaration_is_the_known_answer() {
     known(
         &declaration,
         &format!(
-            "02\
+            "00\
              01{server}{SERVER}\
              {server}01{server}01{server}\
              01{model}01{server}\
@@ -152,7 +151,7 @@ fn declaration_naming_another_host_fails_to_decode() {
     }
 }
 
-// Version 2, the host's id, the declaration's offset, then the result: `Ok` and the closure's 32
+// Version 1, the host's id, the declaration's offset, then the result: `Ok` and the closure's 32
 // bytes, or `Err` and its reason.
 #[test]
 fn deploy_is_the_known_answer() {
@@ -162,18 +161,18 @@ fn deploy_is_the_known_answer() {
         declaration: Offset::from(300),
         result: Ok(Closure::from([0x0c; 32])),
     };
-    known(&built, &format!("01{host}ac0200{}", "0c".repeat(32)));
+    known(&built, &format!("00{host}ac0200{}", "0c".repeat(32)));
     let failed = Deploy {
         result: Err("build failed".into()),
         ..built
     };
     known(
         &failed,
-        &format!("01{host}ac0201{}", string("build failed")),
+        &format!("00{host}ac0201{}", string("build failed")),
     );
 }
 
-// Version 2, the system, the result as `Ok` or as `Err` and its reason, then the belmont as its
+// Version 1, the system, the result as `Ok` or as `Err` and its reason, then the belmont as its
 // text.
 #[test]
 fn status_is_the_known_answer() {
@@ -184,7 +183,7 @@ fn status_is_the_known_answer() {
     };
     known(
         &switched,
-        &format!("01{}00{}", string(SYSTEM), string("0.52.0")),
+        &format!("00{}00{}", string(SYSTEM), string("0.52.0")),
     );
     let failed = Status {
         system: system(),
@@ -194,36 +193,12 @@ fn status_is_the_known_answer() {
     known(
         &failed,
         &format!(
-            "01{}01{}{}",
+            "00{}01{}{}",
             string(SYSTEM),
             string("activation failed"),
             string("0.52.0")
         ),
     );
-}
-
-// Version 1 of a status, which belmont wrote up to 0.52.0: the system, then the result. A status
-// reads from it as an older belmont's, and writes to it without its belmont.
-#[test]
-fn status_of_the_version_before_is_the_known_answer() {
-    let bytes = format!("00{}01{}", string(SYSTEM), string("activation failed"));
-    let before = v1::Status {
-        system: system(),
-        result: Err("activation failed".into()),
-    };
-    known(&before, &bytes);
-    let status = Status {
-        system: system(),
-        result: Err("activation failed".into()),
-        belmont: Version::new(0, 51, 0),
-    };
-    let read = Status::decode(&hex::decode(&bytes).expect("the vector is hex"));
-    assert_eq!(read.expect("the version before decodes"), status);
-    let newer = Status {
-        belmont: Version::new(0, 52, 0),
-        ..status
-    };
-    assert_eq!(hex::encode(newer.encode_previous()), bytes);
 }
 
 // The version, the unit, the priority as its number, the time as microseconds since the epoch in

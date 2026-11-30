@@ -26,12 +26,9 @@ nix::PathInfo.references
 nix::Tree::nar_hash
 nix::Tree::store_path
 
-# protocol's queries whose callers are its own tests and replay, the previous version of
-# `Status`, and the constructors serde reads through.
+# protocol's queries whose callers are its own tests and replay, and the constructors serde reads
+# through.
 protocol::process::AbsolutePath::as_str
-protocol::status::v1::Status
-protocol::status::v1::Status.system
-protocol::status::v1::Status.result
 protocol::Declaration::build
 protocol::Statuses::failure
 protocol::Roles::new

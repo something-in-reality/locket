@@ -6,7 +6,7 @@
 //!   target; a builder appends a [`Deploy`] reporting each build; each host appends a
 //!   [`Status`] of the system it runs and a [`Diagnostic`] for each journal entry of belmont's
 //!   units. Each is a `log::Payload` on its own topic, encoded through `identity`'s `Format`, in
-//!   a module of its own that keeps the format's version before beside it once it has one.
+//!   a module of its own.
 //! - The topology: the hosts and the [`Roles`] they hold, and what the roles decide: the hosts of
 //!   the cluster, the providers of blobs, and the writers of each of these records' topics. The
 //!   writers of any other [`Topic`] are hosts the topology states, so a topic defined outside
@@ -37,7 +37,6 @@
 //! # );
 //! let status = Status::new(system, Ok(()));
 //! assert_eq!(Status::decode(&status.encode())?, status);
-//! assert_eq!(Status::decode(&status.encode_previous())?.system, status.system);
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 
@@ -51,7 +50,7 @@ mod fold;
 pub mod process;
 mod progress;
 mod relay;
-pub mod status;
+mod status;
 mod topology;
 
 pub use closure::Closure;
