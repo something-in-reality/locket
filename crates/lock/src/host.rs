@@ -8,7 +8,7 @@ use protocol::process::File;
 use serde::Deserialize;
 
 use crate::error::Error;
-use crate::tree::{Import, RootName};
+use crate::tree::{Import, ModuleName};
 
 /// The class of a host, as the module system names the modules its system evaluates, which the
 /// kernel of its platform decides. The class decides how its system is composed and activated.
@@ -47,7 +47,7 @@ impl Class {
 #[serde(try_from = "Fields")]
 pub(crate) struct Declared {
     /// The bundles of `modules/` it lists.
-    pub(crate) modules: Vec<RootName>,
+    pub(crate) modules: Vec<ModuleName>,
     pub(crate) users: Vec<UserName>,
     /// The machine that runs it.
     pub(crate) machine: Machine,
@@ -79,7 +79,7 @@ impl Machine {
 struct Fields {
     system: Option<Platform>,
     #[serde(default)]
-    modules: Vec<RootName>,
+    modules: Vec<ModuleName>,
     #[serde(default)]
     users: Vec<UserName>,
     hypervisor: Option<Name>,
@@ -233,7 +233,7 @@ impl Declared {
             Import::Host(class, name),
         ]
         .into_iter()
-        .chain(self.modules.iter().map(Import::Bundle))
+        .chain(self.modules.iter().map(Import::Module))
         .chain(self.users.iter().map(Import::User))
     }
 }

@@ -42,16 +42,16 @@ pub(crate) const DEFAULT: &str = "default";
 /// dashes.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Deserialize)]
 #[serde(try_from = "String")]
-pub(crate) struct RootName(String);
+pub(crate) struct ModuleName(String);
 
-impl RootName {
+impl ModuleName {
     /// Returns the name as the host lists it.
     pub(crate) fn as_str(&self) -> &str {
         &self.0
     }
 }
 
-impl TryFrom<String> for RootName {
+impl TryFrom<String> for ModuleName {
     type Error = Error;
 
     fn try_from(text: String) -> Result<Self> {
@@ -60,7 +60,7 @@ impl TryFrom<String> for RootName {
                 .bytes()
                 .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
         if plain {
-            Ok(RootName(text))
+            Ok(ModuleName(text))
         } else {
             Err(Error::value(
                 "a bundle's name, a directory of modules/: lowercase letters, digits and dashes",
@@ -91,7 +91,7 @@ pub(crate) enum Import<'a> {
     /// `hosts/<class>/<name>`: the host's alone.
     Host(Class, &'a Name),
     /// `modules/<name>`: a bundle the host lists.
-    Bundle(&'a RootName),
+    Module(&'a ModuleName),
     /// `users/<name>`: a user the host carries.
     User(&'a UserName),
 }
@@ -107,7 +107,7 @@ impl<'a> Import<'a> {
                     .join(class.as_str())
                     .join(name.as_str());
             }
-            Import::Bundle(name) => (Root::Modules, name.as_str()),
+            Import::Module(name) => (Root::Modules, name.as_str()),
             Import::User(user) => (Root::Users, user.as_str()),
         };
         Path::new(<&str>::from(root)).join(below)
@@ -138,7 +138,7 @@ impl<'a> Import<'a> {
     pub(crate) fn carriers(&self, users: &'a [UserName]) -> &'a [UserName] {
         match self {
             Import::User(user) => std::slice::from_ref(*user),
-            Import::Default | Import::Class(_) | Import::Host(..) | Import::Bundle(_) => users,
+            Import::Default | Import::Class(_) | Import::Host(..) | Import::Module(_) => users,
         }
     }
 }
@@ -564,8 +564,8 @@ mod tests {
         text.parse().expect("a name")
     }
 
-    fn bundle(text: &str) -> RootName {
-        RootName::try_from(text.to_owned()).expect("a bundle's name")
+    fn module(text: &str) -> ModuleName {
+        ModuleName::try_from(text.to_owned()).expect("a bundle's name")
     }
 
     // Walks `imports` within `infra`.
@@ -595,9 +595,9 @@ mod tests {
             "modules/shell/firefox/theme/manifest.json",
             "{}\n",
         );
-        let shell = bundle("shell");
-        let walked = walked(infra.path(), &[Import::Bundle(&shell)]).expect("the walk");
-        let contents = &walked[Import::Bundle(&shell)];
+        let shell = module("shell");
+        let walked = walked(infra.path(), &[Import::Module(&shell)]).expect("the walk");
+        let contents = &walked[Import::Module(&shell)];
         assert_eq!(
             contents.modules,
             [
@@ -624,16 +624,16 @@ mod tests {
         write(infra.path(), "users/dyl/default.nix", "{ }\n");
         write(infra.path(), "users/dyl/home/.config/token.secret", "x");
         write(infra.path(), "hosts/darwin/default.nix", "{ }\n");
-        let firefox = bundle("firefox");
+        let firefox = module("firefox");
         let dyl: UserName = "dyl".parse().expect("a user name");
         let imports = [
-            Import::Bundle(&firefox),
+            Import::Module(&firefox),
             Import::User(&dyl),
             Import::Class(Class::Darwin),
         ];
         let walked = walked(infra.path(), &imports).expect("the walk");
         assert_eq!(
-            walked[Import::Bundle(&firefox)].modules,
+            walked[Import::Module(&firefox)].modules,
             ["modules/firefox"]
         );
         let user = &walked[Import::User(&dyl)];
@@ -686,8 +686,8 @@ mod tests {
     #[test]
     fn absent_bundle_or_user_is_refused() {
         let infra = tempfile::tempdir().expect("a directory");
-        let ghost = bundle("ghost");
-        let refusal = walked(infra.path(), &[Import::Bundle(&ghost)]).expect_err("absent");
+        let ghost = module("ghost");
+        let refusal = walked(infra.path(), &[Import::Module(&ghost)]).expect_err("absent");
         assert!(
             refusal
                 .to_string()
@@ -703,7 +703,7 @@ mod tests {
     #[test]
     fn bundle_name_is_one_directory() {
         for text in ["apps/alt", "", "Apps", "a_b"] {
-            let refusal = RootName::try_from(text.to_owned()).expect_err(text);
+            let refusal = ModuleName::try_from(text.to_owned()).expect_err(text);
             assert!(matches!(refusal, Error::Value { .. }), "{text}: {refusal}");
         }
     }
@@ -793,8 +793,8 @@ mod tests {
         write(infra.path(), "modules/dev/default.nix", "{ }\n");
         let at = infra.path().join("modules/dev/linked");
         std::os::unix::fs::symlink("/dev/null", &at).expect("a link");
-        let dev = bundle("dev");
-        let refusal = walked(infra.path(), &[Import::Bundle(&dev)]).expect_err("a link");
+        let dev = module("dev");
+        let refusal = walked(infra.path(), &[Import::Module(&dev)]).expect_err("a link");
         assert!(
             refusal.to_string().contains("found the symbolic link"),
             "{refusal}"

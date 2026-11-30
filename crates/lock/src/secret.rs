@@ -14,7 +14,7 @@ use zeroize::Zeroizing;
 
 use crate::error::{Error, Result};
 use crate::host::Class;
-use crate::tree::{self, RootName};
+use crate::tree::{self, ModuleName};
 
 /// The suffix that marks a sealed source, which comes off its path below a home.
 pub(crate) const SUFFIX: &str = ".secret";
@@ -155,7 +155,7 @@ impl TryFrom<&Path> for Secret {
             tree::Root::Hosts => {
                 [tree::DEFAULT, Class::Darwin.as_str(), Class::Nixos.as_str()].contains(import)
             }
-            tree::Root::Modules => RootName::try_from((*import).to_owned()).is_ok(),
+            tree::Root::Modules => ModuleName::try_from((*import).to_owned()).is_ok(),
             tree::Root::Users => import.parse::<UserName>().is_ok(),
         };
         let in_tree = below.contains(&tree::HOME);
