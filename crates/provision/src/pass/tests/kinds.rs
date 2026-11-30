@@ -437,9 +437,11 @@ async fn owners_are_adopted_and_brought_to_their_declaration() {
         .await;
     Mock::given(method("GET"))
         .and(path("/github/repos/someone/notes/keys"))
-        .respond_with(ok(json!([
-            { "id": 41, "title": "read", "key": "ssh-ed25519 AAAA", "read_only": true },
-        ])))
+        .respond_with(ok(json!([{
+            "id": 41, "title": "read", "key": "ssh-ed25519 AAAA", "read_only": true,
+            "verified": true, "url": "https://api.github.com/repos/someone/notes/keys/41",
+            "created_at": "2026-01-01T00:00:00Z",
+        }])))
         .expect(1)
         .mount(&server)
         .await;
@@ -461,7 +463,9 @@ async fn owners_are_adopted_and_brought_to_their_declaration() {
         .and(path("/github/orgs/012-dev/repos"))
         .and(body_json(json!({ "name": "fresh", "private": true })))
         .respond_with(
-            ResponseTemplate::new(201).set_body_json(json!({ "id": 22, "name": "fresh" })),
+            ResponseTemplate::new(201).set_body_json(json!({
+                "id": 22, "name": "fresh", "url": "https://api.github.com/repos/012-dev/fresh",
+            })),
         )
         .expect(1)
         .mount(&server)
@@ -486,6 +490,8 @@ async fn owners_are_adopted_and_brought_to_their_declaration() {
         ))
         .respond_with(ResponseTemplate::new(201).set_body_json(json!({
             "id": 42, "title": "read", "key": "ssh-ed25519 BBBB", "read_only": true,
+            "verified": true, "url": "https://api.github.com/repos/someone/notes/keys/42",
+            "created_at": "2026-01-01T00:00:00Z",
         })))
         .expect(1)
         .mount(&server)

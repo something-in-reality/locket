@@ -37,10 +37,11 @@ use ::http::header::{ACCEPT, USER_AGENT};
 use octocrab::service::middleware::retry::RetryConfig;
 use octocrab::{Octocrab, Page};
 use secrecy::SecretString;
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value as Json, json};
 
-use crate::http::{Call, Failure};
+use crate::http::{AGENT, CONNECT, Call, Failure, REQUEST};
 use crate::kind::{self, Effects, Exists, Info, Removal, Step};
 use crate::plan::{Fields, Listed};
 use crate::provider::{Context, Done, Provider};
@@ -48,15 +49,6 @@ use crate::record::Kind as ResourceKind;
 
 /// GitHub's REST API.
 const API: &str = "https://api.github.com/";
-
-/// How long one request has to connect.
-const CONNECT: Duration = Duration::from_secs(15);
-
-/// How long one request has to be answered.
-const REQUEST: Duration = Duration::from_secs(60);
-
-/// The `User-Agent` every request names, which GitHub requires.
-const AGENT: &str = concat!("belmont/", env!("CARGO_PKG_VERSION"));
 
 /// How many times a visibility change is asked while GitHub finishes another operation on the
 /// repository, and how long it waits between asks.
@@ -88,22 +80,6 @@ const REPOSITORY_FIELDS: [&str; 6] = [
     "has_projects",
     "has_wiki",
     "archived",
-];
-
-/// The fields only a repository's creation takes.
-const CREATE_ONLY: [&str; 3] = ["auto_init", "license_template", "gitignore_template"];
-
-/// Each merge strategy's switch and its commit title and message fields. The title and message
-/// are sent unless the switch is declared `false`; GitHub's switches default to `true`.
-const STRATEGIES: [(&str, [&str; 2]); 2] = [
-    (
-        "allow_merge_commit",
-        ["merge_commit_title", "merge_commit_message"],
-    ),
-    (
-        "allow_squash_merge",
-        ["squash_merge_commit_title", "squash_merge_commit_message"],
-    ),
 ];
 
 /// A GitHub resource, with the names its owner tells it from its siblings by.
@@ -477,16 +453,6 @@ impl From<octocrab::Error> for Rejected {
 /// A request's result.
 type Reply<T> = Result<T, Rejected>;
 
-/// A request's method.
-#[derive(Debug, Clone, Copy)]
-enum Verb {
-    Get,
-    Post,
-    Patch,
-    Put,
-    Delete,
-}
-
 /// One account's client: octocrab, authenticated as the provider's token, and its owner.
 #[derive(Clone)]
 pub(crate) struct Client {
@@ -558,75 +524,15 @@ fn key_tokens(key: &str) -> Option<(&str, &str)> {
     Some((tokens.next()?, tokens.next()?))
 }
 
-/// What a repository's edit asks of GitHub, split by the call each field needs.
-#[derive(Debug, Default, PartialEq)]
-struct Edit {
-    /// The fields of the repository's own `PATCH`.
-    settings: Map<String, Json>,
-    /// The topics, a list of names, which `PUT .../topics` replaces.
-    topics: Option<Json>,
-    /// Whether Dependabot alerts are on.
-    alerts: Option<bool>,
-    /// The visibility and `allow_forking`, which GitHub takes of a repository that is private
-    /// or internal: a second `PATCH`, after the other fields.
-    visibility: Option<(String, Option<bool>)>,
-    /// Whether the repository is archived, set last: an archived repository takes no edit.
-    archived: Option<bool>,
-}
-
-impl Edit {
-    /// Returns the edit that sets `fields`: `visibility` over `private`, a strategy's title and
-    /// message only while the strategy is allowed, and `allow_forking` only of a repository
-    /// that is not public.
-    fn of(fields: &Fields<Json>) -> Edit {
-        let mut settings: Map<String, Json> = fields.clone().into_iter().collect();
-        for name in CREATE_ONLY {
-            settings.remove(name);
-        }
-        let archived = settings
-            .remove("archived")
-            .and_then(|value| value.as_bool());
-        let topics = settings.remove("topics");
-        let alerts = settings
-            .remove("vulnerability_alerts")
-            .and_then(|value| value.as_bool());
-        let private = settings.remove("private").and_then(|value| value.as_bool());
-        let visibility = settings
-            .remove("visibility")
-            .and_then(|value| value.as_str().map(str::to_owned))
-            .or(private.map(|private| String::from(if private { "private" } else { "public" })));
-        for (switch, texts) in STRATEGIES {
-            if settings.get(switch).and_then(Json::as_bool) == Some(false) {
-                for text in texts {
-                    settings.remove(text);
-                }
-            }
-        }
-        let visibility = visibility.map(|visibility| {
-            let forking = settings
-                .remove("allow_forking")
-                .and_then(|value| value.as_bool())
-                .filter(|_| visibility != "public");
-            (visibility, forking)
-        });
-        Edit {
-            settings,
-            topics,
-            alerts,
-            visibility,
-            archived,
-        }
-    }
-}
-
 impl Client {
     /// Returns the client of the owner `login` with `token`.
     pub(crate) fn new(login: &str, token: SecretString) -> Client {
         Client::at(login, token, API)
     }
 
-    /// Returns the client of the owner `login` against the API at `api`. Requests are not
-    /// retried: an unanswered request is the pass's to record, and not the client's to repeat.
+    /// Returns the client of the owner `login` against the API at `api`, bounded and naming
+    /// belmont as [`crate::http::client`] does. Requests are not retried: an unanswered request
+    /// is the pass's to record, and not the client's to repeat.
     pub(crate) fn at(login: &str, token: SecretString, api: &str) -> Client {
         let crab = Octocrab::builder()
             .base_uri(api)
@@ -646,33 +552,25 @@ impl Client {
         }
     }
 
-    /// Sends `verb` to `route` with `body`, and returns the answer's JSON: `null` for an empty
-    /// body.
-    async fn send(&self, verb: Verb, route: &str, body: Option<&Json>) -> Reply<Json> {
-        let uri = format!("/{route}");
-        let response = match verb {
-            Verb::Get => self.crab._get(uri).await,
-            Verb::Post => self.crab._post(uri, body).await,
-            Verb::Patch => self.crab._patch(uri, body).await,
-            Verb::Put => self.crab._put(uri, body).await,
-            Verb::Delete => self.crab._delete(uri, body).await,
-        }?;
-        let response = octocrab::map_github_error(response).await?;
-        let text = self.crab.body_to_string(response).await?;
-        if text.trim().is_empty() {
-            return Ok(Json::Null);
-        }
-        serde_json::from_str(&text)
-            .map_err(|error| Rejected::Unanswered(format!("reading the answer: {error}")))
+    /// Returns the object at `route`.
+    async fn get(&self, route: &str) -> Reply<Json> {
+        Ok(self.crab.get(format!("/{route}"), None::<&()>).await?)
     }
 
     /// Returns the object at `route`, or `None` when GitHub holds none.
-    async fn find(&self, route: &str) -> Reply<Option<Json>> {
-        match self.send(Verb::Get, route, None).await {
+    async fn find<T: DeserializeOwned>(&self, route: &str) -> Reply<Option<T>> {
+        match self.crab.get(format!("/{route}"), None::<&()>).await {
             Ok(object) => Ok(Some(object)),
-            Err(rejected) if rejected.is(404) => Ok(None),
-            Err(rejected) => Err(rejected),
+            Err(error) => match Rejected::from(error) {
+                rejected if rejected.is(404) => Ok(None),
+                rejected => Err(rejected),
+            },
         }
+    }
+
+    /// Sets `body` on the object at `route`, and returns GitHub's answer.
+    async fn patch(&self, route: &str, body: &Json) -> Reply<Json> {
+        Ok(self.crab.patch(format!("/{route}"), Some(body)).await?)
     }
 
     /// Returns every object of the list at `route`, following its `Link` header page by page.
@@ -687,12 +585,7 @@ impl Client {
 
     /// Returns the owner `login`, or `None` when GitHub holds none.
     async fn owner(&self, login: &str) -> Reply<Option<GithubOwner>> {
-        let Some(owner) = self.find(&format!("users/{login}")).await? else {
-            return Ok(None);
-        };
-        serde_json::from_value(owner)
-            .map(Some)
-            .map_err(|error| Rejected::Unanswered(format!("reading the owner: {error}")))
+        self.find(&format!("users/{login}")).await
     }
 
     /// Returns whether the owner `login` is an organization.
@@ -741,44 +634,43 @@ impl Client {
                 continue;
             }
             let route = format!("orgs/{login}/memberships/{user}");
-            if let Some(membership) = self.find(&route).await? {
+            if let Some(membership) = self.find::<Json>(&route).await? {
                 members.push(listed(user, &membership["role"]));
             }
         }
         Ok(members)
     }
 
-    /// Returns the deploy keys of the repository `owner/name`.
-    async fn keys(&self, owner: &str, name: &str) -> Reply<Vec<Listed>> {
-        let mut keys = Vec::new();
-        for key in self.list(&format!("repos/{owner}/{name}/keys")).await? {
-            let (Some(title), Some(held)) = (key["title"].as_str(), key["key"].as_str()) else {
-                continue;
-            };
-            let text = match key_tokens(held) {
-                Some((kind, data)) => format!("{kind} {data}"),
-                None => held.trim().to_owned(),
-            };
-            keys.push(Listed {
-                kind: ResourceKind::Github(Kind::DeployKey {
-                    repository: name.to_owned(),
-                    title: title.to_owned(),
-                }),
-                id: id_of(&key)?,
-                fields: Fields::from([
-                    (String::from("key"), Json::from(text)),
-                    (
-                        String::from("read_only"),
-                        Json::from(key["read_only"].as_bool().unwrap_or_default()),
-                    ),
-                ]),
-                marked: false,
-            });
-        }
-        Ok(keys)
+    /// Returns the deploy keys of the owner's repository `name`.
+    async fn keys(&self, name: &str) -> Reply<Vec<Listed>> {
+        let repository = self.crab.repos(self.login.as_str(), name);
+        let first = repository.keys().list().per_page(100u8).send().await?;
+        let keys = self.crab.all_pages(first).await?;
+        Ok(keys
+            .into_iter()
+            .map(|key| {
+                let text = match key_tokens(&key.key) {
+                    Some((kind, data)) => format!("{kind} {data}"),
+                    None => key.key.trim().to_owned(),
+                };
+                Listed {
+                    kind: ResourceKind::Github(Kind::DeployKey {
+                        repository: name.to_owned(),
+                        title: key.title,
+                    }),
+                    id: key.id.to_string(),
+                    fields: Fields::from([
+                        (String::from("key"), Json::from(text)),
+                        (String::from("read_only"), Json::from(key.read_only)),
+                    ]),
+                    marked: false,
+                }
+            })
+            .collect())
     }
 
-    /// Returns what the account holds: see [`Provider::read`].
+    /// Returns what the account holds: see [`Provider::read`]. The repositories listed are the
+    /// organization's, or the token's user's own, so each is the owner's.
     async fn listing(&self, scope: &[&Kind]) -> Reply<Vec<Listed>> {
         let login = self.login.as_str();
         let keyed: BTreeSet<&str> = scope
@@ -794,7 +686,7 @@ impl Client {
             .await?
             .ok_or_else(|| Rejected::refused(format!("GitHub holds no owner `{login}`")))?;
         let repositories = if owner.r#type == "Organization" {
-            let organization = self.send(Verb::Get, &format!("orgs/{login}"), None).await?;
+            let organization = self.get(&format!("orgs/{login}")).await?;
             listed.push(Listed {
                 kind: ResourceKind::Github(Kind::Organization),
                 id: id_of(&organization)?,
@@ -812,7 +704,7 @@ impl Client {
                     "`{login}` is a user, and settings and members are an organization's"
                 )));
             }
-            let token = self.send(Verb::Get, "user", None).await?;
+            let token = self.get("user").await?;
             let user = token["login"].as_str().unwrap_or_default();
             if user != owner.login {
                 return Err(Rejected::refused(format!(
@@ -822,9 +714,6 @@ impl Client {
             self.list("user/repos?affiliation=owner").await?
         };
         for repository in repositories {
-            if repository["owner"]["login"].as_str() != Some(login) {
-                continue;
-            }
             let Some(name) = repository["name"].as_str() else {
                 continue;
             };
@@ -837,40 +726,24 @@ impl Client {
                 marked: false,
             });
             if keyed.contains(name) {
-                listed.extend(self.keys(login, name).await?);
+                listed.extend(self.keys(name).await?);
             }
         }
         Ok(listed)
     }
 
-    /// Returns whether the repository `owner/name` is archived.
-    async fn archived(&self, owner: &str, name: &str) -> Reply<bool> {
-        let repository = self
-            .send(Verb::Get, &format!("repos/{owner}/{name}"), None)
-            .await?;
-        Ok(repository["archived"].as_bool().unwrap_or_default())
-    }
-
-    /// Sets the visibility of the repository at `path`, with `forking` where it is given.
-    /// GitHub answers a visibility already held as an unprocessable entity, which is success
-    /// with `allow_forking` set alone, and another operation still running with the same status,
-    /// which is asked again after a pause.
-    async fn visibility(&self, path: &str, visibility: &str, forking: Option<bool>) -> Reply<()> {
-        let mut body = json!({ "visibility": visibility });
-        if let Some(forking) = forking {
-            body["allow_forking"] = Json::from(forking);
-        }
+    /// Sets the visibility of the repository at `route`. GitHub answers a visibility already
+    /// held as an unprocessable entity, which is success, and another operation still running
+    /// with the same status, which is asked again after a pause.
+    async fn visibility(&self, route: &str, visibility: &str) -> Reply<()> {
+        let body = json!({ "visibility": visibility });
         let mut attempt = 1;
         loop {
-            match self.send(Verb::Patch, path, Some(&body)).await {
+            match self.patch(route, &body).await {
                 Ok(_) => return Ok(()),
                 Err(rejected)
                     if rejected.says(422, &format!("Visibility is already {visibility}")) =>
                 {
-                    if let Some(forking) = forking {
-                        let body = json!({ "allow_forking": forking });
-                        self.send(Verb::Patch, path, Some(&body)).await?;
-                    }
                     return Ok(());
                 }
                 Err(rejected)
@@ -886,75 +759,78 @@ impl Client {
         }
     }
 
-    /// Sets the fields of the repository `owner/name`, in the order GitHub takes them: an
-    /// unarchive, the repository's own fields, its topics, Dependabot alerts, its visibility,
-    /// and last an archive.
-    async fn edit(&self, owner: &str, name: &str, fields: &Fields<Json>) -> Reply<()> {
-        let edit = Edit::of(fields);
-        let path = format!("repos/{owner}/{name}");
-        if edit.archived == Some(false) {
-            let body = json!({ "archived": false });
-            self.send(Verb::Patch, &path, Some(&body)).await?;
+    /// Sets `fields` of the owner's repository `name`, in the order GitHub takes them: an
+    /// unarchive, the repository's own fields, its visibility, and last an archive.
+    async fn edit(&self, name: &str, fields: &Fields<Json>) -> Reply<()> {
+        let route = format!("repos/{}/{name}", self.login);
+        let mut settings: Map<String, Json> = fields.clone().into_iter().collect();
+        let archived = settings.remove("archived").and_then(|value| value.as_bool());
+        let visibility = settings.remove("visibility");
+        if archived == Some(false) {
+            self.patch(&route, &json!({ "archived": false })).await?;
         }
-        if !edit.settings.is_empty() {
-            let body = Json::Object(edit.settings);
-            self.send(Verb::Patch, &path, Some(&body)).await?;
+        if !settings.is_empty() {
+            self.patch(&route, &Json::Object(settings)).await?;
         }
-        if let Some(names) = edit.topics {
-            let body = json!({ "names": names });
-            self.send(Verb::Put, &format!("{path}/topics"), Some(&body))
-                .await?;
+        if let Some(visibility) = visibility.as_ref().and_then(Json::as_str) {
+            self.visibility(&route, visibility).await?;
         }
-        if let Some(alerts) = edit.alerts {
-            let verb = if alerts { Verb::Put } else { Verb::Delete };
-            self.send(verb, &format!("{path}/vulnerability-alerts"), None)
-                .await?;
-        }
-        if let Some((visibility, forking)) = edit.visibility {
-            self.visibility(&path, &visibility, forking).await?;
-        }
-        if edit.archived == Some(true) {
-            let body = json!({ "archived": true });
-            self.send(Verb::Patch, &path, Some(&body)).await?;
+        if archived == Some(true) {
+            self.patch(&route, &json!({ "archived": true })).await?;
         }
         Ok(())
     }
 
-    /// Creates the repository `owner/name`, private, in the organization or as the token's
-    /// user; sets its topics; then sets the remaining fields as an edit does.
-    async fn create_repository(
+    /// Runs `call`, a change of the owner's repository `name` or of its keys. When GitHub refuses
+    /// it because the repository is archived, unarchives the repository, runs `call` again, and
+    /// archives the repository again whatever the call's outcome.
+    async fn writable<T>(&self, name: &str, call: impl AsyncFn() -> Reply<T>) -> Reply<T> {
+        match call().await {
+            Err(rejected) if rejected.says(403, "archived") => {
+                let route = format!("repos/{}/{name}", self.login);
+                self.patch(&route, &json!({ "archived": false })).await?;
+                let done = call().await;
+                self.patch(&route, &json!({ "archived": true })).await?;
+                done
+            }
+            done => done,
+        }
+    }
+
+    /// Creates the owner's repository `name`, private, in the organization or as the token's
+    /// user, then sets `fields` as an edit does, and returns its id.
+    async fn create_repository(&self, name: &str, fields: &Fields<Json>) -> Reply<String> {
+        let login = self.login.as_str();
+        let created = if self.is_organization(login).await? {
+            self.crab.orgs(login).create_repo(name).private(true).send().await?
+        } else {
+            self.crab.current().create_repo(name).private(true).send().await?
+        };
+        self.edit(name, fields).await?;
+        Ok(created.id.to_string())
+    }
+
+    /// Creates the deploy key `title` of the owner's repository `repository` from `fields`, and
+    /// returns its id.
+    async fn create_key(
         &self,
-        owner: &str,
-        name: &str,
+        repository: &str,
+        title: &str,
         fields: &Fields<Json>,
     ) -> Reply<String> {
-        let route = if self.is_organization(owner).await? {
-            format!("orgs/{owner}/repos")
-        } else {
-            String::from("user/repos")
-        };
-        let mut body = json!({ "name": name, "private": true });
-        for field in CREATE_ONLY {
-            if let Some(value) = fields.get(field) {
-                body[field] = value.clone();
-            }
-        }
-        let created = self.send(Verb::Post, &route, Some(&body)).await?;
-        let id = id_of(&created)?;
-        let mut rest = fields.clone();
-        if let Some(names) = rest.remove("topics")
-            && names.as_array().is_some_and(|names| !names.is_empty())
-        {
-            let body = json!({ "names": names });
-            self.send(
-                Verb::Put,
-                &format!("repos/{owner}/{name}/topics"),
-                Some(&body),
-            )
-            .await?;
-        }
-        self.edit(owner, name, &rest).await?;
-        Ok(id)
+        let key = fields
+            .get("key")
+            .and_then(Json::as_str)
+            .ok_or_else(|| Rejected::refused("a deploy key is created from its key"))?;
+        let read_only = fields
+            .get("read_only")
+            .and_then(Json::as_bool)
+            .unwrap_or_default();
+        let created = self.writable(repository, async || {
+            let keys = self.crab.repos(self.login.as_str(), repository);
+            Ok(keys.keys().create(title, key).read_only(read_only).send().await?)
+        });
+        Ok(created.await?.id.to_string())
     }
 
     /// Sets `fields` of `kind`, held as `id`, and returns its id.
@@ -964,33 +840,60 @@ impl Client {
             Kind::Organization => {
                 let mut settings: Map<String, Json> = fields.clone().into_iter().collect();
                 if settings.contains_key(INTERNAL) {
-                    let organization = self.send(Verb::Get, &format!("orgs/{login}"), None).await?;
+                    let organization = self.get(&format!("orgs/{login}")).await?;
                     if !is_enterprise(&organization) {
                         settings.remove(INTERNAL);
                     }
                 }
                 if !settings.is_empty() {
-                    let body = Json::Object(settings);
-                    self.send(Verb::Patch, &format!("orgs/{login}"), Some(&body))
+                    self.patch(&format!("orgs/{login}"), &Json::Object(settings))
                         .await?;
                 }
                 Ok(id.to_owned())
             }
             Kind::Membership { user } => {
                 let body = Json::Object(fields.clone().into_iter().collect());
-                let route = format!("orgs/{login}/memberships/{user}");
-                self.send(Verb::Put, &route, Some(&body)).await?;
+                let route = format!("/orgs/{login}/memberships/{user}");
+                let _: Json = self.crab.put(route, Some(&body)).await?;
                 Ok(format!("{login}/{user}"))
             }
             Kind::Repository { name } => {
-                if !fields.contains_key("archived") && self.archived(login, name).await? {
-                    return Ok(id.to_owned());
-                }
-                self.edit(login, name, fields).await?;
+                self.writable(name, async || self.edit(name, fields).await)
+                    .await?;
                 Ok(id.to_owned())
             }
             Kind::DeployKey { .. } => {
                 Err(Rejected::refused("GitHub changes no field of a deploy key"))
+            }
+        }
+    }
+
+    /// Deletes `kind`, held as `id`: see [`Provider::delete`].
+    async fn remove(&self, kind: &Kind, id: &str) -> Reply<()> {
+        let login = self.login.as_str();
+        match kind {
+            Kind::Organization | Kind::Repository { .. } => Err(Rejected::refused(format!(
+                "belmont deletes no {}",
+                <&str>::from(kind)
+            ))),
+            Kind::Membership { user } => {
+                match self.crab.orgs(login).remove_membership(user).await {
+                    Err(error) => match Rejected::from(error) {
+                        rejected if rejected.is(404) => Ok(()),
+                        rejected => Err(rejected),
+                    },
+                    Ok(()) => Ok(()),
+                }
+            }
+            Kind::DeployKey { repository, .. } => {
+                let key: u64 = id
+                    .parse()
+                    .map_err(|_| Rejected::refused(format!("`{id}` is no deploy key's id")))?;
+                self.writable(repository, async || {
+                    let keys = self.crab.repos(login, repository.as_str());
+                    Ok(keys.keys().delete(key).await?)
+                })
+                .await
             }
         }
     }
@@ -1023,20 +926,16 @@ impl Provider for Client {
                 )));
             }
             Kind::Membership { .. } => self.change(kind, "", fields).await?,
-            Kind::Repository { name } => self.create_repository(&self.login, name, fields).await?,
+            Kind::Repository { name } => self.create_repository(name, fields).await?,
             Kind::DeployKey { repository, title } => {
-                let mut body = Json::Object(fields.clone().into_iter().collect());
-                body["title"] = Json::from(title.clone());
-                let route = format!("repos/{}/{repository}/keys", self.login);
-                let created = self.send(Verb::Post, &route, Some(&body)).await?;
-                id_of(&created)?
+                self.create_key(repository, title, fields).await?
             }
         };
         Ok(id.into())
     }
 
-    /// Sets `fields` of `kind`, held as `id`, and returns its id. An archived repository is not
-    /// edited, unless the fields archive or unarchive it.
+    /// Sets `fields` of `kind`, held as `id`, and returns its id. A change GitHub refuses
+    /// because the repository is archived is made by unarchiving the repository around it.
     async fn update(
         &self,
         _: &mut Context<'_>,
@@ -1052,31 +951,12 @@ impl Provider for Client {
         Ok(id.to_owned().into())
     }
 
-    /// Deletes `kind`, held as `id`: a membership, which cancels an invitation not yet accepted,
-    /// or a deploy key. belmont deletes no organization, and archives a repository where it
-    /// would delete one.
+    /// Deletes `kind`, held as `id`: a membership, which cancels an invitation not yet accepted
+    /// and is done when GitHub holds none, or a deploy key, unarchiving its repository around
+    /// the delete when GitHub refuses it as archived. belmont deletes no organization, and
+    /// archives a repository where it would delete one.
     async fn delete(&self, _: &mut Context<'_>, kind: &Kind, id: &str) -> Call<Done> {
-        let login = &self.login;
-        let (route, status, text) = match kind {
-            Kind::Organization | Kind::Repository { .. } => {
-                return Err(Failure::Refused(format!(
-                    "belmont deletes no {}",
-                    <&str>::from(kind)
-                )));
-            }
-            Kind::Membership { user } => (format!("orgs/{login}/memberships/{user}"), 404, ""),
-            Kind::DeployKey { repository, .. } => (
-                format!("repos/{login}/{repository}/keys/{id}"),
-                403,
-                "archived",
-            ),
-        };
-        match self.send(Verb::Delete, &route, None).await {
-            Err(rejected) if rejected.says(status, text) => {}
-            other => {
-                other?;
-            }
-        }
+        self.remove(kind, id).await?;
         Ok(id.to_owned().into())
     }
 }
@@ -1089,7 +969,7 @@ mod tests {
     use wiremock::matchers::{any, body_json, header, method, path, query_param};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
-    use super::{Client, Edit, INTERNAL, Kind, Owner, RepositoryTable, key_tokens};
+    use super::{Client, INTERNAL, Kind, Owner, RepositoryTable, key_tokens};
     use crate::http::{Call, Failure};
     use crate::plan::{Fields, Listed};
     use crate::provider::Provider as _;
@@ -1219,6 +1099,20 @@ mod tests {
         Kind::Repository { name: name.into() }
     }
 
+    /// A deploy key as GitHub answers it: every field octocrab's `DeployKey` requires.
+    fn deploy_key(id: u64, title: &str, key: &str, read_only: bool) -> Json {
+        json!({
+            "id": id, "title": title, "key": key, "read_only": read_only, "verified": true,
+            "url": format!("https://api.github.com/repos/o/r/keys/{id}"),
+            "created_at": "2026-01-01T00:00:00Z",
+        })
+    }
+
+    /// A created repository as GitHub answers it: every field octocrab's `Repository` requires.
+    fn created(id: u64, name: &str) -> Json {
+        json!({ "id": id, "name": name, "url": format!("https://api.github.com/repos/o/{name}") })
+    }
+
     fn membership(user: &str) -> Kind {
         Kind::Membership { user: user.into() }
     }
@@ -1228,7 +1122,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn requests_carry_the_token_the_agent_and_the_api_version() {
         let server = MockServer::start().await;
-        Mock::given(method("GET"))
+        Mock::given(method("PATCH"))
             .and(path("/github/repos/someone/notes"))
             .and(header("authorization", format!("Bearer {TOKEN}").as_str()))
             .and(|request: &wiremock::Request| {
@@ -1240,7 +1134,7 @@ mod tests {
             })
             .and(header("accept", "application/vnd.github+json"))
             .and(header("x-github-api-version", "2022-11-28"))
-            .respond_with(ok(json!({ "archived": true })))
+            .respond_with(ok(json!({ "id": 5, "has_wiki": true })))
             .expect(1)
             .mount(&server)
             .await;
@@ -1261,9 +1155,9 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn a_client_error_is_a_refusal_and_a_server_error_or_rate_limit_no_answer() {
         let server = MockServer::start().await;
-        serve(&server, "GET", "repos/o/a", refused(404, "Not Found")).await;
-        serve(&server, "GET", "repos/o/b", refused(502, "Bad Gateway")).await;
-        serve(&server, "GET", "repos/o/c", refused(429, "slow down")).await;
+        serve(&server, "PATCH", "repos/o/a", refused(404, "Not Found")).await;
+        serve(&server, "PATCH", "repos/o/b", refused(502, "Bad Gateway")).await;
+        serve(&server, "PATCH", "repos/o/c", refused(429, "slow down")).await;
         let github = client(&account("o", "", &[]), &server);
         let fields = given(json!({ "has_wiki": true }));
         let outcome = |name: &'static str| {
@@ -1290,8 +1184,8 @@ mod tests {
         );
     }
 
-    // A repository is created private in an organization, then topics, the full update,
-    // vulnerability alerts and, last, the visibility with `allow_forking`.
+    // A repository is created private in an organization, then given its own fields and, last,
+    // its visibility.
     #[tokio::test(flavor = "multi_thread")]
     async fn an_organization_repository_is_created_private_then_set_in_order() {
         let server = MockServer::start().await;
@@ -1302,17 +1196,12 @@ mod tests {
             ok(json!({ "login": "012-dev", "id": 7, "type": "Organization" })),
         )
         .await;
-        serve_rest(&server, ok(json!({ "id": 22, "name": "x" }))).await;
+        serve_rest(&server, ok(created(22, "x"))).await;
         let github = client(&account("012-dev", "", &[]), &server);
         let fields = given(json!({
             "description": "d",
-            "topics": ["a", "b"],
-            "allow_merge_commit": false,
-            "merge_commit_title": "PR_TITLE",
-            "vulnerability_alerts": true,
+            "has_wiki": false,
             "visibility": "internal",
-            "allow_forking": false,
-            "auto_init": true,
         }));
         let id = github
             .create(&mut context(), &repository("x"), &fields)
@@ -1325,23 +1214,15 @@ mod tests {
                 (String::from("GET users/012-dev"), Json::Null),
                 (
                     String::from("POST orgs/012-dev/repos"),
-                    json!({ "name": "x", "private": true, "auto_init": true })
-                ),
-                (
-                    String::from("PUT repos/012-dev/x/topics"),
-                    json!({ "names": ["a", "b"] })
+                    json!({ "name": "x", "private": true })
                 ),
                 (
                     String::from("PATCH repos/012-dev/x"),
-                    json!({ "description": "d", "allow_merge_commit": false })
-                ),
-                (
-                    String::from("PUT repos/012-dev/x/vulnerability-alerts"),
-                    Json::Null
+                    json!({ "description": "d", "has_wiki": false })
                 ),
                 (
                     String::from("PATCH repos/012-dev/x"),
-                    json!({ "visibility": "internal", "allow_forking": false })
+                    json!({ "visibility": "internal" })
                 ),
             ]
         );
@@ -1358,7 +1239,7 @@ mod tests {
             ok(json!({ "login": "someone", "id": 5, "type": "User" })),
         )
         .await;
-        serve_rest(&server, ok(json!({ "id": 31 }))).await;
+        serve_rest(&server, ok(created(31, "notes"))).await;
         let github = client(&account("someone", "", &[]), &server);
         let id = github
             .create(&mut context(), &repository("notes"), &Fields::new())
@@ -1377,106 +1258,30 @@ mod tests {
         );
     }
 
-    // `visibility` over `private`; a strategy's title and message follow its switch;
-    // `allow_forking` follows the visibility.
-    #[test]
-    fn an_edit_splits_the_fields_by_the_call_each_needs() {
-        let of = |fields: Json| Edit::of(&given(fields));
-        assert_eq!(
-            of(json!({ "private": true })).visibility,
-            Some((String::from("private"), None))
-        );
-        assert_eq!(
-            of(json!({ "private": false })).visibility,
-            Some((String::from("public"), None))
-        );
-        assert_eq!(
-            of(json!({ "private": false, "visibility": "internal" })).visibility,
-            Some((String::from("internal"), None))
-        );
-        let public = of(json!({ "visibility": "public", "allow_forking": true }));
-        assert_eq!(public.visibility, Some((String::from("public"), None)));
-        assert!(public.settings.is_empty());
-        let private = of(json!({ "visibility": "private", "allow_forking": true }));
-        assert_eq!(
-            private.visibility,
-            Some((String::from("private"), Some(true)))
-        );
-        let unstated = of(json!({ "allow_forking": true }));
-        assert_eq!(unstated.settings["allow_forking"], json!(true));
-        assert_eq!(unstated.visibility, None);
-        let strategies = of(json!({
-            "allow_squash_merge": false,
-            "squash_merge_commit_title": "PR_TITLE",
-            "squash_merge_commit_message": "BLANK",
-            "merge_commit_title": "PR_TITLE",
-            "merge_commit_message": "BLANK",
-        }));
-        assert_eq!(
-            Json::Object(strategies.settings),
-            json!({
-                "allow_squash_merge": false,
-                "merge_commit_title": "PR_TITLE",
-                "merge_commit_message": "BLANK",
-            })
-        );
-        let sets = of(json!({
-            "archived": true,
-            "topics": [],
-            "vulnerability_alerts": false,
-            "auto_init": true,
-            "license_template": "mit",
-            "has_wiki": false,
-        }));
-        assert_eq!(sets.archived, Some(true));
-        assert_eq!(sets.topics, Some(json!([])));
-        assert_eq!(sets.alerts, Some(false));
-        assert_eq!(Json::Object(sets.settings), json!({ "has_wiki": false }));
-    }
-
-    // GitHub answering that the visibility is already the one asked is success, and
-    // `allow_forking` is then set alone.
+    // GitHub answering that the visibility is already the one asked is success.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_visibility_already_held_is_success() {
         let server = MockServer::start().await;
         serve(
             &server,
-            "GET",
+            "PATCH",
             "repos/o/r",
-            ok(json!({ "archived": false })),
+            refused(422, "Validation Failed: Visibility is already private"),
         )
         .await;
-        Mock::given(method("PATCH"))
-            .and(path("/github/repos/o/r"))
-            .and(body_json(
-                json!({ "visibility": "private", "allow_forking": true }),
-            ))
-            .respond_with(refused(
-                422,
-                "Validation Failed: Visibility is already private",
-            ))
-            .mount(&server)
-            .await;
-        serve(&server, "PATCH", "repos/o/r", ok(json!({ "id": 1 }))).await;
         let github = client(&account("o", "", &[]), &server);
-        let fields = given(json!({ "visibility": "private", "allow_forking": true }));
+        let fields = given(json!({ "visibility": "private" }));
         let id = github
             .update(&mut context(), &repository("r"), "1", &fields)
             .await
             .map(|done| done.id);
         assert_eq!(id, Ok(String::from("1")));
         assert_eq!(
-            calls(&server).await[1..],
-            [
-                (
-                    String::from("PATCH repos/o/r"),
-                    json!({ "visibility": "private", "allow_forking": true })
-                ),
-                (
-                    String::from("PATCH repos/o/r"),
-                    json!({ "allow_forking": true })
-                ),
-            ]
+            calls(&server).await,
+            [(
+                String::from("PATCH repos/o/r"),
+                json!({ "visibility": "private" })
+            )]
         );
     }
 
@@ -1533,20 +1338,22 @@ mod tests {
         );
     }
 
-    // An archived repository is not edited; one archived or unarchived by the fields is edited
-    // around the change: an unarchive first, an archive last.
+    // A change GitHub refuses because the repository is archived is made between an unarchive
+    // and an archive; one archived or unarchived by the fields is edited around the change: an
+    // unarchive first, an archive last.
     #[tokio::test(flavor = "multi_thread")]
-    async fn an_archived_repository_is_edited_only_to_unarchive_and_archived_last() {
+    async fn an_archived_repository_is_unarchived_around_a_change() {
         let archived = MockServer::start().await;
-        serve(
-            &archived,
-            "GET",
-            "repos/o/r",
-            ok(json!({ "archived": true })),
-        )
-        .await;
+        Mock::given(method("PATCH"))
+            .and(path("/github/repos/o/r"))
+            .and(body_json(json!({ "description": "d" })))
+            .respond_with(refused(403, "Repository was archived so is read-only."))
+            .up_to_n_times(1)
+            .mount(&archived)
+            .await;
+        serve_rest(&archived, ok(json!({ "id": 1 }))).await;
         let github = client(&account("o", "", &[]), &archived);
-        let fields = given(json!({ "description": "d", "visibility": "private" }));
+        let fields = given(json!({ "description": "d" }));
         let id = github
             .update(&mut context(), &repository("r"), "1", &fields)
             .await
@@ -1554,13 +1361,27 @@ mod tests {
         assert_eq!(id, Ok(String::from("1")));
         assert_eq!(
             calls(&archived).await,
-            [(String::from("GET repos/o/r"), Json::Null)]
+            [
+                (
+                    String::from("PATCH repos/o/r"),
+                    json!({ "description": "d" })
+                ),
+                (
+                    String::from("PATCH repos/o/r"),
+                    json!({ "archived": false })
+                ),
+                (
+                    String::from("PATCH repos/o/r"),
+                    json!({ "description": "d" })
+                ),
+                (String::from("PATCH repos/o/r"), json!({ "archived": true })),
+            ]
         );
 
         let archiving = MockServer::start().await;
         serve_rest(&archiving, ok(json!({ "id": 1 }))).await;
         let github = client(&account("o", "", &[]), &archiving);
-        let fields = given(json!({ "archived": true, "description": "d", "topics": ["t"] }));
+        let fields = given(json!({ "archived": true, "description": "d" }));
         github
             .update(&mut context(), &repository("r"), "1", &fields)
             .await
@@ -1572,10 +1393,6 @@ mod tests {
                 (
                     String::from("PATCH repos/o/r"),
                     json!({ "description": "d" })
-                ),
-                (
-                    String::from("PUT repos/o/r/topics"),
-                    json!({ "names": ["t"] })
                 ),
                 (String::from("PATCH repos/o/r"), json!({ "archived": true })),
             ]
@@ -1620,18 +1437,26 @@ mod tests {
         assert!(calls(&server).await.is_empty());
     }
 
-    // A deploy key is created with its title; a field of it is never updated; a delete of a key
-    // of an archived repository, which GitHub answers with 403, is done.
+    // A deploy key is created with its title; a field of it is never updated; a delete GitHub
+    // refuses because the repository is archived is made between an unarchive and an archive,
+    // and any other refusal fails it.
     #[tokio::test(flavor = "multi_thread")]
-    async fn a_deploy_key_is_created_replaced_and_deleted_from_an_archived_repository() {
+    async fn a_deploy_key_is_created_and_deleted_from_an_archived_repository() {
         let server = MockServer::start().await;
+        Mock::given(method("DELETE"))
+            .and(path("/github/repos/o/archived/keys/41"))
+            .respond_with(refused(403, "Repository was archived so is read-only."))
+            .up_to_n_times(1)
+            .mount(&server)
+            .await;
         serve(
             &server,
             "DELETE",
             "repos/o/archived/keys/41",
-            refused(403, "Repository was archived so is read-only."),
+            ResponseTemplate::new(204),
         )
         .await;
+        serve(&server, "PATCH", "repos/o/archived", ok(json!({ "id": 2 }))).await;
         serve(
             &server,
             "DELETE",
@@ -1643,7 +1468,12 @@ mod tests {
             &server,
             "POST",
             "repos/o/open/keys",
-            ResponseTemplate::new(201).set_body_json(json!({ "id": 42 })),
+            ResponseTemplate::new(201).set_body_json(deploy_key(
+                42,
+                "deploy",
+                "ssh-ed25519 AAAA",
+                true,
+            )),
         )
         .await;
         let github = client(&account("o", "", &[]), &server);
@@ -1679,6 +1509,21 @@ mod tests {
                 .await
                 .map(|done| done.id),
             Ok(String::from("41"))
+        );
+        assert_eq!(
+            calls(&server).await[1..],
+            [
+                (String::from("DELETE repos/o/archived/keys/41"), Json::Null),
+                (
+                    String::from("PATCH repos/o/archived"),
+                    json!({ "archived": false })
+                ),
+                (String::from("DELETE repos/o/archived/keys/41"), Json::Null),
+                (
+                    String::from("PATCH repos/o/archived"),
+                    json!({ "archived": true })
+                ),
+            ]
         );
         assert!(matches!(
             github.delete(&mut context(), &key("open"), "41").await.map(|done| done.id),
@@ -1719,8 +1564,8 @@ mod tests {
             "GET",
             "repos/someone/notes/keys",
             ok(json!([
-                { "id": 41, "title": "deploy", "key": "ssh-ed25519 AAAA", "read_only": true },
-                { "id": 42, "title": "old", "key": "ssh-rsa BBBB", "read_only": false },
+                deploy_key(41, "deploy", "ssh-ed25519 AAAA", true),
+                deploy_key(42, "old", "ssh-rsa BBBB", false),
             ])),
         )
         .await;
@@ -2096,6 +1941,42 @@ mod tests {
             [(
                 String::from("repository/notes 31"),
                 json!({ "description": "", "visibility": "private", "has_issues": true })
+            )]
+        );
+    }
+
+    // An owner GitHub spells with capitals, `Someone` for the account `someone`, lists its
+    // repositories.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_owner_spelled_in_capitals_lists_its_repositories() {
+        let server = MockServer::start().await;
+        serve(
+            &server,
+            "GET",
+            "users/someone",
+            ok(json!({ "login": "Someone", "id": 5, "type": "User" })),
+        )
+        .await;
+        serve(&server, "GET", "user", ok(json!({ "login": "Someone" }))).await;
+        serve(
+            &server,
+            "GET",
+            "user/repos",
+            ok(json!([{
+                "id": 31, "name": "notes", "owner": { "login": "Someone" },
+                "description": "Notes", "visibility": "private",
+            }])),
+        )
+        .await;
+        let github = client(&account("someone", "", &[("notes", "")]), &server);
+        let listed = read(&github, &account("someone", "", &[("notes", "")]))
+            .await
+            .expect("read");
+        assert_eq!(
+            held(&listed),
+            [(
+                String::from("repository/notes 31"),
+                json!({ "description": "Notes", "visibility": "private" })
             )]
         );
     }
