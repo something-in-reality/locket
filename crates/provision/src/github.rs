@@ -1254,17 +1254,21 @@ mod tests {
         }
     }
 
-    // Every request names belmont, the token and the API version; no answer names the token.
+    // Every request names belmont among its agents (octocrab names itself too), the token and the
+    // API version; no answer names the token.
     #[tokio::test(flavor = "multi_thread")]
     async fn requests_carry_the_token_the_agent_and_the_api_version() {
         let server = MockServer::start().await;
         Mock::given(method("GET"))
             .and(path("/github/repos/someone/notes"))
             .and(header("authorization", format!("Bearer {TOKEN}").as_str()))
-            .and(header(
-                "user-agent",
-                concat!("belmont/", env!("CARGO_PKG_VERSION")),
-            ))
+            .and(|request: &wiremock::Request| {
+                request
+                    .headers
+                    .get_all("user-agent")
+                    .iter()
+                    .any(|agent| agent == concat!("belmont/", env!("CARGO_PKG_VERSION")))
+            })
             .and(header("accept", "application/vnd.github+json"))
             .and(header("x-github-api-version", "2022-11-28"))
             .respond_with(ok(json!({ "archived": true })))
