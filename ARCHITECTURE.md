@@ -563,21 +563,23 @@ pub struct Record<T> {
 
 | Record | Topic | Writers | Holds |
 |---|---|---|---|
-| `Declaration` | `declaration` | a `belmont` process the cluster's key signed | `topology` (the hosts, the roles and the writers of other topics), and by each host's id its `Build`: `derivation` (its `.drv` and the system it builds), `closure`, `builder` (its id) |
+| `Declaration` | `declaration` | a `belmont` process the cluster's key signed | `topology` (the hosts, the roles and the hosts that write each other topic), and by each host's id its `Build`: `derivation` (its `.drv` and the system it builds), `closure`, `builder` (its id) |
 | `Deploy` | `deploy` | the builders | `host`, `declaration`, `result`: the system's `closure`, or the error |
 | `Status` | `status` | every host | `system`, `result`, `belmont` |
 | `Diagnostic` | `diagnostic` | every NixOS host | a journal entry: its unit, priority, time and message |
 | `Provision` | `provision` | a `belmont` process the cluster's key signed | `resource` (account, kind, name), `action`, `outcome`: none while the provider is asked, then done with its id, refused, or unknown |
 
-- A topic beyond these five is written by the hosts the newest `Declaration` states for it.
-  The topology holds, for each `protocol::Topic`, the set of hosts that write it, as it holds
-  the hosts of each role, and `lock` fills it from each feature of the declaration that owns a
-  topic; no feature states one yet. A `Topic` is none of the five names, so no declaration
-  restates who writes belmont's own records, and a topic no topology states is written by no
-  one. A payload defined outside `protocol` is therefore written and folded through a host's
-  log with no change to `protocol` and no new belmont on the hosts, which `protocol`'s
-  `topic_the_declaration_states_is_written_through_a_hosts_log` holds with a payload of its
-  own.
+- One rule decides who writes a topic. A host's own records, `deploy`, `status` and
+  `diagnostic`, are written by the hosts `protocol` fixes for them; every other topic, among
+  them `declaration` and `provision`, by a signed process and by the hosts the newest
+  `Declaration` states for it. The rule needs no declaration to have arrived and names no other
+  crate's topic. The topology holds, for each `protocol::Topic`, the set of hosts that write it,
+  as it holds the hosts of each role, and `lock` fills it from each feature of the declaration
+  that owns a topic; no feature states one yet. A `Topic` is none of the hosts' three, so no
+  declaration restates who writes them. A payload defined outside `protocol` is therefore
+  written and folded through a host's log with no change to `protocol` and no new belmont on
+  the hosts, which `protocol`'s `topic_the_declaration_states_is_written_through_a_hosts_log`
+  holds with a payload of its own.
 - A `Declaration` names the topology (each host's name and id, the hosts of each role, and the
   writers of each topic beyond the records') and, for each host, its derivation, the system that derivation builds, the derivation's closure,
   and the builder that builds it. A `Deploy` is a builder's report of one build: it names its
@@ -588,7 +590,7 @@ pub struct Record<T> {
   its topology is the one source of who may do what. Each host watches that one topology and
   derives from it what it needs: the hosts it admits, the stores that provide blobs, and on the
   log's host the writers of each topic. A host that has read no `Declaration` admits no host,
-  and its log takes a `Declaration` and nothing else. A host's closure decides only which roles
+  and its log takes appends from signed processes alone. A host's closure decides only which roles
   the host runs.
 - `protocol` owns the records, the topology, admission and the decisions over their folds: the
   system each host should run, the closures a store tags, what a builder has yet to build, what
