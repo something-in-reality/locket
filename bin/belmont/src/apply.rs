@@ -399,8 +399,8 @@ impl Plan {
                 newest.offset, newest.time
             ),
         };
-        let hosts = self.hosts().len();
-        format!("cluster `{}`, {hosts} hosts, {against}", self.cluster)
+        let hosts = counted(self.hosts().len(), "host");
+        format!("cluster `{}`, {hosts}, {against}", self.cluster)
     }
 }
 
@@ -692,6 +692,12 @@ fn line(
     detail: impl Display,
 ) -> String {
     columns.line([subject.as_ref(), &word.to_string(), &detail.to_string()])
+}
+
+/// Returns `count` and `noun`, plural unless `count` is one: `1 host`, `2 hosts`.
+fn counted(count: usize, noun: &str) -> String {
+    let plural = if count == 1 { "" } else { "s" };
+    format!("{count} {noun}{plural}")
 }
 
 /// What `apply` waits for once it has appended: the declaration's offset, and each host whose
@@ -1193,7 +1199,7 @@ mod tests {
         assert_eq!(
             printed(&plan(&declared[..1], Against::Newest(None))),
             (
-                String::from("cluster `dev`, 1 hosts, against no declaration: the log holds none"),
+                String::from("cluster `dev`, 1 host, against no declaration: the log holds none"),
                 vec![format!("a  new        {}", system("a", 1))],
             )
         );
