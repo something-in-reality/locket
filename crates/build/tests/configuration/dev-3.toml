@@ -1,17 +1,23 @@
 name = "dev-3"
 platform = "aarch64-linux"
 state-version = "26.11"
-modules = ["programs/base/firewall.nix", "programs/base/openssh.nix", "programs/shell/tmux.nix", "programs/shell/zsh", "settings/tuning", "users/dyl"]
+modules = ["hosts/default/time.nix", "hosts/nixos/firewall.nix", "hosts/nixos/openssh.nix", "hosts/nixos/tuning", "hosts/nixos/dev-3/console.nix", "modules/shell/tmux.nix", "modules/shell/zsh", "users/dyl/default.nix"]
 users = ["dyl"]
 emulated-systems = []
 shares = ["code", ".config/belmont"]
 guests = []
 
 [[files]]
+destination = "/home/dyl/.ssh/config"
+owner = "dyl"
+group = "users"
+source = "hosts/default/ssh/home/.ssh/config"
+
+[[files]]
 destination = "/home/dyl/.zshrc"
 owner = "dyl"
 group = "users"
-source = "programs/shell/zsh/home/.zshrc"
+source = "modules/shell/zsh/home/.zshrc"
 
 [[files]]
 destination = "/home/dyl/.config/git/config"
@@ -32,8 +38,8 @@ owner = "dyl"
 group = "users"
 
 [process.files.secret]
-sealed = "ACexki3veHKSPH1VGivRaehXwKjE2RChuXBn3SGKmfxhDMZokK2+u+A="
-associated-data = ["settings/tuning/home/.config/token.secret", "~/.config/token"]
+sealed = "ACdfceqoanjz0DA5o6PlB/KhUiIzz8KtBKOsyzQuFVn1OY8F+Cl+GTE="
+associated-data = ["hosts/nixos/tuning/home/.config/token.secret", "~/.config/token"]
 
 [[process.files]]
 destination = "/home/dyl/.config/git/credentials"

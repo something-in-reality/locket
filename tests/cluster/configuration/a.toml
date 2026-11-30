@@ -1,7 +1,7 @@
 name = "a"
 platform = "x86_64-linux"
 state-version = "26.11"
-modules = ["programs/vm/hardware.nix", "settings/substituter", "users/tester"]
+modules = ["hosts/nixos/hardware.nix", "hosts/nixos/a/substituter.nix", "users/tester/default.nix"]
 users = ["tester"]
 emulated-systems = []
 files = []
