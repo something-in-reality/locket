@@ -20,7 +20,7 @@ use tracing::info;
 use crate::install::Installer;
 use crate::secrets;
 use crate::systemd::{self, Paths};
-use crate::tasks::{blobs, builder, converge};
+use crate::tasks::{Folds, blobs, builder, converge};
 
 /// Runs the host until its service manager stops the process or a task fails or panics, then
 /// shuts the router down, which closes the blob store.
@@ -93,6 +93,7 @@ pub(crate) async fn serve(config: &Path, secrets: &Path) -> Result<()> {
         admission.set_declarations(declarations.clone());
         let deploys = fold(&log, Deploys::insert).await?;
         let statuses = fold(&log, Statuses::insert).await?;
+        let folds = Folds::new(declarations.clone(), deploys, statuses);
         let installer = Installer::new(endpoint.clone(), store.clone());
 
         let mut tasks: JoinSet<Result<Infallible>> = JoinSet::new();
@@ -106,21 +107,16 @@ pub(crate) async fn serve(config: &Path, secrets: &Path) -> Result<()> {
         let paths = Paths::default();
         let converge =
             converge::Converge::new(host, &log, installer.clone(), state.clone(), paths)?;
-        tasks.spawn(converge.run(
-            declarations.clone(),
-            deploys.clone(),
-            statuses.clone(),
-            hangups,
-        ));
+        tasks.spawn(converge.run(folds.clone(), hangups));
         if let Some(store) = &store {
             let tags = blobs::Tags::new(store.clone(), host);
-            tasks.spawn(tags.run(declarations.clone(), deploys.clone()));
+            tasks.spawn(tags.run(folds.clone()));
         }
         if let Some(store) = &store
             && process.roles.contains(&Role::Builder)
         {
             let builder = builder::Builder::new(host, &state, store.clone(), &log, forwarded)?;
-            tasks.spawn(builder.run(installer.clone(), declarations.clone(), deploys.clone()));
+            tasks.spawn(builder.run(installer.clone(), folds));
         }
         match tasks.join_next().await.context("the process's tasks")? {
             Ok(ended) => ended,

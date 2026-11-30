@@ -605,10 +605,12 @@ pub struct Record<T> {
   log's host the writers of each topic. A host that has read no `Declaration` admits no host,
   and its log takes a `Declaration` and nothing else. A host's closure decides only which roles
   the host runs.
-- `protocol` owns the records, the topology, admission and the decisions over their folds: the
-  system each host should run, the closures a store tags, what a builder has yet to build, what
-  `belmont apply` plans and whom it then waits for and hears, and each host's progress toward
-  its system and the outcome of them all, which `belmont` and `belmont apply` report.
+- `protocol` owns the records, the topology, admission and the decisions over their folds,
+  each that reads more than one fold a method of `protocol::Folds`, the view of the `deploy`
+  and `status` folds with the newest `Declaration`: the system each host should run, the
+  closures a store tags, what a builder has yet to build, what `belmont apply` plans and whom
+  it then waits for and hears, and each host's progress toward its system and the outcome of
+  them all, which `belmont` and `belmont apply` report.
   A host's `Deploy` from the newest declaration is the one that counts, so a builder that
   finishes an older one late changes nothing.
 - A cluster moves across a change of format by Kubernetes' version skew rule. A belmont reads
@@ -749,8 +751,9 @@ pub struct Record<T> {
   which binds the endpoint and spawns the tasks; `systemd`, what binds the process to systemd:
   the credential and state directory systemd hands the unit, the journal as its subscriber and
   its diagnostics, `sd_notify`, NixOS's links, and the switch's transient unit; `tasks`:
-  converge, the builder and the blob store's tags, with their backoff; and what they share: the
-  installer, the trial and the secrets. The switch is the hidden subcommand `belmont switch`.
+  converge, the builder and the blob store's tags, each a reconcile that one driver runs on the
+  folds of the `declaration`, `deploy` and `status` topics, with its backoff; and what they
+  share: the installer, the trial and the secrets. The switch is the hidden subcommand `belmont switch`.
 - A host stores what it derives. Each path its process writes, or has written for it, is a
   function of the log, of the host's closure or of what the host runs, but for two:
 
