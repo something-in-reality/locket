@@ -327,8 +327,8 @@ users      = ["dyl"]
   - `Image::stamp` copies the image with the host's credential in its ESP.
   - A `System` comes from its derivation alone: `Derivation::build` returns the one it built,
     `System::from(&Derivation<System>)` the one a record's derivation names, and
-    `System::from_link` the one a link names, as `/run/current-system` names the system the
-    machine runs. `Output::from_derivation` takes the derivation nix built, and
+    `System::from_link` the one a link names, as `System::CURRENT`, `/run/current-system`, names
+    the system the machine runs. `Output::from_derivation` takes the derivation nix built, and
     `Derivation::new` is `nix`'s own; a test makes either through `nix::test_utils`, behind the
     `test-utils` feature. serde reads both from a record, so the chain holds in a process and
     each record is trusted as its author wrote it.
@@ -396,7 +396,9 @@ users      = ["dyl"]
   holds the store, and every store operation goes through it. The `nix` command runs evaluation
   and locks the cluster's flake, in `belmont` alone. A host speaks only to its daemon, and its switch sets the
   system profile through `nix::Profile::set`, which runs `nix-env`, as `nixos-rebuild` does: of
-  nix's programs a host needs `nix-env` and no other.
+  nix's programs a host needs `nix-env` and no other. A Mac's switch runs the same command,
+  `Profile::set_command`, under `sudo`. The system's profile and links are `nix`'s:
+  `Profile::SYSTEM`, `System::CURRENT` and `System::BOOTED`.
 
 ## A darwin host on its Mac
 
@@ -433,7 +435,8 @@ users      = ["dyl"]
   `extra-platforms` and the machines of `builders`), the images build on a Linux builder
   (`linux_builder`): nixpkgs' `darwin.linux-builder` of the cluster's nixpkgs, 6 GiB and 6 cores,
   run under QEMU as the user, its disk, key and runner in `~/Library/Caches/belmont/linux-builder`.
-  The guest admits a fresh ed25519 key through the profile's `keys` share, a store path; nix
+  The guest admits the ed25519 key the root seed derives (`Seed::ssh_builder_key`), written to
+  that directory at each start, through the profile's `keys` share, a store path; nix
   trusts the profile's fixed host key, stated in the machines entry. The builds go over a
   daemon connection whose `builders` setting names that entry (`Daemon::set_options`, the
   worker protocol's `SetOptions`, which a trusted user's `--builders` sends), so nix's
@@ -975,13 +978,15 @@ pub struct Record<T> {
   the infra directory and the root seed by absolute path; `known_hosts`, each host's host key
   under its name, the only key ssh accepts for it; and `keys/<host>`, the user key each host
   authorizes. It then replaces itself with `ssh -F` of that configuration. `belmont proxy`
-  joins its standard streams to a stream of a connection to the host, which the cluster's key
-  admits as it admits any verb.
+  reads the root seed and `cluster.lock` alone (`lock::Lock`): it derives the host's id from the
+  cluster's name and the host's, binds on the relay the lock pins, and joins its standard streams
+  to a stream of a connection to the host, which the cluster's key admits as it admits any verb.
 - Keys derive from the seed, so none is generated, stored or copied by hand. A host's seed
   derives its SSH host key and the SSH user key its sshd authorizes, each under a BLAKE3 context
   of its own: the host derives both from its own seed, and a client from the root seed, so a
-  host is recognised by the key its name implies. Every `belmont` holding the root seed reaches
-  every host as root: the blast radius of the root seed, and of nothing below it.
+  host is recognised by the key its name implies. The root seed derives the key nix builds with
+  on a Mac's Linux builder. Every `belmont` holding the root seed reaches every host as root:
+  the blast radius of the root seed, and of nothing below it.
 - A session is sshd's: the user's login shell from the passwd database, a pseudo-terminal, and
   PAM's `sshd` service, whose logind session gives it `XDG_RUNTIME_DIR` and the user's manager.
   sshd's privilege separation user is `sshd`, which the NixOS module declares.
@@ -1071,9 +1076,11 @@ tests/cluster/       the cluster test's infra directory and its hosts' configura
   of nix's or opens its daemon's socket, only `identity` touches a seed and seals, only
   `provision` speaks to a provider's API, and only the daemon speaks to systemd: its
   credentials directory and state directory, `sd_notify`, `systemctl`, `systemd-run` and
-  `journalctl`. On a Mac, only `belmont`'s `darwin` runs `sudo`, for the system profile and the
-  system's `activate`, and only its `linux_builder` runs the Linux builder's `run-nixos-vm`. `exec` spawns OpenSSH's `sshd` and `ssh`. Tests of `belmont` still prepare fixtures with
-  `nix-instantiate`, `nix-store`, `nix-env` and `nix`, each call expected by name.
+  `journalctl`. On a Mac, only `belmont`'s `darwin` runs `sudo`, for the system profile, with
+  the command `nix` builds, and the system's `activate`, and only its `linux_builder` runs the
+  Linux builder's `run-nixos-vm`. `exec` spawns OpenSSH's `sshd` and `ssh`. Tests of `belmont`
+  still prepare fixtures with `nix-instantiate`, `nix-store`, `nix-env` and `nix`, each call
+  expected by name.
 - The flake has one module, which builds the workspace with crane: the package `belmont`, which
   every host installs, the checks, the dev shell and the formatter. No crate holds nix.
 
