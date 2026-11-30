@@ -1,5 +1,6 @@
 //! `belmont apply [--update [<name>...]] [--dry-run]`: plan, publish, and report each build and
-//! switch, in three steps, each made from the one before.
+//! switch, in three steps, each a type consumed to make the next, so publishing an unasked plan
+//! cannot be written.
 //!
 //! - [`Plan`]: everything read and decided, nothing changed. It reads the root seed, or creates
 //!   it for a cluster yet to be locked ([`bootstrap::root`]); opens the declaration, with the
@@ -9,10 +10,11 @@
 //!   Mac is ([`Mac::find`]); and prints one line per host against the newest `Declaration` the
 //!   log holds, each guest of the Mac whose disk is absent as new, and the Mac's against the
 //!   system it runs. A dry run ends there.
-//! - [`Answers`]: every question asked once, whether the Mac is the one darwin host its name does
+//! - [`Plan::ask`] → [`Answers`]: every question asked once, whether the Mac is the one darwin host its name does
 //!   not name and what the provider changes adopt, delete and settle; a declined one ends the run
-//!   with nothing changed.
-//! - [`Plan::publish`]: the effects. It makes the Mac its host ([`Mac::switch`]), brings up each
+//!   with nothing changed. An `Answers` owns the plan it answers, and [`Plan::ask`] alone makes
+//!   one.
+//! - [`Answers::publish`]: the effects. It makes the Mac its host ([`Mac::switch`]), brings up each
 //!   absent guest ([`bootstrap::guests`]), and reads the log again when it did not answer the
 //!   plan, as on a first run, whose log lives in a guest yet to exist. Then it serves the
 //!   closures and appends a `Declaration` conditional on the one the plan read; an error before
@@ -30,7 +32,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Display;
-use std::io::{self, IsTerminal as _, Write as _};
+use std::io::{self, Write as _};
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Duration;
@@ -48,7 +50,7 @@ use protocol::{
     Build, Change, Closure, Declaration, Declarations, Deploy, Deploys, Diagnostic, Failure,
     Outcome, Progress, Statuses,
 };
-use provision::{Accounts, Entry, Event, Provision, Provisions, Resource, Settle};
+use provision::{Accounts, Entry, Event, Provision, Provisions};
 use tokio::sync::watch;
 use tokio::time::{Instant, sleep_until};
 
@@ -57,6 +59,10 @@ use crate::cluster::{Cluster, warn_skipped};
 use crate::columns::Columns;
 use crate::darwin::{self, Mac};
 use crate::settings::Settings;
+
+mod answers;
+
+use answers::Answers;
 
 /// How long an object host has to take the closures a `Declaration` names.
 const HOLD: Duration = Duration::from_secs(300);
@@ -114,8 +120,7 @@ pub(crate) async fn run(settings: &Settings, options: Options) -> Result<ExitCod
                 eprintln!("dry run: nothing changed");
                 return Ok(ExitCode::SUCCESS);
             }
-            let answers = Answers::ask(&plan, &delete)?;
-            plan.publish(answers, &mut daemon).await
+            plan.ask(&delete)?.publish(&mut daemon).await
         })
         .await
 }
@@ -368,22 +373,22 @@ impl<'a> Plan<'a> {
         }
         Ok(())
     }
+}
 
-    /// Makes the plan's changes as the answers agree to them: switches this Mac and brings up its
-    /// absent guests, reads the log again when the plan could not, builds each image a provider
-    /// change creates an instance from, and appends the `Declaration`; then waits until an object
-    /// host holds its closures, makes the provider changes, follows the cluster, and returns the
-    /// run's exit code.
+impl Answers<'_> {
+    /// Makes the plan's changes as its answers agree to them: switches this Mac and brings up
+    /// its absent guests, reads the log again when the plan could not, builds each image a
+    /// provider change creates an instance from, and appends the `Declaration`; then waits until
+    /// an object host holds its closures, makes the provider changes, follows the cluster, and
+    /// returns the run's exit code.
     ///
     /// # Errors
     ///
     /// Any step before the append, with nothing appended; the append refused; and, with the
     /// declaration standing, no object host taking the closures and the provider pass failing.
-    async fn publish(self, Answers(answered): Answers, daemon: &mut Daemon) -> Result<ExitCode> {
-        let columns = self.columns();
-        let plan = self
-            .record
-            .plan(self.newest.as_ref().map(|newest| &newest.payload));
+    async fn publish(self, daemon: &mut Daemon) -> Result<ExitCode> {
+        let (plan, answered) = self.into_parts();
+        let columns = plan.columns();
         let Plan {
             cluster,
             composition,
@@ -400,7 +405,8 @@ impl<'a> Plan<'a> {
             newest,
             accounts,
             resources,
-        } = self;
+        } = plan;
+        let plan = record.plan(newest.as_ref().map(|newest| &newest.payload));
         let ((declarations, statuses, provisions), images, object_hosts) = async {
             if let Some((mac, derivation)) = &mac {
                 let host = mac.host();
@@ -604,35 +610,6 @@ impl<'a> Plan<'a> {
     }
 }
 
-/// The answers to every question a [`Plan`] asks, which [`Plan::publish`] takes: what the
-/// provider pass agrees to and how it settles creates without an outcome.
-struct Answers(provision::Answers);
-
-impl Answers {
-    /// Asks each question of `plan` once, in order: whether this Mac, whose host name names no
-    /// declared host, is the one darwin host declared; whether to adopt the resources held
-    /// without the cluster's id; each removal and replacement `delete` does not agree to; and how
-    /// to settle creates without an outcome. A declined question ends the run.
-    ///
-    /// # Errors
-    ///
-    /// A question declined, or asked without a terminal to ask at, and `delete` naming a
-    /// resource the plan neither removes nor replaces.
-    fn ask(plan: &Plan<'_>, delete: &BTreeSet<String>) -> Result<Answers> {
-        if let Some((mac, _)) = plan
-            .mac
-            .as_ref()
-            .filter(|(mac, _)| !mac.named(&plan.nodename))
-        {
-            confirm(&plan.nodename, mac.host().name())?;
-        }
-        adopt(&plan.resources)?;
-        let agreed = agreed(&plan.resources, delete)?;
-        let settle = settle(&plan.resources)?;
-        Ok(Answers(provision::Answers { agreed, settle }))
-    }
-}
-
 /// Returns whether the host `id` answers on exec's protocol within [`QUIET`], tried every
 /// [`log::ANSWER`]: after its instance was created, replaced or restarted, only its new machine can.
 pub(crate) async fn answers(cluster: &Cluster, id: Id<Host>) -> bool {
@@ -662,134 +639,6 @@ async fn resources(
     let held = accounts.read(provisions).await;
     let declared = providers.declared(provisions, &held, replace)?;
     Ok(provision::plan(&declared, provisions, &held))
-}
-
-/// Returns whether `standard input` is a terminal to ask at.
-fn terminal() -> bool {
-    io::stdin().is_terminal()
-}
-
-/// Asks `question` on standard error and returns the answer's first character, lower case.
-fn ask(question: &str) -> Result<char> {
-    eprint!("{question} ");
-    let mut answer = String::new();
-    io::stdin().read_line(&mut answer)?;
-    Ok(answer
-        .trim()
-        .chars()
-        .next()
-        .unwrap_or('n')
-        .to_ascii_lowercase())
-}
-
-/// Asks, at a terminal, whether this Mac, whose host name `nodename` names no declared host, is
-/// `host`, the one darwin host declared, and returns when the answer is yes.
-fn confirm(nodename: &str, host: &Name) -> Result<()> {
-    if !terminal() {
-        bail!(
-            "this Mac's host name `{nodename}` names no declared host, and standard input is no \
-             terminal to ask whether it is host `{host}`; nothing was changed; `belmont build \
-             {host}` makes it that host"
-        );
-    }
-    match ask(&format!(
-        "this Mac's host name `{nodename}` names no declared host; is this Mac host `{host}`, \
-         to take its system, secrets and guests? [y/N]"
-    ))? {
-        'y' => Ok(()),
-        _ => bail!("nothing was changed"),
-    }
-}
-
-/// Returns the resources of `plan` whose question, [`Entry::asks`], is agreed to: each that
-/// `delete` names, and each other one asked per resource at a terminal. A removal may instead be
-/// orphaned; any other answer appends nothing.
-fn agreed(plan: &[Entry], delete: &BTreeSet<String>) -> Result<BTreeSet<Resource>> {
-    let asked: Vec<(&Entry, &str, String)> = plan
-        .iter()
-        .filter_map(|entry| Some((entry, entry.asks()?, entry.resource.to_string())))
-        .collect();
-    if let Some(unknown) = delete
-        .iter()
-        .find(|named| !asked.iter().any(|(.., resource)| resource == *named))
-    {
-        bail!(
-            "--delete names `{unknown}`, which the plan neither removes nor replaces; nothing was \
-             appended"
-        );
-    }
-    let mut agreed = BTreeSet::new();
-    for (entry, verb, resource) in asked {
-        if delete.contains(&resource) {
-            agreed.insert(entry.resource.clone());
-            continue;
-        }
-        if !terminal() {
-            bail!(
-                "the plan would {verb} {resource} and standard input is no terminal; nothing was \
-                 appended; pass --delete '{resource}' to agree"
-            );
-        }
-        let orphans = entry.is_removal();
-        let choices = if orphans { "[y/o/N]" } else { "[y/N]" };
-        match ask(&format!(
-            "{verb} {resource} ({})? {choices}",
-            entry.detail()
-        ))? {
-            'y' => {
-                agreed.insert(entry.resource.clone());
-            }
-            'o' if orphans => {}
-            _ => bail!("nothing was appended"),
-        }
-    }
-    Ok(agreed)
-}
-
-/// Asks, at a terminal, whether to adopt each resource `plan` finds held without the cluster's
-/// id, and returns when the answer is yes or the plan adopts nothing.
-fn adopt(plan: &[Entry]) -> Result<()> {
-    let count = plan.iter().filter(|entry| entry.is_adoption()).count();
-    if count == 0 {
-        return Ok(());
-    }
-    if !terminal() {
-        bail!(
-            "the plan adopts {count} resources the providers hold without the cluster's id and \
-             standard input is no terminal; nothing was appended; run `belmont apply` at a \
-             terminal to adopt them"
-        );
-    }
-    match ask(&format!(
-        "adopt {count} resources the providers hold without the cluster's id? [y/N]"
-    ))? {
-        'y' => Ok(()),
-        _ => bail!("nothing was appended"),
-    }
-}
-
-/// Returns the answer to the question of `plan`'s pending creates, asked at a terminal.
-fn settle(plan: &[Entry]) -> Result<Settle> {
-    let count = plan
-        .iter()
-        .filter(|entry| matches!(entry.change, provision::Change::Pending { .. }))
-        .count();
-    if count == 0 {
-        return Ok(Settle::Create);
-    }
-    if !terminal() {
-        bail!(
-            "{count} creates have no outcome and standard input is no terminal; nothing was \
-             appended; run `belmont apply` at a terminal to settle them"
-        );
-    }
-    match ask(&format!(
-        "{count} creates have no outcome; [c]reate them again, [f]orget them, or [N]"
-    ))? {
-        'c' => Ok(Settle::Create),
-        'f' => Ok(Settle::Forget),
-        _ => bail!("nothing was appended"),
-    }
 }
 
 /// Builds the image of each host whose instance `plan` creates, stamped with its credential,
