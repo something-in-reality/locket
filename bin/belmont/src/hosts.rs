@@ -3,13 +3,13 @@
 
 use std::io::Write as _;
 
-use anyhow::Result;
+use anyhow::{Context as _, Result};
 use identity::{Host, Id, Name};
 use log::{Offset, Record};
 use nix::System;
 use protocol::{Declaration, Deploy, Deploys, Progress, Statuses};
 
-use crate::cluster::{Cluster, answer, warn_skipped};
+use crate::cluster::{Cluster, warn_skipped};
 use crate::columns::Columns;
 use crate::settings::Settings;
 
@@ -24,10 +24,9 @@ pub(crate) async fn run(settings: &Settings) -> Result<()> {
         .close_after(async {
             let (log, name) = cluster.log();
             let host = format!("the log's host `{name}`");
-            let declarations = log.fold(Declaration::newest);
-            let declarations = answer(&host, declarations).await??;
-            let deploys = answer(&host, log.fold(Deploys::insert)).await??;
-            let statuses = answer(&host, log.fold(Statuses::insert)).await??;
+            let declarations = log.fold(Declaration::newest).await.context(host.clone())?;
+            let deploys = log.fold(Deploys::insert).await.context(host.clone())?;
+            let statuses = log.fold(Statuses::insert).await.context(host.clone())?;
             warn_skipped(&log, &host).await?;
             let declaration = declarations.borrow();
             let (deploys, statuses) = (deploys.borrow(), statuses.borrow());
