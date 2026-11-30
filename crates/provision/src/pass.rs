@@ -266,6 +266,7 @@ impl Accounts {
         });
         join_all(reads).await.into_iter().collect()
     }
+
     /// Deletes the staging a run left in each Google project: every image and bucket that bears
     /// the cluster's label. Returns a note of each deletion, and of each project that could not
     /// be swept.
