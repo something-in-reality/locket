@@ -6,8 +6,8 @@
 # plist unchanged; nix-darwin reloads a daemon whose plist changes, and a switch otherwise reloads
 # the process with SIGHUP. The process reads its credential from /etc/belmont/credential, keeps its
 # state in /var/lib/belmont, opens the host's secrets below `secrets`' directory on a RAM disk, and
-# writes its log to /var/log/belmont.log. exec.nix holds the sessions of the users the process runs
-# exec as, and guests.nix the guests the host runs.
+# logs to macOS's unified log, which rotates it. exec.nix holds the sessions of the users the
+# process runs exec as, and guests.nix the guests the host runs.
 {
   config,
   lib,
@@ -28,7 +28,7 @@ in
     ./guests.nix
   ];
 
-  config = lib.mkIf cfg.enable {
+  config = {
     # On disk, since /run is cleared at boot; exec.nix's activation creates each user's directory.
     services.belmont.sessions = "/var/lib/shpool";
 
@@ -59,7 +59,6 @@ in
       serviceConfig = {
         RunAtLoad = true;
         KeepAlive = true;
-        StandardErrorPath = "/var/log/belmont.log";
         # The blob store keeps a file open per blob it writes; nix-darwin's nix-daemon raises its
         # own soft limit alike.
         SoftResourceLimits.NumberOfFiles = 524288;

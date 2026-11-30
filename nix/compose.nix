@@ -7,19 +7,20 @@
 # through nixpkgs' eval-config.nix, and a Darwin platform a darwin system through nix-darwin's. For
 # both classes its name is the hostname; `nixpkgs` is the package set the system builds from; and
 # its modules are imported from infra, each given `inputs`. belmont's own packages are this
-# flake's. Its `process` table is services.belmont's,
-# what the host's process reads, and each of its managed files, and each of the process's files,
-# a secret, is a link to its store copy or to its opened secret. Every closure holds the host
-# process of the belmont that evaluated it.
+# flake's. Its `process` table is services.belmont's, what the host's process reads. Each managed
+# file, and each of the process's files, a secret, lies in the home of one of the host's users and
+# is hjem's: a link to its store copy or to its opened secret, which hjem's linker places and
+# removes once infra no longer names it. Every closure holds the host process of the belmont that
+# evaluated it.
 #
 # A NixOS host's name is absent for the base system; its state-version is system.stateVersion; its
-# managed files become tmpfiles rules; its emulated systems run under binfmt; the process's users
-# become normal users; and a guest mounts the homes its hypervisor shares.
+# emulated systems run under binfmt; the process's users become normal users; and a guest mounts
+# the shares its hypervisor offers.
 #
 # A darwin host's `nix-darwin` is the nix-darwin that evaluates it, as nix-darwin's flake calls
 # its eval-config.nix; its process's users are accounts of the Mac with their homes below /Users;
-# its managed files are placed by nix-darwin's activation; and its guests run under
-# services.belmont. Its system.stateVersion is infra's.
+# and its guests run under services.belmont. Its system.stateVersion and system.primaryUser, which
+# hjem's launchd agent requires, are infra's.
 #
 # TOML has no null, so the base system's configuration omits its name. Infra is read one file at
 # a time, so the system changes only with the files its configuration names.
@@ -30,6 +31,9 @@ let
   lib = import "${nixpkgs}/lib";
   name = host.name or null;
   class = if (lib.systems.elaborate host.platform).isDarwin then "darwin" else "nixos";
+
+  # The folders a guest mounts from its hypervisor, as the hypervisor's guest daemon offers them.
+  shares = import ./shares.nix lib;
 
   # One file or directory of infra, alone in the store. The name is constant, since a store name
   # refuses the leading period a managed file's name may carry.
@@ -65,46 +69,56 @@ let
   options = {
     nixpkgs.hostPlatform = host.platform;
     nixpkgs.overlays = [ self.overlays.default ];
+    # What lib.nixosSystem and nix-darwin's flake state: the registry and NIX_PATH name the pin.
+    nixpkgs.flake.source = lib.mkDefault nixpkgs.outPath;
     networking.hostName = lib.mkIf (name != null) name;
   };
 
-  # What a managed file's destination links to: its store copy, or for a secret, the secret the
-  # host's process opens at the destination below the link `secrets`.
-  target =
-    secrets: file: if file ? source then "${source file.source}" else "${secrets}${file.destination}";
-
-  # A managed file's tmpfiles rules: a `d` rule for each directory on the way to it, owned as the
-  # file is, and an `L+` rule linking it to its target. One directory stated by two files must
-  # state one mode and owner.
-  rules =
-    secrets: file:
-    lib.listToAttrs (
-      map (
-        directory:
-        lib.nameValuePair directory.path {
-          d = {
-            inherit (directory) mode;
-            user = file.owner;
-            inherit (file) group;
-          };
+  # Each managed file as hjem's, under its owner, one of the host's users: the path below the
+  # owner's home, linked to its store copy or, for a secret, to the secret the host's process opens
+  # at the destination below the link `secrets`. The link names its source as stated, so a secret's
+  # link follows each swap of `secrets`.
+  homes =
+    { config, ... }:
+    let
+      files = host.files ++ host.process.files;
+      owners = lib.subtractLists host.process.users (lib.unique (map (file: file.owner) files));
+      link =
+        file:
+        if file ? source then
+          source file.source
+        else
+          "${config.services.belmont.secrets}${file.destination}";
+      below =
+        home: file:
+        if lib.hasPrefix "${home}/" file.destination then
+          lib.removePrefix "${home}/" file.destination
+        else
+          throw "`${file.destination}` lies outside its owner's home, `${home}`; a module places a file elsewhere, as `environment.etc` does";
+    in
+    {
+      hjem.users = lib.genAttrs host.process.users (
+        user:
+        { config, ... }:
+        {
+          files = lib.listToAttrs (
+            map (
+              file:
+              lib.nameValuePair (below config.directory file) {
+                source = link file;
+                followSymlinks = false;
+              }
+            ) (lib.filter (file: file.owner == user) files)
+          );
         }
-      ) file.directories
-    )
-    // {
-      ${file.destination}."L+".argument = target secrets file;
+      );
+      assertions = [
+        {
+          assertion = owners == [ ];
+          message = "infra manages files of ${lib.concatStringsSep ", " owners}, which the host does not carry";
+        }
+      ];
     };
-
-  # A managed file's activation commands on darwin, where tmpfiles rules have no reader: each
-  # directory on the way to it, owned as the file is, then a link to its target in place of
-  # whatever file the destination held.
-  commands =
-    secrets: file:
-    lib.concatMapStrings (directory: ''
-      install -d -m ${directory.mode} -o ${file.owner} -g ${file.group} ${lib.escapeShellArg directory.path}
-    '') file.directories
-    + ''
-      ln -sfnT ${lib.escapeShellArg (target secrets file)} ${lib.escapeShellArg file.destination}
-    '';
 
   classes = {
     nixos = import "${nixpkgs}/nixos/lib/eval-config.nix" {
@@ -115,38 +129,35 @@ let
         ./nixos/filesystem.nix
         ./nixos/image.nix
         ./nixos/belmont.nix
+        self.inputs.hjem.nixosModules.default
         options
-        (
-          { config, ... }:
-          {
-            # A guest mounts each home its hypervisor shares at the home's path on the hypervisor.
-            fileSystems = lib.listToAttrs (
-              map (
-                user:
-                lib.nameValuePair "/Users/${user}" {
-                  device = user;
-                  fsType = "virtiofs";
-                }
-              ) (host.hypervisor.users or [ ])
-            );
+        homes
+        {
+          # A guest mounts each share of its hypervisor at the share's path on the hypervisor. A
+          # share the hypervisor does not offer leaves its path empty and the boot unaffected.
+          fileSystems = lib.listToAttrs (
+            map (
+              share:
+              lib.nameValuePair share.path {
+                device = share.tag;
+                fsType = "virtiofs";
+                options = [ "nofail" ];
+              }
+            ) (lib.optionals (host ? hypervisor) (shares host.hypervisor.users host.shares))
+          );
 
-            # The kernel takes the name from systemd-sysctl, which a switch restarts when its
-            # configuration changes, so a host converged from the base system runs under its name.
-            boot.kernel.sysctl."kernel.hostname" = lib.mkIf (name != null) name;
-            system.stateVersion = host.state-version;
-            users.users = lib.genAttrs host.process.users (_: {
-              isNormalUser = true;
-            });
-            systemd.tmpfiles.settings.belmont = lib.mkMerge (
-              map (rules config.services.belmont.secrets) (host.files ++ host.process.files)
-            );
-            boot.binfmt.emulatedSystems = host.emulated-systems;
-            services.belmont = {
-              enable = true;
-              inherit (host) process;
-            };
-          }
-        )
+          # The kernel takes the name from systemd-sysctl, which a switch restarts when its
+          # configuration changes, so a host converged from the base system runs under its name.
+          boot.kernel.sysctl."kernel.hostname" = lib.mkIf (name != null) name;
+          system.stateVersion = host.state-version;
+          users.users = lib.genAttrs host.process.users (_: {
+            isNormalUser = true;
+          });
+          boot.binfmt.emulatedSystems = host.emulated-systems;
+          services.belmont = {
+            inherit (host) process;
+          };
+        }
       ]
       ++ map module host.modules;
     };
@@ -160,27 +171,21 @@ let
         specialArgs = { inherit inputs; };
         modules = [
           ./darwin/belmont.nix
+          self.inputs.hjem.darwinModules.default
           options
-          (
-            { config, ... }:
-            {
-              # What nix-darwin's flake states of a system it evaluates from pinned sources.
-              nixpkgs.source = nixpkgs;
-              nixpkgs.flake.source = lib.mkDefault nixpkgs.outPath;
-              system.checks.verifyNixPath = lib.mkDefault false;
-              system.darwinRevision = lib.mkIf (nix-darwin ? rev) nix-darwin.rev;
-              users.users = lib.genAttrs host.process.users (user: {
-                home = "/Users/${user}";
-              });
-              system.activationScripts.postActivation.text =
-                lib.concatMapStrings (commands config.services.belmont.secrets)
-                  (host.files ++ host.process.files);
-              services.belmont = {
-                enable = true;
-                inherit (host) process guests;
-              };
-            }
-          )
+          homes
+          {
+            # What nix-darwin's flake states of a system it evaluates from pinned sources.
+            nixpkgs.source = nixpkgs;
+            system.checks.verifyNixPath = lib.mkDefault false;
+            system.darwinRevision = lib.mkIf (nix-darwin ? rev) nix-darwin.rev;
+            users.users = lib.genAttrs host.process.users (user: {
+              home = "/Users/${user}";
+            });
+            services.belmont = {
+              inherit (host) process guests;
+            };
+          }
         ]
         ++ map module host.modules;
       };

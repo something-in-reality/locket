@@ -35,6 +35,26 @@
         "type": "github"
       }
     },
+    "hjem": {
+      "inputs": {
+        "nixpkgs": [
+          "nixpkgs"
+        ]
+      },
+      "locked": {
+        "lastModified": 1796006757,
+        "narHash": "sha256-etbb30xGGTeky3uxUzCBcdxU0FF3tBSZW4FRy/c7YvQ=",
+        "owner": "feel-co",
+        "repo": "hjem",
+        "rev": "fa81f6cd4e5b8b99553643c9f018202f6ffe6a2d",
+        "type": "github"
+      },
+      "original": {
+        "owner": "feel-co",
+        "repo": "hjem",
+        "type": "github"
+      }
+    },
     "nix-darwin": {
       "inputs": {
         "nixpkgs": [
@@ -75,6 +95,7 @@
       "inputs": {
         "crane": "crane",
         "flake-parts": "flake-parts",
+        "hjem": "hjem",
         "nix-darwin": "nix-darwin",
         "nixpkgs": "nixpkgs",
         "rust-overlay": "rust-overlay",

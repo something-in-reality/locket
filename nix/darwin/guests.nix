@@ -4,13 +4,17 @@
 # guest's disk exists and starts again whenever vfkit exits. The guest's directory holds `image`,
 # the disk the configuration names, which `belmont build <guest>` writes; activation creates the
 # directory, root's and the group `admin`'s, mode 0770, and the two above it, mode 0711, so an
-# administrator's `belmont build` writes the disk without root; `efi-variables`, the
-# firmware's variables, created anew at each start, since the disk alone decides what boots; and
-# `console.log`, the guest's console. Before vfkit starts, the disk grows to the guest's declared
-# size, and systemd-repart grows the pool into it on the guest's next boot. The machine has every
-# core of the host, the guest's memory, the disk over virtio-blk, Apple's NAT with a MAC derived
-# from the guest's name, and each of the host's users' homes over virtio-fs, under a tag that is
-# the user's name. vfkit stops the guest on SIGTERM, which launchd sends when it unloads the daemon.
+# administrator's `belmont build` writes the disk without root; `efi-variables`, the firmware's variables, created anew at each
+# start, since the disk alone decides what boots; `console.log`, the guest's console, which vfkit
+# truncates at each start; and `vfkit.sock`, vfkit's REST interface. Before vfkit starts, each
+# shared folder missing on the host is created for its user, and the disk grows to the guest's
+# declared size, which systemd-repart grows the pool into on the guest's next boot. The machine
+# has every core of the host, the guest's memory, the disk over virtio-blk, Apple's NAT with a MAC
+# derived from the guest's name, a virtio-rng entropy source, and each of the guest's shares of
+# each of the host's users' homes over virtio-fs, under ../shares.nix's tag. On SIGTERM, which
+# launchd sends when it unloads the daemon, the script asks vfkit for the guest's ACPI power-off
+# and waits for vfkit to exit; vfkit receives no signal, since its own SIGTERM handler forces the
+# machine off after 5 s.
 {
   config,
   lib,
@@ -19,6 +23,7 @@
 }:
 let
   cfg = config.services.belmont;
+  shares = import ../shares.nix lib;
 
   # A locally administered unicast MAC: 02, then the first five bytes of the name's SHA-256.
   mac =
@@ -35,11 +40,17 @@ let
     let
       directory = dirOf guest.image;
       disk = guest.image;
+      socket = "${directory}/vfkit.sock";
+      offered = shares cfg.process.users guest.shares;
     in
     lib.nameValuePair "belmont-guest-${guest.name}" {
       script = ''
+        ${lib.concatMapStrings (share: ''
+          [ -d ${lib.escapeShellArg share.path} ] || /usr/bin/install -d -o ${share.user} -g staff ${lib.escapeShellArg share.path}
+        '') offered}
         ${lib.getExe' pkgs.coreutils "truncate"} --size='>${toString guest.disk}' ${disk}
-        exec ${lib.getExe' pkgs.vfkit "vfkit"} --cpus "$(/usr/sbin/sysctl -n hw.ncpu)" ${
+        rm -f ${socket}
+        ${lib.getExe' pkgs.vfkit "vfkit"} --cpus "$(/usr/sbin/sysctl -n hw.ncpu)" ${
           lib.escapeShellArgs (
             [
               "--memory"
@@ -52,16 +63,29 @@ let
               "virtio-net,nat,mac=${mac guest.name}"
               "--device"
               "virtio-serial,logFilePath=${directory}/console.log"
-            ]
-            ++ lib.concatMap (user: [
               "--device"
-              "virtio-fs,sharedDir=/Users/${user},mountTag=${user}"
-            ]) cfg.process.users
+              "virtio-rng"
+              "--restful-uri"
+              "unix://${socket}"
+            ]
+            ++ lib.concatMap (share: [
+              "--device"
+              "virtio-fs,sharedDir=${share.path},mountTag=${share.tag}"
+            ]) offered
           )
-        }
+        } &
+        vfkit=$!
+        # launchd's SIGTERM asks the guest to power off through vfkit's REST interface; vfkit exits
+        # once the guest has, or launchd kills it at ExitTimeOut.
+        trap '/usr/bin/curl --silent --unix-socket ${socket} --header "Content-Type: application/json" --data "{\"state\":\"Stop\"}" http://localhost/vm/state' TERM
+        while kill -0 "$vfkit" 2> /dev/null; do
+          wait "$vfkit"
+        done
       '';
       serviceConfig = {
         KeepAlive.PathState.${disk} = true;
+        # Longer than systemd's default stop timeout, 90 s, so a guest's units stop in time.
+        ExitTimeOut = 120;
         StandardErrorPath = "/var/log/belmont-guest-${guest.name}.log";
       };
     };
@@ -89,7 +113,7 @@ in
           };
           shares = lib.mkOption {
             type = lib.types.listOf lib.types.str;
-            description = "The folders below each user's home the guest shares.";
+            description = "The folders below each user's home the guest mounts.";
           };
         };
       }
@@ -98,7 +122,7 @@ in
     description = "The guests the host runs as their hypervisor.";
   };
 
-  config = lib.mkIf cfg.enable {
+  config = {
     launchd.daemons = lib.listToAttrs (map daemon cfg.guests);
 
     system.activationScripts.extraActivation.text = lib.concatMapStrings (

@@ -203,9 +203,14 @@ users      = ["dyl"]
   once the guest's disk exists, `/var/lib/belmont/guests/<name>/disk.raw`, a path `build` defines
   and the hypervisor's configuration carries. The machine boots the disk through EFI, whose
   variables are created anew at each start, since the disk alone decides what boots; it has every
-  core, the declared memory, Apple's NAT with a MAC derived from the guest's name, its console in
-  `console.log` beside the disk, and each share over virtio-fs. Before vfkit starts, the disk
-  grows to the declared size, and the guest's next boot grows the pool into it.
+  core, the declared memory, Apple's NAT with a MAC derived from the guest's name, virtio-rng, its
+  console in `console.log` beside the disk, and each share of each of the hypervisor's users'
+  homes over virtio-fs, under a tag derived from its path (`nix/shares.nix`), which the guest
+  mounts `nofail` at the same path, `/Users/<name>/<share>`. Before vfkit starts, a missing shared
+  folder is created for its user and the disk grows to the declared size, and the guest's next
+  boot grows the pool into it. Unloading the daemon asks the guest to power off through vfkit's
+  REST interface, `vfkit.sock` beside the disk, and waits for vfkit to exit, up to launchd's
+  `ExitTimeOut` of 120 s.
 - A guest's disk is its enrolment: `belmont build <guest>`, run on the hypervisor, writes the
   guest's image to a temporary file in the guest's directory and renames it to `disk.raw`, so the
   daemon starts on a whole disk, and refuses when a disk is there. The hypervisor's activation
@@ -251,13 +256,17 @@ users      = ["dyl"]
   equal inputs seal to equal bytes, so an unchanged secret leaves the system unchanged. The
   host's process opens its rekeyed secrets into a new directory held in memory, each owned by its
   user and readable by no one else, and swaps one link to that directory, so a secret stays
-  readable across a switch. Each destination is a link to its opened secret.
-- A managed file that is not a secret is a link to its copy in the nix store.
-- On a darwin host a user's home is `/Users/<name>`, and a managed file that is not a secret is a
-  link to its copy in the nix store, placed when nix-darwin activates the system. Its secrets are
-  rekeyed under its seed as a NixOS host's are, and are part of its process table; its process
-  opens them as agenix and sops-nix do on macOS, into numbered directories on a RAM disk with one
-  link swapped.
+  readable across a switch.
+- A managed file lies in the home of a user the host carries, and is hjem's file of that user:
+  a link to its copy in the nix store, or for a secret, to its opened secret below the link the
+  process swaps. hjem's linker places the links, creates the directories on the way, moves a file
+  it would replace aside, and removes a link infra no longer names: on NixOS through its systemd
+  units at activation, on darwin through its launchd agent, which activation starts for each
+  logged-in user. A file anywhere else is a module's, as `environment.etc` places one.
+- On a darwin host a user's home is `/Users/<name>`. Its secrets are rekeyed under its seed as a
+  NixOS host's are, and are part of its process table; its process opens them as agenix and
+  sops-nix do on macOS, into numbered directories on a RAM disk with one link swapped. hjem
+  requires infra to state `system.primaryUser`.
 - `belmont apply` reads the directory as it stands, leaving out what its ignore files exclude,
   and refuses a declaration that fails to parse, names a host that fails to evaluate, or names
   another host for the log than `cluster.lock` pins. It prints the plan, one line for each
@@ -323,15 +332,14 @@ users      = ["dyl"]
   class's, each evaluated with the cluster's locked inputs as `inputs` in its arguments. The
   name, the platform, the package set and belmont's overlay are the same options in both classes.
 - A darwin host's users are accounts the Mac has, and the composition states each one's home.
-  Its managed files, and its process's secrets, are placed by
-  `system.activationScripts.postActivation`, the hook nix-darwin's activation runs for a
-  configuration's own commands: `install -d` for each directory on the way, `ln` for the link to
-  the store copy or the opened secret. nix-darwin's `system.stateVersion` is infra's to state, in
-  a `darwin` module.
-- `services.belmont`'s options are the same in both classes. On NixOS the process is a systemd
-  unit; on darwin it is the root launchd daemon `org.nixos.belmont`, started at load and again
-  whenever it exits, reading its credential from `/etc/belmont/credential`, keeping its state in
-  `/var/lib/belmont` and its log in `/var/log/belmont.log`.
+  nix-darwin's `system.stateVersion` is infra's to state, in a `darwin` module.
+- Both classes set `nixpkgs.flake.source` to the nixpkgs pin, as `lib.nixosSystem` and
+  nix-darwin's flake do, so the registry and `NIX_PATH` name it.
+- `services.belmont`'s options are the same in both classes, and importing the class's module
+  runs the process. On NixOS the process is a systemd unit; on darwin it is the root launchd
+  daemon `org.nixos.belmont`, started at load and again whenever it exits, reading its credential
+  from `/etc/belmont/credential`, keeping its state in `/var/lib/belmont`, and logging to macOS's
+  unified log, which rotates it.
 - `belmont build <host>` of a darwin host is its enrolment. It builds the system through the
   local nix daemon, links it at `./<host>` as a garbage collector root, writes the host's
   credential to `./<host>.credential` with mode 0600, and prints one root command,

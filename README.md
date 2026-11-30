@@ -157,7 +157,7 @@ the packages it lists.
 programs/<name>/   what a host runs
 settings/<name>/   how a host is configured
 users/<name>/      a user, on each host that imports it
-.../home/          files managed in the home of each user the host carries
+.../home/          files managed in the home of each user the host carries, through hjem
 *.secret           a file sealed by `belmont secret`
 ```
 

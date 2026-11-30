@@ -30,7 +30,7 @@ in
     ./exec.nix
   ];
 
-  config = lib.mkIf cfg.enable {
+  config = {
     # On the tmpfs at /run, where exec.nix's tmpfiles rules create each user's directory on boot.
     services.belmont.sessions = "/run/shpool";
 
