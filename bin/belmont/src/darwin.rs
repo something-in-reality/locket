@@ -283,7 +283,10 @@ mod tests {
 
     /// A secret of `owner` at `path` below its home, holding `plaintext` sealed under `seed`.
     fn secret(seed: &Seed<Host>, owner: &str, path: &str, plaintext: &[u8]) -> File {
-        let associated_data = ["users/dyl/home/token.secret".to_owned(), format!("~/{path}")];
+        let associated_data = [
+            "users/dyl/home/token.secret".to_owned(),
+            format!("~/{path}"),
+        ];
         File {
             owner: owner.parse().expect("a user name"),
             path: path.to_owned().try_into().expect("a path"),
@@ -307,7 +310,9 @@ mod tests {
         ];
         let refusal = secrets(&files, &seed, &dyl(dir.path()), &manifest).expect_err("sam's");
         assert!(
-            refusal.to_string().starts_with("~sam/.config/token is a secret of `sam`"),
+            refusal
+                .to_string()
+                .starts_with("~sam/.config/token is a secret of `sam`"),
             "{refusal}"
         );
         assert!(!dir.path().join(".config").exists());
@@ -322,8 +327,13 @@ mod tests {
         let user = dyl(dir.path());
         let manifest = dir.path().join("state/dev/secrets");
         let path = dir.path().join(".config/token");
-        secrets(&[secret(&seed, "dyl", ".config/token", b"opened")], &seed, &user, &manifest)
-            .expect("the secret");
+        secrets(
+            &[secret(&seed, "dyl", ".config/token", b"opened")],
+            &seed,
+            &user,
+            &manifest,
+        )
+        .expect("the secret");
         assert_eq!(fs_err::read(&path).expect("the secret"), b"opened");
         assert_eq!(
             written(&manifest).expect("the manifest"),
