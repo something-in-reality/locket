@@ -636,6 +636,19 @@ pub struct Record<T> {
   process exits when a task fails, and systemd restarts it, without a limit and without a reboot:
   the check runs once a boot, so the reboot is for a boot that fails. The unit's open-file limit is
   systemd's hard limit, which a blob store installing a closure of thousands of paths needs.
+- `belmont-host` is built for Linux and macOS. The platform is a module selected by `cfg`,
+  `linux` or `darwin`, which gives the modules both platforms share the same items, as `std`'s
+  `sys` does. On macOS the process runs under launchd, which has no state directory, credentials
+  or readiness: the process creates `/var/lib/belmont` readable by root alone, reads its
+  credential from `/etc/belmont/credential` once root owns it and reads it alone, and holds its
+  opened secrets on a RAM disk that `hdiutil` attaches, as agenix and sops-nix do, since macOS's
+  `/run` is on disk. A switch on macOS is `darwin-rebuild switch`'s: `nix-env --set` on the
+  system profile, then the system's `activate`, with no trial; a failed activation sets the
+  profile back, activates the system that was running and fails. It runs as a process of its own
+  process group, which outlives the reload of the host's launchd daemon, holds a lock in the state
+  directory while it runs, and then signals the host process with `launchctl kill SIGHUP`, or
+  starts it with `launchctl kickstart`. On macOS the binary runs the switch alone; `serve` is
+  Linux's.
 - A host stores what it derives. Each path its process writes, or has written for it, is a
   function of the log, of the host's closure or of what the host runs, but for two:
 
@@ -869,7 +882,7 @@ tests/cluster/       the cluster test's infra directory and its hosts' configura
   of nix's or opens its daemon's socket, only `identity` touches a seed and seals, only
   `provision` speaks to a provider's API, and only `belmont-host` speaks to systemd: its
   credentials directory and state directory, `sd_notify`, `systemctl`, `systemd-run` and
-  `journalctl`. `exec` spawns the programs a request runs. Tests of `belmont` and
+  `journalctl`; and to macOS's `launchctl`, `hdiutil`, `newfs_hfs` and `mount`. `exec` spawns the programs a request runs. Tests of `belmont` and
   `belmont-host` still prepare fixtures with `nix-instantiate`, `nix-store`, `nix-env` and
   `nix`, each call expected by name.
 - The flake has one module, which builds the workspace with crane: the packages `belmont` and

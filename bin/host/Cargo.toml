@@ -7,43 +7,45 @@ edition.workspace = true
 [lints]
 workspace = true
 
-# The process runs on Linux alone; elsewhere the binary reports where it runs.
-[target.'cfg(target_os = "linux")'.dependencies]
+# The process runs on Linux and on macOS; elsewhere the binary reports where it runs.
+[target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
 anyhow.workspace = true
+clap.workspace = true
+fs-err.workspace = true
+identity.workspace = true
+nix.workspace = true
+protocol.workspace = true
+# The opened secrets and the journal's cursor, each written whole before it replaces its path.
+tempfile.workspace = true
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "signal", "time", "process", "net"] }
+tracing.workspace = true
+tracing-subscriber.workspace = true
+uzers.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
 # The waits after a failed reconcile.
 backon.workspace = true
-clap.workspace = true
 # The closures a builder adds and a host installs.
 closure.workspace = true
 # exec's service, on the router.
 exec = { workspace = true, features = ["server"] }
-fs-err.workspace = true
 # The journal's entries, in the bursts `journalctl` yields them.
 futures-util.workspace = true
-identity.workspace = true
 iroh.workspace = true
 # The temporary tag that holds a closure the builder adds until the store tags it.
 iroh-blobs.workspace = true
 # A diagnostic's time, from the journal's.
 jiff.workspace = true
 log = { workspace = true, features = ["server"] }
-nix.workspace = true
 object.workspace = true
-protocol.workspace = true
 sd-notify.workspace = true
 # A journal entry's fields.
 serde.workspace = true
 # The journal's entries, as `journalctl --output=json` writes them.
 serde_json.workspace = true
-# The opened secrets and the journal's cursor, each written whole before it replaces its path.
-tempfile.workspace = true
-tokio = { workspace = true, features = ["macros", "rt-multi-thread", "signal", "time", "process", "net"] }
 # `journalctl`'s output as lines of a bounded length.
 tokio-util = { workspace = true, features = ["codec"] }
-tracing.workspace = true
 tracing-journald.workspace = true
-tracing-subscriber.workspace = true
-uzers.workspace = true
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 # `test-utils`: the derivations and systems of the tests.
