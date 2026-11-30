@@ -1,11 +1,11 @@
 //! [`Cluster`]: the cluster as `belmont` reaches it: its declaration, and this process's endpoint,
-//! bound under a fresh key that the cluster's key signs, which each host admits.
+//! bound under a fresh key that the cluster's key signs, which each host admits ([`bind`]).
 
 use std::fmt::Display;
 use std::future::Future;
 
 use anyhow::{Context as _, Result};
-use identity::{EndpointId, Name, Root, Seed};
+use identity::{EndpointId, Host, Id, Name, RelayUrl, Root, Seed};
 use iroh::Endpoint;
 use log::{Log, Offset, Record, Undecoded};
 use protocol::admission::Client;
@@ -34,12 +34,12 @@ impl Cluster {
     /// presents the signature of the cluster's key `root` derives to each host before connecting
     /// to it, and admits the hosts the declaration names.
     pub(crate) async fn new(declaration: lock::Declaration, root: &Seed<Root>) -> Result<Cluster> {
-        let cluster = root.child(declaration.name());
-        let hosts = declaration.topology().hosts().values().copied();
-        let builder = Endpoint::builder(Relay::from(declaration.relay().cloned()));
-        let client = Client::bind(builder, &cluster, hosts.map(EndpointId::from))
-            .await
-            .context("binding this process's endpoint")?;
+        let client = bind(
+            &root.child(declaration.name()),
+            declaration.relay(),
+            declaration.topology().hosts().values().copied(),
+        )
+        .await?;
         Ok(Cluster {
             declaration,
             client,
@@ -67,6 +67,19 @@ impl Cluster {
         let id = topology.hosts()[&name];
         (Log::new(self.endpoint().clone(), id), name)
     }
+}
+
+/// Binds this process's endpoint under a fresh key on `relay`, or n0's, presenting the signature
+/// of `cluster`'s key to each host before connecting to it, and admitting `hosts`.
+pub(crate) async fn bind(
+    cluster: &Seed<identity::Cluster>,
+    relay: Option<&RelayUrl>,
+    hosts: impl IntoIterator<Item = Id<Host>>,
+) -> Result<Client> {
+    let builder = Endpoint::builder(Relay::from(relay.cloned()));
+    Client::bind(builder, cluster, hosts.into_iter().map(EndpointId::from))
+        .await
+        .context("binding this process's endpoint")
 }
 
 /// The newest record of the `declaration` topic that this belmont skips, with why, while no

@@ -64,9 +64,10 @@ question or `--dry-run` has changed nothing:
 - **The guest's disk.** It builds dev's image and writes it to
   `/var/lib/belmont/guests/dev/disk.raw`. When nix on the Mac has no Linux builder, `apply` runs
   nixpkgs' `darwin.linux-builder` from the cluster's nixpkgs for the build, 6 GiB and 6 cores,
-  as you, with its disk and key in `~/Library/Caches/belmont/linux-builder`, and stops it when
-  the images are built. A failed bring-up keeps that directory, so the next `apply` starts the
-  builder with the store it had; a bring-up that ends with every guest answering deletes it.
+  as you, with its disk in `~/Library/Caches/belmont/linux-builder` and a key the root seed
+  derives, and stops it when the images are built. A failed bring-up keeps that directory, so
+  the next `apply` starts the builder with the store it had; a bring-up that ends with every
+  guest answering deletes it.
 - **The cluster.** It waits until dev answers, reads the log again, then publishes and reports as
   every later `apply` does.
 

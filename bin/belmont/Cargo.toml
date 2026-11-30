@@ -12,25 +12,23 @@ anyhow.workspace = true
 # The image a new machine boots, and the systems `apply` evaluates.
 build.workspace = true
 clap.workspace = true
-# The closure of each host's derivation, which `apply` adds to its store and a record names, and
-# the closures a builder adds and a host installs.
+# The closure of each host's derivation, which `apply` adds to its store and a record names.
 closure.workspace = true
-# ssh to a host over iroh, and the daemon's sshd.
+# `belmont daemon` and `belmont switch`: each NixOS host's process.
+daemon.workspace = true
+# ssh to a host over iroh.
 exec.workspace = true
 fs-err.workspace = true
 futures-util.workspace = true
-# The seed of the Linux builder's key.
-getrandom.workspace = true
 identity.workspace = true
 iroh.workspace = true
-# The temporary tag that holds each closure `apply` or a builder adds until a store tags it.
+# The temporary tag that holds each closure `apply` adds until a store tags it.
 iroh-blobs.workspace = true
 lock.workspace = true
-# The log, and its service on the log's host.
-log = { workspace = true, features = ["server"] }
+# The log's client.
+log.workspace = true
 nix.workspace = true
-# The store `apply` serves each host's derivation closure from, in memory, and a host's blob
-# store.
+# The store `apply` serves each host's derivation closure from, in memory.
 object.workspace = true
 protocol.workspace = true
 # The provider changes `apply` makes, and the `provision` topic `read` prints.
@@ -42,29 +40,14 @@ rustix = { workspace = true, features = ["process", "system"] }
 shlex.workspace = true
 # The Linux builder's key, in OpenSSH's format.
 ssh-key = { version = "0.7.0-rc.12", default-features = false, features = ["alloc", "ed25519"] }
-# The out-link that roots an image or a darwin system while `build` and `apply` use it; a darwin
-# host's secrets, and the daemon's opened secrets, trial and journal cursor, each written whole
-# before it replaces its path.
+# The out-link that roots an image or a darwin system while `build` and `apply` use it, and a
+# darwin host's secrets, each written whole before it replaces its path.
 tempfile.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "io-std", "io-util", "signal", "time", "process", "net"] }
 tracing.workspace = true
 tracing-subscriber.workspace = true
 uzers.workspace = true
 zeroize.workspace = true
-
-# The daemon, which runs on Linux alone.
-[target.'cfg(target_os = "linux")'.dependencies]
-# The daemon's waits after a failed reconcile.
-backon.workspace = true
-jiff.workspace = true
-# The daemon's trial format.
-serde.workspace = true
-sd-notify.workspace = true
-# The journal's entries, as `journalctl --output=json` writes them.
-serde_json.workspace = true
-# `journalctl`'s output as lines of a bounded length.
-tokio-util = { workspace = true, features = ["codec"] }
-tracing-journald.workspace = true
 
 [dev-dependencies]
 # `test-utils`: the derivations and systems of the tests.

@@ -1,13 +1,13 @@
 //! [`Configuration`]: everything nix and a NixOS host's process read of one host, of either class,
 //! rendered as TOML. Evaluation passes it on standard input, `lib.compose` reads it with
-//! `builtins.fromTOML`, and a NixOS host's module writes its `process` table into the closure as
-//! the process's `--config`.
+//! `builtins.fromTOML` as the value of the option tree `belmont`, and a NixOS host's module writes
+//! its `process` table into the closure as the process's `--config`.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use identity::{Name, UserName};
-use lock::{Class, Declaration, Host};
+use lock::{Declaration, Host};
 use nix::Platform;
 use protocol::process::{Content, File, Process};
 use serde::Serialize;
@@ -26,16 +26,14 @@ pub fn disk(name: &Name) -> PathBuf {
     Path::new(GUESTS).join(name.as_str()).join("disk.raw")
 }
 
-/// What `lib.compose` reads of one host: its name and platform, which decides its class, the
-/// release a NixOS host's state follows, its modules, its users, the platforms it emulates, the
-/// files it links to their store copies, the guests it runs, the hypervisor it runs on and the
-/// folders it shares from it, and on a NixOS host [`Process`], what the host's process reads. A
-/// darwin host has no process, and its secrets are none of its system's: `belmont apply` on the
-/// Mac writes them. The cluster's inputs reach `lib.compose` from the cluster's flake.
+/// What `lib.compose` reads of one host, the option tree `belmont`: its name, its platform, the
+/// name of the directories of managed files, `home/`, which a module's store copy leaves out, its modules, its users, the files
+/// it links to their store copies, and its class with what that class alone reads. The cluster's
+/// inputs reach `lib.compose` from the cluster's flake.
 ///
 /// The configuration holds what this host is and nothing of the rest of the cluster but its
-/// guests and its hypervisor's users. The base system's configuration names no host, which TOML
-/// omits, and holds no role.
+/// guests and the hypervisor it runs on. The base system's configuration names no host, which
+/// TOML omits, and holds no role.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub(crate) struct Configuration {
@@ -44,29 +42,39 @@ pub(crate) struct Configuration {
     name: Option<Name>,
     /// The platform the system builds for.
     platform: Platform,
-    /// The NixOS release a NixOS host's state follows.
-    state_version: String,
+    /// The name of the directories that hold managed files rather than module source, `home/`.
+    files_directory: &'static str,
     /// The infra modules the host's imports hold.
     modules: Vec<String>,
-    /// The users the host carries, each a normal user with a home.
+    /// The users the host carries.
     users: Vec<UserName>,
-    /// The platforms the host builds for under emulation.
-    emulated_systems: BTreeSet<Platform>,
-    /// The folders below each of its hypervisor's users' homes a guest shares; absent on a host
-    /// with a machine of its own.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    shares: Option<Vec<String>>,
     /// The managed files that link to their store copies.
     files: Vec<File>,
-    /// The guests the host runs as their hypervisor.
-    guests: Vec<Guest>,
-    /// The hypervisor the host runs on as its guest; absent on a host with a machine of its own.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    hypervisor: Option<Hypervisor>,
-    /// What a NixOS host's process reads: its users, the managed files that hold a secret, and
-    /// its roles; absent on a darwin host.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    process: Option<Process>,
+    /// The host's class, `class` in TOML, and what the class alone reads.
+    #[serde(flatten)]
+    class: Class,
+}
+
+/// A host's class, as the module system names it, with the options of that class alone.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(
+    tag = "class",
+    rename_all = "kebab-case",
+    rename_all_fields = "kebab-case"
+)]
+enum Class {
+    /// A NixOS host: the release its state follows, the platforms it builds for under emulation,
+    /// the hypervisor it runs on when it is a guest, and [`Process`], what its process reads.
+    Nixos {
+        state_version: String,
+        emulated_systems: BTreeSet<Platform>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        hypervisor: Option<Hypervisor>,
+        process: Process,
+    },
+    /// A darwin host: the guests it runs. Its secrets are none of its system's: `belmont apply`
+    /// on the Mac writes them.
+    Darwin { guests: Vec<Guest> },
 }
 
 /// A guest as its hypervisor's configuration holds it: its name, its memory and the size of its
@@ -78,77 +86,87 @@ struct Guest {
     memory: u64,
     disk: u64,
     image: PathBuf,
+    shares: Vec<String>,
+}
+
+/// A guest's hypervisor as the guest's configuration holds it: the hypervisor's users, and the
+/// folders of their homes the guest mounts at their paths on the hypervisor.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+struct Hypervisor {
     users: Vec<UserName>,
     shares: Vec<String>,
 }
 
-/// A guest's hypervisor as the guest's configuration holds it: the users whose homes' folders it
-/// shares, which the guest mounts at their paths on the hypervisor.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-struct Hypervisor {
-    users: Vec<UserName>,
-}
-
 impl Configuration {
-    /// Returns the configuration of `host`, a host of `declaration`: the base system's
-    /// configuration on the host's platform, with the host's name, what its imports compose, its
-    /// guests or its hypervisor, and on a NixOS host its process, which opens its secrets.
+    /// Returns the configuration of `host`, a host of `declaration`: what its imports compose,
+    /// and of its class, on a NixOS host its process, which opens its secrets, and the hypervisor
+    /// it runs on, and on a darwin host its guests.
     pub(crate) fn host(declaration: &Declaration, host: &Host) -> Self {
         let (secrets, files): (Vec<File>, Vec<File>) = host
             .files()
             .iter()
             .cloned()
             .partition(|file| matches!(file.content, Content::Secret(_)));
-        let process = (host.class() == Class::Nixos).then(|| Process {
-            users: host.users().to_vec(),
-            files: secrets,
-            roles: declaration.topology().roles().held(host.name()).collect(),
-        });
         let shares = |guest: &lock::Guest| guest.shares().map(str::to_owned).collect();
+        let class = match host.class() {
+            lock::Class::Nixos => Class::Nixos {
+                state_version: declaration.state_version().to_owned(),
+                emulated_systems: builder::emulated_systems(declaration, host),
+                hypervisor: declaration.hypervisor(host).zip(host.guest()).map(
+                    |(hypervisor, guest)| Hypervisor {
+                        users: hypervisor.users().to_vec(),
+                        shares: shares(guest),
+                    },
+                ),
+                process: Process {
+                    users: host.users().to_vec(),
+                    files: secrets,
+                    roles: declaration.topology().roles().held(host.name()).collect(),
+                },
+            },
+            lock::Class::Darwin => Class::Darwin {
+                guests: declaration
+                    .guests(host)
+                    .filter_map(|guest| {
+                        let declared = guest.guest()?;
+                        Some(Guest {
+                            name: guest.name().clone(),
+                            memory: declared.memory(),
+                            disk: declared.disk(),
+                            image: disk(guest.name()),
+                            shares: shares(declared),
+                        })
+                    })
+                    .collect(),
+            },
+        };
         Configuration {
             name: Some(host.name().clone()),
+            platform: host.platform(),
+            files_directory: lock::HOME,
             modules: host.modules().to_vec(),
             users: host.users().to_vec(),
-            emulated_systems: builder::emulated_systems(declaration, host),
-            shares: host.guest().map(shares),
             files,
-            guests: declaration
-                .guests(host)
-                .filter_map(|guest| {
-                    let declared = guest.guest()?;
-                    Some(Guest {
-                        name: guest.name().clone(),
-                        memory: declared.memory(),
-                        disk: declared.disk(),
-                        image: disk(guest.name()),
-                        users: host.users().to_vec(),
-                        shares: shares(declared),
-                    })
-                })
-                .collect(),
-            hypervisor: declaration.hypervisor(host).map(|hypervisor| Hypervisor {
-                users: hypervisor.users().to_vec(),
-            }),
-            process,
-            ..Configuration::base(declaration, host.platform())
+            class,
         }
     }
 
-    /// Returns the base system's configuration: no host, on `platform`, from `declaration`'s
-    /// release.
+    /// Returns the base system's configuration: no host, on `platform`, a Linux platform, from
+    /// `declaration`'s release.
     pub(crate) fn base(declaration: &Declaration, platform: Platform) -> Self {
         Configuration {
             name: None,
             platform,
-            state_version: declaration.state_version().to_owned(),
+            files_directory: lock::HOME,
             modules: Vec::new(),
             users: Vec::new(),
-            emulated_systems: BTreeSet::new(),
-            shares: None,
             files: Vec::new(),
-            guests: Vec::new(),
-            hypervisor: None,
-            process: Some(Process::default()),
+            class: Class::Nixos {
+                state_version: declaration.state_version().to_owned(),
+                emulated_systems: BTreeSet::new(),
+                hypervisor: None,
+                process: Process::default(),
+            },
         }
     }
 }

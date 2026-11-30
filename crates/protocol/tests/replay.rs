@@ -217,6 +217,14 @@ struct Folds {
     statuses: Statuses,
 }
 
+impl Folds {
+    /// Returns the view the decisions read, with the newest declaration.
+    fn view(&self) -> protocol::Folds<'_> {
+        let declaration = self.declaration.as_ref().expect("a declaration");
+        protocol::Folds::new(declaration, &self.deploys, &self.statuses)
+    }
+}
+
 impl Replay {
     fn read() -> Replay {
         toml::from_str(RECORDED).expect("the recorded log")
@@ -272,12 +280,11 @@ fn twice<T: Clone, S: Default>(
 
 /// Holds converge's decisions over `folds` to `switch` and `missing`.
 fn converge(folds: &Folds, switch: &[Switch], missing: &[Missing]) {
-    let declaration = folds.declaration.as_ref().expect("a declaration");
+    let folds = folds.view();
     for case in switch {
         let running = nix::test_utils::system(case.running.clone());
         let switched = folds
-            .deploys
-            .switch(declaration, &folds.statuses, case.host, &running)
+            .target(case.host, &running)
             .map(|(system, closure)| (system.store_path().clone(), closure));
         let expected = case.system.clone().zip(case.closure);
         assert_eq!(switched, expected, "{case:?}");
@@ -287,8 +294,7 @@ fn converge(folds: &Folds, switch: &[Switch], missing: &[Missing]) {
             nix::test_utils::system(case.system.clone()),
             result(case.error.as_ref(), || ()),
         );
-        let statuses = &folds.statuses;
-        let missing = statuses.missing(case.host, &status, declaration, &folds.deploys);
+        let missing = folds.missing(case.host, &status);
         assert_eq!(missing, case.missing, "{case:?}");
     }
 }
@@ -322,10 +328,9 @@ fn builder_replays_to_the_known_answer() {
     assert!(!replay.unbuilt.is_empty());
     for case in &replay.unbuilt {
         let folds = replay.folds(case.at);
-        let declaration = folds.declaration.as_ref().expect("a declaration");
         let unbuilt: Vec<Id<Host>> = folds
-            .deploys
-            .unbuilt(declaration, case.builder)
+            .view()
+            .unbuilt(case.builder)
             .into_iter()
             .map(|(host, _)| host)
             .collect();
@@ -352,9 +357,9 @@ fn named_systems_replay_to_the_known_answer() {
 fn tags_replay_to_the_known_answer() {
     let replay = Replay::read();
     let folds = replay.folds(replay.decisions.at);
-    let declaration = folds.declaration.as_ref().expect("a declaration");
+    let folds = folds.view();
     for case in &replay.decisions.tags {
-        let tags = folds.deploys.tags(declaration, case.host);
+        let tags = folds.tags(case.host);
         assert_eq!(tags, case.closures, "{case:?}");
     }
 }
@@ -366,33 +371,24 @@ fn tags_replay_to_the_known_answer() {
 fn hosts_replay_to_the_known_answer() {
     let replay = Replay::read();
     let folds = replay.folds(replay.decisions.at);
-    let declaration = folds.declaration.as_ref().expect("a declaration");
+    let folds = folds.view();
     let offset = |record: Option<&Record<_>>| record.map(|record| u64::from(record.offset));
-    let hosts: Vec<_> = declaration
+    let hosts: Vec<_> = folds
+        .declaration()
         .payload
         .topology()
         .hosts()
         .iter()
         .map(|(name, &host)| {
-            let deployed = folds.deploys.get(declaration, host);
-            let target = declaration.payload.build(host).map(protocol::Build::system);
-            let failure = deployed
-                .zip(target.as_ref())
-                .and_then(|(deploy, system)| folds.statuses.failure(host, system, deploy.offset));
-            let progress = target.as_ref().map(|system| {
-                let progress = folds
-                    .statuses
-                    .progress(host, system, declaration.offset, deployed);
-                match progress {
-                    Progress::Failed(failure) => failure.to_string(),
-                    progress => progress.to_string(),
-                }
+            let progress = folds.progress(host).map(|progress| match progress {
+                Progress::Failed(failure) => failure.to_string(),
+                progress => progress.to_string(),
             });
             (
                 name.clone(),
-                deployed.map(|deploy| u64::from(deploy.offset)),
-                offset(folds.statuses.running(host)),
-                offset(failure),
+                folds.deploy(host).map(|deploy| u64::from(deploy.offset)),
+                offset(folds.running(host)),
+                offset(folds.failure(host)),
                 progress.unwrap_or_default(),
             )
         })
@@ -474,16 +470,13 @@ fn outcome_replays_to_the_known_answer() {
     assert!(!replay.outcome.is_empty());
     for case in &replay.outcome {
         let folds = replay.folds(case.at);
-        let declaration = folds.declaration.as_ref().expect("a declaration");
+        let folds = folds.view();
         let progress: Vec<Progress> = case
             .hosts
             .iter()
             .map(|name| {
-                let host = declaration.payload.topology().hosts()[name];
-                let system = declaration.payload.build(host).expect("a build").system();
-                let deploy = folds.deploys.get(declaration, host);
-                let statuses = &folds.statuses;
-                statuses.progress(host, &system, declaration.offset, deploy)
+                let host = folds.declaration().payload.topology().hosts()[name];
+                folds.progress(host).expect("a build")
             })
             .collect();
         let outcome: Outcome = progress.iter().collect();

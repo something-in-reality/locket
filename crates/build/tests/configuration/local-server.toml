@@ -1,21 +1,20 @@
 name = "local-server"
 platform = "x86_64-linux"
-state-version = "26.11"
+files-directory = "home"
 modules = ["hosts/default/time.nix", "hosts/nixos/firewall.nix", "hosts/nixos/openssh.nix", "hosts/nixos/tuning.nix", "users/dyl/default.nix"]
 users = ["dyl"]
+class = "nixos"
+state-version = "26.11"
 emulated-systems = []
-guests = []
 
 [[files]]
-destination = "/home/dyl/.ssh/config"
 owner = "dyl"
-group = "users"
+path = ".ssh/config"
 source = "hosts/default/ssh/home/.ssh/config"
 
 [[files]]
-destination = "/home/dyl/.config/git/config"
 owner = "dyl"
-group = "users"
+path = ".config/git/config"
 source = "users/dyl/home/.config/git/config"
 
 [process]
@@ -23,9 +22,8 @@ users = ["dyl"]
 roles = ["object", "builder"]
 
 [[process.files]]
-destination = "/home/dyl/.config/git/credentials"
 owner = "dyl"
-group = "users"
+path = ".config/git/credentials"
 
 [process.files.secret]
 sealed = "AC8J1IpmRFfmdXMHu6VpP0x7rr9Eoq81sX7qdhLQTRyEgSxFF2oZdfx3QsqRvnyP5Q=="

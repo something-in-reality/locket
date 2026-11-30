@@ -7,7 +7,7 @@ use std::io;
 use std::path::Path;
 use std::str::FromStr;
 
-use identity::{Cluster, Host, Id, RelayUrl};
+use identity::{Cluster, Host, Id, RelayUrl, Seed};
 use serde::{Deserialize, Serialize};
 
 use crate::error::{Error, Result};
@@ -26,9 +26,11 @@ const HEADER: &str = "# Written by `belmont`: the identity cluster.toml is pinne
 /// each imaged host's credential holds them.
 ///
 /// `FromStr` and `Display` read and write the TOML document; [`Lock::read`] reads a cluster
-/// directory's. [`Declaration::open`](crate::Declaration::open) writes one.
+/// directory's. [`Declaration::open`](crate::Declaration::open) writes one. A verb that reaches a
+/// host by its name reads the lock alone: the host's id derives from the cluster's seed, which
+/// [`Lock::verify`] holds to the lock, and its endpoint binds on [`Lock::relay`].
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Lock {
+pub struct Lock {
     pub(crate) cluster: Id<Cluster>,
     pub(crate) log: Id<Host>,
     pub(crate) relay: Option<RelayUrl>,
@@ -65,7 +67,7 @@ impl Lock {
     /// # Errors
     ///
     /// [`Error::Io`] when the file fails to read, and whatever [`Lock::from_str`] refuses.
-    pub(crate) fn read(dir: impl AsRef<Path>) -> Result<Option<Self>> {
+    pub fn read(dir: impl AsRef<Path>) -> Result<Option<Self>> {
         let path = dir.as_ref().join(LOCK);
         let text = match fs_err::read_to_string(&path) {
             Ok(text) => text,
@@ -79,6 +81,30 @@ impl Lock {
                 error
             }
         })
+    }
+
+    /// Holds the lock to `cluster`, the seed of the cluster it pins.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Root`] when `cluster` derives another id than the lock pins: the root seed is
+    /// other than the one the lock was written under.
+    pub fn verify(&self, cluster: &Seed<Cluster>) -> Result<()> {
+        let derived = cluster.id();
+        if derived == self.cluster {
+            Ok(())
+        } else {
+            Err(Error::Root {
+                locked: self.cluster,
+                derived,
+            })
+        }
+    }
+
+    /// Returns the relay the cluster's endpoints use, or `None` for n0's.
+    #[must_use]
+    pub fn relay(&self) -> Option<&RelayUrl> {
+        self.relay.as_ref()
     }
 }
 

@@ -177,8 +177,7 @@ users      = ["dyl"]
   modules, users, home files and the service that runs each of its guests, and activates it on
   the Mac; it has no id, credential, role or process and is in no topology. `lock::Declaration`
   holds each host as one `lock::Host`, whose `lock::Class` is the one place the classes differ:
-  how the system is composed and activated, where a user's home is, and the group that owns a
-  managed file.
+  how the system is composed and activated.
 - A host imports, in this order: `hosts/default`, the files of `hosts/<class>`,
   `hosts/<class>/<name>`, each bundle its `modules` lists, a directory of `modules/`, and each
   user its `users` lists, a directory of `users/`. The directories of `hosts/` apply by position,
@@ -257,23 +256,25 @@ users      = ["dyl"]
   local nix of the Mac that activates it.
 - Secrets are sealed at rest. `belmont secret` seals plaintext under the root seed with its source
   path as associated data. As `belmont` opens the declaration, it opens each secret a host reads
-  and rekeys it: seals it again under that host's seed, with its source and destination as
-  associated data. A NixOS host's rekeyed secret is part of its system and is kept nowhere else;
-  equal inputs seal to equal bytes, so an unchanged secret leaves the system unchanged. The
-  host's process opens its rekeyed secrets into a new directory held in memory, each owned by its
-  user and readable by no one else, and swaps one link to that directory, so a secret stays
-  readable across a switch.
-- A managed file lies in the home of a user the host carries, and is hjem's file of that user:
+  and rekeys it: seals it again under that host's seed, with its source and its path below the
+  home, `~/<path>`, as associated data. A NixOS host's rekeyed secret is part of its system and
+  is kept nowhere else; equal inputs seal to equal bytes, so an unchanged secret leaves the
+  system unchanged. The host's process opens its rekeyed secrets into a new directory held in
+  memory, each at `<owner>/<path>`, owned by its user and that user's group as the system's
+  account data states them and readable by no one else, and swaps one link to that directory, so
+  a secret stays readable across a switch.
+- A managed file is its owner, a user the host carries, and its path below the owner's home, and
+  is hjem's file of that user, which hjem places below the home the system states for the user:
   a link to its copy in the nix store, or for a NixOS host's secret, to its opened secret below
   the link the process swaps. hjem's linker places the links, creates the directories on the way, moves a file
   it would replace aside, and removes a link infra no longer names: on NixOS through its systemd
   units at activation, on darwin through its launchd agent, which activation starts for each
   logged-in user. A file anywhere else is a module's, as `environment.etc` places one.
-- On a darwin host a user's home is `/Users/<name>`, and hjem requires infra to state
-  `system.primaryUser`. Its secrets are rekeyed under its seed as a NixOS host's are and are none
-  of its system's: `belmont apply` on the Mac, which holds the root seed and runs as the user who
-  owns them, opens each and writes it to its destination with mode 0600, the directories on the
-  way 0700. A secret of another user is refused, and nothing is written.
+- On a darwin host a user's home is `/Users/<name>` (`nix/shares.nix`), and hjem requires infra to
+  state `system.primaryUser`. Its secrets are rekeyed under its seed as a NixOS host's are and are
+  none of its system's: `belmont apply` on the Mac, which holds the root seed and runs as the user
+  who owns them, opens each and writes it below that user's home with mode 0600, the directories
+  on the way 0700. A secret of another user is refused, and nothing is written.
 - `belmont apply` reads the directory as it stands, leaving out what its ignore files exclude,
   and refuses a declaration that fails to parse, names a host that fails to evaluate, or names
   another host for the log than `cluster.lock` pins. It prints the plan, one line for each
@@ -327,8 +328,8 @@ users      = ["dyl"]
   - `Image::stamp` copies the image with the host's credential in its ESP.
   - A `System` comes from its derivation alone: `Derivation::build` returns the one it built,
     `System::from(&Derivation<System>)` the one a record's derivation names, and
-    `System::from_link` the one a link names, as `/run/current-system` names the system the
-    machine runs. `Output::from_derivation` takes the derivation nix built, and
+    `System::from_link` the one a link names, as `System::CURRENT`, `/run/current-system`, names
+    the system the machine runs. `Output::from_derivation` takes the derivation nix built, and
     `Derivation::new` is `nix`'s own; a test makes either through `nix::test_utils`, behind the
     `test-utils` feature. serde reads both from a record, so the chain holds in a process and
     each record is trusted as its author wrote it.
@@ -343,26 +344,32 @@ users      = ["dyl"]
   store with `builtins.getFlake` and applies its `belmont`'s `lib.compose` to its locked inputs. It reads infra one module at a time, each module's store copy less the `home/` trees below it, whose files have store copies of their own, so a change outside what a host
   imports leaves the host's store path unchanged. Evaluation is pure and refuses
   import-from-derivation.
-- The host's platform decides its class, and each class has its evaluator: nixpkgs'
-  `nixos/lib/eval-config.nix` for a Linux platform, and nix-darwin's `eval-config.nix` for a
-  Darwin platform, given what nix-darwin's own flake states of a system evaluated from pinned
+- The host's platform decides its class, which the configuration states, and each class has its
+  evaluator: nixpkgs' `nixos/lib/eval-config.nix` for `nixos`, and nix-darwin's `eval-config.nix`
+  for `darwin`, given what nix-darwin's own flake states of a system evaluated from pinned
   sources. A fragment of infra is `{ inputs?; nixos?; darwin?; }`: a module for each class and
   its `inputs`; a host imports its class's, evaluated with the cluster's locked inputs as
-  `inputs` in its arguments, and any other key is refused. What both classes share is one `let`
-  binding given to both. The name, the platform, the package set, belmont's overlay, the users
-  and the `belmont` package every host carries are the same options in both classes.
+  `inputs` in its arguments, and any other key is refused. The name, the platform, the package
+  set, belmont's overlay and the `belmont` package every host carries are the same options in
+  both classes (`nix/configuration.nix`).
 - A darwin host's users are accounts the Mac has, and the composition states each one's home.
   nix-darwin's `system.stateVersion` is infra's to state, in a `darwin` module. A darwin system
   carries the belmont that evaluated it, which applies the next one.
 - Both classes set `nixpkgs.flake.source` to the locked nixpkgs, as `lib.nixosSystem` and
   nix-darwin's flake do, so the registry and `NIX_PATH` name it.
 - `services.belmont` is the NixOS host's process, and importing its module runs it as a systemd
-  unit. A darwin system runs its guests under `services.belmont.guests` and no process.
+  unit. A darwin system runs the guests `belmont.guests` lists and no process.
 - Rust resolves one configuration per host of either class, `build::Configuration`, and passes
-  it as TOML on standard input, which `lib.compose` reads with `builtins.fromTOML`: the host's
-  name, platform and state version, its modules, users and emulated systems, the managed files
-  that link to the store, its guests, a guest's shares and its hypervisor's users, and a NixOS
-  host's `process` table. Nix derives nothing. A path both Rust and nix use is defined in one and passed to the
+  it as TOML on standard input, which `lib.compose` reads with `builtins.fromTOML` as the value of
+  the option tree `belmont`: the host's name, class and platform, the name of the `home/` trees,
+  its modules, its users and the managed files that link to the store
+  (`nix/configuration.nix`); of a NixOS host its state version, emulated systems, the hypervisor
+  it runs on as a guest with that host's users and the folders it shares, and its `process` table
+  (`nix/nixos/configuration.nix`); of a darwin host its guests (`nix/darwin/configuration.nix`).
+  The module system checks each value against its option. Rust decides what the declaration
+  states: the class, the imports, the files and their owners. Nix decides what a system holds:
+  each user's home and group (`users.users`), the darwin homes, and the share tags and MAC
+  addresses derived from names. A path both Rust and nix use is defined in one and passed to the
   other: a guest's disk is `build::disk`, which the hypervisor's configuration carries. The base
   system is the composition of a configuration without a host.
 - The `process` table is `protocol::process::Process`, what the host's process acts on: the
@@ -396,7 +403,9 @@ users      = ["dyl"]
   holds the store, and every store operation goes through it. The `nix` command runs evaluation
   and locks the cluster's flake, in `belmont` alone. A host speaks only to its daemon, and its switch sets the
   system profile through `nix::Profile::set`, which runs `nix-env`, as `nixos-rebuild` does: of
-  nix's programs a host needs `nix-env` and no other.
+  nix's programs a host needs `nix-env` and no other. A Mac's switch runs the same command,
+  `Profile::set_command`, under `sudo`. The system's profile and links are `nix`'s:
+  `Profile::SYSTEM`, `System::CURRENT` and `System::BOOTED`.
 
 ## A darwin host on its Mac
 
@@ -433,7 +442,8 @@ users      = ["dyl"]
   `extra-platforms` and the machines of `builders`), the images build on a Linux builder
   (`linux_builder`): nixpkgs' `darwin.linux-builder` of the cluster's nixpkgs, 6 GiB and 6 cores,
   run under QEMU as the user, its disk, key and runner in `~/Library/Caches/belmont/linux-builder`.
-  The guest admits a fresh ed25519 key through the profile's `keys` share, a store path; nix
+  The guest admits the ed25519 key the root seed derives (`Seed::ssh_builder_key`), written to
+  that directory at each start, through the profile's `keys` share, a store path; nix
   trusts the profile's fixed host key, stated in the machines entry. The builds go over a
   daemon connection whose `builders` setting names that entry (`Daemon::set_options`, the
   worker protocol's `SetOptions`, which a trusted user's `--builders` sends), so nix's
@@ -595,10 +605,12 @@ pub struct Record<T> {
   log's host the writers of each topic. A host that has read no `Declaration` admits no host,
   and its log takes a `Declaration` and nothing else. A host's closure decides only which roles
   the host runs.
-- `protocol` owns the records, the topology, admission and the decisions over their folds: the
-  system each host should run, the closures a store tags, what a builder has yet to build, what
-  `belmont apply` plans and whom it then waits for and hears, and each host's progress toward
-  its system and the outcome of them all, which `belmont` and `belmont apply` report.
+- `protocol` owns the records, the topology, admission and the decisions over their folds,
+  each that reads more than one fold a method of `protocol::Folds`, the view of the `deploy`
+  and `status` folds with the newest `Declaration`: the system each host should run, the
+  closures a store tags, what a builder has yet to build, what `belmont apply` plans and whom
+  it then waits for and hears, and each host's progress toward its system and the outcome of
+  them all, which `belmont` and `belmont apply` report.
   A host's `Deploy` from the newest declaration is the one that counts, so a builder that
   finishes an older one late changes nothing.
 - A cluster moves across a change of format by Kubernetes' version skew rule. A belmont reads
@@ -734,12 +746,14 @@ pub struct Record<T> {
   process exits when a task fails, and systemd restarts it, without a limit and without a reboot:
   the check runs once a boot, so the reboot is for a boot that fails. The unit's open-file limit is
   systemd's hard limit, which a blob store installing a closure of thousands of paths needs.
-- The daemon is the module `daemon` of the `belmont` binary, built on Linux alone, and names
-  neither `lock` nor `build`. `serve`, converge, the trial, the builder, the blob store's tags and
-  the secrets are one code path, and the module holds what binds it to systemd: the credential
-  and state directory systemd hands the unit, the journal as its subscriber and its diagnostics,
-  `sd_notify`, NixOS's links, and the switch's transient unit. The switch is the hidden
-  subcommand `belmont switch`.
+- The daemon is the crate `daemon`, built on Linux alone, whose `Command` the `belmont` binary
+  dispatches to; it depends on neither `lock`, `build` nor `provision`. Its modules are `serve`,
+  which binds the endpoint and spawns the tasks; `systemd`, what binds the process to systemd:
+  the credential and state directory systemd hands the unit, the journal as its subscriber and
+  its diagnostics, `sd_notify`, NixOS's links, and the switch's transient unit; `tasks`:
+  converge, the builder and the blob store's tags, each a reconcile that one driver runs on the
+  folds of the `declaration`, `deploy` and `status` topics, with its backoff; and what they
+  share: the installer, the trial and the secrets. The switch is the hidden subcommand `belmont switch`.
 - A host stores what it derives. Each path its process writes, or has written for it, is a
   function of the log, of the host's closure or of what the host runs, but for two:
 
@@ -983,13 +997,15 @@ pub struct Record<T> {
   the infra directory and the root seed by absolute path; `known_hosts`, each host's host key
   under its name, the only key ssh accepts for it; and `keys/<host>`, the user key each host
   authorizes. It then replaces itself with `ssh -F` of that configuration. `belmont proxy`
-  joins its standard streams to a stream of a connection to the host, which the cluster's key
-  admits as it admits any verb.
+  reads the root seed and `cluster.lock` alone (`lock::Lock`): it derives the host's id from the
+  cluster's name and the host's, binds on the relay the lock pins, and joins its standard streams
+  to a stream of a connection to the host, which the cluster's key admits as it admits any verb.
 - Keys derive from the seed, so none is generated, stored or copied by hand. A host's seed
   derives its SSH host key and the SSH user key its sshd authorizes, each under a BLAKE3 context
   of its own: the host derives both from its own seed, and a client from the root seed, so a
-  host is recognised by the key its name implies. Every `belmont` holding the root seed reaches
-  every host as root: the blast radius of the root seed, and of nothing below it.
+  host is recognised by the key its name implies. The root seed derives the key nix builds with
+  on a Mac's Linux builder. Every `belmont` holding the root seed reaches every host as root:
+  the blast radius of the root seed, and of nothing below it.
 - A session is sshd's: the user's login shell from the passwd database, a pseudo-terminal, and
   PAM's `sshd` service, whose logind session gives it `XDG_RUNTIME_DIR` and the user's manager.
   sshd's privilege separation user is `sshd`, which the NixOS module declares.
@@ -1061,26 +1077,29 @@ crates/closure/      a nix closure in the blob store, added from and installed i
 crates/lock/         the declaration, the tree walk, cluster.lock, secrets and provider tokens; no process
 crates/build/        the cluster's flake, Cluster, the builder choice, the host's configuration, evaluation, images and disks
 crates/exec/         OpenSSH over iroh: the keys a host's seed derives, sshd per stream, ssh's configuration and proxy
-bin/belmont/         belmont, the one program: the verbs, `apply`: its plan, its answers (`apply/answers`) and publish, `darwin`: `Mac`, the Mac a verb runs on as its darwin host, `bootstrap` and `linux_builder`: what `apply` brings up on a Mac, and `daemon`: each NixOS host's process
-nix/                 the workspace's flake module, lib.compose, the NixOS module, the darwin guests, the cluster test
+crates/daemon/       each NixOS host's process, `belmont daemon`, and its switch; Linux alone
+bin/belmont/         belmont, the one program: the verbs, `apply`: its plan, its answers (`apply/answers`) and publish, `darwin`: `Mac`, the Mac a verb runs on as its darwin host, `bootstrap` and `linux_builder`: what `apply` brings up on a Mac, and the dispatch to `daemon`
+nix/                 the workspace's flake module, lib.compose, options.belmont, the NixOS modules, the darwin guests, the cluster test
 tests/cluster/       the cluster test's infra directory and its hosts' configurations
 ```
 
 - Dependencies point one way: `identity`, then `nix`, then `log` and `object`, then `protocol`
-  and `provision`, then `closure` and `lock`, then `build`, then `belmont`. `object` depends on
+  and `provision`, then `closure` and `lock`, then `build` and `daemon`, then `belmont`. `object` depends on
   no crate of the workspace, and `exec` on `identity` alone. `object` knows no nix and `nix`
   knows no iroh: `closure` is where the two meet, above `protocol`, whose records name a closure by a hash of its own,
-  and outside `build`, which the daemon leaves out. Only the binary depends on `closure`, and
-  only `closure` and the binary on `object`, so removing the blob store changes no record.
-  `provision` depends on `identity` and `log` alone. `exec` depends on neither `lock` nor
-  `build`, and the binary's `daemon` module names neither.
+  and outside `build`, which the daemon leaves out. Only `daemon` and the binary depend on
+  `closure`, and only `closure`, `daemon` and the binary on `object`, so removing the blob store
+  changes no record. `provision` depends on `identity` and `log` alone. Neither `exec` nor
+  `daemon` depends on `lock`, `build` or `provision`.
 - An external tool has one owner. In what a host or `belmont` runs, only `nix` spawns a program
   of nix's or opens its daemon's socket, only `identity` touches a seed and seals, only
   `provision` speaks to a provider's API, and only the daemon speaks to systemd: its
   credentials directory and state directory, `sd_notify`, `systemctl`, `systemd-run` and
-  `journalctl`. On a Mac, only `belmont`'s `darwin` runs `sudo`, for the system profile and the
-  system's `activate`, and only its `linux_builder` runs the Linux builder's `run-nixos-vm`. `exec` spawns OpenSSH's `sshd` and `ssh`. Tests of `belmont` still prepare fixtures with
-  `nix-instantiate`, `nix-store`, `nix-env` and `nix`, each call expected by name.
+  `journalctl`. On a Mac, only `belmont`'s `darwin` runs `sudo`, for the system profile, with
+  the command `nix` builds, and the system's `activate`, and only its `linux_builder` runs the
+  Linux builder's `run-nixos-vm`. `exec` spawns OpenSSH's `sshd` and `ssh`. Tests of `belmont`
+  still prepare fixtures with `nix-instantiate`, `nix-store`, `nix-env` and `nix`, each call
+  expected by name.
 - The flake has one module, which builds the workspace with crane: the package `belmont`, which
   every host installs, the checks, the dev shell and the formatter. No crate holds nix.
 
@@ -1120,8 +1139,8 @@ tests/cluster/       the cluster test's infra directory and its hosts' configura
 - **Boundaries.** Two checks of `nix flake check` hold the code map. `cargo deny check bans`
   reads `deny.toml`, which names for each crate of the workspace the crates that depend on it,
   and fails on any other edge: dependencies point one way, `object` depends on no crate of the
-  workspace, and `exec` on `identity` alone. The same check holds the binary's `daemon` module
-  to naming neither `lock` nor `build`, so a running host reads no declaration. clippy's
+  workspace, `exec` on `identity` alone, and `daemon` on neither `lock`, `build` nor
+  `provision`, so a running host reads no declaration. clippy's
   `disallowed-methods`, in `clippy.toml`, refuses `Command::new` wherever no expectation
   stands: each allowed call carries `#[expect(clippy::disallowed_methods)]` with its reason on
   its own statement, and `clippy.toml` names the owners. An external tool has one owner. clippy
@@ -1190,8 +1209,8 @@ tests/cluster/       the cluster test's infra directory and its hosts' configura
      is defined outside `protocol`, and `protocol`'s
      `topic_the_declaration_states_is_written_through_a_hosts_log`.
   2. *Dependencies point one way*: `deny.toml`'s order, which `cargo deny check bans` holds.
-  3. *A running host reads no declaration*: the deny check, which holds the binary's `daemon`
-     module to naming neither `lock` nor `build`.
+  3. *A running host reads no declaration*: the deny check, which holds the crate `daemon` to
+     depending on neither `lock`, `build` nor `provision`.
   4. *An external tool has one owner*: the spawn lint, `disallowed-methods` in `clippy.toml`,
      and the clippy check's test that each crate's `clippy.toml` restates the root's rules.
   5. *One way to do each thing*: no check counts routes. The export gate and the compile-fail
@@ -1219,7 +1238,8 @@ tests/cluster/       the cluster test's infra directory and its hosts' configura
   12. *Failures are records*: the tests "Checks" names above, and the cluster test's end
       assertion, `quiet`, which holds `b` to name its log away and answering again.
   13. *A part can be deleted*: `deny.toml` holds it for `object`, which depends on no crate of
-      the workspace, and `exec`, which depends on `identity` alone and only the binary on it.
+      the workspace, and `exec`, which depends on `identity` alone and only `daemon` and the
+      binary on it.
       Nothing holds it for the builder, whose `Deploy` record and decisions are in `protocol` and whose result converge reads.
   14. *The system fits on one page*: the code map above, read on change.
 

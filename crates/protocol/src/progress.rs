@@ -3,7 +3,7 @@
 //! [`Declaration::plan`] is how each host's system changes, a [`Change`], from the newest
 //! `Declaration` to the one `apply` appends; [`Statuses::awaits`] the hosts it then waits for,
 //! and [`Declaration::heard`] the hosts whose diagnostics it hears. [`Progress`] is how far one
-//! host has come toward the system a `Declaration` names for it, which [`Statuses::progress`]
+//! host has come toward the system a `Declaration` names for it, which [`Folds::progress`]
 //! reads from the folds of the `deploy` and `status` topics: `apply` reports each change of it,
 //! and `belmont` shows it for each host. An [`Outcome`] is how the hosts `apply` waits for stand
 //! together.
@@ -11,12 +11,10 @@
 use std::fmt;
 
 use identity::{Host, Id, Name};
-use log::{Offset, Record};
 use nix::System;
 
 use crate::declaration::{Build, Declaration};
-use crate::deploy::Deploy;
-use crate::fold::Statuses;
+use crate::fold::{Folds, Statuses};
 
 /// How a host's system changes from the newest `Declaration` the log holds to the one
 /// `belmont apply` appends.
@@ -122,37 +120,35 @@ impl Statuses {
             Change::Changes | Change::New => true,
         }
     }
+}
 
-    /// Returns how far `host` has come toward `system`, which the `Declaration` at `declaration`
-    /// names for it: running it, as its newest successful `Status` reports; failed to switch to
-    /// it, as a `Status` newer than the declaration reports; or built or failed to build, as
-    /// `deploy`, its `Deploy` for the declaration ([`Deploys::get`](crate::Deploys::get)),
-    /// reports.
+impl Folds<'_> {
+    /// Returns how far `host` has come toward the system the newest `Declaration` names for it,
+    /// or none when it names none: running it, as its newest successful `Status` reports; failed
+    /// to switch to it, as a `Status` newer than the declaration reports; or built or failed to
+    /// build, as its `Deploy` ([`Folds::deploy`]) reports.
     #[must_use]
-    pub fn progress(
-        &self,
-        host: Id<Host>,
-        system: &System,
-        declaration: Offset,
-        deploy: Option<&Record<Deploy>>,
-    ) -> Progress {
+    pub fn progress(&self, host: Id<Host>) -> Option<Progress> {
+        let declaration = self.declaration;
+        let system = declaration.payload.build(host)?.system();
         if self
             .running(host)
-            .is_some_and(|status| status.payload.system == *system)
+            .is_some_and(|status| status.payload.system == system)
         {
-            return Progress::Running;
+            return Some(Progress::Running);
         }
-        let switched = self
-            .get(host)
-            .filter(|status| status.offset > declaration && status.payload.system == *system);
+        let switched = self.statuses.get(host).filter(|status| {
+            status.offset > declaration.offset && status.payload.system == system
+        });
         if let Some(Err(error)) = switched.map(|status| &status.payload.result) {
-            return Progress::Failed(Failure::Switch(error.clone()));
+            return Some(Progress::Failed(Failure::Switch(error.clone())));
         }
-        match deploy.map(|deploy| deploy.payload.result.as_ref().err()) {
+        let deploy = self.deploy(host);
+        Some(match deploy.map(|deploy| deploy.payload.result.as_ref().err()) {
             Some(None) => Progress::Built,
             Some(Some(error)) => Progress::Failed(Failure::Build(error.clone())),
             None => Progress::Pending,
-        }
+        })
     }
 }
 

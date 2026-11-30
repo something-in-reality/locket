@@ -91,7 +91,7 @@ pub(crate) async fn guests(
             linux_builder::CORES,
             linux_builder::DIRECTORY
         );
-        Some(LinuxBuilder::start(composition, mac.platform(), daemon).await?)
+        Some(LinuxBuilder::start(composition, root, mac.platform(), daemon).await?)
     };
     let written = images(composition, root, absent, builder.as_ref(), daemon).await;
     if let Some(builder) = builder {

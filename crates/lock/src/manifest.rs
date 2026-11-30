@@ -10,7 +10,7 @@ use protocol::{Role, Roles};
 use serde::Deserialize;
 
 use crate::error::{Error, Result};
-use crate::host::{Class, Declared};
+use crate::host::{Class, Declared, Machine};
 use crate::tree::{self, Imports};
 
 /// The file a cluster's declaration is written in.
@@ -74,11 +74,9 @@ impl Document {
     /// Panics when the declaration holds no such host, which [`Document::validate`] holds for
     /// every role and every hypervisor.
     pub(crate) fn platform(&self, name: &Name) -> Platform {
-        let host = &self.hosts[name];
-        match (&host.system, &host.guest) {
-            (Some(system), _) => *system,
-            (None, Some(guest)) => self.platform(&guest.hypervisor).linux(),
-            (None, None) => unreachable!("a host states `system` or is a guest"),
+        match &self.hosts[name].machine {
+            Machine::Own { system, .. } => *system,
+            Machine::Guest(guest) => self.platform(&guest.hypervisor).linux(),
         }
     }
 
@@ -101,24 +99,17 @@ impl Document {
             )));
         }
         for (host, declared) in &self.hosts {
-            let Some(guest) = &declared.guest else {
+            let Some(guest) = declared.machine.guest() else {
                 continue;
             };
             let hypervisor = &guest.hypervisor;
-            let darwin = self
-                .hosts
-                .get(hypervisor)
-                .and_then(|declared| declared.system)
-                .is_some_and(Platform::is_darwin);
+            let darwin = self.hosts.get(hypervisor).is_some_and(|declared| {
+                matches!(declared.machine, Machine::Own { system, .. } if system.is_darwin())
+            });
             if !darwin {
                 return Err(Error::declared(format!(
                     "host `{host}`: expected its hypervisor to be a darwin host the cluster \
                      declares, found `{hypervisor}`"
-                )));
-            }
-            if declared.instance.is_some() {
-                return Err(Error::declared(format!(
-                    "host `{host}`: expected one machine, an instance or a hypervisor, found both"
                 )));
             }
         }
@@ -143,7 +134,7 @@ impl Document {
             )));
         }
         for (host, declared) in &self.hosts {
-            if declared.instance.is_none() {
+            if declared.machine.instance().is_none() {
                 continue;
             }
             if Class::from(self.platform(host)) == Class::Darwin {
@@ -387,7 +378,7 @@ mod tests {
         .expect("a guest of the darwin host");
         assert_eq!(document.platform(&name("dev")), Platform::Aarch64Linux);
         let declared = &document.hosts[&name("dev")];
-        let declared = declared.guest.as_ref().expect("a guest");
+        let declared = declared.machine.guest().expect("a guest");
         assert_eq!(declared.hypervisor, name("laptop"));
         assert_eq!(declared.memory.as_u64(), 12 << 30);
         assert_eq!(declared.disk.as_u64(), 64 << 30);

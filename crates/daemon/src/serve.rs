@@ -2,14 +2,12 @@
 
 use std::convert::Infallible;
 use std::path::Path;
-use std::time::Duration;
 
 use anyhow::{Context as _, Result, bail};
 use iroh::Endpoint;
 use iroh::protocol::Router;
 use log::server::Server;
 use log::{Log, Payload, Record};
-use nix::Daemon;
 use object::Store;
 use protocol::admission::{self, Admission};
 use protocol::process::Process;
@@ -19,40 +17,10 @@ use tokio::sync::watch;
 use tokio::task::JoinSet;
 use tracing::info;
 
-use crate::daemon::install::Installer;
-use crate::daemon::{blobs, builder, converge, secrets};
-
-/// The longest the nix daemon takes to accept a connection or answer a query.
-pub(crate) const DAEMON: Duration = Duration::from_mins(1);
-
-/// Connects to the nix daemon that holds the host's store.
-///
-/// # Errors
-///
-/// The connection failing, and outlasting [`DAEMON`].
-pub(crate) async fn daemon() -> Result<Daemon> {
-    let connected = tokio::time::timeout(DAEMON, Daemon::connect())
-        .await
-        .with_context(|| format!("connecting to the nix daemon outlasted {DAEMON:?}"))?;
-    Ok(connected?)
-}
-
-/// Returns once `fold` holds a record this process appended, which `holds` recognises, so the
-/// task's next decision reads it.
-///
-/// # Errors
-///
-/// The fold outlasting the log's bound, [`log::ANSWER`], and the fold ending.
-pub(crate) async fn folded<S>(
-    fold: &mut watch::Receiver<S>,
-    holds: impl FnMut(&S) -> bool,
-) -> Result<()> {
-    tokio::time::timeout(log::ANSWER, fold.wait_for(holds))
-        .await
-        .context("a fold holding the record this process appended")?
-        .context("a fold ended")?;
-    Ok(())
-}
+use crate::install::Installer;
+use crate::secrets;
+use crate::systemd::{self, Paths};
+use crate::tasks::{Folds, blobs, builder, converge};
 
 /// Runs the host until its service manager stops the process or a task fails or panics, then
 /// shuts the router down, which closes the blob store.
@@ -72,8 +40,8 @@ pub(crate) async fn serve(config: &Path, secrets: &Path) -> Result<()> {
             config.display()
         )
     })?;
-    let credential = super::credential()?;
-    let state = super::state()?;
+    let credential = systemd::credential()?;
+    let state = systemd::state()?;
     let host = credential.seed().id();
     let admission = Admission::new(credential.cluster());
 
@@ -119,40 +87,36 @@ pub(crate) async fn serve(config: &Path, secrets: &Path) -> Result<()> {
     let tasks = async {
         secrets::open(&process.files, credential.seed(), secrets)?;
         let hangups = signal(SignalKind::hangup()).context("handling SIGHUP")?;
-        super::ready()?;
+        systemd::ready()?;
 
         let declarations = fold(&log, Declaration::newest).await?;
         admission.set_declarations(declarations.clone());
         let deploys = fold(&log, Deploys::insert).await?;
         let statuses = fold(&log, Statuses::insert).await?;
+        let folds = Folds::new(declarations.clone(), deploys, statuses);
         let installer = Installer::new(endpoint.clone(), store.clone());
 
         let mut tasks: JoinSet<Result<Infallible>> = JoinSet::new();
-        let forwarded = super::diagnostics(&mut tasks, &log, &state, &declarations);
+        let forwarded = systemd::diagnostics(&mut tasks, &log, &state, &declarations);
         if let Some(server) = server {
             tasks.spawn(async move {
                 server.closed().await;
                 bail!("the log's store stopped writing after a failed commit")
             });
         }
-        let paths = super::Paths::default();
+        let paths = Paths::default();
         let converge =
             converge::Converge::new(host, &log, installer.clone(), state.clone(), paths)?;
-        tasks.spawn(converge.run(
-            declarations.clone(),
-            deploys.clone(),
-            statuses.clone(),
-            hangups,
-        ));
+        tasks.spawn(converge.run(folds.clone(), hangups));
         if let Some(store) = &store {
             let tags = blobs::Tags::new(store.clone(), host);
-            tasks.spawn(tags.run(declarations.clone(), deploys.clone()));
+            tasks.spawn(tags.run(folds.clone()));
         }
         if let Some(store) = &store
             && process.roles.contains(&Role::Builder)
         {
             let builder = builder::Builder::new(host, &state, store.clone(), &log, forwarded)?;
-            tasks.spawn(builder.run(installer.clone(), declarations.clone(), deploys.clone()));
+            tasks.spawn(builder.run(installer.clone(), folds));
         }
         match tasks.join_next().await.context("the process's tasks")? {
             Ok(ended) => ended,
@@ -192,6 +156,7 @@ where
 mod tests {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Duration;
 
     use identity::{EndpointId, Format, SecretKey};
     use iroh::RelayMode;

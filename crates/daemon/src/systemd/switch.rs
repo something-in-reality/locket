@@ -35,8 +35,8 @@ use nix::{Profile, StorePath, System};
 use tokio::process::Command;
 use tracing::{info, warn};
 
-use super::{CURRENT_SYSTEM, SWITCH_UNIT, SYSTEM_PROFILE, UNIT};
-use crate::daemon::trial::{self, POLL, Phase, Trial};
+use super::{SWITCH_UNIT, UNIT};
+use crate::trial::{self, POLL, Phase, Trial};
 
 /// The longest `systemd-run` takes to start the switch, and `systemctl` to answer whether it
 /// runs.
@@ -53,14 +53,14 @@ const RESTART: Duration = Duration::from_secs(90);
 
 /// The switch to one system.
 #[derive(Debug, clap::Args)]
-pub(crate) struct Switch {
+pub struct Switch {
     /// The toplevel of the system to switch to.
     system: StorePath,
     /// The system profile.
-    #[arg(long, default_value = SYSTEM_PROFILE)]
+    #[arg(long, default_value = Profile::SYSTEM)]
     profile: PathBuf,
     /// The link to the system the host runs.
-    #[arg(long, default_value = CURRENT_SYSTEM)]
+    #[arg(long, default_value = System::CURRENT)]
     current: PathBuf,
     /// The longest the system takes to reach the log once its process has started, in seconds.
     #[arg(long, default_value_t = 90)]
@@ -78,9 +78,7 @@ impl Switch {
     /// going unconfirmed, the commit failing, the last reload failing, and `$STATE_DIRECTORY`
     /// missing.
     pub(crate) async fn run(self) -> Result<()> {
-        let state = std::env::var_os("STATE_DIRECTORY")
-            .map(PathBuf::from)
-            .context("expected $STATE_DIRECTORY, the host process's, found none")?;
+        let state = super::state()?;
         let running = fs_err::read_link(&self.current)?;
         let system = &self.system;
         let trial = trial::unconfirmed(&state, &self.system)

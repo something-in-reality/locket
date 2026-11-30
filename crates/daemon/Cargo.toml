@@ -1,0 +1,55 @@
+[package]
+name = "daemon"
+version.workspace = true
+license.workspace = true
+edition.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+anyhow.workspace = true
+# `belmont daemon` and `belmont switch`, which the binary's command line flattens.
+clap.workspace = true
+
+# The daemon, which runs on Linux alone.
+[target.'cfg(target_os = "linux")'.dependencies]
+# The daemon's waits after a failed reconcile.
+backon.workspace = true
+# The closures a builder adds and a host installs.
+closure.workspace = true
+# The host's sshd, per stream.
+exec.workspace = true
+fs-err.workspace = true
+futures-util.workspace = true
+identity.workspace = true
+iroh.workspace = true
+# The temporary tag that holds each closure a builder adds until a store tags it.
+iroh-blobs.workspace = true
+jiff.workspace = true
+# The log, and its service on the log's host.
+log = { workspace = true, features = ["server"] }
+nix.workspace = true
+# A host's blob store.
+object.workspace = true
+protocol.workspace = true
+sd-notify.workspace = true
+# The trial's format.
+serde.workspace = true
+# The journal's entries, as `journalctl --output=json` writes them.
+serde_json.workspace = true
+# The opened secrets, the trial and the journal's cursor, each written whole before it replaces
+# its path.
+tempfile.workspace = true
+tokio = { workspace = true, features = ["io-util"] }
+# `journalctl`'s output as lines of a bounded length.
+tokio-util = { workspace = true, features = ["codec"] }
+tracing.workspace = true
+tracing-journald.workspace = true
+tracing-subscriber.workspace = true
+# The owner and group a secret's file is given, by name.
+uzers.workspace = true
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+# `test-utils`: the derivations and systems of the tests.
+nix = { workspace = true, features = ["test-utils"] }
