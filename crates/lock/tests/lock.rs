@@ -992,10 +992,10 @@ fn providers_are_read_from_the_clusters_directory() {
     assert_eq!(
         names,
         [
+            "cloudflare/012.dev/dns_record/012.dev/A/cloud.012.dev",
             "google/dev/address/us-west1/belmont-dev-cloud",
             "google/dev/instance/belmont-dev-cloud",
             "google/dev/firewall/belmont-dev-cloud",
-            "cloudflare/012.dev/dns_record/012.dev/A/cloud.012.dev",
         ]
     );
 
