@@ -401,7 +401,7 @@ impl Manifest {
             .document
             .hosts
             .iter()
-            .filter_map(|(name, host)| Some((name.clone(), host.instance.clone()?)))
+            .filter_map(|(name, host)| Some((name.clone(), host.machine.instance()?.clone())))
             .collect();
         Ok(provision::Declaration::new(
             &self.name, id, accounts, instances,
@@ -429,7 +429,7 @@ impl Manifest {
                 modules,
                 users: declared.users.clone(),
                 files,
-                guest: declared.guest.clone(),
+                guest: declared.machine.guest().cloned(),
             };
             Ok((name.clone(), host))
         });

@@ -549,7 +549,8 @@ fn differences(declared: &Declared, listed: &Listed) -> Vec<Difference> {
         .fields
         .iter()
         .filter(|(field, value)| {
-            !matches!(value, Value::Known(value) if listed.fields.get(*field) == Some(value))
+            !matches!(value, Value::Known(value)
+                if listed.kind.agrees(field, listed.fields.get(*field), value))
         })
         .map(|(field, value)| Difference {
             field: field.clone(),

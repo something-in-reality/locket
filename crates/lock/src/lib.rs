@@ -42,4 +42,4 @@ pub use host::{Class, Guest, Host};
 pub use manifest::{CLUSTERS, MANIFEST};
 pub use resolution::{LOCK, Lock};
 pub use secret::Secret;
-pub use tree::directory;
+pub use tree::{HOME, directory};

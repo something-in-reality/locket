@@ -82,9 +82,8 @@ fn accounts_with(
         declaration.mark.clone(),
         google::Route::loopback(&uri, &uri, control),
     );
-    let zones = BTreeMap::from([("012.dev".to_owned(), cloudflare::Zone::default())]);
     let cloudflare = cloudflare::Client::at(
-        &cloudflare::Account { zones },
+        "012.dev",
         SecretString::from(CLOUDFLARE_TOKEN),
         declaration.mark.clone(),
         &format!("{uri}/cloudflare/"),
@@ -100,6 +99,7 @@ fn accounts_with(
                 Ok(Box::new(cloudflare) as Box<dyn DynProvider>),
             ),
         ]),
+        scope: declaration.scope(),
     };
     (accounts, stub)
 }
@@ -301,14 +301,13 @@ async fn pass(
 /// its content, which the address assigns.
 fn declared(kind: &Kind) -> Kind {
     match kind {
-        Kind::Cloudflare(cloudflare::Kind::DnsRecord {
-            zone, r#type, name, ..
-        }) => Kind::Cloudflare(cloudflare::Kind::DnsRecord {
-            zone: zone.clone(),
-            r#type: r#type.clone(),
-            name: name.clone(),
-            content: None,
-        }),
+        Kind::Cloudflare(cloudflare::Kind::DnsRecord { r#type, name, .. }) => {
+            Kind::Cloudflare(cloudflare::Kind::DnsRecord {
+                r#type: r#type.clone(),
+                name: name.clone(),
+                content: None,
+            })
+        }
         kind => kind.clone(),
     }
 }
@@ -357,7 +356,6 @@ fn owned() -> (Provisions, Held) {
     ];
     let cloudflare = vec![listed(
         Kind::Cloudflare(cloudflare::Kind::DnsRecord {
-            zone: "012.dev".into(),
             r#type: "A".into(),
             name: "cloud.012.dev".into(),
             content: Some("203.0.113.7".into()),
@@ -508,8 +506,8 @@ async fn a_new_host_is_created_in_order_with_a_record_around_each_call() {
             "google/012/instance/belmont-012-cloud create 12",
             "google/012/firewall/belmont-012-cloud create",
             "google/012/firewall/belmont-012-cloud create 13",
-            "cloudflare/012.dev/dns_record/012.dev/A/cloud.012.dev create",
-            "cloudflare/012.dev/dns_record/012.dev/A/cloud.012.dev create 14",
+            "cloudflare/012.dev/dns_record/A/cloud.012.dev create",
+            "cloudflare/012.dev/dns_record/A/cloud.012.dev create 14",
         ]
     );
     let owned: Vec<State> = recorded
@@ -538,7 +536,7 @@ async fn a_new_host_is_created_in_order_with_a_record_around_each_call() {
              30, machine-type: e2-micro, status: RUNNING, zone: us-west1-b",
             "google/012/firewall/belmont-012-cloud created ingress: all; the host's firewall \
              decides",
-            "cloudflare/012.dev/dns_record/012.dev/A/cloud.012.dev created content: 203.0.113.7",
+            "cloudflare/012.dev/dns_record/A/cloud.012.dev created content: 203.0.113.7",
         ]
     );
     recorded.names_no_token();
@@ -652,8 +650,8 @@ async fn an_adopted_host_is_marked_where_each_kind_holds_the_clusters_id() {
             "google/012/instance/belmont-012-cloud import 12",
             "google/012/firewall/belmont-012-cloud import",
             "google/012/firewall/belmont-012-cloud import 13",
-            "cloudflare/012.dev/dns_record/012.dev/A/cloud.012.dev import",
-            "cloudflare/012.dev/dns_record/012.dev/A/cloud.012.dev import 14",
+            "cloudflare/012.dev/dns_record/A/cloud.012.dev import",
+            "cloudflare/012.dev/dns_record/A/cloud.012.dev import 14",
         ]
     );
 }
@@ -782,8 +780,8 @@ async fn a_removal_deletes_the_address_last_or_orphans_everything() {
         [
             "google/012/instance/belmont-012-cloud delete",
             "google/012/instance/belmont-012-cloud delete 12",
-            "cloudflare/012.dev/dns_record/012.dev/A/cloud.012.dev delete",
-            "cloudflare/012.dev/dns_record/012.dev/A/cloud.012.dev delete 14",
+            "cloudflare/012.dev/dns_record/A/cloud.012.dev delete",
+            "cloudflare/012.dev/dns_record/A/cloud.012.dev delete 14",
             "google/012/firewall/belmont-012-cloud delete",
             "google/012/firewall/belmont-012-cloud delete 13",
             "google/012/address/us-west1/belmont-012-cloud delete",
@@ -1010,7 +1008,7 @@ async fn a_read_lists_each_kind_and_deletes_leftover_staging() {
         unmanaged,
         [
             "google/012/firewall/default-allow-ssh",
-            "cloudflare/012.dev/dns_record/012.dev/A/www.012.dev 198.51.100.1",
+            "cloudflare/012.dev/dns_record/A/www.012.dev 198.51.100.1",
         ]
     );
     assert!(
@@ -1204,7 +1202,7 @@ async fn a_record_the_listing_lacks_is_recorded_gone_before_its_address() {
     let lines = recorded.lines();
     let record = lines
         .iter()
-        .position(|line| line == "cloudflare/012.dev/dns_record/012.dev/A/cloud.012.dev delete 14")
+        .position(|line| line == "cloudflare/012.dev/dns_record/A/cloud.012.dev delete 14")
         .expect("the record's deletion");
     let address = lines
         .iter()
@@ -1287,7 +1285,7 @@ async fn an_address_is_kept_while_an_undeletable_record_may_point_at_it() {
         recorded
             .lines()
             .iter()
-            .any(|line| line.ends_with("dns_record/012.dev/A/cloud.012.dev orphan"))
+            .any(|line| line.ends_with("dns_record/A/cloud.012.dev orphan"))
     );
 }
 

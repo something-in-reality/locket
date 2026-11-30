@@ -387,9 +387,7 @@ pub(crate) mod testing {
     pub(crate) fn context() -> Context<'static> {
         let resource = Box::leak(Box::new(Resource {
             account: String::from("test"),
-            kind: Kind::Resend(resend::Kind::Domain {
-                name: String::from("test"),
-            }),
+            kind: Kind::Resend(resend::Kind::Domain),
         }));
         Context {
             offset: Offset::from(1),
