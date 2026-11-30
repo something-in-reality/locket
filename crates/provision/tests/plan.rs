@@ -781,7 +781,7 @@ fn a_declaration_refuses_what_its_relations_forbid() {
                 ..google.clone()
             }],
             None,
-            "parsing clusters/012/providers/google/012/default.toml",
+            "parsing providers/google/012/default.toml",
         ),
         (
             vec![Source {

@@ -1,4 +1,4 @@
-//! [`Declaration`]: a cluster's provider accounts, read from `providers/<provider>/<account>/`,
+//! [`Declaration`]: the provider accounts, read from `providers/<provider>/<account>/`,
 //! and its hosts' [`Instance`] tables, held to each other, and the resources they declare and
 //! derive.
 
@@ -154,7 +154,7 @@ impl File {
     }
 }
 
-/// A cluster's provider accounts and its hosts' instances.
+/// The provider accounts and a cluster's hosts' instances.
 ///
 /// A `Declaration` exists only if every account's files parse as its provider's grammar, every
 /// account's name is lower-case DNS labels joined by dots, every instance names a provider with
@@ -203,14 +203,14 @@ impl Declaration {
             name.parse::<Provider>().map_err(|_| {
                 Error::declared(format!(
                     "expected a provider of `google`, `cloudflare`, `github` or `resend` under \
-                     clusters/{cluster}/providers/, found `{name}`"
+                     providers/, found `{name}`"
                 ))
             })
         };
         let mut parsed = BTreeMap::new();
         for source in accounts {
             let provider = provider(source.provider)?;
-            let dir = format!("clusters/{cluster}/providers/{provider}/{}", source.account);
+            let dir = format!("providers/{provider}/{}", source.account);
             if !labels(source.account) {
                 return Err(Error::declared(format!(
                     "{dir}/: expected an account's name as lower-case DNS labels joined by dots"

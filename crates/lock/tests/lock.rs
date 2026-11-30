@@ -826,10 +826,10 @@ fn relay_is_pinned_by_the_first_resolution() {
 }
 
 /// The fixture's cluster with a host `cloud` on a Compute Engine instance named `cloud.012.dev`,
-/// and the two accounts it needs, the Google project `dev` and the Cloudflare zone `012.dev`,
-/// with Google's token sealed under the known-answer root.
+/// and the two accounts it needs at the infra directory's root, the Google project `dev` and the
+/// Cloudflare zone `012.dev`, with Google's token sealed under the known-answer root.
 fn with_providers(dir: &Path) {
-    let providers = dir.join("clusters/dev/providers");
+    let providers = dir.join("providers");
     rewrite(dir, "clusters/dev/cluster.toml", |text| {
         format!(
             "{text}\n[hosts.cloud]\nsystem = \"x86_64-linux\"\n\n\
@@ -845,7 +845,7 @@ fn with_providers(dir: &Path) {
         fs::create_dir_all(&path).expect("the account's directory");
         fs::write(path.join("default.toml"), text).expect("the account's settings");
     }
-    let token: Secret = "clusters/dev/providers/google/token.secret"
+    let token: Secret = "providers/google/token.secret"
         .parse()
         .expect("a token's path");
     token
@@ -853,12 +853,12 @@ fn with_providers(dir: &Path) {
         .expect("the sealed token");
 }
 
-// A cluster's accounts are read from its `providers/` tree beside each provider's sealed token,
-// and a host's instance derives its resources; an instance on a darwin host, a file under a
-// provider other than its token, an account without `default.toml`, and a file of an account
-// other than TOML are refused.
+// The accounts are read from the `providers/` tree at the infra directory's root beside each
+// provider's sealed token, and a host's instance derives its resources; an instance on a darwin
+// host, a file under a provider other than its token, an account without `default.toml`, a file
+// of an account other than TOML, and a `providers/` directory within the cluster's are refused.
 #[test]
-fn providers_are_read_from_the_clusters_directory() {
+fn providers_are_read_from_the_infra_directorys_root() {
     let dir = fixture_copy();
     with_providers(dir.path());
     let declaration = open(dir.path()).expect("the declaration");
@@ -905,7 +905,7 @@ fn providers_are_read_from_the_clusters_directory() {
     ] {
         let refusal = refused(case, |dir| {
             with_providers(dir);
-            let path = dir.join("clusters/dev/providers").join(file);
+            let path = dir.join("providers").join(file);
             fs::create_dir_all(path.parent().expect("a parent")).expect("the directory");
             fs::write(path, b"").expect("the file");
         });
@@ -916,6 +916,18 @@ fn providers_are_read_from_the_clusters_directory() {
             chain(&refusal)
         );
     }
+
+    let stray = refused("a providers directory within the cluster's", |dir| {
+        with_providers(dir);
+        let path = dir.join("clusters/dev/providers/google/dev");
+        fs::create_dir_all(&path).expect("the account's directory");
+        fs::write(path.join("default.toml"), "project = \"belmont-012\"\n").expect("the file");
+    });
+    assert_eq!(
+        chain(&stray),
+        "expected the provider accounts at providers/, the infra directory's root, which every \
+         cluster shares, found clusters/dev/providers/"
+    );
 }
 
 // Each account's client opens with its provider's token, sealed under the root at its path: a
@@ -941,8 +953,8 @@ async fn accounts_open_with_their_providers_token() {
             .write(&known_root(), dir.path(), plaintext)
             .expect("the sealed token");
     };
-    let google = "clusters/dev/providers/google/token.secret";
-    let cloudflare = "clusters/dev/providers/cloudflare/token.secret";
+    let google = "providers/google/token.secret";
+    let cloudflare = "providers/cloudflare/token.secret";
     seal(google, b"not a key");
     let not_a_key = (
         provision::Provider::Google,
@@ -962,7 +974,7 @@ async fn accounts_open_with_their_providers_token() {
 
     let refusal = refused("a token of no provider's", |dir| {
         with_providers(dir);
-        let token: Secret = "clusters/dev/providers/aws/token.secret"
+        let token: Secret = "providers/aws/token.secret"
             .parse()
             .expect("a token's path");
         token
@@ -971,7 +983,7 @@ async fn accounts_open_with_their_providers_token() {
     });
     assert_eq!(
         chain(&refusal),
-        "expected each directory of clusters/dev/providers/ to name a provider belmont \
-         provisions, found `aws`"
+        "expected each directory of providers/ to name a provider belmont provisions, found \
+         `aws`"
     );
 }
