@@ -405,6 +405,8 @@ dependencies = [
  "object",
  "protocol",
  "provision",
+ "rustix",
+ "shlex",
  "tempfile",
  "tokio",
  "tracing-subscriber",

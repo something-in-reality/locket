@@ -32,6 +32,10 @@ object.workspace = true
 protocol.workspace = true
 # The provider changes `apply` makes, and the `provision` topic `read` prints.
 provision.workspace = true
+# The name of the machine `apply` runs on, which writes the disks of its guests.
+rustix = { workspace = true, features = ["system"] }
+# The root command `build` prints for a darwin host, its words quoted for the shell.
+shlex.workspace = true
 # The out-link that roots an image while `build` stamps it.
 tempfile.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "io-std", "io-util"] }

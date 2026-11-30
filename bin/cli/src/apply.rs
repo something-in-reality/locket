@@ -42,6 +42,7 @@ use tokio::time::{Instant, sleep_until};
 
 use crate::cluster::{Cluster, answer, warn_skipped};
 use crate::columns::Columns;
+use crate::guest;
 use crate::settings::Settings;
 
 /// How long an object host has to take the closures a `Declaration` names.
@@ -63,7 +64,7 @@ const INTERRUPTED: u8 = 130;
 
 /// What `apply` is told beside the declaration: the pins it resolves again, whether it stops at
 /// the plan, whether a removal deletes without a terminal to ask at, and the hosts whose instance
-/// it replaces.
+/// or guest's disk it replaces.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Options {
     pub(crate) update: Update,
@@ -132,10 +133,16 @@ pub(crate) async fn run(settings: &Settings, options: Options) -> Result<ExitCod
     let providers = declaration.providers();
     #[expect(clippy::disallowed_methods, reason = "apply reads the accounts")]
     let accounts = providers.open(&root);
+    let disks = guest::plan(declaration, &replace)?;
+    let instances: BTreeSet<Name> = replace
+        .iter()
+        .filter(|host| !declaration.host(host).is_ok_and(|host| host.guest().is_some()))
+        .cloned()
+        .collect();
     let resources = match &declarations {
         Ok((.., provisions)) => {
             let provisions = provisions.borrow().clone();
-            resources(&accounts, providers, &provisions, &replace).await?
+            resources(&accounts, providers, &provisions, &instances).await?
         }
         Err(_) => Vec::new(),
     };
@@ -193,6 +200,9 @@ pub(crate) async fn run(settings: &Settings, options: Options) -> Result<ExitCod
             resources.len() - unchanged
         );
     }
+    for disk in &disks {
+        eprintln!("{disk}");
+    }
     if dry_run {
         eprintln!("dry run: nothing appended");
         return Ok(ExitCode::SUCCESS);
@@ -211,6 +221,13 @@ pub(crate) async fn run(settings: &Settings, options: Options) -> Result<ExitCod
     let removal = removal(&resources, delete)?;
     let settle = settle(&resources)?;
     let images = images(&resources, &cluster, &composition, &root, &mut daemon).await?;
+    for disk in &disks {
+        let written = disk
+            .write(&composition, &root, &mut daemon)
+            .await
+            .context("nothing was appended")?;
+        eprintln!("{written}");
+    }
     let hosts = declaration.topology().hosts();
     let waiting: Vec<_> = plan
         .iter()

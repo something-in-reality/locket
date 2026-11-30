@@ -11,6 +11,7 @@ mod build;
 mod cluster;
 mod columns;
 mod exec;
+mod guest;
 mod hosts;
 mod pin;
 mod read;
@@ -38,7 +39,8 @@ use crate::settings::Settings;
        belmont apply [--update [<name>...]] [--dry-run] [--delete] [--replace <host>...]
                                   plan, publish, make the provider changes, and report each
                                   build and switch
-       belmont build <host>       the image for a new machine
+       belmont build <host>       enrol a host: a new machine's image, or a Mac's system and
+                                  the root command that activates it
        belmont exec [[<user>@]<host> [-- <command>]]
        belmont read <topic> [--follow]
        belmont secret <path>      seal a secret from standard input
@@ -69,11 +71,12 @@ enum Command {
         /// Delete the resources the plan removes, when standard input is no terminal to ask at
         #[arg(long)]
         delete: bool,
-        /// Replace the host's instance: delete it and its disk, then create it
+        /// Replace the host's machine: its instance, deleted with its disk, or a guest's disk,
+        /// then create it again
         #[arg(long, value_name = "host")]
         replace: Vec<Name>,
     },
-    /// the image for a new machine, or a darwin host's system
+    /// enrol a host: a new machine's image, or a Mac's system and the root command that activates it
     Build {
         /// The host the machine becomes
         #[arg(value_name = "host")]
