@@ -179,15 +179,16 @@ users      = ["dyl"]
   holds each host as one `lock::Host`, whose `lock::Class` is the one place the classes differ:
   how the system is composed and activated, where a user's home is, and the group that owns a
   managed file.
-- A host imports, in this order: `hosts/default`, `hosts/<class>` less each directory named for
-  a declared host, `hosts/<class>/<name>`, each bundle its `modules` lists, a directory of
-  `modules/`, and each user its `users` lists, a directory of `users/`. The directories of
-  `hosts/` apply by position, and one that is absent applies nothing; a bundle or a user without
-  its directory is refused, as is a bundle's name holding `/`. `hosts/` holds the directories
-  `default`, `darwin` and `nixos` alone; a directory named for a declared host sits below its own
-  class alone, since below `hosts/default` or another class it would apply by position. `lock`
-  refuses each before it walks the tree; a plain file directly below `hosts/` or `modules/`, a
-  `.DS_Store` or a `README.md`, imports nothing.
+- A host imports, in this order: `hosts/default`, the files of `hosts/<class>`,
+  `hosts/<class>/<name>`, each bundle its `modules` lists, a directory of `modules/`, and each
+  user its `users` lists, a directory of `users/`. The directories of `hosts/` apply by position,
+  and one that is absent applies nothing; a bundle or a user without its directory is refused, as
+  is a bundle's name holding `/`. Below `hosts/`, the directories are `default`, `darwin` and
+  `nixos`; below `hosts/<class>/`, each directory is a declared host's of that class, and what
+  applies to every host of the class is a file there; `hosts/default/` takes files and
+  directories of any name. `lock` refuses any other directory, by path, naming the hosts declared,
+  before it walks the tree; a plain file directly below `hosts/` or `modules/`, a `.DS_Store` or a
+  `README.md`, imports nothing.
 - An import is a set of modules: each fragment at its top, and each subdirectory, which is one
   module, imported as itself, when its only fragment is `default.nix`, and else a set of its own.
   A module states the packages it installs. A `home/` directory at any depth of an import holds

@@ -1,7 +1,7 @@
 name = "dev-5"
 platform = "aarch64-linux"
 state-version = "26.11"
-modules = ["hosts/default/time.nix", "hosts/nixos/firewall.nix", "hosts/nixos/openssh.nix", "hosts/nixos/tuning"]
+modules = ["hosts/default/time.nix", "hosts/nixos/firewall.nix", "hosts/nixos/openssh.nix", "hosts/nixos/tuning.nix"]
 users = []
 emulated-systems = []
 files = []

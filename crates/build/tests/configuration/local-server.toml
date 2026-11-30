@@ -1,7 +1,7 @@
 name = "local-server"
 platform = "x86_64-linux"
 state-version = "26.11"
-modules = ["hosts/default/time.nix", "hosts/nixos/firewall.nix", "hosts/nixos/openssh.nix", "hosts/nixos/tuning", "users/dyl/default.nix"]
+modules = ["hosts/default/time.nix", "hosts/nixos/firewall.nix", "hosts/nixos/openssh.nix", "hosts/nixos/tuning.nix", "users/dyl/default.nix"]
 users = ["dyl"]
 emulated-systems = []
 guests = []
@@ -21,15 +21,6 @@ source = "users/dyl/home/.config/git/config"
 [process]
 users = ["dyl"]
 roles = ["object", "builder"]
-
-[[process.files]]
-destination = "/home/dyl/.config/token"
-owner = "dyl"
-group = "users"
-
-[process.files.secret]
-sealed = "ACdCB04rt7IpMUUod4Wc3fllb3vcsIOWdRqucMKoJZEKtQqPuycSCgI="
-associated-data = ["hosts/nixos/tuning/home/.config/token.secret", "~/.config/token"]
 
 [[process.files]]
 destination = "/home/dyl/.config/git/credentials"

@@ -170,8 +170,8 @@ share is one `let` binding given to both. A module installs the packages it list
 
 ```
 hosts/default/         every host
-hosts/<class>/         every host of the class, `darwin` or `nixos`
-hosts/<class>/<name>/  that host alone
+hosts/<class>/*.nix    every host of the class, `darwin` or `nixos`
+hosts/<class>/<name>/  that host alone; each directory of hosts/<class>/ names a declared host
 modules/<bundle>/      the modules a host lists by bundle
 users/<name>/          a user, on each host that carries them
 .../home/              files managed in the home of each user the host carries
