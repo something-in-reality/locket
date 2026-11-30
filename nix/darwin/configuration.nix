@@ -45,6 +45,7 @@ in
         };
       };
     };
+    internal = true;
   };
 
   config.users.users = lib.genAttrs config.belmont.users (user: {

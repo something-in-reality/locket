@@ -33,6 +33,7 @@ in
     type = lib.types.path;
     default = "/run/belmont-secrets";
     readOnly = true;
+    internal = true;
     description = "The link to the directory the process opens the host's secrets into, each at `<owner>/<path>`.";
   };
 

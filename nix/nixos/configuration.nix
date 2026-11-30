@@ -66,6 +66,7 @@ in
         };
       };
     };
+    internal = true;
   };
 
   config = {

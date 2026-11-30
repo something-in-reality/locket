@@ -16,6 +16,7 @@
       toolchain =
         pkgs: (inputs.rust-overlay.lib.mkRustBin { } pkgs).fromRustupToolchainFile ../rust-toolchain.toml;
       craneLib = (inputs.crane.mkLib pkgs).overrideToolchain toolchain;
+      inherit (pkgs.stdenv) hostPlatform;
 
       # The workspace's Cargo sources, the fixtures its tests read, and the compiler messages its
       # compile-fail tests expect.
@@ -71,7 +72,7 @@
       # checks, each built by name. The cluster test's `belmont` pins its source's store path,
       # which nix reads with no network, where the package built from a clean tree pins its
       # revision: the test's `belmont` is this source, and its pin is the other kind.
-      tests = lib.optionalAttrs (system == "x86_64-linux") {
+      tests = lib.optionalAttrs (hostPlatform.isLinux && hostPlatform.isx86_64) {
         cluster = import ./tests/cluster.nix {
           inherit self inputs pkgs;
           belmont = binary "belmont" source { };
@@ -96,13 +97,15 @@
         ) { inherit tests; };
       };
 
-      devShells.default = pkgs.mkShell {
+      # The toolchain, cargo-nextest, and the inputs of the checks that run the workspace's tests
+      # and its export walk.
+      devShells.default = craneLib.devShell {
+        checks = {
+          inherit (config.checks) nextest;
+        }
+        // lib.optionalAttrs hostPlatform.isLinux { inherit (config.checks) exports; };
+        packages = [ pkgs.cargo-nextest ];
         env.BELMONT_OPENSSH = openssh;
-        packages = [
-          (toolchain pkgs)
-          pkgs.cargo-nextest
-        ]
-        ++ tools;
       };
 
       checks = {
@@ -147,7 +150,7 @@
           }
         );
       }
-      // lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
+      // lib.optionalAttrs hostPlatform.isLinux {
         # Every export another crate uses, or one nix/exports.allowed lists with the reason its
         # rustdoc states: rustdoc's JSON of each library crate, walked by nix/exports.py, against
         # rust-analyzer's SCIP index of the workspace. Linux's, where every binary's code compiles.
@@ -191,7 +194,7 @@
           assert !evaluates { belmont.files = [ ]; };
           pkgs.emptyFile;
       }
-      // lib.optionalAttrs pkgs.stdenv.hostPlatform.isDarwin {
+      // lib.optionalAttrs hostPlatform.isDarwin {
         # The darwin host of lock's fixture cluster on this platform, composed from the
         # configuration build renders of it, with this flake's nixpkgs and nix-darwin as the
         # cluster's.
@@ -207,7 +210,7 @@
         programs.nixfmt.enable = true;
         programs.rustfmt = {
           enable = true;
-          package = toolchain pkgs;
+          package = craneLib.rustfmt;
         };
         # The lock crate's fixture: its bytes are hashed into the lock committed beside it.
         settings.global.excludes = [ "crates/lock/tests/fixture/**" ];

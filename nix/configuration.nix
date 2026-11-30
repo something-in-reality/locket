@@ -71,6 +71,7 @@ in
       };
     };
     readOnly = true;
+    internal = true;
     description = "The host's configuration, as build writes it.";
   };
 
