@@ -289,7 +289,8 @@ impl Provisions {
             (Action::Delete, Some(Outcome::Done(_))) | (Action::Orphan, _) => {
                 self.states.remove(&resource);
             }
-            _ => {}
+            (Action::Create | Action::Import | Action::Update, _)
+            | (Action::Delete, None | Some(Outcome::Refused(_) | Outcome::Unknown(_))) => {}
         }
     }
 

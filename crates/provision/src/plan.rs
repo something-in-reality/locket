@@ -292,7 +292,18 @@ impl Entry {
             Change::Remove { id: Some(_), .. } => Some(Question::Remove(self)),
             Change::Replace(_) if !named => Some(Question::Replace(self)),
             Change::Adopt { .. } if self.replaced() => Some(Question::Replace(self)),
-            _ => None,
+            Change::Unchanged
+            | Change::Confirm { .. }
+            | Change::Import { .. }
+            | Change::Adopt { .. }
+            | Change::Create { .. }
+            | Change::Update(_)
+            | Change::Replace(_)
+            | Change::Remove { id: None, .. }
+            | Change::Forget { .. }
+            | Change::Pending { .. }
+            | Change::Failed(_)
+            | Change::Unmanaged => None,
         }
     }
 

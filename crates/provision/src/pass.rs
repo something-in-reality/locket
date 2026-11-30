@@ -298,7 +298,18 @@ impl Accounts {
                 (Change::Pending { .. }, Settle::Create) if entry.declared.is_none() => {
                     Some((Action::Orphan, None, "forgotten"))
                 }
-                _ => None,
+                (
+                    Change::Unchanged
+                    | Change::Adopt { .. }
+                    | Change::Create { .. }
+                    | Change::Update(_)
+                    | Change::Replace(_)
+                    | Change::Remove { .. }
+                    | Change::Pending { .. }
+                    | Change::Failed(_)
+                    | Change::Unmanaged,
+                    _,
+                ) => None,
             };
             if let Some((action, id, word)) = recorded {
                 let provision = Provision {
@@ -390,7 +401,13 @@ fn phase(entry: &Entry, removed: bool, settle: Settle) -> Option<Phase> {
         | Change::Failed(_) => false,
         Change::Pending { .. } if settle == Settle::Create && entry.declared.is_some() => false,
         Change::Remove { id: Some(_), .. } if removed => true,
-        _ => return None,
+        Change::Unchanged
+        | Change::Confirm { .. }
+        | Change::Import { .. }
+        | Change::Remove { .. }
+        | Change::Forget { .. }
+        | Change::Pending { .. }
+        | Change::Unmanaged => return None,
     };
     let info = entry.resource.kind.info();
     Some(
@@ -407,7 +424,16 @@ impl Entry {
     fn change_detail(&self) -> String {
         match &self.change {
             Change::Confirm { id, .. } | Change::Import { id } => id.clone(),
-            _ => self.detail(),
+            Change::Unchanged
+            | Change::Adopt { .. }
+            | Change::Create { .. }
+            | Change::Update(_)
+            | Change::Replace(_)
+            | Change::Remove { .. }
+            | Change::Forget { .. }
+            | Change::Pending { .. }
+            | Change::Failed(_)
+            | Change::Unmanaged => self.detail(),
         }
     }
 
@@ -572,7 +598,12 @@ impl<J: Journal> Pass<'_, J> {
                 cx.line("deleted", String::new());
                 return Ok(());
             }
-            _ => return Ok(()),
+            Change::Unchanged
+            | Change::Confirm { .. }
+            | Change::Import { .. }
+            | Change::Remove { id: None, .. }
+            | Change::Forget { .. }
+            | Change::Unmanaged => return Ok(()),
         };
         let Done { assigned, .. } = made;
         match created {
