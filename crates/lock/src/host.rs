@@ -201,7 +201,7 @@ impl TryFrom<String> for Share {
 
 /// A guest: a NixOS host that runs as a virtual machine on another host of the cluster, its
 /// hypervisor, with the memory and the disk it is given, every core of the hypervisor, and the
-/// folders of its hypervisor's users' homes it shares.
+/// folders, each a path relative to home, it shares with the hypervisor.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Guest {
     pub(crate) hypervisor: Name,
@@ -229,8 +229,8 @@ impl Guest {
         self.disk.as_u64()
     }
 
-    /// Returns the folders of each of its hypervisor's users' homes the guest shares, each a path
-    /// below the home, which the guest mounts at its path on the hypervisor.
+    /// Returns the folders the guest shares with its hypervisor, each a path relative to home,
+    /// which the guest mounts at the same path relative to its user's home.
     pub fn shares(&self) -> impl Iterator<Item = &str> {
         self.shares.iter().map(Share::as_str)
     }

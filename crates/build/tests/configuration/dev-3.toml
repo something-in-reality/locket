@@ -23,7 +23,7 @@ path = ".config/git/config"
 source = "users/dyl/home/.config/git/config"
 
 [hypervisor]
-users = ["sam"]
+users = ["dyl"]
 shares = ["code", ".config/belmont"]
 
 [process]

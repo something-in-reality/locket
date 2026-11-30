@@ -92,7 +92,8 @@ users      = ["dyl"]
   on that Mac, which runs it as a launchd daemon running vfkit as the Mac's primary user, booting
   the guest's disk once it exists; the guest's directory, `/var/lib/belmont/guests/<name>`, and
   every file the guest writes on the Mac are that user's. `shares` are folders of that user's
-  home, mounted at the same path.
+  home, which the guest carries and mounts each at the same path relative to home: the Mac's
+  `~/code` is the guest's `~/code`. `nix/shares.nix` states each share's path and tag.
 - **Enrolment** is a disk. `belmont build <host>` writes a NixOS host's image with its credential,
   or a guest's disk on its hypervisor. `belmont apply` on a Mac brings up each absent guest
   itself, on a temporary Linux builder (nixpkgs' `darwin.linux-builder`) when nix on the Mac

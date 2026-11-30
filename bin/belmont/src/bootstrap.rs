@@ -45,7 +45,7 @@ pub(crate) fn root(settings: &Settings) -> Result<Seed<Root>> {
             lock.display()
         );
     }
-    let root = seed::create(path)?;
+    let root = seed::create(&path)?;
     eprintln!(
         "created the root seed at {}: every key of cluster `{name}` derives from it",
         path.display()

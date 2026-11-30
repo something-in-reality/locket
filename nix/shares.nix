@@ -1,22 +1,20 @@
-# A darwin host's users' homes, and the folders a guest mounts from its hypervisor: each share, a
-# folder below the home of each of the hypervisor's users, at its absolute path on the hypervisor,
-# under a virtio-fs tag of the path's SHA-256, cut to the 36 bytes a tag holds.
+# A darwin host's users' homes, and the folders a guest mounts from its hypervisor. A share is a
+# folder at one path relative to its user's home on both hosts: on the hypervisor below
+# `/Users/<user>`, on the guest below the account's own home. Its virtio-fs tag is the SHA-256 of
+# its path on the hypervisor, cut to the 36 bytes a tag holds.
 lib: rec {
   home = user: "/Users/${user}";
 
+  # Each of `shares` of each of `users`: its user, its path below the home `homeOf` gives the
+  # user on the host that asks, and its tag.
   shares =
-    users: shares:
+    homeOf: users: shares:
     lib.concatMap (
       user:
-      map (
-        share:
-        let
-          path = "${home user}/${share}";
-        in
-        {
-          inherit user path;
-          tag = builtins.substring 0 36 (builtins.hashString "sha256" path);
-        }
-      ) shares
+      map (share: {
+        inherit user;
+        path = "${homeOf user}/${share}";
+        tag = builtins.substring 0 36 (builtins.hashString "sha256" "${home user}/${share}");
+      }) shares
     ) users;
 }

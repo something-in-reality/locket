@@ -16,8 +16,9 @@
 # boot. The machine has every core of the host, the guest's memory, the disk over virtio-blk,
 # Apple's NAT with a MAC derived from the guest's name, a virtio-rng entropy source, and each of
 # the guest's shares, a folder of the primary user's home, over virtio-fs, under ../shares.nix's
-# tag. On SIGTERM, which launchd
-# sends when it unloads the daemon, the script asks vfkit for the guest's ACPI power-off and waits
+# tag. The guest mounts each at the same path relative to that user's home on the guest, so the
+# guest carries the primary user, which evaluation asserts. On SIGTERM, which launchd sends when
+# it unloads the daemon, the script asks vfkit for the guest's ACPI power-off and waits
 # for vfkit to exit; vfkit receives no signal, since its own SIGTERM handler forces the machine
 # off after 5 s.
 {
@@ -29,7 +30,7 @@
 let
   cfg = config.belmont;
   user = config.system.primaryUser;
-  inherit (import ../shares.nix lib) shares;
+  inherit (import ../shares.nix lib) home shares;
 
   # A locally administered unicast MAC: 02, then the first five bytes of the name's SHA-256.
   mac =
@@ -47,7 +48,7 @@ let
       directory = dirOf guest.image;
       disk = guest.image;
       socket = "${directory}/vfkit.sock";
-      offered = shares [ user ] guest.shares;
+      offered = shares home [ user ] guest.shares;
     in
     lib.nameValuePair "belmont-guest-${guest.name}" {
       script = ''
@@ -104,7 +105,11 @@ in
         assertion = cfg.guests == [ ] || user != null;
         message = "a darwin host runs its guests as its primary user; set `system.primaryUser`";
       }
-    ];
+    ]
+    ++ map (guest: {
+      assertion = guest.shares == [ ] || user == null || lib.elem user guest.users;
+      message = "guest `${guest.name}` mounts folders of `${user}`, the primary user, which runs it; expected the guest to carry `${user}`";
+    }) cfg.guests;
 
     launchd.daemons = lib.listToAttrs (map daemon cfg.guests);
 
