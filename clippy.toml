@@ -7,8 +7,7 @@
 #
 #   crates/nix                           `nix`, `nix daemon --stdio` and `nix-env`: every program
 #                                        of nix's
-#   crates/exec/src/server/user.rs       `runuser` or `sudo`, and the program a request runs as its
-#                                        user
+#   crates/exec                          OpenSSH's `sshd` and `ssh`, from belmont's closure
 #   bin/belmont/src/daemon/linux/switch.rs  `sync`, `switch-to-configuration`, `systemctl`, and
 #                                           `systemd-run`, which starts the switch
 #   bin/belmont/src/daemon/linux/journal.rs `journalctl`
