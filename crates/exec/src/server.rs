@@ -163,8 +163,6 @@ fn sshd_config(directory: &Path, users: &[UserName]) -> String {
 
 #[cfg(test)]
 mod tests {
-    use std::os::unix::fs::PermissionsExt as _;
-
     use identity::{Root, Seed};
 
     use super::*;
