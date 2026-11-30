@@ -337,8 +337,8 @@ const NIX: &str = ".nix";
 /// The `.nix` file `import <dir>` resolves a directory through.
 const DEFAULT_NIX: &str = "default.nix";
 
-/// Returns the modules of `dir`, a set of modules, in walk order: each of its `.nix` files, and each
-/// subdirectory as [`nested`] reads it. `home/` holds managed files wherever it sits.
+/// Returns the modules of `dir`, a set of modules, in walk order: each of its `.nix` files, and
+/// each subdirectory as [`nested`] reads it. `home/` holds managed files wherever it sits.
 fn group(dir: &Path, files: &[File]) -> Vec<String> {
     let (nix_files, subdirs) = children(dir, files);
     let mut found: Vec<String> = nix_files.iter().map(|file| relative(&file.path)).collect();
@@ -578,8 +578,8 @@ mod tests {
         Ok(walked)
     }
 
-    // An import is a set of modules: each `.nix` file at its top, and each subdirectory, which is one
-    // module when its only `.nix` file is `default.nix`, else a set of its own.
+    // An import is a set of modules: each `.nix` file at its top, and each subdirectory, which is
+    // one module when its only `.nix` file is `default.nix`, else a set of its own.
     #[test]
     fn import_holds_its_nix_files_and_each_leaf_as_itself() {
         let infra = tempfile::tempdir().expect("a directory");
