@@ -31,7 +31,7 @@ in
                 };
                 shares = mkOption {
                   type = types.listOf types.str;
-                  description = "The folders below each of the host's users' homes the guest mounts.";
+                  description = "The folders below the home of the host's primary user, which runs the guest, that the guest mounts.";
                 };
               };
             }
