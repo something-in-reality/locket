@@ -49,6 +49,24 @@ pub enum Platform {
     Aarch64Darwin,
 }
 
+impl Platform {
+    /// Returns the Linux platform of this platform's architecture: the platform of a guest
+    /// whose hypervisor runs on this one.
+    #[must_use]
+    pub fn linux(self) -> Platform {
+        match self {
+            Platform::X86_64Linux | Platform::X86_64Darwin => Platform::X86_64Linux,
+            Platform::Aarch64Linux | Platform::Aarch64Darwin => Platform::Aarch64Linux,
+        }
+    }
+
+    /// Returns whether the platform's kernel is Darwin.
+    #[must_use]
+    pub fn is_darwin(self) -> bool {
+        matches!(self, Platform::X86_64Darwin | Platform::Aarch64Darwin)
+    }
+}
+
 /// Returns the refusal of `text`, which names a platform outside the four belmont builds for.
 fn refused(text: &str) -> Error {
     Error::value(

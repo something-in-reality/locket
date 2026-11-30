@@ -1,31 +1,33 @@
 //! lock: the one reader of a cluster's declaration.
 //!
 //! A cluster is `clusters/<name>/cluster.toml`, the [`Manifest`] its owner writes, and
-//! `clusters/<name>/cluster.lock`, its resolutions: a [`Pin`] for each input it names, by its
-//! [`InputName`], the id of the cluster, the id of the log's host, and its relay.
+//! `clusters/<name>/cluster.lock`, its pinned identity: the id of the cluster, the id of the log's
+//! host, and its relay.
 //!
 //! Everything runs under the root seed. [`Secret::write`] seals a plaintext under the root at its
-//! source. [`Manifest::lock`] reads the inputs the declaration names, `[cluster]`'s and those its
-//! fragments state, resolves each pin `cluster.lock` lacks or the caller's [`Update`] names,
-//! derives every id, writes `cluster.lock` when it changed, and returns the [`Declaration`]: every
-//! [`Host`] of either [`Class`] resolved, with the modules, packages and inputs its imports name,
-//! the [`protocol::process::File`]s they manage, each secret rekeyed under the host's seed, its
-//! users, and the hypervisor it runs on as a [`Guest`]. The declaration's topology holds every
-//! host and its roles. [`directory`] reads the infra directory as the store holds it.
+//! source. [`Manifest::flake`] derives the cluster's `flake.nix` from the inputs `[cluster]` and
+//! the fragments its hosts import state, and has nix lock it into `flake.lock`, beside
+//! `cluster.toml`; the verbs that evaluate run it, the [`Update`] they are given naming the inputs
+//! nix locks again. [`Manifest::lock`] derives every id, writes `cluster.lock` when it changed,
+//! and returns the [`Declaration`]: every [`Host`] of either [`Class`] resolved, with the modules
+//! its imports name, the [`protocol::process::File`]s they manage, each secret rekeyed under the
+//! host's seed, its users, and the hypervisor it runs on as a [`Guest`]. The declaration's
+//! topology holds every host and its roles. [`directory`] reads the infra directory as the store
+//! holds it.
 //!
 //! # Examples
 //!
-//! Every `belmont` verb opens its declaration so, resolving only what `cluster.lock` lacks:
+//! `belmont apply` opens its declaration so, with the reference of the belmont that runs:
 //!
 //! ```no_run
 //! use identity::{Root, Seed};
-//! use lock::{Manifest, Pin, Update};
+//! use lock::{Manifest, Update};
 //!
-//! # async fn open() -> lock::Result<()> {
+//! # async fn open(belmont: nix::FlakeRef) -> lock::Result<()> {
 //! let root = Seed::<Root>::load("root.seed")?;
-//! let declaration = Manifest::open("infra/clusters/dev")?
-//!     .lock(&root, &Update::default(), async |_, reference| Pin::resolve(reference).await)
-//!     .await?;
+//! let mut manifest = Manifest::open("infra/clusters/dev")?;
+//! manifest.flake(&belmont, &Update::default()).await?;
+//! let declaration = manifest.lock(&root)?;
 //! # Ok(())
 //! # }
 //! ```
@@ -43,7 +45,7 @@ mod tree;
 pub use declaration::Declaration;
 pub use error::{Error, Result};
 pub use host::{Class, Guest, Host};
+pub use input::{InputName, Update};
 pub use manifest::{CLUSTERS, Manifest};
-pub use resolution::{InputName, Pin, Update};
 pub use secret::Secret;
 pub use tree::directory;

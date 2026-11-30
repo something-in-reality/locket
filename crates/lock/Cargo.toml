@@ -8,8 +8,8 @@ edition.workspace = true
 workspace = true
 
 [dependencies]
-# The pins through one prefetch, the platform a host builds for, and the directory as nix's store
-# models it.
+# The fragments' inputs through one evaluation, the flake nix locks, the platform a host builds
+# for, and the directory as nix's store models it.
 nix.workspace = true
 # The path an `io::Error` drops, folded back in where the read happens.
 fs-err.workspace = true

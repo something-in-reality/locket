@@ -1,4 +1,4 @@
-//! [`Secret`]: a secret sealed under the root at its source, a file in a `home/` or `root/` tree.
+//! [`Secret`]: a secret sealed under the root at its source, a file in a `home/` tree.
 //! `belmont secret` writes one with [`Secret::write`], and
 //! [`Manifest::lock`](crate::Manifest::lock) opens each one a host reads to rekey it for that
 //! host.
@@ -13,13 +13,13 @@ use zeroize::Zeroizing;
 
 use crate::error::{Error, Result};
 use crate::manifest::CLUSTERS;
-use crate::tree::{self, RootName, Tree};
+use crate::tree::{self, RootName};
 
 /// The suffix that marks a sealed source, which comes off its destination.
 pub(crate) const SUFFIX: &str = ".secret";
 
 /// The grammar of a secret's source, as a refusal names it.
-const GRAMMAR: &str = "a sealed managed file, `<features|settings|users>/<name>/…/<home|root>/…/<file>.secret`, \
+const GRAMMAR: &str = "a sealed managed file, `<programs|settings|users>/<name>/…/home/…/<file>.secret`, \
      or a provider account's token, `clusters/<cluster>/providers/<provider>/<account>.secret`";
 
 /// The directory of a cluster's provider accounts, within the cluster's.
@@ -31,12 +31,12 @@ pub(crate) fn sealed_stem(name: &str) -> Option<&str> {
     name.strip_suffix(SUFFIX).filter(|stem| !stem.is_empty())
 }
 
-/// A secret: the infra-relative path of a sealed file in a `home/` or `root/` tree,
-/// `<features|settings|users>/<name>/…/<home|root>/…/<file>.secret`, or of a provider account's
+/// A secret: the infra-relative path of a sealed file in a `home/` tree,
+/// `<programs|settings|users>/<name>/…/home/…/<file>.secret`, or of a provider account's
 /// token, `clusters/<cluster>/providers/<provider>/<account>.secret`.
 ///
 /// `TryFrom<&Path>` and `FromStr` parse the path: plain names joined by `/`, and either an import
-/// under one of the three roots with a `home/` or `root/` tree below it, or a cluster's
+/// under one of the three roots with a `home/` tree below it, or a cluster's
 /// `providers/` directory with a provider's directory below it; and a file named with the
 /// `.secret` suffix. The file holds the secret sealed under the root with the path as associated
 /// data. A host reads the first kind; `belmont apply` alone opens the second.
@@ -115,8 +115,7 @@ impl TryFrom<&Path> for Secret {
     /// # Errors
     ///
     /// [`Error::Value`] when the path breaks the grammar: a component other than a plain UTF-8
-    /// name, a root other than the three, an import name its root refuses, no `home/` or `root/`
-    /// tree below the import, or a file name without the `.secret` suffix.
+    /// name, a root other than the three, an import name its root refuses, no `home/` tree below the import, or a file name without the `.secret` suffix.
     fn try_from(source: &Path) -> Result<Self> {
         let refused = || Error::value(GRAMMAR, source.display().to_string());
         let names = source
@@ -144,11 +143,11 @@ impl TryFrom<&Path> for Secret {
         };
         let named = match top.parse::<tree::Root>().map_err(|_| refused())? {
             tree::Root::Users => import.parse::<UserName>().is_ok(),
-            tree::Root::Features | tree::Root::Settings => {
+            tree::Root::Programs | tree::Root::Settings => {
                 RootName::try_from((*import).to_owned()).is_ok()
             }
         };
-        let in_tree = below.iter().any(|name| name.parse::<Tree>().is_ok());
+        let in_tree = below.contains(&tree::HOME);
         if named && in_tree && sealed_stem(file).is_some() {
             Ok(Secret(names.join("/")))
         } else {
@@ -181,8 +180,8 @@ mod tests {
     fn source_is_a_sealed_file_inside_an_imports_tree() {
         for source in [
             "users/dyl/home/.netrc.secret",
-            "settings/base/root/var/lib/token.secret",
-            "features/shell/zsh/home/.netrc.secret",
+            "settings/base/home/.config/token.secret",
+            "programs/shell/zsh/home/.netrc.secret",
             "users/_build/home/key.secret",
             "clusters/012/providers/google/012.secret",
         ] {
@@ -195,7 +194,9 @@ mod tests {
             "users/dyl/.netrc.secret",
             "clusters/dev/home/.netrc.secret",
             "users/Dyl/home/.netrc.secret",
-            "settings/a_b/root/token.secret",
+            "settings/a_b/home/token.secret",
+            "settings/base/root/token.secret",
+            "features/shell/home/token.secret",
             "/users/dyl/home/.netrc.secret",
             "users/dyl/home/../home/.netrc.secret",
             "./users/dyl/home/.netrc.secret",
