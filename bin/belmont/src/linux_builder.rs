@@ -189,7 +189,7 @@ impl LinuxBuilder {
         let output = fs_err::File::create(&console)?.into_parts().0;
         #[expect(
             clippy::disallowed_methods,
-            reason = "linux_builder alone runs the Linux builder's QEMU"
+            reason = "spawns `run-nixos-vm`, which the linux_builder module owns"
         )]
         let mut command = Command::new(&runner.run);
         command

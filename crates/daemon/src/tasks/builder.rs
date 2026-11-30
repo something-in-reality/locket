@@ -325,8 +325,6 @@ fn retries(error: &anyhow::Error) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use std::process::Stdio;
-
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -339,7 +337,6 @@ mod tests {
     use log::{Log, Offset, Payload as _, Record};
     use nix::{Derivation, StorePath};
     use protocol::{Roles, Statuses, Topology};
-    use tokio::process::Command;
 
     use super::*;
 
@@ -367,45 +364,8 @@ mod tests {
             let expression = format!(
                 r#"derivation {{ name = "{name}"; system = builtins.currentSystem; builder = "/bin/sh"; args = [ "-c" "{script}" ]; }}"#
             );
-            #[expect(
-                clippy::disallowed_methods,
-                reason = "the test prepares its fixture with nix's own tools"
-            )]
-            let drv_path = output(
-                Command::new("nix-instantiate")
-                    .arg("--store")
-                    .arg(&self.root)
-                    .args(["--expr", &expression]),
-            )
-            .await;
-            #[expect(
-                clippy::disallowed_methods,
-                reason = "the test prepares its fixture with nix's own tools"
-            )]
-            let out_path = output(
-                Command::new("nix-store")
-                    .arg("--store")
-                    .arg(&self.root)
-                    .args(["--query", "--outputs", &drv_path.to_string()]),
-            )
-            .await;
-            nix::test_utils::derivation(drv_path, out_path)
+            nix::test_utils::instantiate(&self.root, &expression)
         }
-    }
-
-    /// Runs `command` and returns the store path it prints.
-    async fn output(command: &mut Command) -> StorePath {
-        let output = command
-            .stderr(Stdio::inherit())
-            .output()
-            .await
-            .expect("runs");
-        assert!(output.status.success(), "{command:?}: {}", output.status);
-        String::from_utf8(output.stdout)
-            .expect("utf-8")
-            .trim()
-            .parse()
-            .expect("a store path")
     }
 
     /// Returns the key of `seed`.

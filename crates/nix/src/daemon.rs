@@ -197,10 +197,7 @@ impl Daemon {
     ///
     /// [`Error::Daemon`] when `nix` fails to start, and whatever `Daemon::handshake` refuses.
     pub async fn spawn(store: impl AsRef<Path>) -> Result<Daemon> {
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "this crate is where every program of nix's is spawned"
-        )]
+        #[expect(clippy::disallowed_methods, reason = "spawns `nix daemon`, which this crate owns")]
         let mut process = Command::new("nix")
             .args(["--extra-experimental-features", "nix-command"])
             .args(["daemon", "--stdio", "--store"])

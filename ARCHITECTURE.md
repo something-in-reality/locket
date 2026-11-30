@@ -240,10 +240,12 @@ Each is held by a gate of `nix flake check`, named by path, so the change that b
 - **A running host reads no declaration.** `deny.toml`: neither `lock`, `build` nor `provision`
   names `daemon` as a dependent.
 - **An external tool has one owner.** `clippy.toml`'s `disallowed-methods` refuses
-  `Command::new` except under a statement-level `#[expect]` with its reason; `clippy.toml`'s
-  header lists the owners (nix's programs: `nix`; OpenSSH: `exec`; systemd: `daemon`; `sudo` and
-  the Linux builder: the binary's `darwin` and `linux_builder`). The `clippy` check refuses a
-  crate's `clippy.toml` that drops a rule of the root's.
+  `Command::new` workspace-wide; each permitted site carries
+  ``#[expect(clippy::disallowed_methods, reason = "spawns `<program>`, which <owner> owns")]``, so a
+  new spawn fails the build and so does a site that stops spawning. The owners: nix's programs,
+  `nix`; OpenSSH, `exec`; systemd's, the daemon's `systemd` module; `sudo` and the Linux builder,
+  the binary's `darwin` and `linux_builder`. The `clippy` check refuses a crate's `clippy.toml`
+  that drops a rule of the root's.
 - **Only `belmont apply` opens a provider's token.** `clippy.toml` disallows
   `lock::Declaration::accounts` everywhere else.
 - **Decisions are pure.** `crates/protocol/clippy.toml` refuses the four `now()` reads in
@@ -276,7 +278,7 @@ The owner's tests of the design, each with what holds it.
 | 1 | A lower crate serves a consumer it was not written for | `object/tests/store.rs`; `log/tests/log.rs`'s topic `note`; `protocol/tests/admission.rs`'s `topic_the_declaration_states_is_written_through_a_hosts_log` |
 | 2 | Dependencies point one way | `deny.toml` |
 | 3 | A running host reads no declaration | `deny.toml`, for the crate `daemon` |
-| 4 | An external tool has one owner | `clippy.toml` and the `clippy` check; the owners list is review |
+| 4 | An external tool has one owner | `clippy.toml`'s lint and each site's `#[expect]`, under the `clippy` check |
 | 5 | One way to do each thing | review, with the export gate; known second route: `exec::proxy` takes an `EndpointId` where `log` takes an `Id<Host>` |
 | 6 | Deep modules | review; the export gate refuses only an unused export |
 | 7 | A crate is explained without its neighbour | each `lib.rs`, read on change |

@@ -101,7 +101,7 @@ impl Journal {
     pub(crate) async fn run(mut self, mut declarations: Declarations) -> Result<Infallible> {
         #[expect(
             clippy::disallowed_methods,
-            reason = "the host binary alone speaks to systemd, and the forwarder follows journalctl"
+            reason = "spawns `journalctl`, which the systemd module owns"
         )]
         let mut command = Command::new("journalctl");
         command
@@ -495,7 +495,7 @@ mod tests {
     async fn write(identifier: &str, messages: &[&str]) {
         #[expect(
             clippy::disallowed_methods,
-            reason = "the test writes journal entries with systemd-cat"
+            reason = "spawns `systemd-cat`, which the systemd module owns"
         )]
         let mut cat = Command::new("systemd-cat")
             .args(["--identifier", identifier])

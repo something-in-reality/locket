@@ -98,10 +98,7 @@ impl ProtocolHandler for Server {
             debug!(%remote, "a connection closed before it opened a stream");
             return Ok(());
         };
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "exec runs the sshd of belmont's closure on each connection"
-        )]
+        #[expect(clippy::disallowed_methods, reason = "spawns `sshd`, which this crate owns")]
         let mut command = Command::new(program("sshd"));
         command
             .arg("-i")
