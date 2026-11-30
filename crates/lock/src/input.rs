@@ -223,13 +223,14 @@ impl Manifest {
     /// nix fails to lock the flake, as it does for a name `update` holds that is no input, and
     /// [`Error::Io`] when a file fails to read or write.
     pub async fn flake(&mut self, belmont: &FlakeRef, update: &Update) -> Result<()> {
-        let imports = self.walk()?;
+        let walked = self.walk()?;
+        let imports = &walked;
         let modules: BTreeSet<&str> = self
             .document
             .hosts
             .values()
             .flat_map(|declared| declared.imports())
-            .flat_map(|import| &imports[(import.root, import.name)].modules)
+            .flat_map(move |import| &imports[(import.root, import.name)].modules)
             .map(String::as_str)
             .collect();
         let modules = toml::to_string(&Modules { modules }).map_err(|error| {
