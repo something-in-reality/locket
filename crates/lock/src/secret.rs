@@ -22,7 +22,7 @@ pub(crate) const SUFFIX: &str = ".secret";
 /// The grammar of a secret's source, as a refusal names it.
 const GRAMMAR: &str = "a sealed managed file, \
      `hosts/<default|darwin|nixos>/…/home/…/<file>.secret`, \
-     `modules/<bundle>/…/home/…/<file>.secret` or `users/<user>/…/home/…/<file>.secret`, or a \
+     `modules/<module>/…/home/…/<file>.secret` or `users/<user>/…/home/…/<file>.secret`, or a \
      provider's token, `services/<provider>/token.secret`";
 
 /// A provider's sealed token, within the provider's directory.
@@ -38,7 +38,7 @@ pub(crate) fn sealed_stem(name: &str) -> Option<&str> {
 }
 
 /// A secret: the infra-relative path of a sealed file in a `home/` tree below
-/// `hosts/<default|darwin|nixos>`, `modules/<bundle>` or `users/<user>`, or of a provider's
+/// `hosts/<default|darwin|nixos>`, `modules/<module>` or `users/<user>`, or of a provider's
 /// token, `services/<provider>/token.secret`.
 ///
 /// `TryFrom<&Path>` and `FromStr` parse the path: plain names joined by `/`, and either a
