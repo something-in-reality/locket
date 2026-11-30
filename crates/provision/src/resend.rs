@@ -2,8 +2,16 @@
 //!
 //! An account is `providers/resend/<account>.toml`, and its token is an API key with full
 //! access. A domain's region is fixed at its creation, so a change of it replaces the domain. A
-//! domain is held to `verified`: one that is not is asked to verify against the DNS records
-//! Resend names for it. Resend holds no free field for the cluster's id on a domain.
+//! domain is held to `verified`: verification runs asynchronously at Resend, so a create asks
+//! for it once and returns, and an update of `status` asks again; neither waits for the result.
+//! Each listed domain carries the DNS records Resend names for it as the `records` field, with
+//! names relative to the domain and TXT values unquoted; the zone declares the records itself.
+//! Resend holds no free field for the cluster's id on a domain.
+//!
+//! Create, verify and delete go through the `resend-rs` client, which retries a rate-limited
+//! call as the SDK advises. Reads go through belmont's own `reqwest` client: the SDK's `Domain`
+//! omits `tracking_subdomain`, and its closed `DomainStatus` and record types reject a status
+//! or record kind it does not list, which would fail the read of every domain of the account.
 //!
 //! ```toml
 //! [domains."012.dev"]
@@ -14,10 +22,13 @@ use std::collections::BTreeMap;
 use std::fmt;
 
 use reqwest::Method;
+use resend_rs::rate_limit::{RetryOptions, send_with_retry_opts};
+use resend_rs::types::{CreateDomainOptions, Region as Wire, VerifyDomainOptions};
+use resend_rs::{Config, Error, Resend};
 use secrecy::{ExposeSecret as _, SecretString};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
-use serde_json::{Value as Json, json};
+use serde_json::Value as Json;
 
 use crate::api::Api;
 use crate::http::{self, Call, Failure};
@@ -32,6 +43,15 @@ const REGION: &str = "region";
 
 /// The field a domain holds its verification in.
 const STATUS: &str = "status";
+
+/// The field a domain holds its DNS records in.
+const RECORDS: &str = "records";
+
+/// The field a domain holds its tracking subdomain in, when it has one.
+const TRACKING_SUBDOMAIN: &str = "tracking_subdomain";
+
+/// The field a domain holds its sending and receiving capabilities in.
+const CAPABILITIES: &str = "capabilities";
 
 /// The status of a verified domain.
 const VERIFIED: &str = "verified";
@@ -125,27 +145,119 @@ impl Account {
     }
 }
 
-/// A list, as Resend answers one.
+/// The list of domains, as Resend answers it: each domain's id.
 #[derive(Debug, Deserialize)]
-struct List<T> {
-    data: Vec<T>,
+struct Listing {
+    data: Vec<Summary>,
 }
 
-/// A domain, as Resend holds it.
+/// A domain in the list.
 #[derive(Debug, Deserialize)]
-struct ResendDomain {
+struct Summary {
+    id: String,
+}
+
+/// A domain, as Resend describes it by its id.
+#[derive(Debug, Deserialize)]
+struct Described {
     id: String,
     name: String,
     status: String,
     region: String,
+    #[serde(default)]
+    records: Vec<Record>,
+    tracking_subdomain: Option<String>,
+    capabilities: Option<Json>,
 }
 
-/// One account's client: its token.
+/// One DNS record Resend names for a domain.
+#[derive(Debug, Serialize, Deserialize)]
+struct Record {
+    record: String,
+    #[serde(rename = "type")]
+    kind: String,
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    value: String,
+    ttl: Option<String>,
+    #[serde(default)]
+    status: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    priority: Option<i32>,
+}
+
+/// Returns `name` relative to `domain`: `@` for the domain itself, and the label before it for a
+/// name Resend writes in full.
+fn relative(name: &str, domain: &str) -> String {
+    match name.strip_suffix(domain) {
+        Some("") => String::from("@"),
+        Some(label) if label.ends_with('.') => label.trim_end_matches('.').to_owned(),
+        _ if name.is_empty() => String::from("@"),
+        _ => name.to_owned(),
+    }
+}
+
+/// Returns `value` without the quotes Resend puts around some TXT values.
+fn unquoted(value: &str) -> &str {
+    value
+        .strip_prefix('"')
+        .and_then(|value| value.strip_suffix('"'))
+        .unwrap_or(value)
+}
+
+impl Record {
+    /// Returns the record as the plan shows it, named relative to `domain`.
+    fn normalised(self, domain: &str) -> Record {
+        Record {
+            name: relative(&self.name, domain),
+            value: unquoted(&self.value).to_owned(),
+            ..self
+        }
+    }
+}
+
+impl Described {
+    /// Returns the domain as the plan holds it: its region and status, its records, and its
+    /// tracking subdomain and capabilities where Resend states them.
+    fn listed(self) -> Listed {
+        let records = self
+            .records
+            .into_iter()
+            .map(|record| record.normalised(&self.name))
+            .map(|record| serde_json::to_value(record).unwrap_or_default())
+            .collect::<Vec<_>>();
+        let mut fields = Fields::from([
+            (String::from(REGION), Json::from(self.region)),
+            (String::from(STATUS), Json::from(self.status)),
+            (String::from(RECORDS), Json::from(records)),
+        ]);
+        let stated = [
+            (TRACKING_SUBDOMAIN, self.tracking_subdomain.map(Json::from)),
+            (CAPABILITIES, self.capabilities),
+        ];
+        fields.extend(
+            stated
+                .into_iter()
+                .filter_map(|(field, value)| Some((String::from(field), value?))),
+        );
+        Listed {
+            kind: ResourceKind::Resend(Kind::Domain { name: self.name }),
+            id: self.id,
+            fields,
+            marked: false,
+        }
+    }
+}
+
+/// One account's client: its token, belmont's `reqwest` client for reads, and the SDK's over the
+/// same client for writes.
 #[derive(Clone)]
 pub(crate) struct Client {
     http: reqwest::Client,
     token: SecretString,
     api: String,
+    sdk: Resend,
 }
 
 impl fmt::Debug for Client {
@@ -160,6 +272,42 @@ fn message(body: &[u8]) -> Option<String> {
     body["message"].as_str().map(str::to_owned)
 }
 
+/// Returns the failure of a non-success `status` with `message`: a refusal for a client error,
+/// unknown for a server error.
+fn declined(status: u16, message: &str) -> Failure {
+    let text = format!("{status}: {message}");
+    if status >= 500 {
+        Failure::Unknown(text)
+    } else {
+        Failure::Refused(text)
+    }
+}
+
+/// Returns the failure an SDK error stands for.
+fn failure(error: Error) -> Failure {
+    match error {
+        Error::Http(error) => Failure::sent(error),
+        Error::Resend { status, error } => declined(status, &error.message),
+        Error::Parse {
+            status: Some(status),
+            ..
+        } => declined(status, "no message"),
+        Error::RateLimit { .. } => declined(429, "the rate limit holds"),
+        other => Failure::Unknown(other.to_string()),
+    }
+}
+
+/// Runs the SDK call `call`, repeated while Resend rate-limits it, as the SDK's retry advises.
+async fn retried<T, A>(call: impl Fn() -> A + Send) -> Call<T>
+where
+    T: Send,
+    A: Future<Output = resend_rs::Result<T>> + Send,
+{
+    send_with_retry_opts(call, &RetryOptions::default())
+        .await
+        .map_err(failure)
+}
+
 impl Client {
     /// Returns the client with `token`.
     pub(crate) fn new(token: SecretString) -> Client {
@@ -168,10 +316,18 @@ impl Client {
 
     /// Returns the client against the API at `api`.
     pub(crate) fn at(token: SecretString, api: &str) -> Client {
+        let http = http::client();
+        let api = format!("{}/", api.trim_end_matches('/'));
+        let base = reqwest::Url::parse(&api).expect("the API's address is a URL");
+        let config = Config::builder(token.expose_secret())
+            .base_url(base)
+            .client(http.clone())
+            .build();
         Client {
-            http: http::client(),
+            http,
             token,
-            api: api.to_owned(),
+            api,
+            sdk: Resend::with_config(config),
         }
     }
 
@@ -202,32 +358,37 @@ impl Client {
 impl Api for Client {
     type Kind = Kind;
 
-    /// Lists the account's domains.
+    /// Lists the account's domains, each described by its id for its records. Resend answers a
+    /// list without `limit` whole.
     async fn read(&self, _: &[&Kind]) -> Call<Vec<Listed>> {
-        let domains: List<ResendDomain> = self.call(Method::GET, "domains", None).await?;
-        Ok(domains
-            .data
-            .into_iter()
-            .map(|domain| Listed {
-                kind: ResourceKind::Resend(Kind::Domain { name: domain.name }),
-                id: domain.id,
-                fields: Fields::from([
-                    (String::from(REGION), Json::from(domain.region)),
-                    (String::from(STATUS), Json::from(domain.status)),
-                ]),
-                marked: false,
-            })
-            .collect())
+        let listing: Listing = self.call(Method::GET, "domains", None).await?;
+        let mut domains = Vec::with_capacity(listing.data.len());
+        for Summary { id } in listing.data {
+            let domain: Described = self
+                .call(Method::GET, &format!("domains/{id}"), None)
+                .await?;
+            domains.push(domain.listed());
+        }
+        Ok(domains)
     }
 
-    /// Creates the domain `kind` in its declared region and returns its id. Resend verifies it
-    /// once asked, after its records stand.
+    /// Creates the domain `kind` in its declared region, asks Resend to verify it, and returns
+    /// its id. Resend verifies after the domain's records stand: a verification the request
+    /// does not reach is asked again by the update the plan then holds.
     async fn create(&self, kind: &Kind, fields: &Fields<Json>) -> Call<String> {
         let Kind::Domain { name } = kind;
-        let region = fields.get(REGION).cloned().unwrap_or_default();
-        let body = json!({ "name": name, "region": region });
-        let created: ResendDomain = self.call(Method::POST, "domains", Some(&body)).await?;
-        Ok(created.id)
+        let region: Wire = serde_json::from_value(fields.get(REGION).cloned().unwrap_or_default())
+            .map_err(|_| Failure::Refused(format!("{name}: the region is not Resend's")))?;
+        let created = retried(|| {
+            self.sdk
+                .domains
+                .create(CreateDomainOptions::new(name).with_region(region.clone()))
+        })
+        .await?;
+        let id: &str = created.id.as_ref();
+        let _verification =
+            retried(|| self.sdk.domains.verify(id, VerifyDomainOptions::new())).await;
+        Ok(id.to_owned())
     }
 
     /// Asks Resend to verify the domain held as `id`, the one field an update sets, and returns
@@ -238,24 +399,52 @@ impl Api for Client {
                 "Resend changes no field of a domain but its verification",
             )));
         }
-        let _: Json = self
-            .call(Method::POST, &format!("domains/{id}/verify"), None)
-            .await?;
-        Ok(id.to_owned())
+        retried(|| self.sdk.domains.verify(id, VerifyDomainOptions::new()))
+            .await
+            .map(|_| id.to_owned())
     }
 
     /// Deletes the domain held as `id`.
     async fn delete(&self, _: &Kind, id: &str) -> Call<String> {
-        let _: Json = self
-            .call(Method::DELETE, &format!("domains/{id}"), None)
-            .await?;
-        Ok(id.to_owned())
+        retried(|| self.sdk.domains.delete(id))
+            .await
+            .map(|_| id.to_owned())
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::Account;
+    use secrecy::SecretString;
+    use serde_json::{Value as Json, json};
+    use wiremock::matchers::{body_partial_json, header, method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    use super::{Account, Client, Kind, Record, relative, replaces, unquoted};
+    use crate::api::Api as _;
+    use crate::http::Failure;
+    use crate::plan::Fields;
+
+    const TOKEN: &str = "re_test";
+
+    fn client(server: &MockServer) -> Client {
+        Client::at(SecretString::from(TOKEN), &server.uri())
+    }
+
+    fn domain(name: &str) -> Kind {
+        Kind::Domain {
+            name: name.to_owned(),
+        }
+    }
+
+    /// A domain as Resend answers a create: every field the SDK requires.
+    fn created(id: &str, name: &str) -> Json {
+        json!({
+            "id": id, "name": name, "status": "not_started", "region": "ap-northeast-1",
+            "created_at": "2026-01-01 00:00:00.000000+00",
+            "capabilities": { "sending": "enabled", "receiving": "disabled" },
+            "records": [],
+        })
+    }
 
     #[test]
     fn a_domain_is_held_to_its_region_and_verified() {
@@ -274,5 +463,250 @@ mod tests {
         );
         assert!(toml::from_str::<Account>("[domains.\"012.dev\"]\nregion = \"mars-1\"").is_err());
         assert!(toml::from_str::<Account>("[keys.server]\ndomain = \"012.dev\"").is_err());
+    }
+
+    #[test]
+    fn only_the_region_replaces_a_domain() {
+        assert!(replaces(&domain("012.dev"), "region"));
+        assert!(!replaces(&domain("012.dev"), "status"));
+    }
+
+    #[test]
+    fn names_are_relative_and_txt_values_unquoted() {
+        assert_eq!(relative("links.012.dev", "012.dev"), "links");
+        assert_eq!(relative("012.dev", "012.dev"), "@");
+        assert_eq!(relative("", "012.dev"), "@");
+        assert_eq!(relative("send", "012.dev"), "send");
+        assert_eq!(relative("x012.dev", "012.dev"), "x012.dev");
+        assert_eq!(
+            unquoted("\"v=spf1 include:amazonses.com ~all\""),
+            "v=spf1 include:amazonses.com ~all"
+        );
+        assert_eq!(unquoted("p=MIG"), "p=MIG");
+        let record: Record = serde_json::from_value(json!({
+            "record": "Tracking", "type": "CNAME", "name": "links.012.dev",
+            "value": "links1.resend-dns.com", "ttl": "Auto", "status": "verified",
+        }))
+        .expect("a record");
+        assert_eq!(record.normalised("012.dev").name, "links");
+    }
+
+    // The list names the domains and each is described by its id, with its records normalised;
+    // a status and a record kind the SDK does not list are held as Resend states them.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_domain_is_read_by_listing_and_by_id() {
+        let server = MockServer::start().await;
+        let bearer = format!("Bearer {TOKEN}");
+        Mock::given(method("GET"))
+            .and(path("/domains"))
+            .and(header("authorization", bearer.as_str()))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "object": "list", "has_more": false,
+                "data": [{ "id": "d-1", "name": "012.dev", "status": "temporary_failure" }],
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/domains/d-1"))
+            .and(header("authorization", bearer.as_str()))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "object": "domain", "id": "d-1", "name": "012.dev",
+                "status": "temporary_failure", "region": "eu-west-1",
+                "tracking_subdomain": "links",
+                "capabilities": { "sending": "enabled", "receiving": "disabled" },
+                "records": [
+                    { "record": "SPF", "name": "send", "type": "TXT", "ttl": "Auto",
+                      "status": "verified", "value": "\"v=spf1 include:amazonses.com ~all\"" },
+                    { "record": "SPF", "name": "send", "type": "MX", "ttl": "Auto",
+                      "status": "verified", "priority": 10,
+                      "value": "feedback-smtp.eu-west-1.amazonses.com" },
+                    { "record": "Tracking", "name": "links.012.dev", "type": "CNAME",
+                      "ttl": "Auto", "status": "pending", "value": "links1.resend-dns.com" },
+                    { "record": "TrackingCAA", "name": "", "type": "CAA", "ttl": "Auto",
+                      "status": "pending", "value": "0 issue \"amazon.com\"" },
+                ],
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let listed = client(&server).read(&[]).await.expect("a read");
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].id, "d-1");
+        assert_eq!(listed[0].kind.to_string(), "resend/domain/012.dev");
+        assert!(!listed[0].marked);
+        assert_eq!(
+            serde_json::to_value(&listed[0].fields).expect("json"),
+            json!({
+                "region": "eu-west-1",
+                "status": "temporary_failure",
+                "tracking_subdomain": "links",
+                "capabilities": { "sending": "enabled", "receiving": "disabled" },
+                "records": [
+                    { "record": "SPF", "type": "TXT", "name": "send", "ttl": "Auto",
+                      "status": "verified", "value": "v=spf1 include:amazonses.com ~all" },
+                    { "record": "SPF", "type": "MX", "name": "send", "ttl": "Auto",
+                      "status": "verified", "priority": 10,
+                      "value": "feedback-smtp.eu-west-1.amazonses.com" },
+                    { "record": "Tracking", "type": "CNAME", "name": "links", "ttl": "Auto",
+                      "status": "pending", "value": "links1.resend-dns.com" },
+                    { "record": "TrackingCAA", "type": "CAA", "name": "@", "ttl": "Auto",
+                      "status": "pending", "value": "0 issue \"amazon.com\"" },
+                ],
+            })
+        );
+    }
+
+    // A create names the domain and its region, then asks for verification once and returns.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_create_sends_name_and_region_then_asks_to_verify() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/domains"))
+            .and(body_partial_json(
+                json!({ "name": "012.dev", "region": "ap-northeast-1" }),
+            ))
+            .respond_with(ResponseTemplate::new(200).set_body_json(created("d-1", "012.dev")))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/domains/d-1/verify"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(json!({ "object": "domain", "id": "d-1" })),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+        let fields = Fields::from([(String::from("region"), json!("ap-northeast-1"))]);
+        assert_eq!(
+            client(&server).create(&domain("012.dev"), &fields).await,
+            Ok(String::from("d-1"))
+        );
+    }
+
+    // A verification Resend declines leaves the create done: the plan then holds an update.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_declined_verification_leaves_the_create_done() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/domains"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(created("d-1", "012.dev")))
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/domains/d-1/verify"))
+            .respond_with(ResponseTemplate::new(409).set_body_json(json!({
+                "statusCode": 409, "name": "resource_locked", "message": "locked",
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let fields = Fields::from([(String::from("region"), json!("ap-northeast-1"))]);
+        assert_eq!(
+            client(&server).create(&domain("012.dev"), &fields).await,
+            Ok(String::from("d-1"))
+        );
+    }
+
+    // A rate-limited verification is repeated after the wait Resend names.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_rate_limited_verification_is_repeated() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/domains/d-1/verify"))
+            .respond_with(
+                ResponseTemplate::new(429)
+                    .insert_header("ratelimit-reset", "0")
+                    .set_body_string("slow down"),
+            )
+            .up_to_n_times(1)
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/domains/d-1/verify"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(json!({ "object": "domain", "id": "d-1" })),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+        let fields = Fields::from([(String::from("status"), json!("verified"))]);
+        assert_eq!(
+            client(&server)
+                .update(&domain("012.dev"), "d-1", &fields)
+                .await,
+            Ok(String::from("d-1"))
+        );
+    }
+
+    // An update sets nothing but the verification.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_update_of_another_field_is_refused_unsent() {
+        let server = MockServer::start().await;
+        let fields = Fields::from([(String::from("region"), json!("us-east-1"))]);
+        let refused = client(&server)
+            .update(&domain("012.dev"), "d-1", &fields)
+            .await;
+        assert!(matches!(refused, Err(Failure::Refused(_))));
+        assert!(
+            server
+                .received_requests()
+                .await
+                .expect("requests")
+                .is_empty()
+        );
+    }
+
+    // A client error is a refusal with Resend's message; a server error is unknown.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_domain_is_deleted_and_errors_are_classified() {
+        let server = MockServer::start().await;
+        Mock::given(method("DELETE"))
+            .and(path("/domains/d-1"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "object": "domain", "id": "d-1", "deleted": true,
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("DELETE"))
+            .and(path("/domains/d-2"))
+            .respond_with(ResponseTemplate::new(500).set_body_json(json!({
+                "statusCode": 500, "name": "application_error", "message": "down",
+            })))
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/domains"))
+            .respond_with(ResponseTemplate::new(403).set_body_json(json!({
+                "statusCode": 403, "name": "validation_error",
+                "message": "The 012.dev domain has been registered already.",
+            })))
+            .mount(&server)
+            .await;
+        let client = client(&server);
+        let kind = domain("012.dev");
+        assert_eq!(client.delete(&kind, "d-1").await, Ok(String::from("d-1")));
+        assert_eq!(
+            client.delete(&kind, "d-2").await,
+            Err(Failure::Unknown(String::from("500: down")))
+        );
+        let fields = Fields::from([(String::from("region"), json!("us-east-1"))]);
+        assert_eq!(
+            client.create(&kind, &fields).await,
+            Err(Failure::Refused(String::from(
+                "403: The 012.dev domain has been registered already."
+            )))
+        );
+        let mars = Fields::from([(String::from("region"), json!("mars-1"))]);
+        assert!(matches!(
+            client.create(&kind, &mars).await,
+            Err(Failure::Refused(_))
+        ));
     }
 }

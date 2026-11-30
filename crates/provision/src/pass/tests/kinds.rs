@@ -675,6 +675,15 @@ async fn domains_are_adopted_created_and_verified() {
         .expect(1)
         .mount(&server)
         .await;
+    Mock::given(method("GET"))
+        .and(path("/resend/domains/d-1"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "object": "domain", "id": "d-1", "name": "012.dev", "status": "pending",
+            "region": "us-east-1", "records": [],
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
     Mock::given(method("DELETE"))
         .and(path("/resend/domains/d-1"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({
@@ -694,7 +703,17 @@ async fn domains_are_adopted_created_and_verified() {
             ))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
                 "id": id, "name": domain, "status": "not_started", "region": region,
+                "created_at": "2026-01-01 00:00:00.000000+00",
+                "capabilities": { "sending": "enabled", "receiving": "disabled" },
                 "records": [],
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path(format!("/resend/domains/{id}/verify")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "object": "domain", "id": id,
             })))
             .expect(1)
             .mount(&server)
@@ -744,6 +763,20 @@ async fn domains_are_adopted_created_and_verified() {
         .expect(1)
         .mount(&verifying)
         .await;
+    for (id, name, status, region) in [
+        ("d-2", "012.dev", "not_started", "ap-northeast-1"),
+        ("d-3", "mail.012.dev", "verified", "us-east-1"),
+    ] {
+        Mock::given(method("GET"))
+            .and(path(format!("/resend/domains/{id}")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "object": "domain", "id": id, "name": name, "status": status,
+                "region": region, "records": [],
+            })))
+            .expect(1)
+            .mount(&verifying)
+            .await;
+    }
     Mock::given(method("POST"))
         .and(path("/resend/domains/d-2/verify"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({
