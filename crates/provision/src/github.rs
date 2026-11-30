@@ -826,7 +826,7 @@ impl Client {
             .get("read_only")
             .and_then(Json::as_bool)
             .unwrap_or_default();
-        let created = self.writable(repository, async || {
+        let created = self.writable(repository, async || -> Reply<_> {
             let keys = self.crab.repos(self.login.as_str(), repository);
             Ok(keys.keys().create(title, key).read_only(read_only).send().await?)
         });
@@ -889,7 +889,7 @@ impl Client {
                 let key: u64 = id
                     .parse()
                     .map_err(|_| Rejected::refused(format!("`{id}` is no deploy key's id")))?;
-                self.writable(repository, async || {
+                self.writable(repository, async || -> Reply<_> {
                     let keys = self.crab.repos(login, repository.as_str());
                     Ok(keys.keys().delete(key).await?)
                 })
