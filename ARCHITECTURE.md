@@ -576,7 +576,8 @@ pub struct Record<T> {
   crate's topic. The topology holds, for each `protocol::Topic`, the set of hosts that write it,
   as it holds the hosts of each role, and `lock` fills it from each feature of the declaration
   that owns a topic; no feature states one yet. A `Topic` is none of the hosts' three, so no
-  declaration restates who writes them. A payload defined outside `protocol` is therefore
+  declaration restates who writes them, and a `Declaration` names no host a writer of
+  `declaration`. A payload defined outside `protocol` is therefore
   written and folded through a host's log with no change to `protocol` and no new belmont on
   the hosts, which `protocol`'s `topic_the_declaration_states_is_written_through_a_hosts_log`
   holds with a payload of its own.
