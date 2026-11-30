@@ -246,9 +246,8 @@ impl Provider for Client {
             )
         })
         .await?;
-        let Listing { data } = serde_json::from_value(listing).map_err(|error| {
-            Failure::Unknown(format!("reading the list of domains: {error}"))
-        })?;
+        let Listing { data } = serde_json::from_value(listing)
+            .map_err(|error| Failure::Unknown(format!("reading the list of domains: {error}")))?;
         Ok(data
             .into_iter()
             .filter(|summary| summary.name == self.domain)

@@ -137,18 +137,21 @@ impl Folds<'_> {
         {
             return Some(Progress::Running);
         }
-        let switched = self.statuses.get(host).filter(|status| {
-            status.offset > declaration.offset && status.payload.system == system
-        });
+        let switched = self
+            .statuses
+            .get(host)
+            .filter(|status| status.offset > declaration.offset && status.payload.system == system);
         if let Some(Err(error)) = switched.map(|status| &status.payload.result) {
             return Some(Progress::Failed(Failure::Switch(error.clone())));
         }
         let deploy = self.deploy(host);
-        Some(match deploy.map(|deploy| deploy.payload.result.as_ref().err()) {
-            Some(None) => Progress::Built,
-            Some(Some(error)) => Progress::Failed(Failure::Build(error.clone())),
-            None => Progress::Pending,
-        })
+        Some(
+            match deploy.map(|deploy| deploy.payload.result.as_ref().err()) {
+                Some(None) => Progress::Built,
+                Some(Some(error)) => Progress::Failed(Failure::Build(error.clone())),
+                None => Progress::Pending,
+            },
+        )
     }
 }
 

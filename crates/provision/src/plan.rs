@@ -516,7 +516,11 @@ impl Plan {
     /// replacement, and how to settle the pending creates.
     pub fn questions(&self) -> impl Iterator<Item = Question<'_>> {
         let count = |of: fn(&Change) -> bool| {
-            let count = self.entries.iter().filter(|entry| of(&entry.change)).count();
+            let count = self
+                .entries
+                .iter()
+                .filter(|entry| of(&entry.change))
+                .count();
             (count > 0).then_some(count)
         };
         let adopt = count(|change| matches!(change, Change::Adopt { .. }));

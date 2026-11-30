@@ -212,8 +212,14 @@ impl Converge {
     /// Returns the system this host switches to, and its closure: its target
     /// ([`protocol::Folds::target`]) from the system it has committed, `declaration` being the
     /// newest `Declaration`.
-    fn target(&self, declaration: &Record<Declaration>, folds: &Folds) -> Option<(System, Closure)> {
-        folds.read(declaration, |folds| folds.target(self.host, &self.committed))
+    fn target(
+        &self,
+        declaration: &Record<Declaration>,
+        folds: &Folds,
+    ) -> Option<(System, Closure)> {
+        folds.read(declaration, |folds| {
+            folds.target(self.host, &self.committed)
+        })
     }
 
     /// Returns whether a switch runs ([`Launcher::running`]).
