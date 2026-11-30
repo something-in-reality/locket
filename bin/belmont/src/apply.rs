@@ -248,8 +248,7 @@ pub(crate) async fn run(settings: &Settings, options: Options) -> Result<ExitCod
     }
     let mut failed = false;
     if let Some((host, derivation)) = &mac {
-        let seed = root.child(&name).child(host.name());
-        let switched = darwin::switch(host, &seed, derivation, &mut daemon).await;
+        let switched = darwin::switch(declaration, host, &root, derivation, &mut daemon).await;
         let (progress, detail) = match switched {
             Ok(system) => (Progress::Running, system.to_string()),
             Err(error) => {

@@ -400,7 +400,10 @@ users      = ["dyl"]
 - Both take one path, `darwin::switch`. It first writes the host's secrets: each is the user's
   `belmont` runs as, opened with the host's seed, which the root seed derives, and written
   through a temporary file beside its destination with mode 0600. A secret of another user is
-  refused before any is written. Then, when the system's derivation names another system than
+  refused before any is written. The destinations written are listed, one per line, in the
+  user's `~/Library/Application Support/belmont/<cluster>/secrets`; each one that list holds and
+  the declaration no longer names is removed before the rest is written, and a file the list does
+  not hold is never removed. Then, when the system's derivation names another system than
   `/run/current-system`, it builds the system with the local nix daemon, rooted at an out-link
   while it activates, and runs, through `sudo -H`, what `darwin-rebuild switch` runs:
   `nix-env --profile /nix/var/nix/profiles/system --set <system>`, then `<system>/activate`.

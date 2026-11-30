@@ -105,8 +105,7 @@ pub(crate) async fn guests(
     if absent.is_empty() {
         return LinuxBuilder::discard();
     }
-    let seed = root.child(declaration.name()).child(mac.name());
-    let system = darwin::switch(mac, &seed, derivation, daemon).await?;
+    let system = darwin::switch(declaration, mac, root, derivation, daemon).await?;
     eprintln!("this Mac is host `{}`, running {system}", mac.name());
 
     let platform = mac.platform().linux();
