@@ -336,6 +336,12 @@ impl Topology {
             .collect()
     }
 
+    /// Returns whether the topology states the writers of `topic`.
+    #[must_use]
+    pub(crate) fn states(&self, topic: &str) -> bool {
+        self.topics.contains_key(topic)
+    }
+
     /// Returns whether the topology states `host` among the writers of `topic`.
     #[must_use]
     pub(crate) fn writes(&self, host: Id<Host>, topic: &str) -> bool {

@@ -182,6 +182,40 @@ fn declaration(server: Id<Host>, dev: Id<Host>, topics: &[(&str, &[&str])]) -> R
     }
 }
 
+// No declaration names a host among the writers of `declaration`, which a signed process alone
+// writes. `provision` is a topic like any beyond the hosts' own: a host writes it once a signer's
+// declaration names it, and no other host does.
+#[test]
+fn no_declaration_names_a_writer_of_declaration() {
+    let name = |text: &str| -> identity::Name { text.parse().expect("a name") };
+    let (server, dev) = (
+        host_id(&SecretKey::from_bytes(&[1; 32])),
+        host_id(&SecretKey::from_bytes(&[2; 32])),
+    );
+    let topology = Topology::new(
+        BTreeMap::from([(name("server"), server)]),
+        Roles::new(name("server"), vec![], vec![]).expect("the roles"),
+        BTreeMap::from([(
+            Declaration::TOPIC.parse().expect("a topic"),
+            BTreeSet::from([name("server")]),
+        )]),
+    )
+    .expect("a topology");
+    let refusal = Declaration::new(topology, BTreeMap::new()).expect_err("a host writing it");
+    assert!(
+        refusal.to_string().contains("found `declaration`"),
+        "{refusal}"
+    );
+
+    let (cluster, _) = clusters();
+    let admission = Admission::new(cluster.id());
+    let declared = declaration(server, dev, &[("provision", &["dev"])]);
+    let (_fold, declarations) = watch::channel(Some(declared));
+    admission.set_declarations(declarations);
+    assert!(admission.writes(&EndpointId::from(dev), "provision"));
+    assert!(!admission.writes(&EndpointId::from(server), "provision"));
+}
+
 // Before any `Declaration`, a host admits a signed process alone, which writes every topic beyond
 // the hosts' own records, as it does while the fold is set and has yet to read one, as after the
 // log's host restarts. Once the fold holds one, its declared hosts are admitted and write their

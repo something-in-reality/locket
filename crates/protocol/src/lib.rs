@@ -11,8 +11,8 @@
 //!   the cluster, the providers of blobs, and the writers of the hosts' own records: `deploy`, by
 //!   the builders, and `status` and `diagnostic`, by every host. Every other topic, `declaration`
 //!   among them, is written by a signed process and by the hosts the topology states for its
-//!   [`Topic`], so a topic defined outside this crate is written through a host's log with no
-//!   change here.
+//!   [`Topic`]; a declaration states none for `declaration`. A topic defined outside this crate
+//!   is therefore written through a host's log with no change here.
 //! - Admission: one [`admission::Admission`] per host answers who reaches its endpoint and who
 //!   may do what there, from the newest `Declaration`'s topology and the processes whose
 //!   signature it holds; [`admission::Client`] is a `belmont` process's half.
