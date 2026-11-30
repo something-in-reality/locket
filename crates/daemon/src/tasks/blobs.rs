@@ -8,11 +8,11 @@ use std::time::Duration;
 use anyhow::{Context as _, Result};
 use identity::{EndpointId, Host, Id};
 use object::{Prefix, Store};
-use protocol::{Closure, Declarations, Deploys};
-use tokio::sync::watch;
+use protocol::Closure;
 use tokio::time::Instant;
 use tracing::{debug, warn};
 
+use super::Folds;
 use super::backoff::Backoff;
 use crate::install;
 
@@ -43,8 +43,8 @@ pub(crate) struct Tags {
     unserved: BTreeMap<Closure, (Instant, bool)>,
 }
 
-/// What a reconcile left: every closure fetched, or some that no provider has served yet within
-/// [`REACH`], which the next reconcile tries again.
+/// What a fetch left: every closure fetched, or some that no provider has served yet within
+/// [`REACH`], which the reconcile tries again after a wait.
 #[derive(Debug, PartialEq, Eq)]
 enum Fetched {
     All,
@@ -62,60 +62,48 @@ impl Tags {
         }
     }
 
-    /// Reconciles on each change of the folds.
+    /// Reconciles on `folds` ([`Backoff::run`]).
     ///
     /// # Errors
     ///
     /// A fold ending.
-    pub(crate) async fn run(
-        mut self,
-        mut declarations: Declarations,
-        mut deploys: watch::Receiver<Deploys>,
-    ) -> Result<Infallible> {
+    pub(crate) async fn run(mut self, mut folds: Folds) -> Result<Infallible> {
         let mut backoff = Backoff::default();
-        loop {
-            let reconciled = match self.reconcile(&declarations, &deploys).await {
-                Ok(Fetched::Waiting) => {
-                    backoff.wait().await;
-                    continue;
-                }
-                reconciled => reconciled.map(drop),
-            };
-            let changed = async {
-                tokio::select! {
-                    changed = declarations.changed() => changed,
-                    changed = deploys.changed() => changed,
-                }
-                .context("a fold ended")
-            };
-            backoff.next("tags", reconciled, changed).await?;
-        }
+        backoff
+            .run("tags", &mut folds, async |folds: &mut Folds| {
+                self.reconcile(folds).await
+            })
+            .await
     }
 
-    /// Tags exactly the closures [`Deploys::tags`] names for this host under [`PREFIX`], then
-    /// fetches each the store lacks from the providers and from the author of the newest
-    /// `Declaration`.
-    async fn reconcile(
-        &mut self,
-        declarations: &Declarations,
-        deploys: &watch::Receiver<Deploys>,
-    ) -> Result<Fetched> {
-        let (closures, providers) = match declarations.borrow().as_ref() {
-            Some(declaration) => {
-                let providers = install::providers(declaration).chain([declaration.author]);
-                let closures = deploys.borrow().tags(declaration, self.host);
-                (closures, providers.collect::<Vec<_>>())
+    /// Tags exactly the closures the folds name for this host ([`protocol::Folds::tags`]) under
+    /// [`PREFIX`], then fetches each the store lacks from the providers and from the author of
+    /// the newest `Declaration`. While a closure waits for its first provider
+    /// ([`Fetched::Waiting`]), it reads the folds, tags and fetches again after a backoff's wait.
+    async fn reconcile(&mut self, folds: &Folds) -> Result<()> {
+        let mut waits = Backoff::default();
+        loop {
+            let (closures, providers) = match folds.declaration() {
+                Some(declaration) => {
+                    let providers = install::providers(&declaration).chain([declaration.author]);
+                    let host = self.host;
+                    let closures = folds.read(&declaration, |folds| folds.tags(host));
+                    (closures, providers.collect::<Vec<_>>())
+                }
+                None => (BTreeSet::new(), Vec::new()),
+            };
+            tokio::time::timeout(
+                TAG,
+                self.store
+                    .tag(&PREFIX, closures.iter().copied().map(closure::content)),
+            )
+            .await
+            .with_context(|| format!("tagging the closures outlasted {TAG:?}"))??;
+            match self.fetch(&closures, &providers).await? {
+                Fetched::All => return Ok(()),
+                Fetched::Waiting => waits.wait().await,
             }
-            None => (BTreeSet::new(), Vec::new()),
-        };
-        tokio::time::timeout(
-            TAG,
-            self.store
-                .tag(&PREFIX, closures.iter().copied().map(closure::content)),
-        )
-        .await
-        .with_context(|| format!("tagging the closures outlasted {TAG:?}"))??;
-        self.fetch(&closures, &providers).await
+        }
     }
 
     /// Fetches each of `closures` the store lacks from `providers`. A closure no provider sends
@@ -188,6 +176,8 @@ mod tests {
     use iroh_blobs::api::Tag;
     use iroh_blobs::hashseq::HashSeq;
     use iroh_blobs::{BlobFormat, Hash, HashAndFormat};
+    use protocol::{Deploys, Statuses};
+    use tokio::sync::watch;
     use tracing_subscriber::layer::SubscriberExt as _;
 
     use super::*;
@@ -341,8 +331,9 @@ mod tests {
         let mut tags = Tags::new(store.clone(), host);
         let (_declared, declarations) = watch::channel(None);
         let (_deployed, deploys) = watch::channel(Deploys::default());
-        let reconciled = tags.reconcile(&declarations, &deploys).await;
-        assert_eq!(reconciled.expect("the reconcile"), Fetched::All);
+        let (_reported, statuses) = watch::channel(Statuses::default());
+        let folds = Folds::new(declarations, deploys, statuses);
+        tags.reconcile(&folds).await.expect("the reconcile");
 
         let mut names = Vec::new();
         let mut listed = store.tags().list().await.expect("the tags");

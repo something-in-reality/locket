@@ -1,6 +1,7 @@
 //! The tasks that reconcile on the log's folds: [`converge`] on every host, [`blobs`] beside a
-//! blob store, and [`builder`] on a builder; and what they share, the nix daemon's connection and
-//! the wait for a record a task appended, and the backoff after a failed reconcile.
+//! blob store, and [`builder`] on a builder; and what they share: the [`Folds`] each reconciles
+//! on, the driver that runs each reconcile ([`backoff::Backoff::run`]), the nix daemon's
+//! connection, and the wait for a record a task appended.
 
 mod backoff;
 pub(crate) mod blobs;
@@ -10,8 +11,63 @@ pub(crate) mod converge;
 use std::time::Duration;
 
 use anyhow::{Context as _, Result};
+use log::Record;
 use nix::Daemon;
+use protocol::{Declaration, Declarations, Deploys, Statuses};
 use tokio::sync::watch;
+
+/// The folds of the `declaration`, `deploy` and `status` topics, as the log's client keeps them.
+#[derive(Debug, Clone)]
+pub(crate) struct Folds {
+    declarations: Declarations,
+    deploys: watch::Receiver<Deploys>,
+    statuses: watch::Receiver<Statuses>,
+}
+
+impl Folds {
+    /// Returns the folds of the three topics.
+    pub(crate) fn new(
+        declarations: Declarations,
+        deploys: watch::Receiver<Deploys>,
+        statuses: watch::Receiver<Statuses>,
+    ) -> Self {
+        Folds {
+            declarations,
+            deploys,
+            statuses,
+        }
+    }
+
+    /// Returns the newest `Declaration`.
+    fn declaration(&self) -> Option<Record<Declaration>> {
+        self.declarations.borrow().clone()
+    }
+
+    /// Returns `decide` of the view of the folds with `declaration` as the newest
+    /// `Declaration` ([`protocol::Folds`]).
+    fn read<R>(
+        &self,
+        declaration: &Record<Declaration>,
+        decide: impl FnOnce(protocol::Folds<'_>) -> R,
+    ) -> R {
+        let (deploys, statuses) = (self.deploys.borrow(), self.statuses.borrow());
+        decide(protocol::Folds::new(declaration, &deploys, &statuses))
+    }
+
+    /// Returns once a fold changes, or has changed since this value last returned.
+    ///
+    /// # Errors
+    ///
+    /// A fold ending.
+    async fn changed(&mut self) -> Result<()> {
+        tokio::select! {
+            changed = self.declarations.changed() => changed,
+            changed = self.deploys.changed() => changed,
+            changed = self.statuses.changed() => changed,
+        }
+        .context("a fold ended")
+    }
+}
 
 /// The longest the nix daemon takes to accept a connection or answer a query.
 const DAEMON: Duration = Duration::from_mins(1);
