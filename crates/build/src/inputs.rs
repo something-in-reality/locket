@@ -124,11 +124,11 @@ struct Input {
 ///
 /// `Display` writes the file.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Flake {
+pub(crate) struct Inputs {
     inputs: Vec<Input>,
 }
 
-impl Flake {
+impl Inputs {
     /// Returns the flake of the cluster inputs `cluster`, in their order, and the modules'
     /// inputs `modules`, each by name, with the follows `lock` shows each input declares. An
     /// input `lock` lacks follows none.
@@ -165,7 +165,7 @@ impl Flake {
                 .into_iter()
                 .map(|(name, reference)| input(name, reference, followed.as_slice())),
         );
-        Flake { inputs }
+        Inputs { inputs }
     }
 }
 
@@ -178,7 +178,7 @@ fn quoted(text: &str) -> String {
     format!("\"{escaped}\"")
 }
 
-impl fmt::Display for Flake {
+impl fmt::Display for Inputs {
     /// Writes `flake.nix`: a header line, then the flake.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(HEADER)?;
@@ -314,7 +314,7 @@ pub(crate) async fn lock(
     let path = dir.join(FLAKE);
     let lock_path = dir.join(FLAKE_LOCK);
     let flake = |lock: Option<&LockFile>| {
-        Flake::new(cluster.iter().cloned(), modules.clone(), lock).to_string()
+        Inputs::new(cluster.iter().cloned(), modules.clone(), lock).to_string()
     };
     let mut text = flake(read_lock(&lock_path)?.as_ref());
     let written = match fs_err::read_to_string(&path) {
@@ -456,9 +456,9 @@ mod tests {
             }"#,
         )
         .expect("a lock file");
-        let unlocked = Flake::new(cluster.clone(), modules.clone(), None);
+        let unlocked = Inputs::new(cluster.clone(), modules.clone(), None);
         assert!(unlocked.inputs.iter().all(|input| input.follows.is_empty()));
-        let flake = Flake::new(cluster, modules, Some(&lock));
+        let flake = Inputs::new(cluster, modules, Some(&lock));
         assert_eq!(
             flake.to_string(),
             r#"# Written by `belmont` from cluster.toml and the inputs its modules state.

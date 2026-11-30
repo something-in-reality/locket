@@ -12,8 +12,8 @@ use nix::{Daemon, Derivation, Expression, FlakeRef, Output, Platform, System, Tr
 
 use crate::configuration::Configuration;
 use crate::error::{Error, Result};
-use crate::flake::{self, Update};
 use crate::image::Image;
+use crate::inputs::{self, Update};
 
 /// The expression every evaluation runs: the cluster's flake gives its locked inputs, and its
 /// belmont composes the host's configuration over infra's tree with them into a system of the
@@ -103,7 +103,7 @@ impl<'a> Cluster<'a> {
     ) -> Result<Self> {
         let flake = Tree::add(
             daemon,
-            &flake::lock(declaration, infra, belmont, update).await?,
+            &inputs::lock(declaration, infra, belmont, update).await?,
         )
         .await?;
         let state_versions = state_versions(declaration, infra, &FlakeRef::from(&flake)).await?;

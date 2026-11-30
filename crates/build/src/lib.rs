@@ -55,12 +55,12 @@ mod builder;
 mod cluster;
 mod configuration;
 mod error;
-mod flake;
 mod image;
+mod inputs;
 
 pub use builder::{boots_own_image, builder};
 pub use cluster::Cluster;
 pub use configuration::disk;
 pub use error::{Error, Result};
-pub use flake::{FLAKE, FLAKE_LOCK, InputName, Update};
 pub use image::Image;
+pub use inputs::{FLAKE, FLAKE_LOCK, InputName, Update};
