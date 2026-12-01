@@ -61,8 +61,9 @@ pub(crate) async fn run(
     target: Target,
     command: Vec<String>,
 ) -> Result<Infallible> {
+    let source = settings.source()?;
     let root = settings.root()?;
-    let (membership, nixos, infrastructure) = match settings.source()? {
+    let (membership, nixos, infrastructure) = match source {
         Source::Directory {
             infrastructure,
             dir,

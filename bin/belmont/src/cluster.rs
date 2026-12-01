@@ -27,11 +27,11 @@ pub(crate) struct Reach {
 }
 
 impl Reach {
-    /// Reads the root seed and finds the cluster as [`Settings::source`] does, then binds as
+    /// Finds the cluster as [`Settings::source`] does, then reads the root seed and binds as
     /// [`Reach::new`] binds, admitting no host.
     pub(crate) async fn open(settings: &Settings) -> Result<Reach> {
-        let root = settings.root()?;
         let membership = settings.source()?.membership()?;
+        let root = settings.root()?;
         Reach::new(&membership, &root, []).await
     }
 
