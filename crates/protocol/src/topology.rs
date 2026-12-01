@@ -390,10 +390,7 @@ mod tests {
         let object = Roles::new(name("server"), vec![name("dev")], vec![]).expect("the roles");
         let refusal =
             Topology::new(hosts, object, BTreeMap::new()).expect_err("an unknown object host");
-        assert_eq!(
-            refusal.to_string(),
-            "unknown host `dev` in role `object`"
-        );
+        assert_eq!(refusal.to_string(), "unknown host `dev` in role `object`");
 
         let text = format!(
             "hosts = {{ server = \"{SERVER}\" }}\n\
@@ -424,7 +421,10 @@ mod tests {
         }
         let stated = "hosts = {}\nroles = { log = \"a\" }\ntopics = { deploy = [] }\n";
         let refusal = toml::from_str::<Topology>(stated).expect_err("writers of `deploy`");
-        assert!(refusal.to_string().contains("invalid topic `deploy`"), "{refusal}");
+        assert!(
+            refusal.to_string().contains("invalid topic `deploy`"),
+            "{refusal}"
+        );
     }
 
     // A topic whose writers name a host outside the topology's hosts is refused, as built and as
@@ -447,7 +447,7 @@ mod tests {
         );
         let refusal = toml::from_str::<Topology>(&text).expect_err("an unknown writer");
         assert!(
-            refusal.to_string().contains("a writer of `notes`"),
+            refusal.to_string().contains("as writer of `notes`"),
             "{refusal}"
         );
     }

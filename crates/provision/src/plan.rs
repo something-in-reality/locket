@@ -618,10 +618,7 @@ fn change(resource: &Resource, declared: &Fields<Json>, held: &[&Listed]) -> Cha
     let held = match held {
         [] if kind.creates() => return Change::Create(fields),
         [] => {
-            return Change::Failed(Failure::Refused(format!(
-                "{} not found",
-                kind.name()
-            )));
+            return Change::Failed(Failure::Refused(format!("{} not found", kind.name())));
         }
         [held] => *held,
         held => return Change::Failed(shared(held)),

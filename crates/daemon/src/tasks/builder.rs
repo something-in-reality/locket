@@ -151,7 +151,9 @@ impl Builder {
                     }
                     Err(error @ closure::Error::Object(_)) => {
                         warn!(%host, %system, %error, "failed to add the built system to the blob store");
-                        Err(format!("failed to add `{system}` to the blob store: {error}"))
+                        Err(format!(
+                            "failed to add `{system}` to the blob store: {error}"
+                        ))
                     }
                     Err(error) => return Err(error.into()),
                 },

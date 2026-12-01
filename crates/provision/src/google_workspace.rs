@@ -1379,9 +1379,7 @@ impl Provider for Client {
         let directory = &self.route.directory;
         let (authorization, url) = match kind {
             Kind::User { .. } => {
-                return Err(Failure::Refused(String::from(
-                    "cannot delete a user",
-                )));
+                return Err(Failure::Refused(String::from("cannot delete a user")));
             }
             Kind::Alias { user, .. } => (
                 self.admin().await?,

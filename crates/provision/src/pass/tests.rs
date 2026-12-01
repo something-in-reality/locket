@@ -657,7 +657,7 @@ async fn githubs_client_deletes_no_repository() {
         .await
         .expect_err("refused");
     assert!(
-        refused.message().contains("deletes no repository"),
+        refused.message().contains("cannot delete a repository"),
         "{refused:?}"
     );
 }
@@ -987,10 +987,7 @@ fn one_object_declared_twice_is_refused() {
             files: BTreeMap::from(files),
         }])
         .expect_err("one record twice");
-        assert!(
-            refused.to_string().contains("name one object"),
-            "{refused}"
-        );
+        assert!(refused.to_string().contains("name one object"), "{refused}");
     }
 }
 

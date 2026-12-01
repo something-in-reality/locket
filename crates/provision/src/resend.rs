@@ -421,7 +421,11 @@ impl Provider for Client {
         let Kind::Domain = kind;
         let name = &self.domain;
         let region: Wire = serde_json::from_value(fields.get(REGION).cloned().unwrap_or_default())
-            .map_err(|_| Failure::Refused(format!("invalid `region` of domain `{name}`: unsupported by Resend")))?;
+            .map_err(|_| {
+                Failure::Refused(format!(
+                    "invalid `region` of domain `{name}`: unsupported by Resend"
+                ))
+            })?;
         let created = sent(&Method::POST, || {
             self.sdk
                 .domains

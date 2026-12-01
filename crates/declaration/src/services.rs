@@ -106,10 +106,7 @@ fn token(
 ) -> Result<SecretString> {
     let secret = Secret::token(provider);
     let opened = secret.open(root, directory)?;
-    let text = std::str::from_utf8(&opened).map_err(|_| {
-        Error::declared(format!(
-            "invalid token `{secret}`: not UTF-8 text"
-        ))
-    })?;
+    let text = std::str::from_utf8(&opened)
+        .map_err(|_| Error::declared(format!("invalid token `{secret}`: not UTF-8 text")))?;
     Ok(SecretString::from(text.to_owned()))
 }

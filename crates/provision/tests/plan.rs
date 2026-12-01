@@ -345,9 +345,7 @@ fn two_objects_of_one_name_are_a_failure_and_ask_nothing() {
     let plan = Plan::new(undeclared.resources(), &owner(vec![key("41"), key("42")]));
     assert_eq!(
         lines(&plan),
-        [
-            "github/012-dev/deploy_key/belmont/deploy failed duplicate name: held as 41, 42"
-        ]
+        ["github/012-dev/deploy_key/belmont/deploy failed duplicate name: held as 41, 42"]
     );
     assert!(questions(&plan).is_empty());
     let declared = Declaration::new([Source {

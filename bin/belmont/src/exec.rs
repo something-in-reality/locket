@@ -86,8 +86,12 @@ pub(crate) async fn run(
         .map(|host| (host, exec::Keys::from(&cluster.child(host))));
     let directory = directory(name)?;
     let proxy = proxy_command(infrastructure.as_deref(), &settings.seed()?, name)?;
-    let client = exec::Client::write(&directory, &proxy, keys)
-        .with_context(|| format!("failed to write the ssh configuration to `{}`", directory.display()))?;
+    let client = exec::Client::write(&directory, &proxy, keys).with_context(|| {
+        format!(
+            "failed to write the ssh configuration to `{}`",
+            directory.display()
+        )
+    })?;
     let destination = match &target.user {
         Some(user) => format!("{user}@{}", target.host),
         None => target.host.to_string(),

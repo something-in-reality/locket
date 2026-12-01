@@ -67,7 +67,7 @@ async fn flake<'a>(
         .context("failed to connect to the nix daemon")?;
     let flake = build::Flake::new(&mut daemon, declaration, infrastructure, belmont)
         .await
-    .context("failed to lock the cluster flake")?;
+        .context("failed to lock the cluster flake")?;
     Ok((daemon, flake))
 }
 

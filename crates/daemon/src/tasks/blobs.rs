@@ -103,10 +103,8 @@ impl Tags {
                         waiting = true;
                         continue;
                     }
-                    let error = anyhow::Error::from(error).context(format!(
-                        "closure `{closure}` unserved for {:?}",
-                        self.reach
-                    ));
+                    let error = anyhow::Error::from(error)
+                        .context(format!("closure `{closure}` unserved for {:?}", self.reach));
                     if !std::mem::replace(logged, true) {
                         warn!(error = %format_args!("{error:#}"), "failed to fetch a tagged closure");
                     }

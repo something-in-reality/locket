@@ -63,7 +63,8 @@ impl Default for Paths {
 ///
 /// `$CREDENTIALS_DIRECTORY` missing, and the credential failing to read.
 pub(crate) fn credential() -> Result<Credential> {
-    let credentials = env::var_os("CREDENTIALS_DIRECTORY").context("`$CREDENTIALS_DIRECTORY` not set")?;
+    let credentials =
+        env::var_os("CREDENTIALS_DIRECTORY").context("`$CREDENTIALS_DIRECTORY` not set")?;
     Credential::read(Path::new(&credentials).join(Credential::NAME))
         .context("failed to read the host credential")
 }
@@ -74,8 +75,7 @@ pub(crate) fn credential() -> Result<Credential> {
 ///
 /// `$STATE_DIRECTORY` missing.
 pub(crate) fn state() -> Result<PathBuf> {
-    let state = env::var_os("STATE_DIRECTORY")
-        .context("`$STATE_DIRECTORY` not set")?;
+    let state = env::var_os("STATE_DIRECTORY").context("`$STATE_DIRECTORY` not set")?;
     Ok(PathBuf::from(state))
 }
 

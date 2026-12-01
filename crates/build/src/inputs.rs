@@ -620,10 +620,7 @@ mod tests {
             Update::Named(names(&["alt", "nixpkgs"]).into_iter().collect())
         );
         let refused = Update::try_from(names(&["nixpkgs", "belmont"])).expect_err("belmont");
-        assert_eq!(
-            refused.to_string(),
-            "cannot update input `belmont`"
-        );
+        assert_eq!(refused.to_string(), "cannot update input `belmont`");
     }
 
     #[test]

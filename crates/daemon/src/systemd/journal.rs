@@ -118,7 +118,10 @@ impl Journal {
             Err(error) => return Err(error.into()),
         }
         let mut journalctl = command.spawn().context("failed to start journalctl")?;
-        let stdout = journalctl.stdout.take().context("journalctl output not found")?;
+        let stdout = journalctl
+            .stdout
+            .take()
+            .context("journalctl output not found")?;
         self.forward(stdout, &mut declarations).await?;
         let status = journalctl.wait().await?;
         bail!("journalctl exited with {status}")
@@ -215,7 +218,10 @@ impl Journal {
                 })?;
             }
             None => {
-                let dir = self.cursor.parent().context("cursor path has no parent directory")?;
+                let dir = self
+                    .cursor
+                    .parent()
+                    .context("cursor path has no parent directory")?;
                 tempfile::tempfile_in(dir)?.write_all(&[0; 128])?;
             }
         }
@@ -254,7 +260,9 @@ impl Entry {
     /// it states none; its time; and its message, followed by each field of the event as
     /// `tracing-journald` writes them, `F_<NAME>`, as ` <name>=<value>` in the order of the names.
     fn diagnostic(&self) -> Result<(String, Diagnostic)> {
-        let cursor = self.text("__CURSOR").context("journal entry has no cursor")?;
+        let cursor = self
+            .text("__CURSOR")
+            .context("journal entry has no cursor")?;
         let time = self
             .text("__REALTIME_TIMESTAMP")
             .and_then(|time| time.parse().ok())

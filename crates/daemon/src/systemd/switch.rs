@@ -101,9 +101,7 @@ impl Switch {
             Err(error) => Err(error),
         };
         let Err(mut error) = tried else {
-            return reload()
-                .await
-                .context("failed to reload the host process");
+            return reload().await.context("failed to reload the host process");
         };
         warn!(%system, error = %format_args!("{error:#}"), "switching back");
         let failed = trial.with(Phase::Failed(format!("{error:#}")));
@@ -157,7 +155,9 @@ impl Switch {
         let profile = Profile::new(&self.profile);
         tokio::time::timeout(PROFILE, profile.set(system))
             .await
-            .with_context(|| format!("timed out setting the profile to `{system}` after {PROFILE:?}"))?
+            .with_context(|| {
+                format!("timed out setting the profile to `{system}` after {PROFILE:?}")
+            })?
             .with_context(|| format!("failed to set the profile to `{system}`"))
     }
 }
@@ -264,10 +264,7 @@ async fn confirmed(state: &Path, trial: &Trial) -> Result<()> {
         match trial::recorded(state)? {
             Some(found) if found == *trial => {}
             Some(found) if found == trial.with(Phase::Confirmed) => return Ok(()),
-            found => bail!(
-                "trial of `{}` replaced or removed: {found:?}",
-                trial.system
-            ),
+            found => bail!("trial of `{}` replaced or removed: {found:?}", trial.system),
         }
         tokio::time::sleep(POLL).await;
     }

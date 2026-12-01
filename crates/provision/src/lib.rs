@@ -81,7 +81,5 @@ pub use declaration::{Declaration, SERVICES, Source};
 pub use error::{Error, Result};
 pub use http::Failure;
 pub use pass::Accounts;
-pub use plan::{
-    Change, Difference, Entry, Held, Listed, Listing, Note, Plan, Question, text,
-};
+pub use plan::{Change, Difference, Entry, Held, Listed, Listing, Note, Plan, Question, text};
 pub use resource::{Kind, Provider, Resource};

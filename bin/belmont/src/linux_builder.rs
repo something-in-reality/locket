@@ -286,7 +286,10 @@ impl LinuxBuilder {
             .context("Linux builder process id not found")?;
         kill_process(pid, Signal::TERM).context("failed to stop the Linux builder")?;
         if timeout(STOP, self.vm.wait()).await.is_err() {
-            self.vm.kill().await.context("failed to kill the Linux builder")?;
+            self.vm
+                .kill()
+                .await
+                .context("failed to kill the Linux builder")?;
         }
         Ok(())
     }

@@ -583,10 +583,7 @@ fn darwin_host_is_no_host_of_the_cluster() {
     let refused = declaration
         .credential(&known_root(), laptop)
         .expect_err("no credential");
-    assert_eq!(
-        refused.to_string(),
-        "host `laptop` is a darwin host, which holds no credential"
-    );
+    assert_eq!(refused.to_string(), "no credential for Mac `laptop`");
 }
 
 // A darwin host's secrets are rekeyed under its own seed, as a NixOS host's are, each owned by the
@@ -899,9 +896,7 @@ async fn services_are_read_from_the_declarations_root_without_a_cluster() {
         let token = format!("services/{provider}/token.secret");
         (
             provider.to_owned(),
-            format!(
-                "secret `{token}` not found; seal it with `belmont secret {token}`"
-            ),
+            format!("secret `{token}` not found; seal it with `belmont secret {token}`"),
         )
     };
     assert_eq!(
@@ -921,7 +916,7 @@ async fn services_are_read_from_the_declarations_root_without_a_cluster() {
             (
                 String::from("google-workspace"),
                 String::from(
-                    "reading the google-workspace token: expected a service account's key as JSON"
+                    "failed to read the google-workspace token: invalid service account key: not JSON"
                 ),
             ),
         ]
@@ -961,10 +956,7 @@ async fn services_are_read_from_the_declarations_root_without_a_cluster() {
         fs::create_dir_all(&path).expect("the directory");
         fs::write(path.join("token.secret"), b"").expect("the file");
     });
-    assert_eq!(
-        chain(&refusal),
-        "unknown provider `aws` in `services/`"
-    );
+    assert_eq!(chain(&refusal), "unknown provider `aws` in `services/`");
 }
 
 // A host's state version is recorded the first time it is locked and kept: recording again with

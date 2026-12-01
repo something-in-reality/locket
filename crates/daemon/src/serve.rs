@@ -134,7 +134,10 @@ pub(crate) async fn serve(config: &Path, secrets: &Path) -> Result<()> {
         _ = terminate.recv() => Ok(()),
         ended = tasks => ended.map(|never| match never {}),
     };
-    router.shutdown().await.context("failed to stop the router")?;
+    router
+        .shutdown()
+        .await
+        .context("failed to stop the router")?;
     result
 }
 

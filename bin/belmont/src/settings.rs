@@ -90,7 +90,8 @@ impl Settings {
     /// `current`.
     fn start(&self, current: &Path) -> Result<PathBuf> {
         let directory = self.directory.as_deref().unwrap_or(current);
-        std::path::absolute(directory).with_context(|| format!("failed to resolve `{}`", directory.display()))
+        std::path::absolute(directory)
+            .with_context(|| format!("failed to resolve `{}`", directory.display()))
     }
 
     /// Returns the cluster's name and directory, `<infrastructure>/clusters/<name>`: the one
@@ -106,13 +107,18 @@ impl Settings {
         if let Some(cluster) = &self.cluster {
             let dir = clusters.join(cluster.as_str());
             if !dir.is_dir() {
-                bail!("unknown cluster `{cluster}`: `{}` is not a directory", dir.display());
+                bail!(
+                    "unknown cluster `{cluster}`: `{}` is not a directory",
+                    dir.display()
+                );
             }
             return Ok(Some((cluster.clone(), dir)));
         }
         let entries = match fs_err::read_dir(&clusters) {
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-            entries => entries.with_context(|| format!("failed to read `{}`", clusters.display()))?,
+            entries => {
+                entries.with_context(|| format!("failed to read `{}`", clusters.display()))?
+            }
         };
         let mut declared = Vec::new();
         for entry in entries {
@@ -178,8 +184,10 @@ impl Settings {
                 "no root seed at `{}`; create one with `belmont seed new`",
                 path.display()
             ),
-            error => anyhow::Error::from(error)
-                .context(format!("failed to read the root seed at `{}`", path.display())),
+            error => anyhow::Error::from(error).context(format!(
+                "failed to read the root seed at `{}`",
+                path.display()
+            )),
         })
     }
 
@@ -247,7 +255,8 @@ fn outside(start: &Path) -> anyhow::Error {
 /// Opens the declaration of the cluster at `dir` under `root`, writing `cluster.lock` when it
 /// changed.
 pub(crate) fn open(dir: &Path, root: &Seed<Root>) -> Result<Declaration> {
-    Declaration::open(dir, root).with_context(|| format!("failed to read the declaration in `{}`", dir.display()))
+    Declaration::open(dir, root)
+        .with_context(|| format!("failed to read the declaration in `{}`", dir.display()))
 }
 
 /// Returns the cluster chosen at a terminal among `several`, listed by number.

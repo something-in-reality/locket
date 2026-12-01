@@ -175,9 +175,7 @@ impl Imports {
                 )?,
                 None if import.positional() => Contents::default(),
                 _ => {
-                    return Err(Error::declared(format!(
-                        "directory `{import}` not found"
-                    )));
+                    return Err(Error::declared(format!("directory `{import}` not found")));
                 }
             };
             self.0.insert(path, walked);
@@ -212,9 +210,7 @@ pub(crate) fn layout(
         Some(FileSystemObject::Directory(positions)) => positions,
         None => return Ok(()),
         Some(_) => {
-            return Err(Error::declared(format!(
-                "`{root}/` is not a directory"
-            )));
+            return Err(Error::declared(format!("`{root}/` is not a directory")));
         }
     };
     for (position, object) in positions {

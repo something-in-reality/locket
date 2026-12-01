@@ -80,7 +80,10 @@ async fn print<T: Payload + Display>(
         if !follow {
             return Ok(());
         }
-        printed.changed().await.context("log closed before the output ended")?;
+        printed
+            .changed()
+            .await
+            .context("log closed before the output ended")?;
     }
 }
 

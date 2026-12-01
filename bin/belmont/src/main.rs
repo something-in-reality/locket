@@ -281,7 +281,10 @@ mod tests {
             .collect();
         assert_eq!(update(&["update", "nixpkgs", "alt"]), names);
         let refused = parse(&["update", "a.b"]).expect_err("no input's name");
-        assert!(refused.to_string().contains("an input's name"), "{refused}");
+        assert!(
+            refused.to_string().contains("invalid input name"),
+            "{refused}"
+        );
     }
 
     #[test]

@@ -291,10 +291,7 @@ mod tests {
                 "log = \"a\"\nbuilder = [\"ghost\"]",
                 "unknown host `ghost` in role `builder`",
             ),
-            (
-                "log = \"ghost\"",
-                "role `log` names host `ghost`, which [hosts] does not declare",
-            ),
+            ("log = \"ghost\"", "unknown host `ghost` in role `log`"),
             ("log = \"a\"\nstore = [\"a\"]", "unknown field `store`"),
         ] {
             let refusal = chain(&parse(&with(roles)).expect_err(roles));

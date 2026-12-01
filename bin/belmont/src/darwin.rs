@@ -87,10 +87,12 @@ impl<'a> Mac<'a> {
     ///
     /// The system failing to evaluate.
     pub(crate) async fn system(&self, flake: &build::Flake<'_>) -> Result<Derivation<System>> {
-        flake
-            .system(self.host)
-            .await
-            .with_context(|| format!("failed to evaluate the system of host `{}`", self.host.name()))
+        flake.system(self.host).await.with_context(|| {
+            format!(
+                "failed to evaluate the system of host `{}`",
+                self.host.name()
+            )
+        })
     }
 
     /// Returns the guests of the host, which run on this Mac.
@@ -127,7 +129,9 @@ impl<'a> Mac<'a> {
         let system = derivation
             .build(daemon, &link.path().join("system"))
             .await
-            .with_context(|| format!("failed to build the system of host `{}`", self.host.name()))?;
+            .with_context(|| {
+                format!("failed to build the system of host `{}`", self.host.name())
+            })?;
         activate(&system).await?;
         Ok(system)
     }
@@ -186,8 +190,7 @@ pub(crate) async fn serve(settings: &crate::settings::Settings, host: &Name) -> 
 
 /// Returns this process's user.
 fn user() -> Result<uzers::User> {
-    uzers::get_user_by_uid(uzers::get_current_uid())
-        .context("current user not found")
+    uzers::get_user_by_uid(uzers::get_current_uid()).context("current user not found")
 }
 
 /// Returns how `system` differs from the system this Mac runs: new before nix-darwin's first
@@ -284,7 +287,8 @@ fn secrets(files: &[File], seed: &Seed<Host>, user: &uzers::User, manifest: &Pat
             .open(seed)
             .with_context(|| format!("failed to open the secret of {file}"))?;
         let path = destination(file);
-        write(&path, &plaintext).with_context(|| format!("failed to write `{}`", path.display()))?;
+        write(&path, &plaintext)
+            .with_context(|| format!("failed to write `{}`", path.display()))?;
     }
     let listed: String = destinations
         .iter()
@@ -306,9 +310,7 @@ fn written(manifest: &Path) -> Result<BTreeSet<PathBuf>> {
 /// Writes `contents` to `path` with mode 0600, whole, in its directory, which is created when
 /// absent.
 fn write(path: &Path, contents: &[u8]) -> Result<()> {
-    let parent = path
-        .parent()
-        .context("path has no parent directory")?;
+    let parent = path.parent().context("path has no parent directory")?;
     DirBuilder::new()
         .recursive(true)
         .mode(DIRECTORY)
