@@ -410,7 +410,7 @@ fn failed_commit_returns_to_the_running_system() {
     assert_eq!(host.profiled(), old);
     let reason = host.failure(&new);
     assert!(
-        reason.contains("committing the confirmed system"),
+        reason.contains("failed to commit the confirmed system"),
         "{reason}"
     );
     assert_eq!(host.read_by("old"), host.trial());
@@ -445,5 +445,5 @@ fn failed_switch_back_leaves_the_one_record() {
     );
     assert_eq!(host.read_by("stuck"), host.trial());
     let said = String::from_utf8_lossy(&output.stderr);
-    assert!(said.contains("switching back to"), "{said}");
+    assert!(said.contains("failed to switch back to"), "{said}");
 }
