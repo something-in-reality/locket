@@ -241,7 +241,9 @@ belmont keeps no record of them. `apply`'s services section, which needs the roo
 `services/` alone, reads what each account holds and compares it with what is declared, each
 resource identified by its kind and name: declared and agreeing, nothing; differing, an update,
 each field shown as held and declared; declared and not held, a creation; held and not
-declared, listed as undeclared. A field a kind defaults (a DNS record's automatic TTL,
+declared, listed as undeclared. A DNS record is named by its type, name and content, and by
+its type and name alone where the zone declares at most one and holds at most one of its type
+there, its content then a field: a changed content is an update. A field a kind defaults (a DNS record's automatic TTL,
 unproxied) is declared where the file leaves it out. A removal, a replacement (a field only a new object takes) and a
 change that destroys or discloses something (a repository's visibility, a Workspace user's
 suspension) are asked by name, at the terminal, printed by `belmont plan`, and otherwise left as
