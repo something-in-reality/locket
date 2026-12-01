@@ -47,6 +47,7 @@ use secrecy::{ExposeSecret as _, SecretString};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value as Json, json};
+use tokio::sync::OnceCell;
 
 use crate::http::{self, Call, Failure, Unseen};
 use crate::kind::{self, Exists, Info, Step};
@@ -578,12 +579,12 @@ struct CloudflareSetting {
     value: Json,
 }
 
-/// One account's client: its token and its zone.
-#[derive(Clone)]
+/// One account's client: its token and its zone, whose id it looks up once.
 pub(crate) struct Client {
     http: reqwest::Client,
     token: SecretString,
     zone: String,
+    id: OnceCell<String>,
     api: String,
 }
 
@@ -794,6 +795,7 @@ impl Client {
             http: http::client(),
             token,
             zone: zone.to_owned(),
+            id: OnceCell::new(),
             api: api.to_owned(),
         }
     }
@@ -876,36 +878,40 @@ impl Client {
         Ok((items, unseen))
     }
 
-    /// Returns the id of the zone named `zone`: `None` when no zone has that name, and a refusal
-    /// when more than one does.
-    async fn lookup(&self, zone: &str) -> Call<Option<String>> {
+    /// Returns the id of the zone named as the client's: a refusal when the token reaches no zone
+    /// of that name or more than one.
+    async fn lookup(&self) -> Call<String> {
+        let zone = &self.zone;
         let (zones, _): (Vec<CloudflareZone>, _) = self
-            .call(Method::GET, "zones", &[("name", zone.to_owned())], None)
+            .call(Method::GET, "zones", &[("name", zone.clone())], None)
             .await?;
-        let mut named: Vec<CloudflareZone> = zones
+        let named: Vec<CloudflareZone> = zones
             .into_iter()
             .filter(|found| {
                 found
                     .name
                     .as_deref()
-                    .is_none_or(|name| normal(name) == zone)
+                    .is_none_or(|name| normal(name) == *zone)
             })
             .collect();
-        match named.len() {
-            0 => Ok(None),
-            1 => Ok(named.pop().map(|found| found.id)),
+        match named.as_slice() {
+            [] => Err(Failure::Refused(format!(
+                "the token reaches no zone `{zone}`"
+            ))),
+            [found] => Ok(found.id.clone()),
             found => Err(Failure::Refused(format!(
-                "expected exactly one zone `{zone}`, found {found}"
+                "expected exactly one zone `{zone}`, found {}",
+                found.len()
             ))),
         }
     }
 
-    /// Returns the id of the client's zone.
-    async fn zone_id(&self) -> Call<String> {
-        let zone = &self.zone;
-        self.lookup(zone)
-            .await?
-            .ok_or_else(|| Failure::Refused(format!("the token reaches no zone `{zone}`")))
+    /// Returns the id of the client's zone, looked up by the first call that needs it.
+    async fn zone_id(&self) -> Call<&str> {
+        self.id
+            .get_or_try_init(|| self.lookup())
+            .await
+            .map(String::as_str)
     }
 
     /// Returns `record` as listed: its name in full, and its content, TTL, proxying and priority.
@@ -1010,15 +1016,15 @@ impl Provider for Client {
     /// of them. A zone the token does not reach fails the read.
     async fn read(&self, scope: &[&Kind]) -> Call<Listing> {
         let id = self.zone_id().await?;
-        let mut listing = self.records(&id).await?;
+        let mut listing = self.records(id).await?;
         if scope
             .iter()
             .any(|kind| matches!(kind, Kind::Setting { .. }))
         {
-            listing.extend([self.settings(&id).await?]);
+            listing.extend([self.settings(id).await?]);
         }
         if scope.iter().any(|kind| matches!(kind, Kind::BotManagement)) {
-            listing.extend([self.bot_management(&id).await?]);
+            listing.extend([self.bot_management(id).await?]);
         }
         Ok(listing)
     }
@@ -1292,6 +1298,57 @@ mod tests {
             };
             assert!(message.contains(expected), "{message}");
         }
+    }
+
+    // The zone's id is looked up by the client's first call and kept for every call after it.
+    #[tokio::test]
+    async fn a_client_looks_its_zone_up_once_and_a_failed_lookup_again() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/zones"))
+            .respond_with(answer(json!([])))
+            .up_to_n_times(1)
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/zones"))
+            .respond_with(answer(json!([{ "id": "z1", "name": "012.dev" }])))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let record = json!({
+            "id": "r1", "type": "A", "name": "a.012.dev", "content": "192.0.2.1", "ttl": 1,
+            "proxied": false,
+        });
+        for (verb, route) in [
+            ("GET", "/zones/z1/dns_records"),
+            ("POST", "/zones/z1/dns_records"),
+            ("GET", "/zones/z1/dns_records/r1"),
+            ("PUT", "/zones/z1/dns_records/r1"),
+            ("DELETE", "/zones/z1/dns_records/r1"),
+        ] {
+            let result = if route.ends_with("dns_records") && verb == "GET" {
+                json!([])
+            } else {
+                record.clone()
+            };
+            Mock::given(method(verb))
+                .and(path(route))
+                .respond_with(answer(result))
+                .expect(1)
+                .mount(&server)
+                .await;
+        }
+        let client = client(&server);
+        let a = kind("A", "a.012.dev", Some("192.0.2.1"));
+        let refused = read(&client, "").await;
+        assert!(matches!(refused, Err(Failure::Refused(message)) if message.contains("no zone")));
+        read(&client, "").await.expect("read");
+        client.create(&a, &Fields::new()).await.expect("created");
+        let update = fields(json!({ "ttl": 300 }));
+        client.update(&a, &listed("r1"), &update).await.expect("updated");
+        client.delete(&a, "r1").await.expect("deleted");
     }
 
     #[tokio::test]
