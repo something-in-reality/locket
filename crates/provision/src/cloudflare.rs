@@ -5,7 +5,8 @@
 //! name is for people and is no part of a record's identity. The provider's token,
 //! `services/cloudflare/token.secret`, is an API token with Zone Read and DNS Write on every
 //! zone, and Zone Settings Write and Bot Management Write on a zone that declares either. A zone
-//! is found by its name; belmont creates and deletes no zone.
+//! is found by its name, in Punycode where it has Unicode labels; belmont creates and deletes no
+//! zone.
 //!
 //! ```toml
 //! # services/cloudflare/012.dev/default.toml
@@ -24,18 +25,24 @@
 //! A record is identified by its type, name and content, and a CNAME, the one record at its
 //! name, by its type and name.
 //!
-//! A held record's name is read in full, lower case, without a trailing dot, and its content as
-//! the zone holds it. [`Kind::agrees`] compares a held value with a declared one: the host name
-//! of a CNAME, MX, NS or PTR up to case and one trailing dot, a TXT up to quoting and splitting
-//! into 255-byte strings, an AAAA up to address notation, a setting's value as JSON, and a bot
-//! management field the zone's plan does not hold as agreeing. A record is changed by overwriting it whole, so its comment
-//! and tags are kept; a proxied record's TTL is 1. A setting is patched with its typed value and
-//! never deleted; bot management takes the fields Cloudflare's reference names writable, each
-//! with the values it lists ([`BotManagement`]), and is put with the declared fields alone,
-//! `ai_agents` with its held agents under the declared ones. A zone on Cloudflare's per-category
-//! AI controls accepts `ai_bots_protection` and keeps its held value, which the pass reports as
-//! a failure of the change. A request is sent again as [`http::retry`] says.
+//! A held record's name is read in full, lower case, without a trailing dot, its Unicode labels
+//! in Punycode as Cloudflare holds them, and its content as the zone holds it. A declared name
+//! may write its labels in Unicode. [`Kind::agrees`] compares a held value with a declared one:
+//! the host name of a CNAME, MX, NS or PTR up to case and one trailing dot, a TXT up to quoting
+//! and splitting into 255-byte strings, an AAAA up to address notation, a setting's value as
+//! JSON, and a bot management field the zone's plan does not hold as agreeing. A declared record
+//! is refused where Cloudflare's API refuses it whatever the zone's plan: `proxied = true` of a
+//! type it does not proxy, and a TTL or a priority outside its range. A record is changed by
+//! overwriting it whole, so its comment and tags are kept; a proxied record's TTL is 1. A
+//! setting is patched with its typed value and never deleted, and read by its id where the
+//! zone's list leaves it out. Bot management takes the fields Cloudflare's reference names
+//! writable, each with the values it lists ([`BotManagement`]), and is put with the declared
+//! fields alone, `ai_agents` with its held agents under the declared ones. A zone on
+//! Cloudflare's per-category AI controls accepts `ai_bots_protection` and keeps its held value,
+//! which the pass reports as a failure of the change. A client looks its zone up once. A
+//! request is sent again as [`http::retry`] says.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::net::Ipv6Addr;
@@ -88,7 +95,7 @@ pub enum Kind {
     DnsRecord {
         /// The record's type, as `A`.
         r#type: String,
-        /// The record's name, lower case, without a trailing dot.
+        /// The record's name, lower case, without a trailing dot, in Punycode.
         name: String,
         /// The record's content; `None` names the one record of its type at its name: a CNAME.
         content: Option<String>,
@@ -403,7 +410,7 @@ pub(crate) enum Type {
 pub(crate) struct Record {
     /// The type.
     r#type: Type,
-    /// The name, in full, lower case, without a trailing dot.
+    /// The name, in full, lower case, without a trailing dot; its labels may be Unicode.
     name: String,
     /// The content.
     content: String,
@@ -428,12 +435,14 @@ impl Record {
             priority,
             ..
         } = self;
-        if *name != normal(name) {
+        if *name != name.trim_end_matches('.').to_lowercase() {
             return Err(format!(
                 "a record's name lower case without a trailing dot, found `{name}`"
             ));
         }
-        if name != zone && !name.ends_with(&format!(".{zone}")) {
+        let held = punycode(name)
+            .map_err(|_| format!("a record's name of valid DNS labels, found `{name}`"))?;
+        if held != zone && !held.ends_with(&format!(".{zone}")) {
             return Err(format!("a record's name in the zone, found `{name}`"));
         }
         if *proxied == Some(true) && !PROXIABLE.contains(r#type) {
@@ -499,7 +508,7 @@ impl Zone {
             );
             let kind = Kind::DnsRecord {
                 r#type,
-                name: record.name.clone(),
+                name: normal(&record.name),
                 content,
             };
             (kind, fields)
@@ -597,9 +606,16 @@ impl fmt::Debug for Client {
     }
 }
 
-/// Returns a name as records are compared: lower case, without a trailing dot.
+/// Returns `name` in Punycode, the form Cloudflare holds a name in, lower case; an error when a
+/// label is no valid DNS label.
+fn punycode(name: &str) -> Result<String, idna::Errors> {
+    idna::domain_to_ascii_cow(name.as_bytes(), idna::AsciiDenyList::EMPTY).map(Cow::into_owned)
+}
+
+/// Returns a name as records are compared: in Punycode, lower case, without a trailing dot.
 fn normal(name: &str) -> String {
-    name.trim_end_matches('.').to_lowercase()
+    let name = name.trim_end_matches('.');
+    punycode(name).unwrap_or_else(|_| name.to_lowercase())
 }
 
 /// Returns `name` as a full name of `zone`: the zone's name for `@`, and a name outside the zone
@@ -625,13 +641,12 @@ fn hostname(r#type: &str) -> bool {
     HOSTNAME.contains(&r#type)
 }
 
-/// Returns a host name as it is compared: lower case, without one trailing dot; the root `.`
-/// stays.
+/// Returns a host name as it is compared: as [`normal`] writes a name, the root `.` as itself.
 fn host(content: &str) -> String {
-    let lower = content.to_lowercase();
-    match lower.strip_suffix('.') {
-        Some(stripped) if !stripped.is_empty() => stripped.to_owned(),
-        _ => lower,
+    if content == "." {
+        String::from(content)
+    } else {
+        normal(content)
     }
 }
 
@@ -1517,6 +1532,77 @@ mod tests {
                 r#"dns_record/CNAME/send.012.dev {"content":"target.example.net"}"#,
             ]
         );
+    }
+
+    // A name with Unicode labels is declared as written, and keyed in Punycode, the form
+    // Cloudflare holds it in, as is a host name of a record's content.
+    #[test]
+    fn a_unicode_name_is_declared_as_written_and_keyed_in_punycode() {
+        let group = r#"
+            [[records]]
+            type = "A"
+            name = "münchen.012.dev"
+            content = "192.0.2.1"
+
+            [[records]]
+            type = "MX"
+            name = "012.dev"
+            content = "mail.münchen.example."
+            priority = 1
+        "#;
+        let zone = declared("", &[group]);
+        zone.validate("", "012.dev").expect("valid");
+        let lines: Vec<String> = zone
+            .resources()
+            .iter()
+            .map(|(kind, fields)| {
+                format!("{kind} {}", serde_json::to_string(fields).expect("json"))
+            })
+            .collect();
+        assert_eq!(
+            lines,
+            [
+                "dns_record/A/xn--mnchen-3ya.012.dev 192.0.2.1 {}",
+                r#"dns_record/MX/012.dev mail.xn--mnchen-3ya.example {"priority":1}"#,
+            ]
+        );
+        for name in ["München.012.dev", "münchen.012.dev.", "münchen.example.org"] {
+            let group = format!(
+                "[[records]]\ntype = \"A\"\nname = \"{name}\"\ncontent = \"192.0.2.1\""
+            );
+            assert!(
+                declared("", &[&group]).validate("", "012.dev").is_err(),
+                "{name}"
+            );
+        }
+    }
+
+    // A held name is listed in Punycode, whichever form Cloudflare answers it in, and agrees with
+    // its Unicode declaration.
+    #[tokio::test]
+    async fn a_held_unicode_name_is_listed_in_punycode_and_named_by_its_declaration() {
+        let server = MockServer::start().await;
+        zone(&server).await;
+        Mock::given(method("GET"))
+            .and(path("/zones/z1/dns_records"))
+            .respond_with(page(json!([
+                { "id": "1", "type": "A", "name": "xn--mnchen-3ya.012.dev",
+                  "content": "192.0.2.1" },
+                { "id": "2", "type": "A", "name": "Bär.012.dev.", "content": "192.0.2.2" },
+            ])))
+            .mount(&server)
+            .await;
+        let held = read(&client(&server), "").await.expect("read");
+        let kinds: Vec<&Kind> = held
+            .iter()
+            .filter_map(|listed| match &listed.kind {
+                ResourceKind::Cloudflare(kind) => Some(kind),
+                _ => None,
+            })
+            .collect();
+        let declared = kind("A", "xn--mnchen-3ya.012.dev", Some("192.0.2.1"));
+        assert!(declared.names(kinds[0]));
+        assert_eq!(kinds[1].to_string(), "dns_record/A/xn--br-via.012.dev 192.0.2.2");
     }
 
     // The plan's create of a record carries its kind's defaults: an automatic TTL, unproxied.
