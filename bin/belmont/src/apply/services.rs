@@ -1,5 +1,6 @@
-//! [`Services`]: the services section of `apply`, which needs the root seed and `services/`
-//! alone. It reads what each account holds, prints under each account's heading what is new,
+//! [`Services`]: the services section of `apply`, which needs the root seed and `services/`, and
+//! for a Google Cloud project the cluster's cloud hosts, which declare its resources, with their
+//! boot disks ([`Disks`]). It reads what each account holds, prints under each account's heading what is new,
 //! what changes and what is undeclared, with each note of the plan, asks at the terminal of each
 //! undeclared resource, each replacement and each change that destroys or discloses something,
 //! and makes the changes still as shown. A resource is named below its account: its path with
@@ -13,45 +14,55 @@ use anyhow::{Context as _, Result};
 use identity::{Root, Seed};
 use provision::{Accounts, Change, Entry, Provider, Question, Resource, SERVICES};
 
+use crate::build::Disks;
 use crate::layout::{Count, Detail, Heading, Layout, Line, Mark, Name, Table};
 use crate::live::{Bar, Live};
 use crate::terminal::{self, Answer};
 
 /// The services section's plan: the accounts, and what each holds against its declaration.
 #[derive(Debug)]
-pub(super) struct Services {
-    accounts: Accounts,
+pub(super) struct Services<'a> {
+    accounts: Accounts<'a>,
     plan: provision::Plan,
 }
 
 /// The services section's plan with its answers: the resources whose removal or replacement was
 /// agreed to, and the mark of each question left unanswered or declined.
 #[derive(Debug)]
-pub(super) struct Agreed {
-    services: Services,
+pub(super) struct Agreed<'a> {
+    services: Services<'a>,
     agreed: BTreeSet<Resource>,
     left: Vec<Mark>,
 }
 
-impl Services {
+impl<'a> Services<'a> {
     /// Reads the accounts `services/` declares in the declaration `infrastructure`,
-    /// each provider's token opened under `root`, and plans them against what each account holds.
+    /// each provider's token opened under `root`, a Google Cloud project's resources declared by
+    /// the cloud hosts of `cluster` and their disks given by `disks`, and plans them against what
+    /// each account holds. Without a cluster, no project is read.
     ///
     /// # Errors
     ///
-    /// `services/` failing to read, or an account's files breaking their provider's grammar.
+    /// `services/` failing to read, an account's files breaking their provider's grammar, or a
+    /// cloud host naming a project `services/` does not declare.
     pub(super) async fn plan(
         infrastructure: &Path,
         root: &Seed<Root>,
+        cluster: Option<(&declaration::Declaration, &'a Disks<'a>)>,
         layout: &Layout,
         live: &Live,
-    ) -> Result<Services> {
-        let accounts = declaration::services(infrastructure, root).with_context(|| {
-            format!(
-                "failed to read `{}`",
-                infrastructure.join(SERVICES).display()
-            )
-        })?;
+    ) -> Result<Services<'a>> {
+        let (cluster, disks): (_, &'a dyn provision::Images) = match cluster {
+            Some((cluster, disks)) => (Some(cluster), disks),
+            None => (None, &()),
+        };
+        let accounts =
+            declaration::services(infrastructure, root, cluster, disks).with_context(|| {
+                format!(
+                    "failed to read `{}`",
+                    infrastructure.join(SERVICES).display()
+                )
+            })?;
         let plan = accounts.plan_with(reading(&accounts, layout, live)).await;
         Ok(Services { accounts, plan })
     }
@@ -176,7 +187,7 @@ impl Services {
     /// # Errors
     ///
     /// The terminal failing to read.
-    pub(super) fn ask(self, layout: &Layout) -> Result<Agreed> {
+    pub(super) fn ask(self, layout: &Layout) -> Result<Agreed<'a>> {
         let table = self.table(layout);
         let mut agreed = BTreeSet::new();
         let mut left = Vec::new();
@@ -202,7 +213,7 @@ impl Services {
     }
 }
 
-impl Agreed {
+impl Agreed<'_> {
     /// Plans again and makes the plan's changes still as shown, each removal and replacement as
     /// agreed, with a bar in `live` while the pass runs, printing a line of each change made and
     /// of each resource changed since the plan, laid out for `layout`. Returns the count of the
@@ -242,7 +253,7 @@ impl Agreed {
 /// Returns what an account's read holds while it is read: a bar of the account in `live`, named
 /// as its heading, among the bars of the accounts `accounts` declares.
 fn reading<'a>(
-    accounts: &Accounts,
+    accounts: &Accounts<'_>,
     layout: &Layout,
     live: &'a Live,
 ) -> impl Fn(Provider, &str) -> Bar + use<'a> {
@@ -380,6 +391,7 @@ pub(super) mod tests {
 
     use provision::{
         Declaration, Failure, Held, Kind, Listed, Listing, Provider, Source, cloudflare, github,
+        google_cloud,
     };
     use serde_json::{Value as Json, json};
 
@@ -425,7 +437,7 @@ pub(super) mod tests {
 
     /// The services of the owner's run: one Cloudflare zone, whose TXT record is new, whose bot
     /// management changes two fields and three settings one each, and two resources unchanged.
-    pub(in crate::apply) fn esther() -> Services {
+    pub(in crate::apply) fn esther() -> Services<'static> {
         let record = zone(cloudflare::Kind::DnsRecord {
             r#type: "A".into(),
             name: ZONE.into(),
@@ -473,16 +485,16 @@ pub(super) mod tests {
         let held = Held::from([(Provider::Cloudflare, Ok(accounts))]);
         let declaration = Declaration::new([]).expect("no account");
         Services {
-            accounts: declaration.open(|_| Err(io::Error::other("unread"))),
+            accounts: declaration.open(|_| Err(io::Error::other("unread")), &()),
             plan: provision::Plan::new(&declared, &held),
         }
     }
 
     /// Services with no account.
-    pub(in crate::apply) fn empty() -> Services {
+    pub(in crate::apply) fn empty() -> Services<'static> {
         let declaration = Declaration::new([]).expect("no account");
         Services {
-            accounts: declaration.open(|_| Err(io::Error::other("unread"))),
+            accounts: declaration.open(|_| Err(io::Error::other("unread")), &()),
             plan: provision::Plan::default(),
         }
     }
@@ -518,6 +530,7 @@ pub(super) mod tests {
         let unread = Services::plan(
             infrastructure.path(),
             &root,
+            None,
             &Layout::default(),
             &Live::new(&Layout::default()),
         )
@@ -568,7 +581,7 @@ pub(super) mod tests {
             ),
         ]);
         let services = Services {
-            accounts: declaration.open(|_| Err(io::Error::other("unread"))),
+            accounts: declaration.open(|_| Err(io::Error::other("unread")), &()),
             plan: provision::Plan::new(declaration.resources(), &held),
         };
         assert_eq!(
@@ -623,7 +636,7 @@ pub(super) mod tests {
             Ok(BTreeMap::from([(String::from("012-dev"), Ok(listing))])),
         )]);
         let services = Services {
-            accounts: declaration.open(|_| Err(io::Error::other("unread"))),
+            accounts: declaration.open(|_| Err(io::Error::other("unread")), &()),
             plan: provision::Plan::new(declaration.resources(), &held),
         };
         assert_eq!(
@@ -664,7 +677,7 @@ pub(super) mod tests {
             ..Listing::default()
         };
         let services = |unseen: &[&str]| Services {
-            accounts: declaration.open(|_| Err(io::Error::other("unread"))),
+            accounts: declaration.open(|_| Err(io::Error::other("unread")), &()),
             plan: provision::Plan::new(
                 declaration.resources(),
                 &Held::from([(
@@ -710,7 +723,7 @@ pub(super) mod tests {
             )])),
         )]);
         let services = Services {
-            accounts: declaration.open(|_| Err(io::Error::other("unread"))),
+            accounts: declaration.open(|_| Err(io::Error::other("unread")), &()),
             plan: provision::Plan::new(declaration.resources(), &held),
         };
         assert_eq!(services.questions().count(), 1);
@@ -736,7 +749,7 @@ pub(super) mod tests {
             fields: BTreeMap::from([(String::from("archived"), json!(false))]),
         };
         let services = |listed: Vec<Listed>| Services {
-            accounts: declaration.open(|_| Err(io::Error::other("unread"))),
+            accounts: declaration.open(|_| Err(io::Error::other("unread")), &()),
             plan: provision::Plan::new(
                 declaration.resources(),
                 &Held::from([(
@@ -781,7 +794,7 @@ pub(super) mod tests {
         };
         let listed = vec![held("logs", "WEUR"), held("old", "ENAM")];
         let services = Services {
-            accounts: declaration.open(|_| Err(io::Error::other("unread"))),
+            accounts: declaration.open(|_| Err(io::Error::other("unread")), &()),
             plan: provision::Plan::new(
                 declaration.resources(),
                 &Held::from([(
@@ -829,6 +842,72 @@ pub(super) mod tests {
                 "  ✓ r2 bucket backups",
                 "  ✓ r2 bucket logs",
                 "  ✗ r2 bucket old      refused: cannot delete bucket `old`: not empty",
+            ]
+        );
+    }
+
+    // A Google Cloud project's resources, which its cloud hosts declare, are laid out under the
+    // project's heading as every kind: a new host's address, firewall rule and instance with
+    // their fields, and what an interrupted creation staged with its question.
+    #[test]
+    fn a_projects_cloud_hosts_are_laid_out_as_every_kind() {
+        let declaration = Declaration::new([Source {
+            provider: "google-cloud",
+            account: "acme-infra",
+            default: "",
+            files: BTreeMap::new(),
+        }])
+        .and_then(|declaration| {
+            declaration.with_hosts([google_cloud::Host {
+                name: String::from("forge"),
+                project: String::from("acme-infra"),
+                zone: "us-central1-a".parse().expect("a zone"),
+                machine_type: String::from("c4a-standard-4"),
+                disk: 100,
+                architecture: google_cloud::Architecture::Arm64,
+                ports: vec!["23566/udp".parse().expect("a port")],
+            }])
+        })
+        .expect("the declaration");
+        let network = Listed {
+            kind: Kind::GoogleCloud(google_cloud::Kind::Network),
+            id: String::from("belmont"),
+            fields: fields(json!({ "autoCreateSubnetworks": true, "mtu": 1500 })),
+        };
+        let staging = Listed {
+            kind: Kind::GoogleCloud(google_cloud::Kind::Staging {
+                name: String::from("belmont-old"),
+            }),
+            id: String::from("belmont-old"),
+            fields: fields(json!({ "image": true, "bucket": null })),
+        };
+        let held = Held::from([(
+            Provider::GoogleCloud,
+            Ok(BTreeMap::from([(
+                String::from("acme-infra"),
+                Ok(vec![network, staging].into()),
+            )])),
+        )]);
+        let services = Services {
+            accounts: declaration.open(|_| Err(io::Error::other("unread")), &()),
+            plan: provision::Plan::new(declaration.resources(), &held),
+        };
+        assert_eq!(
+            plain(&services.render(&Layout::default())),
+            "google-cloud · acme-infra\n  \
+             + address us-central1 belmont-forge  addressType EXTERNAL · networkTier PREMIUM\n  \
+             + firewall belmont-forge             allowed [\"udp:23566\"] · sourceRanges \
+             [\"0.0.0.0/0\"] · targetTags [\"belmont-forge\"]\n  \
+             + instance belmont-forge             architecture ARM64 · diskSizeGb 100 · \
+             machineType c4a-standard-4 · status RUNNING · zone us-central1-a\n  \
+             ? staging belmont-old                bucket none · image true\n"
+        );
+        let questions: Vec<String> = services.questions().collect();
+        assert_eq!(
+            questions,
+            [
+                "delete staging belmont-old in google-cloud · acme-infra (deletes the image and \
+                 upload an interrupted creation left)"
             ]
         );
     }

@@ -155,7 +155,7 @@ pub(crate) async fn run(settings: &Settings, verb: Verb) -> Result<ExitCode> {
     });
     let root = bootstrap::root(settings, declared.as_ref(), verb.into())?;
     let live = Live::new(&layout);
-    let services = || Services::plan(&infrastructure, &root, &layout, &live);
+    let services = || Services::plan(&infrastructure, &root, None, &layout, &live);
     let (cluster, mut daemon) = match open(declared.as_ref(), &root).await {
         Ok(Some(opened)) => opened,
         Ok(None) => {
@@ -175,9 +175,16 @@ pub(crate) async fn run(settings: &Settings, verb: Verb) -> Result<ExitCode> {
                 return sections(Err(error), services().await, &written, verb, layout, &live).await;
             }
         };
+        let disks = crate::build::Disks::new(&flake, &root);
         let (machines, services) = tokio::join!(
             Context::new(&cluster, &flake, &root, &mut daemon, &layout, &live),
-            services()
+            Services::plan(
+                &infrastructure,
+                &root,
+                Some((&cluster.declaration, &disks)),
+                &layout,
+                &live
+            )
         );
         sections(machines.map(Some), services, &written, verb, layout, &live).await
     });
@@ -226,7 +233,7 @@ fn reported<T>(
 /// otherwise a failure when either section failed.
 async fn sections(
     machines: Result<Option<(Plan, Context<'_>)>>,
-    services: Result<Services>,
+    services: Result<Services<'_>>,
     written: &Written,
     verb: Verb,
     layout: Layout,
@@ -307,7 +314,11 @@ async fn sections(
 /// Returns the plans laid out for `layout`, a blank line between them: the machines', or that no
 /// cluster is declared, then the services'; each `None` when its section failed. Their totals
 /// in words close them.
-fn render(machines: Option<Option<&Plan>>, services: Option<&Services>, layout: &Layout) -> String {
+fn render(
+    machines: Option<Option<&Plan>>,
+    services: Option<&Services<'_>>,
+    layout: &Layout,
+) -> String {
     let hosts = machines.flatten().map(Plan::count).unwrap_or_default();
     let resources = services.map(Services::count).unwrap_or_default();
     let machines = machines.map(|plan| match plan {
