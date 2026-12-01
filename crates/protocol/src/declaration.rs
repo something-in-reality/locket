@@ -119,7 +119,7 @@ impl Declaration {
 
     /// Returns the build this declaration names for `host`.
     #[must_use]
-    pub fn build(&self, host: Id<Host>) -> Option<&Build> {
+    pub(crate) fn build(&self, host: Id<Host>) -> Option<&Build> {
         self.builds.get(&host)
     }
 

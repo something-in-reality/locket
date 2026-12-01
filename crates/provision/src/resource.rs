@@ -53,7 +53,7 @@ pub enum Provider {
 impl Kind {
     /// Returns the provider whose API holds the kind.
     #[must_use]
-    pub fn provider(&self) -> Provider {
+    pub(crate) fn provider(&self) -> Provider {
         match self {
             Kind::Cloudflare(_) => Provider::Cloudflare,
             Kind::Github(_) => Provider::Github,

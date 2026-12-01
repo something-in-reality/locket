@@ -31,34 +31,24 @@ nix::PathInfo.nar_hash
 nix::PathInfo.nar_size
 nix::PathInfo.references
 nix::Tree::nar_hash
+# The profile's `nix-env --set` command, which belmont's switch test runs on a temporary profile.
+nix::Profile::set_command
 
 # protocol's queries whose callers are its own tests and replay, and the constructors serde reads
 # through.
 protocol::process::RelativePath::as_str
 protocol::Folds::failure
+protocol::Folds::declaration
 protocol::Roles::new
 protocol::admission::Admission::is_signed
 
-# The plan as provision's integration test and its doc example drive it, from what is declared
-# and what each account holds: a resource's kind of each provider, what an account lists, and
-# each entry's line as one word and its detail. `apply` reaches the plan through `Accounts::plan`
-# and lays out each entry from its change.
-provision::Declaration::resources
-provision::Held
-provision::Plan::new
-provision::Listed.id
-provision::Listed.kind
+# What provision's integration test reads of a plan and of a listing: each entry's line as one
+# word and its detail, each resource's read failure and each note the provider gives. `apply`
+# lays out each entry from its change and takes the notes through `Plan::notes`.
 provision::Entry::word
 provision::Entry::detail
-provision::Listing
-provision::Listing.listed
 provision::Listing.failed
 provision::Listing.notes
-provision::Listing.unseen
 provision::Note
 provision::Note.kind
 provision::Note.text
-provision::cloudflare::Kind
-provision::github::Kind
-provision::resend::Kind
-provision::google_workspace::Kind
