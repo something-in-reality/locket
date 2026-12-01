@@ -25,10 +25,10 @@
 //! name, by its type and name.
 //!
 //! A held record's name is read in full, lower case, without a trailing dot, and its content as
-//! the zone holds it. [`Kind::agrees`] compares a held value with a declared one: a CNAME target
-//! up to case and one trailing dot, a TXT up to quoting and splitting into 255-byte strings, an
-//! AAAA up to address notation, a setting's value as JSON, and a bot management field the zone's
-//! plan does not hold as agreeing. A record is changed by overwriting it whole, so its comment
+//! the zone holds it. [`Kind::agrees`] compares a held value with a declared one: the host name
+//! of a CNAME, MX, NS or PTR up to case and one trailing dot, a TXT up to quoting and splitting
+//! into 255-byte strings, an AAAA up to address notation, a setting's value as JSON, and a bot
+//! management field the zone's plan does not hold as agreeing. A record is changed by overwriting it whole, so its comment
 //! and tags are kept; a proxied record's TTL is 1. A setting is patched with its typed value and
 //! never deleted; bot management takes the fields Cloudflare's reference names writable, each
 //! with the values it lists ([`BotManagement`]), and is put whole, the held configuration with
@@ -435,10 +435,15 @@ impl Zone {
     pub(crate) fn resources(&self) -> Vec<(Kind, Fields<Json>)> {
         let records = self.records.iter().map(|record| {
             let r#type = record.r#type.to_string();
-            let content = keyed(&r#type, &record.content);
+            let written = if hostname(&r#type) {
+                host(&record.content)
+            } else {
+                record.content.clone()
+            };
+            let content = keyed(&r#type, &written);
             let mut fields = Fields::new();
             if content.is_none() {
-                fields.insert(String::from(CONTENT), Json::from(record.content.clone()));
+                fields.insert(String::from(CONTENT), Json::from(written));
             }
             let optional = [
                 ("ttl", record.ttl.map(Json::from)),
@@ -567,9 +572,19 @@ fn qualified(zone: &str, name: &str) -> String {
     }
 }
 
-/// Returns a CNAME's target as it is compared: lower case, without one trailing dot; the root
-/// `.` stays.
-fn target(content: &str) -> String {
+/// The types whose content is a host name: Cloudflare's reference describes a CNAME's as a valid
+/// hostname, an MX's as a mail server hostname, an NS's as a name server host name and a PTR's
+/// as the domain name pointing to the address.
+const HOSTNAME: [&str; 4] = ["CNAME", "MX", "NS", "PTR"];
+
+/// Returns whether a record of `type` holds a host name as its content.
+fn hostname(r#type: &str) -> bool {
+    HOSTNAME.contains(&r#type)
+}
+
+/// Returns a host name as it is compared: lower case, without one trailing dot; the root `.`
+/// stays.
+fn host(content: &str) -> String {
     let lower = content.to_lowercase();
     match lower.strip_suffix('.') {
         Some(stripped) if !stripped.is_empty() => stripped.to_owned(),
@@ -607,12 +622,12 @@ fn text(content: &str) -> String {
     unquoted(content).unwrap_or_else(|| content.to_owned())
 }
 
-/// Returns whether `held` and `declared` are the same content of a record of `type`: CNAME
-/// targets ignore case and one trailing dot, TXT contents compare as text whatever their quoting
-/// and splitting, AAAA addresses compare as addresses, and any other content compares as written.
+/// Returns whether `held` and `declared` are the same content of a record of `type`: host names
+/// ignore case and one trailing dot, TXT contents compare as text whatever their quoting and
+/// splitting, AAAA addresses compare as addresses, and any other content compares as written.
 fn same_content(r#type: &str, held: &str, declared: &str) -> bool {
     match r#type {
-        "CNAME" => target(held) == target(declared),
+        r#type if hostname(r#type) => host(held) == host(declared),
         "TXT" => text(held) == text(declared),
         "AAAA" => match (held.parse::<Ipv6Addr>(), declared.parse::<Ipv6Addr>()) {
             (Ok(held), Ok(declared)) => held == declared,
@@ -1056,7 +1071,7 @@ mod tests {
 
     use super::{
         CONTENT, Call, Client, Failure, Fields, Group, Kind, Listed, Provider as _, ResourceKind,
-        ResultInfo, Zone, agrees, text,
+        ResultInfo, Zone, agrees, same_content, text,
     };
     use crate::plan::differences;
 
@@ -1338,6 +1353,50 @@ mod tests {
         assert!(declared.names(listed));
         assert_eq!(by_id("4").fields["priority"], 0);
         assert_eq!(by_id("4").fields["ttl"], 1);
+    }
+
+    #[test]
+    fn a_host_name_agrees_up_to_case_and_a_trailing_dot_for_each_type_that_holds_one() {
+        for r#type in ["CNAME", "MX", "NS", "PTR"] {
+            let agree = |held: &str, declared: &str| same_content(r#type, held, declared);
+            assert!(agree("Aspmx.L.Google.COM.", "aspmx.l.google.com"), "{type}");
+            assert!(agree("aspmx.l.google.com", "aspmx.l.google.com."), "{type}");
+            assert!(!agree("aspmx.l.google.com", "alt1.aspmx.l.google.com"), "{type}");
+            assert!(agree(".", "."), "{type}");
+            assert!(!agree(".", "google.com"), "{type}");
+        }
+        assert!(!same_content("TXT", "ABC", "abc"));
+        assert!(!same_content("A", "192.0.2.1.", "192.0.2.1"));
+    }
+
+    #[test]
+    fn a_host_name_is_declared_as_it_is_written_to_cloudflare() {
+        let group = r#"
+            [[records]]
+            type = "MX"
+            name = "012.dev"
+            content = "ASPMX.L.GOOGLE.COM."
+            priority = 1
+
+            [[records]]
+            type = "CNAME"
+            name = "send.012.dev"
+            content = "Target.Example.NET."
+        "#;
+        let lines: Vec<String> = declared("", &[group])
+            .resources()
+            .iter()
+            .map(|(kind, fields)| {
+                format!("{kind} {}", serde_json::to_string(fields).expect("json"))
+            })
+            .collect();
+        assert_eq!(
+            lines,
+            [
+                r#"dns_record/MX/012.dev aspmx.l.google.com {"priority":1}"#,
+                r#"dns_record/CNAME/send.012.dev {"content":"target.example.net"}"#,
+            ]
+        );
     }
 
     // The plan's create of a record carries its kind's defaults: an automatic TTL, unproxied.
