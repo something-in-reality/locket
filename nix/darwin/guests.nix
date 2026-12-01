@@ -31,8 +31,8 @@ let
   program = "${home}/Applications/Hypervisor.app/Contents/MacOS/hypervisor";
 
   # The guests' directory: each guest's own, `<name>/`, which holds `disk.raw`, written by
-  # `belmont build` and `belmont apply` as the primary user, and what the hypervisor keeps of the
-  # guest; and each guest's configuration, `<name>.toml`.
+  # `belmont apply` on the Mac as the primary user, and what the hypervisor keeps of the guest;
+  # and each guest's configuration, `<name>.toml`.
   guests = dirOf (dirOf (lib.head cfg.guests).image);
   directory = guest: dirOf guest.image;
   file = guest: "${guests}/${guest.name}.toml";

@@ -35,7 +35,7 @@ in
                 };
                 image = mkOption {
                   type = types.str;
-                  description = "The path of the disk the guest boots from, which `belmont build` writes.";
+                  description = "The path of the disk the guest boots from, which `belmont apply` on the Mac writes.";
                 };
                 users = mkOption {
                   type = types.listOf types.str;
