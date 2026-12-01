@@ -9,7 +9,6 @@
 use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::{self, Seek as _, SeekFrom};
-use std::time::Duration;
 
 use flate2::Compression;
 use flate2::write::GzEncoder;
@@ -23,7 +22,8 @@ use serde_json::{Value as Json, json};
 use tokio::io::{AsyncReadExt as _, AsyncSeekExt as _};
 
 use super::{Client, Kind, bucket, called, host};
-use crate::http::{self, Api, Attempt, Call, Failure, Pace};
+use crate::google;
+use crate::http::{self, Answer, Api, Call, Failed, Failure, Pace};
 use crate::plan::{Fields, Listed};
 use crate::resource::Kind as ResourceKind;
 
@@ -40,23 +40,13 @@ const CHUNK: u64 = 8 << 20;
 /// A GiB, the unit Compute sizes a disk in.
 const GIB: u64 = 1 << 30;
 
-/// Cloud Storage's JSON API: an error answer's message is `error.message`.
+/// Cloud Storage's JSON API: an error answer's message is Google's ([`google::message`]).
 pub(super) struct Storage;
 
 impl Api for Storage {
     fn message(body: &[u8]) -> Option<String> {
-        let body: Json = serde_json::from_slice(body).ok()?;
-        body["error"]["message"].as_str().map(str::to_owned)
+        google::message(body)
     }
-}
-
-/// A page of a project's buckets.
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct Buckets {
-    #[serde(default)]
-    items: Vec<Bucket>,
-    next_page_token: Option<String>,
 }
 
 /// A bucket, by its name.
@@ -65,31 +55,7 @@ struct Bucket {
     name: String,
 }
 
-/// An upload's request that failed: the status of its answer, `None` when none was read, and the
-/// failure it stands for.
-#[derive(Debug)]
-struct Sent {
-    status: Option<u16>,
-    failure: Failure,
-}
-
-impl Attempt for Sent {
-    fn status(&self) -> Option<u16> {
-        self.status
-    }
-
-    fn is_limited(&self) -> bool {
-        matches!(self.failure, Failure::Limited { .. })
-    }
-
-    fn after(&self) -> Option<Duration> {
-        None
-    }
-
-    fn is_absent(&self) -> bool {
-        false
-    }
-}
+impl Answer for Bucket {}
 
 impl Client<'_> {
     /// Returns the bucket the instance `name` is staged in ([`bucket`]).
@@ -144,24 +110,16 @@ impl Client<'_> {
             }
         }
         let prefix = format!("{}-", self.project);
-        let mut token: Option<String> = None;
-        loop {
-            let mut query = vec![
-                ("project", self.project.clone()),
-                ("prefix", format!("{prefix}{}-", super::NETWORK)),
-            ];
-            query.extend(token.take().map(|token| ("pageToken", token)));
-            let request = self.http.get(self.url("storage/v1/b")).query(&query);
-            let page: Buckets = serde_json::from_value(self.storage(request).await?)
-                .map_err(|error| Failure::Unknown(format!("failed to read buckets: {error}")))?;
-            for bucket in page.items {
-                if let Some(name) = bucket.name.strip_prefix(&prefix) {
-                    staged.entry(name.to_owned()).or_default().1 = Some(bucket.name.clone());
-                }
-            }
-            match page.next_page_token {
-                Some(next) => token = Some(next),
-                None => break,
+        let query = [
+            ("project", self.project.clone()),
+            ("prefix", format!("{prefix}{}-", super::NETWORK)),
+        ];
+        let request = self.http.get(self.url("storage/v1/b")).query(&query);
+        let request = self.authorized(request).await?;
+        let (buckets, _): (Vec<Bucket>, _) = google::list::<Storage, _>(request).await?;
+        for bucket in buckets {
+            if let Some(name) = bucket.name.strip_prefix(&prefix) {
+                staged.entry(name.to_owned()).or_default().1 = Some(bucket.name.clone());
             }
         }
         Ok(staged
@@ -242,22 +200,15 @@ impl Client<'_> {
             .body("{}");
         let started = self.authorized(started).await?;
         let answer = started.send().await.map_err(Failure::sent)?;
-        let session = match answer.status() {
-            status if status.is_success() => answer
-                .headers()
-                .get(LOCATION)
-                .and_then(|location| location.to_str().ok())
-                .map(str::to_owned)
-                .ok_or_else(|| Failure::Unknown(String::from("upload named no session")))?,
-            status => {
-                let body = answer.bytes().await.unwrap_or_default();
-                let message = Storage::message(&body).unwrap_or_else(|| String::from("no message"));
-                return Err(Failure::answered(
-                    status.as_u16(),
-                    format!("{}: {message}", status.as_u16()),
-                ));
-            }
-        };
+        if !answer.status().is_success() {
+            return Err(Failed::answered::<Storage>(answer).await.failure);
+        }
+        let session = answer
+            .headers()
+            .get(LOCATION)
+            .and_then(|location| location.to_str().ok())
+            .map(str::to_owned)
+            .ok_or_else(|| Failure::Unknown(String::from("upload named no session")))?;
         let mut file = tokio::fs::File::from_std(archive);
         let mut offset = 0;
         while offset < length {
@@ -279,27 +230,16 @@ impl Client<'_> {
                     .body(chunk.clone())
                     .send()
                     .await
-                    .map_err(|error| Sent {
-                        status: None,
-                        failure: Failure::sent(error),
-                    })?;
+                    .map_err(Failed::sent)?;
                 let status = answer.status();
                 if status.is_success() || status == StatusCode::PERMANENT_REDIRECT {
                     return Ok(answer);
                 }
-                let body = answer.bytes().await.unwrap_or_default();
-                let message = Storage::message(&body).unwrap_or_else(|| String::from("no message"));
-                Err(Sent {
-                    status: Some(status.as_u16()),
-                    failure: Failure::answered(
-                        status.as_u16(),
-                        format!("{}: {message}", status.as_u16()),
-                    ),
-                })
+                Err(Failed::answered::<Storage>(answer).await)
             };
             let answer = http::retry(&Method::PUT, &Pace::default(), put)
                 .await
-                .map_err(|sent| sent.failure)?;
+                .map_err(|failed| failed.failure)?;
             offset = if answer.status() == StatusCode::PERMANENT_REDIRECT {
                 held(
                     answer

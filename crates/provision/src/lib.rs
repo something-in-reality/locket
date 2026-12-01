@@ -72,6 +72,7 @@ pub mod cloudflare;
 mod declaration;
 mod error;
 pub mod github;
+mod google;
 pub mod google_cloud;
 pub mod google_workspace;
 mod http;

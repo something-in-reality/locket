@@ -65,6 +65,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value as Json, json};
 use tokio::sync::Mutex;
 
+use crate::google;
 use crate::http::{self, Call, Failure, Unseen};
 use crate::kind::{self, Asked, Effects, Exists, Info, Kind as _, Removal, Step};
 use crate::plan::{Fields, Listed, Listing, Note, fields};
@@ -475,49 +476,6 @@ fn password() -> Call<String> {
     Ok(BASE64URL_NOPAD.encode(&random))
 }
 
-/// Returns the message of a Google error body: an API's `error.message`, or the token
-/// endpoint's `error: error_description`.
-fn message(body: &[u8]) -> Option<String> {
-    let body: Json = serde_json::from_slice(body).ok()?;
-    match &body["error"] {
-        Json::Object(error) => error.get("message")?.as_str().map(str::to_owned),
-        Json::String(error) => Some(match body["error_description"].as_str() {
-            Some(description) => format!("{error}: {description}"),
-            None => error.clone(),
-        }),
-        _ => None,
-    }
-}
-
-/// A page of a list: its items, under the name the list gives them, and the next page's token.
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct Page<T> {
-    #[serde(
-        default = "Vec::new",
-        alias = "users",
-        alias = "groups",
-        alias = "members",
-        alias = "sendAs"
-    )]
-    items: Vec<T>,
-    #[serde(default)]
-    next_page_token: Option<String>,
-}
-
-impl<T: http::Answer> http::Answer for Page<T> {
-    const IGNORED: &'static [&'static str] = &["kind", "etag"];
-
-    fn ignore(value: &mut Json) {
-        http::without(value, Self::IGNORED);
-        for items in ["items", "users", "groups", "members", "sendAs"] {
-            if let Some(items) = value.get_mut(items) {
-                <Vec<T>>::ignore(items);
-            }
-        }
-    }
-}
-
 /// A user, as the Directory API answers it.
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -920,35 +878,6 @@ impl Client {
             .bearer_auth(token.expose_secret())
     }
 
-    /// Returns every item of the list at `url` with `query`, page by page, with the paths of the
-    /// pages' members belmont does not read.
-    async fn list<T: http::Answer>(
-        &self,
-        url: &str,
-        query: &[(&str, &str)],
-        token: &SecretString,
-    ) -> Call<(Vec<T>, Unseen)> {
-        let mut items = Vec::new();
-        let mut unseen = Unseen::new();
-        let mut next: Option<String> = None;
-        loop {
-            let (page, unread): (Page<T>, _) = {
-                let mut paged = query.to_vec();
-                if let Some(token) = &next {
-                    paged.push(("pageToken", token.as_str()));
-                }
-                let request = self.request(Method::GET, url, token).query(&paged);
-                http::call::<Client, _>(request).await?
-            };
-            unseen.extend(unread);
-            items.extend(page.items);
-            next = page.next_page_token.filter(|token| !token.is_empty());
-            if next.is_none() {
-                return Ok((items, unseen));
-            }
-        }
-    }
-
     /// Sets the settings of the group `name` where `fields` declares them, and returns the
     /// settings Google answers, once Google shows the group.
     async fn settings(
@@ -973,7 +902,8 @@ impl Client {
     async fn send_as(&self, user: &str) -> Call<Listing> {
         let token = self.token(&self.address(user), GMAIL_SCOPES).await?;
         let request = self.request(Method::GET, &self.route.send_as, &token);
-        let (page, unseen): (Page<GoogleSendAs>, _) = http::call::<Client, _>(request).await?;
+        let (page, unseen): (google::Page<GoogleSendAs>, _) =
+            http::call::<Client, _>(request).await?;
         let listed = page
             .items
             .into_iter()
@@ -1001,9 +931,11 @@ impl Client {
         let mut settings: Option<Json> = None;
         if whole {
             let url = format!("{}groups/{}/members", self.route.directory, group.id);
-            let (members, unread): (Vec<GoogleMember>, _) = self
-                .list(&url, &[("maxResults", GROUPS_PAGE)], admin)
-                .await?;
+            let request = self
+                .request(Method::GET, &url, admin)
+                .query(&[("maxResults", GROUPS_PAGE)]);
+            let (members, unread): (Vec<GoogleMember>, _) =
+                google::list::<Client, _>(request).await?;
             unseen.extend(unread);
             held.extend(members.into_iter().filter_map(|member| {
                 let address = member.email.as_deref()?.to_lowercase();
@@ -1031,14 +963,15 @@ impl Client {
 
 impl http::Api for Client {
     fn message(body: &[u8]) -> Option<String> {
-        message(body)
+        google::message(body)
     }
 
     /// Returns whether Google answered a write whose parent it has made and does not yet show: a
     /// 412, or a 400 of [`UNSETTLED`]. Neither page of Google's reference documents it.
     fn unsettled(status: StatusCode, body: &[u8]) -> bool {
         status == StatusCode::PRECONDITION_FAILED
-            || status == StatusCode::BAD_REQUEST && message(body).as_deref() == Some(UNSETTLED)
+            || status == StatusCode::BAD_REQUEST
+                && google::message(body).as_deref() == Some(UNSETTLED)
     }
 
     /// Returns whether Google answered a rate limit: a 429, or a 403 whose reason is
@@ -1088,7 +1021,8 @@ impl Provider for Client {
             ("maxResults", USERS_PAGE),
             ("projection", "basic"),
         ];
-        let (users, unseen): (Vec<GoogleUser>, _) = self.list(&url, &query, &admin).await?;
+        let request = self.request(Method::GET, &url, &admin).query(&query);
+        let (users, unseen): (Vec<GoogleUser>, _) = google::list::<Client, _>(request).await?;
         held.unseen.extend(unseen);
         for user in users {
             let Some(name) = self.local(&user.primary_email) else {
@@ -1137,7 +1071,8 @@ impl Provider for Client {
         }
         let url = format!("{}groups", self.route.directory);
         let query = [("domain", domain), ("maxResults", GROUPS_PAGE)];
-        let (groups, unseen): (Vec<GoogleGroup>, _) = self.list(&url, &query, &admin).await?;
+        let request = self.request(Method::GET, &url, &admin).query(&query);
+        let (groups, unseen): (Vec<GoogleGroup>, _) = google::list::<Client, _>(request).await?;
         held.unseen.extend(unseen);
         for group in groups {
             let Some(name) = self.local(&group.email) else {

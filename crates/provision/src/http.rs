@@ -400,19 +400,44 @@ pub(crate) trait Api {
 /// A request's attempt that failed: the status of its answer, `None` when none was read; whether
 /// it answered what the request names absent or not yet shown; and the failure it stands for.
 #[derive(Debug)]
-struct Failed {
+pub(crate) struct Failed {
     status: Option<u16>,
     absent: bool,
-    failure: Failure,
+    pub(crate) failure: Failure,
 }
 
 impl Failed {
     /// Returns the attempt whose answer was never read, as `error`.
-    fn sent(error: reqwest::Error) -> Failed {
+    pub(crate) fn sent(error: reqwest::Error) -> Failed {
         Failed {
             status: None,
             absent: false,
             failure: Failure::sent(error),
+        }
+    }
+
+    /// Returns the attempt answered with `response`, an error of `A`'s API: the failure its
+    /// status stands for ([`Failure::answered`]), rate limited where `A` reads it so, at the
+    /// wait its `Retry-After` states, with the message `A` reads from the body, prefixed with
+    /// the status.
+    pub(crate) async fn answered<A: Api>(response: Response) -> Failed {
+        let status = response.status();
+        let after = retry_after(response.headers());
+        let body = match response.bytes().await {
+            Ok(body) => body,
+            Err(error) => return Failed::sent(error),
+        };
+        let text = A::message(&body).unwrap_or_else(|| String::from("no message"));
+        let message = format!("{}: {text}", status.as_u16());
+        let failure = if A::limited(status, &body) {
+            Failure::Limited { after, message }
+        } else {
+            Failure::answered(status.as_u16(), message)
+        };
+        Failed {
+            status: Some(status.as_u16()),
+            absent: matches!(failure, Failure::Absent(_)) || A::unsettled(status, &body),
+            failure,
         }
     }
 }
@@ -473,35 +498,21 @@ async fn sent<A: Api, T: Answer>(
 }
 
 /// Reads `response`, an answer of `A`'s API: its body as `T` when the status is a success
-/// ([`read`]), and otherwise the failure its status stands for ([`Failure::answered`]), rate
-/// limited where `A` reads it so, with the message `A` reads from the body, prefixed with the
-/// status.
+/// ([`read`]), and otherwise as [`Failed::answered`] reads it.
 async fn answer<A: Api, T: Answer>(response: Response) -> Result<(T, Unseen), Failed> {
     let status = response.status();
-    let after = retry_after(response.headers());
-    let body = response.bytes().await.map_err(Failed::sent)?;
-    if status.is_success() {
-        let body: &[u8] = if body.is_empty() { b"null" } else { &body };
-        return serde_json::from_slice(body)
-            .and_then(read)
-            .map_err(|error| Failed {
-                status: Some(status.as_u16()),
-                absent: false,
-                failure: Failure::Unknown(format!("{status}: failed to read the answer: {error}")),
-            });
+    if !status.is_success() {
+        return Err(Failed::answered::<A>(response).await);
     }
-    let text = A::message(&body).unwrap_or_else(|| String::from("no message"));
-    let message = format!("{}: {text}", status.as_u16());
-    let failure = if A::limited(status, &body) {
-        Failure::Limited { after, message }
-    } else {
-        Failure::answered(status.as_u16(), message)
-    };
-    Err(Failed {
-        status: Some(status.as_u16()),
-        absent: matches!(failure, Failure::Absent(_)) || A::unsettled(status, &body),
-        failure,
-    })
+    let body = response.bytes().await.map_err(Failed::sent)?;
+    let body: &[u8] = if body.is_empty() { b"null" } else { &body };
+    serde_json::from_slice(body)
+        .and_then(read)
+        .map_err(|error| Failed {
+            status: Some(status.as_u16()),
+            absent: false,
+            failure: Failure::Unknown(format!("{status}: failed to read the answer: {error}")),
+        })
 }
 
 /// Returns the wait an answer's `Retry-After` states in seconds.
