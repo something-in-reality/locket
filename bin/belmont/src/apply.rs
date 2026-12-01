@@ -1579,8 +1579,9 @@ mod tests {
         Layout(Some(layout::Terminal { width, now }))
     }
 
-    // On an 80-column terminal the long TXT record is cut in its middle, so it widens no other
-    // line; a change prints a field per line under the detail column; the failure wraps its reason.
+    // On an 80-column terminal the TXT record's long content is cut at the width; a change prints
+    // a field per line under the detail column, a single field's change without its name; the
+    // failure wraps its reason.
     #[test]
     fn a_run_on_an_80_column_terminal() {
         assert_eq!(
@@ -1593,20 +1594,20 @@ mod tests {
                 "  ~1 =1",
                 "",
                 "cloudflare · esther-research.org",
-                "  + dns record TXT esther-research.org \"go…M0Ewtlb2F9DEd5v85qArUdsqt7BOJXXBYGGI\"",
-                "                              proxied false · ttl 3600",
-                "  ~ bot management            ai_training  disabled → disallow",
-                "                              ai_user      disabled → only_on_ad_pages",
-                "  ~ setting always_use_https  off → on",
-                "  ~ setting min_tls_version   1.0 → 1.2",
-                "  ~ setting ssl               full → strict",
+                "  + dns record TXT esther-research.org  content \"google-site-verification=NhmJ3…",
+                "                                        proxied false · ttl 3600",
+                "  ~ bot management                      ai_training  disabled → disallow",
+                "                                        ai_user      disabled → only_on_ad_pages",
+                "  ~ setting always_use_https            off → on",
+                "  ~ setting min_tls_version             1.0 → 1.2",
+                "  ~ setting ssl                         full → strict",
                 "",
                 "  +1 ~4 =2",
                 "",
-                "  ✓ dns record TXT esther-research.org \"go…M0Ewtlb2F9DEd5v85qArUdsqt7BOJXXBYGGI\"",
+                "  ✓ dns record TXT esther-research.org",
                 "  ✓ setting always_use_https",
-                "  ✗ setting min_tls_version   rate limited: 429: 971: Please wait and consider",
-                "                              throttling your request speed",
+                "  ✗ setting min_tls_version             rate limited: 429: 971: Please wait and",
+                "                                        consider throttling your request speed",
                 "  ✓ setting ssl",
                 "  ✓ bot management",
                 "  … b  switching",
@@ -1616,7 +1617,8 @@ mod tests {
         );
     }
 
-    // On a 120-column terminal the name column grows to half the width.
+    // On a 120-column terminal the TXT record's content and the failure's reason fit on their
+    // lines.
     #[test]
     fn a_run_on_a_120_column_terminal() {
         assert_eq!(
@@ -1629,19 +1631,19 @@ mod tests {
                 "  ~1 =1",
                 "",
                 "cloudflare · esther-research.org",
-                "  + dns record TXT esther-research.org \"google-site-verification=NhmJ3sOM0Ewtlb2F9DEd5v85qArUdsqt7BOJXXBYGGI\"",
-                "                              proxied false · ttl 3600",
-                "  ~ bot management            ai_training  disabled → disallow",
-                "                              ai_user      disabled → only_on_ad_pages",
-                "  ~ setting always_use_https  off → on",
-                "  ~ setting min_tls_version   1.0 → 1.2",
-                "  ~ setting ssl               full → strict",
+                "  + dns record TXT esther-research.org  content \"google-site-verification=NhmJ3sOM0Ewtlb2F9DEd5v85qArUdsqt7BOJXXBYGGI\"",
+                "                                        proxied false · ttl 3600",
+                "  ~ bot management                      ai_training  disabled → disallow",
+                "                                        ai_user      disabled → only_on_ad_pages",
+                "  ~ setting always_use_https            off → on",
+                "  ~ setting min_tls_version             1.0 → 1.2",
+                "  ~ setting ssl                         full → strict",
                 "",
                 "  +1 ~4 =2",
                 "",
-                "  ✓ dns record TXT esther-research.org \"google-site-verification=NhmJ3sOM0Ewtlb2F9DEd5v85qArUdsqt7BOJXXBYGGI\"",
+                "  ✓ dns record TXT esther-research.org",
                 "  ✓ setting always_use_https",
-                "  ✗ setting min_tls_version   rate limited: 429: 971: Please wait and consider throttling your request speed",
+                "  ✗ setting min_tls_version             rate limited: 429: 971: Please wait and consider throttling your request speed",
                 "  ✓ setting ssl",
                 "  ✓ bot management",
                 "  … b  switching",
@@ -1654,12 +1656,6 @@ mod tests {
     // To a pipe every value prints in full and the time in RFC 3339.
     #[test]
     fn a_run_to_a_pipe_prints_every_value() {
-        let txt = format!(
-            "dns record TXT esther-research.org {}",
-            services::tests::VERIFICATION
-        );
-        let at = |name: &str| format!("{name:width$}", width = txt.chars().count());
-        let under = " ".repeat(txt.chars().count() + 6);
         assert_eq!(
             applied(Layout::default()),
             joined(&[
@@ -1670,25 +1666,18 @@ mod tests {
                 "  ~1 =1",
                 "",
                 "cloudflare · esther-research.org",
-                &format!("  + {txt}  proxied false · ttl 3600"),
-                &format!(
-                    "  ~ {}  ai_training  disabled → disallow",
-                    at("bot management")
-                ),
-                &format!("{under}ai_user      disabled → only_on_ad_pages"),
-                &format!("  ~ {}  off → on", at("setting always_use_https")),
-                &format!("  ~ {}  1.0 → 1.2", at("setting min_tls_version")),
-                &format!("  ~ {}  full → strict", at("setting ssl")),
+                "  + dns record TXT esther-research.org  content \"google-site-verification=NhmJ3sOM0Ewtlb2F9DEd5v85qArUdsqt7BOJXXBYGGI\" · proxied false · ttl 3600",
+                "  ~ bot management                      ai_training  disabled → disallow",
+                "                                        ai_user      disabled → only_on_ad_pages",
+                "  ~ setting always_use_https            off → on",
+                "  ~ setting min_tls_version             1.0 → 1.2",
+                "  ~ setting ssl                         full → strict",
                 "",
                 "  +1 ~4 =2",
                 "",
-                &format!("  ✓ {txt}"),
+                "  ✓ dns record TXT esther-research.org",
                 "  ✓ setting always_use_https",
-                &format!(
-                    "  ✗ {}  rate limited: 429: 971: Please wait and consider throttling your \
-                     request speed",
-                    at("setting min_tls_version")
-                ),
+                "  ✗ setting min_tls_version             rate limited: 429: 971: Please wait and consider throttling your request speed",
                 "  ✓ setting ssl",
                 "  ✓ bot management",
                 "  … b  switching",

@@ -336,12 +336,13 @@ pub(super) mod tests {
         zone(cloudflare::Kind::Setting { id: id.into() })
     }
 
-    /// Returns the zone's TXT record of [`VERIFICATION`].
+    /// Returns the zone's TXT record at its apex, alone at its type and name, so keyed without
+    /// its content, [`VERIFICATION`].
     pub(in crate::apply) fn verification() -> Resource {
         zone(cloudflare::Kind::DnsRecord {
             r#type: "TXT".into(),
             name: ZONE.into(),
-            content: Some(VERIFICATION.into()),
+            content: None,
         })
     }
 
@@ -361,7 +362,7 @@ pub(super) mod tests {
         let declared = BTreeMap::from([
             (
                 verification(),
-                fields(json!({ "proxied": false, "ttl": 3600 })),
+                fields(json!({ "content": VERIFICATION, "proxied": false, "ttl": 3600 })),
             ),
             (
                 bot.clone(),
@@ -418,7 +419,7 @@ pub(super) mod tests {
     fn a_resource_is_named_below_its_account() {
         assert_eq!(
             name(&verification()).plain(),
-            format!("dns record TXT {ZONE} {VERIFICATION}")
+            format!("dns record TXT {ZONE}")
         );
         assert_eq!(name(&setting("ssl")).plain(), "setting ssl");
         let bot = zone(cloudflare::Kind::BotManagement);

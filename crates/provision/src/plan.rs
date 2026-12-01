@@ -355,14 +355,15 @@ pub struct Plan {
 }
 
 impl Plan {
-    /// Returns the plan of `declared` against `held`. A declared resource is matched to what its
-    /// account holds at its name; a resource whose read failed is failed; a name two held objects
-    /// share is failed, each object left alone. A provider whose token failed is unread as one,
-    /// and an account that could not be read as itself; neither plans a resource.
+    /// Returns the plan of `declared` against `held`. Each resource is keyed as [`identified`]
+    /// keys it; a declared resource is matched to what its account holds at its name; a resource
+    /// whose read failed is failed; a name two held objects share is failed, each object left
+    /// alone. A provider whose token failed is unread as one, and an account that could not be
+    /// read as itself; neither plans a resource.
     #[must_use]
     pub fn new(declared: &BTreeMap<Resource, BTreeMap<String, Json>>, held: &Held) -> Plan {
         let mut unread = Vec::new();
-        let mut read: BTreeMap<(Provider, &str), &Listing> = BTreeMap::new();
+        let mut read: BTreeMap<Account<'_>, &Listing> = BTreeMap::new();
         for (provider, accounts) in held {
             match accounts {
                 Err(failure) => unread.push((provider.to_string(), failure.clone())),
@@ -380,6 +381,7 @@ impl Plan {
                 }
             }
         }
+        let (declared, read) = identified(declared, &read);
         let mut entries: Vec<Entry> = declared
             .iter()
             .filter_map(|(resource, fields)| {
@@ -508,6 +510,67 @@ impl Plan {
             .iter()
             .any(|(subject, _)| *subject == provider || *subject == account)
     }
+}
+
+/// An account: its provider and its name.
+type Account<'a> = (Provider, &'a str);
+
+/// Returns `declared` and each listing of `read` keyed as their account identifies its objects: an
+/// object whose key without its discriminator ([`Kind::discriminator`]) its account declares at
+/// most once and holds at most once is keyed by that key, and holds its discriminator as a field;
+/// any other object keeps its key.
+fn identified<'a>(
+    declared: &BTreeMap<Resource, Fields<Json>>,
+    read: &BTreeMap<Account<'a>, &Listing>,
+) -> (
+    BTreeMap<Resource, Fields<Json>>,
+    BTreeMap<Account<'a>, Listing>,
+) {
+    let widened = |account: &str, kind: &Kind| {
+        let (kind, field, value) = kind.discriminator()?;
+        let account = account.to_owned();
+        Some((Resource { account, kind }, field, value))
+    };
+    let mut counts: BTreeMap<Resource, (usize, usize)> = BTreeMap::new();
+    for resource in declared.keys() {
+        if let Some((key, ..)) = widened(&resource.account, &resource.kind) {
+            counts.entry(key).or_default().0 += 1;
+        }
+    }
+    for ((_, account), listing) in read {
+        for listed in &listing.listed {
+            if let Some((key, ..)) = widened(account, &listed.kind) {
+                counts.entry(key).or_default().1 += 1;
+            }
+        }
+    }
+    let identify = |account: &str, kind: &mut Kind, fields: &mut Fields<Json>| {
+        if let Some((key, field, value)) = widened(account, kind)
+            && matches!(counts.get(&key), Some((0..=1, 0..=1)))
+        {
+            *kind = key.kind;
+            fields.insert(field, value);
+        }
+    };
+    let declared = declared
+        .iter()
+        .map(|(resource, fields)| {
+            let (mut resource, mut fields) = (resource.clone(), fields.clone());
+            identify(&resource.account, &mut resource.kind, &mut fields);
+            (resource, fields)
+        })
+        .collect();
+    let read = read
+        .iter()
+        .map(|(account, listing)| {
+            let mut listing = (*listing).clone();
+            for listed in &mut listing.listed {
+                identify(account.1, &mut listed.kind, &mut listed.fields);
+            }
+            (*account, listing)
+        })
+        .collect();
+    (declared, read)
 }
 
 /// Returns the notes of `account` of `provider`, read as `listing`: what the provider says of the

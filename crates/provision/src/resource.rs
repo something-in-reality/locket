@@ -94,6 +94,25 @@ impl Kind {
         }
     }
 
+    /// Returns the kind's key without its discriminator, with the field and value that hold it,
+    /// as its provider states it ([`Kind::discriminator`](crate::kind::Kind::discriminator)).
+    pub(crate) fn discriminator(&self) -> Option<(Kind, String, Json)> {
+        match self {
+            Kind::Cloudflare(kind) => kind
+                .discriminator()
+                .map(|(kind, field, value)| (Kind::Cloudflare(kind), field, value)),
+            Kind::Github(kind) => kind
+                .discriminator()
+                .map(|(kind, field, value)| (Kind::Github(kind), field, value)),
+            Kind::Resend(kind) => kind
+                .discriminator()
+                .map(|(kind, field, value)| (Kind::Resend(kind), field, value)),
+            Kind::GoogleWorkspace(kind) => kind
+                .discriminator()
+                .map(|(kind, field, value)| (Kind::GoogleWorkspace(kind), field, value)),
+        }
+    }
+
     /// Returns whether `held`, the value of `field` the provider holds, agrees with `declared`,
     /// as the kind compares them.
     pub(crate) fn agrees(&self, field: &str, held: Option<&Json>, declared: &Json) -> bool {

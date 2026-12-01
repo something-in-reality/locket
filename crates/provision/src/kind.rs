@@ -211,6 +211,18 @@ pub(crate) trait Kind: PartialEq {
         self == listed
     }
 
+    /// Returns the kind's key without its discriminator, the member that tells apart the objects
+    /// one name holds, with the field and value that hold the discriminator. Where an account
+    /// declares at most one object and holds at most one under that key, the plan identifies
+    /// the object by it and compares the discriminator as a field. None: the key holds no
+    /// discriminator.
+    fn discriminator(&self) -> Option<(Self, String, Json)>
+    where
+        Self: Sized,
+    {
+        None
+    }
+
     /// Returns whether `held`, the value of `field` the provider holds, agrees with `declared`:
     /// they are equal.
     fn agrees(&self, _field: &str, held: Option<&Json>, declared: &Json) -> bool {

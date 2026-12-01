@@ -598,7 +598,7 @@ fn record(id: &str, r#type: &str, name: &str, content: &str, fields: Json) -> Li
         kind: Kind::Cloudflare(cloudflare::Kind::DnsRecord {
             r#type: r#type.into(),
             name: name.into(),
-            content: (r#type != "CNAME").then(|| content.to_owned()),
+            content: Some(content.to_owned()),
         }),
         id: id.to_owned(),
         fields: held,
@@ -643,19 +643,20 @@ fn a_kinds_defaults_are_compared_as_declared() {
     assert_eq!(
         lines(&plan),
         [
-            "cloudflare/012.dev/dns_record/A/012.dev 192.0.2.1 changes proxied: true -> false",
-            "cloudflare/012.dev/dns_record/A/www.012.dev 192.0.2.1 unchanged ",
+            "cloudflare/012.dev/dns_record/A/012.dev changes proxied: true -> false",
+            "cloudflare/012.dev/dns_record/A/www.012.dev unchanged ",
         ]
     );
     assert_eq!(
         questions(&plan),
-        ["change cloudflare/012.dev/dns_record/A/012.dev 192.0.2.1"]
+        ["change cloudflare/012.dev/dns_record/A/012.dev"]
     );
 }
 
 // A creation whose declared fields an undeclared resource of its kind holds may be a rename,
-// and is named so; one that declares nothing beyond its kind's defaults is no rename. What the
-// zone's answers hold that belmont does not read is named once for the account.
+// and is named so; one that declares nothing beyond its kind's defaults, a TXT record keyed by
+// its content among the apex's, is no rename. What the zone's answers hold that belmont does not
+// read is named once for the account.
 #[test]
 fn a_possible_rename_and_unread_members_are_noted() {
     let declaration = Declaration::new([Source {
@@ -675,8 +676,8 @@ fn a_possible_rename_and_unread_members_are_noted() {
             record(
                 "1",
                 "MX",
-                "012.dev",
-                "old.example",
+                "mail.012.dev",
+                "new.example",
                 json!({ "ttl": 1, "proxied": false, "priority": 5 }),
             ),
             record(
@@ -684,6 +685,13 @@ fn a_possible_rename_and_unread_members_are_noted() {
                 "TXT",
                 "012.dev",
                 "old",
+                json!({ "ttl": 1, "proxied": false }),
+            ),
+            record(
+                "3",
+                "TXT",
+                "012.dev",
+                "older",
                 json!({ "ttl": 1, "proxied": false }),
             ),
         ],
@@ -700,8 +708,8 @@ fn a_possible_rename_and_unread_members_are_noted() {
         [
             "cloudflare/012.dev the provider's answers hold what belmont does not read: \
              result[].comment, result[].tags",
-            "cloudflare/012.dev/dns_record/MX/012.dev new.example may be a rename of \
-             cloudflare/012.dev/dns_record/MX/012.dev old.example, which holds its fields",
+            "cloudflare/012.dev/dns_record/MX/012.dev may be a rename of \
+             cloudflare/012.dev/dns_record/MX/mail.012.dev, which holds its fields",
         ]
     );
 }
@@ -762,6 +770,151 @@ fn a_failed_read_of_one_resource_fails_it_alone_and_a_providers_notes_are_shown(
                 String::from("cloudflare/012.dev/setting/ssl"),
                 String::from("its certificate is pending")
             ),
+        ]
+    );
+}
+
+/// Returns the declaration of the zone `012.dev` whose one group holds `records`.
+fn records(records: &str) -> Declaration {
+    Declaration::new([Source {
+        provider: "cloudflare",
+        account: "012.dev",
+        default: "",
+        files: BTreeMap::from([("records", records)]),
+    }])
+    .expect("the declaration")
+}
+
+/// Returns a held TXT record of `012.dev` at `name` with `content`, at the kind's defaults.
+fn txt(id: &str, name: &str, content: &str) -> Listed {
+    record(
+        id,
+        "TXT",
+        name,
+        content,
+        json!({ "ttl": 1, "proxied": false }),
+    )
+}
+
+// A record alone at its type and name, declared and held, is one record: a changed content is a
+// change of it, and asks nothing.
+#[test]
+fn a_records_changed_content_alone_at_its_name_is_a_change() {
+    let declaration = records(
+        "[[records]]\ntype = \"TXT\"\nname = \"_dmarc.012.dev\"\n\
+         content = \"v=DMARC1; p=quarantine; rua=mailto:dmarc@012.dev\"",
+    );
+    let held = zone(
+        vec![txt(
+            "d1",
+            "_dmarc.012.dev",
+            "v=DMARC1; p=none; rua=mailto:dmarc@012.dev",
+        )],
+        &[],
+    );
+    let plan = Plan::new(declaration.resources(), &held);
+    assert_eq!(
+        lines(&plan),
+        [
+            "cloudflare/012.dev/dns_record/TXT/_dmarc.012.dev changes content: v=DMARC1; p=none; \
+             rua=mailto:dmarc@012.dev -> v=DMARC1; p=quarantine; rua=mailto:dmarc@012.dev"
+        ]
+    );
+    let Change::Update { held, .. } = &plan.entries()[0].change else {
+        panic!("an update");
+    };
+    assert_eq!(held.id, "d1");
+    assert!(questions(&plan).is_empty());
+}
+
+// Records of a type and name several of which are declared or held are matched by content: a
+// declared content no held record holds is new, and a held one no declaration states is
+// undeclared and asked.
+#[test]
+fn records_several_at_a_name_are_matched_by_content() {
+    let declaration = records(
+        "[[records]]\ntype = \"TXT\"\nname = \"012.dev\"\ncontent = \"v=spf1 -all\"\n\
+         [[records]]\ntype = \"TXT\"\nname = \"012.dev\"\ncontent = \"site-verification=new\"",
+    );
+    let held = zone(
+        vec![
+            txt("t1", "012.dev", "v=spf1 -all"),
+            txt("t2", "012.dev", "site-verification=old"),
+        ],
+        &[],
+    );
+    let plan = Plan::new(declaration.resources(), &held);
+    assert_eq!(
+        lines(&plan),
+        [
+            "cloudflare/012.dev/dns_record/TXT/012.dev site-verification=new new proxied: false, \
+             ttl: 1",
+            "cloudflare/012.dev/dns_record/TXT/012.dev v=spf1 -all unchanged ",
+            "cloudflare/012.dev/dns_record/TXT/012.dev site-verification=old undeclared content: \
+             site-verification=old, proxied: false, ttl: 1",
+        ]
+    );
+    assert_eq!(
+        questions(&plan),
+        ["delete cloudflare/012.dev/dns_record/TXT/012.dev site-verification=old"]
+    );
+    assert!(
+        plan.entries()
+            .iter()
+            .all(|entry| !matches!(entry.change, Change::Update { .. }))
+    );
+}
+
+// Where a name holds one record of a type, undeclared, and declares one new record of that type,
+// the zone declares at most one and holds at most one there: they are one record, and the held
+// record's content is changed to the declared one, unasked.
+#[test]
+fn a_record_declared_where_one_undeclared_is_held_changes_it() {
+    let declaration =
+        records("[[records]]\ntype = \"TXT\"\nname = \"012.dev\"\ncontent = \"v=spf1 -all\"");
+    let held = zone(vec![txt("t1", "012.dev", "site-verification=abc")], &[]);
+    let plan = Plan::new(declaration.resources(), &held);
+    assert_eq!(
+        lines(&plan),
+        [
+            "cloudflare/012.dev/dns_record/TXT/012.dev changes content: site-verification=abc -> \
+          v=spf1 -all"
+        ]
+    );
+    assert!(questions(&plan).is_empty());
+}
+
+// A CNAME, the one record at its name, is a change of its target where held with another, and
+// unchanged where held with its own in another case.
+#[test]
+fn a_cname_is_one_record_at_its_name() {
+    let declaration = records(
+        "[[records]]\ntype = \"CNAME\"\nname = \"send.012.dev\"\ncontent = \"a.example.net\"\n\
+         [[records]]\ntype = \"CNAME\"\nname = \"www.012.dev\"\ncontent = \"012.dev\"",
+    );
+    let cname = |id: &str, name: &str, content: &str| {
+        record(
+            id,
+            "CNAME",
+            name,
+            content,
+            json!({ "ttl": 1, "proxied": false }),
+        )
+    };
+    let held = zone(
+        vec![
+            cname("c1", "send.012.dev", "b.example.net"),
+            cname("c2", "www.012.dev", "012.DEV."),
+        ],
+        &[],
+    );
+    let plan = Plan::new(declaration.resources(), &held);
+    assert_eq!(
+        lines(&plan),
+        [
+            "cloudflare/012.dev/dns_record/CNAME/send.012.dev changes content: b.example.net -> \
+             a.example.net",
+            "cloudflare/012.dev/dns_record/CNAME/www.012.dev unchanged ",
         ]
     );
 }
