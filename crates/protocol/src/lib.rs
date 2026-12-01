@@ -3,9 +3,9 @@
 //!
 //! - The records: a `belmont` process the cluster's key signed appends a [`Declaration`] naming
 //!   the cluster's [`Topology`] and the [`Build`] of each host's system, which names the host's
-//!   target; a builder appends a [`Deploy`] reporting each build; each host appends a
-//!   [`Status`] of the system it runs and a [`Diagnostic`] for each journal entry of belmont's
-//!   units. Each is a `log::Payload` on its own topic, encoded through `identity`'s `Format`, in
+//!   target; a builder appends a [`Deploy`] reporting each build it is assigned, and a host
+//!   assigned none, a darwin host, builds its own; each host appends a [`Status`] of the system
+//!   it runs and a [`Diagnostic`] for each journal entry of belmont's units. Each is a `log::Payload` on its own topic, encoded through `identity`'s `Format`, in
 //!   a module of its own.
 //! - The topology: the hosts and the [`Roles`] they hold, and what the roles decide: the hosts of
 //!   the cluster, the providers of blobs, and the writers of the hosts' own records: `deploy`, by

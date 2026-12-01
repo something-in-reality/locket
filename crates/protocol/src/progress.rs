@@ -126,7 +126,8 @@ impl Folds<'_> {
     /// Returns how far `host` has come toward the system the newest `Declaration` names for it,
     /// or none when it names none: running it, as its newest successful `Status` reports; failed
     /// to switch to it, as a `Status` newer than the declaration reports; or built or failed to
-    /// build, as its `Deploy` ([`Folds::deploy`]) reports.
+    /// build, as its `Deploy` ([`Folds::deploy`]) reports. A host that builds its own system has
+    /// no `Deploy`, and is pending until its `Status`.
     #[must_use]
     pub fn progress(&self, host: Id<Host>) -> Option<Progress> {
         let declaration = self.declaration;

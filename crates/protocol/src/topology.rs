@@ -1,6 +1,6 @@
 //! [`Topology`]: the cluster's hosts, the [`Roles`] they hold and the hosts that write each
-//! [`Topic`], as a `Declaration` carries them, and what they decide: the NixOS hosts, the
-//! providers of blobs, and the writers of each topic. [`Writers`] fixes the writers of the hosts'
+//! [`Topic`], as a `Declaration` carries them, and what they decide: the hosts, of either class,
+//! the providers of blobs, and the writers of each topic. [`Writers`] fixes the writers of the hosts'
 //! own records.
 
 use std::borrow::Borrow;

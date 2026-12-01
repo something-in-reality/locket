@@ -22,8 +22,8 @@ pub type Declarations = watch::Receiver<Option<Record<Declaration>>>;
 /// appends: the cluster's topology, and the build of each host's system. The newest
 /// `Declaration` is the cluster's declaration.
 ///
-/// Each build is of a host of the topology, by a builder its roles name, each by its id:
-/// [`Declaration::new`] holds it, and serde reads through it.
+/// Each build is of a host of the topology, by a builder its roles name or by the host itself,
+/// each by its id: [`Declaration::new`] holds it, and serde reads through it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "Fields")]
 pub struct Declaration {
@@ -55,7 +55,9 @@ pub struct Build {
     /// The closure of the derivation's `.drv` file: every derivation and source the system is
     /// built from.
     pub closure: Closure,
-    /// The builder that builds the system, or none when the cluster declares no builder.
+    /// The builder that builds the system, or none: a darwin host builds its own system
+    /// ([`Folds::build`](crate::Folds::build)), and a cluster that declares no builder builds no
+    /// NixOS host's.
     pub builder: Option<Id<Host>>,
 }
 

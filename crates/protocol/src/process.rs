@@ -1,7 +1,7 @@
 //! [`Process`]: what a host's process reads of its closure. `build` renders it inside the host's
-//! configuration, the host's NixOS module writes that table as the process's `--config`, and the
-//! process reads it back, so the type states the file once. A [`File`] is a file the host manages,
-//! and the process opens those that hold a [`RekeyedSecret`].
+//! configuration, the host's module, of either class, writes that table as the process's
+//! `--config`, and the process reads it back, so the type states the file once. A [`File`] is a
+//! file the host manages, and the process opens those that hold a [`RekeyedSecret`].
 
 use std::collections::BTreeSet;
 use std::fmt;
@@ -141,8 +141,7 @@ pub enum Content {
     /// A file of the infrastructure directory, by its infrastructure-relative path, linked to its
     /// store copy.
     Source(String),
-    /// A secret rekeyed for the host, which a NixOS host's process opens, and `belmont apply` on
-    /// a darwin host's Mac.
+    /// A secret rekeyed for the host, which the host's process opens.
     Secret(RekeyedSecret),
 }
 
