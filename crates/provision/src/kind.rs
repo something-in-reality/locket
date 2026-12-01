@@ -22,6 +22,9 @@ pub(crate) enum Step {
     /// Cloudflare's bot management.
     #[strum(to_string = "cloudflare bot_management")]
     BotManagement,
+    /// Cloudflare's R2 buckets.
+    #[strum(to_string = "cloudflare r2_bucket")]
+    R2Bucket,
     /// GitHub's organizations.
     #[strum(to_string = "github organization")]
     Organization,

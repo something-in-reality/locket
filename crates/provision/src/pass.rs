@@ -31,7 +31,7 @@ use crate::kind::{Phase, Removal, Step};
 use crate::plan::{Change, Entry, Fields, Held, Listed, Plan, differences, joined, shown, text};
 use crate::provider::DynProvider;
 use crate::resource::{Provider, Resource};
-use crate::{cloudflare, github, google_workspace, resend};
+use crate::{github, google_workspace, resend};
 
 /// How long an account's read, and one change, has to finish: longer than a request waits out
 /// its rate limits ([`http::LIMITED`](crate::http::LIMITED)).
@@ -110,7 +110,7 @@ fn client(
     let text = token.expose_secret();
     let bearer = || SecretString::from(text.trim().to_owned());
     Ok(match file {
-        File::Cloudflare(_) => Box::new(cloudflare::Client::new(account, bearer())),
+        File::Cloudflare(directory) => directory.client(account, bearer()),
         File::Github(_) => Box::new(github::Client::new(account, bearer(), pace.clone())),
         File::Resend(_) => Box::new(resend::Client::new(account, bearer())),
         File::GoogleWorkspace(file) => Box::new(

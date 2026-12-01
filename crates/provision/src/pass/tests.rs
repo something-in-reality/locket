@@ -45,11 +45,9 @@ fn accounts(declaration: &Declaration, server: &MockServer) -> Accounts {
     let mut clients: BTreeMap<Provider, Clients> = BTreeMap::new();
     for ((provider, account), file) in &declaration.accounts {
         let client: Box<dyn DynProvider> = match file {
-            File::Cloudflare(_) => Box::new(cloudflare::Client::at(
-                account,
-                token(),
-                &format!("{uri}/cloudflare/"),
-            )),
+            File::Cloudflare(directory) => {
+                directory.client_at(account, token(), &format!("{uri}/cloudflare/"))
+            }
             File::Github(_) => Box::new(github::Client::at(
                 account,
                 token(),

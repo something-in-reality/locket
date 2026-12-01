@@ -39,7 +39,8 @@ pub enum Kind {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, strum::Display, strum::EnumString)]
 #[strum(serialize_all = "lowercase")]
 pub enum Provider {
-    /// Cloudflare: DNS records, zone settings and bot management.
+    /// Cloudflare: a zone's DNS records, settings and bot management, and an account's R2
+    /// buckets.
     Cloudflare,
     /// GitHub: organizations, memberships, repositories and deploy keys.
     Github,
