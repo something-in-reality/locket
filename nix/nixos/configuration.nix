@@ -1,6 +1,7 @@
 # options.belmont on NixOS, added to configuration.nix's submodule: the NixOS release the host was
 # first installed with, its system.stateVersion, which `state-version` states; the platforms it
-# builds for under binfmt; and the hypervisor it runs on as a guest, whose shares it mounts. Its
+# builds for under binfmt; and the hypervisor it runs on as a guest, whose shares it mounts, with
+# guest.nix. Its
 # users are normal users with homes. The options' types read no `pkgs`, which
 # nixpkgs.hostPlatform derives from them.
 { config, lib, ... }:

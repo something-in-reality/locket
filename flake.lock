@@ -55,6 +55,32 @@
         "type": "github"
       }
     },
+    "hypervisor": {
+      "inputs": {
+        "crane": [
+          "crane"
+        ],
+        "nixpkgs": [
+          "nixpkgs"
+        ],
+        "rust-overlay": [
+          "rust-overlay"
+        ]
+      },
+      "locked": {
+        "lastModified": 1796127209,
+        "narHash": "sha256-hiaBaOi2FZfA2GSe9llOuYP25M+NJet4MH9+4ywpvd0=",
+        "ref": "refs/heads/main",
+        "rev": "1ac171cfdd467bc47ebb653414be06434d352de3",
+        "revCount": 21,
+        "type": "git",
+        "url": "file:///home/dyl/code/hypervisor"
+      },
+      "original": {
+        "type": "git",
+        "url": "file:///home/dyl/code/hypervisor"
+      }
+    },
     "launcher-nixpkgs": {
       "locked": {
         "lastModified": 1793876309,
@@ -112,6 +138,7 @@
         "crane": "crane",
         "flake-parts": "flake-parts",
         "hjem": "hjem",
+        "hypervisor": "hypervisor",
         "launcher-nixpkgs": "launcher-nixpkgs",
         "nix-darwin": "nix-darwin",
         "nixpkgs": "nixpkgs",

@@ -45,7 +45,9 @@ roles. A darwin host is a Mac, with neither: its seed derives from the root seed
 and its launchd daemon, run as the primary user, serves exec, writes the user's secrets, and
 builds and activates the Mac's nix-darwin system. `belmont apply` on a Mac switches it only to
 bring it up: while the log holds no `Status` of it, and when it creates a guest. A guest is a NixOS virtual machine on a Mac, with `memory`, `disk` and
-`shares`, run by a launchd daemon. A cloud host is a NixOS host on a Compute Engine instance, with
+`shares`, run by the hypervisor, an input of belmont's flake: one process per guest, a launchd
+agent in the primary user's login session, reading the guest's `<name>.toml`, which the Mac's
+system writes; the guest imports the hypervisor's module. A cloud host is a NixOS host on a Compute Engine instance, with
 `project`, `zone`, `machine-type` and `disk`, which the services section creates from its own
 image. A new host boots the base image of its platform, or its own, carrying its credential, and
 converges. A NixOS host's `ports` are what it serves to the internet, opened in its firewall.
@@ -100,7 +102,8 @@ bytes change with neither belmont nor the cluster's inputs, so the permission is
 **Exec.** OpenSSH's `ssh` with `belmont proxy` as its `ProxyCommand`; each stream on a host is
 one `sshd -i`, from the OpenSSH in belmont's closure. A host's SSH keys derive from its seed, so
 a client holding the root seed knows each host's key by its name. A user's sessions on a host
-share one connection for ten minutes after the last ends.
+share one connection for ten minutes after the last ends. On a Mac, a guest of the Mac is
+reached through `hypervisor connect` first, the same sshd over the hypervisor's own channel.
 
 **Services.** `services/<provider>/<account>/` declares the owner's accounts at Cloudflare,
 GitHub, Resend and Google Workspace, one file per resource, beside the provider's sealed token;

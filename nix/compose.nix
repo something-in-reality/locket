@@ -77,19 +77,26 @@ let
 
   # The configuration the system was composed from, linked from its toplevel as
   # `configuration.json`: `host`; each input of the cluster's flake by its short revision, belmont
-  # by the version of the package the host carries; and the store path of each module and managed
-  # file `host` names, by its path in infrastructure.
+  # by the version of the package the host carries, and the hypervisor, which belmont locks, for
+  # a guest and for a host that runs one; and the store path of each module and managed file
+  # `host` names, by its path in infrastructure.
   linked =
     { config, ... }:
     let
       revision = _: input: input.shortRev or input.narHash or "";
       paths = host.modules ++ map (file: file.source) (lib.filter (file: file ? source) host.files);
+      virtual = host ? hypervisor || (host.guests or [ ]) != [ ];
       configuration = builtins.toFile "configuration.json" (
         builtins.toJSON {
           configuration = host;
-          inputs = lib.mapAttrs revision inputs // {
-            belmont = config.services.belmont.package.version;
-          };
+          inputs =
+            lib.mapAttrs revision inputs
+            // {
+              belmont = config.services.belmont.package.version;
+            }
+            // lib.optionalAttrs virtual {
+              hypervisor = revision "hypervisor" self.inputs.hypervisor;
+            };
           sources = lib.genAttrs paths (path: "${source path}");
         }
       );
@@ -112,7 +119,11 @@ let
         (hjemFiles (config: config.belmont.files ++ config.belmont.process.files))
         linked
         ./nixos/configuration.nix
-        ./nixos/homes.nix
+      ]
+      # A guest runs what the hypervisor's machine expects of it.
+      ++ lib.optionals (host ? hypervisor) [
+        self.inputs.hypervisor.nixosModules.guest
+        ./nixos/guest.nix
       ]
       ++ map module host.modules;
     };
@@ -120,7 +131,7 @@ let
     darwin = inputs.nix-darwin.lib.darwinSystem {
       specialArgs = { inherit inputs; };
       modules = [
-        ./darwin/guests.nix
+        (import ./darwin/guests.nix { inherit self; })
         (import ./darwin/belmont.nix { inherit self; })
         self.inputs.hjem.darwinModules.default
         (import ./configuration.nix { inherit self; })

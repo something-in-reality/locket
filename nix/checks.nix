@@ -65,9 +65,10 @@
           assert !evaluates { belmont.membership.name = "other"; };
           pkgs.emptyFile;
         # A guest's shares, on declaration's fixture guest: each mounts at its path below its
-        # user's home, and the directory above the nested one is that user's. The guest serves the
-        # home of each user it shares with its hypervisor, to the hypervisor alone, as that user;
-        # the base system serves none.
+        # user's home, and the directory above the nested one is that user's. The guest imports the
+        # hypervisor's module: it serves the home of the first user it shares with its hypervisor
+        # on loopback, as the share named for the guest, and its vsock socket runs belmont's
+        # sshd; the base system imports none of it.
         shares =
           let
             guest =
@@ -76,17 +77,20 @@
               ) ../crates/declaration/tests/fixture { inherit (inputs) nixpkgs; }).config;
             parents = guest.systemd.tmpfiles.settings."10-belmont-shares";
             samba = guest.services.samba.settings;
+            ssh = guest.systemd.services."hypervisor-ssh@".serviceConfig;
           in
           assert guest.fileSystems."/home/dyl/.config/belmont".fsType == "virtiofs";
           assert guest.fileSystems ? "/home/dyl/code";
           assert lib.attrNames parents == [ "/home/dyl/.config" ];
           assert parents."/home/dyl/.config".d.user == "dyl";
           assert parents."/home/dyl/.config".d.group == "users";
-          assert samba.dyl.path == "/home/dyl";
-          assert samba.dyl."force user" == "dyl";
-          assert samba.global."hosts allow" == "_gateway";
-          assert lib.elem 445 guest.networking.firewall.allowedTCPPorts;
+          assert guest.hypervisor.home == "dyl";
+          assert samba.dev-3.path == "/home/dyl";
+          assert samba.global.interfaces == "127.0.0.1";
+          assert !lib.elem 445 guest.networking.firewall.allowedTCPPorts;
+          assert lib.hasSuffix "/bin/sshd -i -e -f /var/lib/belmont/ssh/sshd_config" ssh.ExecStart;
           assert !base.config.services.samba.enable;
+          assert !(base.options ? hypervisor);
           pkgs.emptyFile;
         # A cloud host, declaration's fixture host `dev-5` as a Compute Engine instance serving
         # ports: its firewall admits each range of its protocol, and on Arm its serial port, PL011
