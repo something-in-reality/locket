@@ -26,17 +26,18 @@
 //!   exist. Then it serves the closures and appends a `Declaration` conditional on the one the
 //!   plan read; an error before the append leaves the log as it was. Then it waits until an
 //!   object host holds every closure the record names, and follows the `deploy`, `status` and
-//!   `diagnostic` topics, printing each change of a host's [`Progress`] until every host it
-//!   waits for runs its system or has failed, or until nothing has been heard for [`QUIET`]. A
-//!   failed build's line holds nix's error from its `Deploy`, the failed derivations and the
-//!   lines that carry why, then the last lines its builder forwarded before the `Deploy`. It
-//!   waits for each host the plan names changed or new, and each unchanged host that runs
+//!   `diagnostic` topics, each host a [`Bar`] of its [`Progress`] and its newest diagnostic, until
+//!   every host it waits for runs its system or has failed, or until nothing has been heard for
+//!   [`QUIET`]. A failed build's line holds nix's error from its `Deploy`, the failed derivations
+//!   and the lines that carry why, then the last lines its builder forwarded before the `Deploy`.
+//!   It waits for each host the plan names changed or new, and each unchanged host that runs
 //!   another system than its own as the plan is read; a diagnostic from one of them or from its
 //!   builder is heard.
 //!
 //! Standard output holds each section's heading, one [`Line`] per host, resource and event,
-//! the plan's totals in words, and under `apply` one line of what the run did; standard error holds
-//! what the run does between them. A system is written by its version and short hash.
+//! the plan's totals in words, the [`Live`] lines of work in progress, and under `apply` one line
+//! of what the run did; standard error holds what the run does between them. A host's plan line
+//! says what changes ([`SystemConfiguration::changes`]) and its system's short hash.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::{self, Display};
@@ -1737,13 +1738,22 @@ mod tests {
     }
 
     /// Returns a plan and an apply run as `apply` prints them for `layout`, without styles: the
-    /// machines, `a` unchanged and `b` changed, against the apply of 09:00; the services of
+    /// machines, `a` unchanged and `b` changed in its inputs and a guest's memory, against the
+    /// apply of 09:00; the services of
     /// [`services::tests::esther`]; then each change's outcome, one failing, `b` switching and
     /// running, and the summary.
     fn applied(layout: Layout) -> String {
         use services::tests::{setting, verification, zone};
         let newest = record(9, PROCESS, declaration(&[("a", 1), ("b", 1)]));
-        let machines = plan(&[("a", 1), ("b", 2)], Against::Newest(Some(newest)));
+        let changes = [
+            "belmont 0.63.0 → 0.64.0",
+            "nixpkgs e713fda → 0c1d2e3",
+            "dev memory 12 → 14 GiB",
+        ];
+        let machines = Plan {
+            changes: BTreeMap::from([(name("b"), changes.map(String::from).to_vec())]),
+            ..plan(&[("a", 1), ("b", 2)], Against::Newest(Some(newest)))
+        };
         let services = services::tests::esther();
         let mut printed = render(Some(Some(&machines)), Some(&services), &layout) + "\n";
         let table = services.table(&layout);
@@ -1799,7 +1809,8 @@ mod tests {
             joined(&[
                 "machines  dev · 12 minutes ago",
                 "  = a  26.11 (11111111)",
-                "  ~ b  26.11 (22222222)",
+                "  ~ b  belmont 0.63.0 → 0.64.0 · nixpkgs e713fda → 0c1d2e3",
+                "       dev memory 12 → 14 GiB (22222222)",
                 "",
                 "cloudflare · esther-research.org",
                 "  + dns record TXT esther-research.org  content \"google-site-verification=NhmJ3…",
@@ -1835,7 +1846,7 @@ mod tests {
             joined(&[
                 "machines  dev · 12 minutes ago",
                 "  = a  26.11 (11111111)",
-                "  ~ b  26.11 (22222222)",
+                "  ~ b  belmont 0.63.0 → 0.64.0 · nixpkgs e713fda → 0c1d2e3 · dev memory 12 → 14 GiB (22222222)",
                 "",
                 "cloudflare · esther-research.org",
                 "  + dns record TXT esther-research.org  content \"google-site-verification=NhmJ3sOM0Ewtlb2F9DEd5v85qArUdsqt7BOJXXBYGGI\"",
@@ -1868,7 +1879,7 @@ mod tests {
             joined(&[
                 "machines  dev · 2026-11-18T09:00:00Z",
                 "  = a  26.11 (11111111)",
-                "  ~ b  26.11 (22222222)",
+                "  ~ b  belmont 0.63.0 → 0.64.0 · nixpkgs e713fda → 0c1d2e3 · dev memory 12 → 14 GiB (22222222)",
                 "",
                 "cloudflare · esther-research.org",
                 "  + dns record TXT esther-research.org  content \"google-site-verification=NhmJ3sOM0Ewtlb2F9DEd5v85qArUdsqt7BOJXXBYGGI\" · proxied false · ttl 3600",

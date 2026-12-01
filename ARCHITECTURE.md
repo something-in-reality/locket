@@ -90,7 +90,9 @@ users      = ["dyl"]
   declaration states (the class, the imports, each managed file as its owner and its path below
   the owner's home); nix decides what a system holds (users' homes and groups, a guest's share
   tags and MAC address). hjem places the managed files, each replacing a file already at its
-  path.
+  path. Each system's toplevel links `configuration.json`: the configuration it was composed
+  from, its inputs' revisions and its sources' store paths, which `plan` compares between the
+  applied system and the new one to say what changes (`build::SystemConfiguration`).
 - A declaration is evaluated once, by the `belmont` that applies it. What leaves that machine is
   derivations.
 
@@ -130,7 +132,8 @@ users      = ["dyl"]
     state version. The guest that holds the log does not exist yet, so the plan says the log did
     not answer and plans every host as new.
   - The Mac: sudo sets the system profile and runs the system's `activate`, as `darwin-rebuild
-    switch` does, asking for the user's password this once: the system installs a sudoers rule
+    switch` does, their output written to `~/Library/Caches/belmont/<cluster>/switch.log`,
+    asking for the user's password this once, before the live lines start: the system installs a sudoers rule
     that lets the primary user run exactly those two commands, `nix::System::switch_commands`, as
     root without one. The system sets the Mac's host name, creates each guest's directory, owned by
     the Mac's primary user, and runs for each guest, as that user, a launchd daemon that boots the
@@ -273,7 +276,7 @@ Workspace alias or group member (by role: `members`, `owners`, `managers`), is a
 undeclared like any other. A name two held objects share is failed, both are left alone, and
 that kind makes no change in its account. A new resource whose fields an undeclared one of its
 kind holds is noted as a possible rename, and what a provider's answers hold that belmont's
-types do not read (`serde_ignored`) is noted once per account; a provider's own notes of an
+types do not read (`serde_ignored`) is noted once per provider; a provider's own notes of an
 account or a resource (`Listing::notes`) join them in `Plan::notes`. A resource whose own read
 fails (`Listing::failed`) is failed, and the rest of its account is planned. A repository is
 archived and a Workspace user suspended, never deleted; each question names the removal by its
@@ -343,7 +346,8 @@ crates/build/        the cluster's flake, evaluation, each host's configuration,
 crates/daemon/       `belmont daemon` and `belmont switch`: a NixOS host's process (Linux)
 bin/belmont/         the one program: the verbs (`plan` and `apply`, `update`, `status`, ...), the
                      settings that find the infrastructure directory and the cluster, the terminal's
-                     questions, the layout of what it prints, the Mac (`darwin`, `bootstrap`,
+                     questions, the layout of what it prints and its live lines, the Mac
+                     (`darwin`, `bootstrap`,
                      `linux_builder`), and the dispatch to `daemon`
 nix/                 lib.compose, options.belmont, the NixOS and darwin modules, the cluster test
 tests/cluster/       the cluster test's infrastructure directory

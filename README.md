@@ -118,11 +118,13 @@ disk, on a temporary Linux virtual machine when Nix on the Mac builds no Linux, 
 follows it until it runs its system:
 
 ```
-  ✓ laptop
-  … dev     switching
+  ✓ laptop  output in ~/Library/Caches/belmont/dev/switch.log
   ✓ dev
 ✓ 2 hosts running
 ```
+
+On a terminal each host is a live line while it works: its phase, `building`, `activating` or
+`switching`, what it is doing now, and the time since it started.
 
 Every later change is an edit, `belmont plan`, and `belmont apply`. `belmont status` shows what
 each host is running, and since when. `belmont update nixpkgs` locks nixpkgs again,
@@ -191,8 +193,10 @@ new, what changes, field by field, and what the account holds that is not declar
 github · acme
   + repository website  description The website · has_wiki false · visibility public
 
-  +1 =4
+  1 resource new · 4 resources unchanged
 ```
+
+A section with nothing to change is one line, `services  4 unchanged`.
 
 `apply` reads each account again before it changes anything, and leaves a resource that
 changed since the plan, saying so.
@@ -244,12 +248,16 @@ to, and with neither belmont says so: `infrastructure directory not found, and t
 belongs to no cluster`. `seed new` writes the root seed wherever it runs.
 
 `plan` and `apply` print the machines, then each service account, on standard output: a
-heading, one line per host or resource, and a count. Each line starts with a mark: `+` new, `~`
+heading, one line per host or resource, and the totals in words. A host's line says what changes
+from the system it runs (an input moved, a module, managed file, user or guest setting) with the
+system's short hash. Each line starts with a mark: `+` new, `~`
 change, `-` removal, `?` undeclared or asked, `=` unchanged, `✓` done, `✗` failed with the
 error, `·` left as it is with why, and `…` in progress, as a host building or switching. `apply`
-ends with one line of what it did. On a terminal, a long name or value is cut with `…` and a time
-prints relative to now; to a pipe, every value prints in full. Progress and questions go to
-standard error. `apply` exits non-zero when a section, a build or a switch failed; an interrupt
+ends with one line of what it did. On a terminal, a long name or value is cut with `…`, a time
+prints relative to now, and work in progress redraws in place; to a pipe, every value prints in
+full and each phase prints one line. The Mac's activation output goes to
+`~/Library/Caches/belmont/<cluster>/switch.log`, printed when it fails. Questions go to standard
+error. `apply` exits non-zero when a section, a build or a switch failed; an interrupt
 stops following, and the hosts continue.
 
 ### The infrastructure directory
