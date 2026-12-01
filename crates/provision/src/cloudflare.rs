@@ -39,6 +39,7 @@
 use std::collections::BTreeMap;
 use std::fmt;
 use std::net::Ipv6Addr;
+use std::ops::RangeInclusive;
 
 use reqwest::Method;
 use reqwest::header::AUTHORIZATION;
@@ -67,6 +68,16 @@ const VALUE: &str = "value";
 
 /// How many objects one page of a list holds.
 const PER_PAGE: u32 = 100;
+
+/// The record types Cloudflare proxies.
+const PROXIABLE: [Type; 3] = [Type::A, Type::Aaaa, Type::Cname];
+
+/// The widest range of TTLs in seconds a record takes besides 1, Cloudflare's automatic: 30 to
+/// 86400 on an Enterprise zone, from 60 on any other, whose plan belmont does not read.
+const TTL: RangeInclusive<i64> = 30..=86_400;
+
+/// The priorities a record takes.
+const PRIORITY: RangeInclusive<i64> = 0..=65_535;
 
 /// A Cloudflare resource, with the name the zone tells it from its siblings by.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, strum::IntoStaticStr)]
@@ -395,12 +406,52 @@ pub(crate) struct Record {
     name: String,
     /// The content.
     content: String,
-    /// The time to live in seconds; 1 is Cloudflare's automatic.
-    ttl: Option<u32>,
+    /// The time to live in seconds, as written; 1 is Cloudflare's automatic.
+    ttl: Option<i64>,
     /// Whether Cloudflare proxies the name.
     proxied: Option<bool>,
-    /// A mail exchanger's priority.
-    priority: Option<u16>,
+    /// A mail exchanger's priority, as written.
+    priority: Option<i64>,
+}
+
+impl Record {
+    /// Returns what the record, declared in the zone `zone`, is expected to be where it is not:
+    /// its name lower case without a trailing dot and in the zone, `proxied = true` only of a
+    /// type Cloudflare proxies, and a TTL and a priority in the ranges Cloudflare takes.
+    fn validate(&self, zone: &str) -> Result<(), String> {
+        let Record {
+            r#type,
+            name,
+            ttl,
+            proxied,
+            priority,
+            ..
+        } = self;
+        if *name != normal(name) {
+            return Err(format!(
+                "a record's name lower case without a trailing dot, found `{name}`"
+            ));
+        }
+        if name != zone && !name.ends_with(&format!(".{zone}")) {
+            return Err(format!("a record's name in the zone, found `{name}`"));
+        }
+        if *proxied == Some(true) && !PROXIABLE.contains(r#type) {
+            return Err(format!(
+                "`proxied = true` on an A, AAAA or CNAME record, found a {} record `{name}`",
+                r#type
+            ));
+        }
+        if let Some(ttl) = ttl.filter(|ttl| *ttl != 1 && !TTL.contains(ttl)) {
+            return Err(format!(
+                "`ttl` 1 (automatic) or 60 to 86400 seconds, 30 to 86400 on an Enterprise zone, \
+                 found {ttl} of `{name}`"
+            ));
+        }
+        if let Some(priority) = priority.filter(|priority| !PRIORITY.contains(priority)) {
+            return Err(format!("`priority` 0 to 65535, found {priority} of `{name}`"));
+        }
+        Ok(())
+    }
 }
 
 impl Zone {
@@ -411,24 +462,14 @@ impl Zone {
         self
     }
 
-    /// Returns the refusal of the zone `zone`, declared in `dir`, when a record's name is not
-    /// lower case, ends in a dot, or lies outside the zone.
+    /// Returns the refusal of the zone `zone`, declared in `dir`, when a record declares what
+    /// [`Record::validate`] refuses.
     pub(crate) fn validate(&self, dir: &str, zone: &str) -> crate::Result<()> {
-        for record in &self.records {
-            let name = &record.name;
-            if *name != normal(name) {
-                return Err(crate::Error::declared(format!(
-                    "{dir}/: zone `{zone}`: expected a record's name lower case without a \
-                     trailing dot, found `{name}`"
-                )));
-            }
-            if name != zone && !name.ends_with(&format!(".{zone}")) {
-                return Err(crate::Error::declared(format!(
-                    "{dir}/: zone `{zone}`: expected a record's name in the zone, found `{name}`"
-                )));
-            }
-        }
-        Ok(())
+        self.records.iter().try_for_each(|record| {
+            record.validate(zone).map_err(|expected| {
+                crate::Error::declared(format!("{dir}/: zone `{zone}`: expected {expected}"))
+            })
+        })
     }
 
     /// Returns the resources the zone declares, each with its declared fields.
@@ -1357,13 +1398,13 @@ mod tests {
 
     #[test]
     fn a_host_name_agrees_up_to_case_and_a_trailing_dot_for_each_type_that_holds_one() {
-        for r#type in ["CNAME", "MX", "NS", "PTR"] {
-            let agree = |held: &str, declared: &str| same_content(r#type, held, declared);
-            assert!(agree("Aspmx.L.Google.COM.", "aspmx.l.google.com"), "{type}");
-            assert!(agree("aspmx.l.google.com", "aspmx.l.google.com."), "{type}");
-            assert!(!agree("aspmx.l.google.com", "alt1.aspmx.l.google.com"), "{type}");
-            assert!(agree(".", "."), "{type}");
-            assert!(!agree(".", "google.com"), "{type}");
+        for held_type in ["CNAME", "MX", "NS", "PTR"] {
+            let agree = |held: &str, declared: &str| same_content(held_type, held, declared);
+            assert!(agree("Aspmx.L.Google.COM.", "aspmx.l.google.com"), "{held_type}");
+            assert!(agree("aspmx.l.google.com", "aspmx.l.google.com."), "{held_type}");
+            assert!(!agree("aspmx.l.google.com", "alt1.aspmx.l.google.com"), "{held_type}");
+            assert!(agree(".", "."), "{held_type}");
+            assert!(!agree(".", "google.com"), "{held_type}");
         }
         assert!(!same_content("TXT", "ABC", "abc"));
         assert!(!same_content("A", "192.0.2.1.", "192.0.2.1"));
@@ -1978,6 +2019,43 @@ mod tests {
                 r#"bot_management {"ai_agents":{"openai_agent":"block"},"fight_mode":true,"sbfm_likely_automated":"allow"}"#,
             ]
         );
+    }
+
+    // A record declares what Cloudflare's API accepts: `proxied` of an A, AAAA or CNAME, a TTL of
+    // 1 or 30 to 86400, a priority of 0 to 65535; each refusal names the values it takes.
+    #[test]
+    fn a_record_the_api_always_refuses_is_refused_naming_what_it_takes() {
+        let record = |fields: &str| {
+            let group = format!(
+                "[[records]]\nname = \"mail.012.dev\"\ncontent = \"203.0.113.7\"\n{fields}"
+            );
+            declared("", &[&group]).validate("", "012.dev")
+        };
+        for (fields, expected) in [
+            ("type = \"MX\"\nproxied = true", "an A, AAAA or CNAME record, found a MX record"),
+            ("type = \"TXT\"\nproxied = true", "an A, AAAA or CNAME record, found a TXT record"),
+            ("type = \"A\"\nttl = 0", "`ttl` 1 (automatic) or 60 to 86400 seconds"),
+            ("type = \"A\"\nttl = 20", "found 20 of `mail.012.dev`"),
+            ("type = \"A\"\nttl = 86401", "found 86401"),
+            ("type = \"MX\"\npriority = 65536", "`priority` 0 to 65535, found 65536"),
+            ("type = \"MX\"\npriority = -1", "found -1"),
+        ] {
+            let refused = record(fields).expect_err(fields).to_string();
+            assert!(refused.contains(expected), "{refused}");
+        }
+        for fields in [
+            "type = \"A\"\nproxied = true",
+            "type = \"AAAA\"\nproxied = true",
+            "type = \"CNAME\"\nproxied = true",
+            "type = \"MX\"\nproxied = false",
+            "type = \"A\"\nttl = 1",
+            "type = \"A\"\nttl = 30",
+            "type = \"A\"\nttl = 86400",
+            "type = \"MX\"\npriority = 0",
+            "type = \"MX\"\npriority = 65535",
+        ] {
+            record(fields).expect(fields);
+        }
     }
 
     #[test]
