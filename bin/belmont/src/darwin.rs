@@ -164,10 +164,7 @@ pub(crate) async fn serve(settings: &crate::settings::Settings, host: &Name) -> 
         .to_str()
         .context("expected a UTF-8 user name")?
         .parse()?;
-    let state = user
-        .home_dir()
-        .join(STATE)
-        .join(membership.name().as_str());
+    let state = user.home_dir().join(STATE).join(membership.name().as_str());
     let ssh = exec::Server::new(state.join("ssh"), &exec::Keys::from(&seed), &[name])
         .context("writing the files exec's sshd reads")?;
     let admission = Admission::new(cluster.id());

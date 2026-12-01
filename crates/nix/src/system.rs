@@ -83,10 +83,8 @@ impl System {
 /// Returns the commands that switch a Mac to the toplevel `toplevel`: its `sw/bin/nix-env` setting
 /// [`Profile::SYSTEM`] to it, then its `activate`.
 fn switch_commands(toplevel: &str) -> [Command; 2] {
-    let set = Profile::new(Profile::SYSTEM).set_command_of(
-        Path::new(toplevel).join("sw/bin/nix-env"),
-        toplevel,
-    );
+    let set = Profile::new(Profile::SYSTEM)
+        .set_command_of(Path::new(toplevel).join("sw/bin/nix-env"), toplevel);
     #[expect(
         clippy::disallowed_methods,
         reason = "builds the command of nix-darwin's `activate`, which this crate owns"

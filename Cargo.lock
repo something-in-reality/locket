@@ -1510,6 +1510,7 @@ dependencies = [
  "fs-err",
  "identity",
  "iroh",
+ "rustix",
  "shlex",
  "ssh-key",
  "tempfile",
