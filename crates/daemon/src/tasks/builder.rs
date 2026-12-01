@@ -790,7 +790,7 @@ mod tests {
             appended[&unserved]
                 .result
                 .as_ref()
-                .is_err_and(|error| error.contains("to serve closure")),
+                .is_err_and(|error| error.contains("failed to fetch build")),
             "{:?}",
             appended[&unserved]
         );
