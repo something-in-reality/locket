@@ -53,6 +53,10 @@ const CACHE: &str = "Library/Caches/belmont";
 /// The output of the Mac's last activation, below its cluster's directory in [`CACHE`].
 const OUTPUT: &str = "switch.log";
 
+/// The garbage collector roots of the images the Mac's guests boot, below its cluster's directory
+/// in [`CACHE`].
+const IMAGES: &str = "images";
+
 /// This Mac as a darwin host the cluster declares: the host and its seed.
 pub(crate) struct Mac<'a> {
     declaration: &'a Declaration,
@@ -110,13 +114,30 @@ impl<'a> Mac<'a> {
         self.declaration.guests(self.host)
     }
 
-    /// Returns the file the output of the Mac's activation is written to, below the home as
-    /// `~/<path>`: `~/Library/Caches/belmont/<cluster>/switch.log`.
-    pub(crate) fn output(&self) -> PathBuf {
+    /// Returns the cluster's cache directory on this Mac, below the home as `~/<path>`:
+    /// `~/Library/Caches/belmont/<cluster>`.
+    fn cache(&self) -> PathBuf {
         Path::new("~")
             .join(CACHE)
             .join(self.declaration.name().as_str())
-            .join(OUTPUT)
+    }
+
+    /// Returns the file the output of the Mac's activation is written to, below the home as
+    /// `~/<path>`: `~/Library/Caches/belmont/<cluster>/switch.log`.
+    pub(crate) fn output(&self) -> PathBuf {
+        self.cache().join(OUTPUT)
+    }
+
+    /// Returns the directory that holds a garbage collector root of each image the Mac's guests
+    /// boot, each link named for its image: `~/Library/Caches/belmont/<cluster>/images`, with the
+    /// home resolved.
+    ///
+    /// # Errors
+    ///
+    /// The current user not found.
+    pub(crate) fn images(&self) -> Result<PathBuf> {
+        let images = self.cache().join(IMAGES);
+        Ok(user()?.home_dir().join(images.strip_prefix("~")?))
     }
 
     /// Returns the last `count` lines of [`Mac::output`]; none when it holds none or fails to

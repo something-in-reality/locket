@@ -173,6 +173,21 @@ impl<'a> Flake<'a> {
         }
     }
 
+    /// Returns the name of the image [`Flake::boot_image`] evaluates for `host`, equal for every
+    /// host that boots the same image: the host's name for its own image, and
+    /// `base-<platform>-<state version>` for a base image, as `base-aarch64-linux-26.11`.
+    #[must_use]
+    pub fn boot_image_name(&self, host: &Host) -> String {
+        if crate::boots_own_image(self.declaration, host) {
+            return host.name().to_string();
+        }
+        let state_version = match self.state_version(host) {
+            StateVersion::Release(release) => release.clone(),
+            StateVersion::Number(number) => number.to_string(),
+        };
+        format!("base-{}-{state_version}", host.platform())
+    }
+
     /// Returns `host`'s state version, as `cluster.lock` records it.
     ///
     /// # Panics

@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result, bail};
 use declaration::Class;
-use identity::{Name, Root, Seed};
+use identity::{Credential, Name};
 use nix::{Daemon, Derivation, FlakeRef, StorePath};
 
 use crate::locked;
@@ -42,12 +42,14 @@ pub(crate) async fn run(settings: &Settings, host: &Name) -> Result<()> {
     }
     let (mut daemon, flake) = flake(&infrastructure, &declaration, &belmont).await?;
     let boot_image = boot_image(&flake, declared).await?;
+    let credential = declaration.credential(&root, declared)?;
+    let out_link = tempfile::tempdir()?;
     let built = image(
-        &flake,
-        &root,
         declared,
         &boot_image,
+        credential,
         &mut daemon,
+        &out_link.path().join("image"),
         path.clone(),
     )
     .await?;
@@ -91,24 +93,21 @@ pub(crate) async fn boot_image(
         .with_context(|| format!("failed to evaluate the image of host `{}`", host.name()))
 }
 
-/// Builds `image`, the [`boot_image`] of the NixOS host `host`, writes it with the host's
-/// credential to `path`, through a temporary file in its directory, and returns the image's store
-/// path.
+/// Builds `image`, the [`boot_image`] of the NixOS host `host`, through `daemon`, links it at
+/// `out_link` as a garbage collector root, writes it with `credential`, the host's, to `path`,
+/// through a temporary file in its directory, and returns the image's store path.
 pub(crate) async fn image(
-    flake: &build::Flake<'_>,
-    root: &Seed<Root>,
     host: &declaration::Host,
     image: &Derivation<build::Image>,
+    credential: Credential,
     daemon: &mut Daemon,
+    out_link: &Path,
     path: PathBuf,
 ) -> Result<StorePath> {
-    let name = host.name();
-    let credential = flake.declaration().credential(root, host)?;
-    let out_link = tempfile::tempdir()?;
     let image = image
-        .build(daemon, &out_link.path().join("image"))
+        .build(daemon, out_link)
         .await
-        .with_context(|| format!("failed to build the image of host `{name}`"))?;
+        .with_context(|| format!("failed to build the image of host `{}`", host.name()))?;
     let built = image.store_path().clone();
     let stamped = path.clone();
     tokio::task::spawn_blocking(move || image.stamp(&credential, stamped))

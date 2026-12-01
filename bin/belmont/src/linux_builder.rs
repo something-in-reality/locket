@@ -2,15 +2,15 @@
 //!
 //! It is nixpkgs' `darwin.linux-builder` from the cluster's nixpkgs, sized by [`MEMORY`],
 //! [`CORES`] and [`DISK`], run under QEMU as the user belmont runs as, headless. Its disk, which
-//! holds its store, its key and its runner live in [`DIRECTORY`] under the user's home, so a
-//! bring-up that failed starts again with the store it had. The guest admits the key the root seed
+//! holds its store, its key and its runner live in [`DIRECTORY`] under the user's home, so each
+//! start has the store the last one left; [`DISK`] bounds the disk, and the guest's nix collects
+//! garbage as it fills. The guest admits the key the root seed
 //! derives ([`Seed::ssh_builder_key`]), written to that directory at each start, where the local
 //! nix daemon reads it; nix trusts the guest's host key, the one nixpkgs ships with the
 //! profile, which the machines entry states. A connection to the daemon from
 //! [`LinuxBuilder::daemon`] names the guest in its `builders` setting, so its builds for Linux run
 //! there and nothing in nix's configuration changes. [`LinuxBuilder::stop`] stops QEMU by its
-//! process id, and dropping the builder kills it; [`LinuxBuilder::discard`] deletes the directory
-//! once the bring-up is over.
+//! process id, and dropping the builder kills it.
 
 use std::collections::BTreeMap;
 use std::fs::{DirBuilder, OpenOptions};
@@ -43,9 +43,10 @@ pub(crate) const MEMORY: u32 = 6144;
 /// The guest's cores, and the builds nix runs on it at once.
 pub(crate) const CORES: u32 = 6;
 
-/// The guest's disk in MiB, which holds its store: an image build peaks near four times the
-/// closure it writes, and a retry starts with the store the failed bring-up left. Below nix's
-/// `min-free` the guest's garbage collector deletes the inputs of the build that runs.
+/// The guest's disk in MiB, which holds its store and bounds the qcow2 file it lives in: an image
+/// build peaks near four times the closure it writes, and each start begins with the store the
+/// last one left. Below nix's `min-free` the guest's garbage collector deletes the inputs of the
+/// build that runs.
 pub(crate) const DISK: u32 = 40960;
 
 /// The port on the Mac's loopback QEMU forwards to the guest's sshd: the profile's default.
@@ -292,19 +293,6 @@ impl LinuxBuilder {
                 .context("failed to kill the Linux builder")?;
         }
         Ok(())
-    }
-
-    /// Deletes [`DIRECTORY`]: the builder's disk, key and runner, once no builder runs from it.
-    ///
-    /// # Errors
-    ///
-    /// The user's home unknown, and the directory failing to delete.
-    pub(crate) fn discard() -> Result<()> {
-        let directory = directory()?;
-        match fs_err::remove_dir_all(&directory) {
-            Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error.into()),
-            _ => Ok(()),
-        }
     }
 }
 

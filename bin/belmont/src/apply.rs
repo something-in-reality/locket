@@ -724,7 +724,7 @@ impl Answers {
                     .iter()
                     .map(|guest| cluster.declaration.host(guest))
                     .collect::<Result<Vec<_>, _>>()?;
-                bootstrap::guests(cluster, flake, root, host, &guests, daemon).await?;
+                bootstrap::guests(cluster, flake, root, mac, &guests, daemon).await?;
             }
             let folded = match folded {
                 Some(folded) => folded,
