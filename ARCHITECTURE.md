@@ -243,8 +243,8 @@ resource identified by its kind and name: declared and agreeing, nothing; differ
 each field shown as held and declared; declared and not held, a creation; held and not
 declared, listed as undeclared. A field a kind defaults (a DNS record's automatic TTL,
 unproxied) is declared where the file leaves it out. A removal, a replacement (a field only a new object takes) and a
-change that destroys or discloses something (a repository's visibility, a Workspace user's
-suspension) are asked by name, at the terminal, printed by `belmont plan`, and otherwise left as
+change that destroys, discloses or grants something (a repository's visibility, a Workspace
+user's suspension; a role that rises, `kind::Asked::Rise`, created or changed) are asked by name, at the terminal, printed by `belmont plan`, and otherwise left as
 held; without a terminal the resource's line says `left`. An element of a set, a
 Workspace alias or group member (by role: `members`, `owners`, `managers`), is a resource of its own, so one held and not declared is
 undeclared like any other. A name two held objects share is failed, both are left alone, and
@@ -254,13 +254,17 @@ types do not read (`serde_ignored`) is noted once per account; a provider's own 
 account or a resource (`Listing::notes`) join them in `Plan::notes`. A resource whose own read
 fails (`Listing::failed`) is failed, and the rest of its account is planned. A repository is
 archived and a Workspace user suspended, never deleted; each question names the removal by its
-kind's verb (`kind::Removal`). The pass plans again first and makes only a change still as
+kind's verb (`kind::Removal`). A kind states which declared fields it compares
+(`kind::Kind::compared`): an archived repository, read-only on GitHub, compares `archived`
+alone. A declared field the provider's answer lacks is noted and neither compared nor sent. The pass plans again first and makes only a change still as
 shown; one that differs is left and named, and an agreed removal whose object is gone is
 absent already. The changes run account by account, in one order, through one trait,
 `Provider` (`read`, `create`, `update`, `delete`), each within one time limit past which its
 outcome is unknown; `create` and `update` return the object as the provider then holds it, and
-an object under a name its declaration does not find, or a field sent that it does not hold, as
-the kind compares them, fails the change. A removal the provider answers absent is done. Every
+an object under a name its declaration does not find, a field sent that it does not hold, or a
+field not sent that no longer holds its value, as the kind compares them, fails the change. A
+removal the provider answers absent is done once a read of its account no longer finds it;
+still held, the removal fails with the provider's answer. Every
 request goes through `http::retry`: a rate limit is waited out as the provider asks, within a
 budget, and reported as rate limited past it; a token's writes keep the gap its provider states
 (GitHub's second). A write under an object just made is sent again while the provider answers
