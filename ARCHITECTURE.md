@@ -241,8 +241,10 @@ holding the root seed knows each host's key by its name, and exec reaches nothin
 names. exec's configuration holds one directory per host, each a function of the host's name:
 the host it reaches, the NixOS hosts the infrastructure directory declares when exec runs in
 one, and each host it holds already; its `ProxyCommand` carries `-C` only when exec ran in the
-directory. A NixOS host's sshd runs as root and logs in root and the host's users; a Mac's runs
-as its primary user and logs in that user alone, so `root@` a Mac is refused.
+directory. A user's sessions on a host share one connection, as OpenSSH's `ControlMaster` shares
+it: the first runs the proxy, each later one is a channel on it, and it closes ten minutes after
+the last ends. A NixOS host's sshd runs as root and logs in root and the host's users; a Mac's
+runs as its primary user and logs in that user alone, so `root@` a Mac is refused.
 
 The seed admits a shell as the primary user on the Mac, and that user switches the Mac's system
 without a password, so the seed is root on the Mac as it is on a NixOS host. The sudoers rule

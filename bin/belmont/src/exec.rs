@@ -7,10 +7,11 @@
 //! infrastructure directory declares when it runs in one, and for each host the configuration
 //! holds already. Each host's keys derive from the root seed by the cluster's name and the
 //! host's, so `exec` reaches nothing but the target. It then replaces itself with the `ssh` of
-//! belmont's closure reading the configuration. Plain `ssh` reads the same configuration through
-//! `Include ~/.ssh/belmont/*/config` in `~/.ssh/config`. `proxy` reads the cluster's name and
-//! pinned identity alone: the host's id derives from the root seed by the cluster's name and the
-//! host's, and the endpoint binds on the relay the identity pins.
+//! belmont's closure reading the configuration, whose sessions to one host share one connection:
+//! the first opens it through `proxy`, and each later one is a channel on it. Plain `ssh` reads
+//! the same configuration through `Include ~/.ssh/belmont/*/config` in `~/.ssh/config`. `proxy`
+//! reads the cluster's name and pinned identity alone: the host's id derives from the root seed
+//! by the cluster's name and the host's, and the endpoint binds on the relay the identity pins.
 //!
 //! In an infrastructure directory `exec` refuses a host the cluster does not declare, and root on
 //! a Mac. From a machine's membership the connection answers both: a name that is no host's
@@ -118,7 +119,12 @@ fn reached(target: &Target, mut nixos: BTreeSet<Name>) -> Result<BTreeSet<Name>>
 /// the configuration [`run`] writes. Reads the root seed and
 /// the cluster's name and pinned identity, and derives the host's id. Returns once either side
 /// has ended its stream, as the host does when its sshd exits, and closes the endpoint.
+///
+/// The proxy leads a session of its own: ssh's sessions to the host share its connection, and
+/// the terminal's interrupt of the session that started it ends no other.
 pub(crate) async fn proxy(settings: &Settings, host: &Name) -> Result<()> {
+    // A process that leads its group, as one a shell runs, keeps its session.
+    let _ = rustix::process::setsid();
     let reach = Reach::open(settings).await?;
     let input = threaded(io::stdin()).context("failed to read standard input")?;
     let id = reach.host(host);
