@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context as _, Result, bail};
 use declaration::Class;
 use identity::{Name, Root, Seed};
-use nix::{Daemon, FlakeRef, StorePath};
+use nix::{Daemon, Derivation, FlakeRef, StorePath};
 
 use crate::locked;
 use crate::settings::Settings;
@@ -41,7 +41,16 @@ pub(crate) async fn run(settings: &Settings, host: &Name) -> Result<()> {
         );
     }
     let (mut daemon, flake) = flake(&infrastructure, &declaration, &belmont).await?;
-    let built = image(&flake, &root, host, &mut daemon, path.clone()).await?;
+    let boot_image = boot_image(&flake, declared).await?;
+    let built = image(
+        &flake,
+        &root,
+        declared,
+        &boot_image,
+        &mut daemon,
+        path.clone(),
+    )
+    .await?;
     let kind = if build::boots_own_image(&declaration, declared) {
         format!("host `{host}`'s own image")
     } else {
@@ -71,26 +80,35 @@ async fn flake<'a>(
     Ok((daemon, flake))
 }
 
-/// Builds the image `flake` gives the NixOS host `host`, writes it with the host's credential
-/// to `path`, through a temporary file in its directory, and returns the image's store path.
+/// Evaluates the image a new machine for the NixOS host `host` boots, which `flake` gives.
+pub(crate) async fn boot_image(
+    flake: &build::Flake<'_>,
+    host: &declaration::Host,
+) -> Result<Derivation<build::Image>> {
+    flake
+        .boot_image(host)
+        .await
+        .with_context(|| format!("failed to evaluate the image of host `{}`", host.name()))
+}
+
+/// Builds `image`, the [`boot_image`] of the NixOS host `host`, writes it with the host's
+/// credential to `path`, through a temporary file in its directory, and returns the image's store
+/// path.
 pub(crate) async fn image(
     flake: &build::Flake<'_>,
     root: &Seed<Root>,
-    host: &Name,
+    host: &declaration::Host,
+    image: &Derivation<build::Image>,
     daemon: &mut Daemon,
     path: PathBuf,
 ) -> Result<StorePath> {
-    let declared = flake.declaration().host(host)?;
-    let credential = flake.declaration().credential(root, declared)?;
-    let image = flake
-        .boot_image(declared)
-        .await
-        .with_context(|| format!("failed to evaluate the image of host `{host}`"))?;
+    let name = host.name();
+    let credential = flake.declaration().credential(root, host)?;
     let out_link = tempfile::tempdir()?;
     let image = image
         .build(daemon, &out_link.path().join("image"))
         .await
-        .with_context(|| format!("failed to build the image of host `{host}`"))?;
+        .with_context(|| format!("failed to build the image of host `{name}`"))?;
     let built = image.store_path().clone();
     let stamped = path.clone();
     tokio::task::spawn_blocking(move || image.stamp(&credential, stamped))

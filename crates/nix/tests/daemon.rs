@@ -252,15 +252,24 @@ async fn evaluate(name: &str, script: &str) -> Derivation<System> {
     .expect("the derivation")
 }
 
-// A derivation builds through this machine's daemon, its out-link points at its output, and a
-// builder that fails is a failed build with its status.
+// A derivation builds through this machine's daemon, is built from then on, its out-link points
+// at its output, and a builder that fails is a failed build with its status.
 #[tokio::test]
 #[ignore = "needs this machine's nix daemon to build"]
 async fn derivation_builds_through_the_daemon() {
-    let derivation = evaluate("belmont-daemon-build", "echo built > $out").await;
+    let nonce = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("a time after the epoch")
+        .as_nanos();
+    let derivation = evaluate(
+        "belmont-daemon-build",
+        &format!("echo built {nonce} > $out"),
+    )
+    .await;
     let dir = tempfile::tempdir().expect("a directory");
     let out_link = dir.path().join("result");
     let mut daemon = Daemon::connect().await.expect("this machine's daemon");
+    assert!(!derivation.built(&mut daemon).await.expect("the query"));
     let built = derivation
         .build(&mut daemon, &out_link)
         .await
@@ -270,8 +279,9 @@ async fn derivation_builds_through_the_daemon() {
         std::fs::read_link(&out_link).expect("the out-link"),
         Path::new(&built.to_string())
     );
+    assert!(derivation.built(&mut daemon).await.expect("the query"));
     let contents = std::fs::read_to_string(&out_link).expect("the output");
-    assert_eq!(contents, "built\n");
+    assert_eq!(contents, format!("built {nonce}\n"));
 
     let failing = evaluate("belmont-daemon-failure", "exit 1").await;
     let refusal = failing

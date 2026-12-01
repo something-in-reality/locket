@@ -4,15 +4,15 @@
 //! - [`root`]: the root seed, created, as [`Seeding::Create`] allows, when neither it nor the
 //!   cluster's `cluster.lock` exists.
 //! - [`guests`]: once the Mac runs its system, which creates the guests' directories and their
-//!   launchd daemons, each absent guest's image built, on a [`LinuxBuilder`] when nix on the Mac
-//!   builds nothing for Linux, and written as its disk, which launchd boots; and the guest awaited
-//!   until it answers.
+//!   launchd daemons, each absent guest's image built, on a [`LinuxBuilder`] when the store lacks
+//!   an image and nix on the Mac builds nothing for Linux, and written as its disk, which launchd
+//!   boots; and the guest awaited until it answers.
 
 use std::path::PathBuf;
 
 use anyhow::{Context as _, Result, bail};
 use identity::{Name, Root, Seed};
-use nix::{Config, Daemon};
+use nix::{Config, Daemon, Derivation};
 
 use crate::apply::answers;
 use crate::cluster::Cluster;
@@ -76,17 +76,18 @@ pub(crate) fn root(
 }
 
 /// Brings up `absent`, the guests of `mac`, this Mac's host, whose disk is absent, once the Mac
-/// runs its system, which creates their directories and daemons: builds each guest's image
-/// through `daemon`, or through a connection that names a [`LinuxBuilder`] when nix on this Mac
-/// builds nothing for the guests' platform; writes each as its disk, which launchd boots; and
-/// waits until each guest answers. The builder stops when the images are built; its directory is
-/// deleted once every guest of this Mac has its disk and answers, and kept when a step fails, for
-/// the next `apply` to start it again.
+/// runs its system, which creates their directories and daemons: evaluates each guest's image;
+/// builds each through `daemon`, or through a connection that names a [`LinuxBuilder`] when the
+/// store lacks an image and nix on this Mac builds nothing for the guests' platform; writes each
+/// as its disk, which launchd boots; and waits until each guest answers. The builder stops when
+/// the images are built; its directory is deleted once every guest of this Mac has its disk and
+/// answers, and kept when a step fails, for the next `apply` to start it again.
 ///
 /// # Errors
 ///
-/// The builder failing to start or stop, an image failing to build or write, and a guest silent
-/// for the ten minutes [`answers`] waits.
+/// An image failing to evaluate, the store failing to answer, the builder failing to start or
+/// stop, an image failing to build or write, and a guest silent for the ten minutes [`answers`]
+/// waits.
 pub(crate) async fn guests(
     cluster: &Cluster,
     flake: &build::Flake<'_>,
@@ -98,17 +99,28 @@ pub(crate) async fn guests(
     if absent.is_empty() {
         return LinuxBuilder::discard();
     }
+    let mut images = Vec::with_capacity(absent.len());
+    let mut built = true;
+    for &guest in absent {
+        let image = crate::build::boot_image(flake, guest).await?;
+        built &= image
+            .built(daemon)
+            .await
+            .with_context(|| format!("failed to query the nix store for `{}`", image.out_path()))?;
+        images.push((guest, image));
+    }
     let platform = mac.platform().linux();
-    let builder = if Config::show()
-        .await
-        .context("failed to read the nix settings")?
-        .builds(platform)
+    let builder = if built
+        || Config::show()
+            .await
+            .context("failed to read the nix settings")?
+            .builds(platform)
     {
         None
     } else {
         eprintln!(
-            "nix on this Mac builds no {platform}; starting a Linux builder, {} MiB, {} cores and a \
-             {} MiB disk, from ~/{}",
+            "the store lacks a guest's image and nix on this Mac builds no {platform}; starting \
+             a Linux builder, {} MiB, {} cores and a {} MiB disk, from ~/{}",
             linux_builder::MEMORY,
             linux_builder::CORES,
             linux_builder::DISK,
@@ -116,7 +128,7 @@ pub(crate) async fn guests(
         );
         Some(LinuxBuilder::start(flake, root, mac.platform(), daemon).await?)
     };
-    let written = images(flake, root, absent, builder.as_ref(), daemon).await;
+    let written = write(flake, root, &images, builder.as_ref(), daemon).await;
     if let Some(builder) = builder {
         builder.stop().await?;
         eprintln!("stopped the Linux builder");
@@ -139,12 +151,12 @@ pub(crate) async fn guests(
     LinuxBuilder::discard()
 }
 
-/// Builds the image of each of `guests` and writes it as the guest's disk, through `daemon`, or
-/// through a connection that names `builder` when one runs.
-async fn images(
+/// Builds each of `images`, a guest's boot image, and writes it as the guest's disk, through
+/// `daemon`, or through a connection that names `builder` when one runs.
+async fn write(
     flake: &build::Flake<'_>,
     root: &Seed<Root>,
-    guests: &[&declaration::Host],
+    images: &[(&declaration::Host, Derivation<build::Image>)],
     builder: Option<&LinuxBuilder>,
     daemon: &mut Daemon,
 ) -> Result<()> {
@@ -156,9 +168,9 @@ async fn images(
         }
         None => daemon,
     };
-    for guest in guests {
+    for (guest, image) in images {
         let path = build::disk(guest.name());
-        let built = crate::build::image(flake, root, guest.name(), daemon, path.clone()).await?;
+        let built = crate::build::image(flake, root, guest, image, daemon, path.clone()).await?;
         eprintln!(
             "wrote {}: host `{}`'s disk, {built}",
             path.display(),

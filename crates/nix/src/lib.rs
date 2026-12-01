@@ -12,7 +12,8 @@
 //!   value.
 //! - [`Derivation::build`] realises that output in any store that holds the derivation's
 //!   closure, linked so the garbage collector keeps it, and returns it as its `Output`: a host's
-//!   [`System`], or a type of the caller's.
+//!   [`System`], or a type of the caller's; [`Derivation::built`] says whether a store holds that
+//!   output already.
 //! - [`Tree::add`] adds a [`FileSystemObject`] to the store, pinned by its NAR hash.
 //! - [`StorePath::closure`] returns the [`PathInfo`] of every store path a path refers to, each
 //!   after the paths it refers to.

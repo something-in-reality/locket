@@ -69,12 +69,25 @@ impl<T: Output> Derivation<T> {
         &self.out_path
     }
 
+    /// Returns whether the store `daemon` serves holds the `out` output as a valid path. The
+    /// output is a temporary root of `daemon`'s connection from then on, so a store that holds it
+    /// keeps it while the connection lasts.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Daemon`], [`Error::Protocol`] and [`Error::Refused`] when the daemon fails to
+    /// answer.
+    pub async fn built(&self, daemon: &mut Daemon) -> Result<bool> {
+        daemon.add_temp_root(&self.out_path).await?;
+        Ok(daemon.query_path_info(&self.out_path).await?.is_some())
+    }
+
     /// Realises the `out` output through `daemon`, links it at `out_link` as a garbage collector
     /// root, and returns it as a `T`.
     ///
-    /// The output is a temporary root of `daemon`'s connection first; a store that holds it
-    /// already links it as it is, and any other builds it from the `.drv` file's closure, which
-    /// the store holds. The link replaces whatever `out_link` held, at once.
+    /// A store whose output is [`built`](Derivation::built) links it as it is, and any other
+    /// builds it from the `.drv` file's closure, which the store holds. The link replaces whatever
+    /// `out_link` held, at once.
     ///
     /// # Errors
     ///
@@ -82,8 +95,7 @@ impl<T: Output> Derivation<T> {
     /// and [`Error::Refused`] when the daemon fails to answer, [`Error::OutLink`] when the link fails to write, and whatever
     /// [`Output::from_derivation`] refuses.
     pub async fn build(&self, daemon: &mut Daemon, out_link: &Path) -> Result<T, T::Error> {
-        daemon.add_temp_root(&self.out_path).await?;
-        if daemon.query_path_info(&self.out_path).await?.is_none() {
+        if !self.built(daemon).await? {
             daemon.build_paths_with_results(&self.drv_path, OUT).await?;
         }
         let out_link = link(out_link, &self.out_path).map_err(|source| Error::OutLink {
