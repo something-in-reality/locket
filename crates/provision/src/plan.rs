@@ -4,7 +4,6 @@
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
-use std::slice;
 
 use serde::Serialize;
 use serde_json::Value as Json;
@@ -285,6 +284,15 @@ impl Entry {
         }
     }
 
+    /// Returns how the pass removes the entry's undeclared resource: as its kind removes an
+    /// object, which a provider creates on request, as any undeclared object's kind is.
+    pub(crate) fn removal(&self) -> Removal {
+        self.resource
+            .kind
+            .removal()
+            .expect("an undeclared object's kind is created on request")
+    }
+
     /// Returns the phase in which the pass makes the change: a removal in its step's deletion,
     /// any other change in its step.
     pub(crate) fn phase(&self) -> Phase {
@@ -368,12 +376,7 @@ impl Question<'_> {
     #[must_use]
     pub fn verb(&self) -> &'static str {
         match self {
-            Question::Remove(entry) => entry
-                .resource
-                .kind
-                .removal()
-                .unwrap_or(Removal::Delete)
-                .verb(),
+            Question::Remove(entry) => entry.removal().verb(),
             Question::Create(_) => "create",
             Question::Update(_) => "change",
             Question::Replace(_) => "replace",
@@ -700,15 +703,6 @@ fn renames(entries: &[Entry]) -> impl Iterator<Item = (Subject, String)> {
             _ => None,
         })
     })
-}
-
-impl<'a> IntoIterator for &'a Plan {
-    type Item = &'a Entry;
-    type IntoIter = slice::Iter<'a, Entry>;
-
-    fn into_iter(self) -> Self::IntoIter {
-        self.entries.iter()
-    }
 }
 
 /// Returns the failure of a name `held`, two or more objects, share.

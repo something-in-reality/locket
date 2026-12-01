@@ -810,21 +810,26 @@ fn agrees(held: &Json, declared: &Json) -> bool {
     }
 }
 
-/// Returns the message of a Cloudflare error body: each error's `<code>: <message>`.
-fn message(body: &[u8]) -> Option<String> {
-    let body: Json = serde_json::from_slice(body).ok()?;
-    let errors: Vec<String> = body["errors"]
-        .as_array()?
-        .iter()
-        .map(|error| {
-            format!(
-                "{}: {}",
-                error["code"],
-                error["message"].as_str().unwrap_or("")
-            )
-        })
-        .collect();
-    Some(errors.join("; "))
+/// Cloudflare's API, which a zone's client and the account's call alike.
+pub(super) struct Api;
+
+impl http::Api for Api {
+    /// Returns the message of a Cloudflare error body: each error's `<code>: <message>`.
+    fn message(body: &[u8]) -> Option<String> {
+        let body: Json = serde_json::from_slice(body).ok()?;
+        let errors: Vec<String> = body["errors"]
+            .as_array()?
+            .iter()
+            .map(|error| {
+                format!(
+                    "{}: {}",
+                    error["code"],
+                    error["message"].as_str().unwrap_or("")
+                )
+            })
+            .collect();
+        Some(errors.join("; "))
+    }
 }
 
 /// Sets a proxied record's TTL to automatic: Cloudflare controls a proxied record's TTL.
@@ -908,7 +913,7 @@ impl Client {
     /// Sends `request` as [`http::call`] does, and reads the answer's result as `T`, with the
     /// answer's paging and the paths of its members belmont does not read.
     async fn send<T: http::Answer>(request: RequestBuilder) -> Call<(T, ResultInfo, Unseen)> {
-        let (answer, unseen): (Answer<T>, _) = http::call::<Client, _>(request).await?;
+        let (answer, unseen): (Answer<T>, _) = http::call::<Api, _>(request).await?;
         let info = answer.result_info.unwrap_or_default();
         Ok((answer.result, info, unseen))
     }
@@ -1083,12 +1088,6 @@ fn held_bot_management(id: &str, held: BTreeMap<String, Json>) -> Listed {
             .into_iter()
             .filter(|(_, value)| !value.is_null())
             .collect(),
-    }
-}
-
-impl http::Api for Client {
-    fn message(body: &[u8]) -> Option<String> {
-        message(body)
     }
 }
 

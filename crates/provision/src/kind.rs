@@ -120,26 +120,11 @@ pub(crate) enum Removal {
 }
 
 impl Removal {
-    /// A repository's archiving.
-    pub(crate) const ARCHIVE: Removal = Removal::Archive {
-        field: "archived",
-        verb: "archive",
-        past: "archived",
-    };
-
     /// Returns the removal's verb: `delete`, or the provider's verb of its archiving.
     pub(crate) fn verb(self) -> &'static str {
         match self {
             Removal::Delete => "delete",
             Removal::Archive { verb, .. } => verb,
-        }
-    }
-
-    /// Returns the removal's past participle: `deleted`, or the provider's of its archiving.
-    pub(crate) fn past(self) -> &'static str {
-        match self {
-            Removal::Delete => "deleted",
-            Removal::Archive { past, .. } => past,
         }
     }
 }

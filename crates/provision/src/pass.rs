@@ -204,31 +204,17 @@ impl<'a> Accounts<'a> {
 
     /// Plans again, and makes the changes of `plan` that the new plan holds the same, account
     /// by account, each replacement, asked update and removal only when `agreed` names its
-    /// resource. Reports each change as its resource and its [`Outcome`]; a resource whose entry
-    /// changed since `plan` is left alone and reported left with its new entry, and an agreed
-    /// removal whose object the new plan no longer holds is reported absent `already`.
+    /// resource; `reading` returns what is held while an account is read, and `making` what is
+    /// held while a change is made, each dropped once it is. Reports each change as its resource
+    /// and its [`Outcome`]; a resource whose entry changed since `plan` is left alone and
+    /// reported left with its new entry, and an agreed removal whose object the new plan no
+    /// longer holds is reported absent `already`.
     ///
     /// # Errors
     ///
     /// [`Error::Stopped`] naming each account unread, each kind of an account whose plan holds a
     /// failure, which makes no change, each account whose change failed, which stops at that
     /// change's step, and each resource that changed since `plan`.
-    pub async fn pass(
-        &self,
-        plan: &Plan,
-        agreed: &BTreeSet<Resource>,
-        report: impl FnMut(&Resource, Outcome),
-    ) -> Result<()> {
-        self.pass_with(plan, agreed, |_, _| (), |_| (), report)
-            .await
-    }
-
-    /// Passes as [`Accounts::pass`] does, `reading` returning what is held while an account is
-    /// read, and `making` what is held while a change is made, each dropped once it is.
-    ///
-    /// # Errors
-    ///
-    /// Those of [`Accounts::pass`].
     pub async fn pass_with<R, M>(
         &self,
         plan: &Plan,
@@ -374,22 +360,23 @@ impl<'a> Accounts<'a> {
                 report(resource, Outcome::Made("created", shown(fields)));
                 Ok(())
             }
-            Change::Undeclared(held) if agreed => match kind.archived() {
-                Some(field) => self.archive(resource, held, field, report).await,
-                None => self.delete(resource, held, report).await,
+            Change::Undeclared(held) if agreed => match entry.removal() {
+                Removal::Archive { field, past, .. } => {
+                    self.archive(resource, held, (field, past), report).await
+                }
+                Removal::Delete => self.delete(resource, held, report).await,
             },
             Change::Unchanged | Change::Undeclared(_) => Ok(()),
         }
     }
 
-    /// Archives `resource`, held as `held`, by setting its `field` true, and reports it as its
-    /// kind's removal says, or already absent when its provider answers so and a read confirms
-    /// it.
+    /// Archives `resource`, held as `held`, by setting its `field` true, and reports it `past`,
+    /// or already absent when its provider answers so and a read confirms it.
     async fn archive(
         &self,
         resource: &Resource,
         held: &Listed,
-        field: &str,
+        (field, past): (&str, &'static str),
         report: &mut impl FnMut(&Resource, Outcome),
     ) -> Call<()> {
         let kind = &resource.kind;
@@ -397,8 +384,7 @@ impl<'a> Accounts<'a> {
         match self.client(resource)?.update(kind, held, &archived).await {
             Ok(updated) => {
                 applied(resource, &archived, Some(held), &updated)?;
-                let removal = kind.removal().unwrap_or(Removal::ARCHIVE);
-                report(resource, Outcome::Made(removal.past(), held.id.clone()));
+                report(resource, Outcome::Made(past, held.id.clone()));
                 Ok(())
             }
             Err(Failure::Absent(message)) => self.confirm(resource, held, &message, report).await,

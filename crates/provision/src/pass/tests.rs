@@ -93,9 +93,15 @@ async fn pass(accounts: &Accounts<'_>, plan: &Plan, agree: bool) -> (Result<()>,
         .collect();
     let mut lines = Vec::new();
     let passed = accounts
-        .pass(plan, &agreed, |resource, outcome| {
-            lines.push(format!("{resource} {outcome}"));
-        })
+        .pass_with(
+            plan,
+            &agreed,
+            |_, _| (),
+            |_| (),
+            |resource, outcome| {
+                lines.push(format!("{resource} {outcome}"));
+            },
+        )
         .await;
     assert!(!format!("{lines:?}").contains(TOKEN), "{lines:?}");
     (passed, lines)
@@ -505,12 +511,18 @@ async fn owners_are_brought_to_their_declaration() {
         .collect();
     let mut lines = Vec::new();
     accounts
-        .pass(&plan, &agreed, |resource, outcome| {
-            let Outcome::Made(word, _) = outcome else {
-                panic!("made: {resource} {outcome}");
-            };
-            lines.push(format!("{resource} {word}"));
-        })
+        .pass_with(
+            &plan,
+            &agreed,
+            |_, _| (),
+            |_| (),
+            |resource, outcome| {
+                let Outcome::Made(word, _) = outcome else {
+                    panic!("made: {resource} {outcome}");
+                };
+                lines.push(format!("{resource} {word}"));
+            },
+        )
         .await
         .expect("the pass");
     assert_eq!(

@@ -172,7 +172,11 @@ impl kind::Kind for Kind {
             ..Info::new(Step::Membership)
         };
         const REPOSITORY: Info = Info {
-            exists: Exists::OnRequest(Removal::ARCHIVE),
+            exists: Exists::OnRequest(Removal::Archive {
+                field: ARCHIVED,
+                verb: "archive",
+                past: "archived",
+            }),
             asked: &[Asked::Any(VISIBILITY)],
             effects: Effects {
                 remove: "archives the repository; GitHub keeps it",

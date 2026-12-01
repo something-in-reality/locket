@@ -31,7 +31,7 @@ use secrecy::{ExposeSecret as _, SecretString};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value as Json, json};
 
-use super::{Answer, message};
+use super::{Answer, Api};
 use crate::http::{self, Call, Failure};
 use crate::kind::{self, Effects, Info, Step};
 use crate::plan::{Fields, Listed, Listing, fields};
@@ -412,7 +412,7 @@ impl Client {
                 .chain(cursor.take().map(|cursor| ("cursor", cursor)))
                 .collect();
             let request = self.request(Method::GET, "", jurisdiction).query(&query);
-            let (page, unseen): (Page, _) = http::call::<Client, _>(request).await?;
+            let (page, unseen): (Page, _) = http::call::<Api, _>(request).await?;
             listing.unseen.extend(unseen);
             let empty = page.result.buckets.is_empty();
             listing.listed.extend(
@@ -429,12 +429,6 @@ impl Client {
                 return Ok(listing);
             }
         }
-    }
-}
-
-impl http::Api for Client {
-    fn message(body: &[u8]) -> Option<String> {
-        message(body)
     }
 }
 
@@ -477,7 +471,7 @@ impl Provider for Client {
             body["storageClass"] = class.clone();
         }
         let request = self.request(Method::POST, "", jurisdiction).json(&body);
-        let (created, _): (Answer<R2Bucket>, _) = http::call::<Client, _>(request).await?;
+        let (created, _): (Answer<R2Bucket>, _) = http::call::<Api, _>(request).await?;
         Ok(listed(jurisdiction, created.result))
     }
 
@@ -495,7 +489,7 @@ impl Provider for Client {
         let request = self
             .request(Method::PATCH, &format!("/{}", id.name), id.jurisdiction)
             .header(STORAGE_CLASS_HEADER, class);
-        let (updated, _): (Answer<R2Bucket>, _) = http::call::<Client, _>(request).await?;
+        let (updated, _): (Answer<R2Bucket>, _) = http::call::<Api, _>(request).await?;
         Ok(listed(id.jurisdiction, updated.result))
     }
 
@@ -505,7 +499,7 @@ impl Provider for Client {
         let Kind::Bucket { name } = kind;
         let id: Id = id.parse()?;
         let request = self.request(Method::DELETE, &format!("/{}", id.name), id.jurisdiction);
-        match http::call::<Client, Answer<Json>>(request).await {
+        match http::call::<Api, Answer<Json>>(request).await {
             Ok(_) => Ok(()),
             Err(Failure::Refused(message)) if message.contains(NOT_EMPTY) => Err(Failure::Refused(
                 format!("cannot delete bucket `{name}`: not empty ({message})"),

@@ -251,9 +251,7 @@ impl Zone {
     /// Returns the zone's region: the zone without its letter.
     #[must_use]
     pub(crate) fn region(&self) -> &str {
-        self.0
-            .rsplit_once('-')
-            .map_or(self.0.as_str(), |(region, _)| region)
+        region(&self.0)
     }
 }
 
