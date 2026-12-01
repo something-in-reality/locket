@@ -4,7 +4,7 @@ Run your NixOS machines, your Mac and your service accounts from one declared di
 
 You describe the machines, what they run, who uses them, and your accounts at Cloudflare,
 GitHub, Resend and Google Workspace in one directory. `belmont apply` makes them so: your
-machines build what changed and switch themselves to it, and `belmont exec` reaches any NixOS
+machines build what changed and switch themselves to it, and `belmont exec` reaches any
 machine by name with no SSH port open.
 
 ## Install
@@ -112,7 +112,8 @@ belmont apply
 ```
 
 `apply` prints the same plan, asks its questions, then makes the changes. sudo asks for your
-password to switch the Mac, as `darwin-rebuild switch` does. The first run then builds `dev`'s
+password to switch the Mac the first time, as `darwin-rebuild switch` does; the Mac's system then
+lets you switch it without one. The first run then builds `dev`'s
 disk, on a temporary Linux virtual machine when Nix on the Mac builds no Linux, boots `dev`, and
 follows it until it runs its system:
 
@@ -140,7 +141,11 @@ conv=fsync`, and boot it.
 ```sh
 belmont exec dev                                  # a login shell, as you
 belmont exec root@dev -- journalctl -u belmont    # one command, as root
+belmont exec laptop -- belmont -C /Users/alice/infrastructure apply   # change the Mac from dev
 ```
+
+A Mac serves exec as its primary user alone. The last line has the Mac evaluate, build and
+switch its own system, with no terminal and no password.
 
 `belmont exec` is OpenSSH over [iroh](https://iroh.computer). Plain `ssh`, `scp` and `rsync`
 reach the same hosts once `~/.ssh/config` holds `Include ~/.ssh/belmont/*/config`. `exec`,
