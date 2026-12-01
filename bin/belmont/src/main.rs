@@ -320,7 +320,7 @@ async fn run(arguments: Arguments) -> anyhow::Result<ExitCode> {
         Command::Apply => return apply::run(settings, Verb::Apply).await,
         Command::Update { input } => update::run(settings, input).await?,
         Command::Status => status::run(settings).await?,
-        Command::Exec { host, command } => match exec::run(settings, host, command).await? {},
+        Command::Exec { host, command } => match exec::run(settings, host, &command)? {},
         Command::Read { topic, follow } => read::run(settings, topic, follow).await?,
         Command::Build { host } => build::run(settings, &host).await?,
         Command::Secret { path } => secret::run(settings, &path)?,

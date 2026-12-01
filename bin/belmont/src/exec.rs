@@ -3,14 +3,18 @@
 //! connection runs through.
 //!
 //! `exec` finds the cluster as each reaching verb does ([`Settings::source`]) and writes the
-//! client's configuration to `~/.ssh/belmont/<cluster>/` for the NixOS hosts and the target: the
-//! NixOS hosts the infrastructure directory declares, or, from this machine's membership, the
-//! hosts the newest declaration of the cluster's log names; each host's keys derived from the
-//! root seed. It then
-//! replaces itself with the `ssh` of belmont's closure reading it. Plain `ssh` reads the same
-//! configuration through `Include ~/.ssh/belmont/*/config` in `~/.ssh/config`. `proxy` reads the
-//! cluster's name and pinned identity alone: the host's id derives from the root seed by the
-//! cluster's name and the host's, and the endpoint binds on the relay the identity pins.
+//! client's configuration to `~/.ssh/belmont/<cluster>/` for the target, for the NixOS hosts the
+//! infrastructure directory declares when it runs in one, and for each host the configuration
+//! holds already. Each host's keys derive from the root seed by the cluster's name and the
+//! host's, so `exec` reaches nothing but the target. It then replaces itself with the `ssh` of
+//! belmont's closure reading the configuration. Plain `ssh` reads the same configuration through
+//! `Include ~/.ssh/belmont/*/config` in `~/.ssh/config`. `proxy` reads the cluster's name and
+//! pinned identity alone: the host's id derives from the root seed by the cluster's name and the
+//! host's, and the endpoint binds on the relay the identity pins.
+//!
+//! In an infrastructure directory `exec` refuses a host the cluster does not declare, and root on
+//! a Mac. From a machine's membership the connection answers both: a name that is no host's
+//! fails to connect, and a Mac's sshd refuses root.
 
 use std::collections::BTreeSet;
 use std::convert::Infallible;
@@ -20,8 +24,7 @@ use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
 use anyhow::{Context as _, Result, bail};
-use declaration::Membership;
-use identity::{Name, Root, Seed};
+use identity::Name;
 use tokio::net::UnixStream;
 
 use crate::cluster::Reach;
@@ -53,17 +56,14 @@ impl FromStr for Target {
     }
 }
 
-/// Writes the client's configuration for the NixOS hosts and the target, then replaces this
-/// process with `ssh` to the target, running `command` there, or the user's login shell when it is
-/// empty. Returns only the reason `ssh` failed to start.
-pub(crate) async fn run(
-    settings: &Settings,
-    target: Target,
-    command: Vec<String>,
-) -> Result<Infallible> {
+/// Writes the client's configuration for the target, and for the NixOS hosts the infrastructure
+/// directory declares when the cluster is found in one, then replaces this process with `ssh` to
+/// the target, running `command` there, or the user's login shell when it is empty. Returns only
+/// the reason `ssh` failed to start.
+pub(crate) fn run(settings: &Settings, target: Target, command: &[String]) -> Result<Infallible> {
     let source = settings.source()?;
     let root = settings.root()?;
-    let (membership, nixos, infrastructure) = match source {
+    let (membership, hosts, infrastructure) = match source {
         Source::Directory {
             infrastructure,
             dir,
@@ -72,22 +72,20 @@ pub(crate) async fn run(
             let declaration = settings::open(&dir, &root)?;
             declaration.host(&target.host)?;
             let nixos = declaration.topology().hosts().keys().cloned().collect();
-            (declaration.membership(), nixos, Some(infrastructure))
+            let hosts = reached(&target, nixos)?;
+            (declaration.membership(), hosts, Some(infrastructure))
         }
         Source::Membership(membership) => {
-            let nixos = published(&membership, &root).await?;
-            (membership, nixos, None)
+            let hosts = BTreeSet::from([target.host.clone()]);
+            (membership, hosts, None)
         }
     };
     let name = membership.name();
-    let hosts = reached(&target, nixos)?;
     let cluster = root.child(name);
-    let keys = hosts
-        .iter()
-        .map(|host| (host, exec::Keys::from(&cluster.child(host))));
+    let keys = |host: &Name| exec::Keys::from(&cluster.child(host));
     let directory = directory(name)?;
     let proxy = proxy_command(infrastructure.as_deref(), &settings.seed()?, name)?;
-    let client = exec::Client::write(&directory, &proxy, keys).with_context(|| {
+    let client = exec::Client::write(&directory, &proxy, hosts, keys).with_context(|| {
         format!(
             "failed to write the ssh configuration to `{}`",
             directory.display()
@@ -97,12 +95,13 @@ pub(crate) async fn run(
         Some(user) => format!("{user}@{}", target.host),
         None => target.host.to_string(),
     };
-    let error = client.ssh(&destination, &command)?.exec();
+    let error = client.ssh(&destination, command)?.exec();
     Err(error).context("failed to run ssh")
 }
 
-/// Returns the hosts the client's configuration names: `nixos`, the cluster's NixOS hosts, and
-/// the target's host. A host outside `nixos` is a Mac, whose exec logs in its primary user alone.
+/// Returns the hosts the client's configuration names in an infrastructure directory: `nixos`,
+/// the NixOS hosts it declares, and the target's host. A host outside `nixos` is a Mac, whose
+/// exec logs in its primary user alone.
 ///
 /// # Errors
 ///
@@ -113,33 +112,6 @@ fn reached(target: &Target, mut nixos: BTreeSet<Name>) -> Result<BTreeSet<Name>>
     }
     nixos.insert(target.host.clone());
     Ok(nixos)
-}
-
-/// Returns the names of the NixOS hosts the newest declaration of the log of the cluster
-/// `membership` names, reached under `root`.
-///
-/// # Errors
-///
-/// The log failing to answer, and a log that holds no declaration.
-async fn published(membership: &Membership, root: &Seed<Root>) -> Result<BTreeSet<Name>> {
-    let reach = Reach::new(membership, root, []).await?;
-    reach
-        .close_after(async {
-            let (log, id) = reach.log();
-            let declarations = log
-                .fold(protocol::Declaration::newest)
-                .await
-                .with_context(|| format!("failed to read the log of host `{id}`"))?;
-            let newest = declarations.borrow();
-            let newest = newest.as_ref().with_context(|| {
-                format!(
-                    "no declaration of cluster `{}`; publish one with `belmont apply`",
-                    membership.name()
-                )
-            })?;
-            Ok(newest.payload.topology().hosts().keys().cloned().collect())
-        })
-        .await
 }
 
 /// Joins this process's standard streams to a connection to `host`'s exec: the `ProxyCommand` of

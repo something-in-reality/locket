@@ -237,12 +237,12 @@ belmont serves, whose failure reboots into the generation before.
 plain `ssh` does the same with `Include ~/.ssh/belmont/*/config`. Each stream of exec's ALPN on a
 host is one `sshd -i`. The OpenSSH that runs is the one in belmont's closure, configured from the
 store, and no sshd listens on a port. Both SSH keys of a host derive from its seed, so a client
-holding the root seed knows each host's key by its name. exec's configuration names the NixOS
-hosts, those the infrastructure directory declares or, from a machine's membership, those the
-newest declaration in the log names, and the host it reaches, which outside them is a Mac; its
-`ProxyCommand` carries `-C` only when exec ran in the directory. A NixOS host's sshd runs as root
-and logs in root and the host's users; a Mac's runs as its primary user and logs in that user
-alone, so `root@` a Mac is refused.
+holding the root seed knows each host's key by its name, and exec reaches nothing but the host it
+names. exec's configuration holds one directory per host, each a function of the host's name:
+the host it reaches, the NixOS hosts the infrastructure directory declares when exec runs in
+one, and each host it holds already; its `ProxyCommand` carries `-C` only when exec ran in the
+directory. A NixOS host's sshd runs as root and logs in root and the host's users; a Mac's runs
+as its primary user and logs in that user alone, so `root@` a Mac is refused.
 
 The seed admits a shell as the primary user on the Mac, and that user switches the Mac's system
 without a password, so the seed is root on the Mac as it is on a NixOS host. The sudoers rule

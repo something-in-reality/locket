@@ -1,7 +1,9 @@
 //! [`Client`]: OpenSSH's client configuration for one cluster's hosts, and the `ssh` that reads it;
 //! [`proxy`]: the `ProxyCommand` that carries ssh's connection to a host over iroh.
 
-use std::fmt::Write as _;
+use std::collections::BTreeSet;
+use std::fs::{DirBuilder, Permissions};
+use std::os::unix::fs::{DirBuilderExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -13,35 +15,43 @@ use crate::error::Result;
 use crate::keys::Keys;
 use crate::{program, write};
 
-/// The configuration file in a client's directory.
+/// The configuration file in a client's directory, and in each host's.
 const CONFIG: &str = "config";
 
-/// The known hosts file in a client's directory.
+/// The directory of the hosts in a client's directory, one directory per host by its name.
+const HOSTS: &str = "hosts";
+
+/// The known hosts file in a host's directory.
 const KNOWN_HOSTS: &str = "known_hosts";
 
-/// The directory of the user keys in a client's directory, one file per host by its name.
-const KEYS: &str = "keys";
+/// The user key's file in a host's directory.
+const KEY: &str = "key";
 
 /// OpenSSH's client configuration for one cluster's hosts, in a directory of its own: `config`,
-/// one `Host` block naming every host; `known_hosts`, each host's host key under its name; and
-/// `keys/<host>`, the user key each host authorizes.
+/// which includes each host's; and `hosts/<host>/`, a directory per host: `config`, the host's
+/// `Host` block; `known_hosts`, its host key under its name; and `key`, the user key it
+/// authorizes.
 ///
-/// `config` connects to a host through the `ProxyCommand` it was written with, which reaches the
-/// host by its name, `%n`, and accepts that host's key alone. Plain `ssh` reads it through one
-/// line of `~/.ssh/config`, `Include <directory>/config`, and [`Client::ssh`] runs the `ssh` of
-/// belmont's closure with it alone.
+/// A host's block connects through the `ProxyCommand` it was written with, which reaches the host
+/// by its name, `%n`, and accepts that host's key alone. Plain `ssh` reads the configuration
+/// through one line of `~/.ssh/config`, `Include <directory>/config`, and [`Client::ssh`] runs the
+/// `ssh` of belmont's closure with it alone.
+///
+/// A host's files are a function of its name, its keys and the `ProxyCommand`, each written
+/// whole, so clients written at once for several hosts leave each host's files as one of them
+/// wrote them.
 ///
 /// # Examples
 ///
 /// ```no_run
-/// use identity::{Root, Seed};
+/// use identity::{Name, Root, Seed};
 ///
 /// # fn run(root: &Seed<Root>) -> exec::Result<()> {
 /// let cluster = root.child(&"dev".parse().expect("a name"));
-/// let name = "dev-3".parse().expect("a name");
-/// let keys = exec::Keys::from(&cluster.child(&name));
+/// let name: Name = "dev-3".parse().expect("a name");
+/// let keys = |host: &Name| exec::Keys::from(&cluster.child(host));
 /// let proxy = "belmont -C /home/dyl/infrastructure --seed /home/dyl/root.seed --cluster dev proxy %n";
-/// let client = exec::Client::write("/home/dyl/.ssh/belmont/dev", proxy, [(&name, keys)])?;
+/// let client = exec::Client::write("/home/dyl/.ssh/belmont/dev", proxy, [name], keys)?;
 /// let status = client.ssh("dyl@dev-3", &["uname".to_owned(), "-a".to_owned()])?.status()?;
 /// # Ok(())
 /// # }
@@ -52,48 +62,43 @@ pub struct Client {
 }
 
 impl Client {
-    /// Writes the configuration of `hosts` into `directory`, each with its name and its keys, and
-    /// returns the client that reads it. `proxy` is the `ProxyCommand`, run by the user's shell,
-    /// with `%n` for the host's name. The directory and the keys are the user's alone.
+    /// Writes into `directory` the configuration of `hosts` and of each host it holds already,
+    /// each with the keys `keys` returns for its name, and returns the client that reads it.
+    /// `proxy` is the `ProxyCommand`, run by the user's shell, with `%n` for the host's name. The
+    /// directory and the keys are the user's alone.
     ///
     /// # Errors
     ///
     /// [`Error::Io`](crate::Error::Io) when a file fails to write, and
     /// [`Error::Key`](crate::Error::Key) when a key fails to encode.
-    pub fn write<'a>(
+    pub fn write(
         directory: impl Into<PathBuf>,
         proxy: &str,
-        hosts: impl IntoIterator<Item = (&'a Name, Keys)>,
+        hosts: impl IntoIterator<Item = Name>,
+        keys: impl Fn(&Name) -> Keys,
     ) -> Result<Client> {
-        use std::fs::{DirBuilder, Permissions};
-        use std::os::unix::fs::{DirBuilderExt as _, PermissionsExt as _};
-
         let directory = directory.into();
-        let keys = directory.join(KEYS);
-        DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(&keys)?;
+        let held = directory.join(HOSTS);
+        let private = |path: &Path| DirBuilder::new().recursive(true).mode(0o700).create(path);
+        private(&held)?;
         fs_err::set_permissions(&directory, Permissions::from_mode(0o700))?;
-        let mut names = Vec::new();
-        let mut known_hosts = String::new();
-        for (name, host) in hosts {
-            write(
-                &keys.join(name.as_str()),
-                host.user_private()?.as_bytes(),
-                0o600,
-            )?;
-            writeln!(known_hosts, "{name} {}", host.host_public()?)
-                .expect("a String takes every write");
-            names.push(name.as_str());
+        let mut hosts: BTreeSet<Name> = hosts.into_iter().collect();
+        for entry in fs_err::read_dir(&held)? {
+            hosts.extend(entry?.file_name().to_string_lossy().parse::<Name>());
         }
-        write(&directory.join(KNOWN_HOSTS), known_hosts.as_bytes(), 0o600)?;
+        for name in &hosts {
+            let host = held.join(name.as_str());
+            let keys = keys(name);
+            private(&host)?;
+            write(&host.join(KEY), keys.user_private()?.as_bytes(), 0o600)?;
+            let known_hosts = format!("{name} {}\n", keys.host_public()?);
+            write(&host.join(KNOWN_HOSTS), known_hosts.as_bytes(), 0o600)?;
+            let config = host_config(&directory, proxy, name);
+            write(&host.join(CONFIG), config.as_bytes(), 0o600)?;
+        }
         let config = directory.join(CONFIG);
-        write(
-            &config,
-            ssh_config(&directory, proxy, &names).as_bytes(),
-            0o600,
-        )?;
+        let include = format!("Include {}\n", quoted(&held.join("*").join(CONFIG)));
+        write(&config, include.as_bytes(), 0o600)?;
         Ok(Client { config })
     }
 
@@ -124,16 +129,21 @@ impl Client {
     }
 }
 
-/// Returns the `config` of a client whose files are in `directory`, for the hosts `names`, sending
-/// the terminal's `COLORTERM`.
-fn ssh_config(directory: &Path, proxy: &str, names: &[&str]) -> String {
-    let file = |name: &str| format!("\"{}\"", directory.join(name).display());
+/// Returns `path` quoted, as ssh reads an argument that holds a space.
+fn quoted(path: &Path) -> String {
+    format!("\"{}\"", path.display())
+}
+
+/// Returns the `config` of the host `name` of a client whose files are in `directory`: its `Host`
+/// block, which sends the terminal's `COLORTERM`.
+fn host_config(directory: &Path, proxy: &str, name: &Name) -> String {
+    let host = directory.join(HOSTS).join(name.as_str());
     [
-        format!("Host {}", names.join(" ")),
+        format!("Host {name}"),
         format!("\tProxyCommand {proxy}"),
-        format!("\tIdentityFile {}", file(&format!("{KEYS}/%n"))),
+        format!("\tIdentityFile {}", quoted(&host.join(KEY))),
         "\tIdentitiesOnly yes".to_owned(),
-        format!("\tUserKnownHostsFile {}", file(KNOWN_HOSTS)),
+        format!("\tUserKnownHostsFile {}", quoted(&host.join(KNOWN_HOSTS))),
         "\tGlobalKnownHostsFile none".to_owned(),
         "\tStrictHostKeyChecking yes".to_owned(),
         "\tUpdateHostKeys no".to_owned(),
@@ -188,20 +198,20 @@ mod tests {
 
     use super::*;
 
-    // The configuration names every host, its proxy with the host's name, the client's own files
-    // alone, and sends `COLORTERM`.
+    // A host's block names the host, its proxy with the host's name, the host's own files alone,
+    // and sends `COLORTERM`.
     #[test]
-    fn config_names_its_hosts_and_files() {
-        let config = ssh_config(
+    fn host_config_names_the_host_and_its_files() {
+        let config = host_config(
             Path::new("/home/dyl/.ssh/belmont/dev"),
             "belmont proxy %n",
-            &["dev-3", "laptop"],
+            &"dev-3".parse().expect("a name"),
         );
-        let expected = "Host dev-3 laptop\n\
+        let expected = "Host dev-3\n\
              \tProxyCommand belmont proxy %n\n\
-             \tIdentityFile \"/home/dyl/.ssh/belmont/dev/keys/%n\"\n\
+             \tIdentityFile \"/home/dyl/.ssh/belmont/dev/hosts/dev-3/key\"\n\
              \tIdentitiesOnly yes\n\
-             \tUserKnownHostsFile \"/home/dyl/.ssh/belmont/dev/known_hosts\"\n\
+             \tUserKnownHostsFile \"/home/dyl/.ssh/belmont/dev/hosts/dev-3/known_hosts\"\n\
              \tGlobalKnownHostsFile none\n\
              \tStrictHostKeyChecking yes\n\
              \tUpdateHostKeys no\n\
@@ -210,32 +220,45 @@ mod tests {
         assert_eq!(config, expected);
     }
 
-    // The client writes each host's user key, and its host key under its name, for the user
-    // alone, and quotes each word of a command.
+    // The client writes each host's user key, its host key under its name and its block, for the
+    // user alone, includes every host's block, writes a host it holds again with the proxy of
+    // the newest write, and quotes each word of a command.
     #[test]
-    fn write_holds_each_hosts_keys_and_ssh_quotes_the_command() {
+    fn write_holds_each_hosts_files_and_ssh_quotes_the_command() {
         let cluster = Seed::<Root>::generate().child(&"dev".parse().expect("a name"));
-        let names: Vec<Name> = ["dev-3", "laptop"]
-            .iter()
-            .map(|name| name.parse().expect("a name"))
-            .collect();
+        let keys = |name: &Name| Keys::from(&cluster.child(name));
+        let [dev, laptop]: [Name; 2] =
+            ["dev-3", "laptop"].map(|name| name.parse().expect("a name"));
         let directory = tempfile::tempdir().expect("a directory");
-        let hosts = names
-            .iter()
-            .map(|name| (name, Keys::from(&cluster.child(name))));
-        let client = Client::write(directory.path(), "belmont proxy %n", hosts).expect("a client");
+        let read = |host: &str, file: &str| {
+            let path = directory.path().join(HOSTS).join(host).join(file);
+            std::fs::read_to_string(path).expect("a host's file")
+        };
+        Client::write(directory.path(), "belmont proxy %n", [laptop.clone()], keys)
+            .expect("a client");
+        let client =
+            Client::write(directory.path(), "built proxy %n", [dev], keys).expect("a client");
 
-        let known_hosts =
-            std::fs::read_to_string(directory.path().join(KNOWN_HOSTS)).expect("known hosts");
-        let laptop = Keys::from(&cluster.child(&names[1]));
-        let line = format!("laptop {}", laptop.host_public().expect("a line"));
-        assert!(
-            known_hosts.lines().any(|known| known == line),
-            "{known_hosts}"
+        let include = std::fs::read_to_string(directory.path().join(CONFIG)).expect("a config");
+        let hosts = directory.path().join(HOSTS);
+        assert_eq!(
+            include,
+            format!("Include \"{}/*/config\"\n", hosts.display())
         );
-        let key =
-            std::fs::read_to_string(directory.path().join(KEYS).join("laptop")).expect("a key");
-        assert_eq!(key, *laptop.user_private().expect("a key"));
+        for host in ["dev-3", "laptop"] {
+            let config = read(host, CONFIG);
+            assert!(config.starts_with(&format!("Host {host}\n")), "{config}");
+            assert!(
+                config.contains("\tProxyCommand built proxy %n\n"),
+                "{config}"
+            );
+        }
+        let held = keys(&laptop);
+        let line = format!("laptop {}\n", held.host_public().expect("a line"));
+        assert_eq!(read("laptop", KNOWN_HOSTS), line);
+        assert_eq!(read("laptop", KEY), *held.user_private().expect("a key"));
+        let key = std::fs::metadata(hosts.join("laptop").join(KEY)).expect("a key");
+        assert_eq!(key.permissions().mode() & 0o777, 0o600);
 
         let argv = ["sh".to_owned(), "-c".to_owned(), "echo $HOME".to_owned()];
         let ssh = client.ssh("dyl@laptop", &argv).expect("a command");
