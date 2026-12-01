@@ -2,7 +2,8 @@
 //! writes, and the activity, result and message frames the daemon sends.
 //!
 //! Each source yields [`Event`]s. An activity is a span under its parent activity, or under the
-//! span the operation runs in; a result is an event in its activity's span, at `info` for a line
+//! span the operation runs in, and a build's activity also an event at `info` of its text,
+//! `building '<derivation>'`; a result is an event in its activity's span, at `info` for a line
 //! of a build's log and at `trace` otherwise; a message is an event at its own level; any other
 //! line is an event carrying the line.
 //!
@@ -237,6 +238,9 @@ impl Log {
                 let parent = self.activities.get(&parent).unwrap_or(&self.root);
                 let activity: &'static str = kind.into();
                 let span = span_at!(level, parent: parent, "nix", activity, text);
+                if kind == ActivityType::Build {
+                    info!(parent: &span, "{text}");
+                }
                 self.activities.insert(id, span);
             }
             Event::Stop { id } => {
