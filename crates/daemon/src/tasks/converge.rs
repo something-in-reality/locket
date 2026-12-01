@@ -246,8 +246,8 @@ impl Converge {
         let Err(error) = trial::record(&self.state, &Trial::new(system.clone())) else {
             return Ok(());
         };
-        warn!(%system, error = %format_args!("{error:#}"), "recording the trial");
-        let unrecorded = format!("recording the trial of the switch: {error:#}");
+        warn!(%system, error = %format_args!("{error:#}"), "failed to record the trial");
+        let unrecorded = format!("failed to record the trial of the switch: {error:#}");
         let failure = Status::new(system.clone(), Err(unrecorded));
         self.append(declaration, folds, &failure).await
     }
@@ -358,7 +358,7 @@ fn observed(machine: &Machine<'_>, recorded: Option<Result<Trial, String>>) -> O
     match recorded {
         None => {}
         Some(Err(error)) => {
-            let unread = format!("the trial failed to read: {error}");
+            let unread = format!("failed to read the trial: {error}");
             observed
                 .failures
                 .push(Status::new(running.clone(), Err(unread)));
@@ -760,7 +760,7 @@ mod tests {
         assert_eq!(appended.len(), 2, "{appended:?}");
         assert_eq!(appended[0].system, running);
         let failure = appended[0].result.as_ref().expect_err("a failure");
-        assert!(failure.contains("the trial failed to read"), "{failure}");
+        assert!(failure.contains("failed to read the trial"), "{failure}");
         assert_eq!(appended[1], Status::new(running, Ok(())));
     }
 
@@ -789,7 +789,7 @@ mod tests {
         assert_eq!(appended.len(), 1, "{appended:?}");
         assert_eq!(appended[0].system, target);
         let failure = appended[0].result.as_ref().expect_err("a failed switch");
-        assert!(failure.contains("recording the trial"), "{failure}");
+        assert!(failure.contains("failed to record the trial"), "{failure}");
         assert_eq!(converge.target(&declaration, &folds), None);
     }
 }

@@ -45,7 +45,7 @@ pub(crate) fn root(
     let path = settings.seed()?;
     if path
         .try_exists()
-        .with_context(|| format!("reading {}", path.display()))?
+        .with_context(|| format!("failed to read `{}`", path.display()))?
     {
         return settings.root();
     }
@@ -55,11 +55,11 @@ pub(crate) fn root(
     let lock = dir.join(declaration::LOCK);
     if lock
         .try_exists()
-        .with_context(|| format!("reading {}", lock.display()))?
+        .with_context(|| format!("failed to read `{}`", lock.display()))?
     {
         bail!(
-            "no root seed at {}, and {} records cluster `{name}` under the root seed it was \
-             created with; pass that seed with --seed",
+            "no root seed at `{}`, but lock file `{}` exists for cluster `{name}`; pass the \
+             seed with `--seed`",
             path.display(),
             lock.display()
         );
@@ -101,7 +101,7 @@ pub(crate) async fn guests(
     let platform = mac.platform().linux();
     let builder = if Config::show()
         .await
-        .context("reading nix's settings")?
+        .context("failed to read the nix settings")?
         .builds(platform)
     {
         None
@@ -127,7 +127,7 @@ pub(crate) async fn guests(
         let id = cluster.declaration.topology().hosts()[guest.name()];
         if !answers(cluster, id).await {
             bail!(
-                "host `{}` did not answer after its disk was written; its console is {}",
+                "host `{}` did not answer; its console log is `{}`",
                 guest.name(),
                 build::disk(guest.name())
                     .with_file_name("console.log")
@@ -212,7 +212,7 @@ mod tests {
         assert_eq!(
             refused.to_string(),
             format!(
-                "no root seed at {}; create one with `belmont seed new`",
+                "no root seed at `{}`; create one with `belmont seed new`",
                 path.display()
             )
         );

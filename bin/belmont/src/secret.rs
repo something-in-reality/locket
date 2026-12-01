@@ -16,10 +16,10 @@ pub(crate) fn run(settings: &Settings, secret: &Secret) -> Result<()> {
     let mut plaintext = Zeroizing::new(Vec::new());
     std::io::stdin()
         .read_to_end(&mut plaintext)
-        .context("reading the secret from standard input")?;
+        .context("failed to read standard input")?;
     secret
         .write(&root, &infrastructure, &plaintext)
-        .with_context(|| format!("sealing {secret}"))?;
+        .with_context(|| format!("failed to seal secret `{secret}`"))?;
     eprintln!("sealed {secret}");
     Ok(())
 }

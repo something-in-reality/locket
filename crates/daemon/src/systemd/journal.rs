@@ -60,7 +60,7 @@ const SAVE: ExponentialBuilder = ExponentialBuilder::new()
     .without_max_times();
 
 /// What the forwarder says when a cursor fails to save.
-const STOPPED: &str = "the journal's cursor fails to save; forwarding stops until it saves";
+const STOPPED: &str = "failed to save the journal cursor; forwarding stopped";
 
 /// The forwarder: the journal matches it follows, the file it saves its cursor in, its writer of
 /// `Diagnostic`, and the journal time of the newest entry the log holds.
@@ -117,11 +117,11 @@ impl Journal {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             Err(error) => return Err(error.into()),
         }
-        let mut journalctl = command.spawn().context("starting journalctl")?;
-        let stdout = journalctl.stdout.take().context("journalctl's output")?;
+        let mut journalctl = command.spawn().context("failed to start journalctl")?;
+        let stdout = journalctl.stdout.take().context("journalctl output not found")?;
         self.forward(stdout, &mut declarations).await?;
         let status = journalctl.wait().await?;
-        bail!("journalctl ended with {status}")
+        bail!("journalctl exited with {status}")
     }
 
     /// Appends the entries `journal` yields, one JSON object a line, until it ends, once the
@@ -151,7 +151,7 @@ impl Journal {
                     continue;
                 }
                 let entry: Entry = serde_json::from_str(&line)
-                    .with_context(|| format!("reading a journal entry from {line}"))?;
+                    .with_context(|| format!("invalid journal entry `{line}`"))?;
                 entries.push(entry.diagnostic()?);
             }
             let mut pending = entries.as_slice();
@@ -170,7 +170,7 @@ impl Journal {
                     Some(Err(error)) if error.is_refused() => declarations
                         .changed()
                         .await
-                        .context("the declaration fold ended")?,
+                        .context("declaration stream ended")?,
                     Some(Err(error)) => return Err(error.into()),
                 }
             }
@@ -201,7 +201,7 @@ impl Journal {
             tokio::time::sleep(waits.next().expect("the backoff has no limit")).await;
         }
         if stopped {
-            info!("the journal's cursor saves; forwarding resumes");
+            info!("saved the journal cursor; forwarding resumed");
         }
     }
 
@@ -215,7 +215,7 @@ impl Journal {
                 })?;
             }
             None => {
-                let dir = self.cursor.parent().context("the cursor's directory")?;
+                let dir = self.cursor.parent().context("cursor path has no parent directory")?;
                 tempfile::tempfile_in(dir)?.write_all(&[0; 128])?;
             }
         }
@@ -254,12 +254,12 @@ impl Entry {
     /// it states none; its time; and its message, followed by each field of the event as
     /// `tracing-journald` writes them, `F_<NAME>`, as ` <name>=<value>` in the order of the names.
     fn diagnostic(&self) -> Result<(String, Diagnostic)> {
-        let cursor = self.text("__CURSOR").context("an entry's cursor")?;
+        let cursor = self.text("__CURSOR").context("journal entry has no cursor")?;
         let time = self
             .text("__REALTIME_TIMESTAMP")
             .and_then(|time| time.parse().ok())
             .and_then(|time| Timestamp::from_microsecond(time).ok())
-            .context("an entry's time")?;
+            .context("journal entry has no valid time")?;
         let priority = self
             .text("PRIORITY")
             .and_then(|priority| priority.parse().ok())

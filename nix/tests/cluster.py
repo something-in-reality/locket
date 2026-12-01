@@ -435,7 +435,7 @@ def fetches() -> str:
     """Returns what `a`'s journal holds of its fetches' providers and connections."""
     found = (
         "journalctl --no-pager -u belmont.service -o short-monotonic"
-        " | grep -E 'a provider failed|connect failed|no provider has served|fetching a tagged'"
+        " | grep -E 'a provider failed|connect failed|no provider has served|failed to fetch a tagged'"
         " || true"
     )
     return remote("root@a", f"sh -c {shlex.quote(found)}")
@@ -598,7 +598,7 @@ def bad_changes() -> None:
     since = newest_diagnostic()
     for setting, reason in [
         ("broken", "switch-to-configuration"),
-        ("offline", "did not reach the log"),
+        ("offline", "not confirmed in the log"),
     ]:
         refused(setting, reason)
         runs("b", good)

@@ -150,17 +150,17 @@ impl Builder {
                         Ok(closure)
                     }
                     Err(error @ closure::Error::Object(_)) => {
-                        warn!(%host, %system, %error, "adding the built system to the blob store");
-                        Err(format!("adding {system} to the blob store: {error}"))
+                        warn!(%host, %system, %error, "failed to add the built system to the blob store");
+                        Err(format!("failed to add `{system}` to the blob store: {error}"))
                     }
                     Err(error) => return Err(error.into()),
                 },
                 Err(error) => {
                     let failed = Timestamp::now();
-                    warn!(%host, %error, "building");
+                    warn!(%host, %error, "failed to build");
                     let forwarded = self.forwarded.wait_for(|forwarded| *forwarded >= failed);
                     if tokio::time::timeout(FORWARDED, forwarded).await.is_err() {
-                        warn!(%host, bound = ?FORWARDED, "the build's output is yet to be forwarded");
+                        warn!(%host, bound = ?FORWARDED, "build output not yet forwarded");
                     }
                     Err(error)
                 }
@@ -238,7 +238,7 @@ impl Builder {
         let added = closure::add(&self.store, system.store_path(), daemon);
         tokio::time::timeout(ADD, added)
             .await
-            .with_context(|| format!("adding {system} to the blob store outlasted {ADD:?}"))
+            .with_context(|| format!("timed out adding `{system}` to the blob store after {ADD:?}"))
     }
 
     /// Installs the closure of `build`'s derivation from `providers` unless the store holds its
@@ -262,7 +262,7 @@ impl Builder {
         let held = daemon.query_path_info(derivation.out_path());
         let held = tokio::time::timeout(DAEMON, held)
             .await
-            .with_context(|| format!("the nix daemon's answer outlasted {DAEMON:?}"))??;
+            .with_context(|| format!("timed out waiting for the nix daemon after {DAEMON:?}"))??;
         if held.is_none() {
             let installed = self
                 .installer
@@ -286,7 +286,7 @@ impl Builder {
             Ok(Err(error @ nix::Error::Build { .. })) => Ok(Err(error.to_string())),
             Ok(Err(error)) => Err(error.into()),
             Err(_) => Ok(Err(format!(
-                "building {} outlasted {BUILD:?}",
+                "timed out building `{}` after {BUILD:?}",
                 derivation.out_path()
             ))),
         }

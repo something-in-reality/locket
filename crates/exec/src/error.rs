@@ -7,18 +7,18 @@ pub type Result<T, E = Error> = std::result::Result<T, E>;
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     /// Writing a file, or relaying a stream, failed.
-    #[error("writing sshd's or ssh's files, or relaying the stream")]
+    #[error("failed to write exec files or relay the stream")]
     Io(#[from] std::io::Error),
     /// Encoding a key in OpenSSH's format failed.
-    #[error("encoding an SSH key in OpenSSH's format")]
+    #[error("failed to encode an SSH key")]
     Key(#[from] ssh_key::Error),
     /// Connecting to the host failed.
-    #[error("connecting to the host's exec")]
+    #[error("failed to connect to host exec")]
     Connect(#[from] iroh::endpoint::ConnectError),
     /// The connection to the host failed or closed.
-    #[error("the connection to the host's exec")]
+    #[error("connection to host exec failed")]
     Connection(#[from] iroh::endpoint::ConnectionError),
     /// A word of a command holds a NUL byte, which no shell word holds.
-    #[error("quoting a command's words for the remote shell")]
+    #[error("failed to quote a command word")]
     Quote(#[from] shlex::QuoteError),
 }

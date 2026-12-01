@@ -31,7 +31,7 @@ let
       others = lib.subtractLists [ "nixos" "darwin" "inputs" ] (lib.attrNames file);
     in
     if others != [ ] then
-      throw "`${path}`: expected the attributes `inputs`, `nixos` and `darwin`, found ${lib.concatStringsSep ", " others}"
+      throw "unknown attributes in `${path}`: ${lib.concatStringsSep ", " others}; expected `inputs`, `nixos` and `darwin`"
     else
       lib.setDefaultModuleLocation path (file.${class} or { });
 
@@ -70,7 +70,7 @@ let
       assertions = [
         {
           assertion = owners == [ ];
-          message = "files are declared for ${lib.concatStringsSep ", " owners}, who are not in this host's `users`";
+          message = "files declared for users ${lib.concatStringsSep ", " owners} missing from the host's `users`";
         }
       ];
     };

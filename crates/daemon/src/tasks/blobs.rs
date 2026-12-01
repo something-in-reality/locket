@@ -104,23 +104,23 @@ impl Tags {
                         continue;
                     }
                     let error = anyhow::Error::from(error).context(format!(
-                        "fetching closure {closure}, unserved for {:?}",
+                        "closure `{closure}` unserved for {:?}",
                         self.reach
                     ));
                     if !std::mem::replace(logged, true) {
-                        warn!(error = %format_args!("{error:#}"), "fetching a tagged closure");
+                        warn!(error = %format_args!("{error:#}"), "failed to fetch a tagged closure");
                     }
                     failed = Some(error);
                     continue;
                 }
                 Ok(Err(error)) => anyhow::Error::from(closure::Error::from(error))
-                    .context(format!("fetching closure {closure}")),
-                Err(_) => anyhow::anyhow!("fetching closure {closure} outlasted {FETCH:?}"),
+                    .context(format!("failed to fetch closure `{closure}`")),
+                Err(_) => anyhow::anyhow!("timed out fetching closure `{closure}` after {FETCH:?}"),
             };
             if transient(&error) {
-                debug!(error = %format_args!("{error:#}"), "fetching a tagged closure");
+                debug!(error = %format_args!("{error:#}"), "failed to fetch a tagged closure");
             } else {
-                warn!(error = %format_args!("{error:#}"), "fetching a tagged closure");
+                warn!(error = %format_args!("{error:#}"), "failed to fetch a tagged closure");
             }
             failed = Some(error);
         }
@@ -157,7 +157,7 @@ impl Reconcile for Tags {
                     .tag(&PREFIX, closures.iter().copied().map(closure::content)),
             )
             .await
-            .with_context(|| format!("tagging the closures outlasted {TAG:?}"))??;
+            .with_context(|| format!("timed out tagging the closures after {TAG:?}"))??;
             match self.fetch(&closures, &providers).await? {
                 Fetched::All => return Ok(()),
                 Fetched::Waiting => waits.wait().await,

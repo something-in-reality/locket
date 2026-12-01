@@ -90,7 +90,7 @@ impl<'a> Mac<'a> {
         flake
             .system(self.host)
             .await
-            .with_context(|| format!("evaluating the system of host `{}`", self.host.name()))
+            .with_context(|| format!("failed to evaluate the system of host `{}`", self.host.name()))
     }
 
     /// Returns the guests of the host, which run on this Mac.
@@ -127,7 +127,7 @@ impl<'a> Mac<'a> {
         let system = derivation
             .build(daemon, &link.path().join("system"))
             .await
-            .with_context(|| format!("building the system of host `{}`", self.host.name()))?;
+            .with_context(|| format!("failed to build the system of host `{}`", self.host.name()))?;
         activate(&system).await?;
         Ok(system)
     }
@@ -162,32 +162,32 @@ pub(crate) async fn serve(settings: &crate::settings::Settings, host: &Name) -> 
     let name: identity::UserName = user
         .name()
         .to_str()
-        .context("expected a UTF-8 user name")?
+        .context("invalid user name: not UTF-8")?
         .parse()?;
     let state = user.home_dir().join(STATE).join(membership.name().as_str());
     let ssh = exec::Server::new(state.join("ssh"), &exec::Keys::from(&seed), &[name])
-        .context("writing the files exec's sshd reads")?;
+        .context("failed to write the sshd files")?;
     let admission = Admission::new(cluster.id());
     let endpoint = Endpoint::builder(Relay::from(membership.cluster().relay().cloned()))
         .secret_key(seed.endpoint_key())
         .hooks(admission.clone())
         .bind()
         .await
-        .context("binding the host's endpoint")?;
+        .context("failed to bind the host endpoint")?;
     let router = Router::builder(endpoint.clone())
         .accept(admission::ALPN, admission)
         .accept(exec::ALPN, ssh)
         .spawn();
     tracing::info!(id = %endpoint.id(), %host, "serving exec");
-    let mut terminate = signal(SignalKind::terminate()).context("handling SIGTERM")?;
+    let mut terminate = signal(SignalKind::terminate()).context("failed to handle SIGTERM")?;
     terminate.recv().await;
-    router.shutdown().await.context("stopping the router")
+    router.shutdown().await.context("failed to stop the router")
 }
 
 /// Returns this process's user.
 fn user() -> Result<uzers::User> {
     uzers::get_user_by_uid(uzers::get_current_uid())
-        .context("expected this process's user, found none")
+        .context("current user not found")
 }
 
 /// Returns how `system` differs from the system this Mac runs: new before nix-darwin's first
@@ -263,11 +263,10 @@ fn secrets(files: &[File], seed: &Seed<Host>, user: &uzers::User, manifest: &Pat
         .find(|(file, _)| user.name() != file.owner.as_str())
     {
         bail!(
-            "{} is a secret of `{}`, and belmont runs as `{}`: on a darwin host, belmont writes \
-             the secrets of the user it runs as alone; nothing was written",
+            "secret {} not permitted for user `{}`: owned by `{}`",
             file,
-            file.owner,
-            user.name().to_string_lossy()
+            user.name().to_string_lossy(),
+            file.owner
         );
     }
     let destinations: BTreeSet<PathBuf> =
@@ -275,7 +274,7 @@ fn secrets(files: &[File], seed: &Seed<Host>, user: &uzers::User, manifest: &Pat
     for written in written(manifest)?.difference(&destinations) {
         match fs_err::remove_file(written) {
             Err(error) if error.kind() != io::ErrorKind::NotFound => {
-                return Err(error).context("removing a secret the declaration no longer names");
+                return Err(error).context("failed to remove a stale secret");
             }
             _ => {}
         }
@@ -283,16 +282,16 @@ fn secrets(files: &[File], seed: &Seed<Host>, user: &uzers::User, manifest: &Pat
     for (file, secret) in secrets {
         let plaintext = secret
             .open(seed)
-            .with_context(|| format!("opening the secret of {file}"))?;
+            .with_context(|| format!("failed to open the secret of {file}"))?;
         let path = destination(file);
-        write(&path, &plaintext).with_context(|| format!("writing {}", path.display()))?;
+        write(&path, &plaintext).with_context(|| format!("failed to write `{}`", path.display()))?;
     }
     let listed: String = destinations
         .iter()
         .map(|path| format!("{}\n", path.display()))
         .collect();
     write(manifest, listed.as_bytes())
-        .with_context(|| format!("writing the manifest {}", manifest.display()))
+        .with_context(|| format!("failed to write the manifest `{}`", manifest.display()))
 }
 
 /// Returns the destinations `manifest` lists, one per line; none when it is absent.
@@ -300,7 +299,7 @@ fn written(manifest: &Path) -> Result<BTreeSet<PathBuf>> {
     match fs_err::read_to_string(manifest) {
         Ok(text) => Ok(text.lines().map(PathBuf::from).collect()),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(BTreeSet::new()),
-        Err(error) => Err(error).context("reading the manifest of written secrets"),
+        Err(error) => Err(error).context("failed to read the manifest of written secrets"),
     }
 }
 
@@ -309,7 +308,7 @@ fn written(manifest: &Path) -> Result<BTreeSet<PathBuf>> {
 fn write(path: &Path, contents: &[u8]) -> Result<()> {
     let parent = path
         .parent()
-        .context("expected a directory above the file")?;
+        .context("path has no parent directory")?;
     DirBuilder::new()
         .recursive(true)
         .mode(DIRECTORY)
@@ -326,10 +325,10 @@ async fn activate(system: &System) -> Result<()> {
     let [set, activate] = system.switch_commands();
     sudo(&set)
         .await
-        .with_context(|| format!("setting the system profile to {system}"))?;
+        .with_context(|| format!("failed to set the system profile to {system}"))?;
     sudo(&activate)
         .await
-        .with_context(|| format!("activating {system}"))
+        .with_context(|| format!("failed to activate {system}"))
 }
 
 /// Runs `command`'s program with its arguments as root through `sudo -H`, its standard streams
@@ -345,7 +344,7 @@ async fn sudo(command: &std::process::Command) -> Result<()> {
         .args(command.get_args())
         .stdin(Stdio::inherit())
         .kill_on_drop(true);
-    let status = sudo.status().await.context("running sudo")?;
+    let status = sudo.status().await.context("failed to run sudo")?;
     if !status.success() {
         bail!("{sudo:?} exited with {status}");
     }
@@ -430,7 +429,7 @@ mod tests {
         assert!(
             refusal
                 .to_string()
-                .starts_with("~sam/.config/token is a secret of `sam`"),
+                .starts_with("secret ~sam/.config/token not permitted for user `dyl`"),
             "{refusal}"
         );
         assert!(!dir.path().join(".config").exists());

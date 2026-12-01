@@ -20,8 +20,8 @@ const NAR_HASH: Option<&str> = option_env!("BELMONT_NAR_HASH");
 pub(crate) fn belmont(reference: &FlakeRef) -> Result<FlakeRef> {
     let (source, nar_hash) = SOURCE.zip(NAR_HASH).ok_or_else(|| {
         anyhow!(
-            "this belmont was built outside belmont's flake, so it has no locked reference for \
-             the cluster's flake; build it with `nix build {reference}#belmont`"
+            "this belmont has no locked reference: built outside its flake; build it with \
+             `nix build {reference}#belmont`"
         )
     })?;
     Ok(locked(reference, REVISION, source, nar_hash))

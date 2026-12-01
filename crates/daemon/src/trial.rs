@@ -130,7 +130,7 @@ pub(crate) async fn unconfirmed(state: &Path, system: &StorePath) -> Result<Tria
     };
     tokio::time::timeout(RECORD, waited)
         .await
-        .with_context(|| format!("no trial of {system} within {RECORD:?}"))
+        .with_context(|| format!("trial of `{system}` not found within {RECORD:?}"))
 }
 
 /// Writes `trial` as the trial `state` records, whole, so a reboot keeps it.
