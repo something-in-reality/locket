@@ -860,12 +860,12 @@ impl Answers {
     }
 }
 
-/// Returns whether the host `id` answers on exec's protocol within [`QUIET`], tried every
+/// Returns whether the host `id` answers on ssh's protocol within [`QUIET`], tried every
 /// [`log::ANSWER`]: once its new machine runs, only that machine can.
 pub(crate) async fn answers(cluster: &Cluster, id: Id<Host>) -> bool {
     let tries = async {
         loop {
-            let connecting = cluster.endpoint().connect(EndpointId::from(id), exec::ALPN);
+            let connecting = cluster.endpoint().connect(EndpointId::from(id), ssh::ALPN);
             if let Ok(Ok(_)) = tokio::time::timeout(log::ANSWER, connecting).await {
                 return;
             }

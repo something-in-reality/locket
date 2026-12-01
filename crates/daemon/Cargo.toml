@@ -17,8 +17,6 @@ backon.workspace = true
 clap.workspace = true
 # The closures a builder adds and a host installs.
 closure.workspace = true
-# The host's sshd, per stream.
-exec.workspace = true
 fs-err.workspace = true
 identity.workspace = true
 iroh.workspace = true
@@ -27,6 +25,8 @@ nix.workspace = true
 # A host's blob store.
 object.workspace = true
 protocol.workspace = true
+# The host's sshd, per stream.
+ssh.workspace = true
 # A generation's directory of opened secrets, the unnamed file that tests the cursor's disk, and
 # the link a Mac's build is rooted at.
 tempfile.workspace = true

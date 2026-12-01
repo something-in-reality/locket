@@ -99,8 +99,8 @@ def belmont(arguments: str, timeout: dt.timedelta = COMMAND, user: str = USER) -
 
 
 def remote(target: str, command: str) -> str:
-    """Runs `belmont exec <target> -- <command>` and returns its standard output."""
-    return belmont(f"exec {target} -- {command}")
+    """Runs `belmont ssh <target> -- <command>` and returns its standard output."""
+    return belmont(f"ssh {target} -- {command}")
 
 
 def eventually(what: str, check: Callable[[], bool], timeout: dt.timedelta) -> None:
@@ -152,13 +152,13 @@ terminals = 0
 
 
 def terminal(target: str) -> str:
-    """Starts `belmont exec <target>` under `script`, which gives it a pseudo-terminal, waits for
+    """Starts `belmont ssh <target>` under `script`, which gives it a pseudo-terminal, waits for
     the terminal to show the login shell, and returns the name `spawn` knows it by. What is
     written to /home/tester/<name>.in is typed into it."""
     global terminals
     name = f"terminal-{terminals}"
     terminals += 1
-    client = shlex.quote(f"{BELMONT} exec {target}")
+    client = shlex.quote(f"{BELMONT} ssh {target}")
     deployer.succeed(f"mkfifo /home/tester/{name}.in")
     spawn(
         name,
@@ -186,7 +186,7 @@ def sample(guest: str) -> str:
     `spawn` knows the listing by. The host's daemon runs as `nix-daemon` and its switch's profile
     as `nix-env`, so the list holds an evaluation alone."""
     listing = "command -v pgrep > /dev/null || exit 3; while :; do pgrep -a -x nix; sleep 1; done"
-    spawn(f"nix-{guest}", f"belmont exec root@{guest} -- sh -c {shlex.quote(listing)}")
+    spawn(f"nix-{guest}", f"belmont ssh root@{guest} -- sh -c {shlex.quote(listing)}")
     return f"nix-{guest}"
 
 
@@ -543,11 +543,11 @@ def second_host() -> None:
 
 
 def commands_and_sessions() -> None:
-    """Checkpoint 5: `exec`, ssh through iroh: a command with its streams, its words as given and
+    """Checkpoint 5: `ssh`, OpenSSH through iroh: a command with its streams, its words as given and
     its exit status, as the user and as root, each in a logind session; and the user's login
     shell in a terminal."""
     script = shlex.quote('read line; echo "out:$line"; echo err >&2; exit 7')
-    status, out, err = run(f"exec {USER}@b -- sh -c {script}", stdin="hello\n")
+    status, out, err = run(f"ssh {USER}@b -- sh -c {script}", stdin="hello\n")
     assert (status, out, err) == (7, "out:hello\n", "err\n"), (
         f"expected `out:hello`, `err` and status 7, found {status}, {out!r} and {err!r}"
     )
@@ -643,7 +643,7 @@ def reboot() -> None:
         return remote("root@b", "journalctl -u belmont.service -o cat").count(words)
 
     # The outage lasts 45 s, past the log's bound of 30 s; the unit runs on its own, since
-    # `belmont exec` runs in the process it stops.
+    # `belmont ssh` runs in the process it stops.
     away_for = (
         "export PATH=/run/current-system/sw/bin; systemctl stop belmont.service"
         " && sleep 45 && systemctl start belmont.service"
@@ -700,7 +700,7 @@ def entry(line: str) -> str:
 def empty(guest: str) -> None:
     """Empties `guest`'s state directory of all but the log and the blob store while its process
     is stopped, and waits for the process that starts over it. The command runs as a unit of its
-    own, since `belmont exec` runs in the unit it stops."""
+    own, since `belmont ssh` runs in the unit it stops."""
 
     def pid() -> str:
         return remote(f"root@{guest}", "systemctl show -P MainPID belmont").strip()
@@ -899,7 +899,7 @@ checkpoints: list[tuple[str, Callable[[], None], list[tuple[int, int]] | None]] 
     ("2. the first host", first_host, None),
     ("3. publish", publish, None),
     ("4. the second host", second_host, None),
-    ("5. exec", commands_and_sessions, None),
+    ("5. ssh", commands_and_sessions, None),
     ("6. a change", change, None),
     ("7. a secret's change", secret, None),
     ("8. two bad changes", bad_changes, bad),

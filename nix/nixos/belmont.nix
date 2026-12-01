@@ -1,6 +1,6 @@
 # services.belmont on NixOS: the host's one belmont process, a systemd unit of `Type=notify`, and
 # belmont-boot-check.service, the check a counted boot passes before systemd-boot blesses it.
-# exec.nix holds what the process's sshd needs of the system.
+# sshd.nix holds what the process's sshd needs of the system.
 {
   config,
   lib,
@@ -12,7 +12,7 @@ let
   toml = pkgs.formats.toml { };
 in
 {
-  imports = [ ./exec.nix ];
+  imports = [ ./sshd.nix ];
 
   options.services.belmont.secrets = lib.mkOption {
     type = lib.types.path;
@@ -49,7 +49,7 @@ in
         LimitNOFILE = 524288;
         # The process notifies systemd once it serves.
         Type = "notify";
-        # `--config` is belmont.process as TOML: the users exec runs as, the managed files whose
+        # `--config` is belmont.process as TOML: the users ssh runs as, the managed files whose
         # rekeyed secrets it opens, and the roles. A change to anything else of the host leaves the
         # unit unchanged.
         ExecStart = utils.escapeSystemdExecArgs [

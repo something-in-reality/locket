@@ -1,5 +1,5 @@
 [package]
-name = "exec"
+name = "ssh"
 version.workspace = true
 license.workspace = true
 edition.workspace = true

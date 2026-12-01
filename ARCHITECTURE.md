@@ -3,7 +3,7 @@
 belmont composes each host's system from one declaration. `belmont apply` publishes the systems to
 a log, builders build what it names for the NixOS hosts, a Mac builds its own, and each host
 switches itself.
-`belmont exec` is `ssh` to any host, over iroh. How each part behaves is its crate's rustdoc
+`belmont ssh` is OpenSSH's `ssh` to any host, over iroh. How each part behaves is its crate's rustdoc
 (`cargo doc --no-deps --workspace`); a fact a test pins is stated by that test.
 
 ## Intent
@@ -36,13 +36,13 @@ flake like `nixpkgs`: the lock locks it, `belmont update belmont` moves it, and 
 `apply` leave the lock alone. The flake's outputs refuse a locked belmont whose `lib.schema`
 (`nix/schema.nix`) differs from the applying belmont's; the number changes with any change to the
 configurations, the log's records or the hosts' processes that an older belmont cannot read. Each
-system installs the cluster's membership at `/etc/belmont/cluster.toml`, which `exec`, `status` and
+system installs the cluster's membership at `/etc/belmont/cluster.toml`, which `ssh`, `status` and
 `log` use outside the declaration.
 
 **Hosts.** The topology names every host, and each runs `belmont daemon`, which follows the
 log, switches the host and reports the system it runs. A NixOS host has a credential and holds
 roles. A darwin host is a Mac, with neither: its seed derives from the root seed the Mac holds,
-and its launchd daemon, run as the primary user, serves exec, writes the user's secrets, and
+and its launchd daemon, run as the primary user, serves ssh, writes the user's secrets, and
 builds and activates the Mac's nix-darwin system. `belmont apply` on a Mac switches it only to
 bring it up: while the log holds no `Status` of it, and when it creates a guest. A guest is a NixOS virtual machine on a Mac, with `memory`, `disk` and
 `shares`, run by the hypervisor, an input of belmont's flake: one process per guest, a launchd
@@ -99,7 +99,7 @@ hash of its code. launchd therefore starts `belmont-launcher`, which runs the pr
 child and is built by a nixpkgs pinned for it alone (`launcher-nixpkgs`): its store path and
 bytes change with neither belmont nor the cluster's inputs, so the permission is granted once.
 
-**Exec.** OpenSSH's `ssh` with `belmont proxy` as its `ProxyCommand`; each stream on a host is
+**SSH.** OpenSSH's `ssh` with `belmont proxy` as its `ProxyCommand`; each stream on a host is
 one `sshd -i`, from the OpenSSH in belmont's closure. A host's SSH keys derive from its seed, so
 a client holding the root seed knows each host's key by its name. A user's sessions on a host
 share one connection for ten minutes after the last ends. On a Mac, a guest of the Mac is
@@ -122,7 +122,7 @@ In dependency order.
 
 ```
 crates/identity/     seeds, ids, names, sealing, the credential, the persisted Format, the version
-crates/exec/         OpenSSH over iroh: the keys a seed derives, sshd per stream, ssh's configuration
+crates/ssh/          OpenSSH over iroh: the keys a seed derives, sshd per stream, ssh's configuration
 crates/nix/          the nix daemon's protocol, evaluation, flakes, profiles, a Mac's switch
 crates/log/          the log's client (writer and fold) and its server on fjall
 crates/object/       the blob store over iroh-blobs: fetch, per-consumer tags, pull only

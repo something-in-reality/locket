@@ -20,9 +20,9 @@ use crate::error::Result;
 ///
 /// let root = Seed::<Root>::generate();
 /// let host = root.child(&"dev".parse()?).child(&"dev-3".parse()?);
-/// let keys = exec::Keys::from(&host);
+/// let keys = ssh::Keys::from(&host);
 /// let users = ["dyl".parse()?];
-/// let server = exec::Server::new(tempfile::tempdir()?.path().join("ssh"), &keys, &users)?;
+/// let server = ssh::Server::new(tempfile::tempdir()?.path().join("ssh"), &keys, &users)?;
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
 pub struct Keys {

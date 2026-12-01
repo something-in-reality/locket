@@ -130,7 +130,7 @@ impl Borrow<str> for Name {
 }
 
 /// A user a host declares: an import from `users/`, the user that carries its files, and a user
-/// exec runs as.
+/// ssh runs as.
 ///
 /// The grammar is POSIX's portable user name, `[a-z_][a-z0-9_-]*`, at most 32 characters. The
 /// superuser's files are managed by absolute path, so `root` is refused.

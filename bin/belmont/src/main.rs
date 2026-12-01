@@ -15,13 +15,13 @@ mod bootstrap;
 mod build;
 mod cluster;
 mod darwin;
-mod exec;
 mod layout;
 mod live;
 mod read;
 mod seal;
 mod seed;
 mod settings;
+mod ssh;
 mod status;
 mod terminal;
 mod update;
@@ -37,8 +37,8 @@ use clap_complete::CompleteEnv;
 use identity::Name;
 
 use crate::apply::Verb;
-use crate::exec::Target;
 use crate::settings::Settings;
+use crate::ssh::Target;
 
 /// The styles of the help and of clap's errors.
 const STYLES: Styles = Styles::styled()
@@ -68,7 +68,7 @@ const GROUPS: [(&str, &[&str]); 3] = [
     ),
     (
         "On the cluster, from the declaration or any machine of it",
-        &["status", "exec", "log"],
+        &["status", "ssh", "log"],
     ),
     ("Anywhere", &["seed"]),
 ];
@@ -123,12 +123,12 @@ Examples:
   belmont update nixpkgs    one input
   belmont update belmont    the belmont the hosts run";
 
-/// The examples of `exec`.
-const EXEC: &str = "\
+/// The examples of `ssh`.
+const SSH: &str = "\
 Examples:
-  belmont exec dev                         a login shell
-  belmont exec dev -- systemctl status     one command
-  belmont exec root@dev -- journalctl -f   as another user";
+  belmont ssh dev                         a login shell
+  belmont ssh dev -- systemctl status     one command
+  belmont ssh root@dev -- journalctl -f   as another user";
 
 /// The topics and examples of `log`.
 const LOG: &str = "\
@@ -202,8 +202,8 @@ enum Command {
     #[command(after_help = STATUS)]
     Status,
     /// Run a command or open a shell on a host
-    #[command(after_help = EXEC)]
-    Exec {
+    #[command(after_help = SSH)]
+    Ssh {
         /// Host to connect to; USER@HOST logs in as USER, HOST as you
         #[arg(value_name = "HOST")]
         host: Target,
@@ -236,7 +236,7 @@ enum Command {
     /// Create the root seed
     #[command(after_help = SEED)]
     Seed,
-    /// The ssh ProxyCommand exec configures: standard streams to a host's exec
+    /// The ProxyCommand belmont ssh configures: standard streams to a host's sshd
     #[command(hide = true)]
     Proxy {
         /// The host
@@ -345,12 +345,12 @@ async fn run(arguments: Arguments) -> anyhow::Result<ExitCode> {
         Command::Apply => return apply::run(settings, Verb::Apply).await,
         Command::Update { input } => update::run(settings, input).await?,
         Command::Status => status::run(settings).await?,
-        Command::Exec { host, command } => match exec::run(settings, host, &command)? {},
+        Command::Ssh { host, command } => match ssh::run(settings, host, &command)? {},
         Command::Log { topic, follow } => read::run(settings, topic, follow).await?,
         Command::Build { host } => build::run(settings, &host).await?,
         Command::Seal { path } => seal::run(settings, &path)?,
         Command::Seed => seed::run(settings)?,
-        Command::Proxy { host } => exec::proxy(settings, &host).await?,
+        Command::Proxy { host } => ssh::proxy(settings, &host).await?,
         Command::Daemon(command) => command.run().await?,
         #[cfg(target_os = "macos")]
         Command::Darwin { host, config } => darwin::serve(settings, &host, &config).await?,
@@ -512,14 +512,14 @@ mod tests {
     }
 
     #[test]
-    fn exec_takes_a_target_then_a_command_after_the_boundary() {
-        assert!(parse(&["exec"]).is_err());
-        let Command::Exec {
+    fn ssh_takes_a_target_then_a_command_after_the_boundary() {
+        assert!(parse(&["ssh"]).is_err());
+        let Command::Ssh {
             host: target,
             command: argv,
-        } = command(&["exec", "dev-3"])
+        } = command(&["ssh", "dev-3"])
         else {
-            panic!("expected exec");
+            panic!("expected ssh");
         };
         assert_eq!(
             (target.user.as_deref(), target.host.as_str()),
@@ -527,12 +527,12 @@ mod tests {
         );
         assert!(argv.is_empty());
 
-        let Command::Exec {
+        let Command::Ssh {
             host: target,
             command: argv,
-        } = command(&["exec", "root@dev-3", "--", "ls", "-l", "--all"])
+        } = command(&["ssh", "root@dev-3", "--", "ls", "-l", "--all"])
         else {
-            panic!("expected exec");
+            panic!("expected ssh");
         };
         assert_eq!(
             (target.user.as_deref(), target.host.as_str()),
@@ -540,10 +540,10 @@ mod tests {
         );
         assert_eq!(argv, ["ls", "-l", "--all"]);
 
-        assert!(parse(&["exec", "dev-3", "ls"]).is_err());
-        assert!(parse(&["exec", "--", "ls"]).is_err());
-        assert!(parse(&["exec", "@dev-3"]).is_err());
-        assert!(parse(&["exec", "dyl@"]).is_err());
+        assert!(parse(&["ssh", "dev-3", "ls"]).is_err());
+        assert!(parse(&["ssh", "--", "ls"]).is_err());
+        assert!(parse(&["ssh", "@dev-3"]).is_err());
+        assert!(parse(&["ssh", "dyl@"]).is_err());
     }
 
     #[test]

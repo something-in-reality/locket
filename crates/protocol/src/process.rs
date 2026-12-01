@@ -15,7 +15,7 @@ use zeroize::Zeroizing;
 use crate::error::Error;
 use crate::topology::Role;
 
-/// What a host's process reads of its host: the users exec runs as, the managed files whose
+/// What a host's process reads of its host: the users ssh runs as, the managed files whose
 /// secrets it opens, and the roles the host holds.
 ///
 /// `FromStr` reads it from TOML, and serde writes it as a table of the host's configuration.
@@ -33,7 +33,7 @@ use crate::topology::Role;
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Process {
-    /// The users the host carries, which exec runs as.
+    /// The users the host carries, which ssh runs as.
     pub users: Vec<UserName>,
     /// The managed files that hold a secret.
     pub files: Vec<File>,

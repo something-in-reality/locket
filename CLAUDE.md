@@ -4,7 +4,7 @@ A declarative, minimal-state build and app infrastructure.
 
 ## Layout
 
-- `crates/` in dependency order: `identity`, `exec`, `nix`, `log`, `object`, `protocol`,
+- `crates/` in dependency order: `identity`, `ssh`, `nix`, `log`, `object`, `protocol`,
   `provision`, `closure`, `declaration`, `build`, `daemon`. `bin/belmont` is the one program.
 - `nix/`: `lib.compose`, the NixOS and darwin modules, the package (`workspace.nix`), the cluster
   test.
@@ -17,7 +17,7 @@ A declarative, minimal-state build and app infrastructure.
 - Tools load through direnv. Check a change with `cargo fmt --check`, `cargo clippy -p <crate>
   --all-targets -- --deny warnings` and `cargo test -p <crate>`; the workspace's own log crate is
   `-p log@0.0.0`.
-- macOS-only code compiles on the Mac: `belmont exec laptop -- sh -c 'cd <path> && cargo check'`.
+- macOS-only code compiles on the Mac: `belmont ssh laptop -- sh -c 'cd <path> && cargo check'`.
 - On dev, run one build at a time.
 - Never run a locally built `belmont apply` in `~/code/infrastructure`; measure in a scratch
   `git clone` of it.

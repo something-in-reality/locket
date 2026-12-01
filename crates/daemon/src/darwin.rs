@@ -2,7 +2,7 @@
 //! under launchd as its primary user, and the Mac's switch.
 //!
 //! [`serve`] binds the host's endpoint under the key its seed derives, and serves admission and
-//! exec, whose sshd, run as this process's user, logs in that user alone. It writes the host's
+//! ssh, whose sshd, run as this process's user, logs in that user alone. It writes the host's
 //! secrets into its user's home (`secrets`), folds the log, and converges (`converge`): it builds
 //! the system the newest `Declaration` names for the host, switches to it, and appends the
 //! `Status` of the system the Mac runs. The host holds no role, so it serves neither the log nor
@@ -18,7 +18,7 @@
 //!
 //! | Path | Written by | A function of |
 //! |---|---|---|
-//! | `~/Library/Application Support/belmont/<cluster>/ssh/` | exec's server | the host's seed and the process's user |
+//! | `~/Library/Application Support/belmont/<cluster>/ssh/` | ssh's server | the host's seed and the process's user |
 //! | `~/Library/Application Support/belmont/<cluster>/secrets` | the process, at its start | the destinations of the secrets it wrote |
 //! | each secret's destination | the process, at its start | the closure's rekeyed secrets and the host's seed |
 //! | `~/Library/Caches/belmont/<cluster>/switch.log` | a switch | the last switch's output |
@@ -73,7 +73,7 @@ pub fn cache(cluster: &Name) -> Result<PathBuf> {
 /// The process reads `config`, what its system states of the host
 /// ([`protocol::process::Process`]), binds the host's endpoint on the relay `credential` holds,
 /// or n0's, and on the hosts' port ([`Relay::host`]), with its [`Admission`] as the hook, and
-/// serves on one router admission and exec,
+/// serves on one router admission and ssh,
 /// whose sshd reads the files it writes below `ssh` in the cluster's directory of belmont's
 /// state. It then writes the host's secrets, a failure of which it logs, folds the
 /// `declaration`, `deploy` and `status` topics, hands the declaration fold to its admission, and
@@ -81,7 +81,7 @@ pub fn cache(cluster: &Name) -> Result<PathBuf> {
 ///
 /// # Errors
 ///
-/// `config` failing to read, the endpoint failing to bind, exec's files failing to write, and a
+/// `config` failing to read, the endpoint failing to bind, ssh's files failing to write, and a
 /// fold ending.
 pub async fn serve(credential: &Credential, config: &Path) -> Result<()> {
     let process: Process = fs_err::read_to_string(config)?.parse().with_context(|| {
@@ -100,7 +100,7 @@ pub async fn serve(credential: &Credential, config: &Path) -> Result<()> {
         .context("invalid user name: not UTF-8")?
         .parse()?;
     let state = user.home_dir().join(STATE).join(cluster.as_str());
-    let ssh = exec::Server::new(state.join("ssh"), &exec::Keys::from(seed), &[name])
+    let ssh = ssh::Server::new(state.join("ssh"), &ssh::Keys::from(seed), &[name])
         .context("failed to write the sshd files")?;
     let admission = Admission::new(credential.cluster());
     let endpoint = Relay::from(credential.relay().cloned())
@@ -113,7 +113,7 @@ pub async fn serve(credential: &Credential, config: &Path) -> Result<()> {
         .context("failed to bind the host endpoint")?;
     let router = Router::builder(endpoint.clone())
         .accept(admission::ALPN, admission.clone())
-        .accept(exec::ALPN, ssh)
+        .accept(ssh::ALPN, ssh)
         .spawn();
     info!(id = %endpoint.id(), "serving");
     let mut terminate = signal(SignalKind::terminate()).context("failed to handle SIGTERM")?;

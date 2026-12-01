@@ -33,8 +33,8 @@
           ../tests/cluster
         ];
       };
-      # The OpenSSH exec runs, `ssh` and `sshd`: built with its configuration directory in the
-      # store, where `pkgs.openssh` reads /etc/ssh. The `exec` crate names it at compile time, so
+      # The OpenSSH belmont runs, `ssh` and `sshd`: built with its configuration directory in the
+      # store, where `pkgs.openssh` reads /etc/ssh. The `ssh` crate names it at compile time, so
       # it is in the closure of every build that links it.
       openssh = pkgs.opensshPackages.openssh;
 

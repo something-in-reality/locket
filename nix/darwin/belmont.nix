@@ -1,5 +1,5 @@
 # services.belmont on a darwin host: the Mac's belmont process, the launchd daemon `belmont`, which
-# runs as the host's primary user, `system.primaryUser`, serves exec, logging in that user alone,
+# runs as the host's primary user, `system.primaryUser`, serves ssh, logging in that user alone,
 # writes the host's secrets, and switches the Mac to the system the cluster's log names for it;
 # and the sudoers rule that lets that user run, without a password, the commands that switch the
 # Mac's system, which belmont.switch-commands states as the process runs them.

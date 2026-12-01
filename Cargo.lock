@@ -440,7 +440,6 @@ dependencies = [
  "closure",
  "daemon",
  "declaration",
- "exec",
  "fs-err",
  "futures-util",
  "identity",
@@ -456,6 +455,7 @@ dependencies = [
  "rustix",
  "serde_json",
  "shlex",
+ "ssh",
  "tempfile",
  "terminal_size",
  "tokio",
@@ -1141,7 +1141,6 @@ dependencies = [
  "backon",
  "clap",
  "closure",
- "exec",
  "fs-err",
  "futures-util",
  "identity",
@@ -1155,6 +1154,7 @@ dependencies = [
  "sd-notify",
  "serde",
  "serde_json",
+ "ssh",
  "tempfile",
  "tokio",
  "tokio-util",
@@ -1540,23 +1540,6 @@ checksum = "e35d6e78f4cebb90e51d543db8fe41528851d6deeef6ef21ebd4bfdc1e784776"
 dependencies = [
  "libc",
  "windows-sys 0.61.2",
-]
-
-[[package]]
-name = "exec"
-version = "0.0.0"
-dependencies = [
- "fs-err",
- "identity",
- "iroh",
- "rustix",
- "shlex",
- "ssh-key",
- "tempfile",
- "thiserror 2.0.21",
- "tokio",
- "tracing",
- "zeroize",
 ]
 
 [[package]]
@@ -5642,6 +5625,23 @@ checksum = "7ef958a98b9d5da290cfc78946e9f3e61e1e62a18db0d92cac0b83cc161491a9"
 dependencies = [
  "base64ct",
  "der",
+]
+
+[[package]]
+name = "ssh"
+version = "0.0.0"
+dependencies = [
+ "fs-err",
+ "identity",
+ "iroh",
+ "rustix",
+ "shlex",
+ "ssh-key",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+ "zeroize",
 ]
 
 [[package]]

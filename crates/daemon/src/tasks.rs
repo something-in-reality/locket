@@ -89,7 +89,7 @@ impl Folds {
 
 /// Folds `T`'s topic with `f` as [`Log::fold`] does, and folds again each time the log fails to
 /// answer within its bound, which the log's client logs once at `warn`. The process's tasks start
-/// once the log answers; until then it serves admission and exec, and admits no other host.
+/// once the log answers; until then it serves admission and ssh, and admits no other host.
 ///
 /// # Errors
 ///

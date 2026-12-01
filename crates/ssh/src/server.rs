@@ -1,4 +1,4 @@
-//! [`Server`]: exec's protocol handler, one `sshd -i` per connection.
+//! [`Server`]: ssh's protocol handler, one `sshd -i` per connection.
 
 use std::fs::Permissions;
 use std::os::unix::fs::PermissionsExt as _;
@@ -26,7 +26,7 @@ const AUTHORIZED_KEYS: &str = "authorized_keys";
 /// sshd's configuration file in the server's directory.
 const CONFIG: &str = "sshd_config";
 
-/// exec's service: for each connection, `sshd -i` with its standard input and output joined to the
+/// ssh's service: for each connection, `sshd -i` with its standard input and output joined to the
 /// connection's first stream, and its log on the process's standard error.
 ///
 /// [`Server::new`] writes what sshd reads into one directory: the host key, the authorized user
@@ -39,17 +39,17 @@ const CONFIG: &str = "sshd_config";
 ///
 /// # Examples
 ///
-/// The host process serving exec on its router:
+/// The host process serving ssh on its router:
 ///
 /// ```no_run
 /// use identity::{Host, Seed, UserName};
 /// use iroh::Endpoint;
 /// use iroh::protocol::Router;
 ///
-/// # fn serve(endpoint: Endpoint, seed: &Seed<Host>) -> exec::Result<Router> {
+/// # fn serve(endpoint: Endpoint, seed: &Seed<Host>) -> ssh::Result<Router> {
 /// let users = ["dyl".parse::<UserName>().expect("a user")];
-/// let server = exec::Server::new("/var/lib/belmont/ssh", &exec::Keys::from(seed), &users)?;
-/// Ok(Router::builder(endpoint).accept(exec::ALPN, server).spawn())
+/// let server = ssh::Server::new("/var/lib/belmont/ssh", &ssh::Keys::from(seed), &users)?;
+/// Ok(Router::builder(endpoint).accept(ssh::ALPN, server).spawn())
 /// # }
 /// ```
 #[derive(Debug, Clone)]

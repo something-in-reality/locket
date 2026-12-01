@@ -2,7 +2,7 @@
 //! host's under launchd ([`darwin`]).
 //!
 //! A NixOS host's daemon binds the host's one endpoint and serves its protocols on one router: admission,
-//! whose `protocol::admission::Admission` is also the endpoint's hook; exec, OpenSSH's `sshd -i` on
+//! whose `protocol::admission::Admission` is also the endpoint's hook; ssh, OpenSSH's `sshd -i` on
 //! each of its streams; and the log and the blob store on the hosts whose roles name them. It runs
 //! its tasks in one set: the journal's forwarder and converge on every host, the task that keeps
 //! the blob store's tags beside a blob store, and the builder on a builder. Each task decides from
@@ -33,7 +33,7 @@
 //! | `blobs/` | the blob store | the closures the folds name for the host |
 //! | `builder/systems/<host>` | the builder | the hosts the newest `Declaration` assigns it |
 //! | `journal-cursor` | the forwarder | the journal: the last entry the log answered for |
-//! | `ssh/` | exec's server | the host's seed and the users it carries |
+//! | `ssh/` | ssh's server | the host's seed and the users it carries |
 //! | `trial` | converge, the switch and the confirming process | a switch under way |
 //! | the opened secrets, below `/run/belmont-secrets` | the process, at its start | the closure's rekeyed secrets and the host's seed |
 //! | the system profile and boot entries | the switch | the systems confirmed and committed |

@@ -57,12 +57,12 @@ const ALIVE: u32 = 15;
 /// ```no_run
 /// use identity::{Name, Root, Seed};
 ///
-/// # fn run(root: &Seed<Root>) -> exec::Result<()> {
+/// # fn run(root: &Seed<Root>) -> ssh::Result<()> {
 /// let cluster = root.child(&"dev".parse().expect("a name"));
 /// let name: Name = "dev-3".parse().expect("a name");
-/// let keys = |host: &Name| exec::Keys::from(&cluster.child(host));
+/// let keys = |host: &Name| ssh::Keys::from(&cluster.child(host));
 /// let proxy = "belmont -C /home/dyl/infrastructure --seed /home/dyl/root.seed --cluster dev proxy %n";
-/// let client = exec::Client::write("/home/dyl/.ssh/belmont/dev", proxy, [name], keys)?;
+/// let client = ssh::Client::write("/home/dyl/.ssh/belmont/dev", proxy, [name], keys)?;
 /// let status = client.ssh("dyl@dev-3", &["uname".to_owned(), "-a".to_owned()])?.status()?;
 /// # Ok(())
 /// # }

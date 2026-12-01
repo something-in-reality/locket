@@ -38,13 +38,13 @@ build = { path = "crates/build" }
 closure = { path = "crates/closure" }
 daemon = { path = "crates/daemon" }
 declaration = { path = "crates/declaration" }
-exec = { path = "crates/exec" }
 identity = { path = "crates/identity" }
 log = { path = "crates/log" }
 nix = { path = "crates/nix" }
 object = { path = "crates/object" }
 protocol = { path = "crates/protocol" }
 provision = { path = "crates/provision" }
+ssh = { path = "crates/ssh" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # The paths of a deserialized value that its type does not read.

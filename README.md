@@ -10,7 +10,7 @@ from those four, so each can be erased and rebuilt.
 belmont plan        # show what would change
 belmont apply       # make the machines and accounts match the declaration
 belmont status      # what each host runs
-belmont exec dev    # a shell on a host, reached by name
+belmont ssh dev     # a shell on a host, reached by name
 ```
 
 ## Install
@@ -40,12 +40,12 @@ belmont seed        # writes ~/.config/belmont/seed
 | `build <HOST>` | Build a host's disk image, written to `HOST.raw` | `belmont build dev` |
 | `seal <PATH>` | Seal standard input into a `.secret` file at PATH | `belmont seal modules/backup/home/password.secret < password.txt` |
 | `status` | Show the system each host runs | `belmont status` |
-| `exec <HOST> [-- <COMMAND>...]` | Run a command or open a shell on a host; `USER@HOST` logs in as USER | `belmont exec root@dev -- journalctl -f` |
+| `ssh <HOST> [-- <COMMAND>...]` | Run a command or open a shell on a host; `USER@HOST` logs in as USER | `belmont ssh root@dev -- journalctl -f` |
 | `log <TOPIC>` | Print the cluster's log, one record per line | `belmont log diagnostic --follow` |
 | `seed` | Create the root seed | `belmont seed` |
 
 `plan`, `apply`, `update`, `build` and `seal` run on the declaration: the nearest directory, from
-the current one up, that holds `clusters/` or `services/`. `status`, `exec` and `log` run on the
+the current one up, that holds `clusters/` or `services/`. `status`, `ssh` and `log` run on the
 cluster, from the declaration or from any machine of it. `seed` runs anywhere.
 
 `plan` marks each line `+` new, `~` change, `-` removal, `=` unchanged, `?` asked before `apply`
@@ -150,7 +150,7 @@ ports        = ["443/tcp"]
 
 `belmont apply` publishes each host's system to a log, builders build what it names for the
 NixOS hosts, a Mac builds its own, and each host runs `belmont daemon` and switches itself.
-`belmont exec` is `ssh` to any host, over iroh. [ARCHITECTURE.md](ARCHITECTURE.md) holds the
+`belmont ssh` is OpenSSH's `ssh` to any host, over iroh. [ARCHITECTURE.md](ARCHITECTURE.md) holds the
 design, the code map and the invariants.
 
 ## Inspired by
@@ -166,7 +166,7 @@ belmont builds towards den and wasmCloud, on NixOS and Nix.
 
 One loop (declare, plan, apply, converge, observe) covers one more kind of thing at each stage.
 
-1. **Machines**, today: hosts, guests, cloud hosts, modules, users, secrets, `exec` and provider accounts.
+1. **Machines**, today: hosts, guests, cloud hosts, modules, users, secrets, `ssh` and provider accounts.
 2. **Data**: your records and files live in the cluster's log and object store, and follow you
    across machines as configuration does.
 3. **Apps**: a program is a pure function from records to records, run by wasmtime, with

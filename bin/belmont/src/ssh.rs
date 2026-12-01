@@ -1,19 +1,19 @@
-//! `belmont exec <HOST> [-- <COMMAND>...]`: OpenSSH's `ssh` to a host, a NixOS host or a Mac,
-//! whose exec logs in its primary user alone; and `belmont proxy <host>`, the `ProxyCommand` its
+//! `belmont ssh <HOST> [-- <COMMAND>...]`: OpenSSH's `ssh` to a host, a NixOS host or a Mac,
+//! whose sshd logs in its primary user alone; and `belmont proxy <host>`, the `ProxyCommand` its
 //! connection runs through.
 //!
-//! `exec` finds the cluster as each reaching verb does ([`Settings::source`]) and writes the
+//! `belmont ssh` finds the cluster as each reaching verb does ([`Settings::source`]) and writes the
 //! client's configuration to `~/.ssh/belmont/<cluster>/` for the target, for the NixOS hosts the
 //! declaration declares when it runs in one, and for each host the configuration
 //! holds already. Each host's keys derive from the root seed by the cluster's name and the
-//! host's, so `exec` reaches nothing but the target. It then replaces itself with the `ssh` of
+//! host's, so `belmont ssh` reaches nothing but the target. It then replaces itself with the `ssh` of
 //! belmont's closure reading the configuration, whose sessions to one host share one connection:
 //! the first opens it through `proxy`, and each later one is a channel on it. Plain `ssh` reads
 //! the same configuration through `Include ~/.ssh/belmont/*/config` in `~/.ssh/config`. `proxy`
 //! reads the cluster's name and pinned identity alone: the host's id derives from the root seed
 //! by the cluster's name and the host's, and the endpoint binds on the relay the identity pins.
 //!
-//! In a declaration `exec` refuses a host the cluster does not declare, and root on
+//! In a declaration `belmont ssh` refuses a host the cluster does not declare, and root on
 //! a Mac. From a machine's membership the connection answers both: a name that is no host's
 //! fails to connect, and a Mac's sshd refuses root.
 
@@ -32,7 +32,7 @@ use tokio::net::UnixStream;
 use crate::cluster::Reach;
 use crate::settings::{self, Settings, Source};
 
-/// The host and the user `belmont exec` names: `HOST` or `USER@HOST`.
+/// The host and the user `belmont ssh` names: `HOST` or `USER@HOST`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Target {
     /// The user, when named; ssh's own default, the local user, otherwise.
@@ -88,10 +88,10 @@ pub(crate) fn run(settings: &Settings, target: Target, command: &[String]) -> Re
     };
     let name = membership.name();
     let cluster = root.child(name);
-    let keys = |host: &Name| exec::Keys::from(&cluster.child(host));
+    let keys = |host: &Name| ssh::Keys::from(&cluster.child(host));
     let directory = directory(name)?;
     let proxy = proxy_command(infrastructure.as_deref(), &settings.seed()?, name)?;
-    let client = exec::Client::write(&directory, &proxy, hosts, keys).with_context(|| {
+    let client = ssh::Client::write(&directory, &proxy, hosts, keys).with_context(|| {
         format!(
             "failed to write the ssh configuration to `{}`",
             directory.display()
@@ -107,7 +107,7 @@ pub(crate) fn run(settings: &Settings, target: Target, command: &[String]) -> Re
 
 /// Returns the hosts the client's configuration names in a declaration: `nixos`,
 /// the NixOS hosts it declares, and the target's host. A host outside `nixos` is a Mac, whose
-/// exec logs in its primary user alone.
+/// sshd logs in its primary user alone.
 ///
 /// # Errors
 ///
@@ -120,7 +120,7 @@ fn reached(target: &Target, mut nixos: BTreeSet<Name>) -> Result<BTreeSet<Name>>
     Ok(nixos)
 }
 
-/// Joins this process's standard streams to a connection to `host`'s exec: the `ProxyCommand` of
+/// Joins this process's standard streams to a connection to `host`'s sshd: the `ProxyCommand` of
 /// the configuration [`run`] writes. Reads the root seed and
 /// the cluster's name and pinned identity, and derives the host's id. Returns once either side
 /// has ended its stream, as the host does when its sshd exits, and closes the endpoint.
@@ -134,7 +134,7 @@ pub(crate) async fn proxy(settings: &Settings, host: &Name) -> Result<()> {
     let input = threaded(io::stdin()).context("failed to read standard input")?;
     let id = reach.host(host);
     let proxied = reach
-        .close_after(exec::proxy(
+        .close_after(ssh::proxy(
             reach.endpoint(),
             id.into(),
             input,
@@ -162,7 +162,7 @@ fn directory(name: &Name) -> Result<PathBuf> {
 
 /// Returns the `ProxyCommand` of the cluster `name`: this `belmont`, with the root seed `seed` by
 /// absolute path, and the declaration `infrastructure` by absolute path with the
-/// cluster's name when exec found the cluster there, running `proxy` for the host ssh names as
+/// cluster's name when `belmont ssh` found the cluster there, running `proxy` for the host ssh names as
 /// `%n`. Without a directory, `proxy` finds the cluster by this machine's membership. On a Mac,
 /// a guest of the Mac is reached through its hypervisor first ([`direct`]).
 fn proxy_command(infrastructure: Option<&Path>, seed: &Path, name: &Name) -> Result<String> {
@@ -305,7 +305,7 @@ mod tests {
     }
 
     // The proxy names this belmont, the seed by absolute path, and ssh's `%n`; with the
-    // declaration exec found the cluster in, that directory by absolute path and the
+    // declaration `belmont ssh` found the cluster in, that directory by absolute path and the
     // cluster; without one, nothing more, and proxy finds the cluster by the machine's membership.
     #[test]
     fn proxy_command_carries_the_settings() {

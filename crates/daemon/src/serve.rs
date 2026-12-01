@@ -26,7 +26,7 @@ use crate::tasks::{Folds, blobs, builder, converge, fold};
 /// The process reads its credential and its state directory from systemd, binds the host's
 /// endpoint on the relay its credential holds, or n0's, and on the hosts' port
 /// ([`Relay::host`]), with its [`Admission`] as the hook,
-/// serves on one router admission, exec, whose sshd reads the files it writes below `ssh` in the
+/// serves on one router admission, ssh, whose sshd reads the files it writes below `ssh` in the
 /// state directory, and the log and the blob store when its roles name them, opens its secrets
 /// below the link `secrets`, and tells its service manager it is ready. It then folds the
 /// `declaration`, `deploy` and `status` topics ([`fold`]), hands the declaration fold to its
@@ -77,10 +77,10 @@ pub(crate) async fn serve(config: &Path, secrets: &Path) -> Result<()> {
         None
     };
 
-    let keys = exec::Keys::from(credential.seed());
-    let ssh = exec::Server::new(state.join("ssh"), &keys, &process.users)
+    let keys = ssh::Keys::from(credential.seed());
+    let ssh = ssh::Server::new(state.join("ssh"), &keys, &process.users)
         .context("failed to write the sshd files")?;
-    router = router.accept(exec::ALPN, ssh);
+    router = router.accept(ssh::ALPN, ssh);
 
     let router = router.spawn();
     info!(id = %endpoint.id(), roles = ?process.roles, "serving");

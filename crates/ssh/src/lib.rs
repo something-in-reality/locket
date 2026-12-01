@@ -1,4 +1,4 @@
-//! exec: OpenSSH over iroh, the one way into a host.
+//! ssh: OpenSSH over iroh, the one way into a host.
 //!
 //! A host's process serves [`ALPN`] with a [`Server`]: each connection's stream is the standard
 //! input and output of one `sshd -i`, the inetd mode in which sshd serves one connection on its
@@ -28,7 +28,7 @@ pub use error::{Error, Result};
 pub use keys::Keys;
 pub use server::Server;
 
-/// The ALPN of exec: one SSH connection on each stream.
+/// The ALPN of ssh: one SSH connection on each stream.
 pub const ALPN: &[u8] = b"belmont/ssh/0";
 
 /// The store path of the OpenSSH in belmont's closure.

@@ -26,8 +26,6 @@ closure.workspace = true
 # `belmont daemon` and `belmont switch`: each NixOS host's process.
 daemon.workspace = true
 declaration.workspace = true
-# ssh to a host over iroh.
-exec.workspace = true
 fs-err.workspace = true
 futures-util.workspace = true
 identity.workspace = true
@@ -52,6 +50,8 @@ rustix = { workspace = true, features = ["system"] }
 serde_json.workspace = true
 # ssh's command line and `ProxyCommand`, their words quoted for the shell.
 shlex.workspace = true
+# ssh to a host over iroh.
+ssh.workspace = true
 # The out-link that roots an image or a darwin system while `build` and `apply` use it, and the
 # stamped images `apply` creates machines from.
 tempfile.workspace = true
