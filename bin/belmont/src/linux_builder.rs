@@ -150,7 +150,7 @@ impl LinuxBuilder {
             .recursive(true)
             .mode(0o700)
             .create(&directory)
-            .with_context(|| format!("creating {}", directory.display()))?;
+            .with_context(|| format!("failed to create `{}`", directory.display()))?;
         let runner = Expression::new(EXPRESSION)
             .argstr("cluster", flake.reference())
             .argstr("system", platform)
@@ -160,10 +160,10 @@ impl LinuxBuilder {
             .argstr("port", PORT)
             .evaluate::<Runner>("builder")
             .await
-            .context("evaluating the Linux builder")?
+            .context("failed to evaluate the Linux builder")?
             .build(daemon, &directory.join("runner"))
             .await
-            .context("building the Linux builder")?;
+            .context("failed to build the Linux builder")?;
 
         let key = directory.join(format!("{USER}_ed25519"));
         let public = write_key(&key, &root.ssh_builder_key())?;
@@ -176,7 +176,7 @@ impl LinuxBuilder {
         )]));
         let keys = Tree::add(daemon, &keys)
             .await
-            .context("adding the Linux builder's key to the nix store")?;
+            .context("failed to add the Linux builder key to the store")?;
 
         // The store image and the shared folders QEMU writes at each start.
         let vm = directory.join("vm");
@@ -207,7 +207,7 @@ impl LinuxBuilder {
         }
         let vm = command
             .spawn()
-            .with_context(|| format!("starting {}", runner.run.display()))?;
+            .with_context(|| format!("failed to start `{}`", runner.run.display()))?;
         let features = if runner.features.is_empty() {
             "-"
         } else {
@@ -238,7 +238,7 @@ impl LinuxBuilder {
             }
             if started.elapsed() > BOOT {
                 bail!(
-                    "the Linux builder's sshd did not answer within {}:\n{}",
+                    "the Linux builder did not answer within {}:\n{}",
                     crate::style::duration(BOOT),
                     tail(console)
                 );
@@ -257,14 +257,14 @@ impl LinuxBuilder {
     pub(crate) async fn daemon(&self) -> Result<Daemon> {
         let mut daemon = Daemon::connect()
             .await
-            .context("connecting to the local nix daemon")?;
+            .context("failed to connect to the nix daemon")?;
         daemon
             .set_options([
                 ("builders", self.machine.as_str()),
                 ("builders-use-substitutes", "true"),
             ])
             .await
-            .context("naming the Linux builder to the local nix daemon")?;
+            .context("failed to register the Linux builder with the nix daemon")?;
         Ok(daemon)
     }
 
@@ -283,10 +283,10 @@ impl LinuxBuilder {
             .id()
             .and_then(|id| i32::try_from(id).ok())
             .and_then(Pid::from_raw)
-            .context("expected the Linux builder's process id, found none")?;
-        kill_process(pid, Signal::TERM).context("stopping the Linux builder")?;
+            .context("Linux builder process id not found")?;
+        kill_process(pid, Signal::TERM).context("failed to stop the Linux builder")?;
         if timeout(STOP, self.vm.wait()).await.is_err() {
-            self.vm.kill().await.context("killing the Linux builder")?;
+            self.vm.kill().await.context("failed to kill the Linux builder")?;
         }
         Ok(())
     }
@@ -307,7 +307,7 @@ impl LinuxBuilder {
 
 /// Returns [`DIRECTORY`] under the user's home.
 fn directory() -> Result<PathBuf> {
-    let home = std::env::home_dir().context("expected the user's home, found none")?;
+    let home = std::env::home_dir().context("home directory not found")?;
     Ok(home.join(DIRECTORY))
 }
 
@@ -323,7 +323,7 @@ fn write_key(path: &Path, key: &SecretKey) -> Result<String> {
         .truncate(true)
         .mode(0o600)
         .open(path)
-        .with_context(|| format!("writing {}", path.display()))?;
+        .with_context(|| format!("failed to write `{}`", path.display()))?;
     file.write_all(private.as_bytes())?;
     Ok(key.public_key().to_openssh()?)
 }
