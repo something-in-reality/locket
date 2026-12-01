@@ -47,6 +47,8 @@ let
       disk_size = "${toString guest.disk}B";
       memory = "${toString guest.memory}B";
       home = guest.users != [ ];
+      # The guest has /dev/kvm; the hypervisor then shuts it down at a stop and boots it at a start.
+      nested_virtualization = true;
       share = map (share: { inherit (share) path; }) (shares (_: home) [ user ] guest.shares);
     };
 
