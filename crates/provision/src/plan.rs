@@ -419,7 +419,9 @@ impl Plan {
 
     /// Returns the entry of `resource`, when the plan holds one.
     pub(crate) fn entry(&self, resource: &Resource) -> Option<&Entry> {
-        self.entries.iter().find(|entry| entry.resource == *resource)
+        self.entries
+            .iter()
+            .find(|entry| entry.resource == *resource)
     }
 
     /// Returns each resource created that may be a rename of an undeclared one: the first

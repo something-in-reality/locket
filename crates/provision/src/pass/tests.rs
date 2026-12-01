@@ -1022,7 +1022,8 @@ fn only_a_kind_created_on_request_is_undeclared() {
             listed(Kind::Github(github::Kind::Membership {
                 user: "someone".into(),
             })),
-        ]),
+        ]
+        .into()),
     )]);
     let held = Held::from([(Provider::Github, Ok(accounts))]);
     let plan = Plan::new(
@@ -1261,8 +1262,10 @@ async fn a_resource_changed_since_the_plan_is_left_alone() {
     );
     assert_eq!(
         lines,
-        ["resend/mail.012.dev/domain left changed since the plan, now changes status: failed \
-          -> verified; asks Resend to verify it"]
+        [
+            "resend/mail.012.dev/domain left changed since the plan, now changes status: failed \
+          -> verified; asks Resend to verify it"
+        ]
     );
 }
 
@@ -1289,8 +1292,10 @@ async fn a_removal_of_an_absent_object_is_done() {
     passed.expect("the pass");
     assert_eq!(
         lines,
-        ["cloudflare/012.dev/dns_record/TXT/old.012.dev \"stale\" absent already; 404: 81044: \
-          Record does not exist."]
+        [
+            "cloudflare/012.dev/dns_record/TXT/old.012.dev \"stale\" absent already; 404: 81044: \
+          Record does not exist."
+        ]
     );
 }
 
@@ -1333,7 +1338,10 @@ async fn two_objects_of_one_name_block_their_kind_alone() {
         passed.expect_err("blocked").to_string(),
         "stopped: cloudflare/012.dev at cloudflare dns_record, as its plan holds a failure"
     );
-    assert_eq!(lines, ["cloudflare/012.dev/setting/ssl updated value: strict"]);
+    assert_eq!(
+        lines,
+        ["cloudflare/012.dev/setting/ssl updated value: strict"]
+    );
 }
 
 // An object the provider creates under a name its declaration does not find fails its create,
@@ -1358,9 +1366,11 @@ async fn an_object_created_under_another_name_fails() {
     assert!(passed.is_err());
     assert_eq!(
         lines,
-        ["cloudflare/012.dev/dns_record/CNAME/send.012.dev failed cloudflare holds it as \
+        [
+            "cloudflare/012.dev/dns_record/CNAME/send.012.dev failed cloudflare holds it as \
           cloudflare/012.dev/dns_record/CNAME/mail.012.dev, which its declared name does not \
-          find; the next plan would create it again"]
+          find; the next plan would create it again"
+        ]
     );
 }
 

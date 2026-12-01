@@ -773,12 +773,13 @@ impl Client {
 
     /// Returns the deploy keys of the owner's repository `name`.
     async fn keys(&self, name: &str) -> Reply<Vec<Listed>> {
-        let keys = self.again(&Method::GET, || async {
-            let repository = self.crab.repos(self.login.as_str(), name);
-            let first = repository.keys().list().per_page(100u8).send().await?;
-            Ok(self.crab.all_pages(first).await?)
-        })
-        .await?;
+        let keys = self
+            .again(&Method::GET, || async {
+                let repository = self.crab.repos(self.login.as_str(), name);
+                let first = repository.keys().list().per_page(100u8).send().await?;
+                Ok(self.crab.all_pages(first).await?)
+            })
+            .await?;
         Ok(keys.into_iter().map(|key| key_listed(name, key)).collect())
     }
 
@@ -997,10 +998,11 @@ impl Client {
             Kind::Membership { user } => {
                 let body = Json::Object(fields.clone().into_iter().collect());
                 let route = format!("/orgs/{login}/memberships/{user}");
-                let membership: Json = self.again(&Method::PUT, || async {
-                    Ok(self.crab.put(route.as_str(), Some(&body)).await?)
-                })
-                .await?;
+                let membership: Json = self
+                    .again(&Method::PUT, || async {
+                        Ok(self.crab.put(route.as_str(), Some(&body)).await?)
+                    })
+                    .await?;
                 Ok(membership_listed(login, user, &membership["role"]))
             }
             Kind::Repository { name } => {
@@ -1320,7 +1322,13 @@ mod tests {
         let server = MockServer::start().await;
         serve(&server, "PATCH", "repos/o/a", refused(404, "Not Found")).await;
         serve(&server, "PATCH", "repos/o/b", refused(502, "Bad Gateway")).await;
-        serve(&server, "PATCH", "repos/o/c", refused(403, "Must have admin rights")).await;
+        serve(
+            &server,
+            "PATCH",
+            "repos/o/c",
+            refused(403, "Must have admin rights"),
+        )
+        .await;
         let github = client(&account("o", "", &[]), &server);
         let fields = given(json!({ "has_wiki": true }));
         let outcome = |name: &'static str| {
@@ -1338,7 +1346,9 @@ mod tests {
         );
         assert_eq!(
             outcome("c").await,
-            Err(Failure::Refused(String::from("403: Must have admin rights")))
+            Err(Failure::Refused(String::from(
+                "403: Must have admin rights"
+            )))
         );
     }
 

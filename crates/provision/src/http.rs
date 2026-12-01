@@ -241,7 +241,10 @@ impl Failure {
         match self {
             Failure::Refused(text) => Failure::Refused(message(text)),
             Failure::Absent(text) => Failure::Absent(message(text)),
-            Failure::Limited { after, message: text } => Failure::Limited {
+            Failure::Limited {
+                after,
+                message: text,
+            } => Failure::Limited {
                 after,
                 message: message(text),
             },
@@ -305,9 +308,9 @@ fn spelled(path: &Path<'_>) -> String {
             parent if parent.is_empty() => key.clone(),
             parent => format!("{parent}.{key}"),
         },
-        Path::Some { parent } | Path::NewtypeStruct { parent } | Path::NewtypeVariant { parent } => {
-            spelled(parent)
-        }
+        Path::Some { parent }
+        | Path::NewtypeStruct { parent }
+        | Path::NewtypeVariant { parent } => spelled(parent),
     }
 }
 
@@ -515,8 +518,15 @@ mod tests {
     async fn writes_of_one_token_keep_their_gap() {
         let pace = Pace::new(Duration::from_secs(1));
         let start = tokio::time::Instant::now();
-        for method in [Method::GET, Method::GET, Method::PATCH, Method::DELETE, Method::PUT] {
-            let done: Result<(), Answered> = retry(&method, &pace.clone(), || async { Ok(()) }).await;
+        for method in [
+            Method::GET,
+            Method::GET,
+            Method::PATCH,
+            Method::DELETE,
+            Method::PUT,
+        ] {
+            let done: Result<(), Answered> =
+                retry(&method, &pace.clone(), || async { Ok(()) }).await;
             assert!(done.is_ok());
         }
         assert_eq!(start.elapsed(), Duration::from_secs(2));
@@ -536,10 +546,8 @@ mod tests {
         })
         .await;
         assert_eq!(read, Ok("found"));
-        let refused: Result<(), _> = found(|| async {
-            Err(Failure::Refused(String::from("403: Forbidden")))
-        })
-        .await;
+        let refused: Result<(), _> =
+            found(|| async { Err(Failure::Refused(String::from("403: Forbidden"))) }).await;
         assert!(matches!(refused, Err(Failure::Refused(_))));
     }
 

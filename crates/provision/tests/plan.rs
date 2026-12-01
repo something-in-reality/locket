@@ -73,7 +73,10 @@ fn users(users: &[&str], aliases: &[&str]) -> Held {
         id: (*address).to_owned(),
         fields: BTreeMap::new(),
     });
-    let accounts = BTreeMap::from([(String::from("012.dev"), Ok(users.chain(aliases).collect::<Vec<_>>().into()))]);
+    let accounts = BTreeMap::from([(
+        String::from("012.dev"),
+        Ok(users.chain(aliases).collect::<Vec<_>>().into()),
+    )]);
     Held::from([(Provider::GoogleWorkspace, Ok(accounts))])
 }
 
@@ -346,10 +349,7 @@ fn an_unread_provider_or_account_is_named_once_and_plans_nothing() {
             (String::from("github/012-dev"), refused),
         ]
     );
-    assert_eq!(
-        lines(&plan),
-        ["github/someone/repository/notes new "]
-    );
+    assert_eq!(lines(&plan), ["github/someone/repository/notes new "]);
 }
 
 // Creations and changes run in the kinds' order, and removals after them in reverse.
@@ -504,8 +504,20 @@ fn a_kinds_defaults_are_compared_as_declared() {
     .expect("the declaration");
     let held = zone(
         vec![
-            record("1", "A", "012.dev", "192.0.2.1", json!({ "ttl": 1, "proxied": true })),
-            record("2", "A", "www.012.dev", "192.0.2.1", json!({ "ttl": 1, "proxied": false })),
+            record(
+                "1",
+                "A",
+                "012.dev",
+                "192.0.2.1",
+                json!({ "ttl": 1, "proxied": true }),
+            ),
+            record(
+                "2",
+                "A",
+                "www.012.dev",
+                "192.0.2.1",
+                json!({ "ttl": 1, "proxied": false }),
+            ),
         ],
         &[],
     );
@@ -549,7 +561,13 @@ fn a_possible_rename_and_unread_members_are_noted() {
                 "old.example",
                 json!({ "ttl": 1, "proxied": false, "priority": 5 }),
             ),
-            record("2", "TXT", "012.dev", "old", json!({ "ttl": 1, "proxied": false })),
+            record(
+                "2",
+                "TXT",
+                "012.dev",
+                "old",
+                json!({ "ttl": 1, "proxied": false }),
+            ),
         ],
         &["result[].comment", "result[].tags"],
     );

@@ -261,7 +261,10 @@ mod tests {
             ),
             (
                 Provider::Github,
-                Ok(BTreeMap::from([(String::from("012-dev"), Ok(owner.into()))])),
+                Ok(BTreeMap::from([(
+                    String::from("012-dev"),
+                    Ok(owner.into()),
+                )])),
             ),
         ]);
         let services = Services {

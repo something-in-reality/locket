@@ -52,8 +52,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use data_encoding::BASE64URL_NOPAD;
 use google_cloud_auth::credentials::service_account;
 use google_cloud_auth::signer::Signer;
-use reqwest::{Method, StatusCode};
 use reqwest::header::{AUTHORIZATION, HeaderValue};
+use reqwest::{Method, StatusCode};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value as Json, json};
@@ -934,7 +934,9 @@ impl http::Api for Client {
                         errors.iter().any(|error| {
                             matches!(
                                 error["reason"].as_str(),
-                                Some("rateLimitExceeded" | "userRateLimitExceeded" | "quotaExceeded")
+                                Some(
+                                    "rateLimitExceeded" | "userRateLimitExceeded" | "quotaExceeded"
+                                )
                             )
                         })
                     })
@@ -988,7 +990,8 @@ impl Provider for Client {
             if sends {
                 held.extend([self.send_as(&name).await?]);
             }
-            held.listed.push(listed(kind, user.id.clone(), user.fields()));
+            held.listed
+                .push(listed(kind, user.id.clone(), user.fields()));
         }
         let url = format!("{}groups", self.route.directory);
         let query = [("domain", domain), ("maxResults", GROUPS_PAGE)];

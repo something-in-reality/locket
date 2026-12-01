@@ -321,7 +321,11 @@ impl Accounts {
         held: &Listed,
         report: &mut impl FnMut(&Resource, &'static str, String),
     ) -> Call<()> {
-        match self.client(resource)?.delete(&resource.kind, &held.id).await {
+        match self
+            .client(resource)?
+            .delete(&resource.kind, &held.id)
+            .await
+        {
             Ok(()) => report(resource, "deleted", held.id.clone()),
             Err(Failure::Absent(message)) => absent(resource, message, report),
             Err(failure) => return Err(failure),
