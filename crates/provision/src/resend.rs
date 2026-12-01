@@ -18,7 +18,9 @@
 //! The reads go through the SDK's `send_raw` as JSON, holding a domain's status and region as
 //! Resend states them: the SDK's `Domain` has a closed `DomainStatus`, which lacks Resend's
 //! `temporary_failure`, so its typed read fails while a domain of the team is in that status.
-//! Every call is repeated after a rate limit as the SDK's retry advises.
+//! A create and a verification, which are POSTs, are repeated after a rate limit by the engine's
+//! retry, at the wait Resend states; a read and a delete are repeated after a rate limit as the
+//! SDK's retry advises.
 //!
 //! ```toml
 //! # services/resend/012.dev/default.toml
@@ -37,7 +39,7 @@ use secrecy::{ExposeSecret as _, SecretString};
 use serde::{Deserialize, Serialize};
 use serde_json::Value as Json;
 
-use crate::http::{self, Call, Failure, Unseen};
+use crate::http::{self, Call, Failure, Pace, Unseen};
 use crate::kind::{self, Effects, Info, Step};
 use crate::plan::{Fields, Listed, Listing};
 use crate::provider::Provider;
@@ -253,6 +255,7 @@ fn declined(status: u16, message: &str) -> Failure {
 
 /// Returns the failure an SDK error stands for.
 fn failure(error: Error) -> Failure {
+    use http::Attempt as _;
     match error {
         Error::Http(error) => Failure::sent(error),
         Error::Resend { status, error } => declined(status, &error.message),
@@ -260,17 +263,47 @@ fn failure(error: Error) -> Failure {
             status: Some(status),
             ..
         } => declined(status, "no message"),
-        Error::RateLimit {
-            ratelimit_reset, ..
-        } => Failure::Limited {
-            after: ratelimit_reset.map(Duration::from_secs),
+        limit @ Error::RateLimit { .. } => Failure::Limited {
+            after: limit.after(),
             message: String::from("429: the rate limit holds"),
         },
         other => Failure::Unknown(other.to_string()),
     }
 }
 
-/// Runs the SDK call `call`, repeated while Resend rate-limits it, as the SDK's retry advises.
+impl http::Attempt for Error {
+    /// Returns the status Resend answered.
+    fn status(&self) -> Option<u16> {
+        Error::status(self)
+    }
+
+    /// Returns whether Resend answered that the key is rate limited; a 429 that names a quota is
+    /// an [`Error::Resend`], which no wait ends.
+    fn is_limited(&self) -> bool {
+        matches!(self, Error::RateLimit { .. })
+    }
+
+    /// Returns the wait Resend's `ratelimit-reset` states.
+    fn after(&self) -> Option<Duration> {
+        match self {
+            Error::RateLimit {
+                ratelimit_reset, ..
+            } => ratelimit_reset.map(Duration::from_secs),
+            _ => None,
+        }
+    }
+}
+
+/// Runs the SDK call `call`, a POST, repeated while Resend rate-limits it, as [`http::retry`]
+/// repeats a POST: after the wait Resend states, within the engine's limit.
+async fn posted<T, F: Future<Output = resend_rs::Result<T>>>(call: impl Fn() -> F) -> Call<T> {
+    http::retry(&Method::POST, &Pace::default(), call)
+        .await
+        .map_err(failure)
+}
+
+/// Runs the SDK call `call`, a read or a delete, repeated while Resend rate-limits it, as the
+/// SDK's retry advises.
 async fn retried<T, A>(call: impl Fn() -> A + Send) -> Call<T>
 where
     T: Send,
@@ -387,7 +420,7 @@ impl Provider for Client {
         let name = &self.domain;
         let region: Wire = serde_json::from_value(fields.get(REGION).cloned().unwrap_or_default())
             .map_err(|_| Failure::Refused(format!("{name}: the region is not Resend's")))?;
-        let created = retried(|| {
+        let created = posted(|| {
             self.sdk
                 .domains
                 .create(CreateDomainOptions::new(name).with_region(region.clone()))
@@ -395,7 +428,7 @@ impl Provider for Client {
         .await?;
         let id: &str = created.id.as_ref();
         let _verification =
-            retried(|| self.sdk.domains.verify(id, VerifyDomainOptions::new())).await;
+            posted(|| self.sdk.domains.verify(id, VerifyDomainOptions::new())).await;
         let region = serde_json::to_value(&created.region).unwrap_or_default();
         let status = serde_json::to_value(created.status).unwrap_or_default();
         Ok(Listed {
@@ -416,7 +449,7 @@ impl Provider for Client {
                 "Resend changes no field of a domain but its verification",
             )));
         }
-        retried(|| {
+        posted(|| {
             self.sdk
                 .domains
                 .verify(&held.id, VerifyDomainOptions::new())
@@ -887,6 +920,30 @@ mod tests {
                 .update(&Kind::Domain, &at("d-1"), &fields)
                 .await,
             Ok(at("d-1"))
+        );
+    }
+
+    // A 429 that names a quota is no rate limit a wait ends: it is asked once, and read as
+    // limited.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_quota_is_asked_once_and_limited() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/domains"))
+            .respond_with(ResponseTemplate::new(429).set_body_json(json!({
+                "statusCode": 429, "name": "monthly_quota_exceeded",
+                "message": "You have reached your monthly quota.",
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let fields = Fields::from([(String::from("region"), json!("us-east-1"))]);
+        assert_eq!(
+            client(&server).create(&Kind::Domain, &fields).await,
+            Err(Failure::Limited {
+                after: None,
+                message: String::from("429: You have reached your monthly quota."),
+            })
         );
     }
 
