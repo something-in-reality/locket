@@ -16,8 +16,8 @@ import threading
 from collections.abc import Callable
 
 # The factor by which every bound below grows when the guests run under QEMU's software
-# emulation, as the driver's machines do without /dev/kvm.
-SLOWDOWN = 1 if os.access("/dev/kvm", os.R_OK | os.W_OK) else 8
+# emulation, as the driver's machines do without /dev/kvm and as `EMULATED` has them do.
+SLOWDOWN = 8 if EMULATED or not os.access("/dev/kvm", os.R_OK | os.W_OK) else 1
 
 # How long a guest takes to boot and serve.
 BOOT = SLOWDOWN * dt.timedelta(minutes=5)

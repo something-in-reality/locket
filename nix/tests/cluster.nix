@@ -22,11 +22,16 @@
 # - n0's relays and lookup, which a cluster that declares no relay uses, and the public cache.
 # - `belmont build` building an image, and a belmont fetched by its revision: the test's cluster
 #   names belmont's source by its store path.
+#
+# `emulated` runs every guest under QEMU's software emulation whatever the machine offers: nested
+# KVM in a virtual machine can boot a guest slower than emulation does, and the driver gives a
+# guest five minutes.
 {
   self,
   inputs,
   pkgs,
   belmont,
+  emulated ? false,
 }:
 let
   inherit (pkgs) lib;
@@ -117,9 +122,15 @@ in
 pkgs.testers.runNixOSTest {
   name = "cluster";
 
+  # Emulated, the whole test outlasts the driver's hour.
+  globalTimeout = if emulated then 8 * 3600 else 3600;
+
   # Without KVM, QEMU emulates aarch64's pointer authentication in software, which slows the
-  # guests past the driver's five minutes to boot; the guests run with it off.
-  defaults.virtualisation.qemu.options = lib.optional pkgs.stdenv.hostPlatform.isAarch64 "-cpu max,pauth=off";
+  # guests past the driver's five minutes to boot; the guests run with it off. `-machine`'s
+  # properties merge, so the last `accel` is the one QEMU takes.
+  defaults.virtualisation.qemu.options =
+    lib.optional pkgs.stdenv.hostPlatform.isAarch64 "-cpu max,pauth=off"
+    ++ lib.optional emulated "-machine accel=tcg";
 
   nodes = {
     a = host 4096 4;
@@ -210,6 +221,7 @@ pkgs.testers.runNixOSTest {
       COMMITTED = "${directory + "/infrastructure"}"
       SEED = "${seed}"
       QEMU_IMG = "${lib.getExe' nodes.a.virtualisation.qemu.package "qemu-img"}"
+      EMULATED = ${if emulated then "True" else "False"}
     ''
     + builtins.readFile ./cluster.py;
 }

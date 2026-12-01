@@ -78,12 +78,26 @@
 
       # The package's NixOS tests, in `passthru.tests` as nixpkgs holds a package's: outside the
       # checks, each built by name.
-      tests = lib.optionalAttrs (hostPlatform.isLinux) {
-        cluster = import ./tests/cluster.nix {
-          inherit self inputs pkgs;
-          belmont = binary "belmont" { } { };
-        };
-      };
+      tests = lib.optionalAttrs (hostPlatform.isLinux) (
+        let
+          cluster =
+            emulated:
+            import ./tests/cluster.nix {
+              inherit
+                self
+                inputs
+                pkgs
+                emulated
+                ;
+              belmont = binary "belmont" { } { };
+            };
+        in
+        {
+          cluster = cluster false;
+          # The same test with every guest emulated, for a machine whose KVM is slower than that.
+          cluster-emulated = cluster true;
+        }
+      );
     in
     {
       _module.args.workspace = {
