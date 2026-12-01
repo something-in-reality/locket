@@ -26,7 +26,8 @@ imports `hosts/default`, `hosts/<class>/`, `hosts/<class>/<name>/`, and the modu
 lists; each `.nix` file is `{ inputs?; nixos?; darwin?; }`, and a `home/` directory holds files
 placed in each user's home, a `.secret` file sealed. `cluster.lock` pins the cluster's id, the
 log's host, the relay and each host's state version. `declaration` is the one reader; `build`
-writes the cluster's flake and evaluates each host through `lib.compose`. Each system installs
+writes the cluster's flake and evaluates each host through its outputs, each `lib.compose` of the
+host's configuration, which nix's evaluation cache answers once evaluated. Each system installs
 the cluster's membership at `/etc/belmont/cluster.toml`, which `exec`, `status` and `read` use
 outside the directory.
 

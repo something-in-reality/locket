@@ -2,7 +2,7 @@
 //! `nixpkgs`, `nix-darwin` and `belmont` by their keys, and a `.nix` file states its own beside its
 //! modules, `inputs.<name> = "<flake reference>";`, which its modules read as `inputs.<name>`.
 //! One name holds one reference across the declaration. [`lock`] writes `flake.nix` beside
-//! `cluster.toml`, holding the inputs alone, and nix locks it into `flake.lock`, which tells the
+//! `cluster.toml`, holding the inputs and the outputs that compose each host ([`OUTPUTS`]), and nix locks it into `flake.lock`, which tells the
 //! inputs each input declares and so which of them follow the cluster's.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -24,6 +24,32 @@ pub const FLAKE_LOCK: &str = "flake.lock";
 
 /// The line `flake.nix` opens with.
 const HEADER: &str = "# Written by `belmont` from cluster.toml and the inputs its modules state.\n";
+
+/// The entries of a directory in the store, by name.
+pub(crate) type Directory = BTreeMap<OsString, FileSystemObject>;
+
+/// The `outputs` of the cluster's flake: the system of each file of `hosts/` and of `bases/`,
+/// which the flake's tree in the store holds beside `infrastructure`, the reference to the
+/// infrastructure tree. Each file is a configuration as TOML; belmont's `lib.compose` composes
+/// it over the infrastructure tree and the flake's inputs. Evaluating an attribute of a tree
+/// pinned by its NAR hash is answered by nix's evaluation cache once nix has evaluated it.
+const OUTPUTS: &str = r#"  outputs =
+    inputs:
+    let
+      cluster = builtins.removeAttrs inputs [ "self" ];
+      infrastructure = builtins.fetchTree (builtins.readFile ./infrastructure);
+      systems =
+        directory:
+        builtins.mapAttrs (
+          name: _:
+          inputs.belmont.lib.compose (builtins.fromTOML (builtins.readFile (directory + "/${name}"))) infrastructure cluster
+        ) (builtins.readDir directory);
+    in
+    {
+      hosts = systems ./hosts;
+      bases = systems ./bases;
+    };
+"#;
 
 /// The expression whose attribute `inputs` reads each module's inputs: `inputs` of each module of
 /// `modules`, a TOML list below the infrastructure directory `infrastructure`, by the module's
@@ -230,7 +256,7 @@ impl fmt::Display for Inputs {
             writeln!(f, "    }};")?;
         }
         writeln!(f, "  }};")?;
-        writeln!(f, "  outputs = _: {{ }};")?;
+        f.write_str(OUTPUTS)?;
         writeln!(f, "}}")
     }
 }
@@ -276,7 +302,7 @@ struct Modules<'a> {
 /// Derives the flake of the cluster `declaration` declares with `belmont` as its belmont, writes it
 /// beside `cluster.toml` in the infrastructure directory `infrastructure` when it changed, and has
 /// nix lock it into `flake.lock`, locking again `belmont` and the inputs `update` names; returns
-/// the directory of both files, which the store holds as the cluster's flake.
+/// both files by name, the cluster's flake.
 ///
 /// The inputs are `[cluster]`'s and those the modules the hosts import state, which one
 /// evaluation of nix over the infrastructure directory on disk reads. An input no module states any
@@ -297,7 +323,7 @@ async fn lock(
     infrastructure: &Path,
     belmont: &FlakeRef,
     update: &Update,
-) -> Result<FileSystemObject> {
+) -> Result<Directory> {
     let infrastructure = fs_err::canonicalize(infrastructure)?;
     let dir = infrastructure
         .join(CLUSTERS)
@@ -382,13 +408,13 @@ async fn lock(
         executable: false,
         contents,
     };
-    Ok(FileSystemObject::Directory(BTreeMap::from([
+    Ok(BTreeMap::from([
         (OsString::from(FLAKE), regular(text.into_bytes())),
         (
             OsString::from(FLAKE_LOCK),
             regular(fs_err::read(dir.join(FLAKE_LOCK))?),
         ),
-    ])))
+    ]))
 }
 
 /// Locks the cluster's flake as [`lock`] does, locking again the inputs `update` names, and
@@ -440,7 +466,7 @@ pub(crate) async fn locked(
     declaration: &Declaration,
     infrastructure: &Path,
     belmont: &FlakeRef,
-) -> Result<FileSystemObject> {
+) -> Result<Directory> {
     lock(declaration, infrastructure, belmont, &Update::default()).await
 }
 
@@ -482,10 +508,7 @@ mod tests {
             flake.contains("inputs.\"nixpkgs\".follows = \"nixpkgs\";"),
             "{flake}"
         );
-        let FileSystemObject::Directory(entries) = locked else {
-            panic!("a directory");
-        };
-        let names: Vec<_> = entries.keys().collect();
+        let names: Vec<_> = locked.keys().collect();
         assert_eq!(names, [FLAKE_LOCK, FLAKE]);
 
         let manifest = cluster.join(MANIFEST);
@@ -586,9 +609,10 @@ mod tests {
       inputs."belmont".follows = "belmont";
     };
   };
-  outputs = _: { };
-}
 "#
+            .to_owned()
+                + OUTPUTS
+                + "}\n"
         );
     }
 

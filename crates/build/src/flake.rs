@@ -3,24 +3,17 @@
 //! the flake locks.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fmt::Display;
+use std::ffi::OsString;
 use std::path::Path;
 
 use declaration::{CLUSTERS, Class, Declaration, Host, StateVersion};
 use identity::Name;
-use nix::{Daemon, Derivation, Expression, FlakeRef, Output, Platform, System, Tree};
+use nix::{Daemon, Derivation, Expression, FileSystemObject, FlakeRef, Output, System, Tree};
 
 use crate::configuration::Configuration;
 use crate::error::{Error, Result};
 use crate::image::Image;
-use crate::inputs;
-
-/// The expression every evaluation runs: the cluster's flake gives its locked inputs, and its
-/// belmont composes the host's configuration over infrastructure's tree with them into a system of
-/// the host's class, NixOS or darwin.
-const COMPOSE: &str = "{ infrastructure, cluster, host }:
-  let flake = builtins.getFlake cluster; in
-  flake.inputs.belmont.lib.compose (builtins.fromTOML host) (builtins.fetchTree infrastructure) flake.inputs";
+use crate::inputs::{self, Directory};
 
 /// The expression whose attribute `nixos` or `darwin` is the newest state version that class's
 /// module system states in the cluster's flake: nixpkgs' release, and nix-darwin's
@@ -35,6 +28,17 @@ const STATE_VERSION: &str = r#"{ cluster }:
     darwin = (import "${inputs.nix-darwin}/eval-config.nix" { inherit lib; modules = [ ]; }).config.system.maxStateVersion;
   }"#;
 
+/// The output of the cluster's flake that holds each host's system, and the directory of the tree
+/// it reads the host's configuration from.
+const HOSTS: &str = "hosts";
+
+/// The output of the cluster's flake that holds the base system of each host's platform, and the
+/// directory of the tree it reads the configuration from.
+const BASES: &str = "bases";
+
+/// The file of the cluster's tree that holds the reference to the infrastructure tree.
+const INFRASTRUCTURE: &str = "infrastructure";
+
 /// The attribute of a composed system its toplevel is.
 const TOPLEVEL: &str = "config.system.build.toplevel";
 
@@ -43,14 +47,16 @@ const IMAGE: &str = "config.system.build.image";
 
 /// A cluster's flake ready to evaluate: the [`Declaration`] it borrows, the infrastructure
 /// directory it was read from as a tree in the store, the cluster's `flake.nix` and `flake.lock` as
-/// a tree of their own, each pinned by its NAR hash, and each host's state version as
+/// a tree of their own, and that tree with each host's configuration and the reference to the
+/// infrastructure tree, each pinned by its NAR hash, and each host's state version as
 /// `cluster.lock` records it.
 ///
-/// Every output evaluates one constant expression: the cluster's belmont's `lib.compose` over a
-/// host's configuration, infrastructure's tree and the cluster's locked inputs. Evaluation is pure
-/// and refuses import-from-derivation, so each output's store path is a function of the host's
-/// configuration, the tree and `flake.lock`, and a change outside a host's imports leaves the
-/// host's store paths as they were.
+/// Every output is the cluster's belmont's `lib.compose` over a host's configuration,
+/// infrastructure's tree and the cluster's locked inputs, which the flake's outputs state.
+/// Evaluation is pure and refuses import-from-derivation, so each output's
+/// store path is a function of the host's configuration, the tree and `flake.lock`, and a change
+/// outside a host's imports leaves the host's store paths as they were. The flake is pinned by its
+/// NAR hash, so nix answers a system it has evaluated from its evaluation cache.
 ///
 /// # Examples
 ///
@@ -76,8 +82,8 @@ const IMAGE: &str = "config.system.build.image";
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Flake<'a> {
     declaration: &'a Declaration,
-    infrastructure: Tree,
     flake: Tree,
+    systems: Tree,
     state_versions: BTreeMap<Name, StateVersion>,
 }
 
@@ -101,17 +107,16 @@ impl<'a> Flake<'a> {
         infrastructure: &Path,
         belmont: &FlakeRef,
     ) -> Result<Self> {
-        let flake = Tree::add(
-            daemon,
-            &inputs::locked(declaration, infrastructure, belmont).await?,
-        )
-        .await?;
+        let locked = inputs::locked(declaration, infrastructure, belmont).await?;
+        let flake = Tree::add(daemon, &FileSystemObject::Directory(locked.clone())).await?;
         let state_versions =
             state_versions(declaration, infrastructure, &FlakeRef::from(&flake)).await?;
+        let infrastructure = Tree::add(daemon, declaration.directory()).await?;
+        let systems = systems(locked, &infrastructure, declaration, &state_versions);
         Ok(Flake {
             declaration,
-            infrastructure: Tree::add(daemon, declaration.directory()).await?,
             flake,
+            systems: Tree::add(daemon, &systems).await?,
             state_versions,
         })
     }
@@ -129,7 +134,7 @@ impl<'a> Flake<'a> {
     ///
     /// [`Error::Nix`](crate::Error::Nix) when the evaluation fails.
     pub async fn system(&self, host: &Host) -> Result<Derivation<System>> {
-        self.compose(&self.configuration(host), TOPLEVEL).await
+        self.compose(HOSTS, host, TOPLEVEL).await
     }
 
     /// Evaluates `host`'s own image: its system's disk, which boots straight into it.
@@ -138,23 +143,18 @@ impl<'a> Flake<'a> {
     ///
     /// [`Error::Nix`](crate::Error::Nix) when the evaluation fails.
     pub(crate) async fn image(&self, host: &Host) -> Result<Derivation<Image>> {
-        self.compose(&self.configuration(host), IMAGE).await
+        self.compose(HOSTS, host, IMAGE).await
     }
 
-    /// Evaluates the base image of `platform` for a host of state version `state_version`: the
-    /// disk of the system that composes no host, which the host boots with its credential before
-    /// it converges, and so the system its state is first installed with.
+    /// Evaluates the base image of the system that composes no host, on `host`'s platform and of
+    /// its state version: the disk `host` boots with its credential before it converges, and so
+    /// the system its state is first installed with.
     ///
     /// # Errors
     ///
     /// [`Error::Nix`](crate::Error::Nix) when the evaluation fails.
-    pub(crate) async fn base_image(
-        &self,
-        platform: Platform,
-        state_version: &StateVersion,
-    ) -> Result<Derivation<Image>> {
-        let configuration = Configuration::base(platform, state_version.clone());
-        self.compose(&configuration, IMAGE).await
+    pub(crate) async fn base_image(&self, host: &Host) -> Result<Derivation<Image>> {
+        self.compose(BASES, host, IMAGE).await
     }
 
     /// Evaluates the image a new machine for `host` boots: its own image when
@@ -168,8 +168,7 @@ impl<'a> Flake<'a> {
         if crate::boots_own_image(self.declaration, host) {
             self.image(host).await
         } else {
-            self.base_image(host.platform(), self.state_version(host))
-                .await
+            self.base_image(host).await
         }
     }
 
@@ -198,11 +197,6 @@ impl<'a> Flake<'a> {
         &self.state_versions[host.name()]
     }
 
-    /// Returns `host`'s configuration, with its state version.
-    fn configuration(&self, host: &Host) -> Configuration {
-        Configuration::host(self.declaration, host, self.state_version(host).clone())
-    }
-
     /// Returns the reference to the cluster's flake in the store, whose inputs are the ones every
     /// evaluation reads.
     #[must_use]
@@ -210,18 +204,52 @@ impl<'a> Flake<'a> {
         FlakeRef::from(&self.flake)
     }
 
-    /// Evaluates `attribute` of the system `configuration` composes.
+    /// Evaluates `attribute` of the system the flake's output `output` holds for `host`.
     async fn compose<T: Output>(
         &self,
-        configuration: &impl Display,
+        output: &str,
+        host: &Host,
         attribute: &str,
     ) -> Result<Derivation<T>> {
-        let expression = Expression::new(COMPOSE)
-            .argstr("infrastructure", FlakeRef::from(&self.infrastructure))
-            .argstr("cluster", self.reference())
-            .arg_from_stdin("host", configuration.to_string());
-        Ok(expression.evaluate(attribute).await?)
+        let name = host.name();
+        let path = format!("{output}.\"{name}\".{attribute}");
+        Ok(FlakeRef::from(&self.systems).evaluate(&path).await?)
     }
+}
+
+/// Returns the cluster's flake `locked` with what its outputs read, as a tree to add to the store:
+/// the reference to the infrastructure tree `infrastructure` as `infrastructure`, and for each
+/// host of `declaration`, the host's configuration, with its state version from
+/// `state_versions`, as `hosts/<name>`, and the configuration of the base system on the host's
+/// platform as `bases/<name>`.
+fn systems(
+    locked: Directory,
+    infrastructure: &Tree,
+    declaration: &Declaration,
+    state_versions: &BTreeMap<Name, StateVersion>,
+) -> FileSystemObject {
+    let file = |text: String| FileSystemObject::Regular {
+        executable: false,
+        contents: text.into_bytes(),
+    };
+    let mut hosts = BTreeMap::new();
+    let mut bases = BTreeMap::new();
+    for host in declaration.hosts() {
+        let name = OsString::from(host.name().as_str());
+        let state_version = &state_versions[host.name()];
+        let configuration = Configuration::host(declaration, host, state_version.clone());
+        hosts.insert(name.clone(), file(configuration.to_string()));
+        let base = Configuration::base(host.platform(), state_version.clone());
+        bases.insert(name, file(base.to_string()));
+    }
+    let mut entries = locked;
+    entries.insert(
+        OsString::from(INFRASTRUCTURE),
+        file(FlakeRef::from(infrastructure).to_string()),
+    );
+    entries.insert(OsString::from(HOSTS), FileSystemObject::Directory(hosts));
+    entries.insert(OsString::from(BASES), FileSystemObject::Directory(bases));
+    FileSystemObject::Directory(entries)
 }
 
 /// Returns each host of `declaration`, read from the infrastructure directory `infrastructure`, by

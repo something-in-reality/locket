@@ -9,9 +9,10 @@
 //! [`nix::Tree`]. [`update`] locks again the inputs an [`Update`] names and returns each input that
 //! [`Moved`].
 //!
-//! nix reads the infrastructure tree, the cluster's flake, and the host's configuration, which Rust
-//! resolves and passes as TOML on standard input. One constant expression applies the flake's
-//! belmont's `lib.compose` to the configuration, the tree and the flake's locked inputs, and a
+//! nix reads the infrastructure tree, the cluster's flake, and each host's configuration, which Rust
+//! resolves and writes as TOML beside the flake in a tree of the store. The flake's outputs apply
+//! its belmont's `lib.compose` to each configuration, the infrastructure tree and the flake's
+//! locked inputs, nix answers an evaluation it has made before from its evaluation cache, and a
 //! NixOS host's module writes the configuration's `process` table into the closure for the host's
 //! process. [`Flake::system`] evaluates a host's system, whose toplevel's store path identifies it
 //! before it is built; [`Flake::image`] evaluates a NixOS host's disk image, [`Flake::base_image`]
