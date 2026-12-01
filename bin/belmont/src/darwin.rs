@@ -7,12 +7,15 @@
 //! as the user belmont runs as, who owns each of them, and removes each destination it wrote
 //! before that the declaration no longer names, as the user's manifest of written secrets lists
 //! them; then, when the system differs from the one the Mac runs, it builds the system with the
-//! local nix daemon and runs, through `sudo`, what `darwin-rebuild switch` runs: `nix-env --set`
-//! on the system profile, the command [`Profile::set_command`] returns, then the system's
-//! `activate`.
+//! local nix daemon and runs, through `sudo`, what `darwin-rebuild switch` runs
+//! ([`System::switch_commands`]): the system's `nix-env --set` on the system profile, then the
+//! system's `activate`.
+//!
+//! `serve` is the Mac's process, `belmont daemon <host>`, which the host's system runs under
+//! launchd as its primary user: exec alone, as a NixOS host's process serves it, logging in that
+//! user. The host's seed derives from the root seed, as [`Mac::find`] derives it.
 
 use std::collections::BTreeSet;
-use std::ffi::OsStr;
 use std::fs::DirBuilder;
 use std::io::{self, Write as _};
 use std::os::unix::fs::DirBuilderExt as _;
@@ -22,7 +25,7 @@ use std::process::Stdio;
 use anyhow::{Context as _, Result, bail};
 use declaration::{Class, Declaration};
 use identity::{Host, Name, Root, Seed};
-use nix::{Daemon, Derivation, Profile, System};
+use nix::{Daemon, Derivation, System};
 use protocol::Change;
 use protocol::process::{Content, File};
 use tokio::process::Command;
@@ -109,8 +112,7 @@ impl<'a> Mac<'a> {
         derivation: &Derivation<System>,
         daemon: &mut Daemon,
     ) -> Result<System> {
-        let user = uzers::get_user_by_uid(uzers::get_current_uid())
-            .context("expected this process's user, found none")?;
+        let user = user()?;
         let manifest = user
             .home_dir()
             .join(STATE)
@@ -129,6 +131,66 @@ impl<'a> Mac<'a> {
         activate(&system).await?;
         Ok(system)
     }
+}
+
+/// Serves exec as the darwin host `host` of the cluster this machine belongs to, until launchd
+/// stops the process. Finds the cluster as each reaching verb does
+/// ([`Settings::source`](crate::settings::Settings::source)), holds
+/// its identity to the root seed, and binds the host's endpoint, under the key the host's seed
+/// derives, on the relay the identity pins. The endpoint admits the processes the cluster's key
+/// signs, and serves admission and exec, whose sshd, run as this process's user, logs in that
+/// user alone; its files are below `ssh` in the cluster's directory of belmont's state.
+///
+/// # Errors
+///
+/// The root seed or the cluster failing to read, the root seed being other than the cluster's,
+/// the endpoint failing to bind, and exec's files failing to write.
+#[cfg(target_os = "macos")]
+pub(crate) async fn serve(settings: &crate::settings::Settings, host: &Name) -> Result<()> {
+    use iroh::Endpoint;
+    use iroh::protocol::Router;
+    use protocol::Relay;
+    use protocol::admission::{self, Admission};
+    use tokio::signal::unix::{SignalKind, signal};
+
+    let root = settings.root()?;
+    let membership = settings.source()?.membership()?;
+    let cluster = root.child(membership.name());
+    membership.cluster().verify(&cluster)?;
+    let seed = cluster.child(host);
+    let user = user()?;
+    let name: identity::UserName = user
+        .name()
+        .to_str()
+        .context("expected a UTF-8 user name")?
+        .parse()?;
+    let state = user
+        .home_dir()
+        .join(STATE)
+        .join(membership.name().as_str());
+    let ssh = exec::Server::new(state.join("ssh"), &exec::Keys::from(&seed), &[name])
+        .context("writing the files exec's sshd reads")?;
+    let admission = Admission::new(cluster.id());
+    let endpoint = Endpoint::builder(Relay::from(membership.cluster().relay().cloned()))
+        .secret_key(seed.endpoint_key())
+        .hooks(admission.clone())
+        .bind()
+        .await
+        .context("binding the host's endpoint")?;
+    let router = Router::builder(endpoint.clone())
+        .accept(admission::ALPN, admission)
+        .accept(exec::ALPN, ssh)
+        .spawn();
+    tracing::info!(id = %endpoint.id(), %host, "serving exec");
+    let mut terminate = signal(SignalKind::terminate()).context("handling SIGTERM")?;
+    terminate.recv().await;
+    router.shutdown().await.context("stopping the router")
+}
+
+/// Returns this process's user.
+fn user() -> Result<uzers::User> {
+    uzers::get_user_by_uid(uzers::get_current_uid())
+        .context("expected this process's user, found none")
 }
 
 /// Returns how `system` differs from the system this Mac runs: new before nix-darwin's first
@@ -259,29 +321,31 @@ fn write(path: &Path, contents: &[u8]) -> Result<()> {
     Ok(())
 }
 
-/// Runs, as root through `sudo`, what `darwin-rebuild switch` runs: sets the system profile to
-/// `system`, then runs the system's `activate`. sudo asks for the user's password at the terminal.
+/// Runs, as root through `sudo`, what `darwin-rebuild switch` runs ([`System::switch_commands`]):
+/// sets the system profile to `system`, then runs the system's `activate`. The sudoers rule the
+/// system installs lets the primary user run both without a password; before the system's first
+/// activation, sudo asks for the user's password at the terminal.
 async fn activate(system: &System) -> Result<()> {
-    let set = Profile::new(Profile::SYSTEM).set_command(system.store_path());
-    sudo(set.get_program(), set.get_args())
+    let [set, activate] = system.switch_commands();
+    sudo(&set)
         .await
         .with_context(|| format!("setting the system profile to {system}"))?;
-    let activate = PathBuf::from(system.store_path()).join("activate");
-    sudo(activate.as_os_str(), [])
+    sudo(&activate)
         .await
         .with_context(|| format!("activating {system}"))
 }
 
-/// Runs `program` with `args` as root through `sudo -H`, its standard streams this process's.
-async fn sudo<'a>(program: &OsStr, args: impl IntoIterator<Item = &'a OsStr>) -> Result<()> {
+/// Runs `command`'s program with its arguments as root through `sudo -H`, its standard streams
+/// this process's.
+async fn sudo(command: &std::process::Command) -> Result<()> {
     #[expect(
         clippy::disallowed_methods,
         reason = "spawns `sudo`, which the darwin module owns"
     )]
     let mut sudo = Command::new("sudo");
     sudo.arg("-H")
-        .arg(program)
-        .args(args)
+        .arg(command.get_program())
+        .args(command.get_args())
         .stdin(Stdio::inherit())
         .kill_on_drop(true);
     let status = sudo.status().await.context("running sudo")?;

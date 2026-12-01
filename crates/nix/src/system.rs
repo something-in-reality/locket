@@ -2,12 +2,14 @@
 
 use std::fmt;
 use std::path::Path;
+use std::process::Command;
 
 use serde::{Deserialize, Serialize};
 
 use crate::derivation::{Derivation, Output};
 use crate::error::{Error, Result};
-use crate::store_path::StorePath;
+use crate::profile::Profile;
+use crate::store_path::{STORE_DIR, StorePath};
 
 /// A host's system, of either class: the store path of its toplevel,
 /// `config.system.build.toplevel`, which a switch activates on NixOS and on darwin alike.
@@ -48,6 +50,49 @@ impl System {
     pub fn store_path(&self) -> &StorePath {
         &self.0
     }
+
+    /// Returns what a Mac runs as root to switch to this nix-darwin system, as `darwin-rebuild
+    /// switch` runs it: the system's own `nix-env` setting the system profile to the system, then
+    /// the system's `activate`.
+    #[must_use]
+    pub fn switch_commands(&self) -> [Command; 2] {
+        switch_commands(&self.0.to_string())
+    }
+
+    /// Returns [`System::switch_commands`] of every system as sudoers' command specifications:
+    /// each toplevel the pattern `/nix/store/*`, and a command of no arguments `""`, which
+    /// sudoers reads as those arguments alone.
+    #[must_use]
+    pub fn sudoers_commands() -> Vec<String> {
+        switch_commands(&format!("{STORE_DIR}/*"))
+            .iter()
+            .map(|command| {
+                let words: Vec<_> = std::iter::once(command.get_program())
+                    .chain(command.get_args())
+                    .map(|word| word.to_string_lossy().into_owned())
+                    .collect();
+                match command.get_args().len() {
+                    0 => format!("{} \"\"", words.join(" ")),
+                    _ => words.join(" "),
+                }
+            })
+            .collect()
+    }
+}
+
+/// Returns the commands that switch a Mac to the toplevel `toplevel`: its `sw/bin/nix-env` setting
+/// [`Profile::SYSTEM`] to it, then its `activate`.
+fn switch_commands(toplevel: &str) -> [Command; 2] {
+    let set = Profile::new(Profile::SYSTEM).set_command_of(
+        Path::new(toplevel).join("sw/bin/nix-env"),
+        toplevel,
+    );
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "builds the command of nix-darwin's `activate`, which this crate owns"
+    )]
+    let activate = Command::new(Path::new(toplevel).join("activate"));
+    [set, activate]
 }
 
 impl From<&Derivation<System>> for System {
@@ -76,6 +121,37 @@ impl fmt::Display for System {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // The sudoers commands are the switch's commands with the toplevel's store path as the
+    // pattern `/nix/store/*`: sudoers permits exactly what a switch runs.
+    #[test]
+    fn sudoers_commands_are_the_switchs() {
+        let toplevel = "/nix/store/00000000000000000000000000000000-darwin-system-26.11";
+        let system = System(toplevel.parse().expect("a store path"));
+        let ran: Vec<String> = system
+            .switch_commands()
+            .iter()
+            .map(|command| {
+                std::iter::once(command.get_program())
+                    .chain(command.get_args())
+                    .map(|word| word.to_string_lossy().replace(toplevel, "/nix/store/*"))
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            })
+            .collect();
+        assert_eq!(
+            ran,
+            [
+                "/nix/store/*/sw/bin/nix-env --profile /nix/var/nix/profiles/system --set \
+                 /nix/store/*",
+                "/nix/store/*/activate",
+            ]
+        );
+        assert_eq!(
+            System::sudoers_commands(),
+            [ran[0].clone(), format!("{} \"\"", ran[1])]
+        );
+    }
 
     #[test]
     fn link_names_the_system_it_resolves_to() {
