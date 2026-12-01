@@ -49,6 +49,7 @@ use anstream::{eprintln, print, println};
 use anyhow::{Context as _, Result, anyhow, bail};
 use declaration::CLUSTERS;
 use futures_util::future::{join_all, select_ok, try_join_all};
+use futures_util::{StreamExt as _, TryStreamExt as _, stream};
 use identity::{EndpointId, Host, Id, Name, Root, Seed};
 use iroh::protocol::Router;
 use iroh_blobs::api::TempTag;
@@ -138,10 +139,9 @@ fn wrote(before: &[Option<Vec<u8>>; 3], after: &[Option<Vec<u8>>; 3]) -> Option<
 
 /// Runs `verb` over the declaration `settings` names: reads the root seed, or under
 /// [`Verb::Apply`] creates it for a cluster yet to be locked ([`bootstrap::root`]); plans both
-/// sections, the services last so their plan is read just before it is answered, prints them,
-/// and under [`Verb::Apply`] asks and publishes each. An infrastructure directory that declares
-/// no cluster has an empty machines section. Returns the run's exit code: a failure unless both
-/// sections succeed.
+/// sections at once, prints them, and under [`Verb::Apply`] asks and publishes each. An
+/// infrastructure directory that declares no cluster has an empty machines section. Returns the
+/// run's exit code: a failure unless both sections succeed.
 ///
 /// # Errors
 ///
@@ -173,8 +173,11 @@ pub(crate) async fn run(settings: &Settings, verb: Verb) -> Result<ExitCode> {
                 return sections(Err(error), services().await, &written, verb, layout).await;
             }
         };
-        let machines = Context::new(&cluster, &flake, &root, &mut daemon).await;
-        sections(machines.map(Some), services().await, &written, verb, layout).await
+        let (machines, services) = tokio::join!(
+            Context::new(&cluster, &flake, &root, &mut daemon),
+            services()
+        );
+        sections(machines.map(Some), services, &written, verb, layout).await
     });
     Ok(applied.await)
 }
@@ -548,20 +551,41 @@ impl<'a> Context<'a> {
     ) -> Result<(Plan, Context<'a>)> {
         let declaration = &cluster.declaration;
         let store = Store::memory(cluster.endpoint());
-        let mut builds = BTreeMap::new();
-        let mut held = Vec::new();
+        let (log, log_host) = cluster.log();
         let ids = declaration.topology().hosts();
-        for (host, &id) in ids {
-            let evaluating = || format!("failed to evaluate host `{host}`");
-            let declared = declaration.host(host)?;
-            let derivation = flake.system(declared).await.with_context(evaluating)?;
-            let builder = build::builder(declaration, declared).map(|builder| ids[builder.name()]);
-            let (build, tag) = add(&store, derivation, builder, daemon)
-                .await
-                .with_context(evaluating)?;
-            builds.insert(id, build);
-            held.push(tag);
-        }
+        // Hosts evaluate at once and are added to the store in order, through the one daemon;
+        // the log folds beside them.
+        let hosts = async {
+            let mut builds = BTreeMap::new();
+            let mut held = Vec::new();
+            let mut evaluated = stream::iter(ids)
+                .map(|(host, &id)| async move {
+                    let declared = declaration.host(host)?;
+                    let derivation = flake.system(declared).await;
+                    let derivation =
+                        derivation.with_context(|| format!("failed to evaluate host `{host}`"))?;
+                    Ok::<_, anyhow::Error>((host, id, declared, derivation))
+                })
+                .buffered(ids.len());
+            while let Some((host, id, declared, derivation)) = evaluated.try_next().await? {
+                let builder =
+                    build::builder(declaration, declared).map(|builder| ids[builder.name()]);
+                let (build, tag) = add(&store, derivation, builder, daemon)
+                    .await
+                    .with_context(|| format!("failed to evaluate host `{host}`"))?;
+                builds.insert(id, build);
+                held.push(tag);
+            }
+            Ok::<_, anyhow::Error>((builds, held))
+        };
+        let folding = async {
+            let folded = fold(&log).await.ok();
+            if folded.is_some() {
+                warn_skipped(&log, &log_host).await?;
+            }
+            Ok::<_, anyhow::Error>(folded)
+        };
+        let ((builds, held), folded) = tokio::try_join!(hosts, folding)?;
         let record = Declaration::new(declaration.topology().clone(), builds)?;
         let nodename = darwin::nodename();
         let mac = match Mac::find(declaration, root, &nodename) {
@@ -584,11 +608,6 @@ impl<'a> Context<'a> {
             .map(|guest| guest.name().clone())
             .collect();
 
-        let (log, log_host) = cluster.log();
-        let folded = fold(&log).await.ok();
-        if folded.is_some() {
-            warn_skipped(&log, &log_host).await?;
-        }
         let against = match &folded {
             Some((declarations, ..)) => Against::Newest(declarations.borrow().clone()),
             None => Against::Nothing,

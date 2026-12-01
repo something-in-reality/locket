@@ -131,26 +131,24 @@ fn refused(error: &dyn std::error::Error) -> Failure {
 }
 
 impl Accounts {
-    /// Lists what each account holds, the accounts at once, each within its bound: the kinds its
-    /// provider creates on request and those it declares.
+    /// Lists what each account holds, every account of every provider at once, each within its
+    /// bound: the kinds its provider creates on request and those it declares.
     pub(crate) async fn read(&self) -> Held {
-        let mut held = Held::new();
-        for (provider, clients) in &self.clients {
-            let clients = match clients {
-                Ok(clients) => clients,
-                Err(failure) => {
-                    held.insert(*provider, Err(failure.clone()));
-                    continue;
+        let providers = self.clients.iter().map(|(provider, clients)| async move {
+            let held = match clients {
+                Ok(clients) => {
+                    let reads = clients.iter().map(|(account, client)| async move {
+                        let scope = self.declaration.scope(*provider, account);
+                        let read = bounded(client.read(&scope)).await;
+                        (account.clone(), read)
+                    });
+                    Ok(join_all(reads).await.into_iter().collect())
                 }
+                Err(failure) => Err(failure.clone()),
             };
-            let reads = clients.iter().map(|(account, client)| async move {
-                let scope = self.declaration.scope(*provider, account);
-                let read = bounded(client.read(&scope)).await;
-                (account.clone(), read)
-            });
-            held.insert(*provider, Ok(join_all(reads).await.into_iter().collect()));
-        }
-        held
+            (*provider, held)
+        });
+        join_all(providers).await.into_iter().collect()
     }
 
     /// Reads each account and returns the plan of the declaration against what it holds.
