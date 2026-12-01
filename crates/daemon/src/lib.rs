@@ -35,7 +35,7 @@
 //! | `builder/systems/<host>` | the builder | the hosts the newest `Declaration` assigns it |
 //! | `journal-cursor` | the forwarder | the journal: the last entry the log answered for |
 //! | `ssh/` | ssh's server | the host's seed and the users it carries |
-//! | `trial` | converge, the switch and the confirming process | a switch under way |
+//! | `trial` | the switch and the confirming process | a switch under way |
 //! | the opened secrets, below `/run/belmont-secrets` | the process, at its start | the closure's rekeyed secrets and the host's seed |
 //! | the system profile and boot entries | the switch | the systems confirmed and committed |
 //!

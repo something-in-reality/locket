@@ -11,20 +11,19 @@
 //! runs once a new fold of the log resolves, and appends the `Status` of the system the host runs
 //! once that system is committed. While a switch runs it waits for it. It then reads the host's
 //! target, the system it moves to from the system it has committed
-//! ([`protocol::fold::Ref::next`]): when there is one, it installs the system's closure, starts
-//! `belmont switch` as a transient unit ([`Launcher`]), and records the trial the switch waits
-//! for.
+//! ([`protocol::fold::Ref::next`]): when there is one, it installs the system's closure and starts
+//! `belmont switch` as a transient unit ([`Launcher`]), which records its trial.
 
 use std::convert::Infallible;
 use std::path::PathBuf;
 
-use anyhow::Result;
+use anyhow::{Result, bail};
 use identity::{EndpointId, Format as _, Host, Id};
 use log::{Log, Record, Writer};
 use nix::System;
 use protocol::{Closure, Folds, Source, Status};
 use tokio::signal::unix::Signal;
-use tracing::{info, warn};
+use tracing::info;
 
 use super::backoff::{Backoff, Reconcile};
 use super::{daemon, report};
@@ -215,18 +214,34 @@ impl Converge {
         report(self.host, &mut self.writer, folds, status).await
     }
 
-    /// Starts the switch to `system` ([`Launcher::start`]), then records the trial the switch waits
-    /// for. A trial that fails to record is that switch's failure: the switch activates nothing,
-    /// and the failed `Status` is appended, so the switch waits for the next `Deploy`.
-    async fn switch(&mut self, system: &System, folds: &mut Folds) -> Result<()> {
+    /// Starts the switch to `system` ([`Launcher::start`]), and returns once it has ended
+    /// ([`Converge::ended`]) with a trial recorded.
+    ///
+    /// # Errors
+    ///
+    /// The switch failing to start, and ending without a trial, as one that fails to record it on
+    /// a full disk does, which activated nothing and which the reconcile's backoff starts again.
+    async fn switch(&mut self, system: &System) -> Result<()> {
         self.switch.start(system).await?;
-        let Err(error) = trial::record(&self.state, &Trial::new(system.clone())) else {
-            return Ok(());
-        };
-        warn!(%system, error = %format_args!("{error:#}"), "failed to record the trial");
-        let unrecorded = format!("failed to record the trial of the switch: {error:#}");
-        let failure = Status::new(system.clone(), Err(unrecorded));
-        self.append(folds, &failure).await
+        self.ended().await?;
+        if trial::read(&self.state)?.is_none() {
+            bail!("the switch to `{system}` ended without recording its trial");
+        }
+        Ok(())
+    }
+
+    /// Returns once no switch runs, and observes the host it left.
+    ///
+    /// # Errors
+    ///
+    /// What [`Converge::switching`] and [`Converge::observe`] return.
+    async fn ended(&mut self) -> Result<()> {
+        while self.switching().await? {
+            tokio::time::sleep(POLL).await;
+        }
+        self.observe().await?;
+        info!(running = %self.running, "the switch ended; observed the host again");
+        Ok(())
     }
 }
 
@@ -254,11 +269,7 @@ impl Reconcile for Converge {
         loop {
             self.report(folds).await?;
             if self.switching().await? {
-                while self.switching().await? {
-                    tokio::time::sleep(POLL).await;
-                }
-                self.observe().await?;
-                info!(running = %self.running, "the switch ended; observed the host again");
+                self.ended().await?;
                 continue;
             }
             let Some((system, closure)) = self.target(folds) else {
@@ -277,7 +288,7 @@ impl Reconcile for Converge {
                     return Ok(());
                 }
             }
-            self.switch(&system, folds).await?;
+            self.switch(&system).await?;
         }
     }
 }
@@ -733,32 +744,28 @@ mod tests {
         assert_eq!(appended[1], Status::new(running, Ok(())));
     }
 
-    // A trial that fails to record, as on a full disk: the unit converge started waits for a
-    // record that never comes and activates nothing, and the process appends the switch's failed
-    // `Status`, which holds the switch until the next `Deploy`. The switch is started through
-    // the program standing for `systemd-run`.
+    // A switch that ends without recording its trial, as one that fails to write it on a full
+    // disk does, activated nothing: the switch fails, which the reconcile's backoff starts again,
+    // and nothing is appended. The switch is started through the program standing for
+    // `systemd-run`.
     #[tokio::test]
-    async fn trial_that_fails_to_record_is_a_failed_status() {
+    async fn switch_that_ends_without_its_trial_fails() {
         let (old, new) = systems();
         let host = Fixture::new(&old, &old).await;
         let target = System::from_link(&new).expect("a system");
         let mut converge = host.converge().await;
         host.declaration(&target).await;
-        let mut folds = host.folds().await;
-        let mode = std::fs::Permissions::from_mode(0o555);
-        fs_err::set_permissions(host.state(), mode).expect("a directory nothing is written in");
+        let folds = host.folds().await;
         let due = converge.target(&folds);
         assert_eq!(due.map(|(system, _)| system), Some(target.clone()));
 
-        let switched = converge.switch(&target, &mut folds);
-        switched.await.expect("the switch's failure is appended");
+        let switched = converge.switch(&target).await;
+        let failure = format!("{:#}", switched.expect_err("no trial"));
+        assert!(failure.contains("without recording its trial"), "{failure}");
         let calls = fs_err::read_to_string(host.dir.path().join("systemd-run.calls"));
         assert_eq!(calls.expect("the unit was started").lines().count(), 1);
-        let appended = host.statuses().await;
-        assert_eq!(appended.len(), 1, "{appended:?}");
-        assert_eq!(appended[0].system, target);
-        let failure = appended[0].result.as_ref().expect_err("a failed switch");
-        assert!(failure.contains("failed to record the trial"), "{failure}");
-        assert_eq!(converge.target(&folds), None);
+        assert_eq!(host.statuses().await, []);
+        let due = converge.target(&folds);
+        assert_eq!(due.map(|(system, _)| system), Some(target));
     }
 }

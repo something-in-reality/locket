@@ -3,10 +3,11 @@
 //! asks systemd about.
 //!
 //! A switch tries, then commits, and each step it takes rests on a record it read: the
-//! [`Trial`] in the state directory. Converge starts the unit and records
-//! the trial as unconfirmed, which is what a reboot during the trial leaves, and the unit
-//! activates nothing until it reads that record. It syncs every filesystem, so a reboot keeps the
-//! trial and the system's closure, and activates the system with `switch-to-configuration test`,
+//! [`Trial`] in the state directory. The unit records the trial as unconfirmed, in place of
+//! whatever an earlier switch left there, which is what a reboot during the trial leaves, and
+//! activates nothing when that record fails to write. It syncs every filesystem, so a reboot
+//! keeps the trial and the system's closure, and activates the system with
+//! `switch-to-configuration test`,
 //! which leaves the system profile and the boot entries alone and restarts `belmont.service` when
 //! the system changes its unit. It then reloads the unit, or starts it when it is stopped, and
 //! waits a bound to read the trial as confirmed: the host process, restarted or not, records the
@@ -68,22 +69,21 @@ pub struct Switch {
 }
 
 impl Switch {
-    /// Tries the system once it reads the trial converge recorded for it, and commits it once
-    /// the trial is confirmed; when either fails, records the failure in `$STATE_DIRECTORY`,
-    /// activates the system that was running and reloads the host process.
+    /// Records the unconfirmed trial of the system in `$STATE_DIRECTORY`, tries the system, and
+    /// commits it once the trial is confirmed; when either fails, records the failure in place of
+    /// the trial, activates the system that was running and reloads the host process.
     ///
     /// # Errors
     ///
-    /// The trial staying unrecorded, in which case nothing is activated; the switch failing or
-    /// going unconfirmed, the commit failing, the last reload failing, and `$STATE_DIRECTORY`
-    /// missing.
+    /// The system or the trial failing to read or to record, in which case nothing is activated;
+    /// the switch failing or going unconfirmed, the commit failing, the last reload failing, and
+    /// `$STATE_DIRECTORY` missing.
     pub(crate) async fn run(self) -> Result<()> {
         let state = super::state()?;
         let running = fs_err::read_link(&self.current)?;
         let system = &self.system;
-        let trial = trial::unconfirmed(&state, &self.system)
-            .await
-            .context("unconfirmed trial not found")?;
+        let trial = Trial::new(System::from_link(PathBuf::from(system))?);
+        trial::record(&state, &trial).context("failed to record the trial")?;
         info!(%system, running = %running.display(), "trying");
         let mut sync = Command::new("sync");
         run(&mut sync, PROFILE).await?;
