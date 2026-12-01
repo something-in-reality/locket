@@ -23,7 +23,8 @@ the log's folds.
 
 **The declaration.** `clusters/<name>.toml` names the inputs, the roles (`log` one host,
 `object` a set, `builder` a list), the `[defaults]` every host takes, and the hosts, each with its
-`modules`, `users` and `state-version`. A host is what the file says: the modules and users of
+`system`, `modules`, `users`, `state-version` and `ports`: a host's `system` is its platform, or
+the table of the hypervisor or the project it runs in. A host is what the file says: the modules and users of
 `[defaults]`, then its own, from `modules/` and `users/`, which the clusters of a declaration
 share; no directory applies by position or by name. Each `.nix` file is
 `{ inputs?; nixos?; darwin?; }`, and a `home/` directory holds files placed in each user's home, a
@@ -44,12 +45,12 @@ log, switches the host and reports the system it runs. A NixOS host has a creden
 roles. A darwin host is a Mac, with neither: its seed derives from the root seed the Mac holds,
 and its launchd daemon, run as the primary user, serves ssh, writes the user's secrets, and
 builds and activates the Mac's nix-darwin system. `belmont apply` on a Mac switches it only to
-bring it up: while the log holds no `Status` of it, and when it creates a guest. A guest is a NixOS virtual machine on a Mac, with `memory`, `disk` and
-`shares`, run by the hypervisor, an input of belmont's flake: one process per guest, a launchd
+bring it up: while the log holds no `Status` of it, and when it creates a guest. A guest is a NixOS virtual machine on a Mac, whose `system` table
+states the Mac as `hypervisor`, with `memory`, `disk` and `shares`, run by the hypervisor, an input of belmont's flake: one process per guest, a launchd
 agent in the primary user's login session, reading the guest's `<name>.toml`, which the Mac's
-system writes; the guest imports the hypervisor's module. A cloud host is a NixOS host on a Compute Engine instance, with
-`project`, `zone`, `machine-type` and `disk`, which the services section creates from its own
-image. A new host boots the base image of its platform, or its own, carrying its credential, and
+system writes; the guest imports the hypervisor's module. A cloud host is a NixOS host on a Compute Engine instance, whose
+`system` table states `project`, `zone`, `machine-type` and `disk`, its platform the machine
+type's, which the services section creates from its own image. A new host boots the base image of its platform, or its own, carrying its credential, and
 converges. A NixOS host's `ports` are what it serves to the internet, opened in its firewall.
 
 **Identity.** `Seed<Root>` → `Seed<Cluster>` → `Seed<Host>`, each a BLAKE3 derivation by name; a

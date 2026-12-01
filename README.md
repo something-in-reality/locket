@@ -77,9 +77,11 @@ declaration/
 
 `clusters/<name>.toml` names the inputs, the roles (`log` one host, `object` a set, `builder` a
 list), the modules and users every host takes, and the hosts. A host is what the file says: its
-`modules` and `users`, after the defaults, and the `state-version` of the release it was first
-installed with. Several clusters share `modules/`, `users/` and `services/`. Here a Mac and a
-NixOS guest on it:
+`system`, its `modules` and `users`, after the defaults, and the `state-version` of the release it
+was first installed with. Its `system` is the platform it is, or the table of the Mac it runs on as
+a guest (`hypervisor`, `memory`, `disk`, optional `shares`) or of the
+Google Cloud project it runs in. Several clusters share `modules/`, `users/` and `services/`. Here
+a Mac and a NixOS guest on it:
 
 ```toml
 [cluster]
@@ -101,9 +103,7 @@ state-version = 6
 users         = ["alice"]
 
 [hosts.dev]
-hypervisor    = "laptop"
-memory        = "8GiB"
-disk          = "64GiB"
+system        = { hypervisor = "laptop", memory = "8GiB", disk = "64GiB" }
 state-version = "26.11"
 users         = ["alice"]
 ```
@@ -134,16 +134,12 @@ has_wiki    = false
 A cloud host runs on a Compute Engine instance of the Google Cloud project it names, which
 `services/google-cloud/<project>/` declares with an empty `default.toml`. `apply` creates the
 instance from the host's image, with an address and a firewall rule opening its `ports`, which
-any NixOS host may state:
+any NixOS host may state. Its platform is its machine type's:
 
 ```toml
 [hosts.forge]
-system       = "aarch64-linux"
-project      = "acme-infra"
-zone         = "us-central1-a"
-machine-type = "c4a-standard-4"
-disk         = "100GiB"
-ports        = ["443/tcp"]
+system = { project = "acme-infra", zone = "us-central1-a", machine-type = "c4a-standard-4", disk = "100GiB" }
+ports  = ["443/tcp"]
 ```
 
 ## How it works
