@@ -26,11 +26,14 @@ pub(crate) trait Provider: fmt::Debug {
     /// of `scope`, the kinds the account declares, each with its fields as held.
     async fn read(&self, scope: &[&Self::Kind]) -> Call<Vec<Listed>>;
 
-    /// Creates `kind` with `fields`.
-    async fn create(&self, kind: &Self::Kind, fields: &Fields<Json>) -> Call<()>;
+    /// Creates `kind` with `fields`, and returns it as the provider then holds it: from the
+    /// answer to the create, or read again where the answer does not hold it.
+    async fn create(&self, kind: &Self::Kind, fields: &Fields<Json>) -> Call<Listed>;
 
-    /// Sets `fields` of `kind`, held as `held`.
-    async fn update(&self, kind: &Self::Kind, held: &Listed, fields: &Fields<Json>) -> Call<()>;
+    /// Sets `fields` of `kind`, held as `held`, and returns it as the provider then holds it: from
+    /// the answer to the update, or read again where the answer does not hold it.
+    async fn update(&self, kind: &Self::Kind, held: &Listed, fields: &Fields<Json>)
+    -> Call<Listed>;
 
     /// Deletes `kind`, held as `id`.
     async fn delete(&self, kind: &Self::Kind, id: &str) -> Call<()>;
@@ -48,7 +51,7 @@ pub(crate) trait DynProvider: fmt::Debug {
         &'a self,
         kind: &'a resource::Kind,
         fields: &'a Fields<Json>,
-    ) -> LocalBoxFuture<'a, Call<()>>;
+    ) -> LocalBoxFuture<'a, Call<Listed>>;
 
     /// [`Provider::update`].
     fn update<'a>(
@@ -56,7 +59,7 @@ pub(crate) trait DynProvider: fmt::Debug {
         kind: &'a resource::Kind,
         held: &'a Listed,
         fields: &'a Fields<Json>,
-    ) -> LocalBoxFuture<'a, Call<()>>;
+    ) -> LocalBoxFuture<'a, Call<Listed>>;
 
     /// [`Provider::delete`].
     fn delete<'a>(&'a self, kind: &'a resource::Kind, id: &'a str) -> LocalBoxFuture<'a, Call<()>>;
@@ -83,7 +86,7 @@ impl<P: Provider> DynProvider for P {
         &'a self,
         kind: &'a resource::Kind,
         fields: &'a Fields<Json>,
-    ) -> LocalBoxFuture<'a, Call<()>> {
+    ) -> LocalBoxFuture<'a, Call<Listed>> {
         Box::pin(Provider::create(self, own::<P>(kind), fields))
     }
 
@@ -92,7 +95,7 @@ impl<P: Provider> DynProvider for P {
         kind: &'a resource::Kind,
         held: &'a Listed,
         fields: &'a Fields<Json>,
-    ) -> LocalBoxFuture<'a, Call<()>> {
+    ) -> LocalBoxFuture<'a, Call<Listed>> {
         Box::pin(Provider::update(self, own::<P>(kind), held, fields))
     }
 

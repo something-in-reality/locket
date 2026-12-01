@@ -483,6 +483,24 @@ struct GoogleGroup {
     description: String,
 }
 
+impl GoogleGroup {
+    /// Returns the group `name` as the plan holds it: its name and description, and `settings`
+    /// when read.
+    fn listed(self, name: &str, settings: Option<Json>) -> Listed {
+        let mut fields = Fields::from([
+            (String::from(NAME), Json::from(self.name)),
+            (String::from(DESCRIPTION), Json::from(self.description)),
+        ]);
+        if let Some(settings) = settings {
+            fields.insert(String::from(GROUP_SETTINGS), settings);
+        }
+        let kind = Kind::Group {
+            name: name.to_owned(),
+        };
+        listed(kind, self.id, fields)
+    }
+}
+
 /// A member of a group: a customer member has no address.
 #[derive(Debug, Deserialize)]
 struct GoogleMember {
@@ -742,8 +760,8 @@ impl Client {
                 ));
             }
             match failure {
-                Failure::Refused(_) => Failure::Refused(text),
                 Failure::Unknown(_) => Failure::Unknown(text),
+                Failure::Refused(_) | Failure::Kept(_) => Failure::Refused(text),
             }
         })?;
         let mut authorization = HeaderValue::try_from(format!("Bearer {}", granted.access_token))
@@ -806,21 +824,27 @@ impl Client {
         }
     }
 
-    /// Sets the settings of the group `name` where `fields` declares them.
-    async fn settings(&self, admin: &HeaderValue, name: &str, fields: &Fields<Json>) -> Call<()> {
-        if let Some(settings) = fields.get(GROUP_SETTINGS) {
-            let url = format!("{}{}", self.route.settings, self.address(name));
-            let _: Json = self
-                .call(
-                    &Method::PATCH,
-                    &url,
-                    &[("alt", "json")],
-                    Some(settings),
-                    admin,
-                )
-                .await?;
-        }
-        Ok(())
+    /// Sets the settings of the group `name` where `fields` declares them, and returns the
+    /// settings Google answers.
+    async fn settings(
+        &self,
+        admin: &HeaderValue,
+        name: &str,
+        fields: &Fields<Json>,
+    ) -> Call<Option<Json>> {
+        let Some(settings) = fields.get(GROUP_SETTINGS) else {
+            return Ok(None);
+        };
+        let url = format!("{}{}", self.route.settings, self.address(name));
+        self.call(
+            &Method::PATCH,
+            &url,
+            &[("alt", "json")],
+            Some(settings),
+            admin,
+        )
+        .await
+        .map(Some)
     }
 
     /// Lists the send-as addresses of the user `user` but its primary one, acting as the user.
@@ -846,11 +870,8 @@ impl Client {
         group: GoogleGroup,
         whole: bool,
     ) -> Call<Vec<Listed>> {
-        let mut fields = Fields::from([
-            (String::from(NAME), Json::from(group.name)),
-            (String::from(DESCRIPTION), Json::from(group.description)),
-        ]);
         let mut held = Vec::new();
+        let mut settings: Option<Json> = None;
         if whole {
             let url = format!("{}groups/{}/members", self.route.directory, group.id);
             let members: Vec<GoogleMember> = self
@@ -865,12 +886,12 @@ impl Client {
                 Some(listed(kind, address, Fields::new()))
             }));
             let url = format!("{}{}", self.route.settings, group.email);
-            let settings: Json = self
-                .call(&Method::GET, &url, &[("alt", "json")], None, admin)
-                .await?;
-            fields.insert(String::from(GROUP_SETTINGS), settings);
+            settings = Some(
+                self.call(&Method::GET, &url, &[("alt", "json")], None, admin)
+                    .await?,
+            );
         }
-        held.push(listed(Kind::Group { name }, group.id, fields));
+        held.push(group.listed(&name, settings));
         Ok(held)
     }
 }
@@ -935,10 +956,11 @@ impl Provider for Client {
         Ok(held)
     }
 
-    /// Creates `kind` with `fields`. A user takes a random password it must change at its first
-    /// sign-in; a group's settings follow its create, and settings Google refuses fail the
-    /// create, which the next plan holds as an update.
-    async fn create(&self, kind: &Kind, fields: &Fields<Json>) -> Call<()> {
+    /// Creates `kind` with `fields`, and returns it as Google answers the create. A user takes
+    /// a random password it must change at its first sign-in; a group's settings follow its
+    /// create, and settings Google refuses fail the create, which the next plan holds as an
+    /// update.
+    async fn create(&self, kind: &Kind, fields: &Fields<Json>) -> Call<Listed> {
         match kind {
             Kind::User { name } => {
                 let admin = self.admin().await?;
@@ -947,9 +969,10 @@ impl Provider for Client {
                 body.insert(String::from("password"), Json::from(password()?));
                 body.insert(String::from("changePasswordAtNextLogin"), Json::from(true));
                 let url = format!("{}users", self.route.directory);
-                let _: Json = self
+                let user: GoogleUser = self
                     .call(&Method::POST, &url, &[], Some(&Json::Object(body)), &admin)
                     .await?;
+                Ok(listed(kind.clone(), user.id.clone(), user.fields()))
             }
             Kind::Alias { user, address } => {
                 let url = format!(
@@ -961,12 +984,13 @@ impl Provider for Client {
                 let _: Json = self
                     .call(&Method::POST, &url, &[], Some(&body), &self.admin().await?)
                     .await?;
+                Ok(listed(kind.clone(), address.clone(), Fields::new()))
             }
             Kind::SendAs { user, address } => {
                 let authorization = self.token(&self.address(user), GMAIL_SCOPES).await?;
                 let mut body: Map<String, Json> = fields.clone().into_iter().collect();
                 body.insert(String::from("sendAsEmail"), Json::from(address.as_str()));
-                let _: GoogleSendAs = self
+                let send_as: GoogleSendAs = self
                     .call(
                         &Method::POST,
                         &self.route.send_as,
@@ -975,6 +999,7 @@ impl Provider for Client {
                         &authorization,
                     )
                     .await?;
+                Ok(send_as.listed(user))
             }
             Kind::Group { name } => {
                 let admin = self.admin().await?;
@@ -982,14 +1007,16 @@ impl Provider for Client {
                 let mut body = pick(fields, &[NAME, DESCRIPTION]);
                 body.insert(String::from("email"), Json::from(address.as_str()));
                 let url = format!("{}groups", self.route.directory);
-                let _: Json = self
+                let group: GoogleGroup = self
                     .call(&Method::POST, &url, &[], Some(&Json::Object(body)), &admin)
                     .await?;
-                self.settings(&admin, name, fields)
+                let settings = self
+                    .settings(&admin, name, fields)
                     .await
                     .map_err(|failure| {
                         failure.context(&format!("{address} is created; its settings"))
                     })?;
+                Ok(group.listed(name, settings))
             }
             Kind::Member { group, address } => {
                 let url = format!(
@@ -1001,34 +1028,37 @@ impl Provider for Client {
                 let _: Json = self
                     .call(&Method::POST, &url, &[], Some(&body), &self.admin().await?)
                     .await?;
+                Ok(listed(kind.clone(), address.clone(), Fields::new()))
             }
         }
-        Ok(())
     }
 
-    /// Sets `fields` of `kind`, held as `held`: a user's names and unit; a send-as address's
-    /// fields; a group's name and description, and its declared settings. An alias and a member
-    /// hold no field.
-    async fn update(&self, kind: &Kind, held: &Listed, fields: &Fields<Json>) -> Call<()> {
+    /// Sets `fields` of `kind`, held as `held`, and returns it as Google answers the change, a
+    /// field no call sets as held: a user's names and unit; a send-as address's fields; a group's
+    /// name and description, and its declared settings. An alias and a member hold no field.
+    async fn update(&self, kind: &Kind, held: &Listed, fields: &Fields<Json>) -> Call<Listed> {
         let id = &held.id;
+        let mut updated = held.clone();
         match kind {
             Kind::User { .. } => {
                 let body = user_body(fields);
                 if !body.is_empty() {
                     let url = format!("{}users/{id}", self.route.directory);
                     let body = Json::Object(body);
-                    let _: Json = self
+                    let user: GoogleUser = self
                         .call(&Method::PATCH, &url, &[], Some(&body), &self.admin().await?)
                         .await?;
+                    updated.fields.extend(user.fields());
                 }
             }
             Kind::SendAs { user, .. } => {
                 let authorization = self.token(&self.address(user), GMAIL_SCOPES).await?;
                 let url = format!("{}/{id}", self.route.send_as);
                 let body = Json::Object(fields.clone().into_iter().collect());
-                let _: Json = self
+                let send_as: GoogleSendAs = self
                     .call(&Method::PATCH, &url, &[], Some(&body), &authorization)
                     .await?;
+                updated.fields.extend(send_as.listed(user).fields);
             }
             Kind::Group { name } => {
                 let admin = self.admin().await?;
@@ -1036,15 +1066,20 @@ impl Provider for Client {
                 if !body.is_empty() {
                     let url = format!("{}groups/{id}", self.route.directory);
                     let body = Json::Object(body);
-                    let _: Json = self
+                    let group: GoogleGroup = self
                         .call(&Method::PATCH, &url, &[], Some(&body), &admin)
                         .await?;
+                    updated.fields.extend(group.listed(name, None).fields);
                 }
-                self.settings(&admin, name, fields).await?;
+                if let Some(settings) = self.settings(&admin, name, fields).await? {
+                    updated
+                        .fields
+                        .insert(String::from(GROUP_SETTINGS), settings);
+                }
             }
             Kind::Alias { .. } | Kind::Member { .. } => {}
         }
-        Ok(())
+        Ok(updated)
     }
 
     /// Deletes `kind`, held as `id`: a user with its mailbox, an alias, a send-as address, a
@@ -1377,7 +1412,10 @@ mod tests {
                 "name": { "givenName": "Some", "familyName": "One" },
                 "changePasswordAtNextLogin": true,
             })))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "id": "1" })))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "id": "1", "primaryEmail": "someone@012.dev",
+                "name": { "givenName": "Some", "familyName": "One" }, "orgUnitPath": "/",
+            })))
             .expect(2)
             .mount(&server)
             .await;
@@ -1402,13 +1440,19 @@ mod tests {
         };
         let fields = given(json!({ "givenName": "Some", "familyName": "One" }));
         for _ in 0..2 {
-            assert_eq!(client.create(&kind, &fields).await, Ok(()));
+            let created = client.create(&kind, &fields).await.expect("created");
+            assert_eq!(created.id, "1");
+            assert_eq!(created.fields["givenName"], json!("Some"));
         }
         let alias = Kind::Alias {
             user: String::from("someone"),
             address: String::from("hello@012.dev"),
         };
-        assert_eq!(client.create(&alias, &Fields::new()).await, Ok(()));
+        let created = client
+            .create(&alias, &Fields::new())
+            .await
+            .expect("created");
+        assert_eq!(created.id, "hello@012.dev");
         let member = Kind::Member {
             group: String::from("team"),
             address: String::from("a@012.dev"),
@@ -1435,7 +1479,10 @@ mod tests {
             .and(body_partial_json(
                 json!({ "whoCanJoin": "INVITED_CAN_JOIN" }),
             ))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(json!({ "whoCanJoin": "INVITED_CAN_JOIN", "whoCanView": "x" })),
+            )
             .expect(1)
             .mount(&server)
             .await;
@@ -1448,7 +1495,14 @@ mod tests {
             fields: Fields::new(),
         };
         let fields = given(json!({ "settings": { "whoCanJoin": "INVITED_CAN_JOIN" } }));
-        assert_eq!(client(&server).update(&kind, &held, &fields).await, Ok(()));
+        let updated = client(&server)
+            .update(&kind, &held, &fields)
+            .await
+            .expect("updated");
+        assert_eq!(
+            updated.fields["settings"],
+            json!({ "whoCanJoin": "INVITED_CAN_JOIN", "whoCanView": "x" })
+        );
         assert_eq!(requests(&server).await.len(), 1);
     }
 

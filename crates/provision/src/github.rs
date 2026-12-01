@@ -35,6 +35,7 @@ use std::time::Duration;
 
 use ::http::header::{ACCEPT, USER_AGENT};
 use backon::Retryable as _;
+use octocrab::models::repos::DeployKey as GithubDeployKey;
 use octocrab::service::middleware::retry::RetryConfig;
 use octocrab::{Octocrab, Page};
 use reqwest::Method;
@@ -578,6 +579,48 @@ fn key_tokens(key: &str) -> Option<(&str, &str)> {
     Some((tokens.next()?, tokens.next()?))
 }
 
+/// Returns the repository `name`, answered as `object`, as listed.
+fn repository_listed(name: &str, object: &Json) -> Reply<Listed> {
+    Ok(Listed {
+        kind: ResourceKind::Github(Kind::Repository {
+            name: name.to_owned(),
+        }),
+        id: id_of(object)?,
+        fields: repository_fields(object),
+    })
+}
+
+/// Returns the deploy key `key` of the repository `repository` as listed: its type and base64,
+/// and whether it is read-only.
+fn key_listed(repository: &str, key: GithubDeployKey) -> Listed {
+    let text = match key_tokens(&key.key) {
+        Some((kind, data)) => format!("{kind} {data}"),
+        None => key.key.trim().to_owned(),
+    };
+    Listed {
+        kind: ResourceKind::Github(Kind::DeployKey {
+            repository: repository.to_owned(),
+            title: key.title,
+        }),
+        id: key.id.to_string(),
+        fields: Fields::from([
+            (String::from("key"), Json::from(text)),
+            (String::from("read_only"), Json::from(key.read_only)),
+        ]),
+    }
+}
+
+/// Returns the membership of `user` in the organization `login`, of `role`, as listed.
+fn membership_listed(login: &str, user: &str, role: &Json) -> Listed {
+    Listed {
+        kind: ResourceKind::Github(Kind::Membership {
+            user: user.to_owned(),
+        }),
+        id: format!("{login}/{user}"),
+        fields: Fields::from([(String::from("role"), role.clone())]),
+    }
+}
+
 impl Client {
     /// Returns the client of the owner `login` with `token`.
     pub(crate) fn new(login: &str, token: SecretString) -> Client {
@@ -672,13 +715,7 @@ impl Client {
                 known.entry(user.to_lowercase()).or_insert(user.as_str());
             }
         }
-        let listed = |user: &str, role: &Json| Listed {
-            kind: ResourceKind::Github(Kind::Membership {
-                user: user.to_owned(),
-            }),
-            id: format!("{login}/{user}"),
-            fields: Fields::from([(String::from("role"), role.clone())]),
-        };
+        let listed = |user: &str, role: &Json| membership_listed(login, user, role);
         let mut members = Vec::new();
         let mut seen = BTreeSet::new();
         for role in ["admin", "member"] {
@@ -713,26 +750,7 @@ impl Client {
             Ok(self.crab.all_pages(first).await?)
         })
         .await?;
-        Ok(keys
-            .into_iter()
-            .map(|key| {
-                let text = match key_tokens(&key.key) {
-                    Some((kind, data)) => format!("{kind} {data}"),
-                    None => key.key.trim().to_owned(),
-                };
-                Listed {
-                    kind: ResourceKind::Github(Kind::DeployKey {
-                        repository: name.to_owned(),
-                        title: key.title,
-                    }),
-                    id: key.id.to_string(),
-                    fields: Fields::from([
-                        (String::from("key"), Json::from(text)),
-                        (String::from("read_only"), Json::from(key.read_only)),
-                    ]),
-                }
-            })
-            .collect())
+        Ok(keys.into_iter().map(|key| key_listed(name, key)).collect())
     }
 
     /// Returns what the account holds: see [`Provider::read`]. The repositories listed are the
@@ -782,13 +800,7 @@ impl Client {
             let Some(name) = repository["name"].as_str() else {
                 continue;
             };
-            listed.push(Listed {
-                kind: ResourceKind::Github(Kind::Repository {
-                    name: name.to_owned(),
-                }),
-                id: id_of(&repository)?,
-                fields: repository_fields(&repository),
-            });
+            listed.push(repository_listed(name, &repository)?);
             if keyed.contains(name) {
                 listed.extend(self.keys(name).await?);
             }
@@ -863,37 +875,43 @@ impl Client {
         }
     }
 
+    /// Returns the owner's repository `name` as GitHub holds it, read again.
+    async fn repository(&self, name: &str) -> Reply<Listed> {
+        let repository = self.get(&format!("repos/{}/{name}", self.login)).await?;
+        repository_listed(name, &repository)
+    }
+
     /// Creates the owner's repository `name`, private, in the organization or as the token's
-    /// user, then sets `fields` as an edit does, and returns its id.
-    async fn create_repository(&self, name: &str, fields: &Fields<Json>) -> Reply<String> {
+    /// user, then sets `fields` as an edit does, and returns it read again.
+    async fn create_repository(&self, name: &str, fields: &Fields<Json>) -> Reply<Listed> {
         let login = self.login.as_str();
-        let created = if self.is_organization(login).await? {
+        if self.is_organization(login).await? {
             self.crab
                 .orgs(login)
                 .create_repo(name)
                 .private(true)
                 .send()
-                .await?
+                .await?;
         } else {
             self.crab
                 .current()
                 .create_repo(name)
                 .private(true)
                 .send()
-                .await?
-        };
+                .await?;
+        }
         self.edit(name, fields).await?;
-        Ok(created.id.to_string())
+        self.repository(name).await
     }
 
     /// Creates the deploy key `title` of the owner's repository `repository` from `fields`, and
-    /// returns its id.
+    /// returns the key GitHub answers.
     async fn create_key(
         &self,
         repository: &str,
         title: &str,
         fields: &Fields<Json>,
-    ) -> Reply<String> {
+    ) -> Reply<Listed> {
         let key = fields
             .get("key")
             .and_then(Json::as_str)
@@ -911,40 +929,48 @@ impl Client {
                 .send()
                 .await?)
         });
-        Ok(created.await?.id.to_string())
+        Ok(key_listed(repository, created.await?))
     }
 
-    /// Sets `fields` of `kind`, held as `id`, and returns its id.
-    async fn change(&self, kind: &Kind, id: &str, fields: &Fields<Json>) -> Reply<String> {
+    /// Sets `fields` of `kind`, held as `id`, and returns it as GitHub holds it: an
+    /// organization and a membership as GitHub answers the change, a repository read again.
+    async fn change(&self, kind: &Kind, id: &str, fields: &Fields<Json>) -> Reply<Listed> {
         let login = &self.login;
         match kind {
             Kind::Organization => {
+                let route = format!("orgs/{login}");
                 let mut settings: Map<String, Json> = fields.clone().into_iter().collect();
+                let mut held = None;
                 if settings.contains_key(INTERNAL) {
-                    let organization = self.get(&format!("orgs/{login}")).await?;
+                    let organization = self.get(&route).await?;
                     if !is_enterprise(&organization) {
                         settings.remove(INTERNAL);
                     }
+                    held = Some(organization);
                 }
-                if !settings.is_empty() {
-                    self.patch(&format!("orgs/{login}"), &Json::Object(settings))
-                        .await?;
-                }
-                Ok(id.to_owned())
+                let organization = match held {
+                    Some(organization) if settings.is_empty() => organization,
+                    _ => self.patch(&route, &Json::Object(settings)).await?,
+                };
+                Ok(Listed {
+                    kind: ResourceKind::Github(Kind::Organization),
+                    id: id.to_owned(),
+                    fields: organization_fields(&organization),
+                })
             }
             Kind::Membership { user } => {
                 let body = Json::Object(fields.clone().into_iter().collect());
                 let route = format!("/orgs/{login}/memberships/{user}");
-                let _: Json = again(&Method::PUT, || async {
+                let membership: Json = again(&Method::PUT, || async {
                     Ok(self.crab.put(route.as_str(), Some(&body)).await?)
                 })
                 .await?;
-                Ok(format!("{login}/{user}"))
+                Ok(membership_listed(login, user, &membership["role"]))
             }
             Kind::Repository { name } => {
                 self.writable(name, async || self.edit(name, fields).await)
                     .await?;
-                Ok(id.to_owned())
+                self.repository(name).await
             }
             Kind::DeployKey { .. } => {
                 Err(Rejected::refused("GitHub changes no field of a deploy key"))
@@ -1003,10 +1029,11 @@ impl Provider for Client {
         Ok(self.listing(scope).await?)
     }
 
-    /// Creates `kind` with `fields`. A repository is created private, then given its declared
-    /// fields; an organization exists with its owner and is not created.
-    async fn create(&self, kind: &Kind, fields: &Fields<Json>) -> Call<()> {
-        match kind {
+    /// Creates `kind` with `fields`, and returns it as GitHub holds it. A repository is created
+    /// private, then given its declared fields; an organization exists with its owner and is not
+    /// created.
+    async fn create(&self, kind: &Kind, fields: &Fields<Json>) -> Call<Listed> {
+        Ok(match kind {
             Kind::Organization => {
                 return Err(Failure::Refused(String::from(
                     "GitHub creates no organization on request",
@@ -1017,15 +1044,14 @@ impl Provider for Client {
             Kind::DeployKey { repository, title } => {
                 self.create_key(repository, title, fields).await?
             }
-        };
-        Ok(())
+        })
     }
 
-    /// Sets `fields` of `kind`, held as `held`. A change GitHub refuses because the repository
-    /// is archived is made by unarchiving the repository around it.
-    async fn update(&self, kind: &Kind, held: &Listed, fields: &Fields<Json>) -> Call<()> {
-        self.change(kind, &held.id, fields).await?;
-        Ok(())
+    /// Sets `fields` of `kind`, held as `held`, and returns it as GitHub holds it. A change
+    /// GitHub refuses because the repository is archived is made by unarchiving the repository
+    /// around it.
+    async fn update(&self, kind: &Kind, held: &Listed, fields: &Fields<Json>) -> Call<Listed> {
+        Ok(self.change(kind, &held.id, fields).await?)
     }
 
     /// Deletes `kind`, held as `id`: a membership, which cancels an invitation not yet accepted
@@ -1223,15 +1249,23 @@ mod tests {
             .expect(1)
             .mount(&server)
             .await;
+        serve(
+            &server,
+            "GET",
+            "repos/someone/notes",
+            ok(json!({ "id": 5, "has_wiki": true })),
+        )
+        .await;
         let github = client(&account("someone", "", &[]), &server);
-        let id = github
+        let updated = github
             .update(
                 &repository("notes"),
                 &at("5"),
                 &given(json!({ "has_wiki": true })),
             )
-            .await;
-        assert_eq!(id, Ok(()));
+            .await
+            .expect("updated");
+        assert_eq!(updated.fields["has_wiki"], json!(true));
     }
 
     // 4xx are refusals, and a server error and a rate limit are no answer.
@@ -1281,8 +1315,8 @@ mod tests {
             "has_wiki": false,
             "visibility": "internal",
         }));
-        let id = github.create(&repository("x"), &fields).await;
-        assert_eq!(id, Ok(()));
+        let created = github.create(&repository("x"), &fields).await;
+        assert!(created.is_ok(), "{created:?}");
         assert_eq!(
             calls(&server).await,
             [
@@ -1299,6 +1333,7 @@ mod tests {
                     String::from("PATCH repos/012-dev/x"),
                     json!({ "visibility": "internal" })
                 ),
+                (String::from("GET repos/012-dev/x"), Json::Null),
             ]
         );
     }
@@ -1316,8 +1351,8 @@ mod tests {
         .await;
         serve_rest(&server, ok(created(31, "notes"))).await;
         let github = client(&account("someone", "", &[]), &server);
-        let id = github.create(&repository("notes"), &Fields::new()).await;
-        assert_eq!(id, Ok(()));
+        let created = github.create(&repository("notes"), &Fields::new()).await;
+        assert!(created.is_ok(), "{created:?}");
         assert_eq!(
             calls(&server).await,
             [
@@ -1326,6 +1361,7 @@ mod tests {
                     String::from("POST user/repos"),
                     json!({ "name": "notes", "private": true })
                 ),
+                (String::from("GET repos/someone/notes"), Json::Null),
             ]
         );
     }
@@ -1341,16 +1377,26 @@ mod tests {
             refused(422, "Validation Failed: Visibility is already private"),
         )
         .await;
+        serve(
+            &server,
+            "GET",
+            "repos/o/r",
+            ok(json!({ "id": 1, "visibility": "private" })),
+        )
+        .await;
         let github = client(&account("o", "", &[]), &server);
         let fields = given(json!({ "visibility": "private" }));
-        let id = github.update(&repository("r"), &at("1"), &fields).await;
-        assert_eq!(id, Ok(()));
+        let updated = github.update(&repository("r"), &at("1"), &fields).await;
+        assert!(updated.is_ok(), "{updated:?}");
         assert_eq!(
             calls(&server).await,
-            [(
-                String::from("PATCH repos/o/r"),
-                json!({ "visibility": "private" })
-            )]
+            [
+                (
+                    String::from("PATCH repos/o/r"),
+                    json!({ "visibility": "private" })
+                ),
+                (String::from("GET repos/o/r"), Json::Null),
+            ]
         );
     }
 
@@ -1370,8 +1416,8 @@ mod tests {
         serve_rest(&server, ok(json!({ "id": 1, "archived": false }))).await;
         let github = client(&account("o", "", &[]), &server);
         let fields = given(json!({ "visibility": "public" }));
-        let id = github.update(&repository("r"), &at("1"), &fields).await;
-        assert_eq!(id, Ok(()));
+        let updated = github.update(&repository("r"), &at("1"), &fields).await;
+        assert!(updated.is_ok(), "{updated:?}");
         let patches = calls(&server)
             .await
             .into_iter()
@@ -1417,8 +1463,8 @@ mod tests {
         serve_rest(&archived, ok(json!({ "id": 1 }))).await;
         let github = client(&account("o", "", &[]), &archived);
         let fields = given(json!({ "description": "d" }));
-        let id = github.update(&repository("r"), &at("1"), &fields).await;
-        assert_eq!(id, Ok(()));
+        let updated = github.update(&repository("r"), &at("1"), &fields).await;
+        assert!(updated.is_ok(), "{updated:?}");
         assert_eq!(
             calls(&archived).await,
             [
@@ -1435,6 +1481,7 @@ mod tests {
                     json!({ "description": "d" })
                 ),
                 (String::from("PATCH repos/o/r"), json!({ "archived": true })),
+                (String::from("GET repos/o/r"), Json::Null),
             ]
         );
 
@@ -1454,6 +1501,7 @@ mod tests {
                     json!({ "description": "d" })
                 ),
                 (String::from("PATCH repos/o/r"), json!({ "archived": true })),
+                (String::from("GET repos/o/r"), Json::Null),
             ]
         );
 
@@ -1476,6 +1524,7 @@ mod tests {
                     String::from("PATCH repos/o/r"),
                     json!({ "description": "d" })
                 ),
+                (String::from("GET repos/o/r"), Json::Null),
             ]
         );
     }
@@ -1537,7 +1586,12 @@ mod tests {
             title: "deploy".into(),
         };
         let fields = given(json!({ "key": "ssh-ed25519 AAAA me@host", "read_only": true }));
-        assert_eq!(github.create(&key("open"), &fields).await, Ok(()));
+        let created = github.create(&key("open"), &fields).await.expect("created");
+        assert_eq!(created.id, "42");
+        assert_eq!(
+            serde_json::to_value(&created.fields).expect("json"),
+            json!({ "key": "ssh-ed25519 AAAA", "read_only": true })
+        );
         assert_eq!(
             calls(&server).await,
             [(
@@ -1662,8 +1716,8 @@ mod tests {
             "has_repository_projects": false,
             "members_can_create_internal_repositories": true,
         }));
-        let id = github.update(&organization, &at("7"), &fields).await;
-        assert_eq!(id, Ok(()));
+        let updated = github.update(&organization, &at("7"), &fields).await;
+        assert!(updated.is_ok(), "{updated:?}");
         assert_eq!(
             calls(&server).await,
             [
@@ -1801,7 +1855,8 @@ mod tests {
                 .update(&membership("someone"), &at("012-dev/someone"), &fields)
                 .await,
         ] {
-            assert_eq!(outcome, Ok(()));
+            let held = outcome.expect("put");
+            assert_eq!(held.fields["role"], json!("admin"));
         }
         assert_eq!(
             calls(&server).await[0],

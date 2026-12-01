@@ -385,6 +385,24 @@ fn shared(held: &[&Listed]) -> Failure {
     ))
 }
 
+/// Returns the fields of `declared` whose values in `held`, an object of `kind`, do not agree, as
+/// the kind compares them.
+pub(crate) fn differences(
+    kind: &Kind,
+    held: &Fields<Json>,
+    declared: &Fields<Json>,
+) -> Vec<Difference> {
+    declared
+        .iter()
+        .filter(|(field, value)| !kind.agrees(field, held.get(*field), value))
+        .map(|(field, value)| Difference {
+            field: field.clone(),
+            held: held.get(field).cloned().unwrap_or_default(),
+            declared: value.clone(),
+        })
+        .collect()
+}
+
 /// Returns the change of the declared `resource` with `fields`, held as `held`: what its account
 /// lists at its name.
 fn change(resource: &Resource, fields: &Fields<Json>, held: &[&Listed]) -> Change {
@@ -404,15 +422,7 @@ fn change(resource: &Resource, fields: &Fields<Json>, held: &[&Listed]) -> Chang
         [held] => *held,
         held => return Change::Failed(shared(held)),
     };
-    let differences: Vec<Difference> = fields
-        .iter()
-        .filter(|(field, value)| !held.kind.agrees(field, held.fields.get(*field), value))
-        .map(|(field, value)| Difference {
-            field: field.clone(),
-            held: held.fields.get(field).cloned().unwrap_or_default(),
-            declared: value.clone(),
-        })
-        .collect();
+    let differences = differences(kind, &held.fields, fields);
     let held = held.clone();
     if differences.is_empty() {
         Change::Unchanged

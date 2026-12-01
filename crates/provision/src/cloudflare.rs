@@ -10,7 +10,7 @@
 //! ```toml
 //! # services/cloudflare/012.dev/default.toml
 //! settings = { ssl = "strict", always_use_https = "on" }
-//! bot-management = { fight_mode = false }
+//! bot-management = { fight_mode = false, ai_training = "block" }
 //!
 //! # services/cloudflare/012.dev/mail.toml
 //! [[records]]
@@ -30,8 +30,11 @@
 //! AAAA up to address notation, a setting's value as JSON, and a bot management field the zone's
 //! plan does not hold as agreeing. A record is changed by overwriting it whole, so its comment
 //! and tags are kept; a proxied record's TTL is 1. A setting is patched with its typed value and
-//! never deleted; bot management is put whole, the held configuration with the declared fields
-//! laid over it. A request is sent again as [`http::again`] says.
+//! never deleted; bot management takes the fields Cloudflare's reference names writable, each
+//! with the values it lists ([`BotManagement`]), and is put whole, the held configuration with
+//! the declared fields laid over it, `ai_agents` by agent. A zone on Cloudflare's per-category
+//! AI controls accepts `ai_bots_protection` and keeps its held value, which the pass reports as
+//! a failure of the change. A request is sent again as [`http::again`] says.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -40,13 +43,13 @@ use std::net::Ipv6Addr;
 use reqwest::Method;
 use reqwest::header::AUTHORIZATION;
 use secrecy::{ExposeSecret as _, SecretString};
-use serde::Deserialize;
 use serde::de::DeserializeOwned;
-use serde_json::{Value as Json, json};
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value as Json, json};
 
 use crate::http::{self, Call, Failure};
 use crate::kind::{self, Exists, Info, Step};
-use crate::plan::{Fields, Listed};
+use crate::plan::{Fields, Listed, fields};
 use crate::provider::Provider;
 use crate::resource::Kind as ResourceKind;
 
@@ -202,8 +205,158 @@ pub(crate) struct Zone {
     /// The settings, by Cloudflare's id, each with its value.
     #[serde(default)]
     pub(crate) settings: BTreeMap<String, Json>,
-    /// The bot management's fields, by Cloudflare's names.
-    pub(crate) bot_management: Option<BTreeMap<String, Json>>,
+    /// The bot management's fields.
+    pub(crate) bot_management: Option<BotManagement>,
+}
+
+/// `bot-management`: the fields of the zone's bot management Cloudflare's reference names
+/// writable, by its names, each with the values it lists. A field left out is kept as held.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct BotManagement {
+    /// Bot Fight Mode.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    fight_mode: Option<bool>,
+    /// JavaScript detections.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    enable_js: Option<bool>,
+    /// JavaScript detection results submitted through the API.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    jsd_api_results_enabled: Option<bool>,
+    /// The managed rule against AI scrapers and crawlers.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    ai_bots_protection: Option<AiAction>,
+    /// The robots.txt policy for AI model training bots.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    ai_training: Option<AiTraining>,
+    /// The robots.txt policy for AI search bots.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    ai_search: Option<AiAction>,
+    /// The robots.txt policy for AI assistant and agent bots.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    ai_user: Option<AiAction>,
+    /// The action on each personal AI agent.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    ai_agents: Option<AiAgents>,
+    /// The rule against content bots with low bot scores.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    content_bots_protection: Option<ContentBotsProtection>,
+    /// The link maze for AI scrapers and crawlers.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    crawler_protection: Option<CrawlerProtection>,
+    /// The robots.txt Cloudflare manages, prepended to the zone's own.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    is_robots_txt_managed: Option<bool>,
+    /// Bot Preference Sync: robots.txt served from the AI search, user and training settings.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    bot_preference_sync_enabled: Option<bool>,
+    /// The Robots Access Control License variant.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cf_robots_variant: Option<CfRobotsVariant>,
+    /// The zone's opt-out of AI bots managed-rule updates.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    ai_bots_migration_opt_out: Option<bool>,
+    /// Super Bot Fight Mode's protections tuned for WordPress.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    optimize_wordpress: Option<bool>,
+    /// Super Bot Fight Mode's action on definitely automated requests.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    sbfm_definitely_automated: Option<SbfmAction>,
+    /// Super Bot Fight Mode's action on likely automated requests.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    sbfm_likely_automated: Option<SbfmAction>,
+    /// Super Bot Fight Mode's static resource protection.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    sbfm_static_resource_protection: Option<bool>,
+    /// Super Bot Fight Mode's action on verified bots.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    sbfm_verified_bots: Option<SbfmVerifiedBots>,
+    /// Bot Management's move to each new detection model.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    auto_update_model: Option<bool>,
+    /// Bot Management's cookie on end-user devices.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    bm_cookie_enabled: Option<bool>,
+    /// Bot Management's session score tracking, suppressed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    suppress_session_score: Option<bool>,
+}
+
+/// `ai_agents`: the action on each personal AI agent Cloudflare supports. An agent left out is
+/// kept as held.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct AiAgents {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    anthropic_agent: Option<AiAction>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    google_agent: Option<AiAction>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    instinct: Option<AiAction>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    muse: Option<AiAction>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    openai_agent: Option<AiAction>,
+}
+
+/// The action on AI bots of `ai_bots_protection`, `ai_search`, `ai_user` and each of `ai_agents`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum AiAction {
+    Disabled,
+    Block,
+    OnlyOnAdPages,
+}
+
+/// The robots.txt policy of `ai_training`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum AiTraining {
+    Disabled,
+    Disallow,
+    Block,
+    OnlyOnAdPages,
+}
+
+/// `content_bots_protection`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum ContentBotsProtection {
+    Block,
+    Disabled,
+}
+
+/// `crawler_protection`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum CrawlerProtection {
+    Enabled,
+    Disabled,
+}
+
+/// `cf_robots_variant`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum CfRobotsVariant {
+    Off,
+    PolicyOnly,
+}
+
+/// Super Bot Fight Mode's action on automated requests.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum SbfmAction {
+    Allow,
+    Block,
+    ManagedChallenge,
+}
+
+/// `sbfm_verified_bots`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum SbfmVerifiedBots {
+    Allow,
+    Block,
 }
 
 /// `<zone>/<name>.toml`: a group of the zone's records.
@@ -310,7 +463,7 @@ impl Zone {
         let bot_management = self
             .bot_management
             .iter()
-            .map(|fields| (Kind::BotManagement, fields.clone()));
+            .map(|declared| (Kind::BotManagement, fields(declared)));
         records.chain(settings).chain(bot_management).collect()
     }
 }
@@ -491,11 +644,6 @@ fn message(body: &[u8]) -> Option<String> {
     Some(errors.join("; "))
 }
 
-/// Returns `fields` as a JSON object.
-fn object(fields: &Fields<Json>) -> Json {
-    Json::Object(fields.clone().into_iter().collect())
-}
-
 /// Sets a proxied record's TTL to automatic, and refuses a proxied record whose declared TTL is
 /// another: Cloudflare controls a proxied record's TTL.
 fn automatic_when_proxied(body: &mut Json, fields: &Fields<Json>) -> Call<()> {
@@ -545,6 +693,27 @@ fn overwrite(current: Json, fields: &Fields<Json>) -> Call<Json> {
 /// The fields of bot management's answer that Cloudflare's reference names read-only, which a
 /// write does not take.
 const BOT_ASSIGNED: [&str; 2] = ["using_latest_model", "stale_zone_configuration"];
+
+/// Returns the body of bot management's put: `held`, the configuration held, with `fields` laid
+/// over it, an object field by its members, less the read-only fields.
+fn bot_body(held: &Fields<Json>, fields: &Fields<Json>) -> Json {
+    let mut body: Map<String, Json> = held
+        .iter()
+        .filter(|(field, _)| !BOT_ASSIGNED.contains(&field.as_str()))
+        .map(|(field, value)| (field.clone(), value.clone()))
+        .collect();
+    for (field, value) in fields {
+        match (body.get_mut(field), value) {
+            (Some(Json::Object(held)), Json::Object(declared)) => {
+                held.extend(declared.clone());
+            }
+            _ => {
+                body.insert(field.clone(), value.clone());
+            }
+        }
+    }
+    Json::Object(body)
+}
 
 impl Client {
     /// Returns the client of the zone `zone` with `token`.
@@ -653,74 +822,79 @@ impl Client {
             .ok_or_else(|| Failure::Refused(format!("the token reaches no zone `{zone}`")))
     }
 
+    /// Returns `record` as listed: its name in full, and its content, TTL, proxying and priority.
+    fn record(&self, record: CloudflareRecord) -> Listed {
+        let name = qualified(&self.zone, &record.name);
+        let content = record.content;
+        let mut fields = Fields::from([(String::from(CONTENT), Json::from(content.clone()))]);
+        let optional = [
+            ("ttl", record.ttl.map(Json::from)),
+            (PROXIED, record.proxied.map(Json::from)),
+            ("priority", record.priority.map(Json::from)),
+        ];
+        fields.extend(
+            optional
+                .into_iter()
+                .filter_map(|(field, value)| Some((String::from(field), value?))),
+        );
+        Listed {
+            kind: ResourceKind::Cloudflare(Kind::DnsRecord {
+                content: keyed(&record.r#type, &content),
+                r#type: record.r#type,
+                name,
+            }),
+            id: record.id,
+            fields,
+        }
+    }
+
+    /// Returns `setting` as listed: its value.
+    fn setting(&self, setting: CloudflareSetting) -> Listed {
+        Listed {
+            id: format!("{}/{}", self.zone, setting.id),
+            kind: ResourceKind::Cloudflare(Kind::Setting { id: setting.id }),
+            fields: Fields::from([(String::from(VALUE), setting.value)]),
+        }
+    }
+
     /// Returns the records of the zone, held as `id`, as listed.
     async fn records(&self, id: &str) -> Call<Vec<Listed>> {
-        let zone = &self.zone;
         let records: Vec<CloudflareRecord> = self.list(&format!("zones/{id}/dns_records")).await?;
         Ok(records
             .into_iter()
-            .map(|record| {
-                let name = qualified(zone, &record.name);
-                let content = record.content;
-                let mut fields =
-                    Fields::from([(String::from(CONTENT), Json::from(content.clone()))]);
-                let optional = [
-                    ("ttl", record.ttl.map(Json::from)),
-                    (PROXIED, record.proxied.map(Json::from)),
-                    ("priority", record.priority.map(Json::from)),
-                ];
-                fields.extend(
-                    optional
-                        .into_iter()
-                        .filter_map(|(field, value)| Some((String::from(field), value?))),
-                );
-                Listed {
-                    kind: ResourceKind::Cloudflare(Kind::DnsRecord {
-                        content: keyed(&record.r#type, &content),
-                        r#type: record.r#type,
-                        name,
-                    }),
-                    id: record.id,
-                    fields,
-                }
-            })
+            .map(|record| self.record(record))
             .collect())
     }
 
     /// Returns the settings of the zone, held as `id`, as listed.
     async fn settings(&self, id: &str) -> Call<Vec<Listed>> {
-        let zone = &self.zone;
         let path = format!("zones/{id}/settings");
         let (settings, _): (Vec<CloudflareSetting>, _) =
             self.call(Method::GET, &path, &[], None).await?;
         Ok(settings
             .into_iter()
-            .map(|setting| {
-                let value = setting.value;
-                Listed {
-                    id: format!("{zone}/{}", setting.id),
-                    kind: ResourceKind::Cloudflare(Kind::Setting { id: setting.id }),
-                    fields: Fields::from([(String::from(VALUE), value)]),
-                }
-            })
+            .map(|setting| self.setting(setting))
             .collect())
     }
 
-    /// Returns the bot management of the zone, held as `id`, as listed: each field the zone's
-    /// plan holds, without those answered null.
+    /// Returns the bot management of the zone, held as `id`, as listed.
     async fn bot_management(&self, id: &str) -> Call<Listed> {
         let path = format!("zones/{id}/bot_management");
-        let (held, _): (BTreeMap<String, Json>, _) =
-            self.call(Method::GET, &path, &[], None).await?;
-        let fields: Fields<Json> = held
+        let (held, _) = self.call(Method::GET, &path, &[], None).await?;
+        Ok(held_bot_management(id, held))
+    }
+}
+
+/// Returns the bot management of the zone held as `id`, answered as `held`, as listed: each field
+/// the zone's plan holds, without those answered null.
+fn held_bot_management(id: &str, held: BTreeMap<String, Json>) -> Listed {
+    Listed {
+        kind: ResourceKind::Cloudflare(Kind::BotManagement),
+        id: id.to_owned(),
+        fields: held
             .into_iter()
             .filter(|(_, value)| !value.is_null())
-            .collect();
-        Ok(Listed {
-            kind: ResourceKind::Cloudflare(Kind::BotManagement),
-            id: id.to_owned(),
-            fields,
-        })
+            .collect(),
     }
 }
 
@@ -751,9 +925,10 @@ impl Provider for Client {
         Ok(listed)
     }
 
-    /// Creates the record `kind` with `fields`. A record's TTL is automatic and it is unproxied
-    /// unless declared; a proxied record's TTL is automatic.
-    async fn create(&self, kind: &Kind, fields: &Fields<Json>) -> Call<()> {
+    /// Creates the record `kind` with `fields`, and returns the record Cloudflare answers. A
+    /// record's TTL is automatic and it is unproxied unless declared; a proxied record's TTL is
+    /// automatic.
+    async fn create(&self, kind: &Kind, fields: &Fields<Json>) -> Call<Listed> {
         let Kind::DnsRecord {
             r#type,
             name,
@@ -780,16 +955,16 @@ impl Provider for Client {
         }
         automatic_when_proxied(&mut body, fields)?;
         let path = format!("zones/{id}/dns_records");
-        let (_, _): (CloudflareRecord, _) =
-            self.call(Method::POST, &path, &[], Some(&body)).await?;
-        Ok(())
+        let (created, _) = self.call(Method::POST, &path, &[], Some(&body)).await?;
+        Ok(self.record(created))
     }
 
-    /// Sets `fields` of `kind`, held as `held`. A record is overwritten whole: read, `fields`
-    /// laid over it, written back. A setting is patched with its value. Bot management is put
-    /// whole, as its reference leaves open whether a field the body omits keeps its value: the
-    /// configuration held, `fields` laid over it, less the read-only fields.
-    async fn update(&self, kind: &Kind, held: &Listed, fields: &Fields<Json>) -> Call<()> {
+    /// Sets `fields` of `kind`, held as `held`, and returns it as Cloudflare answers it. A record
+    /// is overwritten whole: read, `fields` laid over it, written back. A setting is patched with
+    /// its value. Bot management is put whole, as its reference leaves open whether a field the
+    /// body omits keeps its value: the configuration held, `fields` laid over it, less the
+    /// read-only fields.
+    async fn update(&self, kind: &Kind, held: &Listed, fields: &Fields<Json>) -> Call<Listed> {
         let zone = self.zone_id().await?;
         let id = &held.id;
         match kind {
@@ -797,33 +972,26 @@ impl Provider for Client {
                 let path = format!("zones/{zone}/dns_records/{id}");
                 let (current, _): (Json, _) = self.call(Method::GET, &path, &[], None).await?;
                 let body = overwrite(current, fields)?;
-                let (_, _): (CloudflareRecord, _) =
-                    self.call(Method::PUT, &path, &[], Some(&body)).await?;
+                let (updated, _) = self.call(Method::PUT, &path, &[], Some(&body)).await?;
+                Ok(self.record(updated))
             }
             Kind::Setting { id: setting, .. } => {
                 let value = fields.get(VALUE).ok_or_else(|| {
                     Failure::Refused(format!("setting `{setting}` has no value to set"))
                 })?;
                 let path = format!("zones/{zone}/settings/{setting}");
-                let (_, _): (Json, _) = self
+                let (updated, _) = self
                     .call(Method::PATCH, &path, &[], Some(&json!({ "value": value })))
                     .await?;
+                Ok(self.setting(updated))
             }
             Kind::BotManagement => {
-                let writable: Fields<Json> = held
-                    .fields
-                    .iter()
-                    .chain(fields)
-                    .filter(|(field, _)| !BOT_ASSIGNED.contains(&field.as_str()))
-                    .map(|(field, value)| (field.clone(), value.clone()))
-                    .collect();
                 let path = format!("zones/{zone}/bot_management");
-                let (_, _): (Json, _) = self
-                    .call(Method::PUT, &path, &[], Some(&object(&writable)))
-                    .await?;
+                let body = bot_body(&held.fields, fields);
+                let (updated, _) = self.call(Method::PUT, &path, &[], Some(&body)).await?;
+                Ok(held_bot_management(id, updated))
             }
         }
-        Ok(())
     }
 
     /// Deletes the record `kind`, held as `id`. A setting and bot management exist with their
@@ -851,6 +1019,7 @@ mod tests {
         CONTENT, Call, Client, Failure, Fields, Group, Kind, Listed, Provider as _, ResourceKind,
         ResultInfo, Zone, agrees, text,
     };
+    use crate::plan::differences;
 
     const TOKEN: &str = "cloudflare-test-token";
 
@@ -1563,6 +1732,115 @@ mod tests {
             .update(&kind, bot, &fields(json!({ "fight_mode": true })))
             .await
             .expect("put");
+    }
+
+    // The per-category AI controls are declared, read, compared and put whole: the held
+    // configuration with the declared fields over it, `ai_agents` by agent, less the read-only
+    // fields; the answer holds what was put.
+    #[tokio::test]
+    async fn bot_managements_ai_controls_are_read_compared_and_put_whole() {
+        let default = r#"
+            [bot-management]
+            ai_training = "block"
+            ai_search = "block"
+            ai_user = "disabled"
+            ai_agents = { openai_agent = "block" }
+            content_bots_protection = "block"
+            crawler_protection = "enabled"
+            is_robots_txt_managed = true
+        "#;
+        let held = json!({
+            "enable_js": false, "fight_mode": false, "ai_bots_protection": "disabled",
+            "content_bots_protection": "disabled", "crawler_protection": "disabled",
+            "ai_training": "disallow", "ai_search": "disabled", "ai_user": "only_on_ad_pages",
+            "ai_agents": { "anthropic_agent": "disabled", "openai_agent": "disabled" },
+            "is_robots_txt_managed": false, "cf_robots_variant": "policy_only",
+            "ai_bots_migration_opt_out": false, "using_latest_model": true,
+            "stale_zone_configuration": { "sbfm_likely_automated": "allow" },
+        });
+        let put = json!({
+            "enable_js": false, "fight_mode": false, "ai_bots_protection": "disabled",
+            "content_bots_protection": "block", "crawler_protection": "enabled",
+            "ai_training": "block", "ai_search": "block", "ai_user": "disabled",
+            "ai_agents": { "anthropic_agent": "disabled", "openai_agent": "block" },
+            "is_robots_txt_managed": true, "cf_robots_variant": "policy_only",
+            "ai_bots_migration_opt_out": false,
+        });
+        let server = MockServer::start().await;
+        zone(&server).await;
+        Mock::given(method("GET"))
+            .and(path("/zones/z1/dns_records"))
+            .respond_with(answer(json!([])))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/zones/z1/bot_management"))
+            .respond_with(answer(held))
+            .mount(&server)
+            .await;
+        Mock::given(method("PUT"))
+            .and(path("/zones/z1/bot_management"))
+            .and(body_json(put.clone()))
+            .respond_with(answer(put))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let client = client(&server);
+        let zone = declared(default, &[]);
+        let [(kind, declared)] = zone.resources().try_into().expect("bot management alone");
+        let listed = read(&client, default).await.expect("read");
+        let bot = listed
+            .iter()
+            .find(|listed| matches!(listed.kind, ResourceKind::Cloudflare(Kind::BotManagement)))
+            .expect("bot management");
+        let resource = ResourceKind::Cloudflare(kind.clone());
+        let differing: Vec<String> = differences(&resource, &bot.fields, &declared)
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        assert_eq!(
+            differing,
+            [
+                "ai_agents: {\"anthropic_agent\":\"disabled\",\"openai_agent\":\"disabled\"} -> \
+                 {\"openai_agent\":\"block\"}",
+                "ai_search: disabled -> block",
+                "ai_training: disallow -> block",
+                "ai_user: only_on_ad_pages -> disabled",
+                "content_bots_protection: disabled -> block",
+                "crawler_protection: disabled -> enabled",
+                "is_robots_txt_managed: false -> true",
+            ]
+        );
+        let updated = client.update(&kind, bot, &declared).await.expect("put");
+        assert!(differences(&resource, &updated.fields, &declared).is_empty());
+    }
+
+    // A bot management field takes only the values Cloudflare's reference lists, an agent only
+    // those it names, and no field it does not name writable; each refusal names what it takes.
+    #[test]
+    fn a_bot_management_value_cloudflare_does_not_list_is_refused() {
+        for (text, expected) in [
+            (
+                r#"bot-management = { ai_training = "allow" }"#,
+                "expected one of `disabled`, `disallow`, `block`, `only_on_ad_pages`",
+            ),
+            (
+                r#"bot-management = { ai_agents = { someone_agent = "block" } }"#,
+                "expected one of `anthropic_agent`, `google_agent`, `instinct`, `muse`, \
+                 `openai_agent`",
+            ),
+            (
+                r#"bot-management = { crawler_protection = "block" }"#,
+                "expected `enabled` or `disabled`",
+            ),
+            (
+                "bot-management = { using_latest_model = true }",
+                "unknown field `using_latest_model`",
+            ),
+        ] {
+            let refused = toml::from_str::<Zone>(text).expect_err(text).to_string();
+            assert!(refused.contains(expected), "{refused}");
+        }
     }
 
     #[test]
