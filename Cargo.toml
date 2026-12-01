@@ -12,7 +12,6 @@ version = "0.63.0"
 license = "MIT OR Apache-2.0"
 description = "Run your NixOS machines, your Mac and your service accounts from one declared directory"
 repository = "https://github.com/something-in-reality/belmont"
-homepage = "https://github.com/something-in-reality/belmont"
 publish = false
 
 # The name crane gives the virtual workspace's builds, the dependency-only build among them.
