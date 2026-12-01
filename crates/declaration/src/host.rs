@@ -305,25 +305,25 @@ pub struct Cloud {
 impl Cloud {
     /// Returns the project: an account of `services/google-cloud/`.
     #[must_use]
-    pub fn project(&self) -> &str {
+    pub(crate) fn project(&self) -> &str {
         &self.project
     }
 
     /// Returns the zone.
     #[must_use]
-    pub fn zone(&self) -> &Zone {
+    pub(crate) fn zone(&self) -> &Zone {
         &self.zone
     }
 
     /// Returns the machine type, as `c4a-standard-4`.
     #[must_use]
-    pub fn machine_type(&self) -> &str {
+    pub(crate) fn machine_type(&self) -> &str {
         &self.machine_type.0
     }
 
     /// Returns the size of the boot disk, in GiB.
     #[must_use]
-    pub fn disk(&self) -> u64 {
+    pub(crate) fn disk(&self) -> u64 {
         self.disk.as_u64() / GIB
     }
 }

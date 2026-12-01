@@ -491,7 +491,7 @@ mod tests {
         let declared = &document.hosts[&name("forge")];
         let cloud = declared.machine.cloud().expect("an instance");
         assert_eq!(cloud.project(), "acme-infra");
-        assert_eq!(cloud.zone().region(), "us-central1");
+        assert_eq!(cloud.zone().to_string(), "us-central1-a");
         assert_eq!(cloud.machine_type(), "c4a-standard-4");
         assert_eq!(cloud.disk(), 100);
         let ports: Vec<String> = declared.ports.iter().map(ToString::to_string).collect();

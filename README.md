@@ -119,7 +119,7 @@ Each `.nix` file is `{ inputs?; nixos?; darwin?; }`. A module, `modules/shell/de
 
 A `home/` directory beside it holds files placed in each user's home. A file ending in `.secret` is sealed under the root seed; `belmont seal` writes one.
 
-Accounts at Cloudflare, GitHub, Resend and Google Workspace live in
+Accounts at Cloudflare, GitHub, Resend, Google Workspace and Google Cloud live in
 `services/<provider>/<account>/`, one file per resource, beside the provider's sealed token.
 `apply` reads what each account holds, then creates, updates or lists as undeclared. One
 repository of the GitHub organisation `acme`:
@@ -129,6 +129,21 @@ repository of the GitHub organisation `acme`:
 description = "The website"
 visibility  = "public"
 has_wiki    = false
+```
+
+A cloud host runs on a Compute Engine instance of the Google Cloud project it names, which
+`services/google-cloud/<project>/` declares with an empty `default.toml`. `apply` creates the
+instance from the host's image, with an address and a firewall rule opening its `ports`, which
+any NixOS host may state:
+
+```toml
+[hosts.forge]
+system       = "aarch64-linux"
+project      = "acme-infra"
+zone         = "us-central1-a"
+machine-type = "c4a-standard-4"
+disk         = "100GiB"
+ports        = ["443/tcp"]
 ```
 
 ## How it works
@@ -151,7 +166,7 @@ belmont builds towards den and wasmCloud, on NixOS and Nix.
 
 One loop (declare, plan, apply, converge, observe) covers one more kind of thing at each stage.
 
-1. **Machines**, today: hosts, modules, users, secrets, `exec` and provider accounts.
+1. **Machines**, today: hosts, guests, cloud hosts, modules, users, secrets, `exec` and provider accounts.
 2. **Data**: your records and files live in the cluster's log and object store, and follow you
    across machines as configuration does.
 3. **Apps**: a program is a pure function from records to records, run by wasmtime, with

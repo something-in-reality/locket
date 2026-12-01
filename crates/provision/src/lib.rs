@@ -2,16 +2,20 @@
 //! holds, and changed to agree, by `belmont apply`. belmont keeps no record of them.
 //!
 //! A provider is the company whose API holds an account; an account is the owner's zone,
-//! Cloudflare account, organisation or domain there. A provider's accounts are the directories
-//! under `services/<provider>/`, at the declaration's root, beside the provider's one
-//! sealed token, `token.secret`. An account's `default.toml` holds its own settings and each other
-//! `<name>.toml` one resource of it, named by its file: a Cloudflare zone's settings and bot
-//! management and its groups of records; a Cloudflare account's R2 buckets; a GitHub owner's
-//! settings, members and shared repository settings, and its repositories with their deploy keys;
-//! a Resend domain; a Google Workspace domain's administrator, and its users and groups.
+//! Cloudflare account, organisation, domain or project there. A provider's accounts are the
+//! directories under `services/<provider>/`, at the declaration's root, beside the
+//! provider's one sealed token, `token.secret`. An account's `default.toml` holds its own settings
+//! and each other `<name>.toml` one resource of it, named by its file: a Cloudflare zone's
+//! settings and bot management and its groups of records; a Cloudflare account's R2 buckets; a
+//! GitHub owner's settings, members and shared repository settings, and its repositories with
+//! their deploy keys; a Resend domain; a Google Workspace domain's administrator, and its users
+//! and groups. A Google Cloud project declares nothing of its own: the cluster's cloud hosts
+//! declare its resources ([`Declaration::with_hosts`]), an instance per host with its network,
+//! address and firewall rule.
 //!
 //! [`Declaration`] holds the accounts and the resources they declare. [`Declaration::open`] takes
-//! each provider's token, which `declaration` opens under the root seed, into [`Accounts`].
+//! each provider's token, which `declaration` opens under the root seed, into [`Accounts`], with
+//! the source of the cloud hosts' boot disks ([`Images`]).
 //! [`Accounts::plan`] reads what each account holds and decides, as [`Plan::new`], each
 //! resource's [`Change`]: declared and agreeing, nothing; differing, an update or, for a field
 //! only a new object takes, a replacement; declared and not held, a creation; held, not declared

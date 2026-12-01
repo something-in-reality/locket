@@ -45,8 +45,10 @@ roles. A darwin host is a Mac, with neither: its seed derives from the root seed
 and its launchd daemon, run as the primary user, serves exec, writes the user's secrets, and
 builds and activates the Mac's nix-darwin system. `belmont apply` on a Mac switches it only to
 bring it up: while the log holds no `Status` of it, and when it creates a guest. A guest is a NixOS virtual machine on a Mac, with `memory`, `disk` and
-`shares`, run by a launchd daemon. A new host boots the base image of its platform, carrying its
-credential, and converges.
+`shares`, run by a launchd daemon. A cloud host is a NixOS host on a Compute Engine instance, with
+`project`, `zone`, `machine-type` and `disk`, which the services section creates from its own
+image. A new host boots the base image of its platform, or its own, carrying its credential, and
+converges. A NixOS host's `ports` are what it serves to the internet, opened in its firewall.
 
 **Identity.** `Seed<Root>` → `Seed<Cluster>` → `Seed<Host>`, each a BLAKE3 derivation by name; a
 seed's id is the public half of its endpoint key, and a host's seed derives its sealing and SSH
@@ -101,7 +103,10 @@ a client holding the root seed knows each host's key by its name. A user's sessi
 share one connection for ten minutes after the last ends.
 
 **Services.** `services/<provider>/<account>/` declares the owner's accounts at Cloudflare,
-GitHub, Resend and Google Workspace, one file per resource, beside the provider's sealed token.
+GitHub, Resend and Google Workspace, one file per resource, beside the provider's sealed token;
+a Google Cloud project's resources derive from the cluster's cloud hosts: the network `belmont`,
+and per host `belmont-<host>`, an address, a firewall rule and the instance, created through the
+staged image of the host's disk, which is then deleted.
 belmont keeps no record of them: `apply` reads what each account holds, compares it with what is
 declared, and creates, updates or lists as undeclared. A removal, a replacement and a change
 that destroys, discloses or grants is asked by name. The pass plans again before it changes
@@ -119,7 +124,7 @@ crates/nix/          the nix daemon's protocol, evaluation, flakes, profiles, a 
 crates/log/          the log's client (writer and fold) and its server on fjall
 crates/object/       the blob store over iroh-blobs: fetch, per-consumer tags, pull only
 crates/protocol/     the records, the topology, admission, the relay preset, the folds and decisions
-crates/provision/    services/: the accounts, the plan and its questions, the pass, each provider
+crates/provision/    services/: the accounts, the plan and its questions, the pass, each provider, cloud hosts
 crates/closure/      a nix closure as a hash sequence: added from nix's store, installed into it
 crates/declaration/  the cluster file, the tree walk, secrets, services/
 crates/build/        the cluster's flake, evaluation, each host's configuration, images and disks
