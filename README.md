@@ -3,8 +3,8 @@
 Run your NixOS machines, your Mac and your service accounts from one declared directory.
 
 You keep four things: a seed (one secret file every key is computed from), a declaration (a
-directory of text files in git), its lock file, and your data. Keys, systems, builds and running state are derived
-from those four, so each can be erased and rebuilt.
+directory of text files in git), its lock file, and your data. Keys, systems, builds and running
+state are derived from those four, so each can be erased and rebuilt.
 
 ```sh
 belmont plan        # show what would change
@@ -37,8 +37,8 @@ belmont seed        # writes ~/.config/belmont/seed
 | `plan` | Show what `apply` would change; changes nothing | `belmont plan` |
 | `apply` | Make the machines and services match the declaration | `belmont apply` |
 | `update [INPUT]...` | Update the cluster's flake inputs; writes the lock file only | `belmont update nixpkgs` |
-| `build <HOST>` | Build a host's disk image, written to `HOST.raw` | `belmont build dev` |
-| `seal <PATH>` | Seal standard input into a `.secret` file at PATH | `belmont seal modules/backup/home/password.secret < password.txt` |
+| `build <HOST>` | Build the disk image a machine of its own boots, written to `HOST.raw` | `belmont build server` |
+| `seal <PATH>` | Seal standard input into a `.secret` file at PATH; `--from OLD` re-seals a moved one | `belmont seal modules/backup/home/password.secret < password.txt` |
 | `status` | Show the system each host runs | `belmont status` |
 | `ssh <HOST> [-- <COMMAND>...]` | Run a command or open a shell on a host; `USER@HOST` logs in as USER | `belmont ssh root@dev -- journalctl -f` |
 | `log <TOPIC>` | Print the cluster's log, one record per line | `belmont log diagnostic --follow` |
@@ -117,7 +117,8 @@ Each `.nix` file is `{ inputs?; nixos?; darwin?; }`. A module, `modules/shell/de
 }
 ```
 
-A `home/` directory beside it holds files placed in each user's home. A file ending in `.secret` is sealed under the root seed; `belmont seal` writes one.
+A `home/` directory beside it holds files placed in each user's home. A file ending in
+`.secret` is sealed under the root seed; `belmont seal` writes one.
 
 Accounts at Cloudflare, GitHub, Resend, Google Workspace and Google Cloud live in
 `services/<provider>/<account>/`, one file per resource, beside the provider's sealed token.
@@ -146,8 +147,9 @@ ports  = ["443/tcp"]
 
 `belmont apply` publishes each host's system to a log, builders build what it names for the
 NixOS hosts, a Mac builds its own, and each host runs `belmont daemon` and switches itself.
-`belmont ssh` is OpenSSH's `ssh` to any host, over iroh. [ARCHITECTURE.md](ARCHITECTURE.md) holds the
-design, the code map and the invariants.
+`belmont ssh` is OpenSSH's `ssh` to any host: over the hypervisor's channel from a Mac to its
+own guest, over iroh otherwise. [ARCHITECTURE.md](ARCHITECTURE.md) holds the design, the code
+map and the invariants.
 
 ## Inspired by
 
@@ -162,7 +164,8 @@ belmont builds towards den and wasmCloud, on NixOS and Nix.
 
 One loop (declare, plan, apply, converge, observe) covers one more kind of thing at each stage.
 
-1. **Machines**, today: hosts, guests, cloud hosts, modules, users, secrets, `ssh` and provider accounts.
+1. **Machines**, today: hosts, guests, cloud hosts, modules, users, secrets, `ssh` and provider
+   accounts.
 2. **Data**: your records and files live in the cluster's log and object store, and follow you
    across machines as configuration does.
 3. **Apps**: a program is a pure function from records to records, run by wasmtime, with
@@ -176,6 +179,15 @@ back.
 `nix develop` gives the toolchain; `nix flake check` runs formatting, clippy, the tests and the
 package build.
 
-## Status and license
+## Stability
 
-Pre-1.0. [MIT](LICENSE-MIT) licensed.
+From 1.0 these keep their form within a major version: the command line above; the declaration
+(`clusters/<name>.toml`, a module's `{ inputs?; nixos?; darwin?; }`, `home/`, `.secret`,
+`services/`); every persisted form (a later 1.x reads what an earlier one wrote; a new form is a
+new version of its format); a host's membership at `/etc/belmont/cluster.toml`; the ssh
+configuration under `~/.ssh/belmont/`. The crates' Rust interfaces, the Nix modules' internal
+options and the wording of `plan`'s lines may change.
+
+## License
+
+[MIT](LICENSE-MIT).
