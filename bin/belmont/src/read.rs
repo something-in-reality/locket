@@ -7,7 +7,7 @@ use anyhow::{Context as _, Result};
 use log::{Log, Payload, Record, Undecoded};
 use protocol::{Declaration, Declarations, Deploy, Diagnostic, Status, Topology};
 
-use crate::cluster::Cluster;
+use crate::cluster::Reach;
 use crate::settings::Settings;
 
 /// A topic `belmont read` prints: the topic of one of the records.
@@ -28,11 +28,11 @@ const COMMAND: &str = "belmont";
 
 /// Prints `topic`'s records to its end, and with `follow`, each record the log stores after.
 pub(crate) async fn run(settings: &Settings, topic: Topic, follow: bool) -> Result<()> {
-    let cluster = Cluster::open(settings).await?;
+    let cluster = Reach::open(settings).await?;
     cluster
         .close_after(async {
-            let (log, name) = cluster.log();
-            let host = format!("log host `{name}`");
+            let (log, id) = cluster.log();
+            let host = format!("log host {id}");
             let declarations = log.fold(Declaration::newest).await.context(host.clone())?;
             match topic {
                 Topic::Declaration => print::<Declaration>(&log, &host, declarations, follow).await,

@@ -12,3 +12,10 @@ emulated-systems = []
 users = []
 files = []
 roles = []
+
+[membership]
+name = "dev"
+
+[membership.cluster]
+id = "208de09e6948c8f7d7bfe39eec074c41ccb4e248aead2e7b68c5a4923bb4d80b"
+log = "493b2d3b6138015f623f49d18125ff29d7c4bf9a16ed8ddf1277e75ef7a28716"

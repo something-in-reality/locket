@@ -5,6 +5,7 @@ files-directory = "home"
 modules = ["hosts/default/time.nix", "hosts/darwin/dock.nix", "hosts/darwin/laptop", "modules/apps/alt", "modules/shell/tmux.nix", "modules/shell/zsh", "users/sam", "users/dyl"]
 users = ["sam", "dyl"]
 class = "darwin"
+switch-commands = ["/nix/store/*/sw/bin/nix-env --profile /nix/var/nix/profiles/system --set /nix/store/*", '/nix/store/*/activate ""']
 
 [[files]]
 owner = "sam"
@@ -53,3 +54,10 @@ disk = 68719476736
 image = "/var/lib/belmont/guests/dev-3/disk.raw"
 users = ["dyl"]
 shares = ["code", ".config/belmont"]
+
+[membership]
+name = "dev"
+
+[membership.cluster]
+id = "208de09e6948c8f7d7bfe39eec074c41ccb4e248aead2e7b68c5a4923bb4d80b"
+log = "493b2d3b6138015f623f49d18125ff29d7c4bf9a16ed8ddf1277e75ef7a28716"

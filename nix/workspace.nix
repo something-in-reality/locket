@@ -223,6 +223,7 @@
           assert !evaluates { belmont.process.roles = [ "log" ]; };
           assert !evaluates { belmont.users = [ "mallory" ]; };
           assert !evaluates { belmont.files = [ ]; };
+          assert !evaluates { belmont.membership.name = "other"; };
           pkgs.emptyFile;
         # A guest's shares, on declaration's fixture guest: each mounts at its path below its
         # user's home, and the directory above the nested one is that user's.
@@ -240,16 +241,41 @@
           assert parents."/home/dyl/.config".d.user == "dyl";
           assert parents."/home/dyl/.config".d.group == "users";
           pkgs.emptyFile;
+        # A NixOS host's system installs its membership, which this check builds, at
+        # /etc/belmont/cluster.toml; the base system belongs to no cluster and installs none.
+        membership =
+          let
+            host =
+              (self.lib.compose (
+                lib.importTOML ../crates/build/tests/configuration/dev-5.toml // { platform = system; }
+              ) ../crates/declaration/tests/fixture { inherit (inputs) nixpkgs; }).config;
+          in
+          assert !(base.config.environment.etc ? "belmont/cluster.toml");
+          host.environment.etc."belmont/cluster.toml".source;
       }
       // lib.optionalAttrs hostPlatform.isDarwin {
         # The darwin host of declaration's fixture cluster on this platform, composed from the
         # configuration build renders of it, with this flake's nixpkgs and nix-darwin as the
-        # cluster's.
+        # cluster's; its system installs its membership at /etc/belmont/cluster.toml, runs its
+        # process as its primary user, `belmont daemon laptop`, logging to that user's
+        # ~/Library/Logs, and lets that user run the switch's commands as root without a password.
         darwin =
-          (self.lib.compose (
-            lib.importTOML ../crates/build/tests/configuration/laptop.toml // { platform = system; }
-          ) ../crates/declaration/tests/fixture { inherit (inputs) nixpkgs nix-darwin; })
-          .config.system.build.toplevel;
+          let
+            host =
+              (self.lib.compose (
+                lib.importTOML ../crates/build/tests/configuration/laptop.toml // { platform = system; }
+              ) ../crates/declaration/tests/fixture { inherit (inputs) nixpkgs nix-darwin; }).config;
+            daemon = host.launchd.daemons.belmont.serviceConfig;
+            rule = ''dyl ALL = (root) NOPASSWD: /nix/store/*/sw/bin/nix-env --profile /nix/var/nix/profiles/system --set /nix/store/*, /nix/store/*/activate ""'';
+          in
+          assert host.environment.etc."belmont/cluster.toml".enable;
+          assert daemon.Label == "org.nixos.belmont";
+          assert daemon.UserName == "dyl";
+          assert lib.hasSuffix "/bin/belmont daemon laptop" (lib.last daemon.ProgramArguments);
+          assert daemon.StandardErrorPath == "/Users/dyl/Library/Logs/belmont.log";
+          assert lib.elem rule (lib.splitString "\n" host.security.sudo.extraConfig);
+          assert lib.hasInfix "/usr/sbin/visudo -c" host.system.checks.text;
+          host.system.build.toplevel;
       };
 
       treefmt = {

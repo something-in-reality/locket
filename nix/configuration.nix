@@ -2,8 +2,9 @@
 # builtins.fromTOML, as one read-only submodule option: compose's definition is its one
 # definition, and every module reads it. This module declares the options both classes hold;
 # nixos/configuration.nix and darwin/configuration.nix add each class's own. Its name is the
-# hostname and its platform nixpkgs.hostPlatform. services.belmont.package is the belmont the host
-# carries, by default the one that evaluated it.
+# hostname, its platform nixpkgs.hostPlatform, and its membership /etc/belmont/cluster.toml, which
+# belmont's reach commands read. services.belmont.package is the belmont the host carries, by
+# default the one that evaluated it.
 { self }:
 {
   config,
@@ -68,6 +69,11 @@ in
           );
           description = "The managed files that link to their store copies.";
         };
+        membership = mkOption {
+          type = types.nullOr (types.attrsOf types.anything);
+          default = null;
+          description = "The cluster the host belongs to, its name and the identity cluster.lock pins, as declaration::Membership reads it; null on the base system.";
+        };
       };
     };
     readOnly = true;
@@ -86,5 +92,8 @@ in
     nixpkgs.hostPlatform = cfg.platform;
     networking.hostName = lib.mkIf (cfg.name != null) cfg.name;
     environment.systemPackages = [ config.services.belmont.package ];
+    environment.etc."belmont/cluster.toml" = lib.mkIf (cfg.membership != null) {
+      source = (pkgs.formats.toml { }).generate "cluster.toml" cfg.membership;
+    };
   };
 }

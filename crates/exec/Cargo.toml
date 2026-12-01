@@ -14,6 +14,8 @@ fs-err.workspace = true
 # The SSH keys a host's seed derives.
 identity.workspace = true
 iroh.workspace = true
+# The process's effective user, which decides whom sshd logs in.
+rustix = { workspace = true, features = ["process"] }
 # A command's words, and the ProxyCommand's, quoted for the remote and the local shell.
 shlex.workspace = true
 # The SSH keys in OpenSSH's encoding: a private key file and an `authorized_keys` line.

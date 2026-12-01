@@ -7,8 +7,8 @@
 //! writes the client's configuration, and returns the `ssh` command that reads it.
 //!
 //! [`Keys`] are the SSH keys of one host, which its seed derives: the host key its sshd presents,
-//! and the user key it authorizes for every user it carries and root. A host derives both from
-//! its own seed, and a client from the root seed, so no key is generated or copied.
+//! and the user key it authorizes for every user it logs in. A host derives both from its seed,
+//! and a client from the root seed, so no key is generated or copied.
 //!
 //! The OpenSSH that runs, `ssh` and `sshd` alike, is the one in belmont's closure, whose store
 //! path the build names in `BELMONT_OPENSSH`. It is built with its configuration directory in the

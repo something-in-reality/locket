@@ -1,11 +1,14 @@
-//! [`Cluster`]: the cluster as `belmont` reaches it: its declaration, and this process's endpoint,
-//! bound under a fresh key that the cluster's key signs, which each host admits ([`bind`]).
+//! [`Reach`]: the cluster as a reaching verb reaches it, by its name and pinned identity alone:
+//! this process's endpoint, bound under a fresh key that the cluster's key signs, which each host
+//! admits, and the id of the log's host. [`Cluster`]: the cluster as a declaring verb reaches it,
+//! its declaration with its [`Reach`].
 
 use std::fmt::Display;
 use std::future::Future;
 
 use anyhow::{Context as _, Result};
-use identity::{EndpointId, Host, Id, Name, RelayUrl, Root, Seed};
+use declaration::Membership;
+use identity::{EndpointId, Host, Id, Name, Root, Seed};
 use iroh::Endpoint;
 use log::{Log, Offset, Record, Undecoded};
 use protocol::admission::Client;
@@ -13,40 +16,54 @@ use protocol::{Declaration, Relay};
 
 use crate::settings::Settings;
 
-/// The cluster as `belmont` reaches it: its declaration, and this process's admission client,
-/// which holds its endpoint.
+/// The cluster as a reaching verb reaches it: the cluster's seed, this process's admission client,
+/// which holds its endpoint, and the id of the log's host.
 #[derive(Debug)]
-pub(crate) struct Cluster {
-    pub(crate) declaration: declaration::Declaration,
+pub(crate) struct Reach {
+    cluster: Seed<identity::Cluster>,
     client: Client,
+    log: Id<Host>,
 }
 
-impl Cluster {
-    /// Reads the root seed and opens the declaration `settings` names, then binds as
-    /// [`Cluster::new`] binds.
-    pub(crate) async fn open(settings: &Settings) -> Result<Cluster> {
+impl Reach {
+    /// Reads the root seed and finds the cluster as [`Settings::source`] does, then binds as
+    /// [`Reach::new`] binds, admitting no host.
+    pub(crate) async fn open(settings: &Settings) -> Result<Reach> {
         let root = settings.root()?;
-        let (_, declaration) = settings.declaration(&root)?;
-        Cluster::new(declaration, &root).await
+        let membership = settings.source()?.membership()?;
+        Reach::new(&membership, &root, []).await
     }
 
-    /// Binds an endpoint under a fresh key, on the relay the declaration states or n0's, which
-    /// presents the signature of the cluster's key `root` derives to each host before connecting
-    /// to it, and admits the hosts the declaration names.
+    /// Holds `membership`'s identity to the cluster seed `root` derives, and binds an endpoint
+    /// under a fresh key, on the relay it pins or n0's, which presents the signature of the
+    /// cluster's key to each host before connecting to it, and admits `hosts`.
+    ///
+    /// # Errors
+    ///
+    /// `root` being other than the root the identity was pinned under, and the endpoint failing
+    /// to bind.
     pub(crate) async fn new(
-        declaration: declaration::Declaration,
+        membership: &Membership,
         root: &Seed<Root>,
-    ) -> Result<Cluster> {
-        let client = bind(
-            &root.child(declaration.name()),
-            declaration.relay(),
-            declaration.topology().hosts().values().copied(),
-        )
-        .await?;
-        Ok(Cluster {
-            declaration,
+        hosts: impl IntoIterator<Item = Id<Host>>,
+    ) -> Result<Reach> {
+        let pinned = membership.cluster();
+        let cluster = root.child(membership.name());
+        pinned.verify(&cluster)?;
+        let builder = Endpoint::builder(Relay::from(pinned.relay().cloned()));
+        let client = Client::bind(builder, &cluster, hosts.into_iter().map(EndpointId::from))
+            .await
+            .context("binding this process's endpoint")?;
+        Ok(Reach {
+            cluster,
             client,
+            log: pinned.log(),
         })
+    }
+
+    /// Returns the id of the cluster's host `name`, which derives from the cluster's seed.
+    pub(crate) fn host(&self, name: &Name) -> Id<Host> {
+        self.cluster.child(name).id()
     }
 
     /// Awaits `verb`, then closes this process's endpoint whatever `verb` returned, so each host
@@ -63,26 +80,46 @@ impl Cluster {
         self.client.endpoint()
     }
 
-    /// Returns the cluster's log, and the name of the host that holds it.
-    pub(crate) fn log(&self) -> (Log, Name) {
-        let topology = self.declaration.topology();
-        let name = topology.roles().log().clone();
-        let id = topology.hosts()[&name];
-        (Log::new(self.endpoint().clone(), id), name)
+    /// Returns the cluster's log, and the id of the host that holds it.
+    pub(crate) fn log(&self) -> (Log, Id<Host>) {
+        (Log::new(self.endpoint().clone(), self.log), self.log)
     }
 }
 
-/// Binds this process's endpoint under a fresh key on `relay`, or n0's, presenting the signature
-/// of `cluster`'s key to each host before connecting to it, and admitting `hosts`.
-pub(crate) async fn bind(
-    cluster: &Seed<identity::Cluster>,
-    relay: Option<&RelayUrl>,
-    hosts: impl IntoIterator<Item = Id<Host>>,
-) -> Result<Client> {
-    let builder = Endpoint::builder(Relay::from(relay.cloned()));
-    Client::bind(builder, cluster, hosts.into_iter().map(EndpointId::from))
-        .await
-        .context("binding this process's endpoint")
+/// The cluster as a declaring verb reaches it: its declaration, and its [`Reach`].
+#[derive(Debug)]
+pub(crate) struct Cluster {
+    pub(crate) declaration: declaration::Declaration,
+    reach: Reach,
+}
+
+impl Cluster {
+    /// Binds as [`Reach::new`] binds for the declaration's membership, admitting the hosts the
+    /// declaration names.
+    pub(crate) async fn new(
+        declaration: declaration::Declaration,
+        root: &Seed<Root>,
+    ) -> Result<Cluster> {
+        let hosts = declaration.topology().hosts().values().copied();
+        let reach = Reach::new(&declaration.membership(), root, hosts).await?;
+        Ok(Cluster { declaration, reach })
+    }
+
+    /// Awaits `verb`, then closes this process's endpoint, as [`Reach::close_after`] does.
+    pub(crate) async fn close_after<T>(&self, verb: impl Future<Output = T>) -> T {
+        self.reach.close_after(verb).await
+    }
+
+    /// Returns this process's endpoint.
+    pub(crate) fn endpoint(&self) -> &Endpoint {
+        self.reach.endpoint()
+    }
+
+    /// Returns the cluster's log, and the name of the host that holds it.
+    pub(crate) fn log(&self) -> (Log, Name) {
+        let (log, _) = self.reach.log();
+        (log, self.declaration.topology().roles().log().clone())
+    }
 }
 
 /// The newest record of the `declaration` topic that this belmont skips, with why, while no

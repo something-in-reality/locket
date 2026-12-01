@@ -5,7 +5,7 @@ Run your NixOS machines, your Mac and your service accounts from one declared di
 belmont composes each host's system from the directory and activates the Mac's nix-darwin system
 itself. `belmont apply` publishes the NixOS hosts' systems to a log; builders build what it
 names; each host pulls its system and switches itself to it. `belmont exec` is `ssh` to any
-NixOS host, over iroh.
+host, over iroh.
 
 This document is the design: the model, the code map, the invariants with the gates that hold
 them, and what is left out on purpose. How each part behaves is its crate's rustdoc
@@ -77,6 +77,11 @@ users      = ["dyl"]
   nix-darwin's `system.maxStateVersion`) and hands it to `Declaration::record`, which writes it;
   a recorded host keeps its value across pin updates, and a host the declaration drops leaves
   the file. compose sets `system.stateVersion` from it on both classes.
+- Membership: each host's configuration carries the cluster's name and the `[cluster]` table of
+  `cluster.lock` (`declaration::Membership`, all public), which its system installs at
+  `/etc/belmont/cluster.toml` on both classes. The reaching verbs, `exec`, `proxy`, `status` and
+  `read`, read the cluster from the infrastructure directory they run in, else from that file;
+  the declaring verbs read the directory alone.
 - `declaration` is the one reader of a declaration: it parses `cluster.toml`, walks the tree,
   and seals each secret again for the hosts that read it, and spawns no process. `build` derives
   the cluster's `flake.nix` (the inputs `[cluster]` and the modules state), has nix lock it, and
@@ -96,8 +101,10 @@ users      = ["dyl"]
   `Declaration` record holds: who may do what.
 - A **darwin host** is a Mac, a workstation. belmont composes its nix-darwin system (programs,
   settings, home files, a launchd daemon per guest) and activates it on the Mac, as
-  `darwin-rebuild switch` does. It has no id, credential, role or process, and is in no
-  topology. The Mac is the darwin host its host name names, and `belmont apply` alone makes it
+  `darwin-rebuild switch` does. It has no credential or role and is in no topology; its seed
+  derives from the root seed the Mac holds. Its process, `belmont daemon <host>`, a launchd
+  daemon run as the Mac's primary user, `system.primaryUser`, serves exec alone, logging in that
+  user, under the endpoint key its seed derives; it follows no log and switches nothing. The Mac is the darwin host its host name names, and `belmont apply` alone makes it
   that host: on a Mac whose name names no host it asks, at a terminal, whether to take the Mac
   for the one darwin host declared; without a terminal the machines are left as they are.
 - A host that states `hypervisor`, `memory` and `disk` is a **guest**: a NixOS virtual machine
@@ -123,7 +130,9 @@ users      = ["dyl"]
     state version. The guest that holds the log does not exist yet, so the plan says the log did
     not answer and plans every host as new.
   - The Mac: sudo sets the system profile and runs the system's `activate`, as `darwin-rebuild
-    switch` does. The system sets the Mac's host name, creates each guest's directory, owned by
+    switch` does, asking for the user's password this once: the system installs a sudoers rule
+    that lets the primary user run exactly those two commands, `nix::System::switch_commands`, as
+    root without one. The system sets the Mac's host name, creates each guest's directory, owned by
     the Mac's primary user, and runs for each guest, as that user, a launchd daemon that boots the
     guest's disk once it exists.
   - The guest's disk: `apply` builds the guest's image and writes it to
@@ -225,7 +234,19 @@ belmont serves, whose failure reboots into the generation before.
 plain `ssh` does the same with `Include ~/.ssh/belmont/*/config`. Each stream of exec's ALPN on a
 host is one `sshd -i`. The OpenSSH that runs is the one in belmont's closure, configured from the
 store, and no sshd listens on a port. Both SSH keys of a host derive from its seed, so a client
-holding the root seed knows each host's key by its name. exec reaches NixOS hosts alone.
+holding the root seed knows each host's key by its name. exec's configuration names the NixOS
+hosts, those the infrastructure directory declares or, from a machine's membership, those the
+newest declaration in the log names, and the host it reaches, which outside them is a Mac; its
+`ProxyCommand` carries `-C` only when exec ran in the directory. A NixOS host's sshd runs as root
+and logs in root and the host's users; a Mac's runs as its primary user and logs in that user
+alone, so `root@` a Mac is refused.
+
+The seed admits a shell as the primary user on the Mac, and that user switches the Mac's system
+without a password, so the seed is root on the Mac as it is on a NixOS host. The sudoers rule
+permits setting the system profile to any store path and running any store path's `activate`,
+and that user can add any store path: it holds root by intent, and `belmont exec laptop --
+belmont -C <directory> apply` changes the Mac from any machine of the cluster as `apply` on the
+Mac does.
 
 ### Services
 
@@ -291,7 +312,7 @@ In dependency order; `deny.toml` holds it.
 ```
 crates/identity/     seeds, ids, names, sealing, the credential, the persisted Format, a file written whole
 crates/exec/         OpenSSH over iroh: the keys a seed derives, sshd per stream, ssh's configuration
-crates/nix/          the nix daemon's protocol, evaluation, flakes, profiles and the system's links
+crates/nix/          the nix daemon's protocol, evaluation, flakes, profiles, the system's links and a Mac's switch
 crates/log/          the log's client (writer and fold) and, under `server`, its server on fjall
 crates/object/       the blob store over iroh-blobs: fetch, per-consumer tags, pull only
 crates/protocol/     the records, the topology, admission, the relay preset, the folds and decisions
@@ -372,7 +393,7 @@ The owner's tests of the design, each with what holds it.
 
 ## Deliberately absent
 
-- **Not built:** changing the Mac from a NixOS host, or `belmont exec` to a Mac; moving the log
+- **Not built:** moving the log
   or the relay to another host; replication of the log; trial activation on macOS, which has
   none; git (the directory and its history are the owner's); tunables, until one is needed, then
   in `cluster.toml`.

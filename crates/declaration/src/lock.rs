@@ -1,7 +1,7 @@
 //! [`Lock`]: `clusters/<name>/cluster.lock`, what guards the seed, the log and the relay, and
-//! what each host was first installed with: the id of the cluster, the id of the log's host, the
-//! cluster's relay, and each host's [`StateVersion`]. TOML, with a `version` read first and any
-//! other than this crate's refused by number.
+//! what each host was first installed with: the cluster's [`Pinned`] identity, its id, the id of
+//! the log's host and its relay, and each host's [`StateVersion`]. TOML, with a `version` read
+//! first and any other than this crate's refused by number.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -43,14 +43,25 @@ pub enum StateVersion {
 ///
 /// `FromStr` and `Display` read and write the TOML document; [`Lock::read`] reads a cluster
 /// directory's. [`Declaration::open`](crate::Declaration::open) writes one. A verb that reaches a
-/// host by its name reads the lock alone: the host's id derives from the cluster's seed, which
-/// [`Lock::verify`] holds to the lock, and its endpoint binds on [`Lock::relay`].
+/// host by its name reads [`Lock::cluster`] alone.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Lock {
-    pub(crate) cluster: Id<Cluster>,
-    pub(crate) log: Id<Host>,
-    pub(crate) relay: Option<RelayUrl>,
+    pub(crate) cluster: Pinned,
     pub(crate) hosts: BTreeMap<Name, StateVersion>,
+}
+
+/// A cluster's pinned identity: its id, the id of the log's host, and its relay when it declares
+/// one. The `[cluster]` table of `cluster.lock` and of a host's
+/// [`Membership`](crate::Membership). A verb reaches a host by its name with it alone: the host's
+/// id derives from the cluster's seed, which [`Pinned::verify`] holds to the id, and its endpoint
+/// binds on [`Pinned::relay`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Pinned {
+    pub(crate) id: Id<Cluster>,
+    pub(crate) log: Id<Host>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) relay: Option<RelayUrl>,
 }
 
 /// `cluster.lock` as written; the `version` key is the version.
@@ -58,7 +69,7 @@ pub struct Lock {
 #[serde(deny_unknown_fields)]
 struct Persisted {
     version: u32,
-    cluster: ClusterTable,
+    cluster: Pinned,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     hosts: BTreeMap<Name, HostTable>,
 }
@@ -68,16 +79,6 @@ struct Persisted {
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
 struct HostTable {
     state_version: StateVersion,
-}
-
-/// The cluster's table: its id, the id of the log's host, and its relay when it declares one.
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ClusterTable {
-    id: Id<Cluster>,
-    log: Id<Host>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    relay: Option<RelayUrl>,
 }
 
 /// The one key read before the rest of the document.
@@ -109,22 +110,36 @@ impl Lock {
         })
     }
 
-    /// Holds the lock to `cluster`, the seed of the cluster it pins.
+    /// Returns the cluster's pinned identity.
+    #[must_use]
+    pub fn cluster(&self) -> &Pinned {
+        &self.cluster
+    }
+}
+
+impl Pinned {
+    /// Holds the identity to `cluster`, the seed of the cluster it pins.
     ///
     /// # Errors
     ///
-    /// [`Error::Root`] when `cluster` derives another id than the lock pins: the root seed is
-    /// other than the one the lock was written under.
+    /// [`Error::Root`] when `cluster` derives another id than the identity pins: the root seed is
+    /// other than the one the identity was pinned under.
     pub fn verify(&self, cluster: &Seed<Cluster>) -> Result<()> {
         let derived = cluster.id();
-        if derived == self.cluster {
+        if derived == self.id {
             Ok(())
         } else {
             Err(Error::Root {
-                locked: self.cluster,
+                locked: self.id,
                 derived,
             })
         }
+    }
+
+    /// Returns the id of the log's host.
+    #[must_use]
+    pub fn log(&self) -> Id<Host> {
+        self.log
     }
 
     /// Returns the relay the cluster's endpoints use, or `None` for n0's.
@@ -161,9 +176,7 @@ impl FromStr for Lock {
             hosts,
         } = toml::from_str(text).map_err(refused)?;
         Ok(Lock {
-            cluster: cluster.id,
-            log: cluster.log,
-            relay: cluster.relay,
+            cluster,
             hosts: hosts
                 .into_iter()
                 .map(|(name, host)| (name, host.state_version))
@@ -177,11 +190,7 @@ impl fmt::Display for Lock {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let persisted = Persisted {
             version: VERSION,
-            cluster: ClusterTable {
-                id: self.cluster,
-                log: self.log,
-                relay: self.relay.clone(),
-            },
+            cluster: self.cluster.clone(),
             hosts: self
                 .hosts
                 .iter()
@@ -226,10 +235,12 @@ mod tests {
             proptest::option::of("https://[a-z]{1,12}\\.example\\.org"),
             proptest::collection::btree_map("[a-z][a-z0-9]{0,8}", state_version(), 0..4),
         )
-            .prop_map(|(cluster, log, relay, hosts)| Lock {
-                cluster,
-                log,
-                relay: relay.map(|relay| relay.parse().expect("a relay's URL")),
+            .prop_map(|(id, log, relay, hosts)| Lock {
+                cluster: Pinned {
+                    id,
+                    log,
+                    relay: relay.map(|relay| relay.parse().expect("a relay's URL")),
+                },
                 hosts: hosts
                     .into_iter()
                     .map(|(name, version)| (name.parse().expect("a host's name"), version))
@@ -263,9 +274,11 @@ mod tests {
     #[test]
     fn document_refuses_what_its_grammar_does_not_name() {
         let lock = Lock {
-            cluster: hex_id([1; 32]).parse().expect("an id"),
-            log: hex_id([2; 32]).parse().expect("an id"),
-            relay: None,
+            cluster: Pinned {
+                id: hex_id([1; 32]).parse().expect("an id"),
+                log: hex_id([2; 32]).parse().expect("an id"),
+                relay: None,
+            },
             hosts: BTreeMap::from([("laptop".parse().expect("a name"), StateVersion::Number(6))]),
         };
         let text = lock.to_string();

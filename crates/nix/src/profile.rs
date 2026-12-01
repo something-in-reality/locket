@@ -1,5 +1,6 @@
 //! [`Profile`]: a nix profile, set to a store path with `nix-env`.
 
+use std::ffi::OsStr;
 use std::path::PathBuf;
 
 use tokio::process::Command;
@@ -30,16 +31,26 @@ impl Profile {
     /// that user, as `sudo` runs them.
     #[must_use]
     pub fn set_command(&self, store_path: &StorePath) -> std::process::Command {
+        self.set_command_of("nix-env", store_path.to_string())
+    }
+
+    /// Returns `<program> --profile <path> --set <target>`: `program` is a `nix-env`, and `target`
+    /// a store path or, for sudoers, a pattern of one.
+    pub(crate) fn set_command_of(
+        &self,
+        program: impl AsRef<OsStr>,
+        target: impl AsRef<OsStr>,
+    ) -> std::process::Command {
         #[expect(
             clippy::disallowed_methods,
             reason = "builds the command of `nix-env`, which this crate owns"
         )]
-        let mut command = std::process::Command::new("nix-env");
+        let mut command = std::process::Command::new(program);
         command
             .arg("--profile")
             .arg(&self.0)
             .arg("--set")
-            .arg(store_path.to_string());
+            .arg(target);
         command
     }
 

@@ -100,13 +100,13 @@ pub enum Error {
         /// The relay `[cluster] relay` names.
         declared: Option<RelayUrl>,
     },
-    /// The root given derives another cluster id than `cluster.lock` records: the file was
-    /// written under another root.
+    /// The root given derives another cluster id than `cluster.lock` or a host's membership pins:
+    /// the identity was pinned under another root.
     #[error(
-        "expected the root seed of cluster id {locked}, as cluster.lock records, found the seed of {derived}; pass the root seed the cluster was created with by --seed"
+        "expected the root seed of cluster id {locked}, found the seed of {derived}; pass the root seed the cluster was created with by --seed"
     )]
     Root {
-        /// The cluster id `cluster.lock` records.
+        /// The cluster id pinned.
         locked: Id<Cluster>,
         /// The cluster id the root given derives.
         derived: Id<Cluster>,

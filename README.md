@@ -4,7 +4,7 @@ Run your NixOS machines, your Mac and your service accounts from one declared di
 
 You describe the machines, what they run, who uses them, and your accounts at Cloudflare,
 GitHub, Resend and Google Workspace in one directory. `belmont apply` makes them so: your
-machines build what changed and switch themselves to it, and `belmont exec` reaches any NixOS
+machines build what changed and switch themselves to it, and `belmont exec` reaches any
 machine by name with no SSH port open.
 
 ## Install
@@ -112,7 +112,8 @@ belmont apply
 ```
 
 `apply` prints the same plan, asks its questions, then makes the changes. sudo asks for your
-password to switch the Mac, as `darwin-rebuild switch` does. The first run then builds `dev`'s
+password to switch the Mac the first time, as `darwin-rebuild switch` does; the Mac's system then
+lets you switch it without one. The first run then builds `dev`'s
 disk, on a temporary Linux virtual machine when Nix on the Mac builds no Linux, boots `dev`, and
 follows it until it runs its system:
 
@@ -140,10 +141,17 @@ conv=fsync`, and boot it.
 ```sh
 belmont exec dev                                  # a login shell, as you
 belmont exec root@dev -- journalctl -u belmont    # one command, as root
+belmont exec laptop -- belmont -C /Users/alice/infrastructure apply   # change the Mac from dev
 ```
 
+A Mac serves exec as its primary user alone. The last line has the Mac evaluate, build and
+switch its own system, with no terminal and no password.
+
 `belmont exec` is OpenSSH over [iroh](https://iroh.computer). Plain `ssh`, `scp` and `rsync`
-reach the same hosts once `~/.ssh/config` holds `Include ~/.ssh/belmont/*/config`.
+reach the same hosts once `~/.ssh/config` holds `Include ~/.ssh/belmont/*/config`. `exec`,
+`status` and `read` run from any directory of a machine of the cluster, your Mac or a host: each
+machine's system holds `/etc/belmont/cluster.toml`, the cluster's name, id, log host and relay,
+and the root seed derives the rest. In an infrastructure directory, they read its cluster.
 
 ## Keep a secret
 
@@ -213,11 +221,18 @@ Options:
                          ~/.config/belmont/seed] [env: BELMONT_SEED=]
   -h, --help             Print help
   -V, --version          Print version
+
+plan, apply, update, build and secret declare: they read the infrastructure directory, the nearest
+of the current directory, or -C's, and its parents that holds clusters/ or services/.
+status, exec and read reach: they read the cluster from the infrastructure directory or, outside
+one, from /etc/belmont/cluster.toml, which every machine of a cluster holds.
 ```
 
-`belmont <command> --help` says more of each. belmont works in the infrastructure directory: the
-nearest of the current directory, or `-C`'s, and its parents that holds `clusters/` or
-`services/`, as git finds its root. With several clusters, belmont asks which at a terminal.
+`belmont <command> --help` says more of each. The infrastructure directory is found as git finds
+its root. With several clusters, belmont asks which at a terminal; `--cluster` names one. Outside
+an infrastructure directory, `status`, `exec` and `read` reach the cluster this machine belongs
+to, and with neither belmont says so: `not in an infrastructure directory, and this machine
+belongs to no cluster`. `seed new` writes the root seed wherever it runs.
 
 `plan` and `apply` print a `machines` and a `services` section on standard output: a heading,
 one `<subject> <word> <detail>` line per host or resource, and a count. A host is `new`,

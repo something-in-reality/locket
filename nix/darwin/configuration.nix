@@ -1,6 +1,7 @@
 # options.belmont on a darwin host, added to configuration.nix's submodule: the nix-darwin state
 # version the host was first installed with, its system.stateVersion, which cluster.lock records;
-# and the guests it runs, which guests.nix runs under launchd. Its users are accounts of the Mac
+# the guests it runs, which guests.nix runs under launchd; and the commands that switch its system,
+# which belmont.nix lets its primary user run as root. Its users are accounts of the Mac
 # with their homes below /Users.
 { config, lib, ... }:
 let
@@ -48,6 +49,10 @@ in
             }
           );
           description = "The guests the host runs as their hypervisor.";
+        };
+        switch-commands = mkOption {
+          type = types.listOf types.str;
+          description = "The commands that switch the host's system as root, as sudoers states them, which its primary user runs without a password.";
         };
       };
     };

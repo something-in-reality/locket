@@ -6,7 +6,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
-use identity::{Credential, Id, Name, Names, RelayUrl, Root, Seed};
+use identity::{Credential, Id, Name, Names, Root, Seed};
 use nix::{FileSystemObject, FlakeRef};
 use protocol::process::{File, RekeyedSecret};
 use protocol::{Topic, Topology};
@@ -15,8 +15,9 @@ use zeroize::Zeroizing;
 use crate::error::{Error, Result};
 use crate::file::{self, Rekey};
 use crate::host::{Class, Declared, Host};
-use crate::lock::{LOCK, Lock, StateVersion};
+use crate::lock::{LOCK, Lock, Pinned, StateVersion};
 use crate::manifest::Manifest;
+use crate::membership::Membership;
 use crate::secret::Secret;
 use crate::tree::Imports;
 
@@ -45,12 +46,10 @@ use crate::tree::Imports;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Declaration {
     name: Name,
-    id: Id<identity::Cluster>,
-    log: Id<identity::Host>,
+    cluster: Pinned,
     nixpkgs: FlakeRef,
     nix_darwin: Option<FlakeRef>,
     belmont: FlakeRef,
-    relay: Option<RelayUrl>,
     state_versions: BTreeMap<Name, StateVersion>,
     topology: Topology,
     hosts: BTreeMap<Name, Host>,
@@ -110,12 +109,10 @@ impl Declaration {
             nixpkgs: cluster.nixpkgs.clone(),
             nix_darwin: cluster.nix_darwin.clone(),
             belmont: cluster.belmont.clone(),
-            relay: lock.relay.clone(),
             state_versions: lock.hosts,
             topology: Topology::new(ids, document.roles.clone(), topics)?,
             name: manifest.name,
-            id: lock.cluster,
-            log: lock.log,
+            cluster: lock.cluster,
             hosts,
             directory: manifest.directory,
         })
@@ -130,7 +127,14 @@ impl Declaration {
     /// Returns the cluster's id.
     #[must_use]
     pub fn id(&self) -> Id<identity::Cluster> {
-        self.id
+        self.cluster.id
+    }
+
+    /// Returns the membership each of the cluster's hosts holds: the cluster's name and pinned
+    /// identity.
+    #[must_use]
+    pub fn membership(&self) -> Membership {
+        Membership::new(self.name.clone(), self.cluster.clone())
     }
 
     /// Returns `[cluster] nixpkgs`: the flake reference of the nixpkgs the hosts build from.
@@ -185,22 +189,13 @@ impl Declaration {
             .collect();
         if hosts != self.state_versions {
             let lock = Lock {
-                cluster: self.id,
-                log: self.log,
-                relay: self.relay.clone(),
+                cluster: self.cluster.clone(),
                 hosts,
             };
             fs_err::write(dir.as_ref().join(LOCK), lock.to_string())?;
             return Ok(lock.hosts);
         }
         Ok(hosts)
-    }
-
-    /// Returns the relay the cluster's endpoints use, as `cluster.lock` pins it, or `None` for
-    /// n0's relays and lookup.
-    #[must_use]
-    pub fn relay(&self) -> Option<&RelayUrl> {
-        self.relay.as_ref()
     }
 
     /// Returns every host, of both classes, in the order of their names. The NixOS hosts are the
@@ -263,18 +258,17 @@ impl Declaration {
                 host.name
             )));
         }
-        let derived = root.child(&self.name).id();
-        if derived != self.id {
-            return Err(Error::Root {
-                locked: self.id,
-                derived,
-            });
-        }
+        self.cluster.verify(&root.child(&self.name))?;
         let names = Names {
             cluster: self.name.clone(),
             host: host.name.clone(),
         };
-        Ok(Credential::new(root, names, self.log, self.relay.clone()))
+        Ok(Credential::new(
+            root,
+            names,
+            self.cluster.log,
+            self.cluster.relay.clone(),
+        ))
     }
 }
 
@@ -285,20 +279,23 @@ impl Manifest {
         let cluster = root.child(&self.name);
         let locked = Lock::read(&self.dir)?;
         if let Some(locked) = &locked {
-            locked.verify(&cluster)?;
+            locked.cluster.verify(&cluster)?;
         }
         let imports = self.walk()?;
         let declared = self.document.roles.log();
         let log = cluster.child(declared).id();
         if let Some(locked) = &locked
-            && locked.log != log
+            && locked.cluster.log != log
         {
             let pinned = self
                 .document
                 .hosts
                 .keys()
-                .find(|host| cluster.child(host).id() == locked.log)
-                .map_or_else(|| locked.log.to_string(), |name| format!("`{name}`"));
+                .find(|host| cluster.child(host).id() == locked.cluster.log)
+                .map_or_else(
+                    || locked.cluster.log.to_string(),
+                    |name| format!("`{name}`"),
+                );
             return Err(Error::LogMoved {
                 pinned,
                 declared: declared.clone(),
@@ -306,10 +303,10 @@ impl Manifest {
         }
         let relay = self.document.cluster.relay.clone();
         if let Some(locked) = &locked
-            && locked.relay != relay
+            && locked.cluster.relay != relay
         {
             return Err(Error::RelayMoved {
-                pinned: locked.relay.clone(),
+                pinned: locked.cluster.relay.clone(),
                 declared: relay,
             });
         }
@@ -320,9 +317,11 @@ impl Manifest {
             .map(|(host, version)| (host.clone(), version.clone()))
             .collect();
         let lock = Lock {
-            cluster: cluster.id(),
-            log,
-            relay,
+            cluster: Pinned {
+                id: cluster.id(),
+                log,
+                relay,
+            },
             hosts,
         };
         if locked.as_ref() != Some(&lock) {

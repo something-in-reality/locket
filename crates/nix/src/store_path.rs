@@ -13,7 +13,7 @@ use crate::error::{Error, Result};
 use crate::path_info::PathInfo;
 
 /// The directory the store is mounted at.
-const STORE_DIR: &str = "/nix/store";
+pub(crate) const STORE_DIR: &str = "/nix/store";
 
 /// The longest name a store path carries.
 const MAX_NAME: usize = 211;
