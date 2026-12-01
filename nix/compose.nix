@@ -53,6 +53,9 @@ let
           "${config.services.belmont.secrets}/${file.owner}/${file.path}";
     in
     {
+      # A managed file replaces a file already at its path: the declaration states each home's
+      # managed files.
+      hjem.clobberByDefault = true;
       hjem.users = lib.genAttrs users (user: {
         files = lib.listToAttrs (
           map (
