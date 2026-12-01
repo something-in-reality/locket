@@ -55,6 +55,18 @@ image = "/var/lib/belmont/guests/dev-3/disk.raw"
 users = ["dyl"]
 shares = ["code", ".config/belmont"]
 
+[process]
+users = ["sam", "dyl"]
+roles = []
+
+[[process.files]]
+owner = "dyl"
+path = ".config/git/credentials"
+
+[process.files.secret]
+sealed = "AC9hCyVxQsHvFLVcOgLARNTEax17tWTMjBtdnpdmr9BPm7yjKA3YZlx74wgnReJ+ZQ=="
+associated-data = ["users/dyl/home/.config/git/credentials.secret", "~/.config/git/credentials"]
+
 [membership]
 name = "dev"
 

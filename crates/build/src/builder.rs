@@ -1,5 +1,5 @@
-//! Which builder builds a NixOS host's system, the platforms a builder emulates for it, and the
-//! image a new machine for a host boots.
+//! Which builder builds a host's system, the platforms a builder emulates for it, and the image a
+//! new machine for a host boots.
 
 use std::collections::BTreeSet;
 
@@ -7,11 +7,15 @@ use declaration::{Class, Declaration, Host};
 use nix::Platform;
 use protocol::Role;
 
-/// Returns the builder that builds the NixOS host `host`'s system among `declaration`'s builders:
-/// the first builder whose own platform is the host's, else the first builder, which builds it
-/// under emulation. `None` when the cluster has no builder.
+/// Returns the builder that builds `host`'s system among `declaration`'s builders: for a NixOS
+/// host, the first builder whose own platform is the host's, else the first builder, which builds
+/// it under emulation. `None` for a darwin host, which builds its own system, and when the cluster
+/// has no builder.
 #[must_use]
 pub fn builder<'a>(declaration: &'a Declaration, host: &Host) -> Option<&'a Host> {
+    if host.class() == Class::Darwin {
+        return None;
+    }
     let mut builders = declaration
         .topology()
         .roles()
@@ -92,8 +96,8 @@ mod tests {
     }
 
     // A NixOS host is built by the first builder of its own platform, else by the first builder,
-    // which then builds its platform under emulation; a darwin host's platform is emulated by
-    // none.
+    // which then builds its platform under emulation; a darwin host is built by no builder, and
+    // its platform is emulated by none.
     #[test]
     fn builder_is_the_first_of_the_hosts_platform() {
         let declaration = with("log = \"a\"\nbuilder = [\"b\", \"c\", \"a\"]");
@@ -101,6 +105,7 @@ mod tests {
         let assigned = |text: &str| builder(&declaration, host(text)).map(Host::name);
         assert_eq!(assigned("a"), Some(&name("a")));
         assert_eq!(assigned("c"), Some(&name("b")));
+        assert_eq!(assigned("laptop"), None);
         for text in ["a", "b", "c"] {
             assert!(
                 emulated_systems(&declaration, host(text)).is_empty(),

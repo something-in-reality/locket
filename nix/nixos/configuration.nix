@@ -1,10 +1,8 @@
 # options.belmont on NixOS, added to configuration.nix's submodule: the NixOS release the host was
 # first installed with, its system.stateVersion, which cluster.lock records; the platforms it
-# builds for under binfmt; the hypervisor it runs on as a guest, whose shares it mounts; and
-# `process`, what the host's process reads, which belmont.nix writes as its `--config`, whose
-# fields beyond the secrets' owners and paths are protocol::process::Process's. Its users are
-# normal users with homes. The options' types read no `pkgs`, which nixpkgs.hostPlatform derives
-# from them.
+# builds for under binfmt; and the hypervisor it runs on as a guest, whose shares it mounts. Its
+# users are normal users with homes. The options' types read no `pkgs`, which
+# nixpkgs.hostPlatform derives from them.
 { config, lib, ... }:
 let
   inherit (lib) mkOption types;
@@ -45,30 +43,6 @@ in
           );
           default = null;
           description = "The darwin host the host runs on as its guest; null on a machine of its own.";
-        };
-        process = mkOption {
-          type = types.submodule {
-            freeformType = types.attrsOf types.anything;
-            options.files = mkOption {
-              type = types.listOf (
-                types.submodule {
-                  freeformType = types.attrsOf types.anything;
-                  options = {
-                    owner = mkOption {
-                      type = types.str;
-                      description = "The user that owns the secret.";
-                    };
-                    path = mkOption {
-                      type = types.str;
-                      description = "The secret's path below its owner's home.";
-                    };
-                  };
-                }
-              );
-              description = "The managed files that hold a secret, which the process opens.";
-            };
-          };
-          description = "What the host's process reads: its users, its secrets and its roles.";
         };
       };
     };

@@ -27,7 +27,7 @@ use crate::tree::Imports;
 /// A `Declaration` exists only if the declaration parses, its tree walks, every host composes, and
 /// `cluster.lock` holds to it: an id for the cluster and the log's host. Each [`Host`], of either
 /// class, holds what it composes and each secret it reads as a secret rekeyed under the host's
-/// seed. The topology names every NixOS host by its id; a darwin host is in no topology.
+/// seed. The topology names every host by its id; its roles name NixOS hosts alone.
 /// [`Declaration::open`] returns one.
 ///
 /// # Examples
@@ -99,7 +99,8 @@ impl Declaration {
         })?;
         let document = &manifest.document;
         let ids = document
-            .nixos()
+            .hosts
+            .keys()
             .map(|name| (name.clone(), cluster.child(name).id()))
             .collect();
         // The declaration states no topic beyond the hosts' own records, and so no host writes one.
@@ -198,8 +199,8 @@ impl Declaration {
         Ok(hosts)
     }
 
-    /// Returns every host, of both classes, in the order of their names. The NixOS hosts are the
-    /// hosts the topology names.
+    /// Returns every host, of both classes, in the order of their names: the hosts the topology
+    /// names.
     pub fn hosts(&self) -> impl Iterator<Item = &Host> {
         self.hosts.values()
     }

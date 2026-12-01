@@ -78,13 +78,6 @@ impl Document {
         }
     }
 
-    /// Returns the NixOS hosts, which the topology names.
-    pub(crate) fn nixos(&self) -> impl Iterator<Item = &Name> {
-        self.hosts
-            .keys()
-            .filter(|host| Class::from(self.platform(host)) == Class::Nixos)
-    }
-
     /// Holds the relations the types cannot state alone.
     fn validate(&self) -> Result<()> {
         if let Some((role, host)) = self
@@ -314,10 +307,6 @@ mod tests {
         let document =
             parse(&with_darwin("log = \"a\"\nbuilder = [\"a\"]")).expect("the declaration");
         assert_eq!(document.platform(&name("laptop")), Platform::Aarch64Darwin);
-        assert_eq!(
-            document.nixos().collect::<Vec<_>>(),
-            [&name("a"), &name("b"), &name("c")]
-        );
         for roles in [
             "log = \"laptop\"",
             "log = \"a\"\nobject = [\"laptop\"]",

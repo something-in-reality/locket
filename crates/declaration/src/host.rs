@@ -235,9 +235,9 @@ impl Declared {
 
 /// A host the declaration composes, of either class, resolved: its name, what it builds for,
 /// what its imports compose, its users, and the hypervisor it runs on as a
-/// guest. The topology names a NixOS host by its id and holds the
-/// roles it holds. A darwin host is a Mac whose system belmont composes and activates, and is in
-/// no topology.
+/// guest. The topology names each host by its id and holds the roles a NixOS host holds. A darwin
+/// host is a Mac, whose system belmont composes and the Mac builds and activates itself; it holds
+/// no role.
 ///
 /// [`Declaration::hosts`](crate::Declaration::hosts) returns every host.
 #[derive(Debug, Clone, PartialEq, Eq)]

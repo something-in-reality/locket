@@ -493,17 +493,21 @@ fn hosts_resolve_their_roles_users_and_files() {
     ));
 }
 
-// A darwin host is in no topology and holds no
+// A darwin host is a host of the topology and holds no
 // credential. It holds what its imports compose: `hosts/default`, `hosts/darwin`'s files,
 // `hosts/darwin/laptop`, its modules, a module as a NixOS host listing it holds, and its users,
 // each file owned by the user that carries it.
 #[test]
-fn darwin_host_is_no_host_of_the_cluster() {
+fn darwin_host_is_a_host_of_the_topology_without_a_credential() {
     let declaration = open(&fixture()).expect("the fixture");
     let laptop = declaration.host(&name("laptop")).expect("the host");
     assert_eq!(laptop.class(), Class::Darwin);
     assert_eq!(laptop.platform().to_string(), "aarch64-darwin");
-    assert_eq!(declaration.topology().hosts().get(laptop.name()), None);
+    let id = known_root()
+        .child(declaration.name())
+        .child(laptop.name())
+        .id();
+    assert_eq!(declaration.topology().hosts().get(laptop.name()), Some(&id));
     let dev = declaration.host(&name("dev-3")).expect("the host");
     assert_eq!(dev.class(), Class::Nixos);
     assert_eq!(
@@ -587,7 +591,7 @@ fn darwin_host_is_no_host_of_the_cluster() {
 }
 
 // A darwin host's secrets are rekeyed under its own seed, as a NixOS host's are, each owned by the
-// user that carries it, for `belmont apply` on the Mac to open.
+// user that carries it, for the Mac's process to open.
 #[test]
 fn darwin_host_holds_its_secrets_rekeyed() {
     let declaration = open(&fixture()).expect("the fixture");
@@ -714,6 +718,7 @@ fn topology_is_the_known_answer() {
         [
             ("dev-3", id("dev-3")),
             ("dev-5", id("dev-5")),
+            ("laptop", id("laptop")),
             ("local-server", id("local-server"))
         ]
     );

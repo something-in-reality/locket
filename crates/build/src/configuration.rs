@@ -1,7 +1,7 @@
-//! [`Configuration`]: everything nix and a NixOS host's process read of one host, of either class,
+//! [`Configuration`]: everything nix and a host's process read of one host, of either class,
 //! rendered as TOML. Evaluation passes it on standard input, `lib.compose` reads it with
-//! `builtins.fromTOML` as the value of the option tree `belmont`, and a NixOS host's module writes
-//! its `process` table into the closure as the process's `--config`.
+//! `builtins.fromTOML` as the value of the option tree `belmont`, and the host's module writes its
+//! `process` table into the closure as the process's `--config`.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -78,12 +78,13 @@ enum Class {
         hypervisor: Option<Hypervisor>,
         process: Process,
     },
-    /// A darwin host: the guests it runs, and the commands that switch it as root as sudoers
-    /// states them ([`nix::System::sudoers_commands`]), which its primary user runs without a
-    /// password. Its secrets are none of its system's: `belmont apply` on the Mac writes them.
+    /// A darwin host: the guests it runs, the commands that switch it as root as sudoers states
+    /// them ([`nix::System::sudoers_commands`]), which its primary user runs without a password,
+    /// and [`Process`], what its process reads.
     Darwin {
         guests: Vec<Guest>,
         switch_commands: Vec<String>,
+        process: Process,
     },
 }
 
@@ -121,8 +122,8 @@ fn shared(guest: &Host, hypervisor: &Host) -> Vec<UserName> {
 
 impl Configuration {
     /// Returns the configuration of `host`, a host of `declaration` of state version
-    /// `state_version`: what its imports compose, and of its class, on a NixOS host its process,
-    /// which opens its secrets, and the hypervisor it runs on, and on a darwin host its guests.
+    /// `state_version`: what its imports compose, its process, which opens its secrets, and of
+    /// its class, on a NixOS host the hypervisor it runs on, and on a darwin host its guests.
     pub(crate) fn host(
         declaration: &Declaration,
         host: &Host,
@@ -134,6 +135,11 @@ impl Configuration {
             .cloned()
             .partition(|file| matches!(file.content, Content::Secret(_)));
         let shares = |guest: &declaration::Guest| guest.shares().map(str::to_owned).collect();
+        let process = Process {
+            users: host.users().to_vec(),
+            files: secrets,
+            roles: declaration.topology().roles().held(host.name()).collect(),
+        };
         let class = match host.class() {
             declaration::Class::Nixos => Class::Nixos {
                 emulated_systems: builder::emulated_systems(declaration, host),
@@ -143,11 +149,7 @@ impl Configuration {
                         shares: shares(guest),
                     },
                 ),
-                process: Process {
-                    users: host.users().to_vec(),
-                    files: secrets,
-                    roles: declaration.topology().roles().held(host.name()).collect(),
-                },
+                process,
             },
             declaration::Class::Darwin => Class::Darwin {
                 guests: declaration
@@ -165,6 +167,7 @@ impl Configuration {
                     })
                     .collect(),
                 switch_commands: nix::System::sudoers_commands(),
+                process,
             },
         };
         Configuration {

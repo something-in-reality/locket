@@ -1,10 +1,12 @@
 # options.belmont: the host's configuration, which build writes and compose reads with
 # builtins.fromTOML, as one read-only submodule option: compose's definition is its one
-# definition, and every module reads it. This module declares the options both classes hold;
-# nixos/configuration.nix and darwin/configuration.nix add each class's own. Its name is the
-# hostname, its platform nixpkgs.hostPlatform, and its membership /etc/belmont/cluster.toml, which
-# belmont's reach commands read. services.belmont.package is the belmont the host carries, by
-# default the one that evaluated it.
+# definition, and every module reads it. This module declares the options both classes hold,
+# among them `process`, what the host's process reads, which each class's belmont.nix writes as
+# its `--config`, whose fields beyond the secrets' owners and paths are
+# protocol::process::Process's; nixos/configuration.nix and darwin/configuration.nix add each
+# class's own. Its name is the hostname, its platform nixpkgs.hostPlatform, and its membership
+# /etc/belmont/cluster.toml, which belmont's reach commands read. services.belmont.package is the
+# belmont the host carries, by default the one that evaluated it.
 { self }:
 {
   config,
@@ -68,6 +70,30 @@ in
             }
           );
           description = "The managed files that link to their store copies.";
+        };
+        process = mkOption {
+          type = types.submodule {
+            freeformType = types.attrsOf types.anything;
+            options.files = mkOption {
+              type = types.listOf (
+                types.submodule {
+                  freeformType = types.attrsOf types.anything;
+                  options = {
+                    owner = mkOption {
+                      type = types.str;
+                      description = "The user that owns the secret.";
+                    };
+                    path = mkOption {
+                      type = types.str;
+                      description = "The secret's path below its owner's home.";
+                    };
+                  };
+                }
+              );
+              description = "The managed files that hold a secret, which the process opens.";
+            };
+          };
+          description = "What the host's process reads: its users, its secrets and its roles.";
         };
         membership = mkOption {
           type = types.nullOr (types.attrsOf types.anything);

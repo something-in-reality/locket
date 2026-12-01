@@ -25,6 +25,7 @@ use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
 use anyhow::{Context as _, Result, bail};
+use declaration::Class;
 use identity::Name;
 use tokio::net::UnixStream;
 
@@ -72,7 +73,11 @@ pub(crate) fn run(settings: &Settings, target: Target, command: &[String]) -> Re
         } => {
             let declaration = settings::open(&dir, &root)?;
             declaration.host(&target.host)?;
-            let nixos = declaration.topology().hosts().keys().cloned().collect();
+            let nixos = declaration
+                .hosts()
+                .filter(|host| host.class() == Class::Nixos)
+                .map(|host| host.name().clone())
+                .collect();
             let hosts = reached(&target, nixos)?;
             (declaration.membership(), hosts, Some(infrastructure))
         }
