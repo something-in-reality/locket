@@ -20,9 +20,6 @@ pub(crate) fn run(settings: &Settings, secret: &Secret) -> Result<()> {
     secret
         .write(&root, &infrastructure, &plaintext)
         .with_context(|| format!("sealing {secret}"))?;
-    println!(
-        "sealed {secret} under the root seed; `belmont apply` opens it, and rekeys a managed \
-         file's for each host that reads it"
-    );
+    eprintln!("sealed {secret}");
     Ok(())
 }

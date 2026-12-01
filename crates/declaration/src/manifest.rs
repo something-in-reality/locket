@@ -177,7 +177,7 @@ impl Manifest {
             .and_then(Path::parent)
             .ok_or_else(|| {
                 Error::declared(format!(
-                    "expected a cluster at <infrastructure>/{CLUSTERS}/<name>, found {}",
+                    "expected a cluster at {CLUSTERS}/<NAME> in an infrastructure directory, found {}",
                     dir.display()
                 ))
             })?

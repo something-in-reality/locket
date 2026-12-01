@@ -23,7 +23,7 @@ pub enum Error {
     #[error("{0}")]
     Inputs(String),
     /// A module states an input the cluster's flake cannot hold.
-    #[error("infrastructure's `{module}`")]
+    #[error("`{module}`")]
     Module {
         /// The module.
         module: String,

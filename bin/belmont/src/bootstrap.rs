@@ -59,7 +59,7 @@ pub(crate) fn root(
     {
         bail!(
             "no root seed at {}, and {} records cluster `{name}` under the root seed it was \
-             written with; name that seed with --seed or BELMONT_SEED",
+             created with; pass that seed with --seed",
             path.display(),
             lock.display()
         );
@@ -69,7 +69,7 @@ pub(crate) fn root(
     }
     let root = seed::create(&path)?;
     eprintln!(
-        "created the root seed at {}: every key of cluster `{name}` derives from it",
+        "created the root seed at {}; back it up: every key of cluster `{name}` derives from it",
         path.display()
     );
     Ok(root)

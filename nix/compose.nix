@@ -31,7 +31,7 @@ let
       others = lib.subtractLists [ "nixos" "darwin" "inputs" ] (lib.attrNames file);
     in
     if others != [ ] then
-      throw "infrastructure's `${path}` states ${lib.concatStringsSep ", " others} beside its modules `nixos` and `darwin` and its `inputs`"
+      throw "`${path}`: expected the attributes `inputs`, `nixos` and `darwin`, found ${lib.concatStringsSep ", " others}"
     else
       lib.setDefaultModuleLocation path (file.${class} or { });
 
@@ -70,7 +70,7 @@ let
       assertions = [
         {
           assertion = owners == [ ];
-          message = "infrastructure manages files of ${lib.concatStringsSep ", " owners}, which the host does not carry";
+          message = "files are declared for ${lib.concatStringsSep ", " owners}, who are not in this host's `users`";
         }
       ];
     };

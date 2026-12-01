@@ -11,7 +11,10 @@ use crate::settings::Settings;
 pub(crate) fn run(settings: &Settings) -> Result<()> {
     let path = settings.seed()?;
     create(&path)?;
-    println!("created the root seed at {}", path.display());
+    eprintln!(
+        "created the root seed at {}; back it up: every key derives from it",
+        path.display()
+    );
     Ok(())
 }
 

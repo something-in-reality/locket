@@ -23,6 +23,9 @@ pub(crate) enum Topic {
     Diagnostic,
 }
 
+/// The author of a record no host of the topology wrote: a `belmont` the cluster's key signed.
+const COMMAND: &str = "belmont";
+
 /// Prints `topic`'s records to its end, and with `follow`, each record the log stores after.
 pub(crate) async fn run(settings: &Settings, topic: Topic, follow: bool) -> Result<()> {
     let cluster = Cluster::open(settings).await?;
@@ -97,10 +100,10 @@ fn shown<T: Payload + Display>(record: Record<Undecoded<T>>) -> Record<String> {
 }
 
 /// Returns `record` as one line: its offset, time, author and payload. The author is the name of
-/// the host of `topology` whose endpoint it is, or the endpoint's id.
+/// the host of `topology` whose endpoint it is, or `belmont`, the command, for any other.
 fn line<T: Display>(record: &Record<T>, topology: Option<&Topology>) -> String {
     let name = topology.and_then(|topology| topology.name(topology.host(&record.author)?));
-    let author = name.map_or_else(|| record.author.to_string(), ToString::to_string);
+    let author = name.map_or_else(|| String::from(COMMAND), ToString::to_string);
     format!(
         "{} {:.0} {author} {}",
         record.offset, record.time, record.payload
@@ -175,12 +178,12 @@ mod tests {
         let read = line(&shown(undecoded(&record(DEV_3).payload.encode())), None);
         assert_eq!(
             read,
-            format!("42 2026-11-18T09:30:00Z {DEV_3} running {SYSTEM}")
+            format!("42 2026-11-18T09:30:00Z belmont running {SYSTEM}")
         );
     }
 
     // A record reads as its offset, its time to the second, its author and its payload's
-    // `Display`; a host's author is its name, and any other its id.
+    // `Display`; a host's author is its name, and any other `belmont`.
     #[test]
     fn a_record_reads_with_its_author_named_or_its_id() {
         assert_eq!(
@@ -189,11 +192,11 @@ mod tests {
         );
         assert_eq!(
             line(&record(PROCESS), Some(&topology())),
-            format!("42 2026-11-18T09:30:00Z {PROCESS} running {SYSTEM}")
+            format!("42 2026-11-18T09:30:00Z belmont running {SYSTEM}")
         );
         assert_eq!(
             line(&record(DEV_3), None),
-            format!("42 2026-11-18T09:30:00Z {DEV_3} running {SYSTEM}")
+            format!("42 2026-11-18T09:30:00Z belmont running {SYSTEM}")
         );
     }
 }

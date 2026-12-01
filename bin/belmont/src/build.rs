@@ -23,8 +23,7 @@ pub(crate) async fn run(settings: &Settings, host: &Name) -> Result<()> {
     let declared = declaration.host(host)?;
     let path = match (declared.class(), declared.guest()) {
         (Class::Darwin, _) => bail!(
-            "host `{host}` is a darwin host, which boots no image; `belmont apply` on its Mac \
-             makes the Mac that host"
+            "host `{host}` is a darwin host; `belmont apply` on that Mac configures it"
         ),
         (Class::Nixos, Some(_)) => build::disk(host),
         (Class::Nixos, None) => PathBuf::from(format!("{host}.raw")),
@@ -36,8 +35,7 @@ pub(crate) async fn run(settings: &Settings, host: &Name) -> Result<()> {
         && path.parent().is_some_and(|directory| !directory.is_dir())
     {
         bail!(
-            "{} is no directory: run `belmont build {host}` on its hypervisor `{}`, whose system \
-             creates it at activation",
+            "{} is missing; run `belmont build {host}` on `{}`, the guest's Mac",
             path.parent().unwrap_or(&path).display(),
             guest.hypervisor()
         );

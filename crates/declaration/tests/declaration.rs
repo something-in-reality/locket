@@ -350,7 +350,7 @@ fn cases() -> Vec<Case> {
                 });
             }),
             |error| matches!(error, Error::Root { .. }),
-            "expected the root that derives cluster id",
+            "expected the root seed of cluster id",
         ),
     ]
 }
@@ -372,7 +372,7 @@ fn declaration_refuses_each_broken_relation() {
     });
     assert_eq!(
         refusal.to_string(),
-        "expected cluster.lock of version 1, found version 2; remove it to write it again"
+        "expected cluster.lock of version 1, found version 2; use the belmont that wrote it"
     );
 }
 

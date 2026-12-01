@@ -36,7 +36,7 @@ const INPUTS: &str = r#"{ infrastructure, modules }: {
       if builtins.isString reference then
         reference
       else
-        throw "infrastructure's `${module}` states the input `${name}` as other than a flake reference"
+        throw "`${module}`: expected the input `${name}` as a flake reference"
     ) ((import (/. + "${infrastructure}/${module}")).inputs or { });
   }) (builtins.fromTOML modules).modules);
 }"#;

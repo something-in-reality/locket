@@ -114,7 +114,7 @@ fn threaded(mut input: impl io::Read + Send + 'static) -> io::Result<UnixStream>
 ///
 /// # Errors
 ///
-/// The declaration declaring no such host, or declaring it a darwin host, which serves no exec.
+/// The declaration declaring no such host, or declaring it a darwin host: exec reaches NixOS hosts.
 fn id(declaration: &declaration::Declaration, host: &Name) -> Result<Id<Host>> {
     declaration.host(host)?;
     declaration
@@ -122,7 +122,9 @@ fn id(declaration: &declaration::Declaration, host: &Name) -> Result<Id<Host>> {
         .hosts()
         .get(host)
         .copied()
-        .with_context(|| format!("host `{host}` is a darwin host, which serves no exec"))
+        .with_context(|| {
+            format!("host `{host}` is a darwin host; `belmont exec` reaches NixOS hosts")
+        })
 }
 
 /// Returns the directory of the cluster `name`'s client configuration: `~/.ssh/belmont/<name>`.
