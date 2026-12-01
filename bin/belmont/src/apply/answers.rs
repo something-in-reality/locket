@@ -55,7 +55,7 @@ impl Plan {
                 _ => String::from("declined"),
             };
             let line = Line::new(Mark::Left, host.as_str().into()).with(Detail::Text(detail));
-            println!("{}", self.table(layout).line(&line));
+            println!("{}", self.section().table(layout).line(&line));
         }
         Ok(None)
     }

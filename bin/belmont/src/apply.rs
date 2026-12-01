@@ -60,9 +60,9 @@ use build::SystemConfiguration;
 use crate::cluster::{Cluster, warn_skipped};
 use crate::create::{self, Disks};
 use crate::darwin::{self, Mac};
-use crate::layout::{self, Count, Detail, Heading, Layout, Line, Mark, Table};
+use crate::layout::{self, Count, Layout, Mark};
 use crate::live::Live;
-use crate::report::{self, Diagnostics, Followed, Report, Summary};
+use crate::report::{self, Against, Diagnostics, Followed, Machines, Report, Summary};
 use crate::seed::{self, Seeding};
 use crate::settings::{self, Settings};
 
@@ -261,10 +261,16 @@ async fn sections(
     let mut failed = BTreeSet::new();
     let machines = reported("machines", machines, &mut failed);
     let services = reported("services", services, &mut failed);
-    let plans = machines
+    let sections = machines
         .as_ref()
-        .map(|machines| machines.as_ref().map(|(plan, _)| plan));
-    print!("{}", render(plans, services.as_ref(), &layout));
+        .map(|machines| machines.as_ref().map(|(plan, _)| plan.section()));
+    let resources = services
+        .as_ref()
+        .map(|services| (services.render(&layout), services.count()));
+    print!(
+        "{}",
+        report::plans(sections.as_ref().map(Option::as_ref), resources, &layout)
+    );
     if services.as_ref().is_some_and(Services::failed) {
         failed.insert("services");
     }
@@ -275,14 +281,7 @@ async fn sections(
             .filter_map(|(plan, _)| plan.question())
             .chain(services.iter().flat_map(Services::questions))
             .collect();
-        if !questions.is_empty() {
-            println!();
-        }
-        let table = layout.table([]);
-        for question in questions {
-            let line = Line::new(Mark::Ask, layout::Name::default()).with(Detail::Text(question));
-            println!("{}", table.line(&line));
-        }
+        print!("{}", report::questions(&questions, &layout));
         if let Some(line) = written
             .as_ref()
             .and_then(|(lock, before)| wrote(lock, before, &self::written(lock)))
@@ -332,52 +331,9 @@ async fn sections(
     }
 }
 
-/// Returns the plans laid out for `layout`, a blank line between them: the machines', or that no
-/// cluster is declared, then the services'; each `None` when its section failed. Their totals
-/// in words close them.
-fn render(
-    machines: Option<Option<&Plan>>,
-    services: Option<&Services<'_>>,
-    layout: &Layout,
-) -> String {
-    let hosts = machines.flatten().map(Plan::count).unwrap_or_default();
-    let resources = services.map(Services::count).unwrap_or_default();
-    let machines = machines.map(|plan| match plan {
-        Some(plan) => plan.render(layout),
-        None => format!("{}  no cluster in {CLUSTERS}/\n", Heading("machines")),
-    });
-    let services = services.map(|services| services.render(layout));
-    let sections: Vec<String> = [machines, services]
-        .into_iter()
-        .flatten()
-        .filter(|section| !section.is_empty())
-        .collect();
-    let totals = layout.totals(hosts.words("host").chain(resources.words("resource")));
-    format!("{}\n{totals}\n", sections.join("\n"))
-}
-
-/// What a plan is read against, as its first line says.
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum Against {
-    /// Nothing: the log did not answer.
-    Nothing,
-    /// The newest `Declaration` the log holds, or none.
-    Newest(Option<Record<Declaration>>),
-}
-
-impl Against {
-    /// Returns the newest `Declaration` the log holds, when it answered and holds one.
-    fn newest(&self) -> Option<&Record<Declaration>> {
-        match self {
-            Against::Nothing | Against::Newest(None) => None,
-            Against::Newest(Some(newest)) => Some(newest),
-        }
-    }
-}
-
 /// What the machines section decided before it changes anything: the `Declaration` it appends
 /// and what it is read against, this Mac's darwin host, and the guests this Mac creates.
-/// [`Plan::render`] lays it out for standard output.
+/// [`Plan::section`] is what the section shows of it.
 #[derive(Debug)]
 struct Plan {
     /// The cluster's name.
@@ -399,53 +355,24 @@ struct Plan {
 }
 
 impl Plan {
-    /// Returns the line of each host against the newest `Declaration` ([`report::planned`]).
-    fn lines(&self) -> Vec<Line> {
+    /// Returns what the machines section shows of the plan: the cluster, the log's host, what the
+    /// plan is read against, and each host's line ([`report::planned`]).
+    fn section(&self) -> Machines<'_> {
         let newest = self.against.newest().map(|newest| &newest.payload);
         let hosts = self.record.plan(newest).into_iter();
-        hosts
+        let lines = hosts
             .map(|(host, _, change, system)| {
                 let guest = self.guests.contains(&host);
                 let changes = self.changes.get(&host).map(Vec::as_slice);
                 report::planned(&host, change, &system, guest, changes)
             })
-            .collect()
-    }
-
-    /// Returns the table of the section's lines, laid out for `layout`.
-    fn table(&self, layout: &Layout) -> Table {
-        layout.table(self.lines().iter().map(|line| &line.name))
-    }
-
-    /// Returns the section's heading: the cluster, and when the apply the plan is read against
-    /// was made, or why every host is new.
-    fn heading(&self, layout: &Layout) -> String {
-        let against = match &self.against {
-            Against::Nothing => format!(
-                " · log host `{}` did not answer within {}, so every host is new",
-                self.log,
-                layout::duration(log::ANSWER)
-            ),
-            Against::Newest(None) => String::new(),
-            Against::Newest(Some(newest)) => format!(" · {}", layout.time(newest.time)),
-        };
-        format!("{}  {}{against}", Heading("machines"), self.cluster)
-    }
-
-    /// Returns the section's count: the mark of each host's line.
-    fn count(&self) -> Count {
-        self.lines().iter().map(|line| line.mark).collect()
-    }
-
-    /// Returns the section laid out for `layout`: its heading and each host's line.
-    fn render(&self, layout: &Layout) -> String {
-        let table = self.table(layout);
-        let lines: String = self
-            .lines()
-            .iter()
-            .map(|line| table.line(line) + "\n")
             .collect();
-        format!("{}\n{lines}", self.heading(layout))
+        Machines {
+            cluster: &self.cluster,
+            log: &self.log,
+            against: &self.against,
+            lines,
+        }
     }
 }
 
@@ -645,7 +572,8 @@ impl Answers {
                 .is_some_and(|folds| folds.borrow().statuses().get(id).is_some());
             if !reported {
                 let derivation = &plan.record.builds()[&id].derivation;
-                create::switch(mac, derivation, daemon, live, plan.table(layout)).await?;
+                let table = plan.section().table(layout);
+                create::switch(mac, derivation, daemon, live, table).await?;
             }
             let disks = Disks::new(flake, root);
             for guest in &plan.guests {
@@ -705,7 +633,7 @@ impl Created<'_> {
             log,
             folds,
         } = self;
-        let table = plan.table(layout);
+        let table = plan.section().table(layout);
         let log_host = &plan.log;
         let record = &plan.record;
         let newest = plan.against.newest();
@@ -1106,7 +1034,7 @@ pub(crate) mod tests {
 
     /// Returns `plan` as `plan` prints it to a pipe, without its styles: its lines.
     fn printed(plan: &Plan) -> Vec<String> {
-        plain(&plan.render(&Layout::default()))
+        plain(&plan.section().render(&Layout::default()))
             .lines()
             .map(str::to_owned)
             .collect()
@@ -1173,7 +1101,7 @@ pub(crate) mod tests {
                 ),
             ]
         );
-        let at_80 = plain(&changed.render(&terminal(80)));
+        let at_80 = plain(&changed.section().render(&terminal(80)));
         assert_eq!(
             at_80.lines().skip(2).collect::<Vec<_>>(),
             [
@@ -1248,14 +1176,14 @@ pub(crate) mod tests {
                 format!("  = laptop  {}", shown("laptop", 1)),
             ]
         );
-        assert_eq!(unchanged.count().of(Mark::Unchanged), 2);
+        assert_eq!(unchanged.section().count().of(Mark::Unchanged), 2);
 
         let changed = plan(&[("a", 1), ("laptop", 2)], against());
         assert_eq!(
             printed(&changed)[2],
             format!("  ~ laptop  {}", shown("laptop", 2))
         );
-        let count = changed.count();
+        let count = changed.section().count();
         assert_eq!((count.of(Mark::Unchanged), count.of(Mark::Change)), (1, 1));
     }
 
@@ -1319,7 +1247,9 @@ pub(crate) mod tests {
             ..plan(&[("a", 1), ("b", 2)], Against::Newest(Some(newest)))
         };
         let services = services::tests::esther();
-        let mut printed = render(Some(Some(&machines)), Some(&services), &layout) + "\n";
+        let section = machines.section();
+        let resources = (services.render(&layout), services.count());
+        let mut printed = report::plans(Some(Some(&section)), Some(resources), &layout) + "\n";
         let table = services.table(&layout);
         let made = |word, detail: &str| provision::Outcome::Made(word, detail.to_owned());
         let limited = provision::Outcome::Failed(provision::Failure::Limited {
@@ -1347,7 +1277,7 @@ pub(crate) mod tests {
             changes.push(line.mark);
             printed += &(table.line(&line) + "\n");
         }
-        let hosts = machines.table(&layout);
+        let hosts = machines.section().table(&layout);
         let declared = record(10, PROCESS, declaration(&[("a", 1), ("b", 2)]));
         let mut deploys = Deploys::default();
         deploys.insert(deploy(11, B, 10, Ok(2)));
@@ -1493,11 +1423,13 @@ pub(crate) mod tests {
     fn an_empty_plan_says_no_changes() {
         let machines = plan(&[], Against::Newest(None));
         let services = services::tests::empty();
+        let layout = terminal(80);
+        let resources = (services.render(&layout), services.count());
         assert_eq!(
-            plain(&render(
-                Some(Some(&machines)),
-                Some(&services),
-                &terminal(80)
+            plain(&report::plans(
+                Some(Some(&machines.section())),
+                Some(resources),
+                &layout
             )),
             "machines  dev\n\n  no changes\n"
         );

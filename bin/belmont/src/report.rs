@@ -1,6 +1,8 @@
 //! The machines' lines, as `plan`, `apply` and `status` print them.
 //!
-//! - [`planned`]: a host's line in a plan, against the newest `Declaration`.
+//! - [`plans`]: the plans of the two sections, the machines' ([`Machines`]) each host's line
+//!   against the newest `Declaration` ([`planned`]), with their totals; and [`questions`], what
+//!   `apply` would ask.
 //! - [`line`]: a host's line from the log's folds: its progress toward the system the newest
 //!   `Declaration` names for it, a failure with its whole error, then the system its newest
 //!   successful `Status` runs and since when. `status` prints it for every host; `apply` follows
@@ -13,16 +15,17 @@ use std::fmt::{self, Display};
 
 use anstream::eprintln;
 use anyhow::{Context as _, Result, anyhow};
+use declaration::CLUSTERS;
 use identity::{EndpointId, Host, Id, Name};
 use log::{Offset, Record};
 use nix::System;
 use protocol::fold::Ref;
-use protocol::{Change, Diagnostic, Folds, Outcome, Progress};
+use protocol::{Change, Declaration, Diagnostic, Folds, Outcome, Progress};
 use tokio::sync::watch;
 use tokio::time::{Instant, sleep_until};
 
 use crate::apply::QUIET;
-use crate::layout::{self, Count, Detail, Layout, Line, Mark, Table};
+use crate::layout::{self, Count, Detail, Heading, Layout, Line, Mark, Table};
 use crate::live::{Bar, Live};
 
 /// The newest diagnostic `apply` has heard since its declaration from each author it hears.
@@ -403,9 +406,114 @@ pub(crate) async fn follow(
     }
 }
 
+/// What a plan is read against, as its first line says.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Against {
+    /// Nothing: the log did not answer.
+    Nothing,
+    /// The newest `Declaration` the log holds, or none.
+    Newest(Option<Record<Declaration>>),
+}
+
+impl Against {
+    /// Returns the newest `Declaration` the log holds, when it answered and holds one.
+    pub(crate) fn newest(&self) -> Option<&Record<Declaration>> {
+        match self {
+            Against::Nothing | Against::Newest(None) => None,
+            Against::Newest(Some(newest)) => Some(newest),
+        }
+    }
+}
+
+/// The machines section of a plan as it is shown: the cluster, the log's host, what the plan is
+/// read against, and each host's line.
+#[derive(Debug)]
+pub(crate) struct Machines<'a> {
+    pub(crate) cluster: &'a Name,
+    pub(crate) log: &'a Name,
+    pub(crate) against: &'a Against,
+    pub(crate) lines: Vec<Line>,
+}
+
+impl Machines<'_> {
+    /// Returns the table of the section's lines, laid out for `layout`.
+    pub(crate) fn table(&self, layout: &Layout) -> Table {
+        layout.table(self.lines.iter().map(|line| &line.name))
+    }
+
+    /// Returns the section's heading: the cluster, and when the apply the plan is read against
+    /// was made, or why every host is new.
+    fn heading(&self, layout: &Layout) -> String {
+        let against = match self.against {
+            Against::Nothing => format!(
+                " · log host `{}` did not answer within {}, so every host is new",
+                self.log,
+                layout::duration(log::ANSWER)
+            ),
+            Against::Newest(None) => String::new(),
+            Against::Newest(Some(newest)) => format!(" · {}", layout.time(newest.time)),
+        };
+        format!("{}  {}{against}", Heading("machines"), self.cluster)
+    }
+
+    /// Returns the section's count: the mark of each host's line.
+    pub(crate) fn count(&self) -> Count {
+        self.lines.iter().map(|line| line.mark).collect()
+    }
+
+    /// Returns the section laid out for `layout`: its heading and each host's line.
+    pub(crate) fn render(&self, layout: &Layout) -> String {
+        let table = self.table(layout);
+        let lines: String = self
+            .lines
+            .iter()
+            .map(|line| table.line(line) + "\n")
+            .collect();
+        format!("{}\n{lines}", self.heading(layout))
+    }
+}
+
+/// Returns the plans laid out for `layout`, a blank line between them: `machines`, or that no
+/// cluster is declared, then `services`, the services' section laid out and its count; each
+/// `None` when its section failed. Their totals in words close them.
+pub(crate) fn plans(
+    machines: Option<Option<&Machines<'_>>>,
+    services: Option<(String, Count)>,
+    layout: &Layout,
+) -> String {
+    let hosts = machines.flatten().map(Machines::count).unwrap_or_default();
+    let machines = machines.map(|machines| match machines {
+        Some(machines) => machines.render(layout),
+        None => format!("{}  no cluster in {CLUSTERS}/\n", Heading("machines")),
+    });
+    let (services, resources) = services.unzip();
+    let sections: Vec<String> = [machines, services]
+        .into_iter()
+        .flatten()
+        .filter(|section| !section.is_empty())
+        .collect();
+    let resources = resources.unwrap_or_default();
+    let totals = layout.totals(hosts.words("host").chain(resources.words("resource")));
+    format!("{}\n{totals}\n", sections.join("\n"))
+}
+
+/// Returns `questions`, each a line marked as asked, after a blank line, as `plan` prints what
+/// `apply` would ask, laid out for `layout`; nothing when there is none.
+pub(crate) fn questions(questions: &[String], layout: &Layout) -> String {
+    if questions.is_empty() {
+        return String::new();
+    }
+    let table = layout.table([]);
+    let lines = questions.iter().map(|question| {
+        let line = Line::new(Mark::Ask, layout::Name::default()).with(Detail::text(question));
+        table.line(&line) + "\n"
+    });
+    std::iter::once(String::from("\n")).chain(lines).collect()
+}
+
 #[cfg(test)]
 mod tests {
-    use protocol::{Declaration, Deploy, Deploys, Status, Statuses};
+    use protocol::{Deploy, Deploys, Status, Statuses};
 
     use super::*;
     use crate::apply::tests::{
