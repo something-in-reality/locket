@@ -73,8 +73,8 @@ in
       # launchd starts the launcher at boot, once the store is mounted, and again whenever it
       # exits; the process's standard error, with sshd's log, is the user's
       # `~/Library/Logs/belmont.log`. `--config` is belmont.process as TOML: the managed files
-      # whose rekeyed secrets the process opens below `--secrets`. An activation that changes the process's program
-      # or configuration reloads the daemon, which launchd stops and starts.
+      # whose rekeyed secrets the process opens below `--secrets`. An activation that changes the
+      # process's program or configuration reloads the daemon, which launchd stops and starts.
       launchd.daemons.belmont = {
         command = lib.escapeShellArgs [
           (lib.getExe config.services.belmont.launcher)

@@ -10,9 +10,9 @@
 //! system with the local nix daemon and switches to it ([`daemon::darwin::switch`]). [`Mac::authorize`] has sudo ask for the password
 //! first, when it needs one.
 //!
-//! `serve` is the Mac's process, `belmont daemon <host> --config <file>`, which the host's
-//! system runs under launchd as its primary user ([`daemon::darwin::serve`]). It finds the
-//! cluster as each reaching verb does
+//! `serve` is the Mac's process, `belmont daemon <host> --config <file> --secrets <link>`, which
+//! the host's system runs under launchd as its primary user ([`daemon::darwin::serve`]). It finds
+//! the cluster as each reaching verb does
 //! ([`Settings::source`](crate::settings::Settings::source)), and its identity derives from the
 //! root seed the Mac holds.
 
