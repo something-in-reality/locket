@@ -7,7 +7,7 @@
 //! [`Step`](crate::kind::Step), creating, updating and replacing, then one for each kind in
 //! reverse, deleting and archiving, each replacement, asked create, asked update and removal only
 //! once agreed to; a resource whose question is not agreed to is left as held. Each change is one
-//! or two calls through the account's [`DynProvider`] within [`LIMIT`], whose answer is compared
+//! or more calls through the account's [`DynProvider`] within its kind's limit, whose answer is compared
 //! with what was held and sent: a field the provider accepted and did not set, a field not sent
 //! that no longer holds its value, or an object created under a name its declaration does not
 //! find, fails the change. A removal the provider answers absent is done once a read of its
@@ -26,49 +26,49 @@ use serde_json::Value as Json;
 
 use crate::declaration::{Declaration, File};
 use crate::error::{Error, Result};
+use crate::google_cloud::{self, Images};
 use crate::http::{Call, Failure, Pace};
-use crate::kind::{Phase, Removal, Step};
+use crate::kind::{LIMIT, Phase, Removal, Step};
 use crate::plan::{Change, Entry, Fields, Held, Listed, Plan, differences, joined, shown, text};
 use crate::provider::DynProvider;
 use crate::resource::{Provider, Resource};
 use crate::{github, google_workspace, resend};
 
-/// How long an account's read, and one change, has to finish: longer than a request waits out
-/// its rate limits ([`http::LIMITED`](crate::http::LIMITED)).
-const LIMIT: Duration = Duration::from_secs(300);
-
-/// Returns what `call`, an account's read or one change, returns within [`LIMIT`], or the
-/// failure of a call whose outcome is unknown.
-async fn bounded<T>(call: impl Future<Output = Call<T>>) -> Call<T> {
-    tokio::time::timeout(LIMIT, call).await.unwrap_or_else(|_| {
+/// Returns what `call`, an account's read or one change, returns within `limit`, or the failure
+/// of a call whose outcome is unknown.
+async fn bounded<T>(limit: Duration, call: impl Future<Output = Call<T>>) -> Call<T> {
+    tokio::time::timeout(limit, call).await.unwrap_or_else(|_| {
         Err(Failure::Unknown(format!(
             "timed out after {}; plan again to read what the provider holds",
-            jiff::fmt::friendly::SpanPrinter::new().unsigned_duration_to_string(&LIMIT)
+            jiff::fmt::friendly::SpanPrinter::new().unsigned_duration_to_string(&limit)
         )))
     })
 }
 
 /// The clients of one provider's accounts, by account, or why its token failed.
-type Clients = Call<BTreeMap<String, Box<dyn DynProvider>>>;
+type Clients<'a> = Call<BTreeMap<String, Box<dyn DynProvider + 'a>>>;
 
 /// The declared accounts, each provider's with its token opened, or why it could not be, and the
 /// declaration they hold.
 #[derive(Debug)]
-pub struct Accounts {
-    clients: BTreeMap<Provider, Clients>,
+pub struct Accounts<'a> {
+    clients: BTreeMap<Provider, Clients<'a>>,
     declaration: Declaration,
 }
 
 impl Declaration {
     /// Opens each account's client with its provider's token, which `token` returns opened, once
     /// per provider, or says why it fails to open, and the token's [`Pace`], shared by the
-    /// provider's accounts. A provider whose token fails, or fails to read as its credential, is
-    /// held with why, and none of its accounts is read.
+    /// provider's accounts; a Google Cloud project's with `images`, the source of its hosts' boot
+    /// disks. A provider whose token fails, or fails to read as its credential, is held with why,
+    /// and none of its accounts is read; so is Google Cloud before
+    /// [`Declaration::with_hosts`].
     #[must_use]
-    pub fn open<E: std::error::Error>(
+    pub fn open<'a, E: std::error::Error>(
         &self,
         mut token: impl FnMut(Provider) -> Result<SecretString, E>,
-    ) -> Accounts {
+        images: &'a dyn Images,
+    ) -> Accounts<'a> {
         let providers: BTreeSet<Provider> = self
             .accounts
             .keys()
@@ -77,6 +77,10 @@ impl Declaration {
         let clients = providers
             .into_iter()
             .map(|provider| {
+                if provider == Provider::GoogleCloud && !self.hosts {
+                    let unread = "not read: its resources derive from the cluster's hosts";
+                    return (provider, Err(Failure::Refused(String::from(unread))));
+                }
                 let pace = Pace::new(provider.write_gap());
                 let opened = token(provider)
                     .map_err(|error| refused(&error))
@@ -85,7 +89,8 @@ impl Declaration {
                             .iter()
                             .filter(|((of, _), _)| *of == provider)
                             .map(|((_, account), file)| {
-                                Ok((account.clone(), client(file, account, &token, &pace)?))
+                                let client = client(file, account, &token, &pace, images)?;
+                                Ok((account.clone(), client))
                             })
                             .collect()
                     });
@@ -100,13 +105,14 @@ impl Declaration {
 }
 
 /// Returns the client of `account`, declared as `file`, with its provider's `token` and the
-/// token's `pace`.
-fn client(
+/// token's `pace`, and for a Google Cloud project `images`.
+fn client<'a>(
     file: &File,
     account: &str,
     token: &SecretString,
     pace: &Pace,
-) -> Call<Box<dyn DynProvider>> {
+    images: &'a dyn Images,
+) -> Call<Box<dyn DynProvider + 'a>> {
     let text = token.expose_secret();
     let bearer = || SecretString::from(text.trim().to_owned());
     Ok(match file {
@@ -115,6 +121,9 @@ fn client(
         File::Resend(_) => Box::new(resend::Client::new(account, bearer())),
         File::GoogleWorkspace(file) => Box::new(
             google_workspace::Client::new(account, file, text).map_err(|error| refused(&error))?,
+        ),
+        File::GoogleCloud(_) => Box::new(
+            google_cloud::Client::new(account, text, images).map_err(|error| refused(&error))?,
         ),
     })
 }
@@ -130,7 +139,7 @@ fn refused(error: &dyn std::error::Error) -> Failure {
     )
 }
 
-impl Accounts {
+impl<'a> Accounts<'a> {
     /// Returns each declared account, by its provider and name.
     pub fn accounts(&self) -> impl Iterator<Item = (Provider, &str)> {
         let accounts = self.declaration.accounts.keys();
@@ -148,7 +157,7 @@ impl Accounts {
                     let reads = clients.iter().map(|(account, client)| async move {
                         let _reading = reading(*provider, account);
                         let scope = self.declaration.scope(*provider, account);
-                        let read = bounded(client.read(&scope)).await;
+                        let read = bounded(LIMIT, client.read(&scope)).await;
                         (account.clone(), read)
                     });
                     Ok(join_all(reads).await.into_iter().collect())
@@ -269,7 +278,8 @@ impl Accounts {
                         continue;
                     }
                     let _making = making(entry);
-                    let made = bounded(self.change(entry, agreed, &mut report)).await;
+                    let limit = entry.resource.kind.info().limit;
+                    let made = bounded(limit, self.change(entry, agreed, &mut report)).await;
                     let Err(failure) = made else {
                         continue;
                     };
@@ -443,7 +453,7 @@ impl Accounts {
     }
 
     /// Returns the client of `resource`'s account, or why it has none.
-    fn client(&self, resource: &Resource) -> Call<&dyn DynProvider> {
+    fn client(&self, resource: &Resource) -> Call<&(dyn DynProvider + 'a)> {
         let clients = self
             .clients
             .get(&resource.kind.provider())

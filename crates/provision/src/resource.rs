@@ -7,9 +7,9 @@ use std::time::Duration;
 use serde_json::Value as Json;
 
 use crate::kind::{Exists, Info, Kind as _, Removal, Step};
-use crate::plan::Fields;
+use crate::plan::{Difference, Fields};
 use crate::provider::Provider as _;
-use crate::{cloudflare, github, google_workspace, resend};
+use crate::{cloudflare, github, google_cloud, google_workspace, resend};
 
 /// A resource: the account that holds it, and its kind with the name the provider tells it from
 /// its siblings by. The kind names the provider.
@@ -33,6 +33,8 @@ pub enum Kind {
     Resend(resend::Kind),
     /// A Google Workspace resource.
     GoogleWorkspace(google_workspace::Kind),
+    /// A Google Cloud resource.
+    GoogleCloud(google_cloud::Kind),
 }
 
 /// A provider: the company whose API holds the owner's accounts, as OpenTofu names it.
@@ -49,6 +51,10 @@ pub enum Provider {
     /// Google Workspace: a domain's users, their send-as addresses, and its groups.
     #[strum(serialize = "google-workspace")]
     GoogleWorkspace,
+    /// Google Cloud: a project's instances of the cluster's cloud hosts, with their network,
+    /// addresses and firewall rules.
+    #[strum(serialize = "google-cloud")]
+    GoogleCloud,
 }
 
 impl Kind {
@@ -60,6 +66,7 @@ impl Kind {
             Kind::Github(_) => Provider::Github,
             Kind::Resend(_) => Provider::Resend,
             Kind::GoogleWorkspace(_) => Provider::GoogleWorkspace,
+            Kind::GoogleCloud(_) => Provider::GoogleCloud,
         }
     }
 
@@ -70,6 +77,7 @@ impl Kind {
             Kind::Github(kind) => kind.into(),
             Kind::Resend(kind) => kind.into(),
             Kind::GoogleWorkspace(kind) => kind.into(),
+            Kind::GoogleCloud(kind) => kind.into(),
         }
     }
 
@@ -80,6 +88,7 @@ impl Kind {
             Kind::Github(kind) => kind.info(),
             Kind::Resend(kind) => kind.info(),
             Kind::GoogleWorkspace(kind) => kind.info(),
+            Kind::GoogleCloud(kind) => kind.info(),
         }
     }
 
@@ -91,6 +100,7 @@ impl Kind {
             (Kind::Github(kind), Kind::Github(listed)) => kind.names(listed),
             (Kind::Resend(kind), Kind::Resend(listed)) => kind.names(listed),
             (Kind::GoogleWorkspace(kind), Kind::GoogleWorkspace(listed)) => kind.names(listed),
+            (Kind::GoogleCloud(kind), Kind::GoogleCloud(listed)) => kind.names(listed),
             _ => false,
         }
     }
@@ -111,6 +121,9 @@ impl Kind {
             Kind::GoogleWorkspace(kind) => kind
                 .discriminator()
                 .map(|(kind, field, value)| (Kind::GoogleWorkspace(kind), field, value)),
+            Kind::GoogleCloud(kind) => kind
+                .discriminator()
+                .map(|(kind, field, value)| (Kind::GoogleCloud(kind), field, value)),
         }
     }
 
@@ -122,6 +135,18 @@ impl Kind {
             Kind::Github(kind) => kind.agrees(field, held, declared),
             Kind::Resend(kind) => kind.agrees(field, held, declared),
             Kind::GoogleWorkspace(kind) => kind.agrees(field, held, declared),
+            Kind::GoogleCloud(kind) => kind.agrees(field, held, declared),
+        }
+    }
+
+    /// Returns whether setting `difference` needs a new object, as the kind states.
+    pub(crate) fn replaces(&self, difference: &Difference) -> bool {
+        match self {
+            Kind::Cloudflare(kind) => kind.replaces(difference),
+            Kind::Github(kind) => kind.replaces(difference),
+            Kind::Resend(kind) => kind.replaces(difference),
+            Kind::GoogleWorkspace(kind) => kind.replaces(difference),
+            Kind::GoogleCloud(kind) => kind.replaces(difference),
         }
     }
 
@@ -132,6 +157,7 @@ impl Kind {
             Kind::Github(kind) => kind.compared(held, declared),
             Kind::Resend(kind) => kind.compared(held, declared),
             Kind::GoogleWorkspace(kind) => kind.compared(held, declared),
+            Kind::GoogleCloud(kind) => kind.compared(held, declared),
         }
     }
 
@@ -143,6 +169,7 @@ impl Kind {
             Kind::Github(kind) => kind.defaults(),
             Kind::Resend(kind) => kind.defaults(),
             Kind::GoogleWorkspace(kind) => kind.defaults(),
+            Kind::GoogleCloud(kind) => kind.defaults(),
         }
     }
 
@@ -184,6 +211,7 @@ impl Provider {
             Provider::Github => github::Client::WRITE_GAP,
             Provider::Resend => resend::Client::WRITE_GAP,
             Provider::GoogleWorkspace => google_workspace::Client::WRITE_GAP,
+            Provider::GoogleCloud => google_cloud::Client::WRITE_GAP,
         }
     }
 }
@@ -198,6 +226,7 @@ impl fmt::Display for Resource {
             Kind::Github(kind) => write!(f, "{provider}/{account}/{kind}"),
             Kind::Resend(kind) => write!(f, "{provider}/{account}/{kind}"),
             Kind::GoogleWorkspace(kind) => write!(f, "{provider}/{account}/{kind}"),
+            Kind::GoogleCloud(kind) => write!(f, "{provider}/{account}/{kind}"),
         }
     }
 }

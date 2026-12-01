@@ -739,7 +739,7 @@ fn change(resource: &Resource, declared: &Fields<Json>, held: &[&Listed]) -> (Ch
         Change::Unchanged
     } else if differences
         .iter()
-        .any(|difference| kind.info().replaces(&difference.field))
+        .any(|difference| kind.replaces(difference))
     {
         Change::Replace {
             held,

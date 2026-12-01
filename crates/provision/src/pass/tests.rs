@@ -41,10 +41,10 @@ fn declaration(accounts: &[Files]) -> Declaration {
 }
 
 /// The accounts of `declaration`, against the APIs `server` serves.
-fn accounts(declaration: &Declaration, server: &MockServer) -> Accounts {
+fn accounts(declaration: &Declaration, server: &MockServer) -> Accounts<'static> {
     let uri = server.uri();
     let token = || SecretString::from(TOKEN);
-    let mut clients: BTreeMap<Provider, Clients> = BTreeMap::new();
+    let mut clients: BTreeMap<Provider, Clients<'static>> = BTreeMap::new();
     for ((provider, account), file) in &declaration.accounts {
         let client: Box<dyn DynProvider> = match file {
             File::Cloudflare(directory) => {
@@ -61,6 +61,7 @@ fn accounts(declaration: &Declaration, server: &MockServer) -> Accounts {
                 &format!("{uri}/resend/"),
             )),
             File::GoogleWorkspace(_) => panic!("these tests declare no Google Workspace account"),
+            File::GoogleCloud(_) => panic!("these tests declare no Google Cloud project"),
         };
         if let Ok(clients) = clients.entry(*provider).or_insert(Ok(BTreeMap::new())) {
             clients.insert(account.clone(), client);
@@ -83,7 +84,7 @@ fn words(plan: &Plan) -> Vec<String> {
 
 /// Runs the pass of `plan`, agreeing to every question it asks when `agree` holds and to none
 /// otherwise, and returns how it ended with each line it reported: `<resource> <word> <detail>`.
-async fn pass(accounts: &Accounts, plan: &Plan, agree: bool) -> (Result<()>, Vec<String>) {
+async fn pass(accounts: &Accounts<'_>, plan: &Plan, agree: bool) -> (Result<()>, Vec<String>) {
     let agreed = plan
         .questions()
         .filter(|_| agree)
@@ -1054,10 +1055,13 @@ fn one_object_declared_twice_is_refused() {
 async fn every_account_of_a_provider_opens_with_its_providers_token() {
     let declaration = declaration(&OWNERS);
     let mut asked = Vec::new();
-    let missing = declaration.open(|provider| {
-        asked.push(provider);
-        Err(io::Error::other(format!("no {provider} token")))
-    });
+    let missing = declaration.open(
+        |provider| {
+            asked.push(provider);
+            Err(io::Error::other(format!("no {provider} token")))
+        },
+        &(),
+    );
     assert_eq!(asked, [Provider::Github]);
     let plan = missing.plan().await;
     assert!(plan.entries().is_empty());
@@ -1069,7 +1073,7 @@ async fn every_account_of_a_provider_opens_with_its_providers_token() {
         )]
     );
 
-    let opened = declaration.open(|_| Ok::<_, io::Error>(SecretString::from(TOKEN)));
+    let opened = declaration.open(|_| Ok::<_, io::Error>(SecretString::from(TOKEN)), &());
     for account in ["012-dev", "someone"] {
         let resource = Resource {
             account: String::from(account),
@@ -1614,7 +1618,7 @@ async fn a_content_update_the_provider_keeps_fails() {
 // A call that outlasts its time limit fails with its outcome unknown.
 #[tokio::test(start_paused = true)]
 async fn a_call_past_its_time_limit_is_unknown() {
-    let outcome: Call<()> = bounded(std::future::pending()).await;
+    let outcome: Call<()> = bounded(LIMIT, std::future::pending()).await;
     assert_eq!(
         outcome,
         Err(Failure::Unknown(String::from(

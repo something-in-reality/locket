@@ -4,6 +4,7 @@
 
 use std::cmp::Reverse;
 use std::fmt;
+use std::time::Duration;
 
 use serde_json::Value as Json;
 
@@ -55,6 +56,21 @@ pub(crate) enum Step {
     /// Google Workspace's members of a group.
     #[strum(to_string = "google-workspace member")]
     Member,
+    /// Google Cloud's network of a project.
+    #[strum(to_string = "google-cloud network")]
+    Network,
+    /// Google Cloud's addresses.
+    #[strum(to_string = "google-cloud address")]
+    Address,
+    /// Google Cloud's firewall rules.
+    #[strum(to_string = "google-cloud firewall")]
+    Firewall,
+    /// Google Cloud's instances.
+    #[strum(to_string = "google-cloud instance")]
+    Instance,
+    /// Google Cloud's image and upload an interrupted creation of an instance left.
+    #[strum(to_string = "google-cloud staging")]
+    Staging,
 }
 
 /// When the pass makes a change: in its kind's step, or in that step's deletion, which runs after
@@ -191,7 +207,14 @@ pub(crate) struct Info {
     pub(crate) asynchronous: &'static [&'static str],
     /// What a change does, as the plan prints it.
     pub(crate) effects: Effects,
+    /// How long one change has to finish.
+    pub(crate) limit: Duration,
 }
+
+/// How long an account's read, and one change of a kind that states no other limit, has to
+/// finish: longer than a request waits out its rate limits
+/// ([`http::LIMITED`](crate::http::LIMITED)).
+pub(crate) const LIMIT: Duration = Duration::from_secs(300);
 
 impl Info {
     /// Returns the information of a kind of `step` the provider creates and deletes plainly, and
@@ -204,6 +227,7 @@ impl Info {
             asked: &[],
             asynchronous: &[],
             effects: Effects::PLAIN,
+            limit: LIMIT,
         }
     }
 
@@ -274,5 +298,11 @@ pub(crate) trait Kind: PartialEq {
     /// they are equal.
     fn agrees(&self, _field: &str, held: Option<&Json>, declared: &Json) -> bool {
         held == Some(declared)
+    }
+
+    /// Returns whether setting `difference` needs a new object: its field is one only a new
+    /// object takes ([`Info::replaces`]).
+    fn replaces(&self, difference: &Difference) -> bool {
+        self.info().replaces(&difference.field)
     }
 }

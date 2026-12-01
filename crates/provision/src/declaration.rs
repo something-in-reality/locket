@@ -11,7 +11,7 @@ use serde_json::Value as Json;
 use crate::error::{Error, Result};
 use crate::plan::Fields;
 use crate::resource::{Kind, Provider, Resource};
-use crate::{cloudflare, github, google_workspace, resend};
+use crate::{cloudflare, github, google_cloud, google_workspace, resend};
 
 /// The directory of the owner's accounts, at the declaration's root.
 pub const SERVICES: &str = "services";
@@ -42,6 +42,9 @@ pub(crate) enum File {
     Resend(resend::Domain),
     /// `services/google-workspace/<domain>/`: a Workspace domain, its users and its groups.
     GoogleWorkspace(google_workspace::Domain),
+    /// `services/google-cloud/<project>/`: a project, whose resources the cluster's hosts
+    /// declare.
+    GoogleCloud(google_cloud::Project),
 }
 
 /// Returns `text`, the file `path`, parsed as `T`.
@@ -116,6 +119,10 @@ impl File {
                     ),
                 )
             }
+            Provider::GoogleCloud => {
+                alone()?;
+                File::GoogleCloud(parse(&default, source.default)?)
+            }
         })
     }
 
@@ -142,6 +149,7 @@ impl File {
                 .into_iter()
                 .map(|(kind, fields)| (Kind::GoogleWorkspace(kind), fields))
                 .collect(),
+            File::GoogleCloud(_) => Vec::new(),
         }
     }
 }
@@ -150,13 +158,61 @@ impl File {
 ///
 /// A `Declaration` exists only if every account's files parse as its provider's grammar, every
 /// account's name is lower-case DNS labels joined by dots, and no two resources name one object.
+/// A Google Cloud project is read only once [`Declaration::with_hosts`] gave the cluster's hosts,
+/// which declare its resources.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Declaration {
     pub(crate) accounts: BTreeMap<(Provider, String), File>,
     pub(crate) resources: BTreeMap<Resource, Fields<Json>>,
+    pub(crate) hosts: bool,
 }
 
 impl Declaration {
+    /// Returns the declaration with the resources of `hosts`, the cluster's cloud hosts, in
+    /// their projects: each project's network, and each host's address, firewall rule and
+    /// instance.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Declared`] when a host names a project `services/google-cloud/` does not declare,
+    /// or a host's staging bucket, `<project>-belmont-<host>`, is longer than the 63 characters
+    /// Cloud Storage takes.
+    pub fn with_hosts(
+        mut self,
+        hosts: impl IntoIterator<Item = google_cloud::Host>,
+    ) -> Result<Declaration> {
+        let mut projects: BTreeMap<String, Vec<google_cloud::Host>> = BTreeMap::new();
+        for host in hosts {
+            let (name, project) = (&host.name, &host.project);
+            let account = (Provider::GoogleCloud, project.clone());
+            if !self.accounts.contains_key(&account) {
+                return Err(Error::declared(format!(
+                    "unknown project `{project}` of host `{name}`: declare it as \
+                     `{SERVICES}/google-cloud/{project}/default.toml`"
+                )));
+            }
+            let bucket = format!("{project}-belmont-{name}");
+            if bucket.len() > 63 {
+                return Err(Error::declared(format!(
+                    "invalid host `{name}` of project `{project}`: its staging bucket \
+                     `{bucket}` is longer than 63 characters"
+                )));
+            }
+            projects.entry(project.clone()).or_default().push(host);
+        }
+        for (project, hosts) in projects {
+            for (kind, fields) in google_cloud::resources(&hosts) {
+                let resource = Resource {
+                    account: project.clone(),
+                    kind: Kind::GoogleCloud(kind),
+                };
+                self.insert(resource, fields)?;
+            }
+        }
+        self.hosts = true;
+        Ok(self)
+    }
+
     /// Returns the declaration of `accounts`.
     ///
     /// # Errors
@@ -171,7 +227,7 @@ impl Declaration {
             let provider = source.provider.parse::<Provider>().map_err(|_| {
                 Error::declared(format!(
                     "unknown provider `{}` under `{SERVICES}/`: expected `cloudflare`, `github`, \
-                     `resend` or `google-workspace`",
+                     `resend`, `google-workspace` or `google-cloud`",
                     source.provider
                 ))
             })?;

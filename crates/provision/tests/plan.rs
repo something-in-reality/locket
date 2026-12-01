@@ -577,7 +577,7 @@ fn a_declaration_refuses_what_its_grammar_forbids() {
                 ..resend.clone()
             },
             "unknown provider `google` under `services/`: expected `cloudflare`, `github`, \
-             `resend` or `google-workspace`",
+             `resend`, `google-workspace` or `google-cloud`",
         ),
         (
             Source {

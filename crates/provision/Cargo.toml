@@ -20,7 +20,7 @@ thiserror.workspace = true
 toml.workspace = true
 # The one form a duration prints in, jiff's friendly format.
 jiff.workspace = true
-tokio = { workspace = true, features = ["sync", "time"] }
+tokio = { workspace = true, features = ["sync", "time", "rt", "fs", "io-util"] }
 futures-util.workspace = true
 # Cloudflare's retry: exponential backoff with jitter, adjusted to `Retry-After`.
 backon.workspace = true
@@ -55,6 +55,24 @@ resend-rs = { version = "0.38", default-features = false }
 # `default-rustls-provider` and `default-idtoken-backend` select aws-lc-rs, and the client
 # installs ring as rustls's default provider instead.
 google-cloud-auth = { version = "1.19", default-features = false }
+# Compute Engine's API, one feature per client belmont calls. Default features are off: they
+# select aws-lc-rs as rustls's provider. Its errors, pages and operations are `gax`'s and `lro`'s.
+google-cloud-compute-v1 = { version = "4.2", default-features = false, features = [
+  "addresses",
+  "disks",
+  "firewalls",
+  "images",
+  "instances",
+  "machine-types",
+  "networks",
+] }
+google-cloud-gax = { version = "1.15", default-features = false }
+google-cloud-lro = { version = "1.12", default-features = false }
+# A cloud host's disk as Compute Engine imports one: `disk.raw` in a gzipped tar, staged in an
+# anonymous temporary file.
+flate2 = "1"
+tar = { version = "0.4", default-features = false }
+tempfile.workspace = true
 # A token in memory, redacted from `Debug`.
 secrecy.workspace = true
 # A Google Workspace assertion's encoding.

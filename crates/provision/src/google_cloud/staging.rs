@@ -1,0 +1,435 @@
+//! The staging of an instance's image, as Compute Engine imports a disk: the host's boot disk,
+//! extended to whole GiB, as `disk.raw` in a gzipped tar of GNU format, uploaded to the bucket
+//! `<project>-belmont-<host>` in the host's region by Cloud Storage's resumable upload, and
+//! imported as the image `belmont-<host>`; what a project holds of it; and its deletion.
+//!
+//! The bucket's calls go through Cloud Storage's JSON API over belmont's client, each carrying the
+//! service account's token; the image's through Compute's SDK.
+
+use std::collections::BTreeMap;
+use std::fs::File;
+use std::io::{self, Seek as _, SeekFrom};
+use std::time::Duration;
+
+use flate2::Compression;
+use flate2::write::GzEncoder;
+use google_cloud_auth::credentials::CacheableResource;
+use google_cloud_compute_v1::model::{self, GuestOsFeature, Image};
+use google_cloud_gax::paginator::Paginator as _;
+use reqwest::header::{CONTENT_RANGE, CONTENT_TYPE, LOCATION, RANGE};
+use reqwest::{Method, RequestBuilder, StatusCode};
+use serde::Deserialize;
+use serde_json::{Value as Json, json};
+use tokio::io::{AsyncReadExt as _, AsyncSeekExt as _};
+
+use super::{Client, Kind, called, host};
+use crate::http::{self, Api, Attempt, Call, Failure, Pace};
+use crate::plan::{Fields, Listed};
+use crate::resource::Kind as ResourceKind;
+
+/// The object a bucket holds the disk in.
+const OBJECT: &str = "disk.tar.gz";
+
+/// The file the tar holds the disk as, which Compute requires.
+const DISK: &str = "disk.raw";
+
+/// The bytes one request of an upload carries: a multiple of 256 KiB, as Cloud Storage requires
+/// of every chunk but the last, small enough to be sent within a request's bound on a slow link.
+const CHUNK: u64 = 8 << 20;
+
+/// A GiB, the unit Compute sizes a disk in.
+const GIB: u64 = 1 << 30;
+
+/// Cloud Storage's JSON API: an error answer's message is `error.message`.
+pub(super) struct Storage;
+
+impl Api for Storage {
+    fn message(body: &[u8]) -> Option<String> {
+        let body: Json = serde_json::from_slice(body).ok()?;
+        body["error"]["message"].as_str().map(str::to_owned)
+    }
+}
+
+/// A page of a project's buckets.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Buckets {
+    #[serde(default)]
+    items: Vec<Bucket>,
+    next_page_token: Option<String>,
+}
+
+/// A bucket, by its name.
+#[derive(Debug, Deserialize)]
+struct Bucket {
+    name: String,
+}
+
+/// An upload's request that failed: the status of its answer, `None` when none was read, and the
+/// failure it stands for.
+#[derive(Debug)]
+struct Sent {
+    status: Option<u16>,
+    failure: Failure,
+}
+
+impl Attempt for Sent {
+    fn status(&self) -> Option<u16> {
+        self.status
+    }
+
+    fn is_limited(&self) -> bool {
+        matches!(self.failure, Failure::Limited { .. })
+    }
+
+    fn after(&self) -> Option<Duration> {
+        None
+    }
+
+    fn is_absent(&self) -> bool {
+        false
+    }
+}
+
+impl Client<'_> {
+    /// Returns the bucket the instance `name` is staged in: `<project>-<name>`.
+    fn bucket(&self, name: &str) -> String {
+        format!("{}-{name}", self.project)
+    }
+
+    /// Returns `request` with the service account's token.
+    async fn authorized(&self, request: RequestBuilder) -> Call<RequestBuilder> {
+        let headers = self
+            .credentials
+            .headers(::http::Extensions::new())
+            .await
+            .map_err(|error| Failure::Refused(format!("failed to authenticate: {error}")))?;
+        Ok(match headers {
+            CacheableResource::New { data, .. } => request.headers(data),
+            CacheableResource::NotModified => request,
+        })
+    }
+
+    /// Returns Cloud Storage's answer to `request`, of `method`, as JSON.
+    async fn storage(&self, method: Method, request: RequestBuilder) -> Call<Json> {
+        let request = self.authorized(request).await?;
+        http::call::<Storage, Json>(&method, request)
+            .await
+            .map(|(answer, _)| answer)
+    }
+
+    /// Returns `path` of Cloud Storage's JSON API.
+    fn url(&self, path: &str) -> String {
+        format!("{}{path}", self.storage)
+    }
+
+    /// Lists what interrupted creations staged: each image `belmont-…`, and each bucket
+    /// `<project>-belmont-…`, one entry per instance's name.
+    pub(super) async fn staged(&self) -> Call<Vec<Listed>> {
+        let mut staged: BTreeMap<String, (bool, Option<String>)> = BTreeMap::new();
+        let mut pages = self
+            .sdk()
+            .await?
+            .images
+            .list()
+            .set_project(&self.project)
+            .by_page();
+        while let Some(page) = pages.next().await {
+            for image in called(page)?.items {
+                if let Some(name) = image.name.filter(|name| host(name).is_some()) {
+                    staged.entry(name).or_default().0 = true;
+                }
+            }
+        }
+        let prefix = format!("{}-", self.project);
+        let mut token: Option<String> = None;
+        loop {
+            let mut query = vec![
+                ("project", self.project.clone()),
+                ("prefix", format!("{prefix}{}-", super::NETWORK)),
+            ];
+            query.extend(token.take().map(|token| ("pageToken", token)));
+            let request = self.http.get(self.url("storage/v1/b")).query(&query);
+            let page: Buckets = serde_json::from_value(self.storage(Method::GET, request).await?)
+                .map_err(|error| {
+                Failure::Unknown(format!("failed to read buckets: {error}"))
+            })?;
+            for bucket in page.items {
+                if let Some(name) = bucket.name.strip_prefix(&prefix) {
+                    staged.entry(name.to_owned()).or_default().1 = Some(bucket.name.clone());
+                }
+            }
+            match page.next_page_token {
+                Some(next) => token = Some(next),
+                None => break,
+            }
+        }
+        Ok(staged
+            .into_iter()
+            .map(|(name, (image, bucket))| Listed {
+                kind: ResourceKind::GoogleCloud(Kind::Staging { name: name.clone() }),
+                id: name,
+                fields: Fields::from([
+                    (String::from("image"), Json::from(image)),
+                    (String::from("bucket"), Json::from(bucket)),
+                ]),
+            })
+            .collect())
+    }
+
+    /// Stages `disk`, the boot disk of the instance `name` in `region`, of `architecture`, whose
+    /// disk is `gib` GiB: archives it, uploads it to a new bucket, imports it as an image, and
+    /// returns the image's link.
+    pub(super) async fn stage(
+        &self,
+        name: &str,
+        region: &str,
+        disk: File,
+        architecture: &str,
+        gib: u64,
+    ) -> Call<String> {
+        let (archive, length) = tokio::task::spawn_blocking(move || archived(disk, gib))
+            .await
+            .map_err(|error| Failure::Unknown(format!("failed to archive the disk: {error}")))??;
+        let bucket = self.bucket(name);
+        let body = json!({
+            "name": bucket,
+            "location": region,
+            "storageClass": "STANDARD",
+            "iamConfiguration": { "uniformBucketLevelAccess": { "enabled": true } },
+        });
+        let request = self
+            .http
+            .post(self.url("storage/v1/b"))
+            .query(&[("project", &self.project)])
+            .json(&body);
+        self.storage(Method::POST, request)
+            .await
+            .map_err(|failure| failure.context(&format!("failed to create bucket `{bucket}`")))?;
+        self.upload(&bucket, archive, length).await?;
+        let image = Image::new()
+            .set_name(name)
+            .set_raw_disk(
+                model::image::RawDisk::new()
+                    .set_source(format!("https://storage.googleapis.com/{bucket}/{OBJECT}")),
+            )
+            .set_architecture(model::image::Architecture::from(architecture))
+            .set_guest_os_features([
+                GuestOsFeature::new().set_type(model::guest_os_feature::Type::UefiCompatible),
+                GuestOsFeature::new().set_type(model::guest_os_feature::Type::Gvnic),
+            ]);
+        let insert = self
+            .sdk()
+            .await?
+            .images
+            .insert()
+            .set_project(&self.project)
+            .set_body(image);
+        self.done(insert.poller()).await?;
+        Ok(format!("projects/{}/global/images/{name}", self.project))
+    }
+
+    /// Uploads `archive`, `length` bytes, as [`OBJECT`] of `bucket`: a resumable upload, sent a
+    /// [`CHUNK`] at a time from where Cloud Storage says it holds the bytes to.
+    async fn upload(&self, bucket: &str, archive: File, length: u64) -> Call<()> {
+        let started = self
+            .http
+            .post(self.url(&format!("upload/storage/v1/b/{bucket}/o")))
+            .query(&[("uploadType", "resumable"), ("name", OBJECT)])
+            .header("X-Upload-Content-Type", "application/gzip")
+            .header("X-Upload-Content-Length", length)
+            .header(CONTENT_TYPE, "application/json")
+            .body("{}");
+        let started = self.authorized(started).await?;
+        let answer = started.send().await.map_err(Failure::sent)?;
+        let session = match answer.status() {
+            status if status.is_success() => answer
+                .headers()
+                .get(LOCATION)
+                .and_then(|location| location.to_str().ok())
+                .map(str::to_owned)
+                .ok_or_else(|| Failure::Unknown(String::from("upload named no session")))?,
+            status => {
+                let body = answer.bytes().await.unwrap_or_default();
+                let message = Storage::message(&body).unwrap_or_else(|| String::from("no message"));
+                return Err(Failure::answered(
+                    status.as_u16(),
+                    format!("{}: {message}", status.as_u16()),
+                ));
+            }
+        };
+        let mut file = tokio::fs::File::from_std(archive);
+        let mut offset = 0;
+        while offset < length {
+            let size = CHUNK.min(length - offset);
+            let mut chunk = vec![0; usize::try_from(size).expect("a chunk fits in memory")];
+            let read = async {
+                file.seek(SeekFrom::Start(offset)).await?;
+                file.read_exact(&mut chunk).await
+            };
+            read.await.map_err(|error| {
+                Failure::Unknown(format!("failed to read the archive: {error}"))
+            })?;
+            let range = format!("bytes {offset}-{}/{length}", offset + size - 1);
+            let put = || async {
+                let answer = self
+                    .http
+                    .put(&session)
+                    .header(CONTENT_RANGE, &range)
+                    .body(chunk.clone())
+                    .send()
+                    .await
+                    .map_err(|error| Sent {
+                        status: None,
+                        failure: Failure::sent(error),
+                    })?;
+                let status = answer.status();
+                if status.is_success() || status == StatusCode::PERMANENT_REDIRECT {
+                    return Ok(answer);
+                }
+                let body = answer.bytes().await.unwrap_or_default();
+                let message = Storage::message(&body).unwrap_or_else(|| String::from("no message"));
+                Err(Sent {
+                    status: Some(status.as_u16()),
+                    failure: Failure::answered(
+                        status.as_u16(),
+                        format!("{}: {message}", status.as_u16()),
+                    ),
+                })
+            };
+            let answer = http::retry(&Method::PUT, &Pace::default(), put)
+                .await
+                .map_err(|sent| sent.failure)?;
+            offset = if answer.status() == StatusCode::PERMANENT_REDIRECT {
+                held(
+                    answer
+                        .headers()
+                        .get(RANGE)
+                        .and_then(|range| range.to_str().ok()),
+                )
+            } else {
+                length
+            };
+        }
+        Ok(())
+    }
+
+    /// Deletes what the creation of the instance `name` staged: its image, its upload and its
+    /// bucket, each when held.
+    pub(super) async fn unstage(&self, name: &str) -> Call<()> {
+        let absent = |failure: Failure| match failure {
+            Failure::Absent(_) => Ok(()),
+            failure => Err(failure),
+        };
+        let delete = self
+            .sdk()
+            .await?
+            .images
+            .delete()
+            .set_project(&self.project)
+            .set_image(name);
+        self.done(delete.poller()).await.or_else(absent)?;
+        let bucket = self.bucket(name);
+        let object = self
+            .http
+            .delete(self.url(&format!("storage/v1/b/{bucket}/o/{OBJECT}")));
+        self.storage(Method::DELETE, object)
+            .await
+            .map(drop)
+            .or_else(absent)?;
+        let request = self
+            .http
+            .delete(self.url(&format!("storage/v1/b/{bucket}")));
+        self.storage(Method::DELETE, request)
+            .await
+            .map(drop)
+            .or_else(absent)
+    }
+}
+
+/// Returns the offset after the bytes Cloud Storage holds of an upload, from its `Range`,
+/// `bytes=0-<last>`: none held when it states none.
+fn held(range: Option<&str>) -> u64 {
+    range
+        .and_then(|range| range.strip_prefix("bytes=0-"))
+        .and_then(|last| last.parse::<u64>().ok())
+        .map_or(0, |last| last + 1)
+}
+
+/// Returns `disk`, extended to whole GiB, as [`DISK`] in a gzipped tar of GNU format, in an
+/// anonymous temporary file, with the archive's length. This blocks.
+///
+/// # Errors
+///
+/// A disk larger than `gib` GiB is refused; the disk or the archive failing to read or write is
+/// unknown.
+fn archived(mut disk: File, gib: u64) -> Call<(File, u64)> {
+    let failed =
+        |error: io::Error| Failure::Unknown(format!("failed to archive the disk: {error}"));
+    let size = disk.metadata().map_err(failed)?.len().div_ceil(GIB) * GIB;
+    if size > gib.saturating_mul(GIB) {
+        return Err(Failure::Refused(format!(
+            "the host's image takes {} GiB, more than its disk of {gib} GiB",
+            size / GIB
+        )));
+    }
+    let mut archive = || -> io::Result<(File, u64)> {
+        disk.set_len(size)?;
+        disk.seek(SeekFrom::Start(0))?;
+        let mut builder =
+            tar::Builder::new(GzEncoder::new(tempfile::tempfile()?, Compression::fast()));
+        let mut header = tar::Header::new_gnu();
+        header.set_size(size);
+        header.set_mode(0o644);
+        header.set_mtime(0);
+        header.set_entry_type(tar::EntryType::Regular);
+        builder.append_data(&mut header, DISK, &mut disk)?;
+        let mut file = builder.into_inner()?.finish()?;
+        let length = file.stream_position()?;
+        file.seek(SeekFrom::Start(0))?;
+        Ok((file, length))
+    };
+    archive().map_err(failed)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::{Read as _, Write as _};
+
+    use super::*;
+
+    // A disk is extended to whole GiB and archived alone as `disk.raw`; one larger than the
+    // declared disk is refused before any archive is written.
+    #[test]
+    fn a_disk_is_archived_whole_as_disk_raw() {
+        let mut disk = tempfile::tempfile().expect("a disk");
+        disk.write_all(b"GPT").expect("its bytes");
+        let (archive, length) = archived(disk, 1).expect("an archive");
+        assert!(length > 0);
+        let mut tar = tar::Archive::new(flate2::read::GzDecoder::new(archive));
+        let mut entries = tar.entries().expect("its entries");
+        let mut entry = entries.next().expect("one entry").expect("an entry");
+        assert_eq!(entry.path().expect("a path").to_str(), Some(DISK));
+        assert_eq!(entry.header().size().expect("a size"), GIB);
+        let mut start = [0; 3];
+        entry.read_exact(&mut start).expect("its start");
+        assert_eq!(&start, b"GPT");
+        drop(entry);
+        assert!(entries.next().is_none());
+
+        let large = tempfile::tempfile().expect("a disk");
+        large.set_len(GIB + 1).expect("its size");
+        assert_eq!(
+            archived(large, 1).map(drop),
+            Err(Failure::Refused(String::from(
+                "the host's image takes 2 GiB, more than its disk of 1 GiB"
+            )))
+        );
+    }
+
+    #[test]
+    fn an_uploads_range_names_the_next_offset() {
+        assert_eq!(held(Some("bytes=0-8388607")), 8 << 20);
+        assert_eq!(held(None), 0);
+    }
+}

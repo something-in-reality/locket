@@ -68,6 +68,7 @@ pub mod cloudflare;
 mod declaration;
 mod error;
 pub mod github;
+pub mod google_cloud;
 pub mod google_workspace;
 mod http;
 mod kind;
@@ -79,6 +80,7 @@ mod resource;
 
 pub use declaration::{Declaration, SERVICES, Source};
 pub use error::{Error, Result};
+pub use google_cloud::Images;
 pub use http::Failure;
 pub use pass::Accounts;
 pub use plan::{Change, Difference, Entry, Held, Listed, Listing, Note, Plan, Question, text};
