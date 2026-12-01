@@ -139,8 +139,8 @@ pub(crate) async fn retry<T, E: Attempt, F: Future<Output = Result<T, E>>>(
         .await
 }
 
-/// The least time between two writes of one token, and when its last write was sent. Every
-/// account's client of one provider holds its provider's, as they share its token.
+/// The least time between two writes of one token, and when its last write was sent: what keeps
+/// a provider's gap between writes, as GitHub's client does.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Pace {
     gap: Duration,

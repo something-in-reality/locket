@@ -36,7 +36,7 @@ impl Images for Disk {
 }
 
 /// The client of the project against `server`, with no credentials.
-fn client<'a>(server: &MockServer, images: &'a dyn Images) -> Client<'a> {
+fn client<'a>(server: &MockServer, images: Option<&'a dyn Images>) -> Client<'a> {
     let storage = format!("{}/", server.uri());
     Client::at(
         PROJECT,
@@ -278,7 +278,7 @@ async fn a_project_is_read_only_with_the_clusters_hosts() {
     };
     let token = |_| Ok::<_, std::io::Error>(String::from("{}").into());
     let unread = Declaration::new([project]).expect("the project");
-    let plan = unread.open(token, &()).plan().await;
+    let plan = unread.open(token, None).plan().await;
     assert_eq!(
         plan.unread(),
         [(
@@ -288,7 +288,7 @@ async fn a_project_is_read_only_with_the_clusters_hosts() {
             ))
         )]
     );
-    let plan = declared(vec![forge()]).open(token, &()).plan().await;
+    let plan = declared(vec![forge()]).open(token, None).plan().await;
     assert!(
         matches!(
             plan.unread(),
@@ -391,7 +391,7 @@ async fn serve_lists(server: &MockServer) {
 async fn a_read_lists_what_belmont_named() {
     let server = MockServer::start().await;
     serve_lists(&server).await;
-    let listing = client(&server, &()).read(&[]).await.expect("a read");
+    let listing = client(&server, None).read(&[]).await.expect("a read");
     let lines: Vec<String> = listing
         .listed
         .iter()
@@ -436,7 +436,7 @@ fn kind_of(listed: &Listed) -> String {
 async fn a_project_plans_against_what_it_holds() {
     let server = MockServer::start().await;
     serve_lists(&server).await;
-    let listing = client(&server, &()).read(&[]).await.expect("a read");
+    let listing = client(&server, None).read(&[]).await.expect("a read");
     let declaration = declared(vec![forge()]);
     let account = BTreeMap::from([(String::from(PROJECT), Ok(listing))]);
     let plan = Plan::new(
@@ -527,7 +527,8 @@ async fn serve_machine(server: &MockServer, architecture: &str) {
 
 /// The declared fields of the instance of `forge`.
 fn instance_fields() -> Fields<Json> {
-    resources([&forge()])
+    resources(PROJECT, &[forge()])
+        .expect("the resources")
         .into_iter()
         .find(|(kind, _)| matches!(kind, Kind::Instance { .. }))
         .expect("the instance")
@@ -622,7 +623,7 @@ async fn an_instance_is_created_from_its_hosts_staged_disk() {
 
     let disk = Disk(b"a GPT disk");
     let name = String::from("belmont-forge");
-    let created = client(&server, &disk)
+    let created = client(&server, Some(&disk))
         .create(&Kind::Instance { name }, &instance_fields())
         .await
         .expect("created");
@@ -668,7 +669,7 @@ async fn a_machine_type_of_another_architecture_is_refused_first() {
         .mount(&server)
         .await;
     let name = String::from("belmont-forge");
-    let refused = client(&server, &Disk(b""))
+    let refused = client(&server, Some(&Disk(b"")))
         .create(&Kind::Instance { name }, &instance_fields())
         .await;
     assert_eq!(
@@ -698,7 +699,7 @@ async fn a_failed_creation_deletes_what_it_staged() {
         .mount(&server)
         .await;
     let name = String::from("belmont-forge");
-    let failed = client(&server, &Disk(b"a GPT disk"))
+    let failed = client(&server, Some(&Disk(b"a GPT disk")))
         .create(&Kind::Instance { name }, &instance_fields())
         .await;
     assert_eq!(
@@ -765,7 +766,7 @@ async fn an_instance_is_resized_with_its_machine_stopped() {
         (String::from(DISK), json!(200)),
         (String::from(MACHINE_TYPE), json!("c4a-standard-8")),
     ]);
-    let updated = client(&server, &())
+    let updated = client(&server, None)
         .update(
             &Kind::Instance {
                 name: String::from("belmont-forge"),
@@ -861,13 +862,13 @@ async fn objects_are_created_and_errors_classified() {
         .expect(1)
         .mount(&server)
         .await;
-    let client = client(&server, &());
+    let client = client(&server, None);
     let network = client
         .create(&Kind::Network, &Fields::new())
         .await
         .expect("a network");
     assert_eq!(network.fields[MTU], json!(1500));
-    let declared = resources([&forge()]);
+    let declared = resources(PROJECT, &[forge()]).expect("the resources");
     let (kind, fields) = declared
         .iter()
         .find(|(kind, _)| matches!(kind, Kind::Firewall { .. }))
@@ -922,7 +923,7 @@ async fn an_upload_resumes_from_what_storage_holds() {
     archive
         .write_all(&vec![7; usize::try_from(length).expect("a length")])
         .expect("its bytes");
-    client(&server, &())
+    client(&server, None)
         .upload("bucket", archive, length)
         .await
         .expect("uploaded");

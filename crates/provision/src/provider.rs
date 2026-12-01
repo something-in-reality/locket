@@ -9,7 +9,6 @@
 //! nothing else.
 
 use std::fmt;
-use std::time::Duration;
 
 use futures_util::future::LocalBoxFuture;
 use serde_json::Value as Json;
@@ -22,10 +21,6 @@ use crate::resource;
 pub(crate) trait Provider: fmt::Debug {
     /// The provider's kind of resource.
     type Kind;
-
-    /// The least time between two writes of the provider's token, which the token's
-    /// [`Pace`](crate::http::Pace) keeps: none.
-    const WRITE_GAP: Duration = Duration::ZERO;
 
     /// Returns `kind` as the provider's, or `None` for another provider's.
     fn kind(kind: &resource::Kind) -> Option<&Self::Kind>;

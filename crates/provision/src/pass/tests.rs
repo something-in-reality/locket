@@ -1044,7 +1044,7 @@ async fn every_account_of_a_provider_opens_with_its_providers_token() {
             asked.push(provider);
             Err(io::Error::other(format!("no {provider} token")))
         },
-        &(),
+        None,
     );
     assert_eq!(asked, [Provider::Github]);
     let plan = missing.plan().await;
@@ -1057,7 +1057,7 @@ async fn every_account_of_a_provider_opens_with_its_providers_token() {
         )]
     );
 
-    let opened = declaration.open(|_| Ok::<_, io::Error>(SecretString::from(TOKEN)), &());
+    let opened = declaration.open(|_| Ok::<_, io::Error>(SecretString::from(TOKEN)), None);
     for account in ["012-dev", "someone"] {
         let resource = Resource {
             account: String::from(account),

@@ -30,12 +30,8 @@
 //!
 //! # clusters/home/cluster.toml
 //! [hosts.forge]
-//! system       = "aarch64-linux"
-//! project      = "acme-infra"
-//! zone         = "us-central1-a"
-//! machine-type = "c4a-standard-4"
-//! disk         = "100GiB"
-//! ports        = ["443/tcp"]
+//! system = { project = "acme-infra", zone = "us-central1-a", machine-type = "c4a-standard-4", disk = "100GiB" }
+//! ports  = ["443/tcp"]
 //! ```
 
 use std::collections::BTreeMap;
@@ -235,10 +231,15 @@ impl fmt::Display for Kind {
     }
 }
 
-/// `<project>/default.toml`: empty.
+/// `<project>/default.toml`, empty, with the cluster's hosts in the project once
+/// [`Declaration::with_hosts`](crate::Declaration::with_hosts) gave them.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Project {}
+pub(crate) struct Project {
+    /// The hosts; `None` before the cluster's are given.
+    #[serde(skip)]
+    pub(crate) hosts: Option<Vec<Host>>,
+}
 
 /// A zone of Compute Engine, `<region>-<letter>`, as `us-central1-a`.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Deserialize)]
@@ -437,16 +438,6 @@ pub trait Images {
     ) -> LocalBoxFuture<'a, Result<File, Box<dyn std::error::Error + Send + Sync>>>;
 }
 
-impl Images for () {
-    /// Refuses: no host's disk is given.
-    fn disk<'a>(
-        &'a self,
-        host: &'a str,
-    ) -> LocalBoxFuture<'a, Result<File, Box<dyn std::error::Error + Send + Sync>>> {
-        Box::pin(async move { Err(format!("no image of host `{host}` is given").into()) })
-    }
-}
-
 /// Returns the name of `host`'s address, firewall rule, instance and image: `belmont-<host>`.
 fn named(host: &str) -> String {
     format!("{NETWORK}-{host}")
@@ -476,16 +467,33 @@ fn allowed<'a>(ports: impl IntoIterator<Item = &'a Port>) -> Json {
     Json::from(allowed)
 }
 
-/// Returns the resources the hosts of a project declare, with their fields: the network, when
-/// one names it, and each host's address, firewall rule and instance.
-pub(crate) fn resources<'a>(
-    hosts: impl IntoIterator<Item = &'a Host>,
-) -> Vec<(Kind, Fields<Json>)> {
+/// Returns the bucket the instance of `host` in `project` is staged in,
+/// `<project>-belmont-<host>`, or why Cloud Storage refuses it: a name longer than 63 characters.
+fn bucket(project: &str, host: &str) -> Result<String, String> {
+    let bucket = format!("{project}-{}", named(host));
+    if bucket.len() > 63 {
+        return Err(format!(
+            "invalid host `{host}` of project `{project}`: its staging bucket `{bucket}` is longer \
+             than 63 characters"
+        ));
+    }
+    Ok(bucket)
+}
+
+/// Returns the resources `hosts` declare in `project`, with their fields: the network, when one
+/// names it, and each host's address, firewall rule and instance.
+///
+/// # Errors
+///
+/// [`Error::Declared`](crate::Error::Declared) when a host's staging bucket is refused
+/// ([`bucket`]).
+pub(crate) fn resources(project: &str, hosts: &[Host]) -> crate::Result<Vec<(Kind, Fields<Json>)>> {
     let fields = |value: Json| -> Fields<Json> {
         serde_json::from_value(value).expect("an object's fields")
     };
     let mut resources = Vec::new();
     for host in hosts {
+        bucket(project, &host.name).map_err(crate::Error::declared)?;
         let name = named(&host.name);
         resources.push((
             Kind::Address {
@@ -519,7 +527,7 @@ pub(crate) fn resources<'a>(
             fields(json!({ AUTO_SUBNETS: true, MTU: 1500 })),
         ));
     }
-    resources
+    Ok(resources)
 }
 
 /// Returns the failure an SDK error stands for: an answer's status as [`Failure::answered`]
@@ -564,7 +572,7 @@ struct Sdk {
 
 /// One project's client: its name, the service account's credentials, Compute's and Cloud
 /// Storage's endpoints, the SDK's clients once built, belmont's HTTP client, and the source of its
-/// hosts' boot disks.
+/// hosts' boot disks, when given.
 pub(crate) struct Client<'a> {
     project: String,
     credentials: Credentials,
@@ -572,7 +580,7 @@ pub(crate) struct Client<'a> {
     storage: String,
     sdk: OnceCell<Sdk>,
     http: reqwest::Client,
-    images: &'a dyn Images,
+    images: Option<&'a dyn Images>,
 }
 
 impl fmt::Debug for Client<'_> {
@@ -599,7 +607,7 @@ macro_rules! built {
 
 impl<'a> Client<'a> {
     /// Returns the client of `project`, authenticated by the service account key `key`, whose
-    /// hosts' disks `images` gives.
+    /// hosts' disks `images` gives, when given.
     ///
     /// # Errors
     ///
@@ -607,7 +615,7 @@ impl<'a> Client<'a> {
     pub(crate) fn new(
         project: &str,
         key: &str,
-        images: &'a dyn Images,
+        images: Option<&'a dyn Images>,
     ) -> crate::Result<Client<'a>> {
         http::install_ring();
         let token = |source| crate::Error::Token {
@@ -623,13 +631,13 @@ impl<'a> Client<'a> {
     }
 
     /// Returns the client of `project` with `credentials`, against Compute at `compute` and Cloud
-    /// Storage at `storage`, whose hosts' disks `images` gives. The SDK's HTTP client takes
+    /// Storage at `storage`, whose hosts' disks `images` gives, when given. The SDK's HTTP client takes
     /// rustls's default provider, which this installs as ring.
     pub(crate) fn at(
         project: &str,
         credentials: Credentials,
         (compute, storage): (&str, &str),
-        images: &'a dyn Images,
+        images: Option<&'a dyn Images>,
     ) -> Client<'a> {
         http::install_ring();
         Client {
@@ -806,8 +814,10 @@ impl<'a> Client<'a> {
             .ok_or_else(|| Failure::Unknown(format!("address `{name}` holds no IP address")))?;
         self.unstage(name).await?;
         let created = async {
-            let disk_file = self
+            let images = self
                 .images
+                .ok_or_else(|| Failure::Refused(format!("no image of host `{host}` is given")))?;
+            let disk_file = images
                 .disk(host)
                 .await
                 .map_err(|error| Failure::Refused(format!("{error:#}")))?;

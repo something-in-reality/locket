@@ -28,7 +28,7 @@ use serde_json::Value as Json;
 use crate::declaration::{Declaration, File};
 use crate::error::{Error, Result};
 use crate::google_cloud::{self, Images};
-use crate::http::{Call, Failure, Pace};
+use crate::http::{Call, Failure};
 use crate::kind::{LIMIT, Phase, Removal, Step};
 use crate::plan::{Change, Entry, Fields, Held, Listed, Plan, differences, joined, shown, text};
 use crate::provider::DynProvider;
@@ -86,16 +86,15 @@ pub struct Accounts<'a> {
 
 impl Declaration {
     /// Opens each account's client with its provider's token, which `token` returns opened, once
-    /// per provider, or says why it fails to open, and the token's [`Pace`], shared by the
-    /// provider's accounts; a Google Cloud project's with `images`, the source of its hosts' boot
-    /// disks. A provider whose token fails, or fails to read as its credential, is held with why,
-    /// and none of its accounts is read; so is Google Cloud before
-    /// [`Declaration::with_hosts`].
+    /// per provider, or says why it fails to open; a Google Cloud project's with `images`, the
+    /// source of its hosts' boot disks, when given. A provider whose token fails, or fails to read
+    /// as its credential, is held with why, and none of its accounts is read; so is Google Cloud
+    /// before [`Declaration::with_hosts`].
     #[must_use]
     pub fn open<'a, E: std::error::Error>(
         &self,
         mut token: impl FnMut(Provider) -> Result<SecretString, E>,
-        images: &'a dyn Images,
+        images: Option<&'a dyn Images>,
     ) -> Accounts<'a> {
         let providers: BTreeSet<Provider> = self
             .accounts
@@ -105,23 +104,16 @@ impl Declaration {
         let clients = providers
             .into_iter()
             .map(|provider| {
-                if provider == Provider::GoogleCloud && !self.hosts {
-                    let unread = "not read: its resources derive from the cluster's hosts";
-                    return (provider, Err(Failure::Refused(String::from(unread))));
-                }
-                let pace = Pace::new(provider.write_gap());
-                let opened = token(provider)
-                    .map_err(|error| refused(&error))
-                    .and_then(|token| {
-                        self.accounts
-                            .iter()
-                            .filter(|((of, _), _)| *of == provider)
-                            .map(|((_, account), file)| {
-                                let client = client(file, account, &token, &pace, images)?;
-                                Ok((account.clone(), client))
-                            })
-                            .collect()
-                    });
+                let token = token(provider).map_err(|error| refused(&error));
+                let opened = self
+                    .accounts
+                    .iter()
+                    .filter(|((of, _), _)| *of == provider)
+                    .map(|((_, account), file)| {
+                        let client = client(file, account, token.as_ref(), images)?;
+                        Ok((account.clone(), client))
+                    })
+                    .collect();
                 (provider, opened)
             })
             .collect();
@@ -132,20 +124,24 @@ impl Declaration {
     }
 }
 
-/// Returns the client of `account`, declared as `file`, with its provider's `token` and the
-/// token's `pace`, and for a Google Cloud project `images`.
+/// Returns the client of `account`, declared as `file`, with its provider's `token`, or why the
+/// token failed, and for a Google Cloud project `images`. A Google Cloud project whose hosts
+/// [`Declaration::with_hosts`] has not given is not read, whatever its token.
 fn client<'a>(
     file: &File,
     account: &str,
-    token: &SecretString,
-    pace: &Pace,
-    images: &'a dyn Images,
+    token: Result<&SecretString, &Failure>,
+    images: Option<&'a dyn Images>,
 ) -> Call<Box<dyn DynProvider + 'a>> {
-    let text = token.expose_secret();
+    if let File::GoogleCloud(google_cloud::Project { hosts: None }) = file {
+        let unread = "not read: its resources derive from the cluster's hosts";
+        return Err(Failure::Refused(String::from(unread)));
+    }
+    let text = token.map_err(Clone::clone)?.expose_secret();
     let bearer = || SecretString::from(text.trim().to_owned());
     Ok(match file {
         File::Cloudflare(directory) => directory.client(account, bearer()),
-        File::Github(_) => Box::new(github::Client::new(account, bearer(), pace.clone())),
+        File::Github(_) => Box::new(github::Client::new(account, bearer())),
         File::Resend(_) => Box::new(resend::Client::new(account, bearer())),
         File::GoogleWorkspace(file) => Box::new(
             google_workspace::Client::new(account, file, text).map_err(|error| refused(&error))?,

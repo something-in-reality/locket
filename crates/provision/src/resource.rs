@@ -2,13 +2,11 @@
 //! names its [`Provider`].
 
 use std::fmt;
-use std::time::Duration;
 
 use serde_json::Value as Json;
 
 use crate::kind::{Exists, Info, Kind as _, Removal, Step};
 use crate::plan::{Difference, Fields};
-use crate::provider::Provider as _;
 use crate::{cloudflare, github, google_cloud, google_workspace, resend};
 
 /// A resource: the account that holds it, and its kind with the name the provider tells it from
@@ -230,20 +228,6 @@ impl Kind {
     /// Returns the kind's step.
     pub(crate) fn step(&self) -> Step {
         self.info().step
-    }
-}
-
-impl Provider {
-    /// Returns the least time between two writes of the provider's token, as the provider
-    /// states it.
-    pub(crate) fn write_gap(self) -> Duration {
-        match self {
-            Provider::Cloudflare => cloudflare::Client::WRITE_GAP,
-            Provider::Github => github::Client::WRITE_GAP,
-            Provider::Resend => resend::Client::WRITE_GAP,
-            Provider::GoogleWorkspace => google_workspace::Client::WRITE_GAP,
-            Provider::GoogleCloud => google_cloud::Client::WRITE_GAP,
-        }
     }
 }
 

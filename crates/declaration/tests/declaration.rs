@@ -783,7 +783,7 @@ fn with_services(dir: &Path) {
 /// Reads the accounts of the declaration `dir` under the known-answer root, and returns what
 /// its plan could not read, with why: each provider whose token failed, here before any call.
 async fn unread(dir: &Path) -> Vec<(String, String)> {
-    let accounts = declaration::services(dir, &known_root(), None, &()).expect("the accounts");
+    let accounts = declaration::services(dir, &known_root(), None, None).expect("the accounts");
     accounts
         .plan()
         .await
@@ -798,7 +798,7 @@ fn services_refused(case: &str, edit: impl FnOnce(&Path)) -> Error {
     let dir = tempfile::tempdir().expect("a directory");
     with_services(dir.path());
     edit(dir.path());
-    declaration::services(dir.path(), &known_root(), None, &()).expect_err(case)
+    declaration::services(dir.path(), &known_root(), None, None).expect_err(case)
 }
 
 // The accounts are read from `services/` at the declaration's root, which holds no
@@ -912,7 +912,7 @@ fn state_version_is_the_hosts_declared_one() {
 /// Returns what the plan of the accounts of `dir` could not read, as `<subject>: <why>`, its
 /// Google Cloud projects' resources declared by the cloud hosts of `cluster`.
 async fn unread_beside(dir: &Path, cluster: Option<&Declaration>) -> Vec<String> {
-    let accounts = declaration::services(dir, &known_root(), cluster, &()).expect("the accounts");
+    let accounts = declaration::services(dir, &known_root(), cluster, None).expect("the accounts");
     let plan = accounts.plan().await;
     plan.unread()
         .iter()
@@ -958,7 +958,7 @@ async fn cloud_hosts_declare_their_projects_resources() {
         text.replace("acme-infra", "other-project")
     });
     let declaration = open(dir.path()).expect("the declaration");
-    let refused = declaration::services(dir.path(), &known_root(), Some(&declaration), &())
+    let refused = declaration::services(dir.path(), &known_root(), Some(&declaration), None)
         .expect_err("an undeclared project");
     assert!(
         chain(&refused).contains("unknown project `other-project` of host `forge`"),

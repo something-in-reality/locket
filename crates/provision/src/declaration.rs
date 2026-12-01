@@ -71,6 +71,29 @@ fn parse_each<T: DeserializeOwned>(
         .collect()
 }
 
+/// Declares `resource` with `fields` among `resources`.
+///
+/// # Errors
+///
+/// [`Error::Declared`] when another declared resource names the object it names.
+fn insert(
+    resources: &mut BTreeMap<Resource, Fields<Json>>,
+    resource: Resource,
+    fields: Fields<Json>,
+) -> Result<()> {
+    let named = resources.keys().find(|other| {
+        other.account == resource.account
+            && (other.kind.names(&resource.kind) || resource.kind.names(&other.kind))
+    });
+    if let Some(named) = named {
+        return Err(Error::declared(format!(
+            "duplicate object: `{resource}` and `{named}` name one object"
+        )));
+    }
+    resources.insert(resource, fields);
+    Ok(())
+}
+
 /// Returns whether `name` is lower-case DNS labels joined by dots.
 fn labels(name: &str) -> bool {
     name.split('.').all(|label| label.parse::<Name>().is_ok())
@@ -160,12 +183,11 @@ impl File {
 pub struct Declaration {
     pub(crate) accounts: BTreeMap<(Provider, String), File>,
     pub(crate) resources: BTreeMap<Resource, Fields<Json>>,
-    pub(crate) hosts: bool,
 }
 
 impl Declaration {
-    /// Returns the declaration with the resources of `hosts`, the cluster's cloud hosts, in
-    /// their projects: each project's network, and each host's address, firewall rule and
+    /// Returns the declaration with `hosts`, the cluster's cloud hosts, given to each project,
+    /// and their resources: each project's network, and each host's address, firewall rule and
     /// instance.
     ///
     /// # Errors
@@ -187,25 +209,21 @@ impl Declaration {
                      `{SERVICES}/google-cloud/{project}/default.toml`"
                 )));
             }
-            let bucket = format!("{project}-belmont-{name}");
-            if bucket.len() > 63 {
-                return Err(Error::declared(format!(
-                    "invalid host `{name}` of project `{project}`: its staging bucket \
-                     `{bucket}` is longer than 63 characters"
-                )));
-            }
             projects.entry(project.clone()).or_default().push(host);
         }
-        for (project, hosts) in projects {
-            for (kind, fields) in google_cloud::resources(&hosts) {
-                let resource = Resource {
-                    account: project.clone(),
-                    kind: Kind::GoogleCloud(kind),
-                };
-                self.insert(resource, fields)?;
+        for ((_, project), file) in &mut self.accounts {
+            if let File::GoogleCloud(declared) = file {
+                let hosts = projects.remove(project).unwrap_or_default();
+                for (kind, fields) in google_cloud::resources(project, &hosts)? {
+                    let resource = Resource {
+                        account: project.clone(),
+                        kind: Kind::GoogleCloud(kind),
+                    };
+                    insert(&mut self.resources, resource, fields)?;
+                }
+                declared.hosts = Some(hosts);
             }
         }
-        self.hosts = true;
         Ok(self)
     }
 
@@ -241,32 +259,13 @@ impl Declaration {
                     account: source.account.to_owned(),
                     kind,
                 };
-                declaration.insert(resource, fields)?;
+                insert(&mut declaration.resources, resource, fields)?;
             }
             declaration
                 .accounts
                 .insert((provider, source.account.to_owned()), file);
         }
         Ok(declaration)
-    }
-
-    /// Declares `resource` with `fields`.
-    ///
-    /// # Errors
-    ///
-    /// [`Error::Declared`] when another declared resource names the object it names.
-    fn insert(&mut self, resource: Resource, fields: Fields<Json>) -> Result<()> {
-        let named = self.resources.keys().find(|other| {
-            other.account == resource.account
-                && (other.kind.names(&resource.kind) || resource.kind.names(&other.kind))
-        });
-        if let Some(named) = named {
-            return Err(Error::declared(format!(
-                "duplicate object: `{resource}` and `{named}` name one object"
-            )));
-        }
-        self.resources.insert(resource, fields);
-        Ok(())
     }
 
     /// Returns each declared resource with its declared fields.

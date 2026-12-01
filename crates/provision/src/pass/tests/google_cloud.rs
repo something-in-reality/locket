@@ -39,7 +39,7 @@ fn accounts(declaration: &Declaration, server: &MockServer) -> Accounts<'static>
         PROJECT,
         anonymous::Builder::new().build(),
         (&server.uri(), &storage),
-        &(),
+        None,
     );
     let clients: Clients<'static> = Ok(BTreeMap::from([(
         String::from(PROJECT),

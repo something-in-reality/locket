@@ -24,8 +24,8 @@ use crate::tree;
 /// declaration without `services/` declares no account. A provider whose token is missing, fails to
 /// open or fails to read as text is held with why.
 ///
-/// The cloud hosts of `cluster` declare their Google Cloud projects' resources, and `images`
-/// gives their boot disks; without a cluster, no project is read.
+/// The cloud hosts of `cluster` declare their Google Cloud projects' resources, and `images`,
+/// when given, gives their boot disks; without a cluster, no project is read.
 ///
 /// # Errors
 ///
@@ -37,7 +37,7 @@ pub fn services<'a>(
     infrastructure: impl AsRef<Path>,
     root: &Seed<Root>,
     cluster: Option<&Declaration>,
-    images: &'a dyn provision::Images,
+    images: Option<&'a dyn provision::Images>,
 ) -> Result<provision::Accounts<'a>> {
     let directory = tree::directory(infrastructure)?;
     let dir = Path::new(SERVICES);

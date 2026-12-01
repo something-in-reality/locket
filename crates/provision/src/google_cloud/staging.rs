@@ -22,7 +22,7 @@ use serde::Deserialize;
 use serde_json::{Value as Json, json};
 use tokio::io::{AsyncReadExt as _, AsyncSeekExt as _};
 
-use super::{Client, Kind, called, host};
+use super::{Client, Kind, bucket, called, host};
 use crate::http::{self, Api, Attempt, Call, Failure, Pace};
 use crate::plan::{Fields, Listed};
 use crate::resource::Kind as ResourceKind;
@@ -92,9 +92,11 @@ impl Attempt for Sent {
 }
 
 impl Client<'_> {
-    /// Returns the bucket the instance `name` is staged in: `<project>-<name>`.
-    fn bucket(&self, name: &str) -> String {
-        format!("{}-{name}", self.project)
+    /// Returns the bucket the instance `name` is staged in ([`bucket`]).
+    fn bucket(&self, name: &str) -> Call<String> {
+        let host = host(name)
+            .ok_or_else(|| Failure::Refused(format!("instance `{name}` names no host")))?;
+        bucket(&self.project, host).map_err(Failure::Refused)
     }
 
     /// Returns `request` with the service account's token.
@@ -191,7 +193,7 @@ impl Client<'_> {
         let (archive, length) = tokio::task::spawn_blocking(move || archived(disk, gib))
             .await
             .map_err(|error| Failure::Unknown(format!("failed to archive the disk: {error}")))??;
-        let bucket = self.bucket(name);
+        let bucket = self.bucket(name)?;
         let body = json!({
             "name": bucket,
             "location": region,
@@ -329,7 +331,7 @@ impl Client<'_> {
             .set_project(&self.project)
             .set_image(name);
         self.done(delete.poller()).await.or_else(absent)?;
-        let bucket = self.bucket(name);
+        let bucket = self.bucket(name)?;
         let object = self
             .http
             .delete(self.url(&format!("storage/v1/b/{bucket}/o/{OBJECT}")));

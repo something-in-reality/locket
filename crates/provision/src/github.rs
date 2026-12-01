@@ -37,6 +37,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
+use std::sync::LazyLock;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use ::http::header::{ACCEPT, USER_AGENT};
@@ -69,6 +70,13 @@ const LEAST: Duration = Duration::from_secs(1);
 
 /// The longest wait read from a rate limit: GitHub's primary limits reset within the hour.
 const LONGEST: Duration = Duration::from_secs(60 * 60);
+
+/// The least time between two writes of a token, as GitHub asks of an integration's writes.
+const WRITE_GAP: Duration = Duration::from_secs(1);
+
+/// The pace of the GitHub token's writes, which every owner's client keeps: the process holds
+/// one GitHub token.
+static PACE: LazyLock<Pace> = LazyLock::new(|| Pace::new(WRITE_GAP));
 
 /// The organization field GitHub takes of an enterprise plan only.
 const INTERNAL: &str = "members_can_create_internal_repositories";
@@ -866,10 +874,10 @@ impl fmt::Debug for Client {
 }
 
 impl Client {
-    /// Returns the client of the owner `login` with `token`, its writes kept to `pace`.
-    pub(crate) fn new(login: &str, token: SecretString, pace: Pace) -> Client {
+    /// Returns the client of the owner `login` with `token`, its writes kept to [`PACE`].
+    pub(crate) fn new(login: &str, token: SecretString) -> Client {
         Client {
-            pace,
+            pace: PACE.clone(),
             ..Client::at(login, token, API)
         }
     }
@@ -1226,9 +1234,6 @@ impl Client {
 impl Provider for Client {
     type Kind = Kind;
 
-    /// One second, as GitHub asks of an integration's writes.
-    const WRITE_GAP: Duration = Duration::from_secs(1);
-
     fn kind(kind: &ResourceKind) -> Option<&Kind> {
         match kind {
             ResourceKind::Github(kind) => Some(kind),
@@ -1286,8 +1291,8 @@ mod tests {
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
     use super::{
-        Answer, Client, Kind, Owner, RepositoryAnswer, RepositoryTable, UserAnswer, key_tokens,
-        limit,
+        Answer, Client, Kind, Owner, RepositoryAnswer, RepositoryTable, UserAnswer, WRITE_GAP,
+        key_tokens, limit,
     };
     use crate::http::{Call, Failure, Pace};
     use crate::plan::{Fields, Listed};
@@ -2291,7 +2296,7 @@ mod tests {
     // two writes and holds no read.
     #[tokio::test(flavor = "multi_thread")]
     async fn writes_keep_the_gap_and_reads_do_not() {
-        assert_eq!(Client::WRITE_GAP, Duration::from_secs(1));
+        assert_eq!(WRITE_GAP, Duration::from_secs(1));
         let server = MockServer::start().await;
         serve_rest(&server, ok(json!({ "id": 1, "name": "r" }))).await;
         let gap = Duration::from_millis(400);

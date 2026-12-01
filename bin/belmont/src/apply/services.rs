@@ -54,9 +54,9 @@ impl<'a> Services<'a> {
         layout: &Layout,
         live: &Live,
     ) -> Result<Services<'a>> {
-        let (cluster, disks): (_, &'a dyn provision::Images) = match cluster {
-            Some((cluster, disks)) => (Some(cluster), disks),
-            None => (None, &()),
+        let (cluster, disks): (_, Option<&'a dyn provision::Images>) = match cluster {
+            Some((cluster, disks)) => (Some(cluster), Some(disks)),
+            None => (None, None),
         };
         let accounts =
             declaration::services(infrastructure, root, cluster, disks).with_context(|| {
@@ -484,7 +484,7 @@ pub(super) mod tests {
         let held = Held::from([(Provider::Cloudflare, Ok(accounts))]);
         let declaration = Declaration::new([]).expect("no account");
         Services {
-            accounts: declaration.open(|_| Err(io::Error::other("unread")), &()),
+            accounts: declaration.open(|_| Err(io::Error::other("unread")), None),
             plan: provision::Plan::new(&declared, &held),
         }
     }
@@ -493,7 +493,7 @@ pub(super) mod tests {
     pub(in crate::apply) fn empty() -> Services<'static> {
         let declaration = Declaration::new([]).expect("no account");
         Services {
-            accounts: declaration.open(|_| Err(io::Error::other("unread")), &()),
+            accounts: declaration.open(|_| Err(io::Error::other("unread")), None),
             plan: provision::Plan::default(),
         }
     }
@@ -580,7 +580,7 @@ pub(super) mod tests {
             ),
         ]);
         let services = Services {
-            accounts: declaration.open(|_| Err(io::Error::other("unread")), &()),
+            accounts: declaration.open(|_| Err(io::Error::other("unread")), None),
             plan: provision::Plan::new(declaration.resources(), &held),
         };
         assert_eq!(
@@ -635,7 +635,7 @@ pub(super) mod tests {
             Ok(BTreeMap::from([(String::from("012-dev"), Ok(listing))])),
         )]);
         let services = Services {
-            accounts: declaration.open(|_| Err(io::Error::other("unread")), &()),
+            accounts: declaration.open(|_| Err(io::Error::other("unread")), None),
             plan: provision::Plan::new(declaration.resources(), &held),
         };
         assert_eq!(
@@ -676,7 +676,7 @@ pub(super) mod tests {
             ..Listing::default()
         };
         let services = |unseen: &[&str]| Services {
-            accounts: declaration.open(|_| Err(io::Error::other("unread")), &()),
+            accounts: declaration.open(|_| Err(io::Error::other("unread")), None),
             plan: provision::Plan::new(
                 declaration.resources(),
                 &Held::from([(
@@ -722,7 +722,7 @@ pub(super) mod tests {
             )])),
         )]);
         let services = Services {
-            accounts: declaration.open(|_| Err(io::Error::other("unread")), &()),
+            accounts: declaration.open(|_| Err(io::Error::other("unread")), None),
             plan: provision::Plan::new(declaration.resources(), &held),
         };
         assert_eq!(services.questions().count(), 1);
@@ -748,7 +748,7 @@ pub(super) mod tests {
             fields: BTreeMap::from([(String::from("archived"), json!(false))]),
         };
         let services = |listed: Vec<Listed>| Services {
-            accounts: declaration.open(|_| Err(io::Error::other("unread")), &()),
+            accounts: declaration.open(|_| Err(io::Error::other("unread")), None),
             plan: provision::Plan::new(
                 declaration.resources(),
                 &Held::from([(
@@ -793,7 +793,7 @@ pub(super) mod tests {
         };
         let listed = vec![held("logs", "WEUR"), held("old", "ENAM")];
         let services = Services {
-            accounts: declaration.open(|_| Err(io::Error::other("unread")), &()),
+            accounts: declaration.open(|_| Err(io::Error::other("unread")), None),
             plan: provision::Plan::new(
                 declaration.resources(),
                 &Held::from([(
@@ -889,7 +889,7 @@ pub(super) mod tests {
             )])),
         )]);
         let services = Services {
-            accounts: declaration.open(|_| Err(io::Error::other("unread")), &()),
+            accounts: declaration.open(|_| Err(io::Error::other("unread")), None),
             plan: provision::Plan::new(declaration.resources(), &held),
         };
         assert_eq!(
