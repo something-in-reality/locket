@@ -36,7 +36,7 @@ const INPUTS: &str = r#"{ infrastructure, modules }: {
       if builtins.isString reference then
         reference
       else
-        throw "`${module}`: expected the input `${name}` as a flake reference"
+        throw "invalid input `${name}` of module `${module}`: not a flake reference"
     ) ((import (/. + "${infrastructure}/${module}")).inputs or { });
   }) (builtins.fromTOML modules).modules);
 }"#;
@@ -340,8 +340,8 @@ async fn lock(
             if let Some((held, other)) = declared.get(&name) {
                 if *held != reference {
                     return Err(Error::Inputs(format!(
-                        "expected one reference for the input `{name}`, found `{held}` in \
-                         `{other}` and `{reference}` in `{module}`"
+                        "mismatched references for input `{name}`: `{held}` in `{other}`, \
+                         `{reference}` in `{module}`"
                     )));
                 }
                 continue;
@@ -522,8 +522,8 @@ mod tests {
         .expect_err("one input of two references");
         assert_eq!(
             refusal.to_string(),
-            "expected one reference for the input `alt`, found `github:something-in-reality/alt` \
-             in `modules/apps/alt` and `github:example/alt` in `modules/shell/alt.nix`"
+            "mismatched references for input `alt`: `github:something-in-reality/alt` in \
+             `modules/apps/alt`, `github:example/alt` in `modules/shell/alt.nix`"
         );
     }
 
@@ -622,7 +622,7 @@ mod tests {
         let refused = Update::try_from(names(&["nixpkgs", "belmont"])).expect_err("belmont");
         assert_eq!(
             refused.to_string(),
-            "the input `belmont` follows the belmont that runs"
+            "cannot update input `belmont`"
         );
     }
 
