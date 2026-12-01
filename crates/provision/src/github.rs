@@ -50,7 +50,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value as Json, json};
 
-use crate::http::{self, AGENT, Attempt as _, CONNECT, Call, Failure, Pace, REQUEST, Unseen};
+use crate::http::{self, Attempt as _, CONNECT, Call, Failure, Pace, REQUEST, Unseen};
 use crate::kind::{self, Asked, Effects, Exists, Info, Removal, Step};
 use crate::plan::{Fields, Listed, Listing, fields};
 use crate::provider::Provider;
@@ -882,7 +882,7 @@ impl Client {
             .base_uri(api)
             .expect("an API address is a URI")
             .personal_token(token)
-            .add_header(USER_AGENT, String::from(AGENT))
+            .add_header(USER_AGENT, http::agent())
             .add_header(ACCEPT, String::from("application/vnd.github+json"))
             .add_retry_config(RetryConfig::None)
             .set_connect_timeout(Some(CONNECT))
@@ -1456,7 +1456,7 @@ mod tests {
                     .headers
                     .get_all("user-agent")
                     .iter()
-                    .any(|agent| agent == concat!("belmont/", env!("CARGO_PKG_VERSION")))
+                    .any(|value| value == crate::http::agent().as_str())
             })
             .and(header("accept", "application/vnd.github+json"))
             .and(header("x-github-api-version", "2022-11-28"))

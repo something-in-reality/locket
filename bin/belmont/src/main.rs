@@ -149,7 +149,7 @@ Every key of a cluster derives from the seed.\nRefuses to replace a seed already
 #[derive(Debug, Parser)]
 #[command(
     name = "belmont",
-    version,
+    version = identity::VERSION,
     styles = STYLES,
     arg_required_else_help = true,
     disable_help_subcommand = true,

@@ -26,8 +26,10 @@ pub(crate) const REQUEST: Duration = Duration::from_secs(60);
 /// How long one request has to connect.
 pub(crate) const CONNECT: Duration = Duration::from_secs(15);
 
-/// The `User-Agent` every request names, which GitHub and Resend require.
-pub(crate) const AGENT: &str = concat!("belmont/", env!("CARGO_PKG_VERSION"));
+/// Returns the `User-Agent` every request names, which GitHub and Resend require.
+pub(crate) fn agent() -> String {
+    format!("belmont/{}", identity::VERSION)
+}
 
 /// Returns the client every provider's calls go through: rustls on ring with the Mozilla roots,
 /// each request bounded and naming belmont as its agent.
@@ -42,7 +44,7 @@ pub(crate) fn client() -> reqwest::Client {
     .with_no_client_auth();
     reqwest::Client::builder()
         .tls_backend_preconfigured(tls)
-        .user_agent(AGENT)
+        .user_agent(agent())
         .connect_timeout(CONNECT)
         .timeout(REQUEST)
         .build()

@@ -442,4 +442,4 @@ The owner's tests of the design, each with what holds it.
   for every persisted format and decision, and one cluster test. A test the sandbox cannot run is
   `#[ignore]`d with its reason and runs with `cargo nextest run --run-ignored only` on Linux.
 - **Prose.** Comments state what code does, concisely and affirmatively, with no history.
-- **Versions.** Conventional commits; one workspace semver.
+- **Versions.** Conventional commits; one release semver, `version` in `nix/workspace.nix`, which the build passes as `BELMONT_VERSION` and `identity::VERSION` reads. Cargo's crate versions are `0.0.0`.

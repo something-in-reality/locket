@@ -18,6 +18,10 @@
       craneLib = (inputs.crane.mkLib pkgs).overrideToolchain toolchain;
       inherit (pkgs.stdenv) hostPlatform;
 
+      # The release version. Cargo's is `0.0.0`, so a release leaves the lock and the manifests, and
+      # with them the dependency build, as they were.
+      version = "0.65.0";
+
       # The workspace's Cargo sources, the fixtures its tests read, and the compiler messages its
       # compile-fail tests expect.
       src = lib.fileset.toSource {
@@ -55,8 +59,8 @@
         craneLib.buildPackage (
           args
           // {
-            inherit pname passthru;
-            env = args.env // env;
+            inherit pname version passthru;
+            env = args.env // env // { BELMONT_VERSION = version; };
             cargoExtraArgs = "-p ${pname}";
             doCheck = false;
             nativeBuildInputs = [ pkgs.installShellFiles ];

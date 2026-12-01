@@ -52,3 +52,10 @@ pub use level::{Cluster, Host, Level, Parent, Root};
 pub use name::{Name, UserName};
 pub use sealed::Sealed;
 pub use seed::Seed;
+
+/// The release version of this belmont, a semantic version: the flake's `BELMONT_VERSION` at build
+/// time, `0.0.0` in a build outside it.
+pub const VERSION: &str = match option_env!("BELMONT_VERSION") {
+    Some(version) => version,
+    None => "0.0.0",
+};

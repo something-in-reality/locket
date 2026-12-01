@@ -24,18 +24,17 @@ pub struct Status {
 
 impl Status {
     /// Returns the status of `system` with `result`, as this belmont reports it: its version is
-    /// the workspace's, which every crate of a build shares.
+    /// [`identity::VERSION`].
     ///
     /// # Panics
     ///
-    /// Never: cargo refuses a package version that is not a semantic version.
+    /// Never: the flake passes a semantic version.
     #[must_use]
     pub fn new(system: System, result: Result<(), String>) -> Self {
         Status {
             system,
             result,
-            belmont: Version::parse(env!("CARGO_PKG_VERSION"))
-                .expect("cargo's package version is a semver"),
+            belmont: Version::parse(identity::VERSION).expect("the release version is a semver"),
         }
     }
 }

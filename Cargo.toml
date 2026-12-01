@@ -8,7 +8,7 @@ members = [
 [workspace.package]
 edition = "2024"
 rust-version = "1.100"
-version = "0.65.0"
+version = "0.0.0"
 license = "MIT OR Apache-2.0"
 description = "Run your NixOS machines, your Mac and your service accounts from one declared directory"
 repository = "https://github.com/something-in-reality/belmont"
