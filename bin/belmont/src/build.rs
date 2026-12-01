@@ -8,7 +8,7 @@ use std::fs::{File, OpenOptions};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result, bail};
-use declaration::Class;
+use declaration::{Class, Machine};
 use futures_util::future::LocalBoxFuture;
 use identity::{Credential, Name, Root, Seed};
 use nix::{Daemon, Derivation, StorePath};
@@ -77,17 +77,17 @@ pub(crate) async fn run(settings: &Settings, host: &Name) -> Result<()> {
     let root = settings.root()?;
     let (infrastructure, declaration) = settings.declaration(&root)?;
     let declared = declaration.host(host)?;
-    let path = match (declared.class(), declared.guest()) {
+    let path = match (declared.class(), declared.machine()) {
         (Class::Darwin, _) => {
             bail!("cannot build an image of Mac `{host}`; run `belmont apply` on it")
         }
-        (Class::Nixos, Some(_)) => build::disk(host),
-        (Class::Nixos, None) => PathBuf::from(format!("{host}.raw")),
+        (Class::Nixos, Machine::Guest(_)) => build::disk(host),
+        (Class::Nixos, _) => PathBuf::from(format!("{host}.raw")),
     };
     if path.exists() {
         bail!("`{}` already exists; move it away", path.display());
     }
-    if let Some(guest) = declared.guest()
+    if let Machine::Guest(guest) = declared.machine()
         && path.parent().is_some_and(|directory| !directory.is_dir())
     {
         bail!(

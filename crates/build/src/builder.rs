@@ -3,7 +3,7 @@
 
 use std::collections::BTreeSet;
 
-use declaration::{Class, Declaration, Host};
+use declaration::{Class, Declaration, Host, Machine};
 use nix::Platform;
 use protocol::Role;
 
@@ -49,7 +49,7 @@ pub(crate) fn emulated_systems(declaration: &Declaration, builder: &Host) -> BTr
 #[must_use]
 pub fn boots_own_image(declaration: &Declaration, host: &Host) -> bool {
     let mut held = declaration.topology().roles().held(host.name());
-    host.cloud().is_some()
+    matches!(host.machine(), Machine::Cloud(_))
         || held.any(|role| matches!(role, Role::Log | Role::Object))
         || builder(declaration, host).is_none_or(|builder| builder.name() == host.name())
 }
@@ -181,9 +181,9 @@ mod tests {
         let object = (OBJECT, r#"object  = ["dev-3", "local-server", "dev-5"]"#);
         let builder = (BUILDER, r#"builder = ["dev-5", "dev-3", "local-server"]"#);
         let cloud = (
-            "[hosts.dev-5]\n",
-            "[hosts.dev-5]\nproject = \"acme-infra\"\nzone = \"us-central1-a\"\n\
-             machine-type = \"c4a-standard-4\"\ndisk = \"64GiB\"\n",
+            "[hosts.dev-5]\nsystem        = \"aarch64-linux\"\n",
+            "[hosts.dev-5]\nsystem        = { project = \"acme-infra\", zone = \"us-central1-a\", \
+             machine-type = \"c4a-standard-4\", disk = \"64GiB\" }\n",
         );
         for (from, to) in [log, object, builder, cloud] {
             assert!(own_image("dev-5", from, to), "{to}");

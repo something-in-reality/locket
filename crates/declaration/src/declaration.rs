@@ -12,7 +12,7 @@ use zeroize::Zeroizing;
 
 use crate::error::{Error, Result};
 use crate::file::{self, Rekey};
-use crate::host::{Class, Declared, Host};
+use crate::host::{Class, Declared, Host, Machine};
 use crate::manifest::Manifest;
 use crate::membership::{Membership, Pinned};
 use crate::secret::Secret;
@@ -156,17 +156,17 @@ impl Declaration {
 
     /// Returns the guests of `hypervisor`: the hosts that run on it, in the order of their names.
     pub fn guests<'a>(&'a self, hypervisor: &'a Host) -> impl Iterator<Item = &'a Host> {
-        let runs_on = |host: &&Host| {
-            host.guest()
-                .is_some_and(|guest| guest.hypervisor() == hypervisor.name())
-        };
+        let runs_on = |host: &&Host| matches!(host.machine(), Machine::Guest(guest) if guest.hypervisor() == hypervisor.name());
         self.hosts.values().filter(runs_on)
     }
 
     /// Returns the host `guest` runs on, when it is a guest.
     #[must_use]
     pub fn hypervisor(&self, guest: &Host) -> Option<&Host> {
-        self.hosts.get(guest.guest()?.hypervisor())
+        let Machine::Guest(guest) = guest.machine() else {
+            return None;
+        };
+        self.hosts.get(guest.hypervisor())
     }
 
     /// Returns the host `name`.
@@ -251,8 +251,7 @@ impl Manifest {
                 users: declared.users.clone(),
                 files,
                 state_version: declared.state_version.clone(),
-                guest: declared.machine.guest().cloned(),
-                cloud: declared.machine.cloud().cloned(),
+                machine: declared.machine.clone(),
                 ports: declared.ports.clone(),
             };
             Ok((name.clone(), host))

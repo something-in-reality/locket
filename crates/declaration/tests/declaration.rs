@@ -7,7 +7,7 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 
-use declaration::{Class, Declaration, Error, Membership, Secret, StateVersion};
+use declaration::{Class, Declaration, Error, Machine, Membership, Secret, StateVersion};
 use identity::{Name, Root, Seed, UserName};
 use nix::FileSystemObject;
 use protocol::Role;
@@ -267,8 +267,8 @@ fn cases() -> Vec<Case> {
         edited(
             "a guest on a NixOS host",
             MANIFEST,
-            "hypervisor    = \"laptop\"",
-            "hypervisor    = \"local-server\"",
+            "hypervisor = \"laptop\"",
+            "hypervisor = \"local-server\"",
             declared,
             "invalid hypervisor `local-server` of host `dev-3`: not a declared Mac",
         ),
@@ -391,7 +391,9 @@ fn hosts_resolve_their_roles_users_and_files() {
     assert_eq!(held(server), [Role::Object, Role::Builder]);
     assert_eq!(held(dev), [Role::Log, Role::Object, Role::Builder]);
     assert!(held(plain).is_empty());
-    let guest = dev.guest().expect("a guest");
+    let Machine::Guest(guest) = dev.machine() else {
+        panic!("a guest");
+    };
     assert_eq!(
         (guest.hypervisor(), guest.memory(), guest.disk()),
         (&name("laptop"), 12 << 30, 64 << 30)
@@ -926,19 +928,19 @@ async fn unread_beside(dir: &Path, cluster: Option<&Declaration>) -> Vec<String>
 async fn cloud_hosts_declare_their_projects_resources() {
     let dir = fixture_copy();
     rewrite(dir.path(), MANIFEST, |text| {
-        text + "\n[hosts.forge]\nsystem = \"aarch64-linux\"\nproject = \"acme-infra\"\n\
-                zone = \"us-central1-a\"\nmachine-type = \"c4a-standard-4\"\ndisk = \"100GiB\"\n\
-                ports = [\"443/tcp\"]\n"
+        text + "\n[hosts.forge]\nsystem = { project = \"acme-infra\", zone = \"us-central1-a\", \
+                machine-type = \"c4a-standard-4\", disk = \"100GiB\" }\nports = [\"443/tcp\"]\n"
     });
     let project = dir.path().join("services/google-cloud/acme-infra");
     fs::create_dir_all(&project).expect("the project");
     fs::write(project.join("default.toml"), "").expect("its settings");
     let declaration = open(dir.path()).expect("the declaration");
     let forge = declaration.host(&name("forge")).expect("the cloud host");
-    assert!(forge.cloud().is_some());
+    assert!(matches!(forge.machine(), Machine::Cloud(_)));
+    assert_eq!(forge.platform().to_string(), "aarch64-linux");
     assert_eq!(forge.ports()[0].to_string(), "443/tcp");
     let dev_5 = declaration.host(&name("dev-5")).expect("a host");
-    assert!(dev_5.cloud().is_none() && dev_5.ports().is_empty());
+    assert!(matches!(dev_5.machine(), Machine::Own(_)) && dev_5.ports().is_empty());
 
     assert_eq!(
         unread_beside(dir.path(), Some(&declaration)).await,

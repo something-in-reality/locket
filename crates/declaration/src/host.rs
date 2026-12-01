@@ -1,12 +1,13 @@
-//! A host: what the cluster's file declares of it (its platform, the modules it lists, its
-//! users, the machine that runs it), its [`Class`], and [`Host`], what it resolves to.
+//! A host: what the cluster's file declares of it (the [`Machine`] that runs it, the modules it
+//! lists, its users), its [`Class`], and [`Host`], what it resolves to.
 
 use bytesize::ByteSize;
 use identity::{Name, UserName};
 use nix::Platform;
 use protocol::process::File;
 use provision::google_cloud::{Port, Zone};
-use serde::{Deserialize, Serialize};
+use serde::de::Error as _;
+use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::error::Error;
 use crate::tree::{Import, ModuleName};
@@ -65,203 +66,61 @@ impl Class {
     }
 }
 
-/// A host as `[hosts.<name>]` declares it.
+/// A host as `[hosts.<name>]` declares it: `system`, the [`Machine`] that runs it, and the optional
+/// `state-version`, `modules`, `users` and `ports`.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-#[serde(try_from = "Fields")]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
 pub(crate) struct Declared {
-    /// The modules of `modules/` it lists, those every host takes first.
-    pub(crate) modules: Vec<ModuleName>,
-    /// The users it carries, those every host carries first.
-    pub(crate) users: Vec<UserName>,
+    /// The machine that runs it.
+    #[serde(rename = "system")]
+    pub(crate) machine: Machine,
     /// The release of its module system it was first installed with, when stated.
     pub(crate) state_version: Option<StateVersion>,
-    /// The machine that runs it.
-    pub(crate) machine: Machine,
+    /// The modules of `modules/` it lists, those every host takes first.
+    #[serde(default)]
+    pub(crate) modules: Vec<ModuleName>,
+    /// The users it carries, those every host carries first.
+    #[serde(default)]
+    pub(crate) users: Vec<UserName>,
     /// What it serves to the internet.
+    #[serde(default)]
     pub(crate) ports: Vec<Port>,
 }
 
-/// The machine that runs a host.
+/// The machine that runs a host, as its `system` states it: a platform, as `"aarch64-darwin"`; a
+/// guest's table, which has `hypervisor`; or a cloud host's table, which has `project`.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum Machine {
-    /// A machine of its own, of the platform it states.
-    Own { system: Platform },
-    /// A virtual machine on another host the cluster declares, which runs that host's
-    /// architecture on Linux.
+pub enum Machine {
+    /// A machine of its own, of the platform stated.
+    Own(Platform),
+    /// A virtual machine on a Mac the cluster declares, which runs the Mac's architecture on
+    /// Linux.
     Guest(Guest),
-    /// A Compute Engine instance of the platform it states, a Linux one.
-    Cloud { system: Platform, cloud: Cloud },
+    /// A Compute Engine instance, which runs its machine type's architecture on Linux.
+    Cloud(Cloud),
 }
 
-impl Machine {
-    /// Returns the guest, when the machine is one.
-    pub(crate) fn guest(&self) -> Option<&Guest> {
-        match self {
-            Machine::Own { .. } | Machine::Cloud { .. } => None,
-            Machine::Guest(guest) => Some(guest),
-        }
-    }
-
-    /// Returns the instance, when the machine is one.
-    pub(crate) fn cloud(&self) -> Option<&Cloud> {
-        match self {
-            Machine::Own { .. } | Machine::Guest(_) => None,
-            Machine::Cloud { cloud, .. } => Some(cloud),
-        }
-    }
-}
-
-/// A host's table as written, before its guest's or its instance's keys are read together.
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields, rename_all = "kebab-case")]
-struct Fields {
-    system: Option<Platform>,
-    state_version: Option<StateVersion>,
-    #[serde(default)]
-    modules: Vec<ModuleName>,
-    #[serde(default)]
-    users: Vec<UserName>,
-    hypervisor: Option<Name>,
-    memory: Option<ByteSize>,
-    disk: Option<ByteSize>,
-    shares: Option<Vec<Share>>,
-    project: Option<String>,
-    zone: Option<Zone>,
-    #[serde(rename = "machine-type")]
-    machine_type: Option<MachineType>,
-    ports: Option<Vec<Port>>,
-}
-
-/// Returns each key of `keys` stated, in backticks, joined by `and`.
-fn stated(keys: &[(&str, bool)]) -> String {
-    let stated: Vec<String> = keys
-        .iter()
-        .filter(|(_, stated)| *stated)
-        .map(|(key, _)| format!("`{key}`"))
-        .collect();
-    stated.join(" and ")
-}
-
-impl Fields {
-    /// Reads `project`, `zone`, `machine-type` and `disk` as one instance, which states all four,
-    /// and a Linux `system`, whose disk is whole GiB; a cloud host states no guest's keys.
-    fn cloud(self) -> Result<Machine, Error> {
-        let guest = [
-            ("hypervisor", self.hypervisor.is_some()),
-            ("memory", self.memory.is_some()),
-            ("shares", self.shares.is_some()),
-        ];
-        if guest.iter().any(|(_, stated)| *stated) {
-            return Err(Error::declared(format!(
-                "{} not permitted on a cloud host",
-                stated(&guest)
-            )));
-        }
-        let (Some(project), Some(zone), Some(machine_type), Some(disk)) =
-            (&self.project, &self.zone, &self.machine_type, self.disk)
-        else {
-            return Err(Error::declared(format!(
-                "incomplete cloud host: only {} stated",
-                stated(&[
-                    ("project", self.project.is_some()),
-                    ("zone", self.zone.is_some()),
-                    ("machine-type", self.machine_type.is_some()),
-                    ("disk", self.disk.is_some()),
-                ])
-            )));
-        };
-        let system = self
-            .system
-            .ok_or_else(|| Error::declared("missing `system`"))?;
-        if system.is_darwin() {
-            return Err(Error::declared(format!(
-                "invalid `system` of a cloud host: `{system}` is not Linux"
-            )));
-        }
-        if disk.as_u64() % GIB != 0 {
-            return Err(Error::value(
-                "a disk of a cloud host: a whole number of GiB",
-                disk.to_string(),
-            ));
-        }
-        Ok(Machine::Cloud {
-            system,
-            cloud: Cloud {
-                project: project.clone(),
-                zone: zone.clone(),
-                machine_type: machine_type.clone(),
-                disk,
-            },
-        })
-    }
-}
-
-impl TryFrom<Fields> for Declared {
-    type Error = Error;
-
-    /// Reads `hypervisor`, `memory` and `disk` as one guest, which states all three or none, with
-    /// its `shares`; or `project`, `zone`, `machine-type` and `disk` as one instance. A guest
-    /// states no `system`, and every other host states one. A Mac serves no `ports`.
-    fn try_from(fields: Fields) -> Result<Self, Error> {
-        let ports = fields.ports.clone().unwrap_or_default();
-        let cloud =
-            fields.project.is_some() || fields.zone.is_some() || fields.machine_type.is_some();
-        let (modules, users) = (fields.modules.clone(), fields.users.clone());
-        let state_version = fields.state_version.clone();
-        let machine = if cloud {
-            fields.cloud()?
-        } else {
-            fields.machine()?
-        };
-        if !ports.is_empty() && matches!(machine, Machine::Own { system } if system.is_darwin()) {
-            return Err(Error::declared("`ports` not permitted on a Mac"));
-        }
-        Ok(Declared {
-            modules,
-            users,
-            state_version,
-            machine,
-            ports,
-        })
-    }
-}
-
-impl Fields {
-    /// Reads `hypervisor`, `memory` and `disk` as one guest, which states all three or none, with
-    /// its `shares`; a guest states no `system`, and every other host states one.
-    fn machine(self) -> Result<Machine, Error> {
-        let guest = match (self.hypervisor, self.memory, self.disk) {
-            (Some(hypervisor), Some(memory), Some(disk)) => Some(Guest {
-                hypervisor,
-                memory,
-                disk,
-                shares: self.shares.unwrap_or_default(),
-            }),
-            (None, None, None) if self.shares.is_some() => {
-                return Err(Error::declared(
-                    "`shares` not permitted without `hypervisor`",
+impl<'de> Deserialize<'de> for Machine {
+    /// Reads a string as a platform, a table with `hypervisor` as a [`Guest`], and a table with
+    /// `project` as a [`Cloud`].
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = toml::Value::deserialize(deserializer)?;
+        let machine = match &value {
+            toml::Value::String(_) => Platform::deserialize(value).map(Machine::Own),
+            toml::Value::Table(table) if table.contains_key("hypervisor") => {
+                Guest::deserialize(value).map(Machine::Guest)
+            }
+            toml::Value::Table(table) if table.contains_key("project") => {
+                Cloud::deserialize(value).map(Machine::Cloud)
+            }
+            _ => {
+                return Err(D::Error::custom(
+                    "expected a platform such as `aarch64-linux`, a guest's table with \
+                     `hypervisor`, or a cloud host's table with `project`",
                 ));
             }
-            (None, None, None) => None,
-            (hypervisor, memory, disk) => {
-                return Err(Error::declared(format!(
-                    "incomplete guest: only {} stated",
-                    stated(&[
-                        ("hypervisor", hypervisor.is_some()),
-                        ("memory", memory.is_some()),
-                        ("disk", disk.is_some()),
-                    ])
-                )));
-            }
         };
-        match (guest, self.system) {
-            (Some(_), Some(system)) => Err(Error::declared(format!(
-                "`system` not permitted on a guest: `{system}`"
-            ))),
-            (Some(guest), None) => Ok(Machine::Guest(guest)),
-            (None, Some(system)) => Ok(Machine::Own { system }),
-            (None, None) => Err(Error::declared("missing `system`")),
-        }
+        machine.map_err(D::Error::custom)
     }
 }
 
@@ -289,17 +148,45 @@ impl TryFrom<String> for MachineType {
     }
 }
 
+impl MachineType {
+    /// Returns the platform the machine type runs: `aarch64-linux` when its series, the text
+    /// before the first `-`, ends in `a` (as `c4a`, `n4a`, `t2a`), and `x86_64-linux` otherwise.
+    pub(crate) fn platform(&self) -> Platform {
+        let series = self.0.split('-').next().unwrap_or_default();
+        if series.ends_with('a') {
+            Platform::Aarch64Linux
+        } else {
+            Platform::X86_64Linux
+        }
+    }
+}
+
 /// A GiB, the unit Compute Engine sizes a disk in.
 const GIB: u64 = 1 << 30;
 
-/// A cloud host's instance: the Google Cloud project and zone it is in, its machine type, and
-/// the size of its boot disk.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// Reads a size that is a whole number of GiB, as that number.
+fn whole_gib<'de, D: Deserializer<'de>>(deserializer: D) -> Result<u64, D::Error> {
+    let size = ByteSize::deserialize(deserializer)?;
+    if size.as_u64() % GIB == 0 {
+        Ok(size.as_u64() / GIB)
+    } else {
+        Err(D::Error::custom(Error::value(
+            "a disk of a cloud host: a whole number of GiB",
+            size.to_string(),
+        )))
+    }
+}
+
+/// A cloud host's instance, as its `system` table states it: the Google Cloud `project` and
+/// `zone` it is in, its `machine-type`, and the size of its boot `disk`, a whole number of GiB.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
 pub struct Cloud {
     pub(crate) project: String,
     pub(crate) zone: Zone,
     pub(crate) machine_type: MachineType,
-    pub(crate) disk: ByteSize,
+    #[serde(deserialize_with = "whole_gib")]
+    pub(crate) disk: u64,
 }
 
 impl Cloud {
@@ -324,7 +211,7 @@ impl Cloud {
     /// Returns the size of the boot disk, in GiB.
     #[must_use]
     pub(crate) fn disk(&self) -> u64 {
-        self.disk.as_u64() / GIB
+        self.disk
     }
 }
 
@@ -360,14 +247,17 @@ impl TryFrom<String> for Share {
     }
 }
 
-/// A guest: a NixOS host that runs as a virtual machine on another host the cluster declares, its
-/// hypervisor, with the memory and the disk it is given, every core of the hypervisor, and the
-/// folders, each a path relative to home, it shares with the hypervisor.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// A guest, as its `system` table states it: a NixOS host that runs as a virtual machine on a Mac
+/// the cluster declares, its `hypervisor`, with the `memory` and the `disk` it is given and every
+/// core of the Mac, and the folders it shares with the Mac, its optional `shares`, each a path
+/// relative to home.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
 pub struct Guest {
     pub(crate) hypervisor: Name,
     pub(crate) memory: ByteSize,
     pub(crate) disk: ByteSize,
+    #[serde(default)]
     pub(crate) shares: Vec<Share>,
 }
 
@@ -408,9 +298,8 @@ impl Declared {
     }
 }
 
-/// A host the declaration composes, of either class, resolved: its name, what it builds for,
-/// what its imports compose, its users, and the hypervisor it runs on as a
-/// guest. The topology names each host by its id and holds the roles a NixOS host holds. A darwin
+/// A host the declaration composes, of either class, resolved: its name, the [`Machine`] that runs
+/// it, the platform it builds for, what its imports compose, and its users. The topology names each host by its id and holds the roles a NixOS host holds. A darwin
 /// host is a Mac, whose system belmont composes and the Mac builds and activates itself; it holds
 /// no role.
 ///
@@ -423,8 +312,7 @@ pub struct Host {
     pub(crate) users: Vec<UserName>,
     pub(crate) files: Vec<File>,
     pub(crate) state_version: Option<StateVersion>,
-    pub(crate) guest: Option<Guest>,
-    pub(crate) cloud: Option<Cloud>,
+    pub(crate) machine: Machine,
     pub(crate) ports: Vec<Port>,
 }
 
@@ -435,8 +323,8 @@ impl Host {
         &self.name
     }
 
-    /// Returns the platform the host builds for: its `system`, or for a guest its hypervisor's
-    /// architecture on Linux.
+    /// Returns the platform the host builds for: the platform its `system` states, for a guest
+    /// its hypervisor's architecture on Linux, and for a cloud host its machine type's.
     #[must_use]
     pub fn platform(&self) -> Platform {
         self.platform
@@ -474,16 +362,10 @@ impl Host {
         &self.files
     }
 
-    /// Returns the hypervisor the host runs on, with its memory and disk, when it is a guest.
+    /// Returns the machine that runs the host, which its `system` states.
     #[must_use]
-    pub fn guest(&self) -> Option<&Guest> {
-        self.guest.as_ref()
-    }
-
-    /// Returns the instance the host runs as, when it is a cloud host.
-    #[must_use]
-    pub fn cloud(&self) -> Option<&Cloud> {
-        self.cloud.as_ref()
+    pub fn machine(&self) -> &Machine {
+        &self.machine
     }
 
     /// Returns what the host serves to the internet, which its firewall admits.

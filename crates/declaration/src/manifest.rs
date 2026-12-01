@@ -44,8 +44,8 @@ pub fn lock(declaration: &Path, name: &Name) -> PathBuf {
 ///
 /// It names the nixpkgs the hosts build from, the nix-darwin its darwin hosts compose with, where
 /// belmont is fetched from, the relay its endpoints use when it runs one, each role with the hosts
-/// that hold it, the modules and users every host takes, and each host with its platform, the
-/// modules of `modules/` it lists, and its users. [`Manifest::lock`] resolves it into a
+/// that hold it, the modules and users every host takes, and each host with the machine that runs
+/// it, the modules of `modules/` it lists, and its users. [`Manifest::lock`] resolves it into a
 /// [`Declaration`](crate::Declaration).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Manifest {
@@ -57,7 +57,9 @@ pub(crate) struct Manifest {
     pub(crate) directory: FileSystemObject,
 }
 
-/// `clusters/<name>.toml` as written.
+/// `clusters/<name>.toml` as written: `[cluster]`, `[roles]`, `[defaults]`, and a table
+/// `[hosts.<name>]` for each host, whose `system` is its platform, or the table of the hypervisor
+/// or the Google Cloud project it runs in.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Document {
@@ -96,8 +98,8 @@ pub(crate) struct Cluster {
 }
 
 impl Document {
-    /// Returns the platform the host `name` builds for: its `system`, or for a guest its
-    /// hypervisor's architecture on Linux.
+    /// Returns the platform the host `name` builds for: the platform its `system` states, for a
+    /// guest its hypervisor's architecture on Linux, and for a cloud host its machine type's.
     ///
     /// # Panics
     ///
@@ -105,9 +107,17 @@ impl Document {
     /// every role and every hypervisor.
     pub(crate) fn platform(&self, name: &Name) -> Platform {
         match &self.hosts[name].machine {
-            Machine::Own { system, .. } | Machine::Cloud { system, .. } => *system,
+            Machine::Own(platform) => *platform,
             Machine::Guest(guest) => self.platform(&guest.hypervisor).linux(),
+            Machine::Cloud(cloud) => cloud.machine_type.platform(),
         }
+    }
+
+    /// Returns whether the host `name` is a Mac: a machine of its own on Darwin.
+    fn mac(&self, name: &Name) -> bool {
+        self.hosts.get(name).is_some_and(
+            |declared| matches!(declared.machine, Machine::Own(platform) if platform.is_darwin()),
+        )
     }
 
     /// Holds the relations the types cannot state alone.
@@ -122,16 +132,17 @@ impl Document {
             )));
         }
         for (host, declared) in &self.hosts {
-            let Some(guest) = declared.machine.guest() else {
-                continue;
-            };
-            let hypervisor = &guest.hypervisor;
-            let darwin = self.hosts.get(hypervisor).is_some_and(|declared| {
-                matches!(declared.machine, Machine::Own { system, .. } if system.is_darwin())
-            });
-            if !darwin {
+            if let Machine::Guest(guest) = &declared.machine
+                && !self.mac(&guest.hypervisor)
+            {
                 return Err(Error::declared(format!(
-                    "invalid hypervisor `{hypervisor}` of host `{host}`: not a declared Mac"
+                    "invalid hypervisor `{}` of host `{host}`: not a declared Mac",
+                    guest.hypervisor
+                )));
+            }
+            if !declared.ports.is_empty() && self.mac(host) {
+                return Err(Error::declared(format!(
+                    "`ports` not permitted on Mac `{host}`"
                 )));
             }
         }
@@ -382,65 +393,92 @@ mod tests {
         );
     }
 
-    // A guest states its hypervisor, memory and disk together, and its shares, and no system: it
-    // runs its darwin hypervisor's architecture on Linux.
+    // A guest's `system` is a table of its hypervisor, memory, disk and shares: it runs its darwin
+    // hypervisor's architecture on Linux.
     #[test]
     fn guest_takes_its_hypervisors_architecture_on_linux() {
-        let guest = |keys: &str| with_darwin("log = \"a\"") + &format!("[hosts.dev]\n{keys}\n");
+        let guest = |system: &str| {
+            with_darwin("log = \"a\"") + &format!("[hosts.dev]\nsystem = {{ {system} }}\n")
+        };
         let document = parse(&guest(
-            "hypervisor = \"laptop\"\nmemory = \"12GiB\"\ndisk = \"64GiB\"\n\
+            "hypervisor = \"laptop\", memory = \"12GiB\", disk = \"64GiB\", \
              shares = [\"code\", \"notes/work\"]",
         ))
         .expect("a guest of the darwin host");
         assert_eq!(document.platform(&name("dev")), Platform::Aarch64Linux);
-        let declared = &document.hosts[&name("dev")];
-        let declared = declared.machine.guest().expect("a guest");
+        let Machine::Guest(declared) = &document.hosts[&name("dev")].machine else {
+            panic!("a guest");
+        };
         assert_eq!(declared.hypervisor, name("laptop"));
         assert_eq!(declared.memory.as_u64(), 12 << 30);
         assert_eq!(declared.disk.as_u64(), 64 << 30);
         let shares: Vec<_> = declared.shares.iter().map(|share| share.as_str()).collect();
         assert_eq!(shares, ["code", "notes/work"]);
-        for (keys, named) in [
+        let unshared = parse(&guest(
+            "hypervisor = \"laptop\", memory = \"1GiB\", disk = \"1GiB\"",
+        ))
+        .expect("a guest sharing nothing");
+        assert!(
+            matches!(&unshared.hosts[&name("dev")].machine, Machine::Guest(guest) if guest.shares.is_empty())
+        );
+        for (system, named) in [
             (
-                "hypervisor = \"laptop\"\nmemory = \"12GiB\"",
-                "incomplete guest: only `hypervisor` and `memory` stated",
+                "hypervisor = \"laptop\", disk = \"64GiB\"",
+                "missing field `memory`",
             ),
             (
-                "system = \"aarch64-linux\"\ndisk = \"64GiB\"",
-                "incomplete guest: only `disk` stated",
+                "hypervisor = \"laptop\", memory = \"1GiB\", disk = \"1GiB\", zone = \"us-central1-a\"",
+                "unknown field `zone`",
             ),
             (
-                "system = \"aarch64-linux\"\nhypervisor = \"laptop\"\nmemory = \"1GiB\"\n\
-                 disk = \"1GiB\"",
-                "`system` not permitted on a guest",
-            ),
-            ("users = []", "missing `system`"),
-            (
-                "system = \"aarch64-linux\"\nshares = [\"code\"]",
-                "`shares` not permitted without `hypervisor`",
-            ),
-            (
-                "hypervisor = \"laptop\"\nmemory = \"1GiB\"\ndisk = \"1GiB\"\nshares = [\"../etc\"]",
+                "hypervisor = \"laptop\", memory = \"1GiB\", disk = \"1GiB\", shares = [\"../etc\"]",
                 "a relative path of plain components",
             ),
             (
-                "hypervisor = \"laptop\"\nmemory = \"1GiB\"\ndisk = \"1GiB\"\nshares = [\"/etc\"]",
+                "hypervisor = \"laptop\", memory = \"1GiB\", disk = \"1GiB\", shares = [\"/etc\"]",
                 "a relative path of plain components",
             ),
             (
-                "hypervisor = \"dev\"\nmemory = \"1GiB\"\ndisk = \"1GiB\"",
+                "hypervisor = \"dev\", memory = \"1GiB\", disk = \"1GiB\"",
                 "invalid hypervisor `dev` of host",
             ),
             (
-                "hypervisor = \"ghost\"\nmemory = \"1GiB\"\ndisk = \"1GiB\"",
+                "hypervisor = \"ghost\", memory = \"1GiB\", disk = \"1GiB\"",
                 "invalid hypervisor `ghost` of host",
             ),
             (
-                "hypervisor = \"a\"\nmemory = \"1GiB\"\ndisk = \"1GiB\"",
+                "hypervisor = \"a\", memory = \"1GiB\", disk = \"1GiB\"",
                 "invalid hypervisor `a` of host",
             ),
         ] {
-            let refusal = chain(&parse(&guest(keys)).expect_err(keys));
+            let refusal = chain(&parse(&guest(system)).expect_err(system));
+            assert!(refusal.contains(named), "{system}: {refusal}");
+        }
+    }
+
+    // A host's `system` is a platform, a guest's table or a cloud host's table, and the host's
+    // table holds none of their keys.
+    #[test]
+    fn system_is_a_platform_or_a_table_of_hypervisor_or_project() {
+        let host = |keys: &str| with_darwin("log = \"a\"") + &format!("[hosts.dev]\n{keys}\n");
+        for (keys, named) in [
+            ("users = []", "missing field `system`"),
+            (
+                "system = { memory = \"1GiB\", disk = \"1GiB\" }",
+                "expected a platform such as `aarch64-linux`, a guest's table with \
+                 `hypervisor`, or a cloud host's table with `project`",
+            ),
+            ("system = 64", "expected a platform such as `aarch64-linux`"),
+            (
+                "system = \"aarch64-linux\"\nmemory = \"1GiB\"",
+                "unknown field `memory`",
+            ),
+            (
+                "system = \"aarch64-linux\"\nhypervisor = \"laptop\"",
+                "unknown field `hypervisor`",
+            ),
+        ] {
+            let refusal = chain(&parse(&host(keys)).expect_err(keys));
             assert!(refusal.contains(named), "{keys}: {refusal}");
         }
     }
@@ -477,19 +515,22 @@ mod tests {
         );
     }
 
-    // A cloud host states its project, zone, machine type and disk together, and a Linux system;
-    // any NixOS host states the ports it serves, and a Mac none.
+    // A cloud host's `system` is a table of its project, zone, machine type and disk, and it
+    // builds for its machine type's architecture on Linux; any NixOS host states the ports it
+    // serves, and a Mac none.
     #[test]
-    fn cloud_host_states_its_instance_together() {
+    fn cloud_host_states_its_instance_as_its_system() {
         let host = |keys: &str| with_darwin("log = \"a\"") + &format!("[hosts.forge]\n{keys}\n");
-        let instance = "project = \"acme-infra\"\nzone = \"us-central1-a\"\n\
-                        machine-type = \"c4a-standard-4\"\ndisk = \"100GiB\"";
+        let instance = "system = { project = \"acme-infra\", zone = \"us-central1-a\", \
+                        machine-type = \"c4a-standard-4\", disk = \"100GiB\" }";
         let document = parse(&host(&format!(
-            "system = \"aarch64-linux\"\n{instance}\nports = [\"443/tcp\", \"60000-61000/udp\"]"
+            "{instance}\nports = [\"443/tcp\", \"60000-61000/udp\"]"
         )))
         .expect("a cloud host");
         let declared = &document.hosts[&name("forge")];
-        let cloud = declared.machine.cloud().expect("an instance");
+        let Machine::Cloud(cloud) = &declared.machine else {
+            panic!("an instance");
+        };
         assert_eq!(cloud.project(), "acme-infra");
         assert_eq!(cloud.zone().to_string(), "us-central1-a");
         assert_eq!(cloud.machine_type(), "c4a-standard-4");
@@ -497,41 +538,55 @@ mod tests {
         let ports: Vec<String> = declared.ports.iter().map(ToString::to_string).collect();
         assert_eq!(ports, ["443/tcp", "60000-61000/udp"]);
         assert_eq!(document.platform(&name("forge")), Platform::Aarch64Linux);
+        for (machine_type, platform) in [
+            ("n4a-standard-2", Platform::Aarch64Linux),
+            ("t2a-standard-1", Platform::Aarch64Linux),
+            ("e2-medium", Platform::X86_64Linux),
+            ("c4-standard-4", Platform::X86_64Linux),
+        ] {
+            let document = parse(&host(&instance.replace("c4a-standard-4", machine_type)))
+                .expect(machine_type);
+            assert_eq!(
+                document.platform(&name("forge")),
+                platform,
+                "{machine_type}"
+            );
+        }
         let guest = parse(&host(
-            "hypervisor = \"laptop\"\nmemory = \"1GiB\"\ndisk = \"8GiB\"\nports = [\"80/tcp\"]",
+            "system = { hypervisor = \"laptop\", memory = \"1GiB\", disk = \"8GiB\" }\n\
+             ports = [\"80/tcp\"]",
         ))
         .expect("a guest serving a port");
-        assert!(guest.hosts[&name("forge")].machine.cloud().is_none());
-        let linux = format!("system = \"aarch64-linux\"\n{instance}");
+        assert!(matches!(
+            guest.hosts[&name("forge")].machine,
+            Machine::Guest(_)
+        ));
         for (keys, named) in [
             (
-                String::from(
-                    "system = \"aarch64-linux\"\nproject = \"acme-infra\"\nzone = \"us-central1-a\"",
-                ),
-                "incomplete cloud host: only `project` and `zone` stated",
+                String::from("system = { project = \"acme-infra\", zone = \"us-central1-a\" }"),
+                "missing field `machine-type`",
             ),
             (
-                format!("{instance}\nhypervisor = \"laptop\"\nmemory = \"1GiB\""),
-                "`hypervisor` and `memory` not permitted on a cloud host",
+                instance.replace(" }", ", memory = \"1GiB\" }"),
+                "unknown field `memory`",
             ),
-            (instance.to_owned(), "missing `system`"),
             (
-                linux.replace("aarch64-linux", "aarch64-darwin"),
-                "invalid `system` of a cloud host: `aarch64-darwin` is not Linux",
+                instance.replace("project", "hypervisor = \"laptop\", project"),
+                "unknown field `machine-type`, expected one of `hypervisor`",
             ),
-            (linux.replace("100GiB", "100GB"), "a whole number of GiB"),
+            (instance.replace("100GiB", "100GB"), "a whole number of GiB"),
             (
-                linux.replace("us-central1-a", "us-central1"),
+                instance.replace("us-central1-a", "us-central1"),
                 "invalid zone `us-central1`",
             ),
-            (linux.replace("c4a-standard-4", "C4A"), "a machine type"),
+            (instance.replace("c4a-standard-4", "C4A"), "a machine type"),
             (
                 String::from("system = \"x86_64-linux\"\nports = [\"443\"]"),
                 "invalid port `443`",
             ),
             (
                 String::from("system = \"aarch64-darwin\"\nports = [\"443/tcp\"]"),
-                "`ports` not permitted on a Mac",
+                "`ports` not permitted on Mac `forge`",
             ),
         ] {
             let refusal = chain(&parse(&host(&keys)).expect_err(&keys));

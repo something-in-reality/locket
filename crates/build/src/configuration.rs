@@ -6,7 +6,7 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-use declaration::{Declaration, Host, Membership, Port, StateVersion};
+use declaration::{Declaration, Host, Machine, Membership, Port, StateVersion};
 use identity::{Name, UserName};
 use nix::Platform;
 use protocol::process::{Content, File, Process};
@@ -167,21 +167,24 @@ impl Configuration {
         let class = match host.class() {
             declaration::Class::Nixos => Class::Nixos {
                 emulated_systems: builder::emulated_systems(declaration, host),
-                google_cloud: host.cloud().is_some(),
+                google_cloud: matches!(host.machine(), Machine::Cloud(_)),
                 ports: host.ports().iter().map(Ports::from).collect(),
-                hypervisor: declaration.hypervisor(host).zip(host.guest()).map(
-                    |(hypervisor, guest)| Hypervisor {
+                hypervisor: match (host.machine(), declaration.hypervisor(host)) {
+                    (Machine::Guest(guest), Some(hypervisor)) => Some(Hypervisor {
                         users: shared(host, hypervisor),
                         shares: shares(guest),
-                    },
-                ),
+                    }),
+                    _ => None,
+                },
                 process,
             },
             declaration::Class::Darwin => Class::Darwin {
                 guests: declaration
                     .guests(host)
                     .filter_map(|guest| {
-                        let declared = guest.guest()?;
+                        let Machine::Guest(declared) = guest.machine() else {
+                            return None;
+                        };
                         Some(Guest {
                             name: guest.name().clone(),
                             memory: declared.memory(),
@@ -369,10 +372,15 @@ mod tests {
         copy(&fixture(), declaration.path());
         let file = declaration.path().join("clusters/dev.toml");
         let manifest = fs::read_to_string(&file).expect("the cluster's file");
-        let cloud = "[hosts.dev-5]\nproject = \"acme-infra\"\nzone = \"us-central1-a\"\n\
-                     machine-type = \"c4a-standard-4\"\ndisk = \"64GiB\"\n\
+        let plain = "[hosts.dev-5]\nsystem        = \"aarch64-linux\"\n";
+        let cloud = "[hosts.dev-5]\nsystem = { project = \"acme-infra\", zone = \"us-central1-a\", \
+                     machine-type = \"c4a-standard-4\", disk = \"64GiB\" }\n\
                      ports = [\"443/tcp\", \"60000-61000/udp\"]\n";
-        fs::write(&file, manifest.replacen("[hosts.dev-5]\n", cloud, 1)).expect("the file");
+        assert!(
+            manifest.contains(plain),
+            "the cluster's file states `{plain}`"
+        );
+        fs::write(&file, manifest.replacen(plain, cloud, 1)).expect("the file");
         let declaration = Declaration::open(&file, &known_root()).expect("the edited fixture");
         let host = declaration
             .host(&"dev-5".parse().expect("a name"))

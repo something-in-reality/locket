@@ -13,7 +13,7 @@ use secrecy::SecretString;
 
 use crate::declaration::Declaration;
 use crate::error::{Error, Result};
-use crate::host::Host;
+use crate::host::{Host, Machine};
 use crate::secret::{DEFAULT, Secret, TOKEN};
 use crate::tree;
 
@@ -114,7 +114,9 @@ pub fn services<'a>(
 /// Returns `host` as its Google Cloud project's resources derive from it, when it is a cloud
 /// host: its firewall admits its ports and the daemon's.
 fn cloud(host: &Host) -> Option<google_cloud::Host> {
-    let cloud = host.cloud()?;
+    let Machine::Cloud(cloud) = host.machine() else {
+        return None;
+    };
     let architecture = match host.platform() {
         Platform::Aarch64Linux | Platform::Aarch64Darwin => Architecture::Arm64,
         Platform::X86_64Linux | Platform::X86_64Darwin => Architecture::X86_64,
