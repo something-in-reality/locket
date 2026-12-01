@@ -618,12 +618,17 @@ mod tests {
     #[test]
     fn a_verified_domain_agrees_in_every_status_resend_holds_it_verified_in() {
         let verified = json!("verified");
-        let agrees =
-            |status: &str| Kind::Domain.agrees("status", Some(&json!(status)), &verified);
+        let agrees = |status: &str| Kind::Domain.agrees("status", Some(&json!(status)), &verified);
         for status in ["verified", "partially_verified", "partially_failed"] {
             assert!(agrees(status), "{status}");
         }
-        for status in ["not_started", "pending", "failed", "temporary_failure", "unheard_of"] {
+        for status in [
+            "not_started",
+            "pending",
+            "failed",
+            "temporary_failure",
+            "unheard_of",
+        ] {
             assert!(!agrees(status), "{status}");
         }
         assert!(!Kind::Domain.agrees("status", None, &verified));
@@ -639,7 +644,13 @@ mod tests {
         for status in ["verified", "partially_verified", "partially_failed"] {
             assert_eq!(word(status), "unchanged", "{status}");
         }
-        for status in ["not_started", "pending", "failed", "temporary_failure", "unheard_of"] {
+        for status in [
+            "not_started",
+            "pending",
+            "failed",
+            "temporary_failure",
+            "unheard_of",
+        ] {
             assert_eq!(word(status), "changes", "{status}");
         }
     }
@@ -741,7 +752,10 @@ mod tests {
             .and(query_param_is_missing("after"))
             .respond_with(ResponseTemplate::new(200).set_body_json(page(
                 true,
-                &[summary("d-8", "a.dev", "verified"), summary("d-9", "b.dev", "verified")],
+                &[
+                    summary("d-8", "a.dev", "verified"),
+                    summary("d-9", "b.dev", "verified"),
+                ],
             )))
             .expect(1)
             .mount(&server)
@@ -750,10 +764,10 @@ mod tests {
             .and(path("/domains"))
             .and(query_param("limit", "100"))
             .and(query_param("after", "d-9"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(page(
-                false,
-                &[summary("d-1", "012.dev", "verified")],
-            )))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(page(false, &[summary("d-1", "012.dev", "verified")])),
+            )
             .expect(1)
             .mount(&server)
             .await;
@@ -789,10 +803,10 @@ mod tests {
         let repeated = MockServer::start().await;
         Mock::given(method("GET"))
             .and(path("/domains"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(page(
-                true,
-                &[summary("d-9", "b.dev", "verified")],
-            )))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(page(true, &[summary("d-9", "b.dev", "verified")])),
+            )
             .expect(2)
             .mount(&repeated)
             .await;
