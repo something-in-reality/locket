@@ -46,9 +46,9 @@ pub(crate) fn open(files: &[File], seed: &Seed<Host>, link: &Path) -> Result<()>
         };
         let plaintext = secret
             .open(seed)
-            .with_context(|| format!("opening the secret of {file}"))?;
+            .with_context(|| format!("failed to open the secret of {file}"))?;
         let owner = uzers::get_user_by_name(file.owner.as_str())
-            .with_context(|| format!("expected the user `{}` on the host", file.owner))?;
+            .with_context(|| format!("user `{}` not found on the host", file.owner))?;
         let (uid, gid) = (owner.uid(), owner.primary_group_id());
         let owned = directory.join(file.owner.as_str());
         let path = file.path.below(&owned);
@@ -60,7 +60,7 @@ pub(crate) fn open(files: &[File], seed: &Seed<Host>, link: &Path) -> Result<()>
             opened.write_all(&plaintext)?;
             fchown(&*opened, Some(uid), Some(gid))
         })
-        .with_context(|| format!("writing {}", path.display()))?;
+        .with_context(|| format!("failed to write `{}`", path.display()))?;
     }
     let swapped = generations.join(".link");
     if swapped.exists() {

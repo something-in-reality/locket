@@ -63,12 +63,9 @@ impl Default for Paths {
 ///
 /// `$CREDENTIALS_DIRECTORY` missing, and the credential failing to read.
 pub(crate) fn credential() -> Result<Credential> {
-    let credentials = env::var_os("CREDENTIALS_DIRECTORY").context(
-        "expected $CREDENTIALS_DIRECTORY, which systemd sets for a unit that loads the `belmont` \
-         credential, found none",
-    )?;
+    let credentials = env::var_os("CREDENTIALS_DIRECTORY").context("`$CREDENTIALS_DIRECTORY` not set")?;
     Credential::read(Path::new(&credentials).join(Credential::NAME))
-        .context("reading the host's credential")
+        .context("failed to read the host credential")
 }
 
 /// Returns the process's state directory, the unit's `StateDirectory=`.
@@ -78,7 +75,7 @@ pub(crate) fn credential() -> Result<Credential> {
 /// `$STATE_DIRECTORY` missing.
 pub(crate) fn state() -> Result<PathBuf> {
     let state = env::var_os("STATE_DIRECTORY")
-        .context("expected $STATE_DIRECTORY, which systemd sets for the unit, found none")?;
+        .context("`$STATE_DIRECTORY` not set")?;
     Ok(PathBuf::from(state))
 }
 
@@ -91,7 +88,7 @@ pub(crate) fn state() -> Result<PathBuf> {
 pub(crate) fn subscriber() -> Result<()> {
     let filter = env::var("RUST_LOG").unwrap_or_else(|_| EVENTS.to_owned());
     tracing_subscriber::registry()
-        .with(tracing_journald::layer().context("connecting to the journal")?)
+        .with(tracing_journald::layer().context("failed to connect to the journal")?)
         .with(EnvFilter::new(filter))
         .init();
     Ok(())
@@ -103,7 +100,7 @@ pub(crate) fn subscriber() -> Result<()> {
 ///
 /// The notification failing to send.
 pub(crate) fn ready() -> Result<()> {
-    sd_notify::notify(&[sd_notify::NotifyState::Ready]).context("notifying systemd")
+    sd_notify::notify(&[sd_notify::NotifyState::Ready]).context("failed to notify systemd")
 }
 
 /// Spawns into `tasks` the journal's forwarder of belmont's units ([`journal::Journal`]), which

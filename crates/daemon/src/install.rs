@@ -53,8 +53,8 @@ impl Installer {
         };
         tokio::time::timeout(INSTALL, installed)
             .await
-            .with_context(|| format!("installing {store_path} outlasted {INSTALL:?}"))?
-            .with_context(|| format!("installing {store_path} from closure {closure}"))
+            .with_context(|| format!("timed out installing `{store_path}` after {INSTALL:?}"))?
+            .with_context(|| format!("failed to install `{store_path}` from closure `{closure}`"))
     }
 }
 

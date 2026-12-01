@@ -65,7 +65,7 @@ impl Folds {
             changed = self.deploys.changed() => changed,
             changed = self.statuses.changed() => changed,
         }
-        .context("a fold ended")
+        .context("log stream ended")
     }
 }
 
@@ -80,7 +80,7 @@ const DAEMON: Duration = Duration::from_mins(1);
 async fn daemon() -> Result<Daemon> {
     let connected = tokio::time::timeout(DAEMON, Daemon::connect())
         .await
-        .with_context(|| format!("connecting to the nix daemon outlasted {DAEMON:?}"))?;
+        .with_context(|| format!("timed out connecting to the nix daemon after {DAEMON:?}"))?;
     Ok(connected?)
 }
 
@@ -93,7 +93,7 @@ async fn daemon() -> Result<Daemon> {
 async fn folded<S>(fold: &mut watch::Receiver<S>, holds: impl FnMut(&S) -> bool) -> Result<()> {
     tokio::time::timeout(log::ANSWER, fold.wait_for(holds))
         .await
-        .context("a fold holding the record this process appended")?
-        .context("a fold ended")?;
+        .context("timed out waiting for the appended record")?
+        .context("log stream ended")?;
     Ok(())
 }

@@ -83,7 +83,7 @@ impl Switch {
         let system = &self.system;
         let trial = trial::unconfirmed(&state, &self.system)
             .await
-            .context("expected the trial converge records, found none: nothing was activated")?;
+            .context("unconfirmed trial not found")?;
         info!(%system, running = %running.display(), "trying");
         #[expect(
             clippy::disallowed_methods,
@@ -96,25 +96,25 @@ impl Switch {
                 info!(%system, "confirmed");
                 self.commit()
                     .await
-                    .context("committing the confirmed system")
+                    .context("failed to commit the confirmed system")
             }
             Err(error) => Err(error),
         };
         let Err(mut error) = tried else {
             return reload()
                 .await
-                .context("reloading the host process to report the committed system");
+                .context("failed to reload the host process");
         };
         warn!(%system, error = %format_args!("{error:#}"), "switching back");
         let failed = trial.with(Phase::Failed(format!("{error:#}")));
         if let Err(unrecorded) = trial::record(&state, &failed) {
-            error = error.context(format!("recording the failure failed: {unrecorded:#}"));
+            error = error.context(format!("failed to record the failure: {unrecorded:#}"));
         }
         if let Err(back) = activate(&running, "test").await {
             let back = format!("{back:#}");
             warn!(running = %running.display(), error = back, "switching back failed");
             error = error.context(format!(
-                "switching back to {} failed: {back:#}",
+                "failed to switch back to `{}`: {back:#}",
                 running.display()
             ));
         }
@@ -127,13 +127,13 @@ impl Switch {
     /// Activates the system, reloads the host process, and waits for `trial`'s confirmation.
     async fn try_system(&self, state: &Path, trial: &Trial) -> Result<()> {
         activate(&PathBuf::from(&self.system), "test").await?;
-        reload().await.context("the host process did not serve")?;
+        reload().await.context("host process did not serve")?;
         let bound = Duration::from_secs(self.confirm);
         let confirmed = tokio::time::timeout(bound, confirmed(state, trial)).await;
         confirmed
-            .with_context(|| format!("the trial stayed unconfirmed for {bound:?}"))
+            .with_context(|| format!("trial not confirmed within {bound:?}"))
             .flatten()
-            .context("the system did not reach the log")
+            .context("system not confirmed in the log")
     }
 
     /// Sets the profile to the system and installs its boot entry. When the boot entry fails to
@@ -142,7 +142,7 @@ impl Switch {
         let committed = fs_err::canonicalize(&self.profile)?;
         let committed: StorePath = committed
             .to_str()
-            .with_context(|| format!("the profile names {}", committed.display()))?
+            .with_context(|| format!("invalid profile path `{}`: not UTF-8", committed.display()))?
             .parse()?;
         self.set_profile(&self.system).await?;
         let installed = activate(&PathBuf::from(&self.system), "boot").await;
@@ -157,8 +157,8 @@ impl Switch {
         let profile = Profile::new(&self.profile);
         tokio::time::timeout(PROFILE, profile.set(system))
             .await
-            .with_context(|| format!("setting the profile to {system} outlasted {PROFILE:?}"))?
-            .with_context(|| format!("setting the profile to {system}"))
+            .with_context(|| format!("timed out setting the profile to `{system}` after {PROFILE:?}"))?
+            .with_context(|| format!("failed to set the profile to `{system}`"))
     }
 }
 
@@ -204,7 +204,7 @@ impl Launcher {
     ///
     /// `systemd-run` failing, and outlasting [`START`].
     pub(crate) async fn start(&self, system: &System) -> Result<()> {
-        let program = std::env::current_exe().context("locating this program")?;
+        let program = std::env::current_exe().context("failed to find the path of this program")?;
         #[expect(
             clippy::disallowed_methods,
             reason = "spawns `systemd-run`, which the systemd module owns"
@@ -225,9 +225,9 @@ impl Launcher {
         info!(%system, "starting the switch");
         let status = tokio::time::timeout(START, command.status())
             .await
-            .context("systemd-run outlasted its bound")??;
+            .context("systemd-run timed out")??;
         if !status.success() {
-            bail!("systemd-run starting the switch to {system} exited with {status}");
+            bail!("systemd-run exited with {status} starting the switch to `{system}`");
         }
         Ok(())
     }
@@ -249,7 +249,7 @@ impl Launcher {
             .kill_on_drop(true);
         let status = tokio::time::timeout(START, command.status())
             .await
-            .context("systemctl outlasted its bound")??;
+            .context("systemctl timed out")??;
         Ok(status.success())
     }
 }
@@ -265,7 +265,7 @@ async fn confirmed(state: &Path, trial: &Trial) -> Result<()> {
             Some(found) if found == *trial => {}
             Some(found) if found == trial.with(Phase::Confirmed) => return Ok(()),
             found => bail!(
-                "expected the trial of {} unconfirmed or confirmed, found {found:?}",
+                "trial of `{}` replaced or removed: {found:?}",
                 trial.system
             ),
         }
@@ -302,8 +302,8 @@ async fn run(command: &mut Command, deadline: Duration) -> Result<()> {
     command.stdin(Stdio::null()).kill_on_drop(true);
     let status = tokio::time::timeout(deadline, command.status())
         .await
-        .with_context(|| format!("{program} outlasted {deadline:?}"))?
-        .with_context(|| format!("running {program}"))?;
+        .with_context(|| format!("{program} timed out after {deadline:?}"))?
+        .with_context(|| format!("failed to run {program}"))?;
     if !status.success() {
         bail!("{program} exited with {status}");
     }

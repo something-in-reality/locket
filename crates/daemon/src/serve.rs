@@ -36,7 +36,7 @@ use crate::tasks::{Folds, blobs, builder, converge};
 pub(crate) async fn serve(config: &Path, secrets: &Path) -> Result<()> {
     let process: Process = fs_err::read_to_string(config)?.parse().with_context(|| {
         format!(
-            "reading {} as the process's configuration",
+            "failed to read the process configuration `{}`",
             config.display()
         )
     })?;
@@ -50,7 +50,7 @@ pub(crate) async fn serve(config: &Path, secrets: &Path) -> Result<()> {
         .hooks(admission.clone())
         .bind()
         .await
-        .context("binding the host's endpoint")?;
+        .context("failed to bind the host endpoint")?;
     let mut router = Router::builder(endpoint.clone()).accept(admission::ALPN, admission.clone());
 
     let server = if process.roles.contains(&Role::Log) {
@@ -78,15 +78,15 @@ pub(crate) async fn serve(config: &Path, secrets: &Path) -> Result<()> {
 
     let keys = exec::Keys::from(credential.seed());
     let ssh = exec::Server::new(state.join("ssh"), &keys, &process.users)
-        .context("writing the files exec's sshd reads")?;
+        .context("failed to write the sshd files")?;
     router = router.accept(exec::ALPN, ssh);
 
     let router = router.spawn();
     info!(id = %endpoint.id(), roles = ?process.roles, "serving");
-    let mut terminate = signal(SignalKind::terminate()).context("handling SIGTERM")?;
+    let mut terminate = signal(SignalKind::terminate()).context("failed to handle SIGTERM")?;
     let tasks = async {
         secrets::open(&process.files, credential.seed(), secrets)?;
-        let hangups = signal(SignalKind::hangup()).context("handling SIGHUP")?;
+        let hangups = signal(SignalKind::hangup()).context("failed to handle SIGHUP")?;
         systemd::ready()?;
 
         let declarations = fold(&log, Declaration::newest).await?;
@@ -101,7 +101,7 @@ pub(crate) async fn serve(config: &Path, secrets: &Path) -> Result<()> {
         if let Some(server) = server {
             tasks.spawn(async move {
                 server.closed().await;
-                bail!("the log's store stopped writing after a failed commit")
+                bail!("log store stopped writing after a failed commit")
             });
         }
         let paths = Paths::default();
@@ -125,7 +125,7 @@ pub(crate) async fn serve(config: &Path, secrets: &Path) -> Result<()> {
             )?;
             tasks.spawn(builder.run(folds));
         }
-        match tasks.join_next().await.context("the process's tasks")? {
+        match tasks.join_next().await.context("no task running")? {
             Ok(ended) => ended,
             Err(panicked) => Err(panicked.into()),
         }
@@ -134,7 +134,7 @@ pub(crate) async fn serve(config: &Path, secrets: &Path) -> Result<()> {
         _ = terminate.recv() => Ok(()),
         ended = tasks => ended.map(|never| match never {}),
     };
-    router.shutdown().await.context("stopping the router")?;
+    router.shutdown().await.context("failed to stop the router")?;
     result
 }
 
