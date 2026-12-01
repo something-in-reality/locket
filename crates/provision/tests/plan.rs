@@ -3,8 +3,8 @@
 use std::collections::BTreeMap;
 
 use provision::{
-    Change, Declaration, Failure, Held, Kind, Listed, Listing, Plan, Provider, Resource, Source,
-    cloudflare, github, google_workspace, resend,
+    Change, Declaration, Failure, Held, Kind, Listed, Listing, Note, Plan, Provider, Resource,
+    Source, cloudflare, github, google_workspace, resend,
 };
 use serde_json::{Value as Json, json};
 
@@ -130,7 +130,7 @@ fn a_workspace_user_and_its_aliases_are_compared_and_removed_only_when_asked_by_
                 String::from("deletes the alias; mail to it is refused")
             ),
             (
-                format!("archive {}", user("other")),
+                format!("suspend {}", user("other")),
                 String::from("suspends the user; its mailbox and files are kept")
             ),
         ]
@@ -182,7 +182,7 @@ fn a_suspended_workspace_user_is_asked_only_when_declared() {
                 String::from("suspended: true -> false")
             ),
             (
-                format!("archive {}", user("other")),
+                format!("suspend {}", user("other")),
                 String::from("suspends the user; its mailbox and files are kept")
             ),
         ]
@@ -588,6 +588,7 @@ fn zone(listed: Vec<Listed>, unseen: &[&str]) -> Held {
     let listing = Listing {
         listed,
         unseen: unseen.iter().map(|path| (*path).to_owned()).collect(),
+        ..Listing::default()
     };
     let accounts = BTreeMap::from([(String::from("012.dev"), Ok(listing))]);
     Held::from([(Provider::Cloudflare, Ok(accounts))])
@@ -693,23 +694,78 @@ fn a_possible_rename_and_unread_members_are_noted() {
         &["result[].comment", "result[].tags"],
     );
     let plan = Plan::new(declaration.resources(), &held);
-    let renames: Vec<String> = plan
-        .renames()
-        .map(|(created, undeclared)| format!("{created} {undeclared}"))
+    let notes: Vec<String> = plan
+        .notes()
+        .iter()
+        .map(|(subject, text)| format!("{subject} {text}"))
         .collect();
     assert_eq!(
-        renames,
-        ["cloudflare/012.dev/dns_record/MX/012.dev new.example \
-          cloudflare/012.dev/dns_record/MX/012.dev old.example"]
+        notes,
+        [
+            "cloudflare/012.dev the provider's answers hold what belmont does not read: \
+             result[].comment, result[].tags",
+            "cloudflare/012.dev/dns_record/MX/012.dev new.example may be a rename of \
+             cloudflare/012.dev/dns_record/MX/012.dev old.example, which holds its fields",
+        ]
+    );
+}
+
+// A resource whose own read failed is failed with why, and the rest of its account is planned;
+// what the provider says of the account or of one resource is a note of it.
+#[test]
+fn a_failed_read_of_one_resource_fails_it_alone_and_a_providers_notes_are_shown() {
+    let declaration = Declaration::new([Source {
+        provider: "cloudflare",
+        account: "012.dev",
+        default: "[settings]\nssl = \"strict\"\nwaf = \"on\"",
+        files: BTreeMap::new(),
+    }])
+    .expect("the declaration");
+    let setting = |id: &str| Kind::Cloudflare(cloudflare::Kind::Setting { id: id.into() });
+    let listing = Listing {
+        listed: vec![Listed {
+            kind: setting("ssl"),
+            id: String::from("012.dev/ssl"),
+            fields: fields(json!({ "value": "full" })),
+        }],
+        failed: vec![(
+            setting("waf"),
+            Failure::Refused(String::from("403: 9109: no access")),
+        )],
+        notes: [
+            Note {
+                kind: None,
+                text: String::from("the zone is paused"),
+            },
+            Note {
+                kind: Some(setting("ssl")),
+                text: String::from("its certificate is pending"),
+            },
+        ]
+        .into(),
+        ..Listing::default()
+    };
+    let accounts = BTreeMap::from([(String::from("012.dev"), Ok(listing))]);
+    let held = Held::from([(Provider::Cloudflare, Ok(accounts))]);
+    let plan = Plan::new(declaration.resources(), &held);
+    assert_eq!(
+        lines(&plan),
+        [
+            "cloudflare/012.dev/setting/ssl changes value: full -> strict",
+            "cloudflare/012.dev/setting/waf failed 403: 9109: no access",
+        ]
     );
     assert_eq!(
-        plan.unseen(),
-        [(
-            String::from("cloudflare/012.dev"),
-            ["result[].comment", "result[].tags"]
-                .into_iter()
-                .map(String::from)
-                .collect()
-        )]
+        plan.notes(),
+        [
+            (
+                String::from("cloudflare/012.dev"),
+                String::from("the zone is paused")
+            ),
+            (
+                String::from("cloudflare/012.dev/setting/ssl"),
+                String::from("its certificate is pending")
+            ),
+        ]
     );
 }

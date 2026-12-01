@@ -1009,12 +1009,16 @@ impl Client {
             .into_iter()
             .map(|record| self.record(record))
             .collect();
-        Ok(Listing { listed, unseen })
+        Ok(Listing {
+            listed,
+            unseen,
+            ..Listing::default()
+        })
     }
 
     /// Returns the settings of the zone, held as `id`, as listed: its list of them, and each of
     /// `declared` the list leaves out, read by its id; a setting Cloudflare answers absent is not
-    /// listed.
+    /// listed, and one whose read fails otherwise is that setting's failure.
     async fn settings(&self, id: &str, declared: &[&str]) -> Call<Listing> {
         let path = format!("zones/{id}/settings");
         let (settings, _, unseen): (Vec<CloudflareSetting>, _, _) =
@@ -1026,6 +1030,7 @@ impl Client {
                 .map(|setting| self.setting(setting))
                 .collect(),
             unseen,
+            ..Listing::default()
         };
         for setting in declared
             .iter()
@@ -1036,9 +1041,15 @@ impl Client {
                 Ok((found, _, unseen)) => listing.extend([Listing {
                     listed: vec![self.setting(found)],
                     unseen,
+                    ..Listing::default()
                 }]),
                 Err(Failure::Absent(_)) => {}
-                Err(failure) => return Err(failure.context(&format!("setting `{setting}`"))),
+                Err(failure) => listing.failed.push((
+                    ResourceKind::Cloudflare(Kind::Setting {
+                        id: (*setting).to_owned(),
+                    }),
+                    failure,
+                )),
             }
         }
         Ok(listing)
@@ -1051,6 +1062,7 @@ impl Client {
         Ok(Listing {
             listed: vec![held_bot_management(id, held)],
             unseen,
+            ..Listing::default()
         })
     }
 }
@@ -2080,7 +2092,7 @@ mod tests {
 
     // A declared setting the zone's list leaves out is read by its id; one Cloudflare answers
     // absent is not listed, and one that holds no value is listed without it. Another failure of
-    // a single read fails the read, naming the setting.
+    // a single read is that setting's failure, and the rest of the zone is read.
     #[tokio::test]
     async fn a_setting_the_list_leaves_out_is_read_by_its_id() {
         let default = r#"
@@ -2139,11 +2151,29 @@ mod tests {
             .expect(1)
             .mount(&server)
             .await;
+        let kinds: Vec<Kind> = declared(default, &[WEB, MAIL])
+            .resources()
+            .into_iter()
+            .map(|(kind, _)| kind)
+            .collect();
+        let listing = client
+            .read(&kinds.iter().collect::<Vec<_>>())
+            .await
+            .expect("the rest of the zone");
+        assert!(
+            listing
+                .listed
+                .iter()
+                .any(|listed| listed.id == "012.dev/ssl")
+        );
         assert_eq!(
-            read(&client, default).await,
-            Err(Failure::Refused(String::from(
-                "setting `no_such_setting`: 403: 9109: no access"
-            )))
+            listing.failed,
+            [(
+                ResourceKind::Cloudflare(Kind::Setting {
+                    id: String::from("no_such_setting")
+                }),
+                Failure::Refused(String::from("403: 9109: no access"))
+            )]
         );
     }
 

@@ -60,7 +60,7 @@ use data_encoding::BASE64URL_NOPAD;
 use google_cloud_auth::credentials::service_account;
 use google_cloud_auth::signer::Signer;
 use reqwest::header::{AUTHORIZATION, HeaderValue};
-use reqwest::{Method, StatusCode};
+use reqwest::{Method, RequestBuilder, StatusCode};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value as Json, json};
@@ -68,7 +68,7 @@ use tokio::sync::Mutex;
 
 use crate::http::{self, Call, Failure, Unseen};
 use crate::kind::{self, ARCHIVED, Effects, Exists, Info, Kind as _, Removal, Step};
-use crate::plan::{Fields, Listed, Listing, fields};
+use crate::plan::{Fields, Listed, Listing, Note, fields};
 use crate::provider::Provider;
 use crate::resource::Kind as ResourceKind;
 
@@ -124,9 +124,9 @@ const OWNER: &str = "OWNER";
 const MANAGER: &str = "MANAGER";
 const MEMBER: &str = "MEMBER";
 
-/// The prefixes of the messages with which Google answers a write whose parent it has made and
-/// not yet shows: a 412, and a 400 of `Invalid Input: resource_id`. A 404 is [`Failure::Absent`].
-const UNSETTLED: [&str; 2] = ["412: ", "400: Invalid Input: resource_id"];
+/// The message of a 400 with which Google answers a write whose parent it has made and not yet
+/// shows, as it answers a 412.
+const UNSETTLED: &str = "Invalid Input: resource_id";
 
 /// A Google Workspace resource of the account's domain, by the local part of its address.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, strum::IntoStaticStr)]
@@ -171,7 +171,10 @@ impl kind::Kind for Kind {
     /// settings say who may read and join it, so their change is asked.
     fn info(&self) -> &'static Info {
         const USER: Info = Info {
-            exists: Exists::OnRequest(Removal::Archive),
+            exists: Exists::OnRequest(Removal::Archive {
+                verb: "suspend",
+                past: "suspended",
+            }),
             asked: &[SUSPENDED],
             effects: Effects {
                 remove: "suspends the user; its mailbox and files are kept",
@@ -712,17 +715,6 @@ struct Granted {
     expires_in: u64,
 }
 
-/// Returns `failure` as [`Failure::Absent`] when it is an answer of [`UNSETTLED`], which Google
-/// gives a write whose parent it has made and not yet shows, as it gives a 404.
-fn unsettled(failure: Failure) -> Failure {
-    match failure {
-        Failure::Refused(message) if UNSETTLED.iter().any(|prefix| message.starts_with(prefix)) => {
-            Failure::Absent(message)
-        }
-        failure => failure,
-    }
-}
-
 /// Returns a listed resource of `kind`, held as `id` with `fields`.
 fn listed(kind: Kind, id: String, fields: Fields<Json>) -> Listed {
     Listed {
@@ -940,6 +932,26 @@ impl Client {
         })
     }
 
+    /// Returns the request of `method` to `url` with `query` and `body` under `authorization`.
+    fn request(
+        &self,
+        method: &Method,
+        url: &str,
+        query: &[(&str, &str)],
+        body: Option<&Json>,
+        authorization: &HeaderValue,
+    ) -> RequestBuilder {
+        let request = self
+            .http
+            .request(method.clone(), url)
+            .query(query)
+            .header(AUTHORIZATION, authorization.clone());
+        match body {
+            Some(body) => request.json(body),
+            None => request,
+        }
+    }
+
     /// Sends `method` to `url` with `query` and `body` under `authorization`, again as
     /// [`http::retry`] says, and reads the answer as `T`, with the paths of its members belmont
     /// does not read.
@@ -951,15 +963,7 @@ impl Client {
         body: Option<&Json>,
         authorization: &HeaderValue,
     ) -> Call<(T, Unseen)> {
-        let request = self
-            .http
-            .request(method.clone(), url)
-            .query(query)
-            .header(AUTHORIZATION, authorization.clone());
-        let request = match body {
-            Some(body) => request.json(body),
-            None => request,
-        };
+        let request = self.request(method, url, query, body, authorization);
         http::call::<Client, T>(method, request).await
     }
 
@@ -976,9 +980,8 @@ impl Client {
         Ok(answer)
     }
 
-    /// [`Client::call`] of a write to a child of an object this pass may have just made: the
-    /// write is sent again, as [`http::found`] reads again, while Google answers its parent
-    /// absent.
+    /// [`Client::call`] of a write to a child of an object this pass may have just made, sent
+    /// again as [`http::settled`] says while Google does not yet show its parent.
     async fn child<T: DeserializeOwned>(
         &self,
         method: &Method,
@@ -987,12 +990,9 @@ impl Client {
         body: Option<&Json>,
         authorization: &HeaderValue,
     ) -> Call<T> {
-        http::found(|| async move {
-            self.call(method, url, query, body, authorization)
-                .await
-                .map_err(unsettled)
-        })
-        .await
+        let request = self.request(method, url, query, body, authorization);
+        let (answer, _) = http::settled::<Client, T>(method, request).await?;
+        Ok(answer)
     }
 
     /// Returns every item of the list at `url` with `query`, page by page, with the paths of the
@@ -1059,7 +1059,11 @@ impl Client {
             .filter(|send_as| !send_as.is_primary)
             .map(|send_as| send_as.listed(user))
             .collect();
-        Ok(Listing { listed, unseen })
+        Ok(Listing {
+            listed,
+            unseen,
+            ..Listing::default()
+        })
     }
 
     /// Lists the group `name`, held as `group`: its name and description, and with `whole` its
@@ -1098,6 +1102,7 @@ impl Client {
         Ok(Listing {
             listed: held,
             unseen,
+            ..Listing::default()
         })
     }
 }
@@ -1105,6 +1110,13 @@ impl Client {
 impl http::Api for Client {
     fn message(body: &[u8]) -> Option<String> {
         message(body)
+    }
+
+    /// Returns whether Google answered a write whose parent it has made and does not yet show: a
+    /// 412, or a 400 of [`UNSETTLED`]. Neither page of Google's reference documents it.
+    fn unsettled(status: StatusCode, body: &[u8]) -> bool {
+        status == StatusCode::PRECONDITION_FAILED
+            || status == StatusCode::BAD_REQUEST && message(body).as_deref() == Some(UNSETTLED)
     }
 
     /// Returns whether Google answered a rate limit: a 429, or a 403 whose reason is
@@ -1140,8 +1152,9 @@ impl Provider for Client {
 
     /// Lists the domain's users and groups; the aliases and the send-as addresses of each user
     /// `scope` names, and the settings and members of each group `scope` names. A user whose
-    /// send-as addresses Google refuses to list, as it has no usable mailbox, lists none: the
-    /// create of each it declares fails with Google's answer for that user.
+    /// send-as addresses fail to read, as Google refuses to list them for a user with no usable
+    /// mailbox, fails each send-as address `scope` declares of it with Google's answer, and is
+    /// noted; the rest of the domain is read.
     async fn read(&self, scope: &[&Kind]) -> Call<Listing> {
         let admin = self.admin().await?;
         let domain = self.domain.as_str();
@@ -1170,14 +1183,31 @@ impl Provider for Client {
                     listed(kind, address, Fields::new())
                 }));
             }
-            let sends = scope.iter().any(
-                |kind| matches!(kind, Kind::SendAs { user: owner, .. } if owner.eq_ignore_ascii_case(&name)),
-            );
-            if sends {
+            let sends: Vec<&Kind> = scope
+                .iter()
+                .copied()
+                .filter(|kind| {
+                    matches!(kind, Kind::SendAs { user: owner, .. } if owner.eq_ignore_ascii_case(&name))
+                })
+                .collect();
+            if !sends.is_empty() {
                 match self.send_as(&name).await {
                     Ok(listing) => held.extend([listing]),
-                    Err(Failure::Refused(_) | Failure::Absent(_)) => {}
-                    Err(failure) => return Err(failure),
+                    Err(failure) => {
+                        held.failed.extend(sends.into_iter().map(|send_as| {
+                            (
+                                ResourceKind::GoogleWorkspace(send_as.clone()),
+                                failure.clone(),
+                            )
+                        }));
+                        held.notes.insert(Note {
+                            kind: Some(ResourceKind::GoogleWorkspace(kind.clone())),
+                            text: String::from(
+                                "its send-as addresses could not be read, so none of them is \
+                                 planned",
+                            ),
+                        });
+                    }
                 }
             }
             held.listed
@@ -1388,7 +1418,7 @@ mod tests {
     };
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
-    use super::{Client, Domain, Kind, Resource, Route, unsettled};
+    use super::{Client, Domain, Kind, Resource, ResourceKind, Route};
     use crate::http::{Api as _, Failure};
     use crate::kind::{Exists, Kind as _, Removal};
     use crate::plan::{Fields, Listed};
@@ -1532,7 +1562,13 @@ mod tests {
             name: String::from("someone"),
         };
         let info = user.info();
-        assert_eq!(info.exists, Exists::OnRequest(Removal::Archive));
+        assert_eq!(
+            info.exists,
+            Exists::OnRequest(Removal::Archive {
+                verb: "suspend",
+                past: "suspended",
+            })
+        );
         assert!(info.effects.remove.contains("mailbox"));
         assert!(info.asks("suspended"));
         assert!(info.replaced_by.is_empty());
@@ -1603,26 +1639,30 @@ mod tests {
         ));
     }
 
-    // A 412 and a 400 of `Invalid Input: resource_id` stand for an absent parent; any other
-    // refusal stays one.
+    // A 412 and a 400 of `Invalid Input: resource_id` stand for a parent not yet shown; any
+    // other refusal stays one.
     #[test]
-    fn an_answer_of_a_parent_not_yet_shown_is_absent() {
-        for message in [
-            "412: Precondition Failed",
-            "400: Invalid Input: resource_id",
+    fn an_answer_of_a_parent_not_yet_shown_is_unsettled() {
+        let body = |message: &str| json!({ "error": { "code": 400, "message": message } });
+        for (status, message) in [
+            (StatusCode::PRECONDITION_FAILED, "Precondition Failed"),
+            (StatusCode::BAD_REQUEST, "Invalid Input: resource_id"),
         ] {
-            assert!(matches!(
-                unsettled(Failure::Refused(String::from(message))),
-                Failure::Absent(_)
+            assert!(Client::unsettled(
+                status,
+                body(message).to_string().as_bytes()
             ));
         }
-        for message in [
-            "400: Invalid Input: primaryEmail",
-            "403: Not Authorized to access this resource/api",
+        for (status, message) in [
+            (StatusCode::BAD_REQUEST, "Invalid Input: primaryEmail"),
+            (
+                StatusCode::FORBIDDEN,
+                "Not Authorized to access this resource/api",
+            ),
         ] {
-            assert!(matches!(
-                unsettled(Failure::Refused(String::from(message))),
-                Failure::Refused(_)
+            assert!(!Client::unsettled(
+                status,
+                body(message).to_string().as_bytes()
             ));
         }
     }
@@ -2212,8 +2252,9 @@ mod tests {
         assert_eq!(requests(&server).await.len(), 1);
     }
 
-    // A user whose send-as addresses Google refuses to list, as it has no mailbox, lists none,
-    // and the rest of the domain is still read.
+    // A user whose send-as addresses Google refuses to list, as it has no mailbox, fails each
+    // send-as address it declares with Google's answer and is noted, and the rest of the domain
+    // is still read.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_user_without_a_mailbox_does_not_stop_the_read() {
         let server = MockServer::start().await;
@@ -2254,5 +2295,26 @@ mod tests {
             .map(|listed| listed.kind.name().to_owned())
             .collect();
         assert_eq!(kinds, ["user", "group"]);
+        assert_eq!(
+            listing.failed,
+            [(
+                ResourceKind::GoogleWorkspace(send_as),
+                Failure::Refused(String::from("400: Mail service not enabled"))
+            )]
+        );
+        let notes: Vec<String> = listing
+            .notes
+            .iter()
+            .map(|note| format!("{:?} {}", note.kind, note.text))
+            .collect();
+        assert_eq!(
+            notes,
+            [format!(
+                "{:?} its send-as addresses could not be read, so none of them is planned",
+                Some(ResourceKind::GoogleWorkspace(Kind::User {
+                    name: String::from("someone")
+                }))
+            )]
+        );
     }
 }

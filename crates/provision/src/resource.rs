@@ -116,14 +116,23 @@ impl Kind {
         }
     }
 
+    /// Returns how belmont removes an object of this kind, when the provider creates one on
+    /// request.
+    pub(crate) fn removal(&self) -> Option<Removal> {
+        match self.info().exists {
+            Exists::OnRequest(removal) => Some(removal),
+            Exists::WithParent => None,
+        }
+    }
+
     /// Returns whether the provider creates an object of this kind on request.
     pub(crate) fn creates(&self) -> bool {
-        matches!(self.info().exists, Exists::OnRequest(_))
+        self.removal().is_some()
     }
 
     /// Returns whether belmont archives an object of this kind where it would delete one.
     pub(crate) fn archives(&self) -> bool {
-        self.info().exists == Exists::OnRequest(Removal::Archive)
+        matches!(self.removal(), Some(Removal::Archive { .. }))
     }
 
     /// Returns the kind's step.

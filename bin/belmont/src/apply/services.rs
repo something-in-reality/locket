@@ -52,10 +52,9 @@ impl Services {
     }
 
     /// Returns each line: `<subject> <word> <detail>`, a resource that changes, is new, undeclared
-    /// or failed; a provider or an account that could not be read, failed; a note of a new
-    /// resource that may be a rename of an undeclared one; and a note of an account whose
-    /// provider's answers hold members belmont does not read, in the order of their subjects, so
-    /// each account's lines stand together.
+    /// or failed; a provider or an account that could not be read, failed; and each note of the
+    /// plan, of an account or a resource, in the order of their subjects, so each account's lines
+    /// stand together.
     fn lines(&self) -> Vec<(String, &'static str, String)> {
         let entries = self
             .plan
@@ -68,19 +67,12 @@ impl Services {
             .unread()
             .iter()
             .map(|(subject, why)| (subject.clone(), "failed", why.message().to_owned()));
-        let renames = self.plan.renames().map(|(created, undeclared)| {
-            let detail = format!("may be a rename of {undeclared}, which holds its fields");
-            (created.to_string(), "note", detail)
-        });
-        let unseen = self.plan.unseen().iter().map(|(subject, paths)| {
-            let paths: Vec<&str> = paths.iter().map(String::as_str).collect();
-            let detail = format!(
-                "the provider's answers hold what belmont does not read: {}",
-                paths.join(", ")
-            );
-            (subject.clone(), "note", detail)
-        });
-        let mut lines: Vec<_> = entries.chain(unread).chain(renames).chain(unseen).collect();
+        let notes = self
+            .plan
+            .notes()
+            .iter()
+            .map(|(subject, text)| (subject.clone(), "note", text.clone()));
+        let mut lines: Vec<_> = entries.chain(unread).chain(notes).collect();
         lines.sort();
         lines
     }
@@ -314,6 +306,7 @@ mod tests {
         let listing = Listing {
             listed: vec![website],
             unseen: ["[].topics", "[].watchers"].map(String::from).into(),
+            ..Listing::default()
         };
         let held = Held::from([(
             Provider::Github,

@@ -20,8 +20,9 @@
 //! out. A resource is identified by its kind and name, so planning again after a failed or
 //! interrupted pass finds what the pass made. The plan's [`Question`]s, each of one resource, ask
 //! before a removal, a replacement and a change that destroys or discloses something; its notes
-//! name what the providers' answers hold that belmont does not read, and a creation that may be
-//! a rename of an undeclared resource. [`Accounts::pass`] plans again, then makes each account's
+//! hold what a provider says of an account or a resource, what the providers' answers hold that
+//! belmont does not read, and a creation that may be a rename of an undeclared resource. A
+//! resource whose own read fails is failed, and the rest of its account is planned. [`Accounts::pass`] plans again, then makes each account's
 //! changes that are still the ones shown, as steps in one order, an account stopping at its first
 //! change that fails.
 //!
@@ -80,5 +81,5 @@ pub use declaration::{Declaration, SERVICES, Source};
 pub use error::{Error, Result};
 pub use http::Failure;
 pub use pass::Accounts;
-pub use plan::{Change, Difference, Entry, Held, Listed, Listing, Plan, Question};
+pub use plan::{Change, Difference, Entry, Held, Listed, Listing, Note, Plan, Question};
 pub use resource::{Kind, Provider, Resource};

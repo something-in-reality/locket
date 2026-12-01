@@ -11,16 +11,14 @@
 //!
 //! A read lists the team's domains as Resend pages them, `limit` domains `after` the last of the
 //! page before, while a page says more remain, then reads the account's domain singly, which
-//! holds the DNS records Resend requires of it. The domain holds each of those records that is
-//! not `verified` in `unverified_records`, as `<type> <name>: <status>`; the field is held and
-//! never declared.
+//! holds the DNS records Resend requires of it. Each of those records that is not `verified` is
+//! a note of the domain, naming its type, name and status.
 //!
 //! The reads go through the SDK's `send_raw` as JSON, holding a domain's status and region as
 //! Resend states them: the SDK's `Domain` has a closed `DomainStatus`, which lacks Resend's
 //! `temporary_failure`, so its typed read fails while a domain of the team is in that status.
-//! A create and a verification, which are POSTs, are repeated after a rate limit by the engine's
-//! retry, at the wait Resend states; a read and a delete are repeated after a rate limit as the
-//! SDK's retry advises.
+//! Every call is sent again by the engine's retry ([`http::retry`]): after a rate limit, at the
+//! wait Resend states, and after a lost or failed answer as its method allows.
 //!
 //! ```toml
 //! # services/resend/012.dev/default.toml
@@ -32,7 +30,6 @@ use std::time::Duration;
 
 use reqwest::Method;
 use resend_rs::list_opts::ListOptions;
-use resend_rs::rate_limit::{RetryOptions, send_with_retry_opts};
 use resend_rs::types::{CreateDomainOptions, Region as Wire, VerifyDomainOptions};
 use resend_rs::{Config, Error, Resend};
 use secrecy::{ExposeSecret as _, SecretString};
@@ -41,7 +38,7 @@ use serde_json::Value as Json;
 
 use crate::http::{self, Call, Failure, Pace, Unseen};
 use crate::kind::{self, Effects, Info, Step};
-use crate::plan::{Fields, Listed, Listing};
+use crate::plan::{Fields, Listed, Listing, Note};
 use crate::provider::Provider;
 use crate::resource::Kind as ResourceKind;
 
@@ -56,10 +53,6 @@ const REGION: &str = "region";
 
 /// The field a domain holds its verification in.
 const STATUS: &str = "status";
-
-/// The field a domain holds the DNS records Resend requires of it that are not verified in, each
-/// as `<type> <name>: <status>`.
-const UNVERIFIED: &str = "unverified_records";
 
 /// The status of a verified domain.
 const VERIFIED: &str = "verified";
@@ -210,24 +203,34 @@ struct Record {
 }
 
 impl Summary {
-    /// Returns the domain as the plan holds it: its region and status, and each record that is
-    /// not verified.
-    fn listed(self) -> Listed {
-        let unverified: Vec<String> = self
+    /// Returns the domain as the plan holds it, its region and status, with a note of each record
+    /// that is not verified.
+    fn listing(self) -> Listing {
+        let kind = ResourceKind::Resend(Kind::Domain);
+        let notes = self
             .records
             .into_iter()
             .flatten()
             .filter(|record| record.status != VERIFIED)
-            .map(|record| format!("{} {}: {}", record.r#type, record.name, record.status))
+            .map(|record| Note {
+                kind: Some(kind.clone()),
+                text: format!(
+                    "its DNS record {} {} is not yet verified: {}",
+                    record.r#type, record.name, record.status
+                ),
+            })
             .collect();
-        Listed {
-            kind: ResourceKind::Resend(Kind::Domain),
-            id: self.id,
-            fields: Fields::from([
-                (String::from(REGION), Json::from(self.region)),
-                (String::from(STATUS), Json::from(self.status)),
-                (String::from(UNVERIFIED), Json::from(unverified)),
-            ]),
+        Listing {
+            listed: vec![Listed {
+                kind,
+                id: self.id,
+                fields: Fields::from([
+                    (String::from(REGION), Json::from(self.region)),
+                    (String::from(STATUS), Json::from(self.status)),
+                ]),
+            }],
+            notes,
+            ..Listing::default()
         }
     }
 }
@@ -292,24 +295,19 @@ impl http::Attempt for Error {
             _ => None,
         }
     }
+
+    /// Returns whether Resend answered that the object does not exist: a 404 or a 410.
+    fn is_absent(&self) -> bool {
+        matches!(Error::status(self), Some(404 | 410))
+    }
 }
 
-/// Runs the SDK call `call`, a POST, repeated while Resend rate-limits it, as [`http::retry`]
-/// repeats a POST: after the wait Resend states, within the engine's limit.
-async fn posted<T, F: Future<Output = resend_rs::Result<T>>>(call: impl Fn() -> F) -> Call<T> {
-    http::retry(&Method::POST, &Pace::default(), call)
-        .await
-        .map_err(failure)
-}
-
-/// Runs the SDK call `call`, a read or a delete, repeated while Resend rate-limits it, as the
-/// SDK's retry advises.
-async fn retried<T, A>(call: impl Fn() -> A + Send) -> Call<T>
-where
-    T: Send,
-    A: Future<Output = resend_rs::Result<T>> + Send,
-{
-    send_with_retry_opts(call, &RetryOptions::default())
+/// Runs the SDK call `call`, a request of `method`, sent again as [`http::retry`] says.
+async fn sent<T, F: Future<Output = resend_rs::Result<T>>>(
+    method: &Method,
+    call: impl Fn() -> F,
+) -> Call<T> {
+    http::retry(method, &Pace::default(), call)
         .await
         .map_err(failure)
 }
@@ -335,7 +333,7 @@ impl Client {
 
     /// Returns the page of the team's domains `options` selects.
     async fn page<T: Sync>(&self, options: ListOptions<T>) -> Call<(Domains, Unseen)> {
-        let answer = retried(|| {
+        let answer = sent(&Method::GET, || {
             self.sdk
                 .send_raw(Method::GET, "/domains", Some(&options), None::<()>, None)
         })
@@ -378,7 +376,7 @@ impl Client {
     /// Returns the domain held as `id`, with its records.
     async fn get(&self, id: &str) -> Call<(Summary, Unseen)> {
         let path = format!("/domains/{id}");
-        let answer = retried(|| {
+        let answer = sent(&Method::GET, || {
             self.sdk
                 .send_raw(Method::GET, &path, None::<()>, None::<()>, None)
         })
@@ -401,14 +399,19 @@ impl Provider for Client {
 
     /// Lists the team's domains, and reads the account's domain singly, with its records.
     async fn read(&self, _: &[&Kind]) -> Call<Listing> {
-        let (domains, mut unseen) = self.list().await?;
-        let mut listed = Vec::new();
+        let (domains, unseen) = self.list().await?;
+        let mut listing = Listing {
+            unseen,
+            ..Listing::default()
+        };
         for held in domains.iter().filter(|held| held.name == self.domain) {
-            let (domain, seen) = self.get(&held.id).await?;
-            unseen.extend(seen);
-            listed.push(domain.listed());
+            let (domain, unseen) = self.get(&held.id).await?;
+            listing.extend([Listing {
+                unseen,
+                ..domain.listing()
+            }]);
         }
-        Ok(Listing { listed, unseen })
+        Ok(listing)
     }
 
     /// Creates the domain `kind` in its declared region, asks Resend to verify it, and returns
@@ -420,15 +423,17 @@ impl Provider for Client {
         let name = &self.domain;
         let region: Wire = serde_json::from_value(fields.get(REGION).cloned().unwrap_or_default())
             .map_err(|_| Failure::Refused(format!("{name}: the region is not Resend's")))?;
-        let created = posted(|| {
+        let created = sent(&Method::POST, || {
             self.sdk
                 .domains
                 .create(CreateDomainOptions::new(name).with_region(region.clone()))
         })
         .await?;
         let id: &str = created.id.as_ref();
-        let _verification =
-            posted(|| self.sdk.domains.verify(id, VerifyDomainOptions::new())).await;
+        let _verification = sent(&Method::POST, || {
+            self.sdk.domains.verify(id, VerifyDomainOptions::new())
+        })
+        .await;
         let region = serde_json::to_value(&created.region).unwrap_or_default();
         let status = serde_json::to_value(created.status).unwrap_or_default();
         Ok(Listed {
@@ -449,7 +454,7 @@ impl Provider for Client {
                 "Resend changes no field of a domain but its verification",
             )));
         }
-        posted(|| {
+        sent(&Method::POST, || {
             self.sdk
                 .domains
                 .verify(&held.id, VerifyDomainOptions::new())
@@ -460,7 +465,9 @@ impl Provider for Client {
 
     /// Deletes the domain held as `id`.
     async fn delete(&self, _: &Kind, id: &str) -> Call<()> {
-        retried(|| self.sdk.domains.delete(id)).await.map(drop)
+        sent(&Method::DELETE, || self.sdk.domains.delete(id))
+            .await
+            .map(drop)
     }
 }
 
@@ -656,8 +663,9 @@ mod tests {
     }
 
     // One list, then the account's domain read singly: its region and status as Resend states
-    // them, including a status the SDK's `DomainStatus` lacks, and each record not verified; the
-    // team's other domain is not read, and every member Resend documents is read or declared.
+    // them, including a status the SDK's `DomainStatus` lacks, and a note of each record not
+    // verified; the team's other domain is not read, and every member Resend documents is read
+    // or declared.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_domain_is_read_singly_after_the_list() {
         let server = MockServer::start().await;
@@ -678,17 +686,31 @@ mod tests {
         assert_eq!(listed.kind, crate::Kind::Resend(Kind::Domain));
         assert_eq!(
             serde_json::to_value(&listed.fields).expect("json"),
-            json!({
-                "region": "eu-west-1", "status": "temporary_failure",
-                "unverified_records": [
-                    "TXT resend._domainkey: pending", "CNAME links: not_started",
-                ],
-            })
+            json!({ "region": "eu-west-1", "status": "temporary_failure" })
+        );
+        assert_eq!(
+            notes(&listing),
+            [
+                "its DNS record CNAME links is not yet verified: not_started",
+                "its DNS record TXT resend._domainkey is not yet verified: pending",
+            ]
         );
     }
 
-    // A domain whose records are all verified holds none unverified; one the list does not name
-    // is held by no one.
+    /// Returns the text of each note of `listing`, each of the domain.
+    fn notes(listing: &Listing) -> Vec<&str> {
+        listing
+            .notes
+            .iter()
+            .map(|note| {
+                assert_eq!(note.kind, Some(crate::Kind::Resend(Kind::Domain)));
+                note.text.as_str()
+            })
+            .collect()
+    }
+
+    // A domain whose records are all verified is noted for none; one the list does not name is
+    // held by no one.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_domain_with_verified_records_holds_none_unverified() {
         let server = MockServer::start().await;
@@ -698,8 +720,9 @@ mod tests {
             "status": "verified", "value": "p=MIGf",
         }]);
         serve(&server, &list, &retrieved("verified", &verified)).await;
-        let listed = client(&server).read(&[]).await.expect("a read").listed;
-        assert_eq!(listed[0].fields["unverified_records"], json!([]));
+        let listing = client(&server).read(&[]).await.expect("a read");
+        assert_eq!(listing.listed.len(), 1);
+        assert!(notes(&listing).is_empty());
 
         let other = MockServer::start().await;
         let list = page(false, &[summary("d-9", "other.dev", "verified")]);
@@ -730,15 +753,16 @@ mod tests {
         serve(&server, &page(false, &[element]), &domain).await;
         let listing = client(&server).read(&[]).await.expect("a read");
         assert_eq!(
-            listing.unseen.into_iter().collect::<Vec<_>>(),
+            listing.unseen.iter().collect::<Vec<_>>(),
             ["data[].flag", "records[].weight"]
         );
         assert_eq!(
             serde_json::to_value(&listing.listed[0].fields).expect("json"),
-            json!({
-                "region": "eu-west-1", "status": "unheard_of",
-                "unverified_records": ["MX send: unheard_of"],
-            })
+            json!({ "region": "eu-west-1", "status": "unheard_of" })
+        );
+        assert_eq!(
+            notes(&listing),
+            ["its DNS record MX send is not yet verified: unheard_of"]
         );
     }
 

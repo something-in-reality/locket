@@ -40,7 +40,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use ::http::header::{ACCEPT, USER_AGENT};
 use ::http::request::Builder;
-use backon::{ExponentialBuilder, Retryable as _};
+use backon::Retryable as _;
 use octocrab::service::middleware::retry::RetryConfig;
 use octocrab::{GitHubError, Octocrab, Page};
 use reqwest::Method;
@@ -49,7 +49,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value as Json, json};
 
-use crate::http::{self, AGENT, CONNECT, Call, Failure, Pace, REQUEST, Unseen};
+use crate::http::{self, AGENT, Attempt as _, CONNECT, Call, Failure, Pace, REQUEST, Unseen};
 use crate::kind::{self, Effects, Exists, Info, Removal, Step};
 use crate::plan::{Fields, Listed, Listing, fields};
 use crate::provider::Provider;
@@ -57,14 +57,6 @@ use crate::resource::Kind as ResourceKind;
 
 /// GitHub's REST API.
 const API: &str = "https://api.github.com/";
-
-/// How a visibility change is asked again while GitHub finishes another operation on the
-/// repository: after a second, doubled to eight seconds, for a minute in all.
-const BUSY: ExponentialBuilder = ExponentialBuilder::new()
-    .with_min_delay(Duration::from_secs(1))
-    .with_max_delay(Duration::from_secs(8))
-    .without_max_times()
-    .with_total_delay(Some(Duration::from_secs(60)));
 
 /// How long a secondary rate limit that states no wait is waited out: GitHub asks for at least a
 /// minute.
@@ -155,7 +147,7 @@ impl kind::Kind for Kind {
         };
         const MEMBERSHIP: Info = Info::new(Step::Membership);
         const REPOSITORY: Info = Info {
-            exists: Exists::OnRequest(Removal::Archive),
+            exists: Exists::OnRequest(Removal::ARCHIVE),
             asked: &[VISIBILITY],
             effects: Effects {
                 remove: "archives the repository; GitHub keeps it",
@@ -747,11 +739,6 @@ impl Rejected {
         self.refusal == Some(refusal)
     }
 
-    /// Returns whether GitHub holds no such object.
-    fn is_absent(&self) -> bool {
-        matches!(self.failure, Failure::Absent(_))
-    }
-
     /// Returns the rejection with its failure's message replaced by `message`'s.
     fn map(self, message: impl FnOnce(String) -> String) -> Rejected {
         Rejected {
@@ -824,6 +811,11 @@ impl http::Attempt for Rejected {
             Failure::Limited { after, .. } => after,
             _ => None,
         }
+    }
+
+    /// Returns whether GitHub holds no such object.
+    fn is_absent(&self) -> bool {
+        matches!(self.failure, Failure::Absent(_))
     }
 }
 
@@ -1017,6 +1009,7 @@ impl Client {
         Ok(Listing {
             listed: keys.into_iter().map(|key| key.listed(name)).collect(),
             unseen,
+            ..Listing::default()
         })
     }
 
@@ -1082,7 +1075,7 @@ impl Client {
 
     /// Sets the visibility of the repository at `route`. GitHub answers a visibility already
     /// held as an unprocessable entity, which is success, and another operation still running
-    /// with the same status, which is asked again as [`BUSY`] waits.
+    /// with the same status, which is asked again as [`http::SETTLING`] waits.
     async fn visibility(&self, route: &str, visibility: &str) -> Reply<()> {
         let body = json!({ "visibility": visibility });
         let set = || async {
@@ -1091,7 +1084,7 @@ impl Client {
                 answer => answer.map(drop),
             }
         };
-        set.retry(BUSY)
+        set.retry(http::SETTLING)
             .when(|rejected: &Rejected| rejected.is(Refusal::Busy))
             .await
     }
@@ -1307,7 +1300,7 @@ impl Provider for Client {
             Kind::Membership { .. } => self.change(kind, "", fields).await?,
             Kind::Repository { name } => {
                 self.create_repository(name, fields).await?;
-                http::found(|| async { Ok(self.repository(name).await?) }).await?
+                http::found(|| self.repository(name)).await?
             }
             Kind::DeployKey { repository, title } => {
                 self.create_key(repository, title, fields).await?

@@ -50,7 +50,12 @@ provision::Listed.kind
 provision::Listed.fields
 provision::Listing
 provision::Listing.listed
+provision::Listing.failed
+provision::Listing.notes
 provision::Listing.unseen
+provision::Note
+provision::Note.kind
+provision::Note.text
 provision::Resource.account
 provision::Resource.kind
 provision::Kind

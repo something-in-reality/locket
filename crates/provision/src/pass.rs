@@ -9,10 +9,10 @@
 //! to; a resource whose question is not agreed to is left as held. Each change is one or two calls
 //! through the account's [`DynProvider`] within [`LIMIT`], whose answer is compared with what was
 //! sent: a field the provider accepted and did not set, or an object created under a name its
-//! declaration does not find, fails the change. A removal the provider answers absent is done.
-//! A change that fails stops its account, and a kind whose plan holds a failure makes no change
-//! in its account; the other accounts and kinds go on, and the next plan reads what the accounts
-//! then hold.
+//! declaration does not find, fails the change. A removal the provider answers absent, or whose
+//! object the new plan no longer finds, is done. A change that fails stops its account, and a
+//! kind whose plan holds a failure makes no change in its account; the other accounts and kinds
+//! go on, and the next plan reads what the accounts then hold.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Bound::{Excluded, Unbounded};
@@ -25,7 +25,7 @@ use serde_json::Value as Json;
 use crate::declaration::{Declaration, File};
 use crate::error::{Error, Result};
 use crate::http::{Call, Failure, Pace};
-use crate::kind::{ARCHIVED, Phase, Step};
+use crate::kind::{ARCHIVED, Phase, Removal, Step};
 use crate::plan::{Change, Entry, Fields, Held, Listed, Plan, differences, joined, shown};
 use crate::provider::DynProvider;
 use crate::resource::{Provider, Resource};
@@ -159,8 +159,10 @@ impl Accounts {
     /// Plans again, and makes the changes of `plan` that the new plan holds the same, account
     /// by account, each replacement, asked update and removal only when `agreed` names its
     /// resource. Reports each change made as its resource, its word (`created`, `updated`,
-    /// `deleted`, `archived`, `absent`, `left` or `failed`) and its detail; a resource whose entry
-    /// changed since `plan` is left alone and reported `left` with its new entry.
+    /// `deleted`, its kind's archiving as `archived` or `suspended`, `absent`, `left` or
+    /// `failed`) and its detail; a resource whose entry changed since `plan` is left alone and
+    /// reported `left` with its new entry, and an agreed removal whose object the new plan no
+    /// longer holds is reported `absent` `already`.
     ///
     /// # Errors
     ///
@@ -180,8 +182,14 @@ impl Accounts {
             .iter()
             .map(|(subject, failure)| format!("{subject}, unread: {}", failure.message()))
             .collect();
+        let vanished = plan.entries().iter().filter(|entry| {
+            matches!(entry.change, Change::Undeclared(_))
+                && agreed.contains(&entry.resource)
+                && now.entry(&entry.resource).is_none()
+                && now.reads(&entry.resource)
+        });
         let mut accounts: BTreeMap<(Provider, &str), Phases<'_>> = BTreeMap::new();
-        for entry in &now {
+        for entry in now.entries().iter().chain(vanished) {
             let key = (
                 entry.resource.kind.provider(),
                 entry.resource.account.as_str(),
@@ -209,6 +217,10 @@ impl Accounts {
                             _ => false,
                         };
                     if idle {
+                        continue;
+                    }
+                    if now.entry(&entry.resource).is_none() {
+                        report(&entry.resource, "absent", String::from("already"));
                         continue;
                     }
                     if plan.entry(&entry.resource) != Some(*entry) {
@@ -301,7 +313,8 @@ impl Accounts {
                 match self.client(resource)?.update(kind, held, &archived).await {
                     Ok(updated) => {
                         applied(resource, &archived, &updated)?;
-                        report(resource, "archived", held.id.clone());
+                        let removal = kind.removal().unwrap_or(Removal::ARCHIVE);
+                        report(resource, removal.past(), held.id.clone());
                     }
                     Err(Failure::Absent(message)) => absent(resource, message, report),
                     Err(failure) => return Err(failure),

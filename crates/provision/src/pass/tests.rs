@@ -1326,6 +1326,48 @@ async fn a_removal_of_an_absent_object_is_done() {
     );
 }
 
+// An agreed removal whose object is gone when the pass reads the zone again is absent already,
+// and nothing is sent.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agreed_removal_gone_since_the_plan_is_absent_already() {
+    let declaration = declaration(&[("cloudflare", "012.dev", "", &[])]);
+    let server = MockServer::start().await;
+    let records = |result: serde_json::Value| {
+        ResponseTemplate::new(200).set_body_json(json!({
+            "success": true, "errors": [], "messages": [], "result": result,
+            "result_info": { "page": 1, "total_pages": 1 },
+        }))
+    };
+    Mock::given(method("GET"))
+        .and(path("/cloudflare/zones/zone-1/dns_records"))
+        .respond_with(records(json!([{
+            "id": "old-1", "type": "TXT", "name": "old.012.dev", "content": "\"stale\"",
+            "ttl": 1, "proxied": false,
+        }])))
+        .up_to_n_times(1)
+        .expect(1)
+        .mount(&server)
+        .await;
+    zone_holding(&server, json!([])).await;
+    Mock::given(method("DELETE"))
+        .respond_with(refusal(404, 81044, "Record does not exist."))
+        .expect(0)
+        .mount(&server)
+        .await;
+    let accounts = accounts(&declaration, &server);
+    let plan = accounts.plan().await;
+    assert_eq!(
+        words(&plan),
+        ["cloudflare/012.dev/dns_record/TXT/old.012.dev \"stale\" undeclared"]
+    );
+    let (passed, lines) = pass(&accounts, &plan, true).await;
+    passed.expect("the pass");
+    assert_eq!(
+        lines,
+        ["cloudflare/012.dev/dns_record/TXT/old.012.dev \"stale\" absent already"]
+    );
+}
+
 // Two held records of one name fail their kind alone: the zone's setting is still set.
 #[tokio::test(flavor = "multi_thread")]
 async fn two_objects_of_one_name_block_their_kind_alone() {

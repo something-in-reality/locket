@@ -1,10 +1,11 @@
 //! The HTTP client every provider module calls its API with, its bounds and agent, which
 //! octocrab's client takes too; the one loop a request is sent again by ([`retry`]): after a rate
 //! limit, for as long as the provider asks within [`LIMITED`], and after a lost or failed answer
-//! as [`again`] says; the pace of one token's writes ([`Pace`]); the read of an object just made
-//! ([`found`]); and how an answer becomes a [`Failure`] ([`call`], [`Api`],
-//! [`Failure::answered`]) and its body a value with the paths it holds that the value's type
-//! does not read ([`parse`]).
+//! as [`again`] says; the pace of one token's writes ([`Pace`]); the wait on an object just made,
+//! or on what is written under it, while its provider answers it absent or not yet shown
+//! ([`found`], [`settled`], [`Api::unsettled`]); and how an answer becomes a [`Failure`]
+//! ([`call`], [`Api`], [`Failure::answered`]) and its body a value with the paths it holds that
+//! the value's type does not read ([`parse`]).
 
 use std::collections::BTreeSet;
 use std::sync::{Arc, Once};
@@ -67,9 +68,10 @@ const WAITING: ExponentialBuilder = ExponentialBuilder::new()
 /// How long one request waits out its provider's rate limits in all.
 pub(crate) const LIMITED: Duration = Duration::from_secs(180);
 
-/// How an object just made is read again while its provider answers it absent: after a second,
-/// doubled per attempt up to eight seconds, for a minute in all.
-const SETTLING: ExponentialBuilder = ExponentialBuilder::new()
+/// How a request is sent again while its provider has not yet settled what it names: after a
+/// second, doubled per attempt up to eight seconds, for a minute in all. [`found`] reads an
+/// object just made by it; a provider's own wait for an operation it is finishing takes it too.
+pub(crate) const SETTLING: ExponentialBuilder = ExponentialBuilder::new()
     .with_min_delay(Duration::from_secs(1))
     .with_max_delay(Duration::from_secs(8))
     .without_max_times()
@@ -98,6 +100,10 @@ pub(crate) trait Attempt {
 
     /// Returns how long the provider asks to wait before the request is sent again.
     fn after(&self) -> Option<Duration>;
+
+    /// Returns whether the provider answered that what the request names is absent, or not yet
+    /// shown as its read lags its write: [`found`] sends it again.
+    fn is_absent(&self) -> bool;
 }
 
 /// Makes `attempt`, a request of `method`, each write after `pace`'s gap; sends it again after a
@@ -162,13 +168,14 @@ impl Pace {
     }
 }
 
-/// Returns what `read` finds of an object just made, read again as [`SETTLING`] waits while its
-/// provider answers it absent: a provider's read can lag its write. The pass's time limit bounds
+/// Returns what `request` answers about an object just made, or under one, sent again as
+/// [`SETTLING`] waits while its provider answers what it names absent or not yet shown
+/// ([`Attempt::is_absent`]): a provider's read can lag its write. The pass's time limit bounds
 /// it.
-pub(crate) async fn found<T, F: Future<Output = Call<T>>>(read: impl FnMut() -> F) -> Call<T> {
-    read.retry(SETTLING)
-        .when(|failure: &Failure| matches!(failure, Failure::Absent(_)))
-        .await
+pub(crate) async fn found<T, E: Attempt, F: Future<Output = Result<T, E>>>(
+    request: impl FnMut() -> F,
+) -> Result<T, E> {
+    request.retry(SETTLING).when(E::is_absent).await
 }
 
 /// Installs ring as rustls's default crypto provider once: a service account key's signing
@@ -325,14 +332,35 @@ pub(crate) trait Api {
         let _ = body;
         status == StatusCode::TOO_MANY_REQUESTS
     }
+
+    /// Returns whether the error answer of `status` with `body`, beside an absent one, says the
+    /// provider does not yet show what the request names, as its read lags its write: [`found`]
+    /// waits on it as on an absent one ([`settled`]), and any other call reads it as
+    /// [`Failure::answered`] does. None.
+    fn unsettled(status: StatusCode, body: &[u8]) -> bool {
+        let _ = (status, body);
+        false
+    }
 }
 
-/// A request's attempt that failed: the status of its answer, `None` when none was read, and
-/// the failure it stands for.
+/// A request's attempt that failed: the status of its answer, `None` when none was read; whether
+/// it answered what the request names absent or not yet shown; and the failure it stands for.
 #[derive(Debug)]
 struct Failed {
     status: Option<u16>,
+    absent: bool,
     failure: Failure,
+}
+
+impl Failed {
+    /// Returns the attempt whose answer was never read, as `error`.
+    fn sent(error: reqwest::Error) -> Failed {
+        Failed {
+            status: None,
+            absent: false,
+            failure: Failure::sent(error),
+        }
+    }
 }
 
 impl Attempt for Failed {
@@ -347,6 +375,10 @@ impl Attempt for Failed {
     fn after(&self) -> Option<Duration> {
         self.failure.after()
     }
+
+    fn is_absent(&self) -> bool {
+        self.absent
+    }
 }
 
 /// Sends `request`, of `method`, to `A`'s API, again as [`retry`] says, and reads the answer as
@@ -355,19 +387,35 @@ pub(crate) async fn call<A: Api, T: DeserializeOwned>(
     method: &Method,
     request: RequestBuilder,
 ) -> Call<(T, Unseen)> {
+    sent::<A, T>(method, &request)
+        .await
+        .map_err(|failed| failed.failure)
+}
+
+/// [`call`] of a request under an object this pass may have just made, sent again as [`found`]
+/// says while `A` answers what it names absent or not yet shown ([`Api::unsettled`]).
+pub(crate) async fn settled<A: Api, T: DeserializeOwned>(
+    method: &Method,
+    request: RequestBuilder,
+) -> Call<(T, Unseen)> {
+    found(|| sent::<A, T>(method, &request))
+        .await
+        .map_err(|failed| failed.failure)
+}
+
+/// Sends `request`, of `method`, to `A`'s API, again as [`retry`] says, and reads the answer.
+async fn sent<A: Api, T: DeserializeOwned>(
+    method: &Method,
+    request: &RequestBuilder,
+) -> Result<(T, Unseen), Failed> {
     let attempt = || async {
         let request = request
             .try_clone()
             .expect("a request of a JSON or form body clones");
-        let response = request.send().await.map_err(|error| Failed {
-            status: None,
-            failure: Failure::sent(error),
-        })?;
+        let response = request.send().await.map_err(Failed::sent)?;
         answer::<A, T>(response).await
     };
-    retry(method, &Pace::default(), attempt)
-        .await
-        .map_err(|failed| failed.failure)
+    retry(method, &Pace::default(), attempt).await
 }
 
 /// Reads `response`, an answer of `A`'s API: its body as `T` when the status is a success, and
@@ -376,10 +424,7 @@ pub(crate) async fn call<A: Api, T: DeserializeOwned>(
 async fn answer<A: Api, T: DeserializeOwned>(response: Response) -> Result<(T, Unseen), Failed> {
     let status = response.status();
     let after = retry_after(response.headers());
-    let body = response.bytes().await.map_err(|error| Failed {
-        status: None,
-        failure: Failure::sent(error),
-    })?;
+    let body = response.bytes().await.map_err(Failed::sent)?;
     if status.is_success() {
         let body: &[u8] = if body.is_empty() { b"null" } else { &body };
         let mut deserializer = serde_json::Deserializer::from_slice(body);
@@ -387,6 +432,7 @@ async fn answer<A: Api, T: DeserializeOwned>(response: Response) -> Result<(T, U
             .and_then(|parsed| deserializer.end().map(|()| parsed))
             .map_err(|error| Failed {
                 status: Some(status.as_u16()),
+                absent: false,
                 failure: Failure::Unknown(format!("{status}: reading the answer: {error}")),
             });
     }
@@ -399,6 +445,7 @@ async fn answer<A: Api, T: DeserializeOwned>(response: Response) -> Result<(T, U
     };
     Err(Failed {
         status: Some(status.as_u16()),
+        absent: matches!(failure, Failure::Absent(_)) || A::unsettled(status, &body),
         failure,
     })
 }
@@ -446,6 +493,10 @@ mod tests {
 
         fn after(&self) -> Option<Duration> {
             self.after
+        }
+
+        fn is_absent(&self) -> bool {
+            self.status == 404
         }
     }
 
@@ -532,23 +583,34 @@ mod tests {
         assert_eq!(start.elapsed(), Duration::from_secs(2));
     }
 
-    // An object just made and answered absent is read again until it is found.
+    // An object just made and answered absent is read again until it is found; a refusal is
+    // answered at once.
     #[tokio::test(start_paused = true)]
     async fn an_object_just_made_is_read_again_while_absent() {
+        let answered = |status| Answered {
+            status,
+            limited: false,
+            after: None,
+        };
         let calls = Cell::new(0);
         let read = found(|| async {
             calls.set(calls.get() + 1);
             if calls.get() < 3 {
-                Err(Failure::Absent(String::from("404: Not Found")))
+                Err(answered(404))
             } else {
                 Ok("found")
             }
         })
         .await;
-        assert_eq!(read, Ok("found"));
-        let refused: Result<(), _> =
-            found(|| async { Err(Failure::Refused(String::from("403: Forbidden"))) }).await;
-        assert!(matches!(refused, Err(Failure::Refused(_))));
+        assert!(matches!(read, Ok("found")));
+        let calls = Cell::new(0);
+        let refused: Result<(), _> = found(|| async {
+            calls.set(calls.get() + 1);
+            Err(answered(403))
+        })
+        .await;
+        assert!(refused.is_err_and(|refused| refused.status == 403));
+        assert_eq!(calls.get(), 1);
     }
 
     // A member the type does not read is named by its path, an element of a list as `[]`.
