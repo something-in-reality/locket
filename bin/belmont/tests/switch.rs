@@ -130,10 +130,6 @@ impl Host {
         let path = std::env::var_os("PATH").expect("a PATH");
         let mut paths = vec![self.path("bin")];
         paths.extend(std::env::split_paths(&path));
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "the test spawns `belmont`, the program it tests"
-        )]
         let mut switch = Command::new(env!("CARGO_BIN_EXE_belmont"));
         switch
             .arg("switch")

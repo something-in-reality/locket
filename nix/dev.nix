@@ -6,23 +6,19 @@
   perSystem =
     {
       config,
-      lib,
       pkgs,
       workspace,
       ...
     }:
     let
-      inherit (pkgs.stdenv) hostPlatform;
       inherit (workspace) craneLib openssh;
     in
     {
-      # The toolchain, cargo-nextest, and the inputs of the checks that run the workspace's tests
-      # and its export walk.
+      # The toolchain, cargo-nextest, and the inputs of the check that runs the workspace's tests.
       devShells.default = craneLib.devShell {
         checks = {
           inherit (config.checks) nextest;
-        }
-        // lib.optionalAttrs hostPlatform.isLinux { inherit (config.checks) exports; };
+        };
         packages = [ pkgs.cargo-nextest ];
         env.BELMONT_OPENSSH = openssh;
       };

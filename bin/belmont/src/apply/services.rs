@@ -46,7 +46,6 @@ impl Services {
         layout: &Layout,
         live: &Live,
     ) -> Result<Services> {
-        #[expect(clippy::disallowed_methods, reason = "apply reads the accounts")]
         let accounts = declaration::services(infrastructure, root).with_context(|| {
             format!(
                 "failed to read `{}`",

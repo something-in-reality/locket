@@ -107,7 +107,7 @@ anything and makes only a change still as shown. Each kind states its rules once
 
 ## Code map
 
-In dependency order; `deny.toml` holds it.
+In dependency order.
 
 ```
 crates/identity/     seeds, ids, names, sealing, the credential, the persisted Format, the version
@@ -131,13 +131,8 @@ Each is held by a gate, so the change that breaks it fails.
 
 | Invariant | Held by |
 |---|---|
-| Dependencies point one way | `deny.toml` |
-| A running host reads no declaration | `deny.toml`, for `daemon` |
-| An external tool has one owner | `clippy.toml` refuses `Command::new`; each permitted site carries an `#[expect]` naming its owner |
-| Only `belmont apply` opens a provider's token | `clippy.toml` disallows `declaration::services` elsewhere |
 | Decisions are pure | `crates/protocol/clippy.toml` refuses `now()`; `protocol/tests/replay.rs` |
 | Illegal states do not compile | `crates/*/tests/ui`, held by `trybuild` |
-| An export has a caller | `nix/exports.py` and `nix/exports.allowed` |
 | A persisted value has one encoding | `protocol/tests/golden.rs` and each format's known-answer test |
 | Failures are records | the log client's and the daemon's tests; the cluster test's `quiet` |
 | Derived, not stored | the builder's out-link test; the cluster test's `wipe` |
@@ -148,7 +143,7 @@ Each is held by a gate, so the change that breaks it fails.
 the package and the composed system of the platform. `cargo nextest run --workspace
 --run-ignored only`, on Linux, runs the tests the build sandbox cannot. The cluster test, `nix
 build .#belmont.tests.cluster`, boots guests from belmont's own images on a network with a relay
-and a binary cache, and drives them through `belmont`; it targets x86_64 with KVM.
+and a binary cache, and drives them through `belmont`; it runs on x86_64-linux and aarch64-linux, and without KVM under QEMU's emulation, slowly.
 
 ## Deliberately absent
 

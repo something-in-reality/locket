@@ -31,10 +31,6 @@ pub fn system(toplevel: StorePath) -> System {
 /// Either program failing.
 #[must_use]
 pub fn instantiate<T: Output>(store: &Path, expression: &str) -> Derivation<T> {
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "spawns `nix-instantiate`, which this crate owns"
-    )]
     let mut instantiate = Command::new("nix-instantiate");
     instantiate
         .arg("--store")
@@ -71,10 +67,6 @@ pub fn requisites(store: &Path, path: &StorePath) -> BTreeSet<StorePath> {
 /// `nix` failing.
 #[must_use]
 pub fn held(store: &Path) -> BTreeSet<StorePath> {
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "spawns `nix`, which this crate owns"
-    )]
     let mut nix = Command::new("nix");
     nix.args(["--extra-experimental-features", "nix-command"])
         .args(["path-info", "--all", "--store"])
@@ -93,10 +85,6 @@ pub fn add(path: &Path) -> StorePath {
 }
 
 /// Returns the `nix-store` command.
-#[expect(
-    clippy::disallowed_methods,
-    reason = "spawns `nix-store`, which this crate owns"
-)]
 fn nix_store() -> Command {
     Command::new("nix-store")
 }

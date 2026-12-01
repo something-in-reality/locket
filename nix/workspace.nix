@@ -26,9 +26,7 @@
         fileset = lib.fileset.unions [
           (craneLib.fileset.commonCargoSources ../.)
           (lib.fileset.fileFilter (file: file.hasExt "stderr") ../crates)
-          ./exports.py
           ./schema.nix
-          ./exports.allowed
           ../crates/nix/tests
           ../crates/build/tests
           ../crates/declaration/tests

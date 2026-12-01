@@ -85,10 +85,6 @@ impl System {
 fn switch_commands(toplevel: &str) -> [Command; 2] {
     let set = Profile::new(Profile::SYSTEM)
         .set_command_of(Path::new(toplevel).join("sw/bin/nix-env"), toplevel);
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "builds the command of nix-darwin's `activate`, which this crate owns"
-    )]
     let activate = Command::new(Path::new(toplevel).join("activate"));
     [set, activate]
 }

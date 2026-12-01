@@ -18,8 +18,8 @@
 //! converge, the builder and the blob store's tags, each a reconcile that one driver runs on the
 //! log's folds; what those share: the closure installer, the trial and the secrets; and
 //! `darwin`, a Mac's process, which reconciles on the same folds through the same driver and
-//! installer. The crate depends on neither `declaration`, `build` nor `provision`, which
-//! `deny.toml` holds: a running host reads no declaration.
+//! installer. The crate depends on neither `declaration`, `build` nor `provision`: a running host
+//! reads no declaration.
 //!
 //! # State
 //!

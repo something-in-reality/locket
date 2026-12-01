@@ -865,7 +865,6 @@ fn with_services(dir: &Path) {
 /// Reads the accounts of the declaration `dir` under the known-answer root, and returns what
 /// its plan could not read, with why: each provider whose token failed, here before any call.
 async fn unread(dir: &Path) -> Vec<(String, String)> {
-    #[expect(clippy::disallowed_methods, reason = "the test opens the accounts")]
     let accounts = declaration::services(dir, &known_root()).expect("the accounts");
     accounts
         .plan()
@@ -881,9 +880,7 @@ fn services_refused(case: &str, edit: impl FnOnce(&Path)) -> Error {
     let dir = tempfile::tempdir().expect("a directory");
     with_services(dir.path());
     edit(dir.path());
-    #[expect(clippy::disallowed_methods, reason = "the test opens the accounts")]
-    let refused = declaration::services(dir.path(), &known_root()).expect_err(case);
-    refused
+    declaration::services(dir.path(), &known_root()).expect_err(case)
 }
 
 // The accounts are read from `services/` at the infrastructure directory's root, which holds no

@@ -58,10 +58,6 @@ fn path(cluster: &Name) -> Result<PathBuf> {
 /// `sudo` failing to run, and the password refused.
 pub fn authorize() -> Result<()> {
     let sudo = |args: &[&str], stdio: fn() -> Stdio| {
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "spawns `sudo`, which the daemon's darwin module owns"
-        )]
         std::process::Command::new("sudo")
             .args(args)
             .stdin(stdio())
@@ -152,10 +148,6 @@ async fn locked(path: &Path) -> Result<File> {
 
 /// Returns `command`'s program with its arguments as root through `sudo -H -n`.
 fn sudo(command: &std::process::Command) -> Command {
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "spawns `sudo`, which the daemon's darwin module owns"
-    )]
     let mut sudo = Command::new("sudo");
     sudo.args(["-H", "-n"])
         .arg(command.get_program())
@@ -207,10 +199,6 @@ mod tests {
 
     /// `script` as a command of the shell.
     fn sh(script: &str) -> Command {
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "spawns `sh`, which stands for a switch's command in this test"
-        )]
         let mut sh = Command::new("sh");
         sh.args(["-c", script]);
         sh

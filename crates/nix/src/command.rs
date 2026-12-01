@@ -44,10 +44,6 @@ impl Output {
 
 /// Returns the `nix` command with the flags every run carries, ready for a verb's arguments.
 pub(crate) fn nix() -> Command {
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "spawns `nix`, which this crate owns"
-    )]
     let mut command = Command::new("nix");
     command.args(FLAGS);
     command

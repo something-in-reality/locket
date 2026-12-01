@@ -85,10 +85,6 @@ impl Switch {
             .await
             .context("unconfirmed trial not found")?;
         info!(%system, running = %running.display(), "trying");
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "spawns `sync`, which the systemd module owns"
-        )]
         let mut sync = Command::new("sync");
         run(&mut sync, PROFILE).await?;
         let tried = match self.try_system(&state, &trial).await {
@@ -205,10 +201,6 @@ impl Launcher {
     /// `systemd-run` failing, and outlasting [`START`].
     pub(crate) async fn start(&self, system: &System) -> Result<()> {
         let program = std::env::current_exe().context("failed to find the path of this program")?;
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "spawns `systemd-run`, which the systemd module owns"
-        )]
         let mut command = Command::new(&self.systemd_run);
         command
             .arg(format!("--unit={SWITCH_UNIT}"))
@@ -238,10 +230,6 @@ impl Launcher {
     ///
     /// `systemctl` failing to run, and outlasting [`START`].
     pub(crate) async fn running(&self) -> Result<bool> {
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "spawns `systemctl`, which the systemd module owns"
-        )]
         let mut command = Command::new(&self.systemctl);
         command
             .args(["is-active", "--quiet", SWITCH_UNIT])
@@ -272,10 +260,6 @@ async fn confirmed(state: &Path, trial: &Trial) -> Result<()> {
 
 /// Runs `<system>/bin/switch-to-configuration <action>`, as `nixos-rebuild` runs it.
 async fn activate(system: &Path, action: &str) -> Result<()> {
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "spawns `switch-to-configuration`, which the systemd module owns"
-    )]
     let mut activate = Command::new(system.join("bin/switch-to-configuration"));
     activate.arg(action).env("NIXOS_INSTALL_BOOTLOADER", "0");
     run(&mut activate, ACTIVATE).await
@@ -284,10 +268,6 @@ async fn activate(system: &Path, action: &str) -> Result<()> {
 /// Reloads the host process, which observes the host again, or starts it when it is stopped, and
 /// waits for it to serve.
 async fn reload() -> Result<()> {
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "spawns `systemctl`, which the systemd module owns"
-    )]
     let mut reload = Command::new("systemctl");
     reload.args(["reload-or-restart", UNIT]);
     run(&mut reload, RESTART).await

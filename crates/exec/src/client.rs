@@ -117,10 +117,6 @@ impl Client {
     ///
     /// [`Error::Quote`](crate::Error::Quote) when a word of `argv` holds a NUL byte.
     pub fn ssh(&self, destination: &str, argv: &[String]) -> Result<Command> {
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "spawns `ssh`, which this crate owns"
-        )]
         let mut command = Command::new(program("ssh"));
         // `--` ends ssh's options, so the destination and the command are read as given.
         command

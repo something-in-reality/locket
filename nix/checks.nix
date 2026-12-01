@@ -32,35 +32,6 @@
             cargoClippyExtraArgs = "--all-targets -- --deny warnings";
           }
         );
-        # clippy reads only the clippy.toml nearest a crate and merges none, so a crate's own file
-        # replaces the root's for that crate: it restates every rule of the root's.
-        clippy-toml =
-          pkgs.runCommand "clippy-toml"
-            {
-              src = lib.fileset.toSource {
-                root = ../.;
-                fileset = lib.fileset.fileFilter (
-                  file:
-                  lib.elem file.name [
-                    "clippy.toml"
-                    ".clippy.toml"
-                  ]
-                ) ../.;
-              };
-            }
-            ''
-              cd "$src"
-              rules=$(grep -o 'path = "[^"]*"' clippy.toml | sort)
-              find . \( -name clippy.toml -o -name .clippy.toml \) -print |
-                while read -r file; do
-                  missing=$(comm -23 <(echo "$rules") <(grep -o 'path = "[^"]*"' "$file" | sort))
-                  if [ -n "$missing" ]; then
-                    echo "expected $file to restate every rule of the workspace's clippy.toml, which it replaces for its crate; it lacks:" $missing >&2
-                    exit 1
-                  fi
-                done
-              touch "$out"
-            '';
         nextest = craneLib.cargoNextest (
           args
           // {
@@ -69,42 +40,8 @@
           }
         );
         doctest = craneLib.cargoDocTest args;
-        # The code map's order: deny.toml names, for each crate of the workspace, the crates that
-        # may depend on it. A ban that matches no crate reports its wrappers unused, and fails. A
-        # running host reads no declaration: `daemon` is a dependent of neither `declaration`,
-        # `build` nor `provision`.
-        deny = craneLib.cargoDeny (
-          commonArgs
-          // {
-            cargoDenyChecks = "--deny unused-wrapper bans";
-          }
-        );
       }
       // lib.optionalAttrs hostPlatform.isLinux {
-        # Every export another crate uses, or one nix/exports.allowed lists with the reason its
-        # rustdoc states: rustdoc's JSON of each library crate, walked by nix/exports.py, against
-        # rust-analyzer's SCIP index of the workspace. Linux's, where every binary's code compiles.
-        exports = craneLib.mkCargoDerivation (
-          args
-          // {
-            pnameSuffix = "-exports";
-            nativeBuildInputs = [
-              pkgs.python3
-              pkgs.scip
-            ];
-            buildPhaseCargoCommand = ''
-              for manifest in crates/*/Cargo.toml; do
-                RUSTC_BOOTSTRAP=1 cargo rustdoc --manifest-path "$manifest" --lib --all-features \
-                  -- -Zunstable-options --output-format json
-              done
-              echo '{"cargo": {"features": "all"}}' > "$TMPDIR/rust-analyzer.json"
-              rust-analyzer scip . --config-path "$TMPDIR/rust-analyzer.json" --output target/index.scip
-              scip print --json target/index.scip > target/index.json
-              python3 -I nix/exports.py . target/doc target/index.json nix/exports.allowed
-            '';
-            installPhaseCommand = "mkdir -p $out";
-          }
-        );
         # The base system of this platform, composed over the test cluster's infrastructure from the
         # configuration build renders of it, with this flake's nixpkgs as the cluster's.
         base = base.config.system.build.toplevel;

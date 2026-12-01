@@ -41,10 +41,6 @@ impl Profile {
         program: impl AsRef<OsStr>,
         target: impl AsRef<OsStr>,
     ) -> std::process::Command {
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "builds the command of `nix-env`, which this crate owns"
-        )]
         let mut command = std::process::Command::new(program);
         command
             .arg("--profile")
