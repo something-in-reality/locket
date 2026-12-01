@@ -42,7 +42,7 @@ impl FromStr for Target {
     /// Parses `HOST` or `USER@HOST`.
     fn from_str(text: &str) -> Result<Self> {
         let (user, host) = match text.split_once('@') {
-            Some(("", _)) => bail!("expected a user before `@`, found none"),
+            Some(("", _)) => bail!("invalid target: missing user before `@`"),
             Some((user, host)) => (Some(user.to_owned()), host),
             None => (None, text),
         };
@@ -87,13 +87,13 @@ pub(crate) async fn run(
     let directory = directory(name)?;
     let proxy = proxy_command(infrastructure.as_deref(), &settings.seed()?, name)?;
     let client = exec::Client::write(&directory, &proxy, keys)
-        .with_context(|| format!("writing ssh's configuration to {}", directory.display()))?;
+        .with_context(|| format!("failed to write the ssh configuration to `{}`", directory.display()))?;
     let destination = match &target.user {
         Some(user) => format!("{user}@{}", target.host),
         None => target.host.to_string(),
     };
     let error = client.ssh(&destination, &command)?.exec();
-    Err(error).context("running ssh")
+    Err(error).context("failed to run ssh")
 }
 
 /// Returns the hosts the client's configuration names: `nixos`, the cluster's NixOS hosts, and
@@ -104,10 +104,7 @@ pub(crate) async fn run(
 /// The target naming root on a host outside `nixos`.
 fn reached(target: &Target, mut nixos: BTreeSet<Name>) -> Result<BTreeSet<Name>> {
     if !nixos.contains(&target.host) && target.user.as_deref() == Some("root") {
-        bail!(
-            "host `{}` is a Mac, which serves its primary user alone",
-            target.host
-        );
+        bail!("user `root` not permitted on host `{}`", target.host);
     }
     nixos.insert(target.host.clone());
     Ok(nixos)
@@ -127,12 +124,11 @@ async fn published(membership: &Membership, root: &Seed<Root>) -> Result<BTreeSe
             let declarations = log
                 .fold(protocol::Declaration::newest)
                 .await
-                .with_context(|| format!("log host {id}"))?;
+                .with_context(|| format!("failed to read the log of host `{id}`"))?;
             let newest = declarations.borrow();
             let newest = newest.as_ref().with_context(|| {
                 format!(
-                    "expected a declaration of cluster `{}` in its log, found none; `belmont \
-                     apply` publishes one",
+                    "no declaration of cluster `{}`; publish one with `belmont apply`",
                     membership.name()
                 )
             })?;
@@ -147,7 +143,7 @@ async fn published(membership: &Membership, root: &Seed<Root>) -> Result<BTreeSe
 /// has ended its stream, as the host does when its sshd exits, and closes the endpoint.
 pub(crate) async fn proxy(settings: &Settings, host: &Name) -> Result<()> {
     let reach = Reach::open(settings).await?;
-    let input = threaded(io::stdin()).context("reading standard input")?;
+    let input = threaded(io::stdin()).context("failed to read standard input")?;
     let id = reach.host(host);
     let proxied = reach
         .close_after(exec::proxy(
@@ -157,7 +153,7 @@ pub(crate) async fn proxy(settings: &Settings, host: &Name) -> Result<()> {
             tokio::io::stdout(),
         ))
         .await;
-    proxied.with_context(|| format!("carrying ssh's connection to host `{host}`"))
+    proxied.with_context(|| format!("failed to carry the ssh connection to host `{host}`"))
 }
 
 /// Returns a stream of what `input` yields, read on a thread of its own and carried through a
@@ -172,7 +168,7 @@ fn threaded(mut input: impl io::Read + Send + 'static) -> io::Result<UnixStream>
 
 /// Returns the directory of the cluster `name`'s client configuration: `~/.ssh/belmont/<name>`.
 fn directory(name: &Name) -> Result<PathBuf> {
-    let home = std::env::home_dir().context("expected a home directory, found none")?;
+    let home = std::env::home_dir().context("home directory not found")?;
     Ok(home.join(".ssh").join("belmont").join(name.as_str()))
 }
 
@@ -181,7 +177,7 @@ fn directory(name: &Name) -> Result<PathBuf> {
 /// cluster's name when exec found the cluster there, running `proxy` for the host ssh names as
 /// `%n`. Without a directory, `proxy` finds the cluster by this machine's membership.
 fn proxy_command(infrastructure: Option<&Path>, seed: &Path, name: &Name) -> Result<String> {
-    let program = std::env::current_exe().context("finding this belmont's own path")?;
+    let program = std::env::current_exe().context("failed to find the path of this belmont")?;
     let seed = fs_err::canonicalize(seed)?;
     let mut words = vec![text(&program)?.to_owned()];
     if let Some(infrastructure) = infrastructure {
@@ -203,7 +199,7 @@ fn proxy_command(infrastructure: Option<&Path>, seed: &Path, name: &Name) -> Res
 /// Returns `path` as UTF-8, which ssh's configuration holds.
 fn text(path: &Path) -> Result<&str> {
     path.to_str()
-        .with_context(|| format!("expected a UTF-8 path, found {}", path.display()))
+        .with_context(|| format!("invalid path `{}`: not UTF-8", path.display()))
 }
 
 #[cfg(test)]
@@ -247,7 +243,7 @@ mod tests {
         let refused = reached(&target, nixos).expect_err("root on a Mac");
         assert_eq!(
             refused.to_string(),
-            "host `laptop` is a Mac, which serves its primary user alone"
+            "user `root` not permitted on host `laptop`"
         );
     }
 
