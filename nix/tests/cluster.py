@@ -15,14 +15,18 @@ import subprocess
 import threading
 from collections.abc import Callable
 
+# The factor by which every bound below grows when the guests run under QEMU's software
+# emulation, as the driver's machines do without /dev/kvm.
+SLOWDOWN = 1 if os.access("/dev/kvm", os.R_OK | os.W_OK) else 8
+
 # How long a guest takes to boot and serve.
-BOOT = dt.timedelta(minutes=5)
+BOOT = SLOWDOWN * dt.timedelta(minutes=5)
 
 # How long a declaration takes to reach a host: built, installed and switched to.
-CONVERGE = dt.timedelta(minutes=20)
+CONVERGE = SLOWDOWN * dt.timedelta(minutes=20)
 
 # How long one `belmont` command takes, unless its call names another bound.
-COMMAND = dt.timedelta(minutes=5)
+COMMAND = SLOWDOWN * dt.timedelta(minutes=5)
 
 # How long a switch gives a system's process to serve, belmont's own bound: what a unit of the
 # system takes at most to see what the switch brought, once the host reports the system.

@@ -80,7 +80,7 @@
 
       # The package's NixOS tests, in `passthru.tests` as nixpkgs holds a package's: outside the
       # checks, each built by name.
-      tests = lib.optionalAttrs (hostPlatform.isLinux && hostPlatform.isx86_64) {
+      tests = lib.optionalAttrs (hostPlatform.isLinux) {
         cluster = import ./tests/cluster.nix {
           inherit self inputs pkgs;
           belmont = binary "belmont" { } { };

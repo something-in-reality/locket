@@ -30,24 +30,27 @@
 }:
 let
   inherit (pkgs) lib;
+  inherit (pkgs.stdenv.hostPlatform) system;
   directory = ../../tests/cluster;
 
   # The known-answer root seed of identity's fixture, under which the committed secrets are
   # sealed.
   seed = pkgs.writeText "seed" "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f";
 
-  # The test's infrastructure directory: the committed one, naming nixpkgs and belmont by the store
-  # paths of belmont's own nixpkgs input and source, which nix reads with no network.
+  # The test's infrastructure directory: the committed one, with the hosts of the test's system, and
+  # nixpkgs and belmont named by the store paths of belmont's own nixpkgs input and source, which
+  # nix reads with no network.
   infrastructure = pkgs.runCommand "infrastructure" { } ''
     cp -r ${directory + "/infrastructure"} $out
     chmod -R u+w $out
     substituteInPlace $out/clusters/test/cluster.toml \
+      --replace-fail 'system = "x86_64-linux"' 'system = "${system}"' \
       --replace-fail 'github:NixOS/nixpkgs/nixos-unstable' 'path:${inputs.nixpkgs.outPath}' \
       --replace-fail 'github:something-in-reality/belmont' 'path:${self.outPath}'
   '';
 
-  # What `name`'s committed configuration composes over the committed infrastructure directory, with
-  # belmont's nixpkgs input as the cluster's and its release as the state version, which the
+  # What `name`'s committed configuration composes over the committed infrastructure directory, on
+  # the test's system, with belmont's nixpkgs input as the cluster's and its release as the state version, which the
   # test's `belmont` records for each host new to cluster.lock: the system `belmont` evaluates in
   # the test.
   build =
@@ -55,6 +58,7 @@ let
     (self.lib.compose (
       lib.importTOML (directory + "/configuration/${name}.toml")
       // {
+        platform = system;
         state-version = inputs.nixpkgs.lib.trivial.release;
       }
     ) (directory + "/infrastructure") { inherit (inputs) nixpkgs; }).config.system.build;
