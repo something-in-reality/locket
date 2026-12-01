@@ -147,32 +147,40 @@ impl ProtocolHandler for Server {
 
 /// Returns the `sshd_config` of a server whose files are in `directory`, admitting `users` by the
 /// authorized user key alone, and accepting the client's `COLORTERM`. With `root`, the sshd of a
-/// process run as root, it admits root as well and opens each session through PAM.
+/// process run as root, it admits root as well and opens each session through PAM. Each path is
+/// quoted, as sshd reads an argument that holds a space.
 fn sshd_config(directory: &Path, users: &[UserName], root: bool) -> String {
     let allowed = root
         .then_some("root")
         .into_iter()
         .chain(users.iter().map(UserName::as_str));
-    let yes = |set: bool| if set { "yes" } else { "no" };
     let root_login = if root { "prohibit-password" } else { "no" };
+    let quoted = |path: &Path| format!("\"{}\"", path.display());
     let lines = [
-        format!("HostKey {}", directory.join(HOST_KEY).display()),
-        format!(
+        Some(format!("HostKey {}", quoted(&directory.join(HOST_KEY)))),
+        Some(format!(
             "AuthorizedKeysFile {}",
-            directory.join(AUTHORIZED_KEYS).display()
-        ),
-        "AuthenticationMethods publickey".to_owned(),
-        "PasswordAuthentication no".to_owned(),
-        "KbdInteractiveAuthentication no".to_owned(),
-        format!("PermitRootLogin {root_login}"),
-        format!("AllowUsers {}", allowed.collect::<Vec<_>>().join(" ")),
-        format!("ModuliFile {OPENSSH}/etc/ssh/moduli"),
-        "Subsystem sftp internal-sftp".to_owned(),
-        "AcceptEnv COLORTERM".to_owned(),
-        "PrintMotd no".to_owned(),
-        format!("UsePAM {}", yes(root)),
+            quoted(&directory.join(AUTHORIZED_KEYS))
+        )),
+        Some("AuthenticationMethods publickey".to_owned()),
+        Some("PasswordAuthentication no".to_owned()),
+        Some("KbdInteractiveAuthentication no".to_owned()),
+        Some(format!("PermitRootLogin {root_login}")),
+        Some(format!(
+            "AllowUsers {}",
+            allowed.collect::<Vec<_>>().join(" ")
+        )),
+        Some(format!("ModuliFile {OPENSSH}/etc/ssh/moduli")),
+        Some("Subsystem sftp internal-sftp".to_owned()),
+        Some("AcceptEnv COLORTERM".to_owned()),
+        Some("PrintMotd no".to_owned()),
+        root.then(|| "UsePAM yes".to_owned()),
     ];
-    lines.iter().map(|line| format!("{line}\n")).collect()
+    lines
+        .into_iter()
+        .flatten()
+        .map(|line| format!("{line}\n"))
+        .collect()
 }
 
 #[cfg(test)]
@@ -188,8 +196,8 @@ mod tests {
         let users = ["dyl".parse::<UserName>().expect("a user")];
         let config = sshd_config(Path::new("/var/lib/belmont/ssh"), &users, true);
         for expected in [
-            "HostKey /var/lib/belmont/ssh/ssh_host_ed25519_key\n",
-            "AuthorizedKeysFile /var/lib/belmont/ssh/authorized_keys\n",
+            "HostKey \"/var/lib/belmont/ssh/ssh_host_ed25519_key\"\n",
+            "AuthorizedKeysFile \"/var/lib/belmont/ssh/authorized_keys\"\n",
             "AuthenticationMethods publickey\n",
             "AllowUsers root dyl\n",
             "Subsystem sftp internal-sftp\n",
@@ -202,20 +210,21 @@ mod tests {
     }
 
     // The sshd of a process run as a user, as a Mac's is, admits that user alone, refuses root,
-    // and opens no PAM session.
+    // names no PAM option, and quotes its paths, which hold a space on a Mac.
     #[test]
     fn config_of_a_user_admits_that_user_alone() {
         let users = ["dyl".parse::<UserName>().expect("a user")];
         let directory = Path::new("/Users/dyl/Library/Application Support/belmont/dev/ssh");
         let config = sshd_config(directory, &users, false);
         for expected in [
+            "HostKey \"/Users/dyl/Library/Application Support/belmont/dev/ssh/ssh_host_ed25519_key\"\n",
             "AllowUsers dyl\n",
             "PermitRootLogin no\n",
-            "UsePAM no\n",
             "AuthenticationMethods publickey\n",
         ] {
             assert!(config.contains(expected), "{expected}: {config}");
         }
+        assert!(!config.contains("UsePAM"), "{config}");
         assert!(!config.contains("root "), "{config}");
     }
 
