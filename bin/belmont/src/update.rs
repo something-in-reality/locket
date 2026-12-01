@@ -6,7 +6,7 @@ use anstream::println;
 use anyhow::{Context as _, Result};
 use build::{InputName, Moved, Update};
 
-use crate::columns::Columns;
+use crate::layout::{Detail, Layout, Line, Mark};
 use crate::locked;
 use crate::settings::Settings;
 
@@ -24,19 +24,27 @@ pub(crate) async fn run(settings: &Settings, inputs: Vec<InputName>) -> Result<(
     let moved = build::update(&declaration, &infrastructure, &belmont, &update)
         .await
         .context("locking the cluster's flake")?;
-    let columns = Columns::fit(moved.iter().map(|moved| [moved.input.as_str()]));
-    for Moved {
-        input,
-        before,
-        after,
-    } in &moved
-    {
-        let revisions = format!(
-            "{} -> {}",
-            short(before.as_deref()),
-            short(after.as_deref())
-        );
-        println!("{}", columns.line([input.as_str(), &revisions]));
+    let lines: Vec<Line> = moved
+        .iter()
+        .map(
+            |Moved {
+                 input,
+                 before,
+                 after,
+             }| {
+                let revisions = (
+                    String::new(),
+                    short(before.as_deref()).to_owned(),
+                    short(after.as_deref()).to_owned(),
+                );
+                Line::new(Mark::Change, input.as_str().into())
+                    .with(Detail::Changes(vec![revisions]))
+            },
+        )
+        .collect();
+    let table = Layout::stdout().table(lines.iter().map(|line| &line.name));
+    for line in &lines {
+        println!("{}", table.line(line));
     }
     if moved.is_empty() {
         println!("every input is locked as it was");

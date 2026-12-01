@@ -11,9 +11,9 @@ mod apply;
 mod bootstrap;
 mod build;
 mod cluster;
-mod columns;
 mod darwin;
 mod exec;
+mod layout;
 mod linux_builder;
 mod locked;
 mod read;
@@ -21,7 +21,6 @@ mod secret;
 mod seed;
 mod settings;
 mod status;
-mod style;
 mod terminal;
 mod update;
 

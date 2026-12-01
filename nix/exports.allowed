@@ -48,7 +48,6 @@ provision::Held
 provision::Plan::new
 provision::Listed.id
 provision::Listed.kind
-provision::Listed.fields
 provision::Entry::word
 provision::Entry::detail
 provision::cloudflare::Kind

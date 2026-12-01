@@ -47,6 +47,8 @@ provision.workspace = true
 # The host name of the Mac `apply` runs on, which names its darwin host, and the signal that
 # stops the Linux builder.
 rustix = { workspace = true, features = ["process", "system"] }
+# The fields and values of a planned resource.
+serde_json.workspace = true
 # ssh's command line and `ProxyCommand`, their words quoted for the shell.
 shlex.workspace = true
 # The Linux builder's key, in OpenSSH's format.
@@ -54,6 +56,8 @@ ssh-key.workspace = true
 # The out-link that roots an image or a darwin system while `build` and `apply` use it, and the
 # stamped images `apply` creates machines from.
 tempfile.workspace = true
+# The width of the terminal standard output is.
+terminal_size.workspace = true
 tokio = { workspace = true, features = [
   "fs",
   "io-std",
@@ -72,8 +76,6 @@ uzers.workspace = true
 zeroize.workspace = true
 
 [dev-dependencies]
-# The fields of a held resource in the services section's tests.
-serde_json.workspace = true
 # `test-utils`: the derivations and systems of the tests.
 nix = { workspace = true, features = ["test-utils"] }
 # The daemon of a test store, served over a child's standard streams.
