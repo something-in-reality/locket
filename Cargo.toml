@@ -158,3 +158,11 @@ opt-level = 3
 
 [profile.dev.package.bao-tree]
 opt-level = 3
+
+# The compressor of a cloud host's disk, gzip's deflate and its checksum, which takes a disk of
+# GiB; unoptimised, it compresses at a few MB/s.
+[profile.dev.package.miniz_oxide]
+opt-level = 3
+
+[profile.dev.package.crc32fast]
+opt-level = 3

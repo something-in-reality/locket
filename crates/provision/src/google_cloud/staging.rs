@@ -231,7 +231,7 @@ impl Client<'_> {
 
     /// Uploads `archive`, `length` bytes, as [`OBJECT`] of `bucket`: a resumable upload, sent a
     /// [`CHUNK`] at a time from where Cloud Storage says it holds the bytes to.
-    async fn upload(&self, bucket: &str, archive: File, length: u64) -> Call<()> {
+    pub(super) async fn upload(&self, bucket: &str, archive: File, length: u64) -> Call<()> {
         let started = self
             .http
             .post(self.url(&format!("upload/storage/v1/b/{bucket}/o")))

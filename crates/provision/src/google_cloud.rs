@@ -623,13 +623,15 @@ impl<'a> Client<'a> {
     }
 
     /// Returns the client of `project` with `credentials`, against Compute at `compute` and Cloud
-    /// Storage at `storage`, whose hosts' disks `images` gives.
+    /// Storage at `storage`, whose hosts' disks `images` gives. The SDK's HTTP client takes
+    /// rustls's default provider, which this installs as ring.
     pub(crate) fn at(
         project: &str,
         credentials: Credentials,
         (compute, storage): (&str, &str),
         images: &'a dyn Images,
     ) -> Client<'a> {
+        http::install_ring();
         Client {
             project: project.to_owned(),
             credentials,
