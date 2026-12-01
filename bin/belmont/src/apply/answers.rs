@@ -6,7 +6,8 @@ use anstream::println;
 use anyhow::Result;
 use identity::Name;
 
-use super::{Plan, line};
+use super::Plan;
+use crate::layout::{Detail, Layout, Line, Mark};
 use crate::terminal::{self, Answer};
 
 /// A [`Plan`] whose question is answered.
@@ -33,12 +34,12 @@ impl Plan {
 
     /// Asks the plan's question at the terminal, when it has one, and returns the answered plan.
     /// A question declined or without a terminal to answer it leaves the machines as they are:
-    /// the Mac's line says so, and the result is `None`.
+    /// the Mac's line, laid out for `layout`, says so, and the result is `None`.
     ///
     /// # Errors
     ///
     /// The terminal failing to read.
-    pub(super) fn ask(self) -> Result<Option<Answers>> {
+    pub(super) fn ask(self, layout: &Layout) -> Result<Option<Answers>> {
         let Some(question) = self.question() else {
             return Ok(Some(Answers { plan: self }));
         };
@@ -52,9 +53,10 @@ impl Plan {
                     "host name `{nodename}` names no declared host; confirm at a terminal, or \
                      rename this Mac: sudo scutil --set LocalHostName {host}"
                 ),
-                _ => String::from("declined; nothing changed"),
+                _ => String::from("declined"),
             };
-            println!("{}", line(&self.columns(), host, "left", detail));
+            let line = Line::new(Mark::Left, host.as_str().into()).with(Detail::Text(detail));
+            println!("{}", self.table(layout).line(&line));
         }
         Ok(None)
     }

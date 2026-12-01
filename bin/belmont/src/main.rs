@@ -14,9 +14,9 @@ mod apply;
 mod bootstrap;
 mod build;
 mod cluster;
-mod columns;
 mod darwin;
 mod exec;
+mod layout;
 mod linux_builder;
 mod locked;
 mod read;
@@ -24,7 +24,6 @@ mod secret;
 mod seed;
 mod settings;
 mod status;
-mod style;
 mod terminal;
 mod update;
 
@@ -80,35 +79,33 @@ enum Command {
     /// Show what apply would change
     ///
     /// Plans the machines against the cluster's log and the services against each account, and
-    /// prints both plans with each question apply would ask. It changes no host or account and
-    /// creates no seed; it says which of the cluster's lock files it wrote.
+    /// prints both with each question apply would ask. It changes nothing.
+    ///
+    /// Marks: + new, ~ change, - removal, ? undeclared or asked, = unchanged, ✓ done, ✗ failed,
+    /// · left as it is, … in progress.
     Plan,
-    /// Make the machines and services what the infrastructure directory declares
+    /// Apply the directory to your machines and services
     ///
-    /// Plans as plan does, asks at the terminal before it deletes, archives, replaces or changes
-    /// what it cannot undo, and before it takes this Mac for a host, then makes the changes: it
-    /// switches this Mac, publishes each NixOS host's system, and follows each host until it runs
-    /// it. Without a terminal, each question's item is left as it is.
+    /// Plans as plan does, asks at the terminal before anything it cannot undo, then makes the
+    /// changes and follows each host until it runs its system. Without a terminal, each question's
+    /// item is left as it is.
     Apply,
-    /// Lock the cluster's inputs again
+    /// Update locked inputs
     ///
-    /// Locks the named inputs of the cluster's flake again, every input when none is named, and
-    /// prints each input whose revision moved. It changes no host; plan and apply then use the
-    /// new flake.lock. The input belmont follows the belmont that runs.
+    /// Locks the named inputs of the cluster's flake again, or every input, and prints each that
+    /// moved. It changes no host.
     Update {
-        /// An input of the cluster's flake, as nixpkgs or an input a module states
+        /// An input of the cluster's flake, as nixpkgs
         input: Vec<InputName>,
     },
-    /// Show each host's state, declared system and running system
+    /// Show what each host is running
     ///
-    /// Reads the cluster's log and prints a row per host: its progress toward the system the
-    /// newest apply declared for it, that system, and the system it runs, with when it said so.
+    /// Prints each host's progress toward its declared system, and the system it runs since when.
     Status,
-    /// Open a shell or run a command on a host
+    /// Run a command or a shell on a host
     ///
-    /// Connects to a NixOS host with ssh through the cluster's network, as USER or the local
-    /// user. With a command after --, it runs the command there; without one, it opens the
-    /// user's login shell.
+    /// Connects with ssh through the cluster's network, as USER or the local user. It runs the
+    /// command after --, or opens a login shell.
     Exec {
         /// The host, and the user to log in as
         #[arg(value_name = "[USER@]HOST")]
@@ -117,38 +114,34 @@ enum Command {
         #[arg(last = true)]
         command: Vec<String>,
     },
-    /// Print a topic's records
+    /// Print records from the log
     ///
-    /// Prints each record of the topic the cluster's log holds, one per line: its offset, time,
-    /// author and payload.
+    /// Prints each record of the topic, one per line: its offset, time, author and payload.
     Read {
         /// The topic
         topic: read::Topic,
-        /// Keep printing records as the log stores them
+        /// Keep printing records as they arrive
         #[arg(long)]
         follow: bool,
     },
-    /// Build a new host's image, or a guest's disk
+    /// Build a host's image
     ///
-    /// For a host with a machine of its own, writes HOST.raw, the image its machine boots, with
-    /// the host's credential. For a guest, writes its disk where its hypervisor boots it, and
-    /// runs on that hypervisor.
+    /// Writes HOST.raw, the image a host's own machine boots, or a guest's disk on its hypervisor.
     Build {
         /// The host
         host: Name,
     },
-    /// Seal a secret from standard input
+    /// Seal a secret
     ///
-    /// Reads standard input to its end and seals it under the root seed into PATH, below the
-    /// infrastructure directory. apply opens it for each host that reads it.
+    /// Reads standard input and seals it under the root seed into PATH. apply opens it for each
+    /// host that reads it.
     Secret {
-        /// The secret's path in the infrastructure directory, ending in .secret
+        /// The secret's path in the directory, ending in .secret
         path: ::declaration::Secret,
     },
     /// Create the root seed
     ///
-    /// Every key of each cluster derives from the root seed. The seed is written at --seed, and
-    /// a seed already there is kept.
+    /// Writes the seed every cluster key derives from at --seed, and keeps one already there.
     Seed {
         #[command(subcommand)]
         command: Seed,

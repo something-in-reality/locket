@@ -34,12 +34,12 @@
 //!   another system than its own as the plan is read; a diagnostic from one of them or from its
 //!   builder is heard.
 //!
-//! Standard output holds each section's heading, one line per host, resource and event,
-//! `<subject> <word> <detail>` in columns, and the section's count; standard error holds what
-//! the run does between them. A system is written by its short store path.
+//! Standard output holds each section's heading, one [`Line`] per host, resource and event,
+//! the section's [`Count`], and under `apply` one line of what the run did; standard error holds
+//! what the run does between them. A system is written by its version and short hash.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fmt::Display;
+use std::fmt::{self, Display};
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -64,11 +64,10 @@ use tokio::time::{Instant, sleep_until};
 
 use crate::bootstrap::{self, Seeding};
 use crate::cluster::{Cluster, warn_skipped};
-use crate::columns::Columns;
 use crate::darwin::{self, Mac};
+use crate::layout::{self, Count, Detail, Heading, Layout, Line, Mark, Table};
 use crate::locked;
 use crate::settings::{self, Settings};
-use crate::style::{self, Heading, Word};
 
 mod answers;
 mod services;
@@ -147,6 +146,7 @@ fn wrote(before: &[Option<Vec<u8>>; 3], after: &[Option<Vec<u8>>; 3]) -> Option<
 /// to read or create, which both sections need.
 pub(crate) async fn run(settings: &Settings, verb: Verb) -> Result<ExitCode> {
     let infrastructure = settings.infrastructure()?;
+    let layout = Layout::stdout();
     let declared = settings.declared(&infrastructure)?;
     let written = declared
         .as_ref()
@@ -155,8 +155,10 @@ pub(crate) async fn run(settings: &Settings, verb: Verb) -> Result<ExitCode> {
     let services = || Services::plan(&infrastructure, &root);
     let (cluster, belmont, mut daemon) = match open(declared.as_ref(), &root).await {
         Ok(Some(opened)) => opened,
-        Ok(None) => return Ok(sections(Ok(None), services().await, &written, verb).await),
-        Err(error) => return Ok(sections(Err(error), services().await, &written, verb).await),
+        Ok(None) => return Ok(sections(Ok(None), services().await, &written, verb, layout).await),
+        Err(error) => {
+            return Ok(sections(Err(error), services().await, &written, verb, layout).await);
+        }
     };
     let applied = cluster.close_after(async {
         let flake = build::Flake::new(
@@ -171,10 +173,12 @@ pub(crate) async fn run(settings: &Settings, verb: Verb) -> Result<ExitCode> {
         );
         let flake = match flake {
             Ok(flake) => flake,
-            Err(error) => return sections(Err(error), services().await, &written, verb).await,
+            Err(error) => {
+                return sections(Err(error), services().await, &written, verb, layout).await;
+            }
         };
         let machines = Context::new(&cluster, &flake, &root, &mut daemon).await;
-        sections(machines.map(Some), services().await, &written, verb).await
+        sections(machines.map(Some), services().await, &written, verb, layout).await
     });
     Ok(applied.await)
 }
@@ -198,21 +202,26 @@ async fn open(
     Ok(Some((cluster, belmont, daemon)))
 }
 
-/// Returns `result`'s value, or reports its error as `section`'s and sets `failed`.
-fn reported<T>(section: &str, result: Result<T>, failed: &mut bool) -> Option<T> {
+/// Returns `result`'s value, or reports its error as `section`'s and adds `section` to `failed`.
+fn reported<T>(
+    section: &'static str,
+    result: Result<T>,
+    failed: &mut BTreeSet<&'static str>,
+) -> Option<T> {
     result
         .inspect_err(|error| {
             eprintln!("belmont: {section}: {error:#}");
-            *failed = true;
+            failed.insert(section);
         })
         .ok()
 }
 
 /// Prints the plans of `machines`, `None` when no cluster is declared, and `services`, each its
-/// section's or why it has none. Under [`Verb::Plan`], prints each question `apply` would ask,
-/// and names each file of [`WRITTEN`] that differs from `written`, the cluster's directory with
-/// the files before the run. Under [`Verb::Apply`], asks each section's questions and publishes
-/// the services, then the machines. A failure of one section is reported and the other runs on.
+/// section's or why it has none, laid out for `layout`, a blank line between them. Under
+/// [`Verb::Plan`], prints each question `apply` would ask, and names each file of [`WRITTEN`]
+/// that differs from `written`, the cluster's directory with the files before the run. Under
+/// [`Verb::Apply`], asks each section's questions, publishes the services, then the machines,
+/// and prints the [`Summary`]. A failure of one section is reported and the other runs on.
 /// Returns the run's exit code: the machines' when it is a failure, as an interrupt's, and
 /// otherwise a failure when either section failed.
 async fn sections(
@@ -220,28 +229,32 @@ async fn sections(
     services: Result<Services>,
     written: &Option<(PathBuf, [Option<Vec<u8>>; 3])>,
     verb: Verb,
+    layout: Layout,
 ) -> ExitCode {
-    let mut failed = false;
+    let mut failed = BTreeSet::new();
     let machines = reported("machines", machines, &mut failed);
     let services = reported("services", services, &mut failed);
-    if let Some(None) = machines {
-        println!("{}  no cluster in {CLUSTERS}/", Heading("machines"));
+    let plans = machines
+        .as_ref()
+        .map(|machines| machines.as_ref().map(|(plan, _)| plan));
+    print!("{}", render(plans, services.as_ref(), &layout));
+    if services.as_ref().is_some_and(Services::unread) {
+        failed.insert("services");
     }
     let machines = machines.flatten();
-    if let Some((plan, _)) = &machines {
-        print!("{plan}");
-    }
-    if let Some(services) = &services {
-        print!("{services}");
-        failed |= services.unread();
-    }
     if verb == Verb::Plan {
-        let questions = machines
+        let questions: Vec<String> = machines
             .iter()
             .filter_map(|(plan, _)| plan.question())
-            .chain(services.iter().flat_map(Services::questions));
+            .chain(services.iter().flat_map(Services::questions))
+            .collect();
+        if !questions.is_empty() {
+            println!();
+        }
+        let table = layout.table([]);
         for question in questions {
-            println!("apply asks: {question}");
+            let line = Line::new(Mark::Ask, layout::Name::default()).with(Detail::Text(question));
+            println!("{}", table.line(&line));
         }
         if let Some(line) = written
             .as_ref()
@@ -249,32 +262,118 @@ async fn sections(
         {
             eprintln!("{line}");
         }
-        return if failed {
-            ExitCode::FAILURE
-        } else {
+        return if failed.is_empty() {
             ExitCode::SUCCESS
+        } else {
+            ExitCode::FAILURE
         };
     }
+    println!();
     let machines = machines.and_then(|(plan, context)| {
-        reported("machines", plan.ask(), &mut failed)
+        reported("machines", plan.ask(&layout), &mut failed)
             .flatten()
             .map(|answers| (answers, context))
     });
-    let services = services.and_then(|services| reported("services", services.ask(), &mut failed));
+    let services =
+        services.and_then(|services| reported("services", services.ask(&layout), &mut failed));
+    let mut summary = Summary::default();
     if let Some(services) = services {
-        reported("services", services.publish().await, &mut failed);
+        let published = reported("services", services.publish(&layout).await, &mut failed);
+        summary.changes = published.unwrap_or_default();
     }
     let code = match machines {
-        Some((answers, context)) => {
-            reported("machines", answers.publish(context).await, &mut failed)
-        }
+        Some((answers, context)) => reported(
+            "machines",
+            answers.publish(context, &layout).await,
+            &mut failed,
+        ),
         None => None,
     };
+    let code = code.map(|(code, hosts)| {
+        summary.hosts = hosts;
+        code
+    });
+    summary.failed.clone_from(&failed);
+    println!("{summary}");
     match code {
         Some(code) if code != ExitCode::SUCCESS => code,
-        _ if failed => ExitCode::FAILURE,
+        _ if !failed.is_empty() => ExitCode::FAILURE,
         _ => ExitCode::SUCCESS,
     }
+}
+
+/// Returns the plans laid out for `layout`, a blank line between them: the machines', or that no
+/// cluster is declared, then the services'; each `None` when its section failed.
+fn render(machines: Option<Option<&Plan>>, services: Option<&Services>, layout: &Layout) -> String {
+    let machines = machines.map(|plan| match plan {
+        Some(plan) => plan.render(layout),
+        None => format!("{}  no cluster in {CLUSTERS}/\n", Heading("machines")),
+    });
+    let services = services.map(|services| services.render(layout));
+    let sections: Vec<String> = [machines, services]
+        .into_iter()
+        .flatten()
+        .filter(|section| !section.is_empty())
+        .collect();
+    sections.join("\n")
+}
+
+/// What an `apply` did, as its last line says: the sections that failed, how each host it waited
+/// for ended, and each change to the services.
+#[derive(Debug, Default)]
+struct Summary {
+    failed: BTreeSet<&'static str>,
+    hosts: Count,
+    changes: Count,
+}
+
+impl Summary {
+    /// Returns the run's mark: failed when a section, a host or a change failed; in progress when
+    /// a host is; done otherwise.
+    fn mark(&self) -> Mark {
+        let failures = self.hosts.of(Mark::Failed) + self.changes.of(Mark::Failed);
+        if !self.failed.is_empty() || failures > 0 {
+            Mark::Failed
+        } else if self.hosts.of(Mark::Working) > 0 {
+            Mark::Working
+        } else {
+            Mark::Done
+        }
+    }
+}
+
+impl Display for Summary {
+    /// Writes `<mark> <counts>`: each section that failed, then each count that is not zero,
+    /// joined by ` · `, or `no changes`; as `✓ 2 hosts running · 5 changes`.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let (hosts, changes) = (&self.hosts, &self.changes);
+        let counts = [
+            counted(hosts.of(Mark::Failed), "host", " failed"),
+            counted(changes.of(Mark::Failed), "change", " failed"),
+            counted(hosts.of(Mark::Done), "host", " running"),
+            counted(hosts.of(Mark::Working), "host", " pending"),
+            counted(changes.of(Mark::Done), "change", ""),
+            counted(changes.of(Mark::Left), "change", " left"),
+        ];
+        let parts: Vec<String> = self
+            .failed
+            .iter()
+            .map(|section| format!("{section} failed"))
+            .chain(counts.into_iter().flatten())
+            .collect();
+        let parts = if parts.is_empty() {
+            String::from("no changes")
+        } else {
+            parts.join(" · ")
+        };
+        write!(f, "{} {parts}", self.mark())
+    }
+}
+
+/// Returns `<count> <noun><state>`, the noun agreeing in number, or `None` when `count` is zero.
+fn counted(count: usize, noun: &str, state: &str) -> Option<String> {
+    let plural = if count == 1 { "" } else { "s" };
+    (count > 0).then(|| format!("{count} {noun}{plural}{state}"))
 }
 
 /// The folds of the log a plan reads: the newest `Declaration`, and each host's status.
@@ -308,8 +407,7 @@ impl Against {
 
 /// What the machines section decided before it changes anything: the `Declaration` it appends
 /// and what it is read against, this Mac's darwin host and its change, and the guests this Mac
-/// creates. Its `Display` is the plan's lines on standard output; [`Plan::header`] is its line on
-/// standard error.
+/// creates. [`Plan::render`] lays it out for standard output.
 #[derive(Debug)]
 struct Plan {
     /// The cluster's name.
@@ -330,72 +428,55 @@ struct Plan {
 impl Plan {
     /// Returns the line of each host: each NixOS host's against the newest `Declaration`, each
     /// guest this Mac creates as new, and this Mac's against the system it runs.
-    fn hosts(&self) -> Vec<(Name, Change, String)> {
+    fn lines(&self) -> Vec<Line> {
         let newest = self.against.newest().map(|newest| &newest.payload);
         let hosts = self
             .record
             .plan(newest)
             .into_iter()
             .map(|(host, _, change, system)| {
+                let system = version(&host, &system);
                 if self.guests.contains(&host) {
-                    let system = format!("{}, new guest", short(&system));
-                    (host, Change::New, system)
+                    let detail = Detail::Text(format!("{system}, new guest"));
+                    Line::new(Mark::New, host.as_str().into()).with(detail)
                 } else {
-                    (host, change, short(&system))
+                    Line::new(change.into(), host.as_str().into()).with(Detail::Text(system))
                 }
             });
-        let mac = self
-            .mac
-            .iter()
-            .map(|(host, change, system)| (host.clone(), *change, short(system)));
+        let mac = self.mac.iter().map(|(host, change, system)| {
+            Line::new((*change).into(), host.as_str().into())
+                .with(Detail::Text(version(host, system)))
+        });
         hosts.chain(mac).collect()
     }
 
-    /// Returns the columns of every line the section prints: its hosts'.
-    fn columns(&self) -> Columns {
-        let hosts = self.hosts();
-        columns(hosts.iter().map(|(host, ..)| host.as_str()))
+    /// Returns the table of the section's lines, laid out for `layout`.
+    fn table(&self, layout: &Layout) -> Table {
+        layout.table(self.lines().iter().map(|line| &line.name))
     }
 
-    /// Returns the section's heading: the cluster, and the time of the apply the plan is read
-    /// against, or why every host is new.
-    fn heading(&self) -> String {
+    /// Returns the section's heading: the cluster, and when the apply the plan is read against
+    /// was made, or why every host is new.
+    fn heading(&self, layout: &Layout) -> String {
         let against = match &self.against {
             Against::Nothing => format!(
-                "; log host `{}` did not answer within {}, so every host is new",
+                " · log host `{}` did not answer within {}, so every host is new",
                 self.log,
-                style::duration(log::ANSWER)
+                layout::duration(log::ANSWER)
             ),
             Against::Newest(None) => String::new(),
-            Against::Newest(Some(newest)) => format!(", last applied {:.0}", newest.time),
+            Against::Newest(Some(newest)) => format!(" · {}", layout.time(newest.time)),
         };
-        format!("{}  cluster {}{against}", Heading("machines"), self.cluster)
+        format!("{}  {}{against}", Heading("machines"), self.cluster)
     }
 
-    /// Returns the section's closing line: how many hosts are new, change, are removed and are
-    /// unchanged.
-    fn count(&self) -> String {
-        let hosts = self.hosts();
-        let count = |of: Change| hosts.iter().filter(|(_, change, _)| *change == of).count();
-        format!(
-            "{} new, {}, {} removed, {} unchanged",
-            count(Change::New),
-            changes(count(Change::Changes)),
-            count(Change::Removed),
-            count(Change::Unchanged),
-        )
-    }
-}
-
-impl Display for Plan {
-    /// Writes the section: its heading, each host's line in columns, and its count.
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        writeln!(formatter, "{}", self.heading())?;
-        let columns = self.columns();
-        for (host, change, system) in self.hosts() {
-            writeln!(formatter, "{}", line(&columns, &host, change, system))?;
-        }
-        writeln!(formatter, "{}", self.count())
+    /// Returns the section laid out for `layout`: its heading, each host's line, and its count.
+    fn render(&self, layout: &Layout) -> String {
+        let lines = self.lines();
+        let table = self.table(layout);
+        let count: Count = lines.iter().map(|line| line.mark).collect();
+        let lines: String = lines.iter().map(|line| table.line(line) + "\n").collect();
+        format!("{}\n{lines}\n  {count}\n", self.heading(layout))
     }
 }
 
@@ -509,16 +590,18 @@ impl<'a> Context<'a> {
 impl Answers {
     /// Makes the plan's changes through `context`: switches this Mac and brings up the guests it
     /// creates, reads the log again when the plan could not, and appends the `Declaration`; then
-    /// waits until an object host holds its closures, follows the cluster, and returns the
-    /// section's exit code.
+    /// waits until an object host holds its closures, follows the cluster, printing each host's
+    /// line laid out for `layout`, and returns the section's exit code with the count of how each
+    /// host ended.
     ///
     /// # Errors
     ///
     /// Any step before the append, with nothing appended; the append refused; and, with the
     /// declaration standing, no object host taking the closures.
-    async fn publish(self, context: Context<'_>) -> Result<ExitCode> {
+    async fn publish(self, context: Context<'_>, layout: &Layout) -> Result<(ExitCode, Count)> {
         let plan = self.into_plan();
-        let columns = plan.columns();
+        let table = plan.table(layout);
+        let mut marks = Vec::new();
         let log_host = format!("log host `{}`", plan.log);
         let Context {
             cluster,
@@ -542,18 +625,15 @@ impl Answers {
         let ((declarations, statuses), object_hosts) = async {
             if let Some((mac, derivation)) = &mac {
                 let host = mac.host();
-                match mac.switch(derivation, daemon).await {
-                    Ok(system) => {
-                        let system = short(&system);
-                        println!("{}", line(&columns, host.name(), Progress::Running, system));
-                    }
-                    Err(error) => {
-                        let failure = Progress::Failed(Failure::Switch(format!("{error:#}")));
-                        let system = short(&System::from(derivation));
-                        println!("{}", line(&columns, host.name(), failure, system));
-                        return Err(error);
-                    }
-                }
+                let switched = mac.switch(derivation, daemon).await;
+                let progress = match &switched {
+                    Ok(_) => Progress::Running,
+                    Err(error) => Progress::Failed(Failure::Switch(format!("{error:#}"))),
+                };
+                let line = progressed(host.name(), &progress);
+                marks.push(line.mark);
+                println!("{}", table.line(&line));
+                switched?;
                 let guests = guests
                     .iter()
                     .map(|guest| cluster.declaration.host(guest))
@@ -627,14 +707,15 @@ impl Answers {
             statuses: statuses.clone(),
             diagnostics,
         };
-        let outcome = follow(&mut report, &columns, folds).await?;
+        let outcome = follow(&mut report, &table, folds).await?;
         drop(held);
         router.shutdown().await.ok();
-        Ok(match outcome {
+        let code = match outcome {
             None => ExitCode::from(INTERRUPTED),
             Some(Outcome::Failed) => ExitCode::FAILURE,
             Some(_) => ExitCode::SUCCESS,
-        })
+        };
+        Ok((code, marks.into_iter().chain(report.marks()).collect()))
     }
 }
 
@@ -653,52 +734,49 @@ pub(crate) async fn answers(cluster: &Cluster, id: Id<Host>) -> bool {
     tokio::time::timeout(QUIET, tries).await.is_ok()
 }
 
-/// Returns the columns of the lines `apply` prints on standard output, a subject, a word and a
-/// detail: the subject's as wide as the longest of `subjects`, hosts and resources, the word's
-/// as wide as [`WORD`].
-fn columns<'a>(subjects: impl Iterator<Item = &'a str>) -> Columns {
-    Columns::fit(subjects.map(|subject| [subject, WORD]))
+/// Returns `system` as `host`'s line shows it: its short store path without the
+/// `nixos-system-<host>-` or `darwin-system-` its name starts with, as `26.11 (rb1q4nif)`.
+pub(crate) fn version(host: &Name, system: &System) -> String {
+    let short = system.store_path().short().to_string();
+    let nixos = format!("nixos-system-{host}-");
+    [nixos.as_str(), "darwin-system-"]
+        .into_iter()
+        .find_map(|prefix| short.strip_prefix(prefix))
+        .unwrap_or(&short)
+        .to_owned()
 }
 
-/// The longest word of a line.
-const WORD: &str = "undeclared";
-
-/// Returns the line of `subject`, a host or a resource, of `word`, in its colour, and `detail` in
-/// `columns`.
-fn line(
-    columns: &Columns,
-    subject: &(impl AsRef<str> + ?Sized),
-    word: impl Display,
-    detail: impl Display,
-) -> String {
-    columns.line([
-        subject.as_ref(),
-        &Word(word).to_string(),
-        &detail.to_string(),
-    ])
-}
-
-/// Returns `count` changes, the word agreeing in number.
-fn changes(count: usize) -> String {
-    if count == 1 {
-        String::from("1 change")
-    } else {
-        format!("{count} changes")
+/// Returns `host`'s line at `progress`: building and switching in progress, running done, and a
+/// failure with its error.
+pub(crate) fn progressed(host: &Name, progress: &Progress) -> Line {
+    let line = Line::new(progress.into(), host.as_str().into());
+    match progress {
+        Progress::Pending => line.with(Detail::text("building")),
+        Progress::Built => line.with(Detail::text("switching")),
+        Progress::Running => line,
+        Progress::Failed(failure) => line.with(Detail::Text(failure.to_string())),
     }
 }
 
-/// Returns `count` hosts, the word agreeing in number.
-fn hosts(count: usize) -> String {
-    if count == 1 {
-        String::from("1 host")
-    } else {
-        format!("{count} hosts")
+impl From<Change> for Mark {
+    fn from(change: Change) -> Mark {
+        match change {
+            Change::New => Mark::New,
+            Change::Changes => Mark::Change,
+            Change::Removed => Mark::Remove,
+            Change::Unchanged => Mark::Unchanged,
+        }
     }
 }
 
-/// Returns `system` by its short store path.
-fn short(system: &System) -> String {
-    system.store_path().short().to_string()
+impl From<&Progress> for Mark {
+    fn from(progress: &Progress) -> Mark {
+        match progress {
+            Progress::Pending | Progress::Built => Mark::Working,
+            Progress::Running => Mark::Done,
+            Progress::Failed(_) => Mark::Failed,
+        }
+    }
 }
 
 /// What `apply` waits for once it has appended: the declaration's offset, and each host whose
@@ -721,7 +799,7 @@ impl Report {
     }
 
     /// Reads each host's progress from the folds and `declaration`, the newest `Declaration`,
-    /// and returns each host whose progress changed, with its line's detail. Progress is read
+    /// and returns the line of each host whose progress changed. Progress is read
     /// once the declaration fold holds the report's declaration. A failed build's detail holds
     /// the build's log from `diagnostics`.
     fn update(
@@ -730,14 +808,14 @@ impl Report {
         deploys: &Deploys,
         statuses: &Statuses,
         diagnostics: &Diagnostics,
-    ) -> Vec<(Name, Progress, String)> {
+    ) -> Vec<Line> {
         let Some(declaration) = declaration.filter(|newest| newest.offset == self.declaration)
         else {
             return Vec::new();
         };
         let folds = protocol::Folds::new(declaration, deploys, statuses);
         let mut changed = Vec::new();
-        for (host, (id, system, printed)) in &mut self.hosts {
+        for (host, (id, _, printed)) in &mut self.hosts {
             if printed.is_final() {
                 continue;
             }
@@ -746,45 +824,43 @@ impl Report {
             };
             let deploy = folds.deploy(*id);
             if progress != *printed {
-                let detail = match (&progress, deploy) {
+                let line = match (&progress, deploy) {
                     (Progress::Failed(failure @ Failure::Build(_)), Some(deploy)) => {
-                        std::iter::once(failure.to_string())
+                        let log = std::iter::once(failure.to_string())
                             .chain(build_log(diagnostics, deploy))
                             .collect::<Vec<_>>()
-                            .join("\n")
+                            .join("\n");
+                        Line::new(Mark::Failed, host.as_str().into()).with(Detail::Text(log))
                     }
-                    (Progress::Failed(failure), _) => failure.to_string(),
-                    _ => short(system),
+                    (progress, _) => progressed(host, progress),
                 };
-                changed.push((host.clone(), progress.clone(), detail));
+                changed.push(line);
                 *printed = progress;
             }
         }
         changed
     }
 
-    /// Returns each host still on its way, with the detail of its line once [`QUIET`] passes.
-    fn pending(&self) -> Vec<(Name, String)> {
+    /// Returns the line of each host still on its way once [`QUIET`] passes, with what it waits
+    /// for.
+    fn pending(&self) -> Vec<Line> {
         self.hosts
             .iter()
             .filter(|(_, (.., progress))| !progress.is_final())
             .map(|(host, (_, system, progress))| {
-                let system = short(system);
+                let system = version(host, system);
                 let detail = match progress {
                     Progress::Built => format!("built; no switch to {system} reported"),
                     _ => format!("no build of {system} reported"),
                 };
-                (host.clone(), detail)
+                Line::new(Mark::Working, host.as_str().into()).with(Detail::Text(detail))
             })
             .collect()
     }
 
-    /// Returns how many of the report's hosts failed.
-    fn failed(&self) -> usize {
-        self.hosts
-            .values()
-            .filter(|(.., progress)| matches!(progress, Progress::Failed(_)))
-            .count()
+    /// Returns the mark of each host's progress.
+    fn marks(&self) -> impl Iterator<Item = Mark> + '_ {
+        self.hosts.values().map(|(.., progress)| progress.into())
     }
 
     /// Returns how the report's hosts stand together.
@@ -821,10 +897,11 @@ struct Folds {
     diagnostics: watch::Receiver<Diagnostics>,
 }
 
-/// Follows the folds and prints each change of `report`'s hosts, until every host is running or
-/// failed, a newer declaration supersedes the report's, [`QUIET`] passes with nothing heard, or
-/// an interrupt comes. Returns how the report's hosts then stand, or `None` after an interrupt.
-async fn follow(report: &mut Report, columns: &Columns, folds: Folds) -> Result<Option<Outcome>> {
+/// Follows the folds and prints each change of `report`'s hosts in `table`, until every host is
+/// running or failed, a newer declaration supersedes the report's, [`QUIET`] passes with nothing
+/// heard, or an interrupt comes. Returns how the report's hosts then stand, or `None` after an
+/// interrupt.
+async fn follow(report: &mut Report, table: &Table, folds: Folds) -> Result<Option<Outcome>> {
     let Folds {
         mut declarations,
         mut deploys,
@@ -846,20 +923,12 @@ async fn follow(report: &mut Report, columns: &Columns, folds: Folds) -> Result<
             deadline = Instant::now() + QUIET;
         }
         let mut stdout = anstream::stdout().lock();
-        for (host, progress, detail) in changed {
-            writeln!(stdout, "{}", line(columns, &host, progress, detail))?;
+        for line in changed {
+            writeln!(stdout, "{}", table.line(&line))?;
         }
         drop(stdout);
         let outcome = report.outcome();
         if outcome != Outcome::Converging {
-            match outcome {
-                Outcome::Converged => eprintln!("every host runs its declared system"),
-                _ => eprintln!(
-                    "{} of {} failed",
-                    report.failed(),
-                    hosts(report.hosts.len())
-                ),
-            }
             return Ok(Some(outcome));
         }
         let superseded = declarations
@@ -887,13 +956,13 @@ async fn follow(report: &mut Report, columns: &Columns, folds: Folds) -> Result<
             }
             () = sleep_until(deadline) => {
                 let mut stdout = anstream::stdout().lock();
-                for (host, detail) in report.pending() {
-                    writeln!(stdout, "{}", line(columns, &host, Progress::Pending, detail))?;
+                for line in report.pending() {
+                    writeln!(stdout, "{}", table.line(&line))?;
                 }
                 eprintln!(
                     "no progress for {}; hosts continue in the background; run `belmont status` \
                      to follow them",
-                    style::duration(QUIET)
+                    layout::duration(QUIET)
                 );
                 return Ok(Some(Outcome::Converging));
             }
@@ -951,7 +1020,7 @@ async fn hold(
         .map_err(|_| {
             anyhow!(
                 "no object host took the systems within {}",
-                style::duration(HOLD)
+                layout::duration(HOLD)
             )
         })
         .and_then(|held| held.map(|(name, _)| name))
@@ -969,7 +1038,7 @@ async fn reachable(cluster: &Cluster) -> Result<Vec<(Name, EndpointId)>> {
             Ok(connected) => connected.with_context(|| host.clone()),
             Err(_) => Err(anyhow!(
                 "{host} did not answer within {}",
-                style::duration(log::ANSWER)
+                layout::duration(log::ANSWER)
             )),
         };
         (name.clone(), id, connected)
@@ -1177,52 +1246,50 @@ mod tests {
         anstream::adapter::strip_str(text).to_string()
     }
 
-    /// Returns `plan` as `plan` prints it, without its styles: its lines.
+    /// Returns `plan` as `plan` prints it to a pipe, without its styles: its lines.
     fn printed(plan: &Plan) -> Vec<String> {
-        plain(&plan.to_string())
+        plain(&plan.render(&Layout::default()))
             .lines()
             .map(str::to_owned)
             .collect()
     }
 
-    /// The short store path of `host`'s system at `version`.
+    /// The version and short hash of `host`'s system at `version`.
     fn shown(host: &str, version: u8) -> String {
-        short(&system(host, version))
+        super::version(&name(host), &system(host, version))
     }
 
     // Against a recorded declaration of `a`, `b` and `old`, a declaration that keeps `a`, changes
-    // `b`, adds `client` and drops `old` plans a heading, one line of each word, in the order of
-    // the hosts' names, each naming the system by its short path, and the count; against no
-    // declaration every host is new.
+    // `b`, adds `client` and drops `old` plans a heading, one line of each mark, in the order of
+    // the hosts' names, each naming the system by its version and short hash, and the count;
+    // against no declaration every host is new.
     #[test]
     fn plan_is_one_line_per_host_against_the_logs_declaration() {
         let newest = record(9, PROCESS, declaration(&[("a", 1), ("b", 1), ("old", 1)]));
-        let time = format!("{:.0}", newest.time);
         let declared = [("a", 1), ("b", 2), ("client", 1)];
         let against = Against::Newest(Some(newest));
         assert_eq!(
             printed(&plan(&declared, against)),
             [
-                format!("machines  cluster dev, last applied {time}"),
-                format!("a       unchanged   {}", shown("a", 1)),
-                format!("b       changes     {}", shown("b", 2)),
-                format!("client  new         {}", shown("client", 1)),
-                format!("old     removed     {}", shown("old", 1)),
-                String::from("1 new, 1 change, 1 removed, 1 unchanged"),
+                String::from("machines  dev · 2026-11-18T09:00:00Z"),
+                format!("  = a       {}", shown("a", 1)),
+                format!("  ~ b       {}", shown("b", 2)),
+                format!("  + client  {}", shown("client", 1)),
+                format!("  - old     {}", shown("old", 1)),
+                String::new(),
+                String::from("  +1 ~1 -1 =1"),
             ]
         );
         assert_eq!(
             printed(&plan(&declared[..1], Against::Newest(None))),
             [
-                String::from("machines  cluster dev"),
-                format!("a  new         {}", shown("a", 1)),
-                String::from("1 new, 0 changes, 0 removed, 0 unchanged"),
+                String::from("machines  dev"),
+                format!("  + a  {}", shown("a", 1)),
+                String::new(),
+                String::from("  +1"),
             ]
         );
-        assert_eq!(
-            shown("a", 1),
-            format!("nixos-system-a-26.11 ({})", "1".repeat(8))
-        );
+        assert_eq!(shown("a", 1), format!("26.11 ({})", "1".repeat(8)));
     }
 
     // A first run on a Mac whose host name names no host: the log, in a guest yet to exist, does
@@ -1241,12 +1308,13 @@ mod tests {
             printed(&first),
             [
                 String::from(
-                    "machines  cluster dev; log host `a` did not answer within 30s, so every \
-                     host is new"
+                    "machines  dev · log host `a` did not answer within 30s, so every host is \
+                     new"
                 ),
-                format!("a       new         {}, new guest", shown("a", 1)),
-                format!("laptop  new         {}", shown("laptop", 1)),
-                String::from("2 new, 0 changes, 0 removed, 0 unchanged"),
+                format!("  + a       {}, new guest", shown("a", 1)),
+                format!("  + laptop  {}", shown("laptop", 1)),
+                String::new(),
+                String::from("  +2"),
             ]
         );
         assert_eq!(first.confirms(), Some(("studio.local", &laptop)));
@@ -1266,8 +1334,8 @@ mod tests {
         assert_eq!(
             printed(&named)[1..3],
             [
-                format!("a       new         {}", shown("a", 1)),
-                format!("laptop  unchanged   {}", shown("laptop", 1)),
+                format!("  + a       {}", shown("a", 1)),
+                format!("  = laptop  {}", shown("laptop", 1)),
             ]
         );
         assert_eq!(named.confirms(), None);
@@ -1311,7 +1379,7 @@ mod tests {
     struct Recorded {
         declaration: Record<Declaration>,
         report: Report,
-        columns: Columns,
+        table: Table,
         deploys: Deploys,
         statuses: Statuses,
         diagnostics: Diagnostics,
@@ -1328,7 +1396,7 @@ mod tests {
             Recorded {
                 declaration: record(10, PROCESS, declaration(&[("a", 2), ("b", 2)])),
                 report: Report::new(Offset::from(10), hosts.into_iter()),
-                columns: columns(["a", "b"].into_iter()),
+                table: Layout::default().table([&"a".into(), &"b".into()]),
                 deploys: Deploys::default(),
                 statuses,
                 diagnostics: Diagnostics::new(),
@@ -1345,14 +1413,13 @@ mod tests {
                 self.statuses.insert(status);
             }
             let declaration = Some(&self.declaration);
-            for (host, progress, detail) in self.report.update(
+            for line in self.report.update(
                 declaration,
                 &self.deploys,
                 &self.statuses,
                 &self.diagnostics,
             ) {
-                self.printed
-                    .push(plain(&line(&self.columns, &host, progress, detail)));
+                self.printed.push(plain(&self.table.line(&line)));
             }
         }
     }
@@ -1372,11 +1439,9 @@ mod tests {
         assert_eq!(
             recorded.printed,
             [
-                format!("a  built       {}", shown("a", 2)),
-                format!("a  running     {}", shown("a", 2)),
-                String::from(
-                    "b  failed      build: error: builder failed\n               exit code 1"
-                ),
+                "  … a  switching",
+                "  ✓ a",
+                "  ✗ b  build: error: builder failed\n       exit code 1",
             ]
         );
         assert_eq!(recorded.report.outcome(), Outcome::Failed);
@@ -1405,15 +1470,13 @@ mod tests {
             vec![deploy(40, B, 10, Err("error: builder failed"))],
             vec![],
         );
-        let indent = " ".repeat(15);
+        let indent = " ".repeat(7);
         let lines: String = (5..=29)
             .map(|index| format!("\n{indent}line {index}"))
             .collect();
         assert_eq!(
             recorded.printed,
-            [format!(
-                "b  failed      build: error: builder failed{lines}"
-            )]
+            [format!("  ✗ b  build: error: builder failed{lines}")]
         );
     }
 
@@ -1439,9 +1502,9 @@ mod tests {
         assert_eq!(
             recorded.printed,
             [
-                format!("a  running     {}", shown("a", 2)),
-                format!("b  built       {}", shown("b", 2)),
-                String::from("b  failed      switch: switch-to-configuration failed"),
+                "  ✓ a",
+                "  … b  switching",
+                "  ✗ b  switch: switch-to-configuration failed",
             ]
         );
         assert_eq!(recorded.report.outcome(), Outcome::Failed);
@@ -1462,17 +1525,202 @@ mod tests {
         assert_eq!(
             pending
                 .iter()
-                .map(|(host, detail)| {
-                    plain(&line(&recorded.columns, host, Progress::Pending, detail))
-                })
+                .map(|line| plain(&recorded.table.line(line)))
                 .collect::<Vec<_>>(),
             [format!(
-                "b  pending     built; no switch to {} reported",
+                "  … b  built; no switch to {} reported",
                 shown("b", 2)
             )]
         );
         recorded.fold(vec![], vec![status(14, B, 2, Ok(()))]);
         assert_eq!(recorded.report.outcome(), Outcome::Converged);
+    }
+
+    /// Returns a plan and an apply run as `apply` prints them for `layout`, without styles: the
+    /// machines, `a` unchanged and `b` changed, against the apply of 09:00; the services of
+    /// [`services::tests::esther`]; then each change's outcome, one failing, `b` switching and
+    /// running, and the summary.
+    fn applied(layout: Layout) -> String {
+        use services::tests::{setting, verification, zone};
+        let newest = record(9, PROCESS, declaration(&[("a", 1), ("b", 1)]));
+        let machines = plan(&[("a", 1), ("b", 2)], Against::Newest(Some(newest)));
+        let services = services::tests::esther();
+        let mut printed = render(Some(Some(&machines)), Some(&services), &layout) + "\n";
+        let table = services.table(&layout);
+        let limited = "rate limited: 429: 971: Please wait and consider throttling your request \
+                       speed";
+        let outcomes = [
+            (verification(), "created", "proxied: false, ttl: 3600"),
+            (setting("always_use_https"), "updated", "value: on"),
+            (setting("min_tls_version"), "failed", limited),
+            (setting("ssl"), "updated", "value: strict"),
+            (
+                zone(provision::cloudflare::Kind::BotManagement),
+                "updated",
+                "ai_training: disallow, ai_user: only_on_ad_pages",
+            ),
+        ];
+        let mut changes = Vec::new();
+        for (resource, word, detail) in outcomes {
+            let line = services::outcome(&resource, word, detail.to_owned());
+            changes.push(line.mark);
+            printed += &(table.line(&line) + "\n");
+        }
+        let hosts = machines.table(&layout);
+        for progress in [Progress::Built, Progress::Running] {
+            printed += &(hosts.line(&progressed(&name("b"), &progress)) + "\n");
+        }
+        let summary = Summary {
+            failed: BTreeSet::new(),
+            hosts: [Mark::Done].into_iter().collect(),
+            changes: changes.into_iter().collect(),
+        };
+        plain(&format!("{printed}{summary}\n"))
+    }
+
+    /// Returns `lines`, each ended by a newline.
+    fn joined(lines: &[&str]) -> String {
+        lines.iter().map(|line| format!("{line}\n")).collect()
+    }
+
+    /// A terminal `width` columns wide, twelve minutes after the apply of 09:00.
+    fn terminal(width: usize) -> Layout {
+        let now = "2026-11-18T09:12:00Z".parse().expect("a time");
+        Layout(Some(layout::Terminal { width, now }))
+    }
+
+    // On an 80-column terminal the long TXT record is cut in its middle, so it widens no other
+    // line; a change prints a field per line under the detail column; the failure wraps its reason.
+    #[test]
+    fn a_run_on_an_80_column_terminal() {
+        assert_eq!(
+            applied(terminal(80)),
+            joined(&[
+                "machines  dev · 12 minutes ago",
+                "  = a  26.11 (11111111)",
+                "  ~ b  26.11 (22222222)",
+                "",
+                "  ~1 =1",
+                "",
+                "cloudflare · esther-research.org",
+                "  + dns record TXT esther-research.org \"go…M0Ewtlb2F9DEd5v85qArUdsqt7BOJXXBYGGI\"",
+                "                              proxied false · ttl 3600",
+                "  ~ bot management            ai_training  disabled → disallow",
+                "                              ai_user      disabled → only_on_ad_pages",
+                "  ~ setting always_use_https  value  off → on",
+                "  ~ setting min_tls_version   value  1.0 → 1.2",
+                "  ~ setting ssl               value  full → strict",
+                "",
+                "  +1 ~4 =2",
+                "",
+                "  ✓ dns record TXT esther-research.org \"go…M0Ewtlb2F9DEd5v85qArUdsqt7BOJXXBYGGI\"",
+                "  ✓ setting always_use_https",
+                "  ✗ setting min_tls_version   rate limited: 429: 971: Please wait and consider",
+                "                              throttling your request speed",
+                "  ✓ setting ssl",
+                "  ✓ bot management",
+                "  … b  switching",
+                "  ✓ b",
+                "✗ 1 change failed · 1 host running · 4 changes",
+            ])
+        );
+    }
+
+    // On a 120-column terminal the name column grows to half the width.
+    #[test]
+    fn a_run_on_a_120_column_terminal() {
+        assert_eq!(
+            applied(terminal(120)),
+            joined(&[
+                "machines  dev · 12 minutes ago",
+                "  = a  26.11 (11111111)",
+                "  ~ b  26.11 (22222222)",
+                "",
+                "  ~1 =1",
+                "",
+                "cloudflare · esther-research.org",
+                "  + dns record TXT esther-research.org \"google-site-verification=NhmJ3sOM0Ewtlb2F9DEd5v85qArUdsqt7BOJXXBYGGI\"",
+                "                              proxied false · ttl 3600",
+                "  ~ bot management            ai_training  disabled → disallow",
+                "                              ai_user      disabled → only_on_ad_pages",
+                "  ~ setting always_use_https  value  off → on",
+                "  ~ setting min_tls_version   value  1.0 → 1.2",
+                "  ~ setting ssl               value  full → strict",
+                "",
+                "  +1 ~4 =2",
+                "",
+                "  ✓ dns record TXT esther-research.org \"google-site-verification=NhmJ3sOM0Ewtlb2F9DEd5v85qArUdsqt7BOJXXBYGGI\"",
+                "  ✓ setting always_use_https",
+                "  ✗ setting min_tls_version   rate limited: 429: 971: Please wait and consider throttling your request speed",
+                "  ✓ setting ssl",
+                "  ✓ bot management",
+                "  … b  switching",
+                "  ✓ b",
+                "✗ 1 change failed · 1 host running · 4 changes",
+            ])
+        );
+    }
+
+    // To a pipe every value prints in full and the time in RFC 3339.
+    #[test]
+    fn a_run_to_a_pipe_prints_every_value() {
+        let txt = format!(
+            "dns record TXT esther-research.org {}",
+            services::tests::VERIFICATION
+        );
+        let at = |name: &str| format!("{name:width$}", width = txt.chars().count());
+        let under = " ".repeat(txt.chars().count() + 6);
+        assert_eq!(
+            applied(Layout::default()),
+            joined(&[
+                "machines  dev · 2026-11-18T09:00:00Z",
+                "  = a  26.11 (11111111)",
+                "  ~ b  26.11 (22222222)",
+                "",
+                "  ~1 =1",
+                "",
+                "cloudflare · esther-research.org",
+                &format!("  + {txt}  proxied false · ttl 3600"),
+                &format!(
+                    "  ~ {}  ai_training  disabled → disallow",
+                    at("bot management")
+                ),
+                &format!("{under}ai_user      disabled → only_on_ad_pages"),
+                &format!("  ~ {}  value  off → on", at("setting always_use_https")),
+                &format!("  ~ {}  value  1.0 → 1.2", at("setting min_tls_version")),
+                &format!("  ~ {}  value  full → strict", at("setting ssl")),
+                "",
+                "  +1 ~4 =2",
+                "",
+                &format!("  ✓ {txt}"),
+                "  ✓ setting always_use_https",
+                &format!(
+                    "  ✗ {}  rate limited: 429: 971: Please wait and consider throttling your \
+                     request speed",
+                    at("setting min_tls_version")
+                ),
+                "  ✓ setting ssl",
+                "  ✓ bot management",
+                "  … b  switching",
+                "  ✓ b",
+                "✗ 1 change failed · 1 host running · 4 changes",
+            ])
+        );
+    }
+
+    // A plan of no host and no service counts no changes.
+    #[test]
+    fn an_empty_plan_says_no_changes() {
+        let machines = plan(&[], Against::Newest(None));
+        let services = services::tests::empty();
+        assert_eq!(
+            plain(&render(
+                Some(Some(&machines)),
+                Some(&services),
+                &terminal(80)
+            )),
+            "machines  dev\n\n  no changes\n"
+        );
     }
 
     // The diagnostic fold notifies on every record of the topic, and holds only those of the
@@ -1511,7 +1759,7 @@ mod tests {
             }
         });
         let mut report = recorded.report;
-        let followed = follow(&mut report, &recorded.columns, folds);
+        let followed = follow(&mut report, &recorded.table, folds);
         let outcome = tokio::time::timeout(QUIET * 4, followed).await;
         logging.abort();
         assert_eq!(

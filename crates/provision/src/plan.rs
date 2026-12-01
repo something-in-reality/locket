@@ -40,8 +40,10 @@ pub struct Listed {
 /// resource of the kinds belmont lists, or why the account could not be read.
 pub type Held = BTreeMap<Provider, Result<BTreeMap<String, Result<Vec<Listed>, Failure>>, Failure>>;
 
-/// Returns `value` as a line shows it: a string as itself, any other value as JSON.
-pub(crate) fn text(value: &Json) -> String {
+/// Returns `value` as a line shows it: a string as itself, null as `none`, any other value as
+/// JSON.
+#[must_use]
+pub fn text(value: &Json) -> String {
     match value {
         Json::String(text) => text.clone(),
         Json::Null => String::from("none"),
@@ -62,11 +64,11 @@ pub(crate) fn shown<'a>(fields: impl IntoIterator<Item = (&'a String, &'a Json)>
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Difference {
     /// The field.
-    pub(crate) field: String,
+    pub field: String,
     /// What the account holds; null when it holds none.
-    pub(crate) held: Json,
+    pub held: Json,
     /// What the declaration states.
-    pub(crate) declared: Json,
+    pub declared: Json,
 }
 
 impl fmt::Display for Difference {
@@ -153,19 +155,31 @@ impl Entry {
     /// holds.
     #[must_use]
     pub fn detail(&self) -> String {
-        let effects = &self.resource.kind.info().effects;
         match &self.change {
             Change::Unchanged => String::new(),
             Change::Create(fields) => shown(fields),
-            Change::Update { differences, .. } => match effects.update {
-                Some(effect) => format!("{}; {effect}", joined(differences)),
-                None => joined(differences),
-            },
-            Change::Replace { differences, .. } => {
-                format!("{}; {}", joined(differences), effects.replace)
+            Change::Update { differences, .. } | Change::Replace { differences, .. } => {
+                match self.effect() {
+                    Some(effect) => format!("{}; {effect}", joined(differences)),
+                    None => joined(differences),
+                }
             }
             Change::Undeclared(held) => shown(&held.fields),
             Change::Failed(failure) => failure.message().to_owned(),
+        }
+    }
+
+    /// Returns what an update or a replacement does beyond setting its fields, as its kind states
+    /// it: `asks Resend to verify it`, `deletes it, then creates it`.
+    #[must_use]
+    pub fn effect(&self) -> Option<&'static str> {
+        let effects = &self.resource.kind.info().effects;
+        match self.change {
+            Change::Update { .. } => effects.update,
+            Change::Replace { .. } => Some(effects.replace),
+            Change::Unchanged | Change::Create(_) | Change::Undeclared(_) | Change::Failed(_) => {
+                None
+            }
         }
     }
 
@@ -255,16 +269,22 @@ impl Question<'_> {
     }
 }
 
+impl Question<'_> {
+    /// Returns the question's verb: `archive`, `delete`, `change` or `replace`.
+    #[must_use]
+    pub fn verb(&self) -> &'static str {
+        match self {
+            Question::Remove(entry) if entry.resource.kind.archives() => "archive",
+            Question::Remove(_) => "delete",
+            Question::Update(_) => "change",
+            Question::Replace(_) => "replace",
+        }
+    }
+}
+
 impl fmt::Display for Question<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Question::Remove(entry) if entry.resource.kind.archives() => {
-                write!(f, "archive {}", entry.resource)
-            }
-            Question::Remove(entry) => write!(f, "delete {}", entry.resource),
-            Question::Update(entry) => write!(f, "change {}", entry.resource),
-            Question::Replace(entry) => write!(f, "replace {}", entry.resource),
-        }
+        write!(f, "{} {}", self.verb(), self.resource())
     }
 }
 

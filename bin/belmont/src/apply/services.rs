@@ -1,25 +1,22 @@
 //! [`Services`]: the services section of `apply`, which needs the root seed and `services/`
-//! alone. It reads what each account holds, prints per account what is new, what changes and
-//! what is undeclared, asks at the terminal of each undeclared resource, each replacement and
-//! each change that destroys or discloses something, and makes the changes.
+//! alone. It reads what each account holds, prints under each account's heading what is new,
+//! what changes and what is undeclared, asks at the terminal of each undeclared resource, each
+//! replacement and each change that destroys or discloses something, and makes the changes. A
+//! resource is named below its account: its path with `/` as a space and its kind's `_` as a
+//! space, as `dns record TXT example.org`.
 
-use std::collections::BTreeSet;
-use std::fmt;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use anstream::println;
 use anyhow::{Context as _, Result};
 use identity::{Root, Seed};
-use provision::{Accounts, Change, Resource, SERVICES};
+use provision::{Accounts, Change, Entry, Question, Resource, SERVICES};
 
-use super::{WORD, changes, line};
-use crate::columns::Columns;
-use crate::style::Heading;
+use crate::layout::{Count, Detail, Heading, Layout, Line, Mark, Name, Table};
 use crate::terminal::{self, Answer};
 
-/// The services section's plan: the accounts, and what each holds against its declaration. Its
-/// `Display` is the section on standard output: its heading, its lines, each account's together,
-/// and its count.
+/// The services section's plan: the accounts, and what each holds against its declaration.
 #[derive(Debug)]
 pub(super) struct Services {
     accounts: Accounts,
@@ -27,11 +24,12 @@ pub(super) struct Services {
 }
 
 /// The services section's plan with its answers: the resources whose removal or replacement was
-/// agreed to.
+/// agreed to, and the mark of each question left unanswered or declined.
 #[derive(Debug)]
 pub(super) struct Agreed {
     services: Services,
     agreed: BTreeSet<Resource>,
+    left: Vec<Mark>,
 }
 
 impl Services {
@@ -49,49 +47,55 @@ impl Services {
         Ok(Services { accounts, plan })
     }
 
-    /// Returns each line: `<subject> <word> <detail>`, a resource that changes, is new, undeclared
-    /// or failed, and a provider or an account that could not be read, failed, in the order of
-    /// their subjects, so each account's lines stand together.
-    fn lines(&self) -> Vec<(String, &'static str, String)> {
-        let entries = self
-            .plan
-            .entries()
-            .iter()
-            .filter(|entry| entry.change != Change::Unchanged)
-            .map(|entry| (entry.resource.to_string(), entry.word(), entry.detail()));
-        let unread = self
-            .plan
-            .unread()
-            .iter()
-            .map(|(subject, why)| (subject.clone(), "failed", why.message().to_owned()));
-        let mut lines: Vec<_> = entries.chain(unread).collect();
-        lines.sort();
-        lines
+    /// Returns the lines of each account, by its heading, `<provider> · <account>`: each
+    /// resource that is new, changes, is undeclared or failed, ordered by mark and name, and why
+    /// a provider or an account could not be read. An account whose resources are all unchanged
+    /// has no lines.
+    fn accounts(&self) -> BTreeMap<String, Vec<Line>> {
+        let mut accounts: BTreeMap<String, Vec<Line>> = BTreeMap::new();
+        let entries = self.plan.entries().iter();
+        for entry in entries.filter(|entry| entry.change != Change::Unchanged) {
+            let lines = accounts.entry(heading(&entry.resource)).or_default();
+            lines.push(planned(entry));
+        }
+        for (subject, why) in self.plan.unread() {
+            let line = Line::new(Mark::Failed, Name::default()).with(Detail::text(why.message()));
+            let heading = subject.replace('/', " · ");
+            accounts.entry(heading).or_default().push(line);
+        }
+        for lines in accounts.values_mut() {
+            lines.sort_by(|one, two| (one.mark, &one.name).cmp(&(two.mark, &two.name)));
+        }
+        accounts
     }
 
-    /// Returns the columns of the section's lines: the subject's as wide as the longest, the
-    /// word's as wide as [`WORD`].
-    fn columns(&self) -> Columns {
-        let lines = self.lines();
-        Columns::fit(lines.iter().map(|(subject, ..)| [subject.as_str(), WORD]))
+    /// Returns the table of every account's lines, laid out for `layout`.
+    pub(super) fn table(&self, layout: &Layout) -> Table {
+        let accounts = self.accounts();
+        layout.table(accounts.values().flatten().map(|line| &line.name))
     }
 
-    /// Returns the section's closing line: how many resources are new, change, are undeclared,
-    /// are unchanged and failed, with each provider or account that could not be read.
-    fn count(&self) -> String {
-        let entries = self.plan.entries();
-        let count =
-            |of: fn(&Change) -> bool| entries.iter().filter(|entry| of(&entry.change)).count();
-        let failed = count(|change| matches!(change, Change::Failed(_))) + self.plan.unread().len();
-        format!(
-            "{} new, {}, {} undeclared, {} unchanged, {failed} failed",
-            count(|change| matches!(change, Change::Create(_))),
-            changes(count(|change| {
-                matches!(change, Change::Update { .. } | Change::Replace { .. })
-            })),
-            count(|change| matches!(change, Change::Undeclared(_))),
-            count(|change| matches!(change, Change::Unchanged)),
-        )
+    /// Returns the section's count: the mark of each resource, and a failure for each provider or
+    /// account that could not be read.
+    fn count(&self) -> Count {
+        let entries = self.plan.entries().iter();
+        let marks = entries.map(|entry| Mark::from(&entry.change));
+        let unread = self.plan.unread().iter().map(|_| Mark::Failed);
+        marks.chain(unread).collect()
+    }
+
+    /// Returns the section laid out for `layout`: each account's heading and lines, a blank line
+    /// after each, and the count; nothing when no account is declared.
+    pub(super) fn render(&self, layout: &Layout) -> String {
+        if self.plan.entries().is_empty() && self.plan.unread().is_empty() {
+            return String::new();
+        }
+        let table = self.table(layout);
+        let accounts = self.accounts().into_iter().map(|(heading, lines)| {
+            let lines: String = lines.iter().map(|line| table.line(line) + "\n").collect();
+            format!("{}\n{lines}\n", Heading(heading))
+        });
+        format!("{}  {}\n", accounts.collect::<String>(), self.count())
     }
 
     /// Returns whether a provider or an account could not be read.
@@ -99,86 +103,163 @@ impl Services {
         !self.plan.unread().is_empty()
     }
 
-    /// Returns each question of the plan, as `apply` asks it: what agreeing does, with what it
-    /// changes.
+    /// Returns each question of the plan, as `apply` asks it.
     pub(super) fn questions(&self) -> impl Iterator<Item = String> + '_ {
-        self.plan
-            .questions()
-            .map(|question| format!("{question} ({})", question.detail()))
+        self.plan.questions().map(|question| asked(&question))
     }
 
-    /// Asks each question of the plan once at the terminal, by its resource's name: whether to
-    /// remove each undeclared resource, to replace each resource that needs it, and to make each
-    /// change that destroys or discloses something. A question not agreed to leaves its resource
-    /// as it is held; without a terminal, its line says so.
+    /// Asks each question of the plan once at the terminal: whether to remove each undeclared
+    /// resource, to replace each resource that needs it, and to make each change that destroys or
+    /// discloses something. A question declined or without a terminal leaves its resource as it
+    /// is held, and its line, laid out for `layout`, says so.
     ///
     /// # Errors
     ///
     /// The terminal failing to read.
-    pub(super) fn ask(self) -> Result<Agreed> {
-        let columns = self.columns();
+    pub(super) fn ask(self, layout: &Layout) -> Result<Agreed> {
+        let table = self.table(layout);
         let mut agreed = BTreeSet::new();
+        let mut left = Vec::new();
         for question in self.plan.questions() {
             let resource = question.resource();
-            let asked = format!("{question} ({})", question.detail());
-            match terminal::ask(&asked)? {
+            let why = match terminal::ask(&asked(&question))? {
                 Answer::Yes => {
                     agreed.insert(resource.clone());
+                    continue;
                 }
-                Answer::No => {}
-                Answer::Unasked => {
-                    let detail = format!("answer at a terminal to {question}");
-                    println!("{}", line(&columns, &resource.to_string(), "left", detail));
-                }
-            }
+                Answer::No => String::from("declined"),
+                Answer::Unasked => format!("no terminal to ask whether to {}", question.verb()),
+            };
+            let line = Line::new(Mark::Left, name(resource)).with(Detail::Text(why));
+            left.push(line.mark);
+            println!("{}", table.line(&line));
         }
         Ok(Agreed {
             services: self,
             agreed,
+            left,
         })
-    }
-}
-
-impl fmt::Display for Services {
-    /// Writes the section: its heading, each line in columns, and its count.
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        writeln!(formatter, "{}", Heading("services"))?;
-        let columns = self.columns();
-        for (subject, word, detail) in self.lines() {
-            writeln!(formatter, "{}", line(&columns, &subject, word, detail))?;
-        }
-        writeln!(formatter, "{}", self.count())
     }
 }
 
 impl Agreed {
     /// Makes the plan's changes, each removal and replacement as agreed, printing a line of each
-    /// change made.
+    /// change made, laid out for `layout`. Returns the count of the questions left and of each
+    /// change's outcome.
     ///
     /// # Errors
     ///
     /// A change failing: the pass stops at its step.
-    pub(super) async fn publish(self) -> Result<()> {
-        let Agreed { services, agreed } = self;
-        let columns = services.columns();
+    pub(super) async fn publish(self, layout: &Layout) -> Result<Count> {
+        let Agreed {
+            services,
+            agreed,
+            mut left,
+        } = self;
+        let table = services.table(layout);
         let report = |resource: &Resource, word: &str, detail: String| {
-            println!("{}", line(&columns, &resource.to_string(), word, detail));
+            let line = outcome(resource, word, detail);
+            left.push(line.mark);
+            println!("{}", table.line(&line));
         };
         services
             .accounts
             .pass(&services.plan, &agreed, report)
             .await?;
-        Ok(())
+        Ok(left.into_iter().collect())
+    }
+}
+
+impl From<&Change> for Mark {
+    fn from(change: &Change) -> Mark {
+        match change {
+            Change::Unchanged => Mark::Unchanged,
+            Change::Create(_) => Mark::New,
+            Change::Update { .. } | Change::Replace { .. } => Mark::Change,
+            Change::Undeclared(_) => Mark::Ask,
+            Change::Failed(_) => Mark::Failed,
+        }
+    }
+}
+
+/// Returns `resource`'s account heading: `<provider> · <account>`.
+fn heading(resource: &Resource) -> String {
+    format!("{} · {}", resource.kind.provider(), resource.account)
+}
+
+/// Returns `resource`'s name below its account: its path's first part, the kind, with `_` as a
+/// space, and the rest with `/` as a space.
+fn name(resource: &Resource) -> Name {
+    let path = resource.to_string();
+    let account = format!("{}/{}/", resource.kind.provider(), resource.account);
+    let below = path.strip_prefix(&account).unwrap_or(&path);
+    let (kind, rest) = below.split_once('/').unwrap_or((below, ""));
+    Name::new(kind.replace('_', " "), rest.replace('/', " "))
+}
+
+/// Returns the line `plan` prints of `entry`: the fields a new resource is created with, each
+/// field that changes as held and declared with what the change does, what an undeclared
+/// resource holds, or why it fails.
+fn planned(entry: &Entry) -> Line {
+    let line = Line::new(Mark::from(&entry.change), name(&entry.resource));
+    let fields = |fields: &BTreeMap<String, serde_json::Value>| {
+        let shown = fields
+            .iter()
+            .map(|(field, value)| (field.clone(), provision::text(value)));
+        Detail::Fields(shown.collect())
+    };
+    match &entry.change {
+        Change::Unchanged => line,
+        Change::Create(created) => line.with(fields(created)),
+        Change::Update { differences, .. } | Change::Replace { differences, .. } => {
+            let changes = differences.iter().map(|difference| {
+                let held = provision::text(&difference.held);
+                let declared = provision::text(&difference.declared);
+                (difference.field.clone(), held, declared)
+            });
+            let effect = Detail::text(entry.effect().unwrap_or_default());
+            line.with(Detail::Changes(changes.collect())).with(effect)
+        }
+        Change::Undeclared(held) => line.with(fields(&held.fields)),
+        Change::Failed(failure) => line.with(Detail::text(failure.message())),
+    }
+}
+
+/// Returns `question` as `apply` asks it: its verb, the resource's name and its account, and what
+/// agreeing does.
+fn asked(question: &Question<'_>) -> String {
+    let resource = question.resource();
+    format!(
+        "{} {} in {} ({})",
+        question.verb(),
+        name(resource).plain(),
+        heading(resource),
+        question.detail()
+    )
+}
+
+/// Returns the line of a change the pass reports with `word` and `detail`: done when created,
+/// updated, deleted or archived; failed with why; left with why; and any other word left, the
+/// word before its detail.
+pub(super) fn outcome(resource: &Resource, word: &str, detail: String) -> Line {
+    let name = name(resource);
+    match word {
+        "created" | "updated" | "deleted" | "archived" => Line::new(Mark::Done, name),
+        "failed" => Line::new(Mark::Failed, name).with(Detail::Text(detail)),
+        "left" => Line::new(Mark::Left, name).with(Detail::Text(detail)),
+        word => Line::new(Mark::Left, name).with(Detail::Text(format!("{word} {detail}"))),
     }
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use std::collections::BTreeMap;
     use std::io;
 
-    use provision::{Declaration, Failure, Held, Kind, Listed, Provider, Source, github};
-    use serde_json::json;
+    use provision::{
+        Declaration, Failure, Held, Kind, Listed, Provider, Source, cloudflare, github,
+    };
+    use serde_json::{Value as Json, json};
 
     use super::*;
 
@@ -186,10 +267,119 @@ mod tests {
         anstream::adapter::strip_str(text).to_string()
     }
 
+    /// The zone of the fixtures.
+    const ZONE: &str = "esther-research.org";
+
+    /// The TXT record's content, as long as the one that widened every line.
+    pub(in crate::apply) const VERIFICATION: &str =
+        "\"google-site-verification=NhmJ3sOM0Ewtlb2F9DEd5v85qArUdsqt7BOJXXBYGGI\"";
+
+    /// Returns the zone's resource of `kind`.
+    pub(in crate::apply) fn zone(kind: cloudflare::Kind) -> Resource {
+        Resource {
+            account: String::from(ZONE),
+            kind: Kind::Cloudflare(kind),
+        }
+    }
+
+    /// Returns the zone's setting `id`.
+    pub(in crate::apply) fn setting(id: &str) -> Resource {
+        zone(cloudflare::Kind::Setting { id: id.into() })
+    }
+
+    /// Returns the zone's TXT record of [`VERIFICATION`].
+    pub(in crate::apply) fn verification() -> Resource {
+        zone(cloudflare::Kind::DnsRecord {
+            r#type: "TXT".into(),
+            name: ZONE.into(),
+            content: Some(VERIFICATION.into()),
+        })
+    }
+
+    fn fields(value: Json) -> BTreeMap<String, Json> {
+        serde_json::from_value(value).expect("fields")
+    }
+
+    /// The services of the owner's run: one Cloudflare zone, whose TXT record is new, whose bot
+    /// management changes two fields and three settings one each, and two resources unchanged.
+    pub(in crate::apply) fn esther() -> Services {
+        let record = zone(cloudflare::Kind::DnsRecord {
+            r#type: "A".into(),
+            name: ZONE.into(),
+            content: Some("192.0.2.1".into()),
+        });
+        let bot = zone(cloudflare::Kind::BotManagement);
+        let declared = BTreeMap::from([
+            (
+                verification(),
+                fields(json!({ "proxied": false, "ttl": 3600 })),
+            ),
+            (
+                bot.clone(),
+                fields(json!({ "ai_training": "disallow", "ai_user": "only_on_ad_pages" })),
+            ),
+            (
+                setting("always_use_https"),
+                fields(json!({ "value": "on" })),
+            ),
+            (
+                setting("min_tls_version"),
+                fields(json!({ "value": "1.2" })),
+            ),
+            (setting("ssl"), fields(json!({ "value": "strict" }))),
+            (setting("brotli"), fields(json!({ "value": "on" }))),
+            (record.clone(), BTreeMap::new()),
+        ]);
+        let listed = |resource: &Resource, value: Json| Listed {
+            kind: resource.kind.clone(),
+            id: resource.to_string(),
+            fields: fields(value),
+        };
+        let held = vec![
+            listed(
+                &bot,
+                json!({ "ai_training": "disabled", "ai_user": "disabled" }),
+            ),
+            listed(&setting("always_use_https"), json!({ "value": "off" })),
+            listed(&setting("min_tls_version"), json!({ "value": "1.0" })),
+            listed(&setting("ssl"), json!({ "value": "full" })),
+            listed(&setting("brotli"), json!({ "value": "on" })),
+            listed(&record, json!({ "ttl": 1, "proxied": false })),
+        ];
+        let accounts = BTreeMap::from([(String::from(ZONE), Ok(held))]);
+        let held = Held::from([(Provider::Cloudflare, Ok(accounts))]);
+        let declaration = Declaration::new([]).expect("no account");
+        Services {
+            accounts: declaration.open(|_| Err(io::Error::other("unread"))),
+            plan: provision::Plan::new(&declared, &held),
+        }
+    }
+
+    /// Services with no account.
+    pub(in crate::apply) fn empty() -> Services {
+        let declaration = Declaration::new([]).expect("no account");
+        Services {
+            accounts: declaration.open(|_| Err(io::Error::other("unread"))),
+            plan: provision::Plan::default(),
+        }
+    }
+
+    // A resource is named below its account, its kind's `_` and its path's `/` as spaces.
+    #[test]
+    fn a_resource_is_named_below_its_account() {
+        assert_eq!(
+            name(&verification()).plain(),
+            format!("dns record TXT {ZONE} {VERIFICATION}")
+        );
+        assert_eq!(name(&setting("ssl")).plain(), "setting ssl");
+        let bot = zone(cloudflare::Kind::BotManagement);
+        assert_eq!(name(&bot).plain(), "bot management");
+    }
+
     // The section reads `services/` with no cluster beside it: two Cloudflare zones whose
-    // provider's token is missing are one failed line; a GitHub owner's lines stand together,
-    // what is new, what changes with the fields that differ, and what is undeclared with what it
-    // holds; the closing line counts them.
+    // provider's token is missing are one failed line under the provider; a GitHub owner's lines
+    // stand together under its heading, what is new, what changes with the fields that differ,
+    // and what is undeclared with what it holds; the count closes the section.
     #[tokio::test]
     async fn the_plan_is_printed_per_account() {
         let infrastructure = tempfile::tempdir().expect("a directory");
@@ -206,11 +396,10 @@ mod tests {
             .await
             .expect("the plan");
         assert_eq!(
-            plain(&unread.to_string()),
-            "services\n\
-             cloudflare  failed      expected the secret services/cloudflare/token.secret, found \
-             none; seal it with `belmont secret services/cloudflare/token.secret`\n\
-             0 new, 0 changes, 0 undeclared, 0 unchanged, 1 failed\n"
+            plain(&unread.render(&Layout::default())),
+            "cloudflare\n  \
+             ✗ expected the secret services/cloudflare/token.secret, found none; seal it with \
+             `belmont secret services/cloudflare/token.secret`\n\n  ✗1\n"
         );
 
         let declaration = Declaration::new([Source {
@@ -252,22 +441,24 @@ mod tests {
             plan: provision::Plan::new(declaration.resources(), &held),
         };
         assert_eq!(
-            plain(&services.to_string()),
-            "services\n\
-             cloudflare                         failed      expected the secret \
-             services/cloudflare/token.secret, found none\n\
-             github/012-dev/repository/notes    new         description: Notes, visibility: \
-             private\n\
-             github/012-dev/repository/old      undeclared  archived: false, description: retired\n\
-             github/012-dev/repository/website  changes     description: old -> 012.dev\n\
-             1 new, 1 change, 1 undeclared, 0 unchanged, 1 failed\n"
+            plain(&services.render(&Layout::default())),
+            "cloudflare\n  \
+             ✗ expected the secret services/cloudflare/token.secret, found none\n\
+             \n\
+             github · 012-dev\n  \
+             + repository notes    description Notes · visibility private\n  \
+             ~ repository website  description  old → 012.dev\n  \
+             ? repository old      archived false · description retired\n\
+             \n  \
+             +1 ~1 ?1 ✗1\n"
         );
         let questions: Vec<String> = services.questions().collect();
-        assert!(
-            questions
-                .iter()
-                .any(|question| question.starts_with("archive github/012-dev/repository/old (")),
-            "{questions:?}"
+        assert_eq!(
+            questions,
+            [
+                "archive repository old in github · 012-dev (archives the repository; GitHub keeps \
+              it)"
+            ]
         );
     }
 }

@@ -323,7 +323,7 @@ crates/build/        the cluster's flake, evaluation, each host's configuration,
 crates/daemon/       `belmont daemon` and `belmont switch`: a NixOS host's process (Linux)
 bin/belmont/         the one program: the verbs (`plan` and `apply`, `update`, `status`, ...), the
                      settings that find the infrastructure directory and the cluster, the terminal's
-                     questions, the styled columns, the Mac (`darwin`, `bootstrap`,
+                     questions, the layout of what it prints, the Mac (`darwin`, `bootstrap`,
                      `linux_builder`), and the dispatch to `daemon`
 nix/                 lib.compose, options.belmont, the NixOS and darwin modules, the cluster test
 tests/cluster/       the cluster test's infrastructure directory

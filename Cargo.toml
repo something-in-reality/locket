@@ -8,7 +8,7 @@ members = [
 [workspace.package]
 edition = "2024"
 rust-version = "1.100"
-version = "0.63.0"
+version = "0.63.1"
 license = "MIT OR Apache-2.0"
 description = "Run your NixOS machines, your Mac and your service accounts from one declared directory"
 repository = "https://github.com/something-in-reality/belmont"
@@ -64,6 +64,8 @@ anyhow = "1"
 anstream = { version = "1", default-features = false }
 # ANSI styles: colours and effects, written as escape codes.
 anstyle = "1"
+# The width of the terminal standard output is, which output is cut and wrapped to.
+terminal_size = "0.4"
 # The derive behind every crate's one `Error`: `#[from]`, `#[source]` and the
 # `Display` line, with the chain left to `std::error::Error`.
 thiserror = "2"

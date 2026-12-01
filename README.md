@@ -95,13 +95,13 @@ belmont plan
 `plan` changes nothing. It prints what `apply` would change, and each question `apply` would ask:
 
 ```
-machines  cluster home; log host `dev` did not answer within 30s, so every host is new
-dev     new         nixos-system-dev-26.11.20261129.e713fda (4r28akpk), new guest
-laptop  new         darwin-system-26.11.e713fda (9f1a0c2d)
-2 new, 0 changes, 0 removed, 0 unchanged
-services
-0 new, 0 changes, 0 undeclared, 0 unchanged, 0 failed
-apply asks: this Mac's host name is `studio`; configure it as host `laptop`
+machines  home · log host `dev` did not answer within 30s, so every host is new
+  + dev     26.11.20261129.e713fda (4r28akpk), new guest
+  + laptop  26.11.e713fda (9f1a0c2d)
+
+  +2
+
+  ? this Mac's host name is `studio`; configure it as host `laptop`
 ```
 
 It writes `flake.nix`, `flake.lock` and `cluster.lock` beside `cluster.toml`, and says so; keep
@@ -118,14 +118,14 @@ disk, on a temporary Linux virtual machine when Nix on the Mac builds no Linux, 
 follows it until it runs its system:
 
 ```
-laptop  running     darwin-system-26.11.e713fda (9f1a0c2d)
-dev     built       nixos-system-dev-26.11.20261129.e713fda (4r28akpk)
-dev     running     nixos-system-dev-26.11.20261129.e713fda (4r28akpk)
-every host runs its declared system
+  ✓ laptop
+  … dev     switching
+  ✓ dev
+✓ 2 hosts running
 ```
 
-Every later change is an edit, `belmont plan`, and `belmont apply`. `belmont status` shows each
-host's state, declared system and running system. `belmont update nixpkgs` locks nixpkgs again,
+Every later change is an edit, `belmont plan`, and `belmont apply`. `belmont status` shows what
+each host is running, and since when. `belmont update nixpkgs` locks nixpkgs again,
 and the next `plan` shows what that changes.
 
 A NixOS host on a machine of its own states its `system`, as `system = "x86_64-linux"`, instead
@@ -184,8 +184,15 @@ visibility  = "public"
 has_wiki    = false
 ```
 
-`plan` and `apply` read what the account holds and print, under `services`, what is new, what
-changes with the fields that differ, and what the account holds that is not declared.
+`plan` and `apply` read what the account holds and print, under each account's heading, what is
+new, what changes, field by field, and what the account holds that is not declared:
+
+```
+github · acme
+  + repository website  description The website · has_wiki false · visibility public
+
+  +1 =4
+```
 
 ## Back up the root seed
 
@@ -204,21 +211,20 @@ Usage: belmont [OPTIONS] <COMMAND>
 
 Commands:
   plan    Show what apply would change
-  apply   Make the machines and services what the infrastructure directory declares
-  update  Lock the cluster's inputs again
-  status  Show each host's state, declared system and running system
-  exec    Open a shell or run a command on a host
-  read    Print a topic's records
-  build   Build a new host's image, or a guest's disk
-  secret  Seal a secret from standard input
+  apply   Apply the directory to your machines and services
+  update  Update locked inputs
+  status  Show what each host is running
+  exec    Run a command or a shell on a host
+  read    Print records from the log
+  build   Build a host's image
+  secret  Seal a secret
   seed    Create the root seed
   help    Print this message or the help of the given subcommand(s)
 
 Options:
   -C, --directory <DIR>  Run as if started in DIR
-      --cluster <NAME>   The cluster, when the infrastructure directory declares several
-      --seed <PATH>      The root seed's file [default: $XDG_CONFIG_HOME/belmont/seed, else
-                         ~/.config/belmont/seed] [env: BELMONT_SEED=]
+      --cluster <NAME>   The cluster, when the directory declares several
+      --seed <PATH>      The root seed [default: $XDG_CONFIG_HOME/belmont/seed] [env: BELMONT_SEED=]
   -h, --help             Print help
   -V, --version          Print version
 
@@ -234,13 +240,14 @@ an infrastructure directory, `status`, `exec` and `read` reach the cluster this 
 to, and with neither belmont says so: `not in an infrastructure directory, and this machine
 belongs to no cluster`. `seed new` writes the root seed wherever it runs.
 
-`plan` and `apply` print a `machines` and a `services` section on standard output: a heading,
-one `<subject> <word> <detail>` line per host or resource, and a count. A host is `new`,
-`changes`, `unchanged` or `removed`, then `built`, `running`, `failed` with the error, or
-`pending` when nothing is heard of it for 10m. A question without a terminal to answer it leaves
-its host or resource as it is, and its line says `left`. Progress and messages go to standard
-error. `apply` exits non-zero when a section, a build or a switch failed; an interrupt stops
-following, and the hosts continue.
+`plan` and `apply` print the machines, then each service account, on standard output: a
+heading, one line per host or resource, and a count. Each line starts with a mark: `+` new, `~`
+change, `-` removal, `?` undeclared or asked, `=` unchanged, `✓` done, `✗` failed with the
+error, `·` left as it is with why, and `…` in progress, as a host building or switching. `apply`
+ends with one line of what it did. On a terminal, a long name or value is cut with `…` and a time
+prints relative to now; to a pipe, every value prints in full. Progress and questions go to
+standard error. `apply` exits non-zero when a section, a build or a switch failed; an interrupt
+stops following, and the hosts continue.
 
 ### The infrastructure directory
 

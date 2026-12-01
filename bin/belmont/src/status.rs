@@ -1,5 +1,5 @@
 //! `belmont status`: each host the newest declaration names, with its progress toward the system
-//! declared for it, that system, and the system the host runs since when, as a table.
+//! declared for it, and the system the host runs since when, one line per host.
 
 use std::io::Write as _;
 
@@ -7,18 +7,16 @@ use anyhow::{Context as _, Result};
 use identity::{Host, Id, Name};
 use protocol::{Declaration, Deploys, Folds, Progress, Statuses};
 
+use crate::apply::{progressed, version};
 use crate::cluster::{Reach, warn_skipped};
-use crate::columns::Columns;
+use crate::layout::{Detail, Heading, Layout, Line, Mark};
 use crate::settings::Settings;
-use crate::style::{Heading, Word};
 
-/// The table's columns.
-const HEADER: [&str; 5] = ["HOST", "STATE", "DECLARED", "RUNNING", "SINCE"];
-
-/// Folds the `declaration`, `deploy` and `status` topics to their ends, and prints the table: a
-/// header, and a row for each host the newest declaration names.
+/// Folds the `declaration`, `deploy` and `status` topics to their ends, and prints a heading
+/// naming the cluster and a line for each host the newest declaration names.
 pub(crate) async fn run(settings: &Settings) -> Result<()> {
     let cluster = Reach::open(settings).await?;
+    let layout = Layout::stdout();
     cluster
         .close_after(async {
             let (log, id) = cluster.log();
@@ -29,53 +27,51 @@ pub(crate) async fn run(settings: &Settings) -> Result<()> {
             warn_skipped(&log, &host).await?;
             let declaration = declarations.borrow();
             let (deploys, statuses) = (deploys.borrow(), statuses.borrow());
-            let rows = declaration.iter().flat_map(|newest| {
+            let lines = declaration.iter().flat_map(|newest| {
                 let folds = Folds::new(newest, &deploys, &statuses);
                 let hosts = newest.payload.topology().hosts().iter();
-                hosts.map(move |(name, &host)| row(name, host, folds))
+                hosts.map(move |(name, &host)| line(name, host, folds, &layout))
             });
+            let cluster = cluster.name();
             anstream::stdout()
                 .lock()
-                .write_all(table(rows).as_bytes())?;
+                .write_all(render(cluster, lines, &layout).as_bytes())?;
             Ok(())
         })
         .await
 }
 
-/// Returns the rows as a table: a bold header, then one line per row, its columns aligned.
-fn table(rows: impl Iterator<Item = [String; 5]>) -> String {
-    let header = HEADER.map(|cell| Heading(cell).to_string());
-    let rows: Vec<[String; 5]> = std::iter::once(header).chain(rows).collect();
-    let rows = || rows.iter().map(|row| row.each_ref().map(String::as_str));
-    let columns = Columns::fit(rows());
-    rows().map(|row| columns.line(row) + "\n").collect()
+/// Returns the heading `machines  <cluster>` and each of `lines` laid out for `layout`.
+fn render(cluster: &Name, lines: impl Iterator<Item = Line>, layout: &Layout) -> String {
+    let lines: Vec<Line> = lines.collect();
+    let table = layout.table(lines.iter().map(|line| &line.name));
+    let lines: String = lines.iter().map(|line| table.line(line) + "\n").collect();
+    format!("{}  {cluster}\n{lines}", Heading("machines"))
 }
 
-/// Returns `host`'s row, named `name`: the host's progress toward the system the newest
-/// declaration of `folds` names for it, with the first line of a failure's error; that system;
-/// and the system its newest successful `Status` runs with that record's time; each system by its
-/// short path.
-fn row(name: &Name, host: Id<Host>, folds: Folds<'_>) -> [String; 5] {
-    let build = folds.declaration().payload.build(host);
-    let system = build.map(protocol::Build::system);
-    let progress = folds.progress(host).map(|progress| match &progress {
-        Progress::Failed(failure) => {
+/// Returns `host`'s line, named `name`: its progress toward the system the newest declaration of
+/// `folds` names for it, a failure by the first line of its error; then the system its newest
+/// successful `Status` runs, since that record's time as `layout` shows it.
+fn line(name: &Name, host: Id<Host>, folds: Folds<'_>, layout: &Layout) -> Line {
+    let line = match folds.progress(host) {
+        Some(Progress::Failed(failure)) => {
             let failure = failure.to_string();
             let first = failure.lines().next().unwrap_or_default();
-            format!("{}: {first}", Word(&progress))
+            Line::new(Mark::Failed, name.as_str().into()).with(Detail::text(first))
         }
-        progress => Word(progress).to_string(),
-    });
-    let running = folds.running(host);
-    let dash = || String::from("-");
-    let short = |system: &nix::System| system.store_path().short().to_string();
-    [
-        name.to_string(),
-        progress.unwrap_or_else(dash),
-        system.map_or_else(dash, |system| short(&system)),
-        running.map_or_else(dash, |record| short(&record.payload.system)),
-        running.map_or_else(dash, |record| format!("{:.0}", record.time)),
-    ]
+        Some(progress) => progressed(name, &progress),
+        None => {
+            Line::new(Mark::Left, name.as_str().into()).with(Detail::text("no system declared"))
+        }
+    };
+    match folds.running(host) {
+        Some(record) => line.with(Detail::Text(format!(
+            "{} since {}",
+            version(name, &record.payload.system),
+            layout.time(record.time)
+        ))),
+        None => line,
+    }
 }
 
 #[cfg(test)]
@@ -88,6 +84,7 @@ mod tests {
     use protocol::{Build, Closure, Deploy, Roles, Status, Topology};
 
     use super::*;
+    use crate::layout::Terminal;
 
     const DEV_3: &str = "493b2d3b6138015f623f49d18125ff29d7c4bf9a16ed8ddf1277e75ef7a28716";
     const DEV_5: &str = "330e4b32bb0bed5b85fc62cf0ab5ef03b0d9c8b5ca02510d1913a248d0cca3fa";
@@ -168,10 +165,11 @@ mod tests {
 
     // A recorded log, against declaration 4: dev-3 runs the system an older declaration named,
     // and its switch to the declared one failed; dev-5's build failed and it runs nothing;
-    // server runs what is declared; spare, which the declaration names no system for, shows
-    // dashes but for the system it runs. Each host's `Deploy` is its builder's for declaration 4.
+    // server runs what is declared; spare, which the declaration names no system for, says so
+    // with the system it runs. Each host's `Deploy` is its builder's for declaration 4. On a
+    // terminal each time prints relative to now.
     #[test]
-    fn table_shows_each_host_state_declared_and_running() {
+    fn each_host_shows_its_progress_and_what_it_runs() {
         let mut deploys = Deploys::default();
         for record in [
             record(5, 5, SERVER, deploy(SERVER, 4, Ok(()))),
@@ -197,16 +195,38 @@ mod tests {
 
         let declaration = declaration();
         let folds = Folds::new(&declaration, &deploys, &statuses);
-        let hosts = declaration.payload.topology().hosts().iter();
-        let rows = hosts.map(|(host, &id)| row(host, id, folds));
-        let expected = [
-            "HOST    STATE                                 DECLARED                              RUNNING                               SINCE",
-            "dev-3   failed: switch: activation failed     nixos-system-dev-3-26.11 (4r28akpk)   nixos-system-dev-3-26.11 (zcc3z2y8)   2026-11-18T09:02:00Z",
-            "dev-5   failed: build: error: builder failed  nixos-system-dev-5-26.11 (7dcp118s)   -                                     -",
-            "server  running                               nixos-system-server-26.11 (4sd8k75h)  nixos-system-server-26.11 (4sd8k75h)  2026-11-18T09:06:00Z",
-            "spare   -                                     -                                     nixos-system-server-26.11 (4sd8k75h)  2026-11-18T09:06:00Z",
+        let printed = |layout: Layout| {
+            let hosts = declaration.payload.topology().hosts().iter();
+            let lines = hosts.map(|(host, &id)| line(host, id, folds, &layout));
+            anstream::adapter::strip_str(&render(&name("dev"), lines, &layout)).to_string()
+        };
+        let expected = |since: [&str; 3]| {
+            [
+                String::from("machines  dev"),
+                String::from("  ✗ dev-3   switch: activation failed"),
+                format!("            26.11 (zcc3z2y8) since {}", since[0]),
+                String::from("  ✗ dev-5   build: error: builder failed"),
+                format!("  ✓ server  26.11 (4sd8k75h) since {}", since[1]),
+                String::from("  · spare   no system declared"),
+                format!(
+                    "            nixos-system-server-26.11 (4sd8k75h) since {}",
+                    since[2]
+                ),
+            ]
+            .map(|line| line + "\n")
+            .concat()
+        };
+        let times = [
+            "2026-11-18T09:02:00Z",
+            "2026-11-18T09:06:00Z",
+            "2026-11-18T09:06:00Z",
         ];
-        let table = anstream::adapter::strip_str(&table(rows)).to_string();
-        assert_eq!(table.lines().collect::<Vec<_>>(), expected);
+        assert_eq!(printed(Layout::default()), expected(times));
+        let now = "2026-11-18T09:12:30Z".parse().expect("a time");
+        for width in [80, 120] {
+            let terminal = Layout(Some(Terminal { width, now }));
+            let ago = ["10 minutes ago", "6 minutes ago", "6 minutes ago"];
+            assert_eq!(printed(terminal), expected(ago), "{width}");
+        }
     }
 }

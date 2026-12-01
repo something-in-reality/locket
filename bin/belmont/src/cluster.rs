@@ -16,10 +16,11 @@ use protocol::{Declaration, Relay};
 
 use crate::settings::Settings;
 
-/// The cluster as a reaching verb reaches it: the cluster's seed, this process's admission client,
-/// which holds its endpoint, and the id of the log's host.
+/// The cluster as a reaching verb reaches it: the cluster's name and seed, this process's
+/// admission client, which holds its endpoint, and the id of the log's host.
 #[derive(Debug)]
 pub(crate) struct Reach {
+    name: Name,
     cluster: Seed<identity::Cluster>,
     client: Client,
     log: Id<Host>,
@@ -55,10 +56,16 @@ impl Reach {
             .await
             .context("binding this process's endpoint")?;
         Ok(Reach {
+            name: membership.name().clone(),
             cluster,
             client,
             log: pinned.log(),
         })
+    }
+
+    /// Returns the cluster's name.
+    pub(crate) fn name(&self) -> &Name {
+        &self.name
     }
 
     /// Returns the id of the cluster's host `name`, which derives from the cluster's seed.
