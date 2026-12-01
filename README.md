@@ -313,6 +313,17 @@ provider says of an account or a resource (a Resend record not yet verified), an
 whose own read fails is failed while the rest of its account is planned. The services need only
 the root seed and `services/`, so they work with no cluster declared.
 
+A Cloudflare account's R2 buckets are declared in `services/cloudflare/<account-id>/`, beside
+the zones, named by the account's 32-digit id: an empty `default.toml` and one `<bucket>.toml`
+per bucket, with `jurisdiction` (`default`, `eu`, `us`, `fedramp`, `fedramp-high`; default
+`default`), `location` (`apac`, `eeur`, `enam`, `weur`, `wnam`, `oc`) and `storage_class`
+(`Standard` or `InfrequentAccess`; default `Standard`). The token then also needs Workers R2
+Storage Write. A bucket's jurisdiction and location are set when it is created: a declared
+change of either fails, and the bucket is never replaced. An undeclared bucket is deleted only
+when agreed to by name, and Cloudflare deletes only an empty one; belmont never touches the
+objects in a bucket, and the S3 endpoint and access keys for them are made in Cloudflare's
+dashboard.
+
 ## Direction
 
 belmont runs one person's machines from a directory of text files. This section records where

@@ -33,8 +33,9 @@ pub struct Source<'a> {
 /// An account's files, parsed as its provider's grammar.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum File {
-    /// `services/cloudflare/<zone>/`: a zone and its groups of records.
-    Cloudflare(cloudflare::Zone),
+    /// `services/cloudflare/<zone>/`: a zone and its groups of records; or
+    /// `services/cloudflare/<account-id>/`: the Cloudflare account and its R2 buckets.
+    Cloudflare(cloudflare::Directory),
     /// `services/github/<login>/`: an owner and its repositories.
     Github(github::Owner),
     /// `services/resend/<domain>/`: a sending domain.
@@ -84,12 +85,18 @@ impl File {
             None => Ok(()),
         };
         Ok(match provider {
+            Provider::Cloudflare if cloudflare::Account::names(source.account) => {
+                let buckets = parse_each::<cloudflare::Bucket>(dir, &source.files)?;
+                let account =
+                    parse::<cloudflare::Account>(&default, source.default)?.with(dir, buckets)?;
+                File::Cloudflare(cloudflare::Directory::Account(account))
+            }
             Provider::Cloudflare => {
                 let groups = parse_each::<cloudflare::Group>(dir, &source.files)?;
                 let zone = parse::<cloudflare::Zone>(&default, source.default)?
                     .with(groups.into_iter().map(|(_, group)| group));
                 zone.validate(dir, source.account)?;
-                File::Cloudflare(zone)
+                File::Cloudflare(cloudflare::Directory::Zone(zone))
             }
             Provider::Github => File::Github(
                 parse::<github::Owner>(&default, source.default)?.with(parse_each::<

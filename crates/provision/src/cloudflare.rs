@@ -1,12 +1,15 @@
-//! `cloudflare`: the DNS records, settings and bot management of a zone.
+//! `cloudflare`: the DNS records, settings and bot management of a zone, and the R2 buckets of
+//! the Cloudflare account.
 //!
-//! An account is a zone, `services/cloudflare/<zone>/`. Its `default.toml` holds the zone's
-//! settings and bot management, and each other `<name>.toml` a group of its records; a group's
-//! name is for people and is no part of a record's identity. The provider's token,
-//! `services/cloudflare/token.secret`, is an API token with Zone Read and DNS Write on every
-//! zone, and Zone Settings Write and Bot Management Write on a zone that declares either. A zone
-//! is found by its name, in Punycode where it has Unicode labels; belmont creates and deletes no
-//! zone.
+//! An account is a zone, `services/cloudflare/<zone>/`, or the Cloudflare account itself,
+//! `services/cloudflare/<account-id>/`, named by its 32-digit hexadecimal id, which holds its R2
+//! buckets ([`r2`]). A zone's `default.toml` holds the zone's settings and bot management, and
+//! each other `<name>.toml` a group of its records; a group's name is for people and is no part
+//! of a record's identity. The provider's token, `services/cloudflare/token.secret`, is an API
+//! token with Zone Read and DNS Write on every zone, Zone Settings Write and Bot Management Write
+//! on a zone that declares either, and Workers R2 Storage Write on an account that declares a
+//! bucket. A zone is found by its name, in Punycode where it has Unicode labels; belmont creates
+//! and deletes no zone.
 //!
 //! ```toml
 //! # services/cloudflare/012.dev/default.toml
@@ -61,8 +64,12 @@ use tokio::sync::OnceCell;
 use crate::http::{self, Call, Failure, Unseen};
 use crate::kind::{self, Asked, Exists, Info, Step};
 use crate::plan::{Fields, Listed, Listing, fields};
-use crate::provider::Provider;
+use crate::provider::{DynProvider, Provider};
 use crate::resource::Kind as ResourceKind;
+
+mod r2;
+
+pub(crate) use r2::{Account, Bucket};
 
 /// Cloudflare's API.
 const API: &str = "https://api.cloudflare.com/client/v4/";
@@ -109,12 +116,17 @@ pub enum Kind {
     },
     /// The bot management of the zone.
     BotManagement,
+    /// An R2 bucket of the account, by its name.
+    R2Bucket {
+        /// The bucket's name.
+        name: String,
+    },
 }
 
 impl kind::Kind for Kind {
     /// Returns what the plan and the pass know of the kind. A setting and bot management exist
     /// with their zone; a record's proxying is asked, as unproxying it discloses its origin's
-    /// address.
+    /// address. A bucket is [`r2::BUCKET`].
     fn info(&self) -> &'static Info {
         const DNS_RECORD: Info = Info {
             asked: &[Asked::Any(PROXIED)],
@@ -132,18 +144,20 @@ impl kind::Kind for Kind {
             Kind::DnsRecord { .. } => &DNS_RECORD,
             Kind::Setting { .. } => &SETTING,
             Kind::BotManagement => &BOT_MANAGEMENT,
+            Kind::R2Bucket { .. } => &r2::BUCKET,
         }
     }
 
     /// Returns what a record declares where its declaration leaves it out: an automatic TTL,
-    /// unproxied, as Cloudflare creates a record. A record proxied, or given a TTL, outside
-    /// belmont is then a change.
+    /// unproxied, as Cloudflare creates a record, and a bucket's [`r2::defaults`]. A record
+    /// proxied, or given a TTL, outside belmont is then a change.
     fn defaults(&self) -> Fields<Json> {
         match self {
             Kind::DnsRecord { .. } => Fields::from([
                 (String::from("ttl"), Json::from(1)),
                 (String::from(PROXIED), Json::from(false)),
             ]),
+            Kind::R2Bucket { .. } => r2::defaults(),
             Kind::Setting { .. } | Kind::BotManagement => Fields::new(),
         }
     }
@@ -192,8 +206,8 @@ impl kind::Kind for Kind {
     }
 
     /// Returns whether `held`, the value of `field` the zone holds, agrees with `declared`: a
-    /// record's content as [`same_content`] compares it, and any other value as [`agrees`]
-    /// compares it.
+    /// record's content as [`same_content`] compares it, a bucket's field as [`r2::agrees`]
+    /// compares it, and any other value as [`agrees`] compares it.
     fn agrees(&self, field: &str, held: Option<&Json>, declared: &Json) -> bool {
         match (self, held) {
             (Kind::DnsRecord { r#type, .. }, Some(Json::String(held))) if field == CONTENT => {
@@ -201,6 +215,7 @@ impl kind::Kind for Kind {
                     .as_str()
                     .is_some_and(|declared| same_content(r#type, held, declared))
             }
+            (Kind::R2Bucket { .. }, held) => r2::agrees(field, held, declared),
             (_, Some(held)) => agrees(held, declared),
             (_, None) => false,
         }
@@ -209,7 +224,7 @@ impl kind::Kind for Kind {
 
 impl fmt::Display for Kind {
     /// Writes `dns_record/<type>/<name>`, then ` <content>` when the key holds it,
-    /// `setting/<id>` or `bot_management`.
+    /// `setting/<id>`, `bot_management` or `r2_bucket/<name>`.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Kind::DnsRecord {
@@ -225,8 +240,55 @@ impl fmt::Display for Kind {
             }
             Kind::Setting { id } => write!(f, "setting/{id}"),
             Kind::BotManagement => f.write_str("bot_management"),
+            Kind::R2Bucket { name } => write!(f, "r2_bucket/{name}"),
         }
     }
+}
+
+/// An account directory of `services/cloudflare/`, parsed: a zone, or the Cloudflare account.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Directory {
+    /// `<zone>/`: the zone's settings, bot management and records.
+    Zone(Zone),
+    /// `<account-id>/`: the account's buckets.
+    Account(Account),
+}
+
+impl Directory {
+    /// Returns the resources the directory declares, each with its declared fields.
+    pub(crate) fn resources(&self) -> Vec<(Kind, Fields<Json>)> {
+        match self {
+            Directory::Zone(zone) => zone.resources(),
+            Directory::Account(account) => account.resources(),
+        }
+    }
+
+    /// Returns the client of the directory `name` with `token`.
+    pub(crate) fn client(&self, name: &str, token: SecretString) -> Box<dyn DynProvider> {
+        self.client_at(name, token, API)
+    }
+
+    /// Returns the client of the directory `name` with `token`, against the API at `api`.
+    pub(crate) fn client_at(
+        &self,
+        name: &str,
+        token: SecretString,
+        api: &str,
+    ) -> Box<dyn DynProvider> {
+        match self {
+            Directory::Zone(_) => Box::new(Client::at(name, token, api)),
+            Directory::Account(account) => Box::new(r2::Client::at(name, account, token, api)),
+        }
+    }
+}
+
+/// Returns the bearer authorization of `token`: a sensitive header value.
+fn bearer(token: &SecretString) -> Call<reqwest::header::HeaderValue> {
+    let mut authorization =
+        reqwest::header::HeaderValue::try_from(format!("Bearer {}", token.expose_secret()))
+            .map_err(|_| Failure::Refused(String::from("invalid token: not a header value")))?;
+    authorization.set_sensitive(true);
+    Ok(authorization)
 }
 
 /// `<zone>/default.toml`: the zone's settings and bot management, with the records of its
@@ -851,11 +913,6 @@ fn bot_body(held: &Fields<Json>, fields: &Fields<Json>) -> Json {
 }
 
 impl Client {
-    /// Returns the client of the zone `zone` with `token`.
-    pub(crate) fn new(zone: &str, token: SecretString) -> Client {
-        Client::at(zone, token, API)
-    }
-
     /// Returns the client of the zone `zone` against the API at `api`.
     pub(crate) fn at(zone: &str, token: SecretString, api: &str) -> Client {
         Client {
@@ -875,12 +932,7 @@ impl Client {
         query: &[(&str, String)],
         body: Option<&Json>,
     ) -> Call<reqwest::RequestBuilder> {
-        let mut authorization = reqwest::header::HeaderValue::try_from(format!(
-            "Bearer {}",
-            self.token.expose_secret()
-        ))
-        .map_err(|_| Failure::Refused(String::from("invalid token: not a header value")))?;
-        authorization.set_sensitive(true);
+        let authorization = bearer(&self.token)?;
         let request = self
             .http
             .request(method.clone(), format!("{}{path}", self.api))
@@ -1195,15 +1247,18 @@ impl Provider for Client {
                 let (updated, _) = self.call(Method::PUT, &path, &[], Some(&body)).await?;
                 Ok(held_bot_management(id, updated))
             }
+            Kind::R2Bucket { .. } => Err(r2::of_account(kind)),
         }
     }
 
     /// Deletes the record `kind`, held as `id`. A setting and bot management exist with their
     /// zone and are not deleted: no call is made, and the resource keeps its last value.
     async fn delete(&self, kind: &Kind, id: &str) -> Call<()> {
-        let Kind::DnsRecord { .. } = kind else {
-            return Ok(());
-        };
+        match kind {
+            Kind::DnsRecord { .. } => {}
+            Kind::Setting { .. } | Kind::BotManagement => return Ok(()),
+            Kind::R2Bucket { .. } => return Err(r2::of_account(kind)),
+        }
         let zone = self.zone_id().await?;
         let path = format!("zones/{zone}/dns_records/{id}");
         let (_, _): (Json, _) = self.call(Method::DELETE, &path, &[], None).await?;
