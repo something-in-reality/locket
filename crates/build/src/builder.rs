@@ -181,9 +181,9 @@ mod tests {
         let object = (OBJECT, r#"object  = ["dev-3", "local-server", "dev-5"]"#);
         let builder = (BUILDER, r#"builder = ["dev-5", "dev-3", "local-server"]"#);
         let cloud = (
-            "[hosts.dev-5]\nsystem = \"aarch64-linux\"",
-            "[hosts.dev-5]\nsystem = \"aarch64-linux\"\nproject = \"acme-infra\"\n\
-             zone = \"us-central1-a\"\nmachine-type = \"c4a-standard-4\"\ndisk = \"64GiB\"",
+            "[hosts.dev-5]\n",
+            "[hosts.dev-5]\nproject = \"acme-infra\"\nzone = \"us-central1-a\"\n\
+             machine-type = \"c4a-standard-4\"\ndisk = \"64GiB\"\n",
         );
         for (from, to) in [log, object, builder, cloud] {
             assert!(own_image("dev-5", from, to), "{to}");

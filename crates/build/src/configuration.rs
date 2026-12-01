@@ -365,20 +365,19 @@ mod tests {
     // fixture's renderings hold.
     #[test]
     fn a_cloud_hosts_configuration_names_its_instance_and_ports() {
-        let infrastructure = tempfile::tempdir().expect("a directory");
-        copy(&fixture(), infrastructure.path());
-        let dir = infrastructure.path().join("clusters/dev");
-        let manifest = fs::read_to_string(dir.join("cluster.toml")).expect("cluster.toml");
-        let cloud = "[hosts.dev-5]\nsystem = \"aarch64-linux\"\nproject = \"acme-infra\"\n\
-                     zone = \"us-central1-a\"\nmachine-type = \"c4a-standard-4\"\n\
-                     disk = \"64GiB\"\nports = [\"443/tcp\", \"60000-61000/udp\"]";
-        let manifest = manifest.replacen("[hosts.dev-5]\nsystem = \"aarch64-linux\"", cloud, 1);
-        fs::write(dir.join("cluster.toml"), manifest).expect("cluster.toml");
-        let declaration = Declaration::open(&dir, &known_root()).expect("the edited fixture");
+        let declaration = tempfile::tempdir().expect("a directory");
+        copy(&fixture(), declaration.path());
+        let file = declaration.path().join("clusters/dev.toml");
+        let manifest = fs::read_to_string(&file).expect("the cluster's file");
+        let cloud = "[hosts.dev-5]\nproject = \"acme-infra\"\nzone = \"us-central1-a\"\n\
+                     machine-type = \"c4a-standard-4\"\ndisk = \"64GiB\"\n\
+                     ports = [\"443/tcp\", \"60000-61000/udp\"]\n";
+        fs::write(&file, manifest.replacen("[hosts.dev-5]\n", cloud, 1)).expect("the file");
+        let declaration = Declaration::open(&file, &known_root()).expect("the edited fixture");
         let host = declaration
             .host(&"dev-5".parse().expect("a name"))
             .expect("the host");
-        let rendered = Configuration::host(&declaration, host, recorded(&declaration, host));
+        let rendered = Configuration::host(&declaration, host, stated(host));
         let rendered: toml::Table = rendered.to_string().parse().expect("a document");
         assert_eq!(rendered["google-cloud"], toml::Value::Boolean(true));
         assert_eq!(
