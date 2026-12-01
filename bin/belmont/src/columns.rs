@@ -1,5 +1,6 @@
-//! [`Columns`]: lines of cells aligned in columns, as `belmont` prints its table and
-//! `belmont apply` its lines.
+//! [`Columns`]: lines of cells aligned in columns, as `belmont status` prints its table and
+//! `belmont plan` and `belmont apply` their lines. A cell's width is the width of its text
+//! without its ANSI styles.
 
 use std::fmt::Write as _;
 
@@ -13,7 +14,7 @@ impl Columns {
         let mut widths = [0; N];
         for row in rows {
             for (width, cell) in widths.iter_mut().zip(row) {
-                *width = (*width).max(cell.len());
+                *width = (*width).max(visible(cell));
             }
         }
         Columns(widths.to_vec())
@@ -28,19 +29,29 @@ impl Columns {
             let cell = cell
                 .trim_end()
                 .replace('\n', &format!("\n{}", " ".repeat(indent)));
-            write!(line, "{cell:<width$}  ").expect("a string takes every write");
+            let padding = width.saturating_sub(visible(&cell)) + 2;
+            write!(line, "{cell}{:padding$}", "").expect("a string takes every write");
             indent += width + 2;
         }
         line.trim_end().to_owned()
     }
 }
 
+/// Returns the width of `cell`'s text, its ANSI styles stripped.
+fn visible(cell: &str) -> usize {
+    anstream::adapter::strip_str(cell)
+        .to_string()
+        .chars()
+        .count()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::style::Word;
 
-    // Cells align under the widest of their column, a line ends on its last character, and a
-    // cell's further lines start at its column.
+    // Cells align under the widest of their column, a styled cell as wide as its text, a line
+    // ends on its last character, and a cell's further lines start at its column.
     #[test]
     fn cells_align_and_further_lines_indent() {
         let columns = Columns::fit([["a", "changes"], ["dev-3", "new"]]);
@@ -49,5 +60,10 @@ mod tests {
             "a      new      x\n                y"
         );
         assert_eq!(columns.line(["dev-3", "changes", ""]), "dev-3  changes");
+        let styled = columns.line(["a", &Word("new").to_string(), "x"]);
+        assert_eq!(
+            anstream::adapter::strip_str(&styled).to_string(),
+            "a      new      x"
+        );
     }
 }

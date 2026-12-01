@@ -40,7 +40,7 @@ const KEYS: &str = "keys";
 /// let cluster = root.child(&"dev".parse().expect("a name"));
 /// let name = "dev-3".parse().expect("a name");
 /// let keys = exec::Keys::from(&cluster.child(&name));
-/// let proxy = "belmont --infra /home/dyl/infra --seed /home/dyl/root.seed proxy %n";
+/// let proxy = "belmont -C /home/dyl/infra --seed /home/dyl/root.seed --cluster dev proxy %n";
 /// let client = exec::Client::write("/home/dyl/.ssh/belmont/dev", proxy, [(&name, keys)])?;
 /// let status = client.ssh("dyl@dev-3", &["uname".to_owned(), "-a".to_owned()])?.status()?;
 /// # Ok(())

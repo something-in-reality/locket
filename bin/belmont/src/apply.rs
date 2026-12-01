@@ -1,7 +1,7 @@
-//! `belmont apply [--update [<name>...]] [--dry-run] [--yes <name>...]`: two independent
-//! sections, the machines and the services, each planned, printed, asked and published; a
-//! failure of one is reported and the other runs on, and the exit status says whether either
-//! failed.
+//! `belmont plan` and `belmont apply`: two independent sections, the machines and the services,
+//! each planned and printed; `apply` then asks each section's questions and publishes it. A
+//! failure of one section is reported and the other runs on, and the exit status says whether
+//! either failed.
 //!
 //! The services section ([`Services`]) needs the root seed and `services/` alone: it plans what
 //! each account holds against its declaration, and once its questions are answered makes the
@@ -11,16 +11,15 @@
 //! unasked plan cannot be written.
 //!
 //! - [`Context::new`] → [`Plan`] and [`Context`]: what was decided, and what acting on it
-//!   takes; nothing changed. It opens the declaration, with the cluster's flake locked, this
-//!   belmont its belmont and the inputs `--update` names locked again; evaluates the system of
-//!   every NixOS host to its derivation and adds the derivation's closure to a store in
-//!   memory, and on a Mac the system of the darwin host the Mac is ([`Mac::find`]). The plan
-//!   prints one line per host against the newest `Declaration` the log holds, each guest of the
-//!   Mac whose disk is absent as new, and the Mac's against the system it runs. A dry run ends
-//!   there.
+//!   takes; nothing changed. It opens the declaration, with the cluster's flake locked and its
+//!   `belmont` locked to this belmont; evaluates the system of every NixOS host to its
+//!   derivation and adds the derivation's closure to a store in memory, and on a Mac the system
+//!   of the darwin host the Mac is ([`Mac::find`]). The plan prints one line per host against the
+//!   newest `Declaration` the log holds, each guest of the Mac whose disk is absent as new, and
+//!   the Mac's against the system it runs. `plan` ends there.
 //! - [`Plan::ask`] → [`Answers`]: whether the Mac is the one darwin host its name does not name;
-//!   a declined one ends the section with nothing changed. An `Answers` owns the plan it
-//!   answers, and [`Plan::ask`] alone makes one.
+//!   a declined or unasked question leaves the machines as they are. An `Answers` owns the plan
+//!   it answers, and [`Plan::ask`] alone makes one.
 //! - [`Answers::publish`], through the [`Context`]: the effects. It makes the Mac its host
 //!   ([`Mac::switch`]), brings up each absent guest ([`bootstrap::guests`]), and reads the log
 //!   again when it did not answer the plan, as on a first run, whose log lives in a guest yet to
@@ -35,19 +34,19 @@
 //!   another system than its own as the plan is read; a diagnostic from one of them or from its
 //!   builder is heard.
 //!
-//! Standard output holds one line per host, resource and event, `<subject> <word> <detail>` in
-//! columns, so a program reads it with `awk`; standard error holds what the run does between
-//! them.
+//! Standard output holds each section's heading, one line per host, resource and event,
+//! `<subject> <word> <detail>` in columns, and the section's count; standard error holds what
+//! the run does between them. A system is written by its short store path.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Display;
-use std::io::{self, Write as _};
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Duration;
 
+use anstream::{eprintln, print, println};
 use anyhow::{Context as _, Result, anyhow, bail};
-use build::Update;
 use declaration::CLUSTERS;
 use futures_util::future::{join_all, select_ok, try_join_all};
 use identity::{EndpointId, Host, Id, Name, Root, Seed};
@@ -68,7 +67,8 @@ use crate::cluster::{Cluster, warn_skipped};
 use crate::columns::Columns;
 use crate::darwin::{self, Mac};
 use crate::locked;
-use crate::settings::Settings;
+use crate::settings::{self, Settings};
+use crate::style::{Heading, Word};
 
 mod answers;
 mod services;
@@ -93,24 +93,22 @@ type Diagnostics = BTreeMap<EndpointId, Vec<Record<Diagnostic>>>;
 /// The exit code of an `apply` an interrupt ended: 128 and `SIGINT`.
 const INTERRUPTED: u8 = 130;
 
-/// What `apply` is told beside the declaration: the inputs it locks again, whether it stops at
-/// the plans, and the resources whose removal or replacement it agrees to without asking, as the
-/// plan prints them.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(crate) struct Options {
-    pub(crate) update: Update,
-    pub(crate) dry_run: bool,
-    pub(crate) yes: BTreeSet<String>,
+/// The verb [`run`] runs: `plan`, which prints the plans, or `apply`, which prints, asks and
+/// publishes them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Verb {
+    /// Print the plans, and change nothing.
+    Plan,
+    /// Print, ask and publish the plans.
+    Apply,
 }
 
-impl Options {
-    /// Returns what a missing root seed becomes: created by a run that changes the cluster,
-    /// refused by a dry run.
-    fn seeding(&self) -> Seeding {
-        if self.dry_run {
-            Seeding::Refuse
-        } else {
-            Seeding::Create
+impl From<Verb> for Seeding {
+    /// Returns what a missing root seed becomes: created by `apply`, refused by `plan`.
+    fn from(verb: Verb) -> Seeding {
+        match verb {
+            Verb::Plan => Seeding::Refuse,
+            Verb::Apply => Seeding::Create,
         }
     }
 }
@@ -124,64 +122,46 @@ fn written(dir: &Path) -> [Option<Vec<u8>>; 3] {
     WRITTEN.map(|name| fs_err::read(dir.join(name)).ok())
 }
 
-/// Returns a dry run's closing line: each of [`WRITTEN`] whose bytes differ between `before` and
-/// `after`, or that nothing changed.
-fn dry_run_line(before: &[Option<Vec<u8>>; 3], after: &[Option<Vec<u8>>; 3]) -> String {
+/// Returns `plan`'s closing line: each of [`WRITTEN`] whose bytes differ between `before` and
+/// `after`, or `None` when it wrote none.
+fn wrote(before: &[Option<Vec<u8>>; 3], after: &[Option<Vec<u8>>; 3]) -> Option<String> {
     let changed: Vec<&str> = WRITTEN
         .iter()
         .zip(before.iter().zip(after))
         .filter(|(_, (before, after))| before != after)
         .map(|(name, _)| *name)
         .collect();
-    if changed.is_empty() {
-        String::from("dry run: nothing changed")
-    } else {
-        format!(
-            "dry run: no host or account changed; wrote {}",
-            changed.join(", ")
-        )
-    }
+    (!changed.is_empty()).then(|| format!("wrote {}", changed.join(", ")))
 }
 
-/// Applies the declaration `settings` names: reads the root seed, or, unless the run is a dry
-/// run, creates it for a cluster yet to be locked ([`bootstrap::root`]); plans both sections,
-/// the services last so their plan is read just before it is answered, prints them, and unless
-/// `options` names a dry run, asks and publishes each. An infra directory that declares no
-/// cluster has an empty machines section. Returns the run's exit code: a failure unless both
+/// Runs `verb` over the declaration `settings` names: reads the root seed, or under
+/// [`Verb::Apply`] creates it for a cluster yet to be locked ([`bootstrap::root`]); plans both
+/// sections, the services last so their plan is read just before it is answered, prints them,
+/// and under [`Verb::Apply`] asks and publishes each. An infrastructure directory that declares
+/// no cluster has an empty machines section. Returns the run's exit code: a failure unless both
 /// sections succeed.
 ///
 /// # Errors
 ///
-/// The root seed failing to read or create, which both sections need.
-pub(crate) async fn run(settings: &Settings, options: Options) -> Result<ExitCode> {
-    let seeding = options.seeding();
-    let Options {
-        update,
-        dry_run,
-        yes,
-    } = options;
-    let written = settings.declared().ok().flatten().map(|(_, dir)| {
-        let before = written(&dir);
-        (dir, before)
-    });
-    let root = bootstrap::root(settings, seeding)?;
-    let services = || Services::plan(&settings.infra, &root);
-    let (cluster, belmont, mut daemon) = match open(settings, &root).await {
+/// The infrastructure directory or the cluster failing to be found, and the root seed failing
+/// to read or create, which both sections need.
+pub(crate) async fn run(settings: &Settings, verb: Verb) -> Result<ExitCode> {
+    let infrastructure = settings.infrastructure()?;
+    let declared = settings.declared(&infrastructure)?;
+    let written = declared.as_ref().map(|(_, dir)| (dir.clone(), written(dir)));
+    let root = bootstrap::root(settings, declared.as_ref(), verb.into())?;
+    let services = || Services::plan(&infrastructure, &root);
+    let (cluster, belmont, mut daemon) = match open(declared.as_ref(), &root).await {
         Ok(Some(opened)) => opened,
-        Ok(None) => {
-            return Ok(sections(Ok(None), services().await, &written, dry_run, &yes).await);
-        }
-        Err(error) => {
-            return Ok(sections(Err(error), services().await, &written, dry_run, &yes).await);
-        }
+        Ok(None) => return Ok(sections(Ok(None), services().await, &written, verb).await),
+        Err(error) => return Ok(sections(Err(error), services().await, &written, verb).await),
     };
     let applied = cluster.close_after(async {
         let flake = build::Flake::new(
             &mut daemon,
             &cluster.declaration,
-            &settings.infra,
+            &infrastructure,
             &belmont,
-            &update,
         )
         .await
         .context(
@@ -189,36 +169,27 @@ pub(crate) async fn run(settings: &Settings, options: Options) -> Result<ExitCod
         );
         let flake = match flake {
             Ok(flake) => flake,
-            Err(error) => {
-                return sections(Err(error), services().await, &written, dry_run, &yes).await;
-            }
+            Err(error) => return sections(Err(error), services().await, &written, verb).await,
         };
         let machines = Context::new(&cluster, &flake, &root, &mut daemon)
             .await
             .context("nothing was appended");
-        sections(
-            machines.map(Some),
-            services().await,
-            &written,
-            dry_run,
-            &yes,
-        )
-        .await
+        sections(machines.map(Some), services().await, &written, verb).await
     });
     Ok(applied.await)
 }
 
-/// Opens the cluster `settings` names under `root`: its declaration, the belmont its flake
-/// locks, the local nix daemon, and the cluster's endpoint; `None` when the infra directory
-/// declares no cluster.
+/// Opens the cluster `declared` names, its name and directory, under `root`: its declaration,
+/// the belmont its flake locks, the local nix daemon, and the cluster's endpoint; `None` when
+/// the infrastructure directory declares no cluster.
 async fn open(
-    settings: &Settings,
+    declared: Option<&(Name, PathBuf)>,
     root: &Seed<Root>,
 ) -> Result<Option<(Cluster, FlakeRef, Daemon)>> {
-    if settings.declared()?.is_none() {
+    let Some((_, dir)) = declared else {
         return Ok(None);
-    }
-    let declaration = settings.declaration(root)?;
+    };
+    let declaration = settings::open(dir, root)?;
     let belmont = locked::belmont(declaration.belmont())?;
     let daemon = Daemon::connect()
         .await
@@ -238,45 +209,46 @@ fn reported<T>(section: &str, result: Result<T>, failed: &mut bool) -> Option<T>
 }
 
 /// Prints the plans of `machines`, `None` when no cluster is declared, and `services`, each its
-/// section's or why it has none; a dry run refuses a `yes` that names nothing the plan asks
-/// of and names each file of [`WRITTEN`] that differs from `written`, the cluster's directory
-/// with the files before the run; and
-/// unless `dry_run` asks each section's questions, `yes` answering yes to the questions it names,
-/// and publishes the services, then the machines. A failure of one section is reported and the
-/// other runs on. Returns the run's exit code: the machines' when it is a failure, as an
-/// interrupt's, and otherwise a failure when either section failed.
+/// section's or why it has none. Under [`Verb::Plan`], prints each question `apply` would ask,
+/// and names each file of [`WRITTEN`] that differs from `written`, the cluster's directory with
+/// the files before the run. Under [`Verb::Apply`], asks each section's questions and publishes
+/// the services, then the machines. A failure of one section is reported and the other runs on.
+/// Returns the run's exit code: the machines' when it is a failure, as an interrupt's, and
+/// otherwise a failure when either section failed.
 async fn sections(
     machines: Result<Option<(Plan, Context<'_>)>>,
     services: Result<Services>,
     written: &Option<(PathBuf, [Option<Vec<u8>>; 3])>,
-    dry_run: bool,
-    yes: &BTreeSet<String>,
+    verb: Verb,
 ) -> ExitCode {
     let mut failed = false;
     let machines = reported("machines", machines, &mut failed);
     let services = reported("services", services, &mut failed);
     if let Some(None) = machines {
-        eprintln!("machines: no cluster is declared in {CLUSTERS}/");
+        println!("{}  no cluster in {CLUSTERS}/", Heading("machines"));
     }
     let machines = machines.flatten();
     if let Some((plan, _)) = &machines {
-        eprintln!("{}", plan.header());
         print!("{plan}");
     }
     if let Some(services) = &services {
         print!("{services}");
-        eprintln!("{}", services.summary());
         failed |= services.unread();
     }
-    if dry_run {
-        if let Some(services) = &services {
-            reported("services", services.named(yes), &mut failed);
+    if verb == Verb::Plan {
+        let questions = machines
+            .iter()
+            .filter_map(|(plan, _)| plan.question())
+            .chain(services.iter().flat_map(Services::questions));
+        for question in questions {
+            println!("apply asks: {question}");
         }
-        let line = match written {
-            Some((dir, before)) => dry_run_line(before, &self::written(dir)),
-            None => String::from("dry run: nothing changed"),
-        };
-        eprintln!("{line}");
+        if let Some(line) = written
+            .as_ref()
+            .and_then(|(dir, before)| wrote(before, &self::written(dir)))
+        {
+            eprintln!("{line}");
+        }
         return if failed {
             ExitCode::FAILURE
         } else {
@@ -284,10 +256,11 @@ async fn sections(
         };
     }
     let machines = machines.and_then(|(plan, context)| {
-        reported("machines", plan.ask(), &mut failed).map(|answers| (answers, context))
+        reported("machines", plan.ask(), &mut failed)
+            .flatten()
+            .map(|answers| (answers, context))
     });
-    let services =
-        services.and_then(|services| reported("services", services.ask(yes), &mut failed));
+    let services = services.and_then(|services| reported("services", services.ask(), &mut failed));
     if let Some(services) = services {
         reported("services", services.publish().await, &mut failed);
     }
@@ -365,16 +338,16 @@ impl Plan {
             .into_iter()
             .map(|(host, _, change, system)| {
                 if self.guests.contains(&host) {
-                    let system = format!("{system} (a guest this Mac creates)");
+                    let system = format!("{}, a guest this Mac creates", short(&system));
                     (host, Change::New, system)
                 } else {
-                    (host, change, system.to_string())
+                    (host, change, short(&system))
                 }
             });
         let mac = self
             .mac
             .iter()
-            .map(|(host, change, system)| (host.clone(), *change, system.to_string()));
+            .map(|(host, change, system)| (host.clone(), *change, short(system)));
         hosts.chain(mac).collect()
     }
 
@@ -384,12 +357,12 @@ impl Plan {
         columns(hosts.iter().map(|(host, ..)| host.as_str()))
     }
 
-    /// Returns the plan's first line: the cluster, its count of hosts, and what the plan is read
-    /// against.
-    fn header(&self) -> String {
+    /// Returns the section's heading: the cluster, and what the plan is read against.
+    fn heading(&self) -> String {
         let against = match &self.against {
             Against::Nothing => format!(
-                "against nothing: the log's host `{}` did not answer within {} s",
+                "against nothing: the log's host {} did not answer within {} s, so every host is \
+                 shown as new",
                 self.log,
                 log::ANSWER.as_secs()
             ),
@@ -399,19 +372,33 @@ impl Plan {
                 newest.offset, newest.time
             ),
         };
-        let hosts = counted(self.hosts().len(), "host");
-        format!("cluster `{}`, {hosts}, {against}", self.cluster)
+        format!("{}  cluster {}, {against}", Heading("machines"), self.cluster)
+    }
+
+    /// Returns the section's closing line: how many hosts are new, change, are removed and are
+    /// unchanged.
+    fn count(&self) -> String {
+        let hosts = self.hosts();
+        let count = |of: Change| hosts.iter().filter(|(_, change, _)| *change == of).count();
+        format!(
+            "{} new, {} change, {} removed, {} unchanged",
+            count(Change::New),
+            count(Change::Changes),
+            count(Change::Removed),
+            count(Change::Unchanged),
+        )
     }
 }
 
 impl Display for Plan {
-    /// Writes each host's line, one per line, in columns.
+    /// Writes the section: its heading, each host's line in columns, and its count.
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        writeln!(formatter, "{}", self.heading())?;
         let columns = self.columns();
         for (host, change, system) in self.hosts() {
             writeln!(formatter, "{}", line(&columns, &host, change, system))?;
         }
-        Ok(())
+        writeln!(formatter, "{}", self.count())
     }
 }
 
@@ -472,8 +459,8 @@ impl<'a> Context<'a> {
         };
         if mac.is_none() && cfg!(target_os = "macos") {
             eprintln!(
-                "this Mac is no darwin host the cluster declares by its host name, and `belmont \
-                 apply` asks for one only when the cluster declares one darwin host"
+                "this Mac's host name `{nodename}` names no declared host, and the cluster \
+                 declares other than one darwin host to take it for"
             );
         }
         let guests = mac
@@ -560,11 +547,12 @@ impl Answers {
                 let host = mac.host();
                 match mac.switch(derivation, daemon).await {
                     Ok(system) => {
+                        let system = short(&system);
                         println!("{}", line(&columns, host.name(), Progress::Running, system));
                     }
                     Err(error) => {
                         let failure = Progress::Failed(Failure::Switch(format!("{error:#}")));
-                        let system = System::from(derivation);
+                        let system = short(&System::from(derivation));
                         println!("{}", line(&columns, host.name(), failure, system));
                         return Err(error);
                     }
@@ -625,10 +613,7 @@ impl Answers {
         let object_host = hold(&store, &object_hosts, &closures)
             .await
             .with_context(|| format!("declaration {appended} stands"))?;
-        eprintln!(
-            "object host `{object_host}` holds the {} derivation closures",
-            closures.len()
-        );
+        eprintln!("object host `{object_host}` holds the {} closures", closures.len());
 
         let deploys = log.fold(Deploys::insert).await.context(log_host.clone())?;
         let insert = move |diagnostics: &mut Diagnostics, record: Record<Diagnostic>| {
@@ -682,22 +667,26 @@ fn columns<'a>(subjects: impl Iterator<Item = &'a str>) -> Columns {
 }
 
 /// The longest word of a line.
-const WORD: &str = "unchanged";
+const WORD: &str = "undeclared";
 
-/// Returns the line of `subject`, a host or a resource, of `word` and `detail` in `columns`.
+/// Returns the line of `subject`, a host or a resource, of `word`, in its colour, and `detail` in
+/// `columns`.
 fn line(
     columns: &Columns,
     subject: &(impl AsRef<str> + ?Sized),
     word: impl Display,
     detail: impl Display,
 ) -> String {
-    columns.line([subject.as_ref(), &word.to_string(), &detail.to_string()])
+    columns.line([
+        subject.as_ref(),
+        &Word(word).to_string(),
+        &detail.to_string(),
+    ])
 }
 
-/// Returns `count` and `noun`, plural unless `count` is one: `1 host`, `2 hosts`.
-fn counted(count: usize, noun: &str) -> String {
-    let plural = if count == 1 { "" } else { "s" };
-    format!("{count} {noun}{plural}")
+/// Returns `system` by its short store path.
+fn short(system: &System) -> String {
+    system.store_path().short().to_string()
 }
 
 /// What `apply` waits for once it has appended: the declaration's offset, and each host whose
@@ -753,7 +742,7 @@ impl Report {
                             .join("\n")
                     }
                     (Progress::Failed(failure), _) => failure.to_string(),
-                    _ => system.to_string(),
+                    _ => short(system),
                 };
                 changed.push((host.clone(), progress.clone(), detail));
                 *printed = progress;
@@ -768,6 +757,7 @@ impl Report {
             .iter()
             .filter(|(_, (.., progress))| !progress.is_final())
             .map(|(host, (_, system, progress))| {
+                let system = short(system);
                 let detail = match progress {
                     Progress::Built => format!("built; no switch to {system} reported"),
                     _ => format!("no build of {system} reported"),
@@ -835,7 +825,7 @@ async fn follow(report: &mut Report, columns: &Columns, folds: Folds) -> Result<
         if !changed.is_empty() {
             deadline = Instant::now() + QUIET;
         }
-        let mut stdout = io::stdout().lock();
+        let mut stdout = anstream::stdout().lock();
         for (host, progress, detail) in changed {
             writeln!(stdout, "{}", line(columns, &host, progress, detail))?;
         }
@@ -877,13 +867,13 @@ async fn follow(report: &mut Report, columns: &Columns, folds: Folds) -> Result<
                 }
             }
             () = sleep_until(deadline) => {
-                let mut stdout = io::stdout().lock();
+                let mut stdout = anstream::stdout().lock();
                 for (host, detail) in report.pending() {
                     writeln!(stdout, "{}", line(columns, &host, Progress::Pending, detail))?;
                 }
                 eprintln!(
                     "nothing heard for {} s; the cluster keeps converging to declaration {}, \
-                     and `belmont` shows each host",
+                     and `belmont status` shows each host",
                     QUIET.as_secs(),
                     report.declaration
                 );
@@ -892,8 +882,8 @@ async fn follow(report: &mut Report, columns: &Columns, folds: Folds) -> Result<
             interrupted = &mut interrupt => {
                 interrupted.context("listening for an interrupt")?;
                 eprintln!(
-                    "interrupted; the cluster keeps converging to declaration {}, and `belmont` \
-                     shows each host",
+                    "interrupted; the cluster keeps converging to declaration {}, and `belmont \
+                     status` shows each host",
                     report.declaration
                 );
                 return Ok(None);
@@ -990,21 +980,17 @@ mod tests {
 
     use super::*;
 
-    // A dry run's closing line names each file it wrote, and says nothing changed when it wrote
-    // none.
+    // `plan`'s closing line names each file it wrote, and is absent when it wrote none.
     #[test]
-    fn dry_run_names_the_files_it_wrote() {
+    fn plan_names_the_files_it_wrote() {
         let dir = tempfile::tempdir().expect("a directory");
         let before = written(dir.path());
-        assert_eq!(
-            dry_run_line(&before, &written(dir.path())),
-            "dry run: nothing changed"
-        );
+        assert_eq!(wrote(&before, &written(dir.path())), None);
         fs_err::write(dir.path().join(build::FLAKE_LOCK), "{}").expect("a flake.lock");
         fs_err::write(dir.path().join(declaration::LOCK), "version = 1\n").expect("a cluster.lock");
         assert_eq!(
-            dry_run_line(&before, &written(dir.path())),
-            "dry run: no host or account changed; wrote flake.lock, cluster.lock"
+            wrote(&before, &written(dir.path())).as_deref(),
+            Some("wrote flake.lock, cluster.lock")
         );
     }
 
@@ -1169,15 +1155,25 @@ mod tests {
         }
     }
 
-    /// Returns `plan` as `apply` prints it: its header and its lines.
-    fn printed(plan: &Plan) -> (String, Vec<String>) {
-        let lines = plan.to_string().lines().map(str::to_owned).collect();
-        (plan.header(), lines)
+    /// Returns `text` without its ANSI styles.
+    fn plain(text: &str) -> String {
+        anstream::adapter::strip_str(text).to_string()
+    }
+
+    /// Returns `plan` as `plan` prints it, without its styles: its lines.
+    fn printed(plan: &Plan) -> Vec<String> {
+        plain(&plan.to_string()).lines().map(str::to_owned).collect()
+    }
+
+    /// The short store path of `host`'s system at `version`.
+    fn shown(host: &str, version: u8) -> String {
+        short(&system(host, version))
     }
 
     // Against a recorded declaration of `a`, `b` and `old`, a declaration that keeps `a`, changes
-    // `b`, adds `client` and drops `old` plans one line of each word, in the order of the hosts'
-    // names, each naming the system; against no declaration every host is new.
+    // `b`, adds `client` and drops `old` plans a heading, one line of each word, in the order of
+    // the hosts' names, each naming the system by its short path, and the count; against no
+    // declaration every host is new.
     #[test]
     fn plan_is_one_line_per_host_against_the_logs_declaration() {
         let newest = record(9, PROCESS, declaration(&[("a", 1), ("b", 1), ("old", 1)]));
@@ -1186,28 +1182,29 @@ mod tests {
         let against = Against::Newest(Some(newest));
         assert_eq!(
             printed(&plan(&declared, against)),
-            (
-                format!("cluster `dev`, 4 hosts, against declaration 9 of {time}"),
-                vec![
-                    format!("a       unchanged  {}", system("a", 1)),
-                    format!("b       changes    {}", system("b", 2)),
-                    format!("client  new        {}", system("client", 1)),
-                    format!("old     removed    {}", system("old", 1)),
-                ],
-            )
+            [
+                format!("machines  cluster dev, against declaration 9 of {time}"),
+                format!("a       unchanged   {}", shown("a", 1)),
+                format!("b       changes     {}", shown("b", 2)),
+                format!("client  new         {}", shown("client", 1)),
+                format!("old     removed     {}", shown("old", 1)),
+                String::from("1 new, 1 change, 1 removed, 1 unchanged"),
+            ]
         );
         assert_eq!(
             printed(&plan(&declared[..1], Against::Newest(None))),
-            (
-                String::from("cluster `dev`, 1 host, against no declaration: the log holds none"),
-                vec![format!("a  new        {}", system("a", 1))],
-            )
+            [
+                String::from("machines  cluster dev, against no declaration: the log holds none"),
+                format!("a  new         {}", shown("a", 1)),
+                String::from("1 new, 0 change, 0 removed, 0 unchanged"),
+            ]
         );
+        assert_eq!(shown("a", 1), format!("nixos-system-a-26.11 ({})", "1".repeat(8)));
     }
 
     // A first run on a Mac whose host name names no host: the log, in a guest yet to exist, does
-    // not answer, so the plan is against nothing; the guest `a` is one this Mac creates; the Mac's
-    // line is new; and the plan asks whether the Mac is host `laptop`.
+    // not answer, so the plan is against nothing and every host is new; the guest `a` is one this
+    // Mac creates; the Mac's line is new; and the plan asks whether the Mac is host `laptop`.
     #[test]
     fn first_run_plans_against_nothing_and_asks_whether_the_mac_is_its_host() {
         let laptop = name("laptop");
@@ -1219,21 +1216,24 @@ mod tests {
         };
         assert_eq!(
             printed(&first),
-            (
+            [
                 String::from(
-                    "cluster `dev`, 2 hosts, against nothing: the log's host `a` did not answer \
-                     within 30 s"
+                    "machines  cluster dev, against nothing: the log's host a did not answer \
+                     within 30 s, so every host is shown as new"
                 ),
-                vec![
-                    format!(
-                        "a       new        {} (a guest this Mac creates)",
-                        system("a", 1)
-                    ),
-                    format!("laptop  new        {}", system("laptop", 1)),
-                ],
-            )
+                format!("a       new         {}, a guest this Mac creates", shown("a", 1)),
+                format!("laptop  new         {}", shown("laptop", 1)),
+                String::from("2 new, 0 change, 0 removed, 0 unchanged"),
+            ]
         );
         assert_eq!(first.confirms(), Some(("studio.local", &laptop)));
+        assert_eq!(
+            first.question().as_deref(),
+            Some(
+                "take this Mac, studio.local, for host laptop, with its system, secrets and \
+                 guests"
+            )
+        );
     }
 
     // A Mac its host name names is never asked; its line reads against the system it runs.
@@ -1244,13 +1244,14 @@ mod tests {
             ..plan(&[("a", 1)], Against::Newest(None))
         };
         assert_eq!(
-            printed(&named).1,
+            printed(&named)[1..3],
             [
-                format!("a       new        {}", system("a", 1)),
-                format!("laptop  unchanged  {}", system("laptop", 1)),
+                format!("a       new         {}", shown("a", 1)),
+                format!("laptop  unchanged   {}", shown("laptop", 1)),
             ]
         );
         assert_eq!(named.confirms(), None);
+        assert_eq!(named.question(), None);
     }
 
     fn record<T>(offset: u64, author: &str, payload: T) -> Record<T> {
@@ -1331,7 +1332,7 @@ mod tests {
                 &self.diagnostics,
             ) {
                 self.printed
-                    .push(line(&self.columns, &host, progress, detail));
+                    .push(plain(&line(&self.columns, &host, progress, detail)));
             }
         }
     }
@@ -1351,10 +1352,10 @@ mod tests {
         assert_eq!(
             recorded.printed,
             [
-                format!("a  built      {}", system("a", 2)),
-                format!("a  running    {}", system("a", 2)),
+                format!("a  built       {}", shown("a", 2)),
+                format!("a  running     {}", shown("a", 2)),
                 String::from(
-                    "b  failed     build: error: builder failed\n              exit code 1"
+                    "b  failed      build: error: builder failed\n               exit code 1"
                 ),
             ]
         );
@@ -1384,13 +1385,13 @@ mod tests {
             vec![deploy(40, B, 10, Err("error: builder failed"))],
             vec![],
         );
-        let indent = " ".repeat(14);
+        let indent = " ".repeat(15);
         let lines: String = (5..=29)
             .map(|index| format!("\n{indent}line {index}"))
             .collect();
         assert_eq!(
             recorded.printed,
-            [format!("b  failed     build: error: builder failed{lines}")]
+            [format!("b  failed      build: error: builder failed{lines}")]
         );
     }
 
@@ -1416,9 +1417,9 @@ mod tests {
         assert_eq!(
             recorded.printed,
             [
-                format!("a  running    {}", system("a", 2)),
-                format!("b  built      {}", system("b", 2)),
-                String::from("b  failed     switch: switch-to-configuration failed"),
+                format!("a  running     {}", shown("a", 2)),
+                format!("b  built       {}", shown("b", 2)),
+                String::from("b  failed      switch: switch-to-configuration failed"),
             ]
         );
         assert_eq!(recorded.report.outcome(), Outcome::Failed);
@@ -1439,11 +1440,13 @@ mod tests {
         assert_eq!(
             pending
                 .iter()
-                .map(|(host, detail)| line(&recorded.columns, host, Progress::Pending, detail))
+                .map(|(host, detail)| {
+                    plain(&line(&recorded.columns, host, Progress::Pending, detail))
+                })
                 .collect::<Vec<_>>(),
             [format!(
-                "b  pending    built; no switch to {} reported",
-                system("b", 2)
+                "b  pending     built; no switch to {} reported",
+                shown("b", 2)
             )]
         );
         recorded.fold(vec![], vec![status(14, B, 2, Ok(()))]);
@@ -1510,43 +1513,29 @@ mod tests {
         }
     }
 
-    // An infra directory that declares no cluster has an empty machines section: `apply` plans
-    // and publishes the services alone and succeeds, a dry run too; a dry run's `--yes` that
-    // names nothing the plan asks of, and a provider it cannot read, fail the run.
+    // An infrastructure directory that declares no cluster has an empty machines section: `plan`
+    // and `apply` plan the services alone and succeed; a provider they cannot read fails the
+    // run.
     #[tokio::test]
     async fn no_cluster_declared_is_an_empty_machines_section() {
-        let infra = tempfile::tempdir().expect("a directory");
-        let seed = infra.path().join("seed");
+        let infrastructure = tempfile::tempdir().expect("a directory");
+        fs_err::create_dir_all(infrastructure.path().join("services")).expect("services/");
+        let seed = infrastructure.path().join("seed");
         let hex: String = (0u8..32).map(|byte| format!("{byte:02x}")).collect();
         fs_err::write(&seed, hex).expect("the known-answer seed");
         let settings = Settings {
-            infra: infra.path().to_owned(),
-            seed: Some(seed),
+            directory: Some(infrastructure.path().to_owned()),
             cluster: None,
+            seed: Some(seed),
         };
-        for dry_run in [true, false] {
-            let options = Options {
-                dry_run,
-                ..Options::default()
-            };
-            let code = run(&settings, options).await.expect("a run");
-            assert_eq!(code, ExitCode::SUCCESS, "dry run: {dry_run}");
+        for verb in [Verb::Plan, Verb::Apply] {
+            let code = run(&settings, verb).await.expect("a run");
+            assert_eq!(code, ExitCode::SUCCESS, "{verb:?}");
         }
-        let unknown = Options {
-            dry_run: true,
-            yes: BTreeSet::from([String::from("github/012-dev/repository/notes")]),
-            ..Options::default()
-        };
-        let code = run(&settings, unknown).await.expect("a run");
-        assert_eq!(
-            code,
-            ExitCode::FAILURE,
-            "a dry run refuses a --yes of nothing asked"
-        );
-        let zone = infra.path().join("services/cloudflare/012.dev");
+        let zone = infrastructure.path().join("services/cloudflare/012.dev");
         fs_err::create_dir_all(&zone).expect("an account");
         fs_err::write(zone.join("default.toml"), "").expect("its settings");
-        let code = run(&settings, Options::default()).await.expect("a run");
+        let code = run(&settings, Verb::Apply).await.expect("a run");
         assert_eq!(code, ExitCode::FAILURE);
     }
 
@@ -1565,23 +1554,21 @@ mod tests {
         let hex: String = (0u8..32).map(|byte| format!("{byte:02x}")).collect();
         fs_err::write(&seed, hex).expect("the known-answer seed");
         let settings = Settings {
-            infra: infra.path().to_owned(),
-            seed: Some(seed),
+            directory: Some(infra.path().to_owned()),
             cluster: None,
-        };
-        let options = Options {
-            dry_run: true,
-            ..Options::default()
+            seed: Some(seed),
         };
         let root = settings.root().expect("the seed");
-        let Err(refused) = open(&settings, &root).await.map(|opened| opened.is_some()) else {
+        let declared = settings.declared(infra.path()).expect("one cluster");
+        let opened = open(declared.as_ref(), &root).await;
+        let Err(refused) = opened.map(|opened| opened.is_some()) else {
             panic!("no locked reference");
         };
         assert!(
             format!("{refused:#}").contains("no locked reference"),
             "{refused:#}"
         );
-        let code = run(&settings, options).await.expect("a run");
+        let code = run(&settings, Verb::Plan).await.expect("a run");
         assert_eq!(code, ExitCode::FAILURE);
         assert!(!dir.join("flake.nix").exists());
         assert_eq!(

@@ -364,7 +364,7 @@ fn tags_replay_to_the_known_answer() {
     }
 }
 
-// Each host the newest declaration names reads as `belmont` shows it: its `Deploy` for that
+// Each host the newest declaration names reads as `belmont status` shows it: its `Deploy` for that
 // declaration, the system it runs, its failed switch to its target since that `Deploy`, and its
 // progress.
 #[test]

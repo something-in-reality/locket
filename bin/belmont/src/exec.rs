@@ -1,4 +1,4 @@
-//! `belmont exec [<user>@]<host> [-- <command>]`: OpenSSH's `ssh` to a NixOS host, which
+//! `belmont exec <HOST> [-- <COMMAND>...]`: OpenSSH's `ssh` to a NixOS host, which
 //! the topology names; and `belmont proxy <host>`, the `ProxyCommand` its connection runs
 //! through. A darwin host serves no exec.
 //!
@@ -21,7 +21,7 @@ use tokio::net::UnixStream;
 
 use crate::settings::Settings;
 
-/// The host and the user `belmont exec` names: `<host>` or `<user>@<host>`.
+/// The host and the user `belmont exec` names: `HOST` or `USER@HOST`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Target {
     /// The user, when named; ssh's own default, the local user, otherwise.
@@ -33,7 +33,7 @@ pub(crate) struct Target {
 impl FromStr for Target {
     type Err = anyhow::Error;
 
-    /// Parses `<host>` or `<user>@<host>`.
+    /// Parses `HOST` or `USER@HOST`.
     fn from_str(text: &str) -> Result<Self> {
         let (user, host) = match text.split_once('@') {
             Some(("", _)) => bail!("expected a user before `@`, found none"),
@@ -56,7 +56,7 @@ pub(crate) async fn run(
     command: Vec<String>,
 ) -> Result<Infallible> {
     let root = settings.root()?;
-    let declaration = settings.declaration(&root)?;
+    let (infrastructure, declaration) = settings.declaration(&root)?;
     id(&declaration, &target.host)?;
     let name = declaration.name();
     let cluster = root.child(name);
@@ -66,7 +66,8 @@ pub(crate) async fn run(
         .keys()
         .map(|host| (host, exec::Keys::from(&cluster.child(host))));
     let directory = directory(name)?;
-    let client = exec::Client::write(&directory, &proxy_command(settings, name)?, hosts)
+    let proxy = proxy_command(&infrastructure, &settings.seed()?, name)?;
+    let client = exec::Client::write(&directory, &proxy, hosts)
         .with_context(|| format!("writing ssh's configuration to {}", directory.display()))?;
     let destination = match &target.user {
         Some(user) => format!("{user}@{}", target.host),
@@ -82,7 +83,7 @@ pub(crate) async fn run(
 /// side has ended its stream, as the host does when its sshd exits, and closes the endpoint.
 pub(crate) async fn proxy(settings: &Settings, host: &Name) -> Result<()> {
     let root = settings.root()?;
-    let (name, dir) = settings.cluster()?;
+    let (name, dir) = settings.cluster(&settings.infrastructure()?)?;
     let pinned = declaration::Lock::read(&dir)?.with_context(|| {
         format!(
             "expected {}, found none; `belmont exec` writes it",
@@ -130,16 +131,17 @@ fn directory(name: &Name) -> Result<PathBuf> {
     Ok(home.join(".ssh").join("belmont").join(name.as_str()))
 }
 
-/// Returns the `ProxyCommand` of the cluster `name`: this `belmont`, with the infra directory and
-/// the root seed by absolute path, running `proxy` for the host ssh names as `%n`.
-fn proxy_command(settings: &Settings, name: &Name) -> Result<String> {
+/// Returns the `ProxyCommand` of the cluster `name`: this `belmont`, with the infrastructure
+/// directory `infrastructure` and the root seed `seed` by absolute path, running `proxy` for the
+/// host ssh names as `%n`.
+fn proxy_command(infrastructure: &Path, seed: &Path, name: &Name) -> Result<String> {
     let program = std::env::current_exe().context("finding this belmont's own path")?;
-    let infra = fs_err::canonicalize(&settings.infra)?;
-    let seed = fs_err::canonicalize(settings.seed()?)?;
+    let infrastructure = fs_err::canonicalize(infrastructure)?;
+    let seed = fs_err::canonicalize(seed)?;
     let words = [
         text(&program)?,
-        "--infra",
-        text(&infra)?,
+        "-C",
+        text(&infrastructure)?,
         "--seed",
         text(&seed)?,
         "--cluster",
@@ -220,21 +222,16 @@ mod tests {
         let dir = tempfile::tempdir().expect("a directory");
         let seed = dir.path().join("root.seed");
         std::fs::write(&seed, "").expect("a seed file");
-        let settings = Settings {
-            infra: dir.path().to_owned(),
-            seed: Some(seed.clone()),
-            cluster: None,
-        };
         let name: Name = "dev".parse().expect("a name");
-        let command = proxy_command(&settings, &name).expect("a command");
+        let command = proxy_command(dir.path(), &seed, &name).expect("a command");
         let words = shlex::split(&command).expect("shell words");
-        let infra = fs_err::canonicalize(dir.path()).expect("the directory");
+        let infrastructure = fs_err::canonicalize(dir.path()).expect("the directory");
         let seed = fs_err::canonicalize(&seed).expect("the seed");
         assert_eq!(
             words[1..],
             [
-                "--infra",
-                infra.to_str().expect("UTF-8"),
+                "-C",
+                infrastructure.to_str().expect("UTF-8"),
                 "--seed",
                 seed.to_str().expect("UTF-8"),
                 "--cluster",

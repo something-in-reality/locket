@@ -26,7 +26,7 @@ impl Cluster {
     /// [`Cluster::new`] binds.
     pub(crate) async fn open(settings: &Settings) -> Result<Cluster> {
         let root = settings.root()?;
-        let declaration = settings.declaration(&root)?;
+        let (_, declaration) = settings.declaration(&root)?;
         Cluster::new(declaration, &root).await
     }
 

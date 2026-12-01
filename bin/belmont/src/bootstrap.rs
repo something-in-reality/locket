@@ -8,8 +8,10 @@
 //!   builds nothing for Linux, and written as its disk, which launchd boots; and the guest awaited
 //!   until it answers.
 
+use std::path::PathBuf;
+
 use anyhow::{Context as _, Result, bail};
-use identity::{Root, Seed};
+use identity::{Name, Root, Seed};
 use nix::{Config, Daemon};
 
 use crate::apply::answers;
@@ -23,20 +25,23 @@ use crate::settings::Settings;
 pub(crate) enum Seeding {
     /// The seed is created, as the run that brings the cluster up does.
     Create,
-    /// The seed is refused, naming `belmont seed new`, as a run that changes nothing does.
+    /// The seed is refused, naming `belmont seed new`, as `belmont plan` does.
     Refuse,
 }
 
 /// Reads the root seed, or, as `seeding` says, creates it at the seed's path when no seed is
-/// there, a cluster is declared, and the cluster has no `cluster.lock`, which records the
-/// cluster under the seed it was written with.
+/// there, `declared` names the cluster and its directory, and the cluster has no `cluster.lock`,
+/// which records the cluster under the seed it was written with.
 ///
 /// # Errors
 ///
-/// The seed's path unnamed, the clusters failing to read, a seed missing where no cluster is
-/// declared, beside a `cluster.lock` or under [`Seeding::Refuse`], and the seed failing to read
-/// or to write.
-pub(crate) fn root(settings: &Settings, seeding: Seeding) -> Result<Seed<Root>> {
+/// The seed's path unnamed, a seed missing where no cluster is declared, beside a
+/// `cluster.lock` or under [`Seeding::Refuse`], and the seed failing to read or to write.
+pub(crate) fn root(
+    settings: &Settings,
+    declared: Option<&(Name, PathBuf)>,
+    seeding: Seeding,
+) -> Result<Seed<Root>> {
     let path = settings.seed()?;
     if path
         .try_exists()
@@ -44,7 +49,7 @@ pub(crate) fn root(settings: &Settings, seeding: Seeding) -> Result<Seed<Root>> 
     {
         return settings.root();
     }
-    let Some((name, dir)) = settings.declared()? else {
+    let Some((name, dir)) = declared else {
         return settings.root();
     };
     let lock = dir.join(declaration::LOCK);
@@ -169,35 +174,41 @@ mod tests {
 
     use super::*;
 
-    fn settings(infra: &Path, seed: &Path) -> Settings {
+    fn settings(seed: &Path) -> Settings {
         Settings {
-            infra: infra.to_owned(),
-            seed: Some(seed.to_owned()),
+            directory: None,
             cluster: None,
+            seed: Some(seed.to_owned()),
         }
+    }
+
+    /// The cluster `dev` in the infrastructure directory `infrastructure`, created.
+    fn dev(infrastructure: &Path) -> (Name, PathBuf) {
+        let dir = infrastructure.join(declaration::CLUSTERS).join("dev");
+        fs_err::create_dir_all(&dir).expect("a cluster");
+        ("dev".parse().expect("a name"), dir)
     }
 
     // With neither a seed nor a cluster.lock, the seed is created; a second read finds it.
     #[test]
     fn first_apply_creates_the_seed() {
-        let infra = tempfile::tempdir().expect("a directory");
-        fs_err::create_dir_all(infra.path().join(declaration::CLUSTERS).join("dev"))
-            .expect("a cluster");
-        let path = infra.path().join("seeds/root.seed");
-        let created = root(&settings(infra.path(), &path), Seeding::Create).expect("a fresh seed");
+        let infrastructure = tempfile::tempdir().expect("a directory");
+        let dev = dev(infrastructure.path());
+        let path = infrastructure.path().join("seeds/root.seed");
+        let created = root(&settings(&path), Some(&dev), Seeding::Create).expect("a fresh seed");
         assert!(path.exists());
-        let read = root(&settings(infra.path(), &path), Seeding::Refuse).expect("the seed");
+        let read = root(&settings(&path), Some(&dev), Seeding::Refuse).expect("the seed");
         assert_eq!(created.id(), read.id());
     }
 
-    // A run that refuses to create the seed names its path and `belmont seed new`, and writes none.
+    // `plan`, which refuses to create the seed, names its path and `belmont seed new`, and
+    // writes none.
     #[test]
-    fn dry_run_creates_no_seed() {
-        let infra = tempfile::tempdir().expect("a directory");
-        fs_err::create_dir_all(infra.path().join(declaration::CLUSTERS).join("dev"))
-            .expect("a cluster");
-        let path = infra.path().join("root.seed");
-        let refused = root(&settings(infra.path(), &path), Seeding::Refuse).expect_err("no seed");
+    fn plan_creates_no_seed() {
+        let infrastructure = tempfile::tempdir().expect("a directory");
+        let dev = dev(infrastructure.path());
+        let path = infrastructure.path().join("root.seed");
+        let refused = root(&settings(&path), Some(&dev), Seeding::Refuse).expect_err("no seed");
         assert_eq!(
             refused.to_string(),
             format!(
@@ -211,12 +222,11 @@ mod tests {
     // A cluster.lock without its seed is refused, and no seed is written.
     #[test]
     fn locked_cluster_without_its_seed_is_refused() {
-        let infra = tempfile::tempdir().expect("a directory");
-        let cluster = infra.path().join(declaration::CLUSTERS).join("dev");
-        fs_err::create_dir_all(&cluster).expect("a cluster");
-        fs_err::write(cluster.join(declaration::LOCK), "").expect("a cluster.lock");
-        let path = infra.path().join("root.seed");
-        let refused = root(&settings(infra.path(), &path), Seeding::Create).expect_err("no seed");
+        let infrastructure = tempfile::tempdir().expect("a directory");
+        let dev = dev(infrastructure.path());
+        fs_err::write(dev.1.join(declaration::LOCK), "").expect("a cluster.lock");
+        let path = infrastructure.path().join("root.seed");
+        let refused = root(&settings(&path), Some(&dev), Seeding::Create).expect_err("no seed");
         assert!(refused.to_string().contains("--seed"), "{refused}");
         assert!(!path.exists());
     }

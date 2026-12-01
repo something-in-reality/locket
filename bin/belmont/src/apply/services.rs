@@ -1,26 +1,25 @@
 //! [`Services`]: the services section of `apply`, which needs the root seed and `services/`
 //! alone. It reads what each account holds, prints per account what is new, what changes and
-//! what is undeclared, asks of each undeclared resource and each replacement by name, and makes
-//! the changes.
+//! what is undeclared, asks at the terminal of each undeclared resource, each replacement and
+//! each change that destroys or discloses something, and makes the changes.
 
 use std::collections::BTreeSet;
 use std::fmt;
 use std::path::Path;
 
-use anyhow::{Context as _, Result, bail};
+use anstream::println;
+use anyhow::{Context as _, Result};
 use identity::{Root, Seed};
 use provision::{Accounts, Change, Resource, SERVICES};
 
-use super::answers::{ask, terminal};
-use super::line;
+use super::{WORD, line};
 use crate::columns::Columns;
-
-/// The longest word of the section's lines.
-const WORD: &str = "undeclared";
+use crate::style::Heading;
+use crate::terminal::{self, Answer};
 
 /// The services section's plan: the accounts, and what each holds against its declaration. Its
-/// `Display` is the section's lines on standard output, each account's together; [`Services::
-/// summary`] is its closing line on standard error.
+/// `Display` is the section on standard output: its heading, its lines, each account's together,
+/// and its count.
 #[derive(Debug)]
 pub(super) struct Services {
     accounts: Accounts,
@@ -36,7 +35,7 @@ pub(super) struct Agreed {
 }
 
 impl Services {
-    /// Reads the accounts `services/` declares in the declaration at `infra`, each provider's
+    /// Reads the accounts `services/` declares in the infra directory `infra`, each provider's
     /// token opened under `root`, and plans them against what each account holds.
     ///
     /// # Errors
@@ -79,13 +78,13 @@ impl Services {
 
     /// Returns the section's closing line: how many resources are new, change, are undeclared,
     /// are unchanged and failed, with each provider or account that could not be read.
-    pub(super) fn summary(&self) -> String {
+    fn count(&self) -> String {
         let entries = self.plan.entries();
         let count =
             |of: fn(&Change) -> bool| entries.iter().filter(|entry| of(&entry.change)).count();
         let failed = count(|change| matches!(change, Change::Failed(_))) + self.plan.unread().len();
         format!(
-            "services: {} new, {} change, {} undeclared, {} unchanged, {failed} failed",
+            "{} new, {} change, {} undeclared, {} unchanged, {failed} failed",
             count(|change| matches!(change, Change::Create(_))),
             count(|change| matches!(change, Change::Update { .. } | Change::Replace { .. })),
             count(|change| matches!(change, Change::Undeclared(_))),
@@ -98,52 +97,37 @@ impl Services {
         !self.plan.unread().is_empty()
     }
 
-    /// Refuses each name of `yes` that names no resource the plan asks of.
-    ///
-    /// # Errors
-    ///
-    /// `yes` naming a resource the plan asks nothing of.
-    pub(super) fn named(&self, yes: &BTreeSet<String>) -> Result<()> {
-        let asked: BTreeSet<String> = self
-            .plan
+    /// Returns each question of the plan, as `apply` asks it: what agreeing does, with what it
+    /// changes.
+    pub(super) fn questions(&self) -> impl Iterator<Item = String> + '_ {
+        self.plan
             .questions()
-            .map(|question| question.resource().to_string())
-            .collect();
-        if let Some(unknown) = yes.difference(&asked).next() {
-            bail!("--yes names `{unknown}`, of which the plan asks nothing; nothing was changed");
-        }
-        Ok(())
+            .map(|question| format!("{question} ({})", question.detail()))
     }
 
-    /// Asks each question of the plan once, by its resource's name: whether to remove each
-    /// undeclared resource, to replace each resource that needs it, and to make each change that
-    /// destroys or discloses something. A question of a resource `yes` names is answered yes, and the
-    /// with what agreeing does is printed; any other is asked at a terminal. A question not agreed
-    /// to leaves its resource as it is held.
+    /// Asks each question of the plan once at the terminal, by its resource's name: whether to
+    /// remove each undeclared resource, to replace each resource that needs it, and to make each
+    /// change that destroys or discloses something. A question not agreed to leaves its resource
+    /// as it is held; without a terminal, its line says so.
     ///
     /// # Errors
     ///
-    /// `yes` naming a resource the plan asks nothing of, and the terminal failing to read.
-    pub(super) fn ask(self, yes: &BTreeSet<String>) -> Result<Agreed> {
-        self.named(yes)?;
+    /// The terminal failing to read.
+    pub(super) fn ask(self) -> Result<Agreed> {
+        let columns = self.columns();
         let mut agreed = BTreeSet::new();
         for question in self.plan.questions() {
             let resource = question.resource();
-            let detail = question.detail();
-            let agree = if yes.contains(&resource.to_string()) {
-                eprintln!("{question} ({detail}): answered yes by --yes");
-                true
-            } else if terminal() {
-                ask(&format!("{question} ({detail})? [y/N]"))? == 'y'
-            } else {
-                eprintln!(
-                    "left as it is: {question}; standard input is no terminal to ask at; pass \
-                     --yes '{resource}' to answer yes"
-                );
-                false
-            };
-            if agree {
-                agreed.insert(resource.clone());
+            let asked = format!("{question} ({})", question.detail());
+            match terminal::ask(&asked)? {
+                Answer::Yes => {
+                    agreed.insert(resource.clone());
+                }
+                Answer::No => {}
+                Answer::Unasked => {
+                    let detail = format!("no terminal to answer: {question}");
+                    println!("{}", line(&columns, &resource.to_string(), "left", detail));
+                }
             }
         }
         Ok(Agreed {
@@ -154,13 +138,14 @@ impl Services {
 }
 
 impl fmt::Display for Services {
-    /// Writes each line, in columns.
+    /// Writes the section: its heading, each line in columns, and its count.
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        writeln!(formatter, "{}", Heading("services"))?;
         let columns = self.columns();
         for (subject, word, detail) in self.lines() {
             writeln!(formatter, "{}", line(&columns, &subject, word, detail))?;
         }
-        Ok(())
+        writeln!(formatter, "{}", self.count())
     }
 }
 
@@ -195,6 +180,10 @@ mod tests {
 
     use super::*;
 
+    fn plain(text: &str) -> String {
+        anstream::adapter::strip_str(text).to_string()
+    }
+
     // The section reads `services/` with no cluster beside it: two Cloudflare zones whose
     // provider's token is missing are one failed line; a GitHub owner's lines stand together,
     // what is new, what changes with the fields that differ, and what is undeclared with what it
@@ -213,9 +202,11 @@ mod tests {
         let root = Seed::<Root>::read(&seed).expect("the seed");
         let unread = Services::plan(infra.path(), &root).await.expect("the plan");
         assert_eq!(
-            unread.to_string(),
-            "cloudflare  failed      expected the secret services/cloudflare/token.secret, found \
-             none; seal it with `belmont secret services/cloudflare/token.secret`\n"
+            plain(&unread.to_string()),
+            "services\n\
+             cloudflare  failed      expected the secret services/cloudflare/token.secret, found \
+             none; seal it with `belmont secret services/cloudflare/token.secret`\n\
+             0 new, 0 change, 0 undeclared, 0 unchanged, 1 failed\n"
         );
 
         let declaration = Declaration::new([Source {
@@ -257,17 +248,22 @@ mod tests {
             plan: provision::Plan::new(declaration.resources(), &held),
         };
         assert_eq!(
-            services.to_string(),
-            "cloudflare                         failed      expected the secret \
+            plain(&services.to_string()),
+            "services\n\
+             cloudflare                         failed      expected the secret \
              services/cloudflare/token.secret, found none\n\
              github/012-dev/repository/notes    new         description: Notes, visibility: \
              private\n\
              github/012-dev/repository/old      undeclared  archived: false, description: retired\n\
-             github/012-dev/repository/website  changes     description: old -> 012.dev\n"
+             github/012-dev/repository/website  changes     description: old -> 012.dev\n\
+             1 new, 1 change, 1 undeclared, 0 unchanged, 1 failed\n"
         );
-        assert_eq!(
-            services.summary(),
-            "services: 1 new, 1 change, 1 undeclared, 0 unchanged, 1 failed"
+        let questions: Vec<String> = services.questions().collect();
+        assert!(
+            questions
+                .iter()
+                .any(|question| question.starts_with("archive github/012-dev/repository/old (")),
+            "{questions:?}"
         );
     }
 }

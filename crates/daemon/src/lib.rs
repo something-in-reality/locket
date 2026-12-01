@@ -64,19 +64,19 @@ pub use crate::systemd::switch::Switch;
 /// What systemd runs on a NixOS host, and the switch the daemon starts.
 #[derive(Debug, Subcommand)]
 pub enum Command {
-    /// a NixOS host's process, which systemd runs
+    /// A NixOS host's process, which systemd runs
     #[cfg(target_os = "linux")]
-    #[command(override_usage = "belmont daemon --config <path> --secrets <path>")]
+    #[command(hide = true)]
     Daemon {
         /// The process's configuration, as TOML
-        #[arg(long, value_name = "path")]
+        #[arg(long)]
         config: PathBuf,
         /// The link to the directory the host's secrets are opened into, which each secret's
         /// destination links through
-        #[arg(long, value_name = "path")]
+        #[arg(long)]
         secrets: PathBuf,
     },
-    /// switch the host to a system, and back on failure
+    /// Switch the host to a system, and back on failure
     #[cfg(target_os = "linux")]
     #[command(hide = true)]
     Switch(Switch),

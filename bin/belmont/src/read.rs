@@ -1,4 +1,4 @@
-//! `belmont read <topic> [--follow]`: a topic's records, one per line, each as a fold prints it.
+//! `belmont read <TOPIC> [--follow]`: a topic's records, one per line, each as a fold prints it.
 
 use std::fmt::Display;
 use std::io::{self, Write as _};

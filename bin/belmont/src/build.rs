@@ -1,12 +1,11 @@
-//! `belmont build <host>`: a NixOS host's enrolment. For a host on a machine of its own, the
+//! `belmont build <HOST>`: a NixOS host's enrolment. For a host on a machine of its own, the
 //! image the machine boots, stamped with its credential; for a guest, that image written as its
 //! disk where its hypervisor's service boots it. A darwin host boots no image: `belmont apply` on
 //! its Mac makes the Mac that host.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result, bail};
-use build::Update;
 use declaration::Class;
 use identity::{Name, Root, Seed};
 use nix::{Daemon, FlakeRef, StorePath};
@@ -19,7 +18,7 @@ use crate::settings::Settings;
 /// at `./<host>.raw`. Refuses a darwin host, and an image whose file exists.
 pub(crate) async fn run(settings: &Settings, host: &Name) -> Result<()> {
     let root = settings.root()?;
-    let declaration = settings.declaration(&root)?;
+    let (infrastructure, declaration) = settings.declaration(&root)?;
     let belmont = locked::belmont(declaration.belmont())?;
     let declared = declaration.host(host)?;
     let path = match (declared.class(), declared.guest()) {
@@ -43,7 +42,7 @@ pub(crate) async fn run(settings: &Settings, host: &Name) -> Result<()> {
             guest.hypervisor()
         );
     }
-    let (mut daemon, flake) = flake(settings, &declaration, &belmont).await?;
+    let (mut daemon, flake) = flake(&infrastructure, &declaration, &belmont).await?;
     let built = image(&flake, &root, host, &mut daemon, path.clone()).await?;
     let kind = if build::boots_own_image(&declaration, declared) {
         format!("host `{host}`'s own image")
@@ -58,24 +57,18 @@ pub(crate) async fn run(settings: &Settings, host: &Name) -> Result<()> {
 }
 
 /// Connects to the local nix daemon, locks the cluster's flake of `declaration` in the infra
-/// directory `settings` names with `belmont` its belmont, and adds it and the infra directory to
-/// the daemon's store.
+/// directory `infra` with `belmont` its belmont, and adds it and the infra directory to the
+/// daemon's store.
 async fn flake<'a>(
-    settings: &Settings,
+    infra: &Path,
     declaration: &'a declaration::Declaration,
     belmont: &FlakeRef,
 ) -> Result<(Daemon, build::Flake<'a>)> {
     let mut daemon = Daemon::connect()
         .await
         .context("connecting to the local nix daemon")?;
-    let flake = build::Flake::new(
-        &mut daemon,
-        declaration,
-        &settings.infra,
-        belmont,
-        &Update::default(),
-    )
-    .await
+    let flake = build::Flake::new(&mut daemon, declaration, infra, belmont)
+        .await
     .context(
         "locking the cluster's flake and adding it and the infra directory to the nix store",
     )?;

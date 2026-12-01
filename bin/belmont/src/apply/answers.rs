@@ -1,13 +1,13 @@
 //! [`Answers`]: the question the machines' [`Plan`] asks, asked once, and the answer, which owns
 //! the plan it answers. [`Plan::ask`] is the one constructor, so a plan is published only once it
-//! has been asked. [`ask`] and [`terminal`] are how every section of `apply` asks.
+//! has been asked.
 
-use std::io::{self, IsTerminal as _};
-
-use anyhow::{Result, bail};
+use anstream::println;
+use anyhow::Result;
 use identity::Name;
 
-use super::Plan;
+use super::{Plan, line};
+use crate::terminal::{self, Answer};
 
 /// A [`Plan`] whose question is answered.
 pub(super) struct Answers {
@@ -23,17 +23,35 @@ impl Plan {
         Some((nodename, host))
     }
 
-    /// Asks whether this Mac, whose host name names no declared host, is the one darwin host
-    /// declared, when the plan takes it for that host.
+    /// Returns the question the plan asks of this Mac, as `apply` asks it.
+    pub(super) fn question(&self) -> Option<String> {
+        let (nodename, host) = self.confirms()?;
+        Some(format!(
+            "take this Mac, {nodename}, for host {host}, with its system, secrets and guests"
+        ))
+    }
+
+    /// Asks the plan's question at the terminal, when it has one, and returns the answered plan.
+    /// A question declined or without a terminal to answer it leaves the machines as they are:
+    /// the Mac's line says so, and the result is `None`.
     ///
     /// # Errors
     ///
-    /// The question declined, or asked without a terminal to ask at.
-    pub(super) fn ask(self) -> Result<Answers> {
-        if let Some((nodename, host)) = self.confirms() {
-            confirm(nodename, host)?;
+    /// The terminal failing to read.
+    pub(super) fn ask(self) -> Result<Option<Answers>> {
+        let Some(question) = self.question() else {
+            return Ok(Some(Answers { plan: self }));
+        };
+        let why = match terminal::ask(&question)? {
+            Answer::Yes => return Ok(Some(Answers { plan: self })),
+            Answer::No => "declined",
+            Answer::Unasked => "no terminal to answer",
+        };
+        if let Some((_, host)) = self.confirms() {
+            let detail = format!("{why}: {question}");
+            println!("{}", line(&self.columns(), host, "left", detail));
         }
-        Ok(Answers { plan: self })
+        Ok(None)
     }
 }
 
@@ -41,42 +59,5 @@ impl Answers {
     /// Returns the plan answered.
     pub(super) fn into_plan(self) -> Plan {
         self.plan
-    }
-}
-
-/// Returns whether `standard input` is a terminal to ask at.
-pub(super) fn terminal() -> bool {
-    io::stdin().is_terminal()
-}
-
-/// Asks `question` on standard error and returns the answer's first character, lower case.
-pub(super) fn ask(question: &str) -> Result<char> {
-    eprint!("{question} ");
-    let mut answer = String::new();
-    io::stdin().read_line(&mut answer)?;
-    Ok(answer
-        .trim()
-        .chars()
-        .next()
-        .unwrap_or('n')
-        .to_ascii_lowercase())
-}
-
-/// Asks, at a terminal, whether this Mac, whose host name `nodename` names no declared host, is
-/// `host`, the one darwin host declared, and returns when the answer is yes.
-fn confirm(nodename: &str, host: &Name) -> Result<()> {
-    if !terminal() {
-        bail!(
-            "this Mac's host name `{nodename}` names no declared host, and standard input is no \
-             terminal to ask whether it is host `{host}`; nothing was changed; run `belmont \
-             apply` at a terminal to answer"
-        );
-    }
-    match ask(&format!(
-        "this Mac's host name `{nodename}` names no declared host; is this Mac host `{host}`, \
-         to take its system, secrets and guests? [y/N]"
-    ))? {
-        'y' => Ok(()),
-        _ => bail!("nothing was changed"),
     }
 }

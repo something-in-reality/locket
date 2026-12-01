@@ -10,6 +10,9 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+# What `plan`, `apply`, `update` and `status` print, styled where standard output is a terminal.
+anstream = { workspace = true, features = ["auto"] }
+anstyle.workspace = true
 anyhow.workspace = true
 # The image a new machine boots, and the systems `apply` evaluates.
 build.workspace = true

@@ -1,5 +1,5 @@
-//! `belmont`: each host the newest declaration names, with the system it declares for the host,
-//! the host's progress toward it, and the system the host runs, as a table.
+//! `belmont status`: each host the newest declaration names, with the system it declares for the
+//! host, the host's progress toward it, and the system the host runs, as a table.
 
 use std::io::Write as _;
 
@@ -10,6 +10,7 @@ use protocol::{Declaration, Deploys, Folds, Progress, Statuses};
 use crate::cluster::{Cluster, warn_skipped};
 use crate::columns::Columns;
 use crate::settings::Settings;
+use crate::style::{Heading, Word};
 
 /// The table's columns.
 const HEADER: [&str; 5] = ["HOST", "DECLARED", "PROGRESS", "RUNNING", "AT"];
@@ -33,41 +34,43 @@ pub(crate) async fn run(settings: &Settings) -> Result<()> {
                 let hosts = newest.payload.topology().hosts().iter();
                 hosts.map(move |(name, &host)| row(name, host, folds))
             });
-            std::io::stdout().lock().write_all(table(rows).as_bytes())?;
+            anstream::stdout().lock().write_all(table(rows).as_bytes())?;
             Ok(())
         })
         .await
 }
 
-/// Returns the rows as a table: a header, then one line per row, its columns aligned.
+/// Returns the rows as a table: a bold header, then one line per row, its columns aligned.
 fn table(rows: impl Iterator<Item = [String; 5]>) -> String {
-    let rows: Vec<[String; 5]> = rows.collect();
+    let header = HEADER.map(|cell| Heading(cell).to_string());
+    let rows: Vec<[String; 5]> = std::iter::once(header).chain(rows).collect();
     let rows = || rows.iter().map(|row| row.each_ref().map(String::as_str));
-    let columns = Columns::fit(std::iter::once(HEADER).chain(rows()));
-    let lines = std::iter::once(HEADER).chain(rows());
-    lines.map(|row| columns.line(row) + "\n").collect()
+    let columns = Columns::fit(rows());
+    rows().map(|row| columns.line(row) + "\n").collect()
 }
 
 /// Returns `host`'s row, named `name`: the system the newest declaration of `folds` names for
 /// it, the host's progress toward it with the first line of a failure's error, and the system its
-/// newest successful `Status` runs with that record's time.
+/// newest successful `Status` runs with that record's time; each system by its short path.
 fn row(name: &Name, host: Id<Host>, folds: Folds<'_>) -> [String; 5] {
     let build = folds.declaration().payload.build(host);
     let system = build.map(protocol::Build::system);
-    let progress = folds.progress(host).map(|progress| match progress {
+    let progress = folds.progress(host).map(|progress| match &progress {
         Progress::Failed(failure) => {
             let failure = failure.to_string();
-            format!("failed: {}", failure.lines().next().unwrap_or_default())
+            let first = failure.lines().next().unwrap_or_default();
+            format!("{}: {first}", Word(&progress))
         }
-        progress => progress.to_string(),
+        progress => Word(progress).to_string(),
     });
     let running = folds.running(host);
     let dash = || String::from("-");
+    let short = |system: &nix::System| system.store_path().short().to_string();
     [
         name.to_string(),
-        system.map_or_else(dash, |system| system.to_string()),
+        system.map_or_else(dash, short),
         progress.unwrap_or_else(dash),
-        running.map_or_else(dash, |record| record.payload.system.to_string()),
+        running.map_or_else(dash, |record| short(&record.payload.system)),
         running.map_or_else(dash, |record| format!("{:.0}", record.time)),
     ]
 }
@@ -194,12 +197,13 @@ mod tests {
         let hosts = declaration.payload.topology().hosts().iter();
         let rows = hosts.map(|(host, &id)| row(host, id, folds));
         let expected = [
-            "HOST    DECLARED                                                               PROGRESS                              RUNNING                                                                AT",
-            "dev-3   /nix/store/4r28akpkqkj54s6zh5vpbpz57z09h2ii-nixos-system-dev-3-26.11   failed: switch: activation failed     /nix/store/zcc3z2y8968rngbmsmwl6lbcpbwhplmg-nixos-system-dev-3-26.11   2026-11-18T09:02:00Z",
-            "dev-5   /nix/store/7dcp118s2w5k5h55n3a8w8vyxyj1yyli-nixos-system-dev-5-26.11   failed: build: error: builder failed  -                                                                      -",
-            "server  /nix/store/4sd8k75h8ycwaj8ly4pyvq5alakrf405-nixos-system-server-26.11  running                               /nix/store/4sd8k75h8ycwaj8ly4pyvq5alakrf405-nixos-system-server-26.11  2026-11-18T09:06:00Z",
-            "spare   -                                                                      -                                     /nix/store/4sd8k75h8ycwaj8ly4pyvq5alakrf405-nixos-system-server-26.11  2026-11-18T09:06:00Z",
+            "HOST    DECLARED                              PROGRESS                              RUNNING                               AT",
+            "dev-3   nixos-system-dev-3-26.11 (4r28akpk)   failed: switch: activation failed     nixos-system-dev-3-26.11 (zcc3z2y8)   2026-11-18T09:02:00Z",
+            "dev-5   nixos-system-dev-5-26.11 (7dcp118s)   failed: build: error: builder failed  -                                     -",
+            "server  nixos-system-server-26.11 (4sd8k75h)  running                               nixos-system-server-26.11 (4sd8k75h)  2026-11-18T09:06:00Z",
+            "spare   -                                     -                                     nixos-system-server-26.11 (4sd8k75h)  2026-11-18T09:06:00Z",
         ];
-        assert_eq!(table(rows).lines().collect::<Vec<_>>(), expected);
+        let table = anstream::adapter::strip_str(&table(rows)).to_string();
+        assert_eq!(table.lines().collect::<Vec<_>>(), expected);
     }
 }

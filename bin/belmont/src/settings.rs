@@ -1,62 +1,66 @@
-//! [`Settings`]: what every verb reads its cluster from: the infra directory, the root seed and the
-//! cluster, each an option or its environment variable, the seed by default `belmont/seed` below
-//! the user's configuration directory. Every verb opens its declaration through
-//! [`Settings::declaration`].
+//! [`Settings`]: what every verb reads its cluster from: the infrastructure directory, found from
+//! `-C` or the current directory as git finds its root; the cluster, `--cluster` or the one
+//! declared or chosen at a terminal; and the root seed, `--seed` or its environment variable, by
+//! default `belmont/seed` below the user's configuration directory.
 
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result, anyhow, bail};
-use declaration::CLUSTERS;
+use declaration::{CLUSTERS, Declaration};
 use identity::{Name, Root, Seed};
+use provision::SERVICES;
+
+use crate::terminal;
 
 /// Where `belmont` finds the declaration and the root seed.
 #[derive(Debug, Clone, PartialEq, Eq, clap::Args)]
 pub(crate) struct Settings {
-    /// The infra directory
-    #[arg(
-        long,
-        global = true,
-        env = "BELMONT_INFRA",
-        value_name = "path",
-        default_value = "."
-    )]
-    pub(crate) infra: PathBuf,
-    /// The root seed's file [default: $XDG_CONFIG_HOME/belmont/seed, else ~/.config/belmont/seed]
-    #[arg(long, global = true, env = "BELMONT_SEED", value_name = "path")]
-    pub(crate) seed: Option<PathBuf>,
-    /// The cluster, when the infra directory declares several
-    #[arg(long, global = true, env = "BELMONT_CLUSTER", value_name = "name")]
+    /// Run as if started in DIR
+    #[arg(short = 'C', long, global = true, value_name = "DIR")]
+    pub(crate) directory: Option<PathBuf>,
+    /// The cluster, when the infrastructure directory declares several
+    #[arg(long, global = true, value_name = "NAME")]
     pub(crate) cluster: Option<Name>,
+    /// The root seed's file [default: $XDG_CONFIG_HOME/belmont/seed, else ~/.config/belmont/seed]
+    #[arg(long, global = true, env = "BELMONT_SEED", value_name = "PATH")]
+    pub(crate) seed: Option<PathBuf>,
 }
 
 impl Settings {
-    /// Returns the cluster's name and directory, `<infra>/clusters/<name>`: the one the infra
-    /// directory declares, or the one `--cluster` names.
+    /// Returns the infrastructure directory: the nearest of `-C`'s directory, else the current
+    /// directory, and its ancestors that holds `clusters/` or `services/`.
     ///
     /// # Errors
     ///
-    /// No cluster declared, as well as each error of [`Settings::declared`].
-    pub(crate) fn cluster(&self) -> Result<(Name, PathBuf)> {
-        self.declared()?.ok_or_else(|| {
-            anyhow!(
-                "{} declares no cluster; run belmont in an infra directory, or name one with \
-                 --infra or BELMONT_INFRA",
-                self.infra.join(CLUSTERS).display()
-            )
-        })
+    /// The current directory failing to read, and no such directory.
+    pub(crate) fn infrastructure(&self) -> Result<PathBuf> {
+        let directory = self.directory.as_deref().unwrap_or(Path::new("."));
+        let start = std::path::absolute(directory)
+            .with_context(|| format!("reading {}", directory.display()))?;
+        start
+            .ancestors()
+            .find(|dir| dir.join(CLUSTERS).is_dir() || dir.join(SERVICES).is_dir())
+            .map(Path::to_owned)
+            .ok_or_else(|| {
+                anyhow!(
+                    "not in an infrastructure directory: no {CLUSTERS}/ or {SERVICES}/ in {} or \
+                     any parent directory",
+                    start.display()
+                )
+            })
     }
 
-    /// Returns the cluster's name and directory, `<infra>/clusters/<name>`: the one the infra
-    /// directory declares, or the one `--cluster` names; `None` when `clusters/` is absent or
-    /// holds no cluster.
+    /// Returns the cluster's name and directory, `<infrastructure>/clusters/<name>`: the one
+    /// `--cluster` names, the one declared, or the one chosen at a terminal among several;
+    /// `None` when `clusters/` is absent or holds no cluster.
     ///
     /// # Errors
     ///
     /// `--cluster` naming no directory, `clusters/` failing to read, a cluster's name breaking the
-    /// grammar of a name, and several clusters with none named.
-    pub(crate) fn declared(&self) -> Result<Option<(Name, PathBuf)>> {
-        let clusters = self.infra.join(CLUSTERS);
+    /// grammar of a name, and several clusters with none named or chosen.
+    pub(crate) fn declared(&self, infrastructure: &Path) -> Result<Option<(Name, PathBuf)>> {
+        let clusters = infrastructure.join(CLUSTERS);
         if let Some(cluster) = &self.cluster {
             let dir = clusters.join(cluster.as_str());
             if !dir.is_dir() {
@@ -69,31 +73,41 @@ impl Settings {
         }
         let entries = match fs_err::read_dir(&clusters) {
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-            entries => entries
-                .with_context(|| format!("reading the clusters of {}", self.infra.display()))?,
+            entries => entries.with_context(|| format!("reading {}", clusters.display()))?,
         };
         let mut declared = Vec::new();
         for entry in entries {
             let entry = entry?;
             if entry.file_type()?.is_dir() {
-                declared.push(entry.file_name().to_string_lossy().into_owned());
+                let name = entry.file_name().to_string_lossy().into_owned();
+                let name: Name = name.parse().with_context(|| {
+                    format!("reading the name of the cluster at {}", entry.path().display())
+                })?;
+                declared.push(name);
             }
         }
         declared.sort();
-        match declared.as_slice() {
-            [cluster] => {
-                let name = cluster.parse().with_context(|| {
-                    format!("reading the name of the cluster at {}", clusters.display())
-                })?;
-                Ok(Some((name, clusters.join(cluster))))
-            }
-            [] => Ok(None),
-            several => bail!(
-                "{} declares the clusters {}; name one with --cluster or BELMONT_CLUSTER",
-                clusters.display(),
-                several.join(", ")
-            ),
-        }
+        let chosen = match declared.as_slice() {
+            [] => return Ok(None),
+            [cluster] => cluster.clone(),
+            several => choose(several)?,
+        };
+        let dir = clusters.join(chosen.as_str());
+        Ok(Some((chosen, dir)))
+    }
+
+    /// Returns the cluster's name and directory, as [`Settings::declared`] finds them.
+    ///
+    /// # Errors
+    ///
+    /// No cluster declared, as well as each error of [`Settings::declared`].
+    pub(crate) fn cluster(&self, infrastructure: &Path) -> Result<(Name, PathBuf)> {
+        self.declared(infrastructure)?.ok_or_else(|| {
+            anyhow!(
+                "the infrastructure directory {} declares no cluster in {CLUSTERS}/",
+                infrastructure.display()
+            )
+        })
     }
 
     /// Returns the root seed's path: `--seed` or `BELMONT_SEED`, else [`SEED`] below the user's
@@ -127,12 +141,52 @@ impl Settings {
         })
     }
 
-    /// Opens the cluster's declaration under `root`, writing `cluster.lock` when it changed.
-    pub(crate) fn declaration(&self, root: &Seed<Root>) -> Result<declaration::Declaration> {
-        let (_, dir) = self.cluster()?;
-        declaration::Declaration::open(&dir, root)
-            .with_context(|| format!("reading {}", dir.display()))
+    /// Returns the infrastructure directory and the cluster's declaration under `root`, writing
+    /// `cluster.lock` when it changed.
+    pub(crate) fn declaration(&self, root: &Seed<Root>) -> Result<(PathBuf, Declaration)> {
+        let infrastructure = self.infrastructure()?;
+        let (_, dir) = self.cluster(&infrastructure)?;
+        Ok((infrastructure, open(&dir, root)?))
     }
+}
+
+/// Opens the declaration of the cluster at `dir` under `root`, writing `cluster.lock` when it
+/// changed.
+pub(crate) fn open(dir: &Path, root: &Seed<Root>) -> Result<Declaration> {
+    Declaration::open(dir, root).with_context(|| format!("reading {}", dir.display()))
+}
+
+/// Returns the cluster chosen at a terminal among `several`, listed by number.
+///
+/// # Errors
+///
+/// No terminal to choose at, and an answer that is neither a listed number nor a listed name.
+fn choose(several: &[Name]) -> Result<Name> {
+    let listed: Vec<String> = several.iter().map(ToString::to_string).collect();
+    let refused = || {
+        anyhow!(
+            "the infrastructure directory declares the clusters {}; name one with --cluster",
+            listed.join(", ")
+        )
+    };
+    if !terminal::is_terminal() {
+        return Err(refused());
+    }
+    for (number, cluster) in several.iter().enumerate() {
+        eprintln!("{:>3}  {cluster}", number + 1);
+    }
+    let answer = terminal::line(&format!("cluster [1-{}]:", several.len()))?;
+    let chosen = answer
+        .parse::<usize>()
+        .ok()
+        .and_then(|number| several.get(number.checked_sub(1)?))
+        .or_else(|| several.iter().find(|cluster| cluster.as_str() == answer));
+    chosen.cloned().with_context(|| {
+        format!(
+            "expected a number from 1 to {} or a cluster's name, found `{answer}`",
+            several.len()
+        )
+    })
 }
 
 /// The root seed's path below the user's configuration directory.
@@ -159,9 +213,9 @@ mod tests {
 
     use super::*;
 
-    fn settings(infra: &Path, cluster: Option<&str>) -> Settings {
+    fn settings(cluster: Option<&str>) -> Settings {
         Settings {
-            infra: infra.to_owned(),
+            directory: None,
             seed: None,
             cluster: cluster.map(|cluster| cluster.parse().expect("a name")),
         }
@@ -174,38 +228,58 @@ mod tests {
         settings: Settings,
     }
 
+    // One cluster needs no name; several need `--cluster`, refused without a terminal by naming
+    // the flag and the clusters.
     #[test]
     fn one_cluster_needs_no_name_and_several_need_one() {
-        let infra = tempfile::tempdir().expect("a directory");
-        let clusters = infra.path().join(CLUSTERS);
-        assert!(
-            settings(infra.path(), None)
-                .declared()
-                .expect("no clusters/")
-                .is_none()
-        );
+        let infrastructure = tempfile::tempdir().expect("a directory");
+        let dir = infrastructure.path();
+        let clusters = dir.join(CLUSTERS);
+        assert!(settings(None).declared(dir).expect("no clusters/").is_none());
         fs_err::create_dir_all(&clusters).expect("clusters/");
-        assert!(
-            settings(infra.path(), None)
-                .declared()
-                .expect("no cluster")
-                .is_none()
-        );
-        assert!(settings(infra.path(), None).cluster().is_err());
+        assert!(settings(None).declared(dir).expect("no cluster").is_none());
+        assert!(settings(None).cluster(dir).is_err());
         fs_err::create_dir_all(clusters.join("dev")).expect("a cluster");
-        let (name, dir) = settings(infra.path(), None).cluster().expect("one cluster");
-        assert_eq!((name.as_str(), dir), ("dev", clusters.join("dev")));
+        let (name, found) = settings(None).cluster(dir).expect("one cluster");
+        assert_eq!((name.as_str(), found), ("dev", clusters.join("dev")));
 
         fs_err::create_dir_all(clusters.join("prod")).expect("a cluster");
-        let refused = settings(infra.path(), None)
-            .cluster()
-            .expect_err("two clusters");
-        assert!(refused.to_string().contains("dev, prod"), "{refused}");
-        let (name, dir) = settings(infra.path(), Some("prod"))
-            .cluster()
-            .expect("a named cluster");
-        assert_eq!((name.as_str(), dir), ("prod", clusters.join("prod")));
-        assert!(settings(infra.path(), Some("test")).cluster().is_err());
+        if !terminal::is_terminal() {
+            let refused = settings(None).cluster(dir).expect_err("two clusters");
+            assert_eq!(
+                refused.to_string(),
+                "the infrastructure directory declares the clusters dev, prod; name one with \
+                 --cluster"
+            );
+        }
+        let (name, found) = settings(Some("prod")).cluster(dir).expect("a named cluster");
+        assert_eq!((name.as_str(), found), ("prod", clusters.join("prod")));
+        assert!(settings(Some("test")).cluster(dir).is_err());
+    }
+
+    // The infrastructure directory is the nearest of `-C`'s directory and its ancestors that
+    // holds `clusters/` or `services/`; outside one, the refusal names the directory.
+    #[test]
+    fn infrastructure_directory_is_found_upward() {
+        let infrastructure = tempfile::tempdir().expect("a directory");
+        let dir = infrastructure.path();
+        let nested = dir.join("clusters/dev/hosts");
+        fs_err::create_dir_all(&nested).expect("a nested directory");
+        let from = |directory: &Path| Settings {
+            directory: Some(directory.to_owned()),
+            ..settings(None)
+        };
+        assert_eq!(from(&nested).infrastructure().expect("found"), dir);
+        let outside = tempfile::tempdir().expect("a directory");
+        let refused = from(outside.path()).infrastructure().expect_err("outside");
+        assert_eq!(
+            refused.to_string(),
+            format!(
+                "not in an infrastructure directory: no clusters/ or services/ in {} or any \
+                 parent directory",
+                outside.path().display()
+            )
+        );
     }
 
     // The seed is named by `--seed` or by its variable, the option first. The test reads the
@@ -256,9 +330,8 @@ mod tests {
         let dir = tempfile::tempdir().expect("a directory");
         let path = dir.path().join("root.seed");
         let settings = Settings {
-            infra: dir.path().to_owned(),
             seed: Some(path.clone()),
-            cluster: None,
+            ..settings(None)
         };
         let refused = settings.root().expect_err("no seed");
         assert_eq!(

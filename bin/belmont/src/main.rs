@@ -1,8 +1,8 @@
 //! belmont: the command that declares, publishes and reaches a cluster, and each host's process.
 //!
 //! `main` parses the command line and dispatches to one verb, each a module with one `run`. The
-//! verbs share what they reach the cluster with, each built once: the [`Settings`] the command
-//! line or the environment names, through which every verb opens its declaration, and
+//! verbs share what they reach the cluster with: the [`Settings`] the command line names, through
+//! which every verb finds the infrastructure directory, the cluster and the root seed, and
 //! `cluster::Cluster`: the declaration, and this process's endpoint, which the cluster's key
 //! admits to each host, and through it the cluster's log. `belmont daemon`, on Linux alone,
 //! is the process systemd runs on a NixOS host, and the crate `daemon` holds it.
@@ -14,118 +14,133 @@ mod cluster;
 mod columns;
 mod darwin;
 mod exec;
-mod hosts;
 mod linux_builder;
 mod locked;
 mod read;
 mod secret;
 mod seed;
 mod settings;
+mod status;
+mod style;
+mod terminal;
+mod update;
 
 use std::io;
 use std::process::ExitCode;
 
-use ::build::{InputName, Update};
+use ::build::InputName;
+use clap::builder::styling::{AnsiColor, Styles};
 use clap::{Parser, Subcommand};
 use identity::Name;
 
+use crate::apply::Verb;
 use crate::exec::Target;
 use crate::settings::Settings;
 
-/// The command line.
+/// The styles of the help and of clap's errors.
+const STYLES: Styles = Styles::styled()
+    .header(AnsiColor::Green.on_default().bold())
+    .usage(AnsiColor::Green.on_default().bold())
+    .literal(AnsiColor::Cyan.on_default().bold())
+    .placeholder(AnsiColor::Cyan.on_default())
+    .error(AnsiColor::Red.on_default().bold())
+    .valid(AnsiColor::Cyan.on_default().bold())
+    .invalid(AnsiColor::Yellow.on_default().bold());
+
+/// Declared clusters of NixOS hosts and Macs
 #[derive(Debug, Parser)]
-#[command(
-    name = "belmont",
-    version,
-    about = "Declared clusters of NixOS hosts and Macs",
-    override_usage = "belmont                    each host: declared, progress, running
-       belmont apply [--update [<name>...]] [--dry-run] [--yes <name>...]
-                                  plan and publish the machines and the services, switch this Mac,
-                                  and report each build and switch
-       belmont build <host>       enrol a NixOS host: a new machine's image, or a guest's disk
-                                  on its hypervisor
-       belmont exec [<user>@]<host> [-- <command>]
-                                  ssh to a host, through iroh
-       belmont read <topic> [--follow]
-       belmont secret <path>      seal a secret from standard input
-       belmont seed new           create the root seed
-       belmont daemon --config <path> --secrets <path>
-                                  a NixOS host's process, which systemd runs",
-    help_template = "{about}\n\n{usage-heading} {usage}\n\nOptions:\n{options}"
-)]
+#[command(name = "belmont", version, styles = STYLES, arg_required_else_help = true)]
 struct Arguments {
     #[command(flatten)]
     settings: Settings,
     #[command(subcommand)]
-    command: Option<Command>,
+    command: Command,
 }
 
-/// The verbs.
+/// The verbs, in the order the help lists them.
 #[derive(Debug, Subcommand)]
 enum Command {
-    /// plan and publish the machines and the services, switch this Mac, and report each build and
-    /// switch
-    #[command(
-        override_usage = "belmont apply [--update [<name>...]] [--dry-run] [--yes <name>...]"
-    )]
-    Apply {
-        /// Lock the named inputs of the cluster's flake again, as `nixpkgs` or a module's input;
-        /// alone, every input
-        #[arg(long, value_name = "name", num_args = 0..)]
-        update: Option<Vec<InputName>>,
-        /// Print the plan, and append nothing
-        #[arg(long)]
-        dry_run: bool,
-        /// Answer yes to the question the plan asks of the resource it names, as the plan prints
-        /// it: its deletion (a repository's archiving), its replacement, or a change that
-        /// destroys or discloses something; repeated, one name each
-        #[arg(long, value_name = "name")]
-        yes: Vec<String>,
+    /// Show what apply would change
+    ///
+    /// Plans the machines against the cluster's log and the services against each account, and
+    /// prints both plans with each question apply would ask. It changes no host or account and
+    /// creates no seed; it says which of the cluster's lock files it wrote.
+    Plan,
+    /// Make the machines and services what the infrastructure directory declares
+    ///
+    /// Plans as plan does, asks at the terminal before it deletes, archives, replaces or changes
+    /// what it cannot undo, and before it takes this Mac for a host, then makes the changes: it
+    /// switches this Mac, publishes each NixOS host's system, and follows each host until it runs
+    /// it. Without a terminal, each question's item is left as it is.
+    Apply,
+    /// Lock the cluster's inputs again
+    ///
+    /// Locks the named inputs of the cluster's flake again, every input when none is named, and
+    /// prints each input whose revision moved. It changes no host; plan and apply then use the
+    /// new flake.lock. The input belmont follows the belmont that runs.
+    Update {
+        /// An input of the cluster's flake, as nixpkgs or an input a module states
+        input: Vec<InputName>,
     },
-    /// enrol a NixOS host: a new machine's image, or a guest's disk on its hypervisor
-    Build {
-        /// The host the machine becomes
-        #[arg(value_name = "host")]
-        host: Name,
-    },
-    /// ssh to a host, through iroh: a command, or the user's login shell
-    #[command(override_usage = "belmont exec [<user>@]<host> [-- <command>]")]
+    /// Show each host: declared, progress, running
+    ///
+    /// Reads the cluster's log and prints a row per host: the system the newest declaration
+    /// names for it, its progress toward that system, and the system it runs, with when it said
+    /// so.
+    Status,
+    /// Open a shell or run a command on a host
+    ///
+    /// Connects to a NixOS host with ssh through the cluster's network, as USER or the local
+    /// user. With a command after --, it runs the command there; without one, it opens the
+    /// user's login shell.
     Exec {
-        /// The host, as `<host>` or `<user>@<host>`; the user defaults to the local user's name
-        #[arg(value_name = "[<user>@]<host>")]
-        target: Target,
-        /// The command to run, its words passed as given and its standard streams wired to this
-        /// terminal's
-        #[arg(last = true, value_name = "command")]
+        /// The host, as HOST or USER@HOST
+        host: Target,
+        /// The command and its arguments
+        #[arg(last = true)]
         command: Vec<String>,
     },
-    /// the ssh ProxyCommand `belmont exec` configures: standard streams to a host's exec
-    #[command(hide = true)]
-    Proxy {
-        /// The host
-        #[arg(value_name = "host")]
-        host: Name,
-    },
-    /// print a topic's records, one per line
-    #[command(override_usage = "belmont read <topic> [--follow]")]
+    /// Print a topic's records
+    ///
+    /// Prints each record of the topic the cluster's log holds, one per line: its offset, time,
+    /// author and payload.
     Read {
         /// The topic
-        #[arg(value_name = "topic")]
         topic: read::Topic,
         /// Keep printing records as the log stores them
         #[arg(long)]
         follow: bool,
     },
-    /// seal a secret from standard input
+    /// Build a new host's image, or a guest's disk
+    ///
+    /// For a host with a machine of its own, writes HOST.raw, the image its machine boots, with
+    /// the host's credential. For a guest, writes its disk where its hypervisor boots it, and
+    /// runs on that hypervisor.
+    Build {
+        /// The host
+        host: Name,
+    },
+    /// Seal a secret from standard input
+    ///
+    /// Reads standard input to its end and seals it under the root seed into PATH, below the
+    /// infrastructure directory. apply opens it for each host that reads it.
     Secret {
-        /// The secret's path in the infra directory, ending in `.secret`
-        #[arg(value_name = "path")]
+        /// The secret's path in the infrastructure directory, ending in .secret
         path: ::declaration::Secret,
     },
-    /// the root seed
+    /// Create the root seed
+    ///
+    /// Every key of each cluster derives from the root seed. The seed is written at --seed, and
+    /// a seed already there is kept.
     Seed {
         #[command(subcommand)]
         command: Seed,
+    },
+    /// The ssh ProxyCommand exec configures: standard streams to a host's exec
+    #[command(hide = true)]
+    Proxy {
+        /// The host
+        host: Name,
     },
     #[command(flatten)]
     Daemon(daemon::Command),
@@ -134,7 +149,7 @@ enum Command {
 /// What `belmont seed` does.
 #[derive(Debug, Subcommand)]
 enum Seed {
-    /// create the root seed
+    /// Create the root seed
     New,
 }
 
@@ -143,7 +158,7 @@ async fn main() -> ExitCode {
     let arguments = Arguments::parse();
     // The daemon's events reach the journal through its own subscriber; a verb's reach standard
     // error when `RUST_LOG` turns them on, and its errors the terminal through `run`'s result.
-    if !matches!(arguments.command, Some(Command::Daemon(_))) {
+    if !matches!(arguments.command, Command::Daemon(_)) {
         let filter = tracing_subscriber::EnvFilter::builder()
             .with_default_directive(tracing_subscriber::filter::LevelFilter::OFF.into())
             .from_env_lossy();
@@ -166,33 +181,17 @@ async fn main() -> ExitCode {
 async fn run(arguments: Arguments) -> anyhow::Result<ExitCode> {
     let settings = &arguments.settings;
     match arguments.command {
-        None => hosts::run(settings).await?,
-        Some(Command::Apply {
-            update,
-            dry_run,
-            yes,
-        }) => {
-            let update = match update {
-                Some(names) if names.is_empty() => Update::Every,
-                Some(names) => Update::Named(names.into_iter().collect()),
-                None => Update::default(),
-            };
-            let options = apply::Options {
-                update,
-                dry_run,
-                yes: yes.into_iter().collect(),
-            };
-            return apply::run(settings, options).await;
-        }
-        Some(Command::Build { host }) => build::run(settings, &host).await?,
-        Some(Command::Exec { target, command }) => {
-            match exec::run(settings, target, command).await? {}
-        }
-        Some(Command::Proxy { host }) => exec::proxy(settings, &host).await?,
-        Some(Command::Read { topic, follow }) => read::run(settings, topic, follow).await?,
-        Some(Command::Secret { path }) => secret::run(settings, &path)?,
-        Some(Command::Seed { command: Seed::New }) => seed::run(settings)?,
-        Some(Command::Daemon(command)) => command.run().await?,
+        Command::Plan => return apply::run(settings, Verb::Plan).await,
+        Command::Apply => return apply::run(settings, Verb::Apply).await,
+        Command::Update { input } => update::run(settings, input).await?,
+        Command::Status => status::run(settings).await?,
+        Command::Exec { host, command } => match exec::run(settings, host, command).await? {},
+        Command::Read { topic, follow } => read::run(settings, topic, follow).await?,
+        Command::Build { host } => build::run(settings, &host).await?,
+        Command::Secret { path } => secret::run(settings, &path)?,
+        Command::Seed { command: Seed::New } => seed::run(settings)?,
+        Command::Proxy { host } => exec::proxy(settings, &host).await?,
+        Command::Daemon(command) => command.run().await?,
     }
     Ok(ExitCode::SUCCESS)
 }
@@ -214,7 +213,7 @@ mod tests {
         Arguments::try_parse_from(std::iter::once("belmont").chain(line.iter().copied()))
     }
 
-    fn command(line: &[&str]) -> Option<Command> {
+    fn command(line: &[&str]) -> Command {
         parse(line).expect("the line parses").command
     }
 
@@ -223,72 +222,70 @@ mod tests {
         Arguments::command().debug_assert();
     }
 
+    // No verb prints the help and exits as clap does for a missing command.
     #[test]
-    fn no_verb_lists_the_hosts() {
-        assert!(command(&[]).is_none());
+    fn no_verb_prints_the_help() {
+        let refused = parse(&[]).expect_err("no verb");
+        assert_eq!(
+            refused.kind(),
+            clap::error::ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand
+        );
     }
 
     #[test]
-    fn apply_takes_update_and_dry_run() {
-        let apply = |line: &[&str]| match command(line) {
-            Some(Command::Apply {
-                update, dry_run, ..
-            }) => (update, dry_run),
-            other => panic!("expected apply, found {other:?}"),
+    fn plan_apply_and_status_take_nothing() {
+        assert!(matches!(command(&["plan"]), Command::Plan));
+        assert!(matches!(command(&["apply"]), Command::Apply));
+        assert!(matches!(command(&["status"]), Command::Status));
+        for refused in [
+            &["apply", "--dry-run"][..],
+            &["apply", "--yes", "x"],
+            &["apply", "--update"],
+            &["apply", "dev"],
+            &["plan", "dev"],
+        ] {
+            assert!(parse(refused).is_err(), "{refused:?}");
+        }
+    }
+
+    #[test]
+    fn update_takes_input_names() {
+        let update = |line: &[&str]| match command(line) {
+            Command::Update { input } => input,
+            other => panic!("expected update, found {other:?}"),
         };
-        assert_eq!(apply(&["apply"]), (None, false));
-        assert_eq!(apply(&["apply", "--dry-run"]), (None, true));
-        assert_eq!(apply(&["apply", "--update"]), (Some(Vec::new()), false));
-        let names = |names: &[&str]| {
-            let names = names
-                .iter()
-                .map(|name| name.parse().expect("an input's name"));
-            Some(names.collect::<Vec<InputName>>())
-        };
-        assert_eq!(
-            apply(&["apply", "--update", "nixpkgs", "--dry-run"]),
-            (names(&["nixpkgs"]), true)
-        );
-        assert_eq!(
-            apply(&["apply", "--update", "nixpkgs", "alt"]),
-            (names(&["nixpkgs", "alt"]), false)
-        );
-        let refused = parse(&["apply", "--update", "a.b"]).expect_err("no input's name");
+        assert!(update(&["update"]).is_empty());
+        let names: Vec<InputName> = ["nixpkgs", "alt"]
+            .iter()
+            .map(|name| name.parse().expect("an input's name"))
+            .collect();
+        assert_eq!(update(&["update", "nixpkgs", "alt"]), names);
+        let refused = parse(&["update", "a.b"]).expect_err("no input's name");
         assert!(refused.to_string().contains("an input's name"), "{refused}");
-        assert!(parse(&["apply", "dev"]).is_err());
-        let Some(Command::Apply { yes, .. }) = command(&[
-            "apply",
-            "--yes",
-            "github/012-dev/repository/notes",
-            "--yes",
-            "cloudflare/012.dev/dns_record/A/old.012.dev 192.0.2.1",
-        ]) else {
-            panic!("expected apply");
-        };
-        assert_eq!(
-            yes,
-            [
-                "github/012-dev/repository/notes",
-                "cloudflare/012.dev/dns_record/A/old.012.dev 192.0.2.1"
-            ]
-        );
-        assert!(parse(&["apply", "--replace", "cloud"]).is_err());
-        assert!(parse(&["lock"]).is_err());
     }
 
     #[test]
     fn settings_precede_or_follow_the_verb() {
-        let arguments = parse(&["--seed", "/seed", "apply", "--infra", "/infra"]).expect("a line");
+        let arguments = parse(&["--seed", "/seed", "plan", "-C", "/infrastructure"]).expect("a line");
         assert_eq!(
             arguments.settings.seed.as_deref(),
             Some(std::path::Path::new("/seed"))
         );
-        assert_eq!(arguments.settings.infra, std::path::Path::new("/infra"));
+        assert_eq!(
+            arguments.settings.directory.as_deref(),
+            Some(std::path::Path::new("/infrastructure"))
+        );
+        let arguments = parse(&["status", "--directory", "here", "--cluster", "dev"]).expect("a line");
+        assert_eq!(
+            arguments.settings.cluster.as_ref().map(Name::as_str),
+            Some("dev")
+        );
+        assert!(parse(&["--infra", "/infrastructure", "plan"]).is_err());
     }
 
     #[test]
     fn build_takes_a_host_name() {
-        let Some(Command::Build { host }) = command(&["build", "dev-3"]) else {
+        let Command::Build { host } = command(&["build", "dev-3"]) else {
             panic!("expected build");
         };
         assert_eq!(host.as_str(), "dev-3");
@@ -299,10 +296,10 @@ mod tests {
     #[test]
     fn exec_takes_a_target_then_a_command_after_the_boundary() {
         assert!(parse(&["exec"]).is_err());
-        let Some(Command::Exec {
-            target,
+        let Command::Exec {
+            host: target,
             command: argv,
-        }) = command(&["exec", "dev-3"])
+        } = command(&["exec", "dev-3"])
         else {
             panic!("expected exec");
         };
@@ -312,10 +309,10 @@ mod tests {
         );
         assert!(argv.is_empty());
 
-        let Some(Command::Exec {
-            target,
+        let Command::Exec {
+            host: target,
             command: argv,
-        }) = command(&["exec", "root@dev-3", "--", "ls", "-l", "--all"])
+        } = command(&["exec", "root@dev-3", "--", "ls", "-l", "--all"])
         else {
             panic!("expected exec");
         };
@@ -333,11 +330,11 @@ mod tests {
 
     #[test]
     fn read_takes_a_record_topic_and_follow() {
-        let Some(Command::Read { topic, follow }) = command(&["read", "status"]) else {
+        let Command::Read { topic, follow } = command(&["read", "status"]) else {
             panic!("expected read");
         };
         assert_eq!((topic, follow), (read::Topic::Status, false));
-        let Some(Command::Read { topic, follow }) = command(&["read", "deploy", "--follow"]) else {
+        let Command::Read { topic, follow } = command(&["read", "deploy", "--follow"]) else {
             panic!("expected read");
         };
         assert_eq!((topic, follow), (read::Topic::Deploy, true));
@@ -347,8 +344,7 @@ mod tests {
 
     #[test]
     fn secret_takes_a_path() {
-        let Some(Command::Secret { path }) = command(&["secret", "users/dyl/home/.netrc.secret"])
-        else {
+        let Command::Secret { path } = command(&["secret", "users/dyl/home/.netrc.secret"]) else {
             panic!("expected secret");
         };
         assert_eq!(path.to_string(), "users/dyl/home/.netrc.secret");
@@ -357,7 +353,7 @@ mod tests {
 
     #[test]
     fn proxy_takes_a_host_name() {
-        let Some(Command::Proxy { host }) = command(&["proxy", "dev-3"]) else {
+        let Command::Proxy { host } = command(&["proxy", "dev-3"]) else {
             panic!("expected proxy");
         };
         assert_eq!(host.as_str(), "dev-3");
@@ -368,7 +364,7 @@ mod tests {
     fn seed_new_takes_nothing() {
         assert!(matches!(
             command(&["seed", "new"]),
-            Some(Command::Seed { command: Seed::New })
+            Command::Seed { command: Seed::New }
         ));
         assert!(parse(&["seed"]).is_err());
     }
