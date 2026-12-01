@@ -6,7 +6,7 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-use declaration::{Declaration, Host, StateVersion};
+use declaration::{Declaration, Host, Membership, StateVersion};
 use identity::{Name, UserName};
 use nix::Platform;
 use protocol::process::{Content, File, Process};
@@ -28,13 +28,13 @@ pub fn disk(name: &Name) -> PathBuf {
 
 /// What `lib.compose` reads of one host, the option tree `belmont`: its name, its platform, its
 /// state version, the name of the directories of managed files, `home/`, which a module's store
-/// copy leaves out, its modules, its users, the files it links to their store copies, and its
-/// class with what that class alone reads. The cluster's inputs reach `lib.compose` from the
-/// cluster's flake.
+/// copy leaves out, its modules, its users, the files it links to their store copies, its class
+/// with what that class alone reads, and its cluster's membership. The cluster's inputs reach
+/// `lib.compose` from the cluster's flake.
 ///
 /// The configuration holds what this host is and nothing of the rest of the cluster but its
-/// guests and the hypervisor it runs on. The base system's configuration names no host, which
-/// TOML omits, and holds no role.
+/// guests, the hypervisor it runs on, and the cluster's name and pinned identity. The base
+/// system's configuration names no host and no membership, which TOML omits, and holds no role.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub(crate) struct Configuration {
@@ -56,6 +56,10 @@ pub(crate) struct Configuration {
     /// The host's class, `class` in TOML, and what the class alone reads.
     #[serde(flatten)]
     class: Class,
+    /// The cluster the host belongs to, which its system installs as
+    /// [`declaration::MEMBERSHIP`]; absent on the base system.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    membership: Option<Membership>,
 }
 
 /// A host's class, as the module system names it, with the options of that class alone.
@@ -167,6 +171,7 @@ impl Configuration {
             users: host.users().to_vec(),
             files,
             class,
+            membership: Some(declaration.membership()),
         }
     }
 
@@ -186,6 +191,7 @@ impl Configuration {
                 hypervisor: None,
                 process: Process::default(),
             },
+            membership: None,
         }
     }
 }
@@ -264,6 +270,8 @@ mod tests {
 
     // Each host of declaration's fixture cluster, of both classes, renders its committed
     // configuration with the state version cluster.lock records, and so does the base system.
+    // Each host's `membership` table reads back as the cluster's membership, which its system
+    // installs as declaration::MEMBERSHIP.
     #[test]
     fn configuration_is_the_known_answer() {
         let declaration = fixture_declaration();
@@ -271,6 +279,9 @@ mod tests {
             let configuration =
                 Configuration::host(&declaration, host, recorded(&declaration, host));
             known(&renderings(), host.name().as_str(), &configuration);
+            let rendered: toml::Table = configuration.to_string().parse().expect("a document");
+            let membership = rendered["membership"].clone().try_into::<Membership>();
+            assert_eq!(membership.expect("a membership"), declaration.membership());
         }
         let release = StateVersion::Release("26.11".to_owned());
         known(

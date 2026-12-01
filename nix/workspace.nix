@@ -223,6 +223,7 @@
           assert !evaluates { belmont.process.roles = [ "log" ]; };
           assert !evaluates { belmont.users = [ "mallory" ]; };
           assert !evaluates { belmont.files = [ ]; };
+          assert !evaluates { belmont.membership.name = "other"; };
           pkgs.emptyFile;
         # A guest's shares, on declaration's fixture guest: each mounts at its path below its
         # user's home, and the directory above the nested one is that user's.
@@ -240,16 +241,31 @@
           assert parents."/home/dyl/.config".d.user == "dyl";
           assert parents."/home/dyl/.config".d.group == "users";
           pkgs.emptyFile;
+        # A NixOS host's system installs its membership, which this check builds, at
+        # /etc/belmont/cluster.toml; the base system belongs to no cluster and installs none.
+        membership =
+          let
+            host =
+              (self.lib.compose (
+                lib.importTOML ../crates/build/tests/configuration/dev-5.toml // { platform = system; }
+              ) ../crates/declaration/tests/fixture { inherit (inputs) nixpkgs; }).config;
+          in
+          assert !(base.config.environment.etc ? "belmont/cluster.toml");
+          host.environment.etc."belmont/cluster.toml".source;
       }
       // lib.optionalAttrs hostPlatform.isDarwin {
         # The darwin host of declaration's fixture cluster on this platform, composed from the
         # configuration build renders of it, with this flake's nixpkgs and nix-darwin as the
-        # cluster's.
+        # cluster's; its system installs its membership at /etc/belmont/cluster.toml.
         darwin =
-          (self.lib.compose (
-            lib.importTOML ../crates/build/tests/configuration/laptop.toml // { platform = system; }
-          ) ../crates/declaration/tests/fixture { inherit (inputs) nixpkgs nix-darwin; })
-          .config.system.build.toplevel;
+          let
+            host =
+              (self.lib.compose (
+                lib.importTOML ../crates/build/tests/configuration/laptop.toml // { platform = system; }
+              ) ../crates/declaration/tests/fixture { inherit (inputs) nixpkgs nix-darwin; }).config;
+          in
+          assert host.environment.etc."belmont/cluster.toml".enable;
+          host.system.build.toplevel;
       };
 
       treefmt = {
