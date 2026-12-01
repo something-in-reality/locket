@@ -521,8 +521,9 @@ impl Plan {
 }
 
 /// What the machines section acts through once its plan is answered: the cluster and its log,
-/// the flake, the root seed, the local nix daemon, the closures held in memory, this Mac
-/// with its system's derivation, and the log's folds when the log answered the plan.
+/// the flake, the root seed, the local nix daemon, the closures held in memory and the derivations
+/// whose closures are not, this Mac with its system's derivation, and the log's folds when the log
+/// answered the plan.
 struct Context<'a> {
     cluster: &'a Cluster,
     flake: &'a build::Flake<'a>,
@@ -530,6 +531,7 @@ struct Context<'a> {
     daemon: &'a mut Daemon,
     store: Store,
     held: Vec<TempTag>,
+    reused: Vec<Derivation<System>>,
     mac: Option<(Mac<'a>, Derivation<System>)>,
     log: Log,
     folded: Option<Folded>,
@@ -598,16 +600,20 @@ impl<'a> Context<'a> {
         // the one daemon.
         let mut builds = BTreeMap::new();
         let mut held = Vec::new();
+        let mut reused = Vec::new();
         for (host, id, builder, derivation) in evaluated {
             let named = newest
                 .and_then(|newest| newest.builds().get(&id))
                 .filter(|named| named.system() == System::from(&derivation));
             let build = match named {
-                Some(named) => Build {
-                    derivation,
-                    closure: named.closure,
-                    builder,
-                },
+                Some(named) => {
+                    reused.push(derivation.clone());
+                    Build {
+                        derivation,
+                        closure: named.closure,
+                        builder,
+                    }
+                }
                 None => {
                     let (build, tag) = add(&store, derivation, builder, daemon)
                         .await
@@ -675,6 +681,7 @@ impl<'a> Context<'a> {
             daemon,
             store,
             held,
+            reused,
             mac,
             log,
             folded,
@@ -715,7 +722,8 @@ impl Answers {
             root,
             daemon,
             store,
-            held,
+            mut held,
+            reused,
             mac,
             log,
             folded,
@@ -772,6 +780,16 @@ impl Answers {
             .map(EndpointId::from)
             .collect();
 
+        // The closures of the systems the log's declaration names are served from this store too,
+        // for an object host to fetch.
+        for derivation in reused {
+            let (_, tag) = closure::add(&store, derivation.drv_path(), daemon)
+                .await
+                .with_context(|| {
+                    format!("failed to add `{}` to the store", derivation.drv_path())
+                })?;
+            held.push(tag);
+        }
         let router = Router::builder(cluster.endpoint().clone())
             .accept(object::ALPN, store.clone())
             .spawn();
