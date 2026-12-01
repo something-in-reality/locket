@@ -1,11 +1,12 @@
-//! `belmont exec <HOST> [-- <COMMAND>...]`: OpenSSH's `ssh` to a NixOS host, which
-//! the topology names; and `belmont proxy <host>`, the `ProxyCommand` its connection runs
-//! through. A darwin host serves no exec.
+//! `belmont exec <HOST> [-- <COMMAND>...]`: OpenSSH's `ssh` to a host, a NixOS host or a Mac,
+//! whose exec logs in its primary user alone; and `belmont proxy <host>`, the `ProxyCommand` its
+//! connection runs through.
 //!
 //! `exec` finds the cluster as each reaching verb does ([`Settings::source`]) and writes the
-//! client's configuration for every NixOS host to `~/.ssh/belmont/<cluster>/`: the hosts the
-//! infrastructure directory declares, or, from this machine's membership, the hosts the newest
-//! declaration of the cluster's log names; each host's keys derived from the root seed. It then
+//! client's configuration to `~/.ssh/belmont/<cluster>/` for the NixOS hosts and the target: the
+//! NixOS hosts the infrastructure directory declares, or, from this machine's membership, the
+//! hosts the newest declaration of the cluster's log names; each host's keys derived from the
+//! root seed. It then
 //! replaces itself with the `ssh` of belmont's closure reading it. Plain `ssh` reads the same
 //! configuration through `Include ~/.ssh/belmont/*/config` in `~/.ssh/config`. `proxy` reads the
 //! cluster's name and pinned identity alone: the host's id derives from the root seed by the
@@ -52,38 +53,33 @@ impl FromStr for Target {
     }
 }
 
-/// Writes the client's configuration for every NixOS host, then replaces this process
-/// with `ssh` to the target, running `command` there, or the user's login shell when it is empty.
-/// Returns only the reason `ssh` failed to start.
+/// Writes the client's configuration for the NixOS hosts and the target, then replaces this
+/// process with `ssh` to the target, running `command` there, or the user's login shell when it is
+/// empty. Returns only the reason `ssh` failed to start.
 pub(crate) async fn run(
     settings: &Settings,
     target: Target,
     command: Vec<String>,
 ) -> Result<Infallible> {
     let root = settings.root()?;
-    let (membership, hosts, infrastructure) = match settings.source()? {
+    let (membership, nixos, infrastructure) = match settings.source()? {
         Source::Directory {
             infrastructure,
             dir,
             ..
         } => {
             let declaration = settings::open(&dir, &root)?;
-            let hosts = declaration.topology().hosts().keys().cloned().collect();
-            (declaration.membership(), hosts, Some(infrastructure))
+            declaration.host(&target.host)?;
+            let nixos = declaration.topology().hosts().keys().cloned().collect();
+            (declaration.membership(), nixos, Some(infrastructure))
         }
         Source::Membership(membership) => {
-            let hosts = published(&membership, &root).await?;
-            (membership, hosts, None)
+            let nixos = published(&membership, &root).await?;
+            (membership, nixos, None)
         }
     };
     let name = membership.name();
-    if !hosts.contains(&target.host) {
-        bail!(
-            "expected a NixOS host of cluster `{name}`, found `{}`; `belmont exec` reaches NixOS \
-             hosts",
-            target.host
-        );
-    }
+    let hosts = reached(&target, nixos)?;
     let cluster = root.child(name);
     let keys = hosts
         .iter()
@@ -98,6 +94,23 @@ pub(crate) async fn run(
     };
     let error = client.ssh(&destination, &command)?.exec();
     Err(error).context("running ssh")
+}
+
+/// Returns the hosts the client's configuration names: `nixos`, the cluster's NixOS hosts, and
+/// the target's host. A host outside `nixos` is a Mac, whose exec logs in its primary user alone.
+///
+/// # Errors
+///
+/// The target naming root on a host outside `nixos`.
+fn reached(target: &Target, mut nixos: BTreeSet<Name>) -> Result<BTreeSet<Name>> {
+    if !nixos.contains(&target.host) && target.user.as_deref() == Some("root") {
+        bail!(
+            "host `{}` is a Mac, which serves its primary user alone",
+            target.host
+        );
+    }
+    nixos.insert(target.host.clone());
+    Ok(nixos)
 }
 
 /// Returns the names of the NixOS hosts the newest declaration of the log of the cluster
@@ -129,7 +142,7 @@ async fn published(membership: &Membership, root: &Seed<Root>) -> Result<BTreeSe
 }
 
 /// Joins this process's standard streams to a connection to `host`'s exec: the `ProxyCommand` of
-/// the configuration [`run`] writes, which names the NixOS hosts alone. Reads the root seed and
+/// the configuration [`run`] writes. Reads the root seed and
 /// the cluster's name and pinned identity, and derives the host's id. Returns once either side
 /// has ended its stream, as the host does when its sshd exits, and closes the endpoint.
 pub(crate) async fn proxy(settings: &Settings, host: &Name) -> Result<()> {
@@ -209,6 +222,33 @@ mod tests {
         assert!("@dev-3".parse::<Target>().is_err());
         assert!("dyl@".parse::<Target>().is_err());
         assert!("dyl@Dev 3".parse::<Target>().is_err());
+    }
+
+    // The configuration names the NixOS hosts and the target's host, a Mac when it is none of
+    // them; root on a Mac is refused in one line.
+    #[test]
+    fn a_mac_is_reached_as_its_primary_user() {
+        let nixos: BTreeSet<Name> = ["dev-3", "dev-5"]
+            .iter()
+            .map(|name| name.parse().expect("a name"))
+            .collect();
+        let names = |hosts: BTreeSet<Name>| -> Vec<String> {
+            hosts.iter().map(ToString::to_string).collect()
+        };
+        for line in ["laptop", "dyl@laptop"] {
+            let target: Target = line.parse().expect("a target");
+            let hosts = reached(&target, nixos.clone()).expect(line);
+            assert_eq!(names(hosts), ["dev-3", "dev-5", "laptop"]);
+        }
+        let target: Target = "root@dev-3".parse().expect("a target");
+        let hosts = reached(&target, nixos.clone()).expect("root on a NixOS host");
+        assert_eq!(names(hosts), ["dev-3", "dev-5"]);
+        let target: Target = "root@laptop".parse().expect("a target");
+        let refused = reached(&target, nixos).expect_err("root on a Mac");
+        assert_eq!(
+            refused.to_string(),
+            "host `laptop` is a Mac, which serves its primary user alone"
+        );
     }
 
     // A read of the threaded input returns what was written while the input stays open, and the
