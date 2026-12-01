@@ -569,7 +569,9 @@ struct CloudflareZone {
     name: Option<String>,
 }
 
-/// A DNS record, as Cloudflare holds it.
+/// A DNS record, as Cloudflare holds it: the members belmont reads, then those it knows and
+/// does not, which the note of unread members leaves out. A record's `data`, which holds the
+/// value of a CAA, SRV or HTTPS record, is unknown and named.
 #[derive(Debug, Deserialize)]
 struct CloudflareRecord {
     id: String,
@@ -579,14 +581,45 @@ struct CloudflareRecord {
     ttl: Option<u32>,
     proxied: Option<bool>,
     priority: Option<u16>,
+    #[serde(rename = "comment", default)]
+    _comment: Json,
+    #[serde(rename = "tags", default)]
+    _tags: Json,
+    #[serde(rename = "meta", default)]
+    _meta: Json,
+    #[serde(rename = "settings", default)]
+    _settings: Json,
+    #[serde(rename = "private_routing", default)]
+    _private_routing: Json,
+    #[serde(rename = "proxiable", default)]
+    _proxiable: Json,
+    #[serde(rename = "created_on", default)]
+    _created_on: Json,
+    #[serde(rename = "modified_on", default)]
+    _modified_on: Json,
+    #[serde(rename = "comment_modified_on", default)]
+    _comment_modified_on: Json,
+    #[serde(rename = "tags_modified_on", default)]
+    _tags_modified_on: Json,
+    #[serde(rename = "zone_id", default)]
+    _zone_id: Json,
+    #[serde(rename = "zone_name", default)]
+    _zone_name: Json,
 }
 
-/// A zone's setting, as Cloudflare holds it.
+/// A zone's setting, as Cloudflare holds it: the members belmont reads, then those it knows and
+/// does not.
 #[derive(Debug, Deserialize)]
 struct CloudflareSetting {
     id: String,
     /// The value; a setting that holds none is listed without one.
     value: Option<Json>,
+    #[serde(rename = "editable", default)]
+    _editable: Json,
+    #[serde(rename = "modified_on", default)]
+    _modified_on: Json,
+    #[serde(rename = "time_remaining", default)]
+    _time_remaining: Json,
 }
 
 /// One account's client: its token and its zone, whose id it looks up once.
@@ -1984,6 +2017,46 @@ mod tests {
         assert!(agrees("browser_cache_ttl", json!(30)));
         assert!(agrees("ciphers", json!(["ECDHE-ECDSA-AES128-GCM-SHA256"])));
         assert!(!agrees("ssl", json!("strict")));
+    }
+
+    // The members of a record and a setting that belmont knows and does not read are no surprise;
+    // `data`, which holds the value of a CAA record, is named.
+    #[tokio::test]
+    async fn only_the_members_belmont_does_not_know_are_unseen() {
+        let server = MockServer::start().await;
+        zone(&server).await;
+        Mock::given(method("GET"))
+            .and(path("/zones/z1/dns_records"))
+            .respond_with(page(json!([{
+                "id": "1", "type": "CAA", "name": "012.dev",
+                "content": "0 issue \"letsencrypt.org\"", "ttl": 1, "proxied": false,
+                "proxiable": false, "comment": null, "tags": [], "meta": { "auto_added": false },
+                "settings": {}, "private_routing": false, "zone_id": "z1", "zone_name": "012.dev",
+                "created_on": "2026-01-01T00:00:00Z", "modified_on": "2026-01-02T00:00:00Z",
+                "comment_modified_on": null, "tags_modified_on": null,
+                "data": { "flags": 0, "tag": "issue", "value": "letsencrypt.org" },
+            }])))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/zones/z1/settings"))
+            .respond_with(answer(json!([{
+                "id": "ssl", "value": "full", "editable": true,
+                "modified_on": "2026-01-02T00:00:00Z", "time_remaining": 0,
+            }])))
+            .mount(&server)
+            .await;
+        let kinds: Vec<Kind> = declared("settings = { ssl = \"strict\" }", &[])
+            .resources()
+            .into_iter()
+            .map(|(kind, _)| kind)
+            .collect();
+        let listing = client(&server)
+            .read(&kinds.iter().collect::<Vec<_>>())
+            .await
+            .expect("read");
+        let unseen: Vec<&str> = listing.unseen.iter().map(String::as_str).collect();
+        assert_eq!(unseen, ["result[].data"]);
     }
 
     // A declared setting the zone's list leaves out is read by its id; one Cloudflare answers
