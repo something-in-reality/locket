@@ -10,6 +10,11 @@ let
   inherit (lib) mkOption types;
   cfg = config.belmont;
   inherit (import ../shares.nix lib) shares;
+
+  # A guest's shares, each at its path below its user's home, `users.users.<user>.home`.
+  mounts = lib.optionals (cfg.hypervisor != null) (
+    shares (user: config.users.users.${user}.home) cfg.hypervisor.users cfg.hypervisor.shares
+  );
 in
 {
   options.belmont = mkOption {
@@ -71,23 +76,35 @@ in
   };
 
   config = {
-    # A guest mounts each share at its path below its user's home, `users.users.<user>.home`. A
-    # share the hypervisor does not offer leaves its path empty and the boot unaffected.
+    # A guest mounts each share at its path. A share the hypervisor does not offer leaves its
+    # path empty and the boot unaffected.
     fileSystems = lib.listToAttrs (
-      map
-        (
-          share:
-          lib.nameValuePair share.path {
-            device = share.tag;
-            fsType = "virtiofs";
-            options = [ "nofail" ];
+      map (
+        share:
+        lib.nameValuePair share.path {
+          device = share.tag;
+          fsType = "virtiofs";
+          options = [ "nofail" ];
+        }
+      ) mounts
+    );
+
+    # The directories between a user's home and a share belong to the user, as the rest of the
+    # home does: systemd creates a mount point's missing parents as root.
+    systemd.tmpfiles.settings."10-belmont-shares" = lib.listToAttrs (
+      lib.concatMap (
+        share:
+        map (
+          directory:
+          lib.nameValuePair directory {
+            d = {
+              inherit (share) user;
+              inherit (config.users.users.${share.user}) group;
+              mode = "0755";
+            };
           }
-        )
-        (
-          lib.optionals (cfg.hypervisor != null) (
-            shares (user: config.users.users.${user}.home) cfg.hypervisor.users cfg.hypervisor.shares
-          )
-        )
+        ) share.parents
+      ) mounts
     );
 
     # The kernel takes the name from systemd-sysctl, which a switch restarts when its

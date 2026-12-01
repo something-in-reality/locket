@@ -207,6 +207,22 @@
           assert !evaluates { belmont.users = [ "mallory" ]; };
           assert !evaluates { belmont.files = [ ]; };
           pkgs.emptyFile;
+        # A guest's shares, on declaration's fixture guest: each mounts at its path below its
+        # user's home, and the directory above the nested one is that user's.
+        shares =
+          let
+            guest =
+              (self.lib.compose (
+                lib.importTOML ../crates/build/tests/configuration/dev-3.toml // { platform = system; }
+              ) ../crates/declaration/tests/fixture { inherit (inputs) nixpkgs; }).config;
+            parents = guest.systemd.tmpfiles.settings."10-belmont-shares";
+          in
+          assert guest.fileSystems."/home/dyl/.config/belmont".fsType == "virtiofs";
+          assert guest.fileSystems ? "/home/dyl/code";
+          assert lib.attrNames parents == [ "/home/dyl/.config" ];
+          assert parents."/home/dyl/.config".d.user == "dyl";
+          assert parents."/home/dyl/.config".d.group == "users";
+          pkgs.emptyFile;
       }
       // lib.optionalAttrs hostPlatform.isDarwin {
         # The darwin host of declaration's fixture cluster on this platform, composed from the
