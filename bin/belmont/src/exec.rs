@@ -2,13 +2,16 @@
 //! the topology names; and `belmont proxy <host>`, the `ProxyCommand` its connection runs
 //! through. A darwin host serves no exec.
 //!
-//! `exec` opens the declaration, writes the client's configuration for every NixOS host
-//! to `~/.ssh/belmont/<cluster>/`, each host's keys derived from the root seed, then replaces
-//! itself with the `ssh` of belmont's closure reading it. Plain `ssh` reads the same
-//! configuration through `Include ~/.ssh/belmont/*/config` in `~/.ssh/config`. `proxy` reads
-//! the cluster's `cluster.lock` alone: the host's id derives from the root seed by the cluster's
-//! name and the host's, and the endpoint binds on the relay the lock pins.
+//! `exec` finds the cluster as each reaching verb does ([`Settings::source`]) and writes the
+//! client's configuration for every NixOS host to `~/.ssh/belmont/<cluster>/`: the hosts the
+//! infrastructure directory declares, or, from this machine's membership, the hosts the newest
+//! declaration of the cluster's log names; each host's keys derived from the root seed. It then
+//! replaces itself with the `ssh` of belmont's closure reading it. Plain `ssh` reads the same
+//! configuration through `Include ~/.ssh/belmont/*/config` in `~/.ssh/config`. `proxy` reads the
+//! cluster's name and pinned identity alone: the host's id derives from the root seed by the
+//! cluster's name and the host's, and the endpoint binds on the relay the identity pins.
 
+use std::collections::BTreeSet;
 use std::convert::Infallible;
 use std::io;
 use std::os::unix::process::CommandExt as _;
@@ -16,10 +19,12 @@ use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
 use anyhow::{Context as _, Result, bail};
-use identity::{Host, Id, Name};
+use declaration::Membership;
+use identity::{Name, Root, Seed};
 use tokio::net::UnixStream;
 
-use crate::settings::Settings;
+use crate::cluster::Reach;
+use crate::settings::{self, Settings, Source};
 
 /// The host and the user `belmont exec` names: `HOST` or `USER@HOST`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -56,18 +61,36 @@ pub(crate) async fn run(
     command: Vec<String>,
 ) -> Result<Infallible> {
     let root = settings.root()?;
-    let (infrastructure, declaration) = settings.declaration(&root)?;
-    id(&declaration, &target.host)?;
-    let name = declaration.name();
+    let (membership, hosts, infrastructure) = match settings.source()? {
+        Source::Directory {
+            infrastructure,
+            dir,
+            ..
+        } => {
+            let declaration = settings::open(&dir, &root)?;
+            let hosts = declaration.topology().hosts().keys().cloned().collect();
+            (declaration.membership(), hosts, Some(infrastructure))
+        }
+        Source::Membership(membership) => {
+            let hosts = published(&membership, &root).await?;
+            (membership, hosts, None)
+        }
+    };
+    let name = membership.name();
+    if !hosts.contains(&target.host) {
+        bail!(
+            "expected a NixOS host of cluster `{name}`, found `{}`; `belmont exec` reaches NixOS \
+             hosts",
+            target.host
+        );
+    }
     let cluster = root.child(name);
-    let hosts = declaration
-        .topology()
-        .hosts()
-        .keys()
+    let keys = hosts
+        .iter()
         .map(|host| (host, exec::Keys::from(&cluster.child(host))));
     let directory = directory(name)?;
-    let proxy = proxy_command(&infrastructure, &settings.seed()?, name)?;
-    let client = exec::Client::write(&directory, &proxy, hosts)
+    let proxy = proxy_command(infrastructure.as_deref(), &settings.seed()?, name)?;
+    let client = exec::Client::write(&directory, &proxy, keys)
         .with_context(|| format!("writing ssh's configuration to {}", directory.display()))?;
     let destination = match &target.user {
         Some(user) => format!("{user}@{}", target.host),
@@ -77,26 +100,45 @@ pub(crate) async fn run(
     Err(error).context("running ssh")
 }
 
+/// Returns the names of the NixOS hosts the newest declaration of the log of the cluster
+/// `membership` names, reached under `root`.
+///
+/// # Errors
+///
+/// The log failing to answer, and a log that holds no declaration.
+async fn published(membership: &Membership, root: &Seed<Root>) -> Result<BTreeSet<Name>> {
+    let reach = Reach::new(membership, root, []).await?;
+    reach
+        .close_after(async {
+            let (log, id) = reach.log();
+            let declarations = log
+                .fold(protocol::Declaration::newest)
+                .await
+                .with_context(|| format!("log host {id}"))?;
+            let newest = declarations.borrow();
+            let newest = newest.as_ref().with_context(|| {
+                format!(
+                    "expected a declaration of cluster `{}` in its log, found none; `belmont \
+                     apply` publishes one",
+                    membership.name()
+                )
+            })?;
+            Ok(newest.payload.topology().hosts().keys().cloned().collect())
+        })
+        .await
+}
+
 /// Joins this process's standard streams to a connection to `host`'s exec: the `ProxyCommand` of
-/// the configuration [`run`] writes, which names the NixOS hosts alone. Reads the root
-/// seed and `cluster.lock`, which [`run`] wrote, and derives the host's id. Returns once either
-/// side has ended its stream, as the host does when its sshd exits, and closes the endpoint.
+/// the configuration [`run`] writes, which names the NixOS hosts alone. Reads the root seed and
+/// the cluster's name and pinned identity, and derives the host's id. Returns once either side
+/// has ended its stream, as the host does when its sshd exits, and closes the endpoint.
 pub(crate) async fn proxy(settings: &Settings, host: &Name) -> Result<()> {
-    let root = settings.root()?;
-    let (name, dir) = settings.cluster(&settings.infrastructure()?)?;
-    let pinned = declaration::Lock::read(&dir)?.with_context(|| {
-        format!(
-            "expected {}, found none; `belmont exec` writes it",
-            dir.join(declaration::LOCK).display()
-        )
-    })?;
-    let cluster = root.child(&name);
-    pinned.verify(&cluster)?;
-    let client = crate::cluster::bind(&cluster, pinned.relay(), []).await?;
+    let reach = Reach::open(settings).await?;
     let input = threaded(io::stdin()).context("reading standard input")?;
-    let id = cluster.child(host).id();
-    let proxied = exec::proxy(client.endpoint(), id.into(), input, tokio::io::stdout()).await;
-    client.endpoint().close().await;
+    let id = reach.host(host);
+    let proxied = reach
+        .close_after(exec::proxy(reach.endpoint(), id.into(), input, tokio::io::stdout()))
+        .await;
     proxied.with_context(|| format!("carrying ssh's connection to host `{host}`"))
 }
 
@@ -110,47 +152,27 @@ fn threaded(mut input: impl io::Read + Send + 'static) -> io::Result<UnixStream>
     UnixStream::from_std(reader)
 }
 
-/// Returns the id of `host`, a NixOS host `declaration` declares.
-///
-/// # Errors
-///
-/// The declaration declaring no such host, or declaring it a darwin host: exec reaches NixOS hosts.
-fn id(declaration: &declaration::Declaration, host: &Name) -> Result<Id<Host>> {
-    declaration.host(host)?;
-    declaration
-        .topology()
-        .hosts()
-        .get(host)
-        .copied()
-        .with_context(|| {
-            format!("host `{host}` is a darwin host; `belmont exec` reaches NixOS hosts")
-        })
-}
-
 /// Returns the directory of the cluster `name`'s client configuration: `~/.ssh/belmont/<name>`.
 fn directory(name: &Name) -> Result<PathBuf> {
     let home = std::env::home_dir().context("expected a home directory, found none")?;
     Ok(home.join(".ssh").join("belmont").join(name.as_str()))
 }
 
-/// Returns the `ProxyCommand` of the cluster `name`: this `belmont`, with the infrastructure
-/// directory `infrastructure` and the root seed `seed` by absolute path, running `proxy` for the
-/// host ssh names as `%n`.
-fn proxy_command(infrastructure: &Path, seed: &Path, name: &Name) -> Result<String> {
+/// Returns the `ProxyCommand` of the cluster `name`: this `belmont`, with the root seed `seed` by
+/// absolute path, and the infrastructure directory `infrastructure` by absolute path with the
+/// cluster's name when exec found the cluster there, running `proxy` for the host ssh names as
+/// `%n`. Without a directory, `proxy` finds the cluster by this machine's membership.
+fn proxy_command(infrastructure: Option<&Path>, seed: &Path, name: &Name) -> Result<String> {
     let program = std::env::current_exe().context("finding this belmont's own path")?;
-    let infrastructure = fs_err::canonicalize(infrastructure)?;
     let seed = fs_err::canonicalize(seed)?;
-    let words = [
-        text(&program)?,
-        "-C",
-        text(&infrastructure)?,
-        "--seed",
-        text(&seed)?,
-        "--cluster",
-        name.as_str(),
-        "proxy",
-    ];
-    Ok(format!("{} %n", shlex::try_join(words)?))
+    let mut words = vec![text(&program)?.to_owned()];
+    if let Some(infrastructure) = infrastructure {
+        let infrastructure = fs_err::canonicalize(infrastructure)?;
+        words.extend(["-C".to_owned(), text(&infrastructure)?.to_owned()]);
+        words.extend(["--cluster".to_owned(), name.to_string()]);
+    }
+    words.extend(["--seed".to_owned(), text(&seed)?.to_owned(), "proxy".to_owned()]);
+    Ok(format!("{} %n", shlex::try_join(words.iter().map(String::as_str))?))
 }
 
 /// Returns `path` as UTF-8, which ssh's configuration holds.
@@ -218,29 +240,36 @@ mod tests {
         assert_eq!(read.expect("the input to its end"), b"end");
     }
 
-    // The proxy names this belmont, the settings by absolute path, the cluster, and ssh's `%n`.
+    // The proxy names this belmont, the seed by absolute path, and ssh's `%n`; with the
+    // infrastructure directory exec found the cluster in, that directory by absolute path and the
+    // cluster; without one, nothing more, and proxy finds the cluster by the machine's membership.
     #[test]
     fn proxy_command_carries_the_settings() {
         let dir = tempfile::tempdir().expect("a directory");
         let seed = dir.path().join("root.seed");
         std::fs::write(&seed, "").expect("a seed file");
         let name: Name = "dev".parse().expect("a name");
-        let command = proxy_command(dir.path(), &seed, &name).expect("a command");
-        let words = shlex::split(&command).expect("shell words");
         let infrastructure = fs_err::canonicalize(dir.path()).expect("the directory");
-        let seed = fs_err::canonicalize(&seed).expect("the seed");
+        let infrastructure = infrastructure.to_str().expect("UTF-8");
+        let seed_path = fs_err::canonicalize(&seed).expect("the seed");
+        let seed_path = seed_path.to_str().expect("UTF-8");
+        let words = |directory: Option<&Path>| {
+            let command = proxy_command(directory, &seed, &name).expect("a command");
+            shlex::split(&command).expect("shell words")
+        };
         assert_eq!(
-            words[1..],
+            words(Some(dir.path()))[1..],
             [
                 "-C",
-                infrastructure.to_str().expect("UTF-8"),
-                "--seed",
-                seed.to_str().expect("UTF-8"),
+                infrastructure,
                 "--cluster",
                 "dev",
+                "--seed",
+                seed_path,
                 "proxy",
                 "%n",
             ]
         );
+        assert_eq!(words(None)[1..], ["--seed", seed_path, "proxy", "%n"]);
     }
 }

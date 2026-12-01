@@ -77,6 +77,11 @@ users      = ["dyl"]
   nix-darwin's `system.maxStateVersion`) and hands it to `Declaration::record`, which writes it;
   a recorded host keeps its value across pin updates, and a host the declaration drops leaves
   the file. compose sets `system.stateVersion` from it on both classes.
+- Membership: each host's configuration carries the cluster's name and the `[cluster]` table of
+  `cluster.lock` (`declaration::Membership`, all public), which its system installs at
+  `/etc/belmont/cluster.toml` on both classes. The reaching verbs, `exec`, `proxy`, `status` and
+  `read`, read the cluster from the infrastructure directory they run in, else from that file;
+  the declaring verbs read the directory alone.
 - `declaration` is the one reader of a declaration: it parses `cluster.toml`, walks the tree,
   and seals each secret again for the hosts that read it, and spawns no process. `build` derives
   the cluster's `flake.nix` (the inputs `[cluster]` and the modules state), has nix lock it, and
@@ -225,7 +230,9 @@ belmont serves, whose failure reboots into the generation before.
 plain `ssh` does the same with `Include ~/.ssh/belmont/*/config`. Each stream of exec's ALPN on a
 host is one `sshd -i`. The OpenSSH that runs is the one in belmont's closure, configured from the
 store, and no sshd listens on a port. Both SSH keys of a host derive from its seed, so a client
-holding the root seed knows each host's key by its name. exec reaches NixOS hosts alone.
+holding the root seed knows each host's key by its name. exec reaches NixOS hosts alone: those the
+infrastructure directory declares, or, from a machine's membership, those the newest declaration
+in the log names; its `ProxyCommand` carries `-C` only when exec ran in the directory.
 
 ### Services
 

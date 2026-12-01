@@ -6,7 +6,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
-use identity::{Credential, Id, Name, Names, RelayUrl, Root, Seed};
+use identity::{Credential, Id, Name, Names, Root, Seed};
 use nix::{FileSystemObject, FlakeRef};
 use protocol::process::{File, RekeyedSecret};
 use protocol::{Topic, Topology};
@@ -196,13 +196,6 @@ impl Declaration {
             return Ok(lock.hosts);
         }
         Ok(hosts)
-    }
-
-    /// Returns the relay the cluster's endpoints use, as `cluster.lock` pins it, or `None` for
-    /// n0's relays and lookup.
-    #[must_use]
-    pub fn relay(&self) -> Option<&RelayUrl> {
-        self.cluster.relay()
     }
 
     /// Returns every host, of both classes, in the order of their names. The NixOS hosts are the

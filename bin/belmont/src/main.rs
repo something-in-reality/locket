@@ -1,10 +1,12 @@
 //! belmont: the command that declares, publishes and reaches a cluster, and each host's process.
 //!
-//! `main` parses the command line and dispatches to one verb, each a module with one `run`. The
-//! verbs share what they reach the cluster with: the [`Settings`] the command line names, through
-//! which every verb finds the infrastructure directory, the cluster and the root seed, and
-//! `cluster::Cluster`: the declaration, and this process's endpoint, which the cluster's key
-//! admits to each host, and through it the cluster's log. `belmont daemon`, on Linux alone,
+//! `main` parses the command line and dispatches to one verb, each a module with one `run`. A verb
+//! declares or reaches, as [`KINDS`] states: a declaring verb reads the infrastructure directory,
+//! and a reaching verb the cluster's name and pinned identity alone, from the infrastructure
+//! directory or this machine's membership. The verbs share what they reach the cluster with: the
+//! [`Settings`] the command line names, through which every verb finds its cluster and the root
+//! seed, and `cluster::Reach`: this process's endpoint, which the cluster's key admits to each
+//! host, and through it the cluster's log. `belmont daemon`, on Linux alone,
 //! is the process systemd runs on a NixOS host, and the crate `daemon` holds it.
 
 mod apply;
@@ -48,9 +50,22 @@ const STYLES: Styles = Styles::styled()
     .valid(AnsiColor::Cyan.on_default().bold())
     .invalid(AnsiColor::Yellow.on_default().bold());
 
+/// The verbs of each kind, which the help states after the list of verbs.
+const KINDS: &str = "\
+plan, apply, update, build and secret declare: they read the infrastructure directory, the nearest
+of the current directory, or -C's, and its parents that holds clusters/ or services/.
+status, exec and read reach: they read the cluster from the infrastructure directory or, outside
+one, from /etc/belmont/cluster.toml, which every machine of a cluster holds.";
+
 /// Run your NixOS machines, your Mac and your service accounts from one declared directory
 #[derive(Debug, Parser)]
-#[command(name = "belmont", version, styles = STYLES, arg_required_else_help = true)]
+#[command(
+    name = "belmont",
+    version,
+    styles = STYLES,
+    arg_required_else_help = true,
+    after_help = KINDS
+)]
 struct Arguments {
     #[command(flatten)]
     settings: Settings,

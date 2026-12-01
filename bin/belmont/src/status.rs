@@ -7,7 +7,7 @@ use anyhow::{Context as _, Result};
 use identity::{Host, Id, Name};
 use protocol::{Declaration, Deploys, Folds, Progress, Statuses};
 
-use crate::cluster::{Cluster, warn_skipped};
+use crate::cluster::{Reach, warn_skipped};
 use crate::columns::Columns;
 use crate::settings::Settings;
 use crate::style::{Heading, Word};
@@ -18,11 +18,11 @@ const HEADER: [&str; 5] = ["HOST", "STATE", "DECLARED", "RUNNING", "SINCE"];
 /// Folds the `declaration`, `deploy` and `status` topics to their ends, and prints the table: a
 /// header, and a row for each host the newest declaration names.
 pub(crate) async fn run(settings: &Settings) -> Result<()> {
-    let cluster = Cluster::open(settings).await?;
+    let cluster = Reach::open(settings).await?;
     cluster
         .close_after(async {
-            let (log, name) = cluster.log();
-            let host = format!("log host `{name}`");
+            let (log, id) = cluster.log();
+            let host = format!("log host {id}");
             let declarations = log.fold(Declaration::newest).await.context(host.clone())?;
             let deploys = log.fold(Deploys::insert).await.context(host.clone())?;
             let statuses = log.fold(Statuses::insert).await.context(host.clone())?;
