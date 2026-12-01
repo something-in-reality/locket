@@ -274,6 +274,112 @@ that resource as it is. A repository is archived, never deleted; deleting a Work
 deletes its mailbox, and the question says so. The services need only the root seed and
 `services/`, so they work with no cluster declared.
 
+## Direction
+
+belmont runs one person's machines from a directory of text files. This section records where
+it is going, and how to tell when each stage is done.
+
+### The idea
+
+A system is a function of what you keep. You keep four things:
+
+- **The seed**: one secret file. Every key belmont uses is computed from it.
+- **The directory**: text files in git that declare the machines, what runs on them, and who
+  has an account.
+- **The lock files**: the versions of nixpkgs and belmont the directory was built against.
+- **Your data**: the files and records only you or the world can supply. Today it lives on
+  disk beside belmont; stage 2 brings it into the cluster.
+
+Keys, systems, builds and running state are derived from those four, so each can be erased and
+rebuilt, on the same hardware or other hardware.
+
+### The loop
+
+Every stage uses the same five steps.
+
+1. **Declare**: edit the directory.
+2. **Plan**: `belmont plan` shows the difference and the questions it will ask.
+3. **Apply**: `belmont apply` publishes the declaration.
+4. **Converge**: each host fetches what was published and switches itself; a system that fails
+   to come up is switched back.
+5. **Observe**: `belmont status` shows what each host runs.
+
+### Principles
+
+- **Configuration lives in the directory**, so a machine's setup is read from a file.
+- **A change is shown before it is made**, and a change that destroys or discloses is asked by
+  name.
+- **Hosts are addressed by key and data by hash**, so both keep working when they move.
+- **Each task has a single command.**
+- **belmont owns the model and borrows the mechanisms**: Nix builds, OpenSSH connects, iroh
+  carries, wasmtime runs.
+- **Each stage is complete without the next.**
+
+### People and clusters
+
+A cluster is the hosts that share one log, declared under `clusters/<name>`. An owner holds a
+seed. A user is an account the owner declares on hosts. A second person is a user in the
+directory, or an owner with their own seed whose key the cluster admits. Both reuse what
+exists.
+
+### Stages
+
+Each stage applies the idea to one more kind of thing, and its checkpoints say when it is done.
+
+**1. Machines (current).** A machine is a function of the seed, the directory and the lock
+files. Provides hosts, modules, users, secrets, `exec`, and accounts at providers.
+
+- [ ] A week of daily use in which every fix is an edit to the directory.
+- [ ] Any machine erased and rebuilt with one command, the seed restored from its backup.
+- [ ] A second host away from the Mac, and the multi-host test passing in CI.
+
+**2. Data.** The cluster holds your data as records on the log and objects in the store, so it
+follows you across machines as configuration does. Provides topics declared in the directory,
+the object store for files, and adapters: the processes that carry the outside world in and
+out.
+
+- [ ] An adapter writes records on one host and another host reads them.
+- [ ] A restore onto empty machines from the four kept things returns the data.
+
+**3. Apps.** A program is a pure function from records to records, run by wasmtime. Provides
+components, wiring that is also permission, and results named by what computed them.
+
+- [ ] A pipeline replays to the same output.
+- [ ] A changed pipeline recomputes while the old output stays readable.
+- [ ] A native GPU step and a display join a pipeline through the same interface.
+
+### Design notes for stages 2 and 3
+
+Settled on 1 December 2026, before any of it is built.
+
+- **Records and objects.** A record is immutable and sits on a topic of the log. An object is
+  immutable bytes named by hash. Source records come from adapters and are kept; derived
+  records come from apps and can be recomputed.
+- **One order.** A cluster has one log, ordered by arrival at the log's host; a topic is a
+  filter over it.
+- **An app is a fold**: `step(state, record) -> (state, records)`. A transform of single
+  records is the fold with empty state. State is derived from the log, and a snapshot is a
+  cache of it.
+- **An app receives and returns.** A component exports its function and imports objects by
+  hash and the functions it is composed with. Apps talk to each other through the log;
+  composition inside an app is direct.
+- **Wiring is permission.** Declaring an app's input topics grants them, and `plan`
+  type-checks the graph.
+- **A new function is a new topic.** A derived topic is named by the component that computes
+  it, and its friendly name is an alias. A changed program recomputes, and the old output
+  stays until dropped.
+- **Provenance.** Each derived record names its component and input position, which locates a
+  runner's progress, deduplicates output and supports checking by replay. Proofs come later,
+  as ordinary apps.
+- **Record versions.** A topic's wire type is an append-only enum of versions, and the current
+  type converts from it with `TryFrom`. A reader that meets a newer version waits for its own
+  upgrade.
+- **Adapters at every edge.** Clocks, requests, screens, provider APIs and native or GPU
+  processes are adapters behind the same record interface, and their output is kept as source
+  records.
+- **Runners hold no state.** A host with the role runs apps, and where an app is up to is read
+  from its own output.
+
 ## Status
 
 Pre-1.0: the declaration and the command line still change. The design, its terms and what is
