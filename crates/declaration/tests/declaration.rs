@@ -1,4 +1,4 @@
-//! The crate against a real tree, through its public surface. `tests/fixture/` is an infra
+//! The crate against a real tree, through its public surface. `tests/fixture/` is an infrastructure
 //! directory whose secrets and `cluster.lock` are what authoring writes under the known-answer
 //! root. `BLESS=1` re-authors them.
 
@@ -55,7 +55,7 @@ fn chain(error: &dyn std::error::Error) -> String {
         .join(": ")
 }
 
-/// Copies every file below `from` into `to` that `keep` accepts, by infra-relative path.
+/// Copies every file below `from` into `to` that `keep` accepts, by infrastructure-relative path.
 fn copy(from: &Path, to: &Path, keep: impl Fn(&Path) -> bool) {
     for entry in files(from) {
         let relative = entry.strip_prefix(from).expect("below the root");
@@ -85,7 +85,8 @@ fn files(root: &Path) -> Vec<PathBuf> {
     files
 }
 
-/// Returns each file below `root` that authoring writes, by infra-relative path, with its bytes.
+/// Returns each file below `root` that authoring writes, by infrastructure-relative path, with its
+/// bytes.
 fn authored_files(root: &Path) -> Vec<(PathBuf, Vec<u8>)> {
     files(root)
         .into_iter()
@@ -96,7 +97,7 @@ fn authored_files(root: &Path) -> Vec<(PathBuf, Vec<u8>)> {
         .collect()
 }
 
-/// Whether an infra-relative path is something authoring writes.
+/// Whether an infrastructure-relative path is something authoring writes.
 fn authored(relative: &Path) -> bool {
     let text = relative.to_string_lossy();
     text.ends_with(".secret") || text == LOCKFILE
@@ -109,7 +110,7 @@ fn fixture_copy() -> tempfile::TempDir {
     dir
 }
 
-/// Opens the cluster of the infra directory `dir` under the known-answer root.
+/// Opens the cluster of the infrastructure directory `dir` under the known-answer root.
 fn open(dir: &Path) -> declaration::Result<Declaration> {
     Declaration::open(dir.join("clusters/dev"), &known_root())
 }
@@ -879,12 +880,12 @@ fn services_refused(case: &str, edit: impl FnOnce(&Path)) -> Error {
     refused
 }
 
-// The accounts are read from `services/` at the infra directory's root, which holds no cluster: a
-// provider whose token is missing is unread once, whatever its count of accounts, naming the
-// token to seal; a Workspace token that is no service account's key is refused by the provider's
-// reader; a declaration without `services/` declares nothing. A file under a provider other than
-// its token, an account without `default.toml`, a file of an account other than TOML, and a
-// directory naming no provider are refused.
+// The accounts are read from `services/` at the infrastructure directory's root, which holds no
+// cluster: a provider whose token is missing is unread once, whatever its count of accounts, naming
+// the token to seal; a Workspace token that is no service account's key is refused by the
+// provider's reader; a declaration without `services/` declares nothing. A file under a provider
+// other than its token, an account without `default.toml`, a file of an account other than TOML,
+// and a directory naming no provider are refused.
 #[tokio::test(flavor = "multi_thread")]
 async fn services_are_read_from_the_declarations_root_without_a_cluster() {
     let dir = tempfile::tempdir().expect("a directory");

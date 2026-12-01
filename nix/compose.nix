@@ -1,25 +1,25 @@
-# lib.compose: a host's system from its configuration, which build renders as TOML, infra's tree,
+# lib.compose: a host's system from its configuration, which build renders as TOML, infrastructure's tree,
 # and the cluster's locked flake inputs, through nixpkgs' `lib.nixosSystem` or nix-darwin's
 # `lib.darwinSystem` by the configuration's class.
 { self }:
-host: infra: inputs:
+host: infrastructure: inputs:
 let
   inherit (inputs.nixpkgs) lib;
   inherit (host) class;
 
-  # One file or directory of infra, alone in the store, so the system changes only with the files
+  # One file or directory of infrastructure, alone in the store, so the system changes only with the files
   # its configuration names; less the `home/` trees below a directory, whose files are managed
   # files with store copies of their own. The name is constant, since a store name refuses the
   # leading period a managed file's name may carry.
   source =
     path:
     builtins.path {
-      path = "${infra}/${path}";
+      path = "${infrastructure}/${path}";
       name = "source";
       filter = below: type: !(type == "directory" && baseNameOf below == host.files-directory);
     };
 
-  # The module at `path` of infra, one of the configuration's `modules`, which `declaration`
+  # The module at `path` of infrastructure, one of the configuration's `modules`, which `declaration`
   # lists: hosts/default, hosts/<class>, hosts/<class>/<name>, the host's modules, and its users. A
   # `.nix` file is `{ inputs?; nixos?; darwin?; }`: the module for NixOS hosts, the module for
   # darwin hosts, and its `inputs`, which belmont writes into the cluster's flake and each module
@@ -31,7 +31,7 @@ let
       others = lib.subtractLists [ "nixos" "darwin" "inputs" ] (lib.attrNames file);
     in
     if others != [ ] then
-      throw "infra's `${path}` states ${lib.concatStringsSep ", " others} beside its modules `nixos` and `darwin` and its `inputs`"
+      throw "infrastructure's `${path}` states ${lib.concatStringsSep ", " others} beside its modules `nixos` and `darwin` and its `inputs`"
     else
       lib.setDefaultModuleLocation path (file.${class} or { });
 
@@ -70,7 +70,7 @@ let
       assertions = [
         {
           assertion = owners == [ ];
-          message = "infra manages files of ${lib.concatStringsSep ", " owners}, which the host does not carry";
+          message = "infrastructure manages files of ${lib.concatStringsSep ", " owners}, which the host does not carry";
         }
       ];
     };

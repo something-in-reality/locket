@@ -2,8 +2,8 @@
 //! named, and each input whose revision moved, printed. No host changes; `plan` and `apply`
 //! read the new `flake.lock`.
 
-use anyhow::{Context as _, Result};
 use anstream::println;
+use anyhow::{Context as _, Result};
 use build::{InputName, Moved, Update};
 
 use crate::columns::Columns;
@@ -31,7 +31,11 @@ pub(crate) async fn run(settings: &Settings, inputs: Vec<InputName>) -> Result<(
         after,
     } in &moved
     {
-        let revisions = format!("{} -> {}", short(before.as_deref()), short(after.as_deref()));
+        let revisions = format!(
+            "{} -> {}",
+            short(before.as_deref()),
+            short(after.as_deref())
+        );
         println!("{}", columns.line([input.as_str(), &revisions]));
     }
     if moved.is_empty() {

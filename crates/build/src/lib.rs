@@ -1,26 +1,26 @@
 //! build: a declaration in the store becomes each host's system, and a system becomes a disk.
 //!
-//! The chain runs [`declaration::Declaration`] → [`Flake`] → [`nix::Derivation`] → [`nix::System`] or
-//! [`Image`], each value made only by the step before it. A host's system is a [`nix::System`] for
-//! either class, NixOS or darwin. [`Flake::new`] derives the cluster's `flake.nix` from the
+//! The chain runs [`declaration::Declaration`] → [`Flake`] → [`nix::Derivation`] → [`nix::System`]
+//! or [`Image`], each value made only by the step before it. A host's system is a [`nix::System`]
+//! for either class, NixOS or darwin. [`Flake::new`] derives the cluster's `flake.nix` from the
 //! inputs `[cluster]` and the modules its hosts import state, has nix lock it into `flake.lock`
-//! beside `cluster.toml`, `belmont` locked again to the belmont that runs, and adds
-//! the infra directory the declaration was read with and the flake to the store, each a
-//! [`nix::Tree`]. [`update`] locks again the inputs an [`Update`] names and returns each input
-//! that [`Moved`].
+//! beside `cluster.toml`, `belmont` locked again to the belmont that runs, and adds the
+//! infrastructure directory the declaration was read with and the flake to the store, each a
+//! [`nix::Tree`]. [`update`] locks again the inputs an [`Update`] names and returns each input that
+//! [`Moved`].
 //!
-//! nix reads the infra tree, the cluster's flake, and the host's configuration, which Rust
+//! nix reads the infrastructure tree, the cluster's flake, and the host's configuration, which Rust
 //! resolves and passes as TOML on standard input. One constant expression applies the flake's
 //! belmont's `lib.compose` to the configuration, the tree and the flake's locked inputs, and a
 //! NixOS host's module writes the configuration's `process` table into the closure for the host's
-//! process. [`Flake::system`] evaluates a host's system, whose toplevel's store path identifies
-//! it before it is built; [`Flake::image`] evaluates a NixOS host's disk image,
-//! [`Flake::base_image`] the image of the system that composes no host, and
-//! [`Flake::boot_image`] the one a new machine for a host boots, which [`boots_own_image`]
-//! decides. [`Flake::new`] records in `cluster.lock` the state version of each host new to it,
-//! which it evaluates from the locked flake, and every configuration carries its host's. [`builder`] is the builder of a NixOS host's system. [`disk`] is where a guest's disk
-//! sits on its hypervisor. Building an image reads where its ESP sits, and [`Image::stamp`]
-//! copies it with a host's credential.
+//! process. [`Flake::system`] evaluates a host's system, whose toplevel's store path identifies it
+//! before it is built; [`Flake::image`] evaluates a NixOS host's disk image, [`Flake::base_image`]
+//! the image of the system that composes no host, and [`Flake::boot_image`] the one a new machine
+//! for a host boots, which [`boots_own_image`] decides. [`Flake::new`] records in `cluster.lock`
+//! the state version of each host new to it, which it evaluates from the locked flake, and every
+//! configuration carries its host's. [`builder`] is the builder of a NixOS host's system. [`disk`]
+//! is where a guest's disk sits on its hypervisor. Building an image reads where its ESP sits, and
+//! [`Image::stamp`] copies it with a host's credential.
 //!
 //! `belmont apply` and `belmont build` evaluate through one [`Flake`], so a system's derivation
 //! is the same whichever of them evaluates it.

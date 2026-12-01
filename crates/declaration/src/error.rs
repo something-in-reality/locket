@@ -14,7 +14,7 @@ pub enum Error {
     /// A file failed to read or write.
     #[error(transparent)]
     Io(#[from] std::io::Error),
-    /// The walk of the infra directory failed, or an ignore file failed to parse.
+    /// The walk of the infrastructure directory failed, or an ignore file failed to parse.
     #[error(transparent)]
     Ignore(#[from] ignore::Error),
     /// A document breaks TOML or its grammar.

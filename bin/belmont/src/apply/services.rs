@@ -35,16 +35,16 @@ pub(super) struct Agreed {
 }
 
 impl Services {
-    /// Reads the accounts `services/` declares in the infra directory `infra`, each provider's
-    /// token opened under `root`, and plans them against what each account holds.
+    /// Reads the accounts `services/` declares in the infrastructure directory `infrastructure`,
+    /// each provider's token opened under `root`, and plans them against what each account holds.
     ///
     /// # Errors
     ///
     /// `services/` failing to read, or an account's files breaking their provider's grammar.
-    pub(super) async fn plan(infra: &Path, root: &Seed<Root>) -> Result<Services> {
+    pub(super) async fn plan(infrastructure: &Path, root: &Seed<Root>) -> Result<Services> {
         #[expect(clippy::disallowed_methods, reason = "apply reads the accounts")]
-        let accounts = declaration::services(infra, root)
-            .with_context(|| format!("reading {}", infra.join(SERVICES).display()))?;
+        let accounts = declaration::services(infrastructure, root)
+            .with_context(|| format!("reading {}", infrastructure.join(SERVICES).display()))?;
         let plan = accounts.plan().await;
         Ok(Services { accounts, plan })
     }
@@ -190,17 +190,19 @@ mod tests {
     // holds; the closing line counts them.
     #[tokio::test]
     async fn the_plan_is_printed_per_account() {
-        let infra = tempfile::tempdir().expect("a directory");
+        let infrastructure = tempfile::tempdir().expect("a directory");
         for account in ["cloudflare/012.dev", "cloudflare/cover.dev"] {
-            let dir = infra.path().join("services").join(account);
+            let dir = infrastructure.path().join("services").join(account);
             fs_err::create_dir_all(&dir).expect("the account");
             fs_err::write(dir.join("default.toml"), "").expect("its settings");
         }
-        let seed = infra.path().join("seed");
+        let seed = infrastructure.path().join("seed");
         let hex: String = (0u8..32).map(|byte| format!("{byte:02x}")).collect();
         fs_err::write(&seed, hex).expect("the known-answer seed");
         let root = Seed::<Root>::read(&seed).expect("the seed");
-        let unread = Services::plan(infra.path(), &root).await.expect("the plan");
+        let unread = Services::plan(infrastructure.path(), &root)
+            .await
+            .expect("the plan");
         assert_eq!(
             plain(&unread.to_string()),
             "services\n\

@@ -56,21 +56,21 @@ pub(crate) async fn run(settings: &Settings, host: &Name) -> Result<()> {
     Ok(())
 }
 
-/// Connects to the local nix daemon, locks the cluster's flake of `declaration` in the infra
-/// directory `infra` with `belmont` its belmont, and adds it and the infra directory to the
-/// daemon's store.
+/// Connects to the local nix daemon, locks the cluster's flake of `declaration` in the
+/// infrastructure directory `infrastructure` with `belmont` its belmont, and adds it and the
+/// infrastructure directory to the daemon's store.
 async fn flake<'a>(
-    infra: &Path,
+    infrastructure: &Path,
     declaration: &'a declaration::Declaration,
     belmont: &FlakeRef,
 ) -> Result<(Daemon, build::Flake<'a>)> {
     let mut daemon = Daemon::connect()
         .await
         .context("connecting to the local nix daemon")?;
-    let flake = build::Flake::new(&mut daemon, declaration, infra, belmont)
+    let flake = build::Flake::new(&mut daemon, declaration, infrastructure, belmont)
         .await
     .context(
-        "locking the cluster's flake and adding it and the infra directory to the nix store",
+        "locking the cluster's flake and adding it and the infrastructure directory to the store",
     )?;
     Ok((daemon, flake))
 }

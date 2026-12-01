@@ -1,6 +1,6 @@
 //! The crate's error: the modules stating inputs the cluster's flake cannot hold, nix failing to
-//! evaluate, lock or answer, `cluster.lock` failing to record, a `flake.lock` other than nix writes, a built image departing from the layout image.nix writes, and a disk
-//! failing to write.
+//! evaluate, lock or answer, `cluster.lock` failing to record, a `flake.lock` other than nix
+//! writes, a built image departing from the layout image.nix writes, and a disk failing to write.
 
 use std::path::PathBuf;
 
@@ -23,7 +23,7 @@ pub enum Error {
     #[error("{0}")]
     Inputs(String),
     /// A module states an input the cluster's flake cannot hold.
-    #[error("infra's `{module}`")]
+    #[error("infrastructure's `{module}`")]
     Module {
         /// The module.
         module: String,

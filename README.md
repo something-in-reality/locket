@@ -31,7 +31,7 @@ The cluster of [The declaration](#the-declaration), cut to two hosts: `laptop`, 
 `dev`, a NixOS guest of `laptop` that holds the log and the object store and builds Linux.
 belmont needs nix with flakes and its daemon, run by a user nix trusts (`trusted-users`; macOS
 administrators are, as `@admin`). On the Mac, as an administrator, in a directory holding the
-declaration and the directories its hosts import (`tests/cluster/infra` is a complete one of
+declaration and the directories its hosts import (`tests/cluster/infrastructure` is a complete one of
 NixOS hosts):
 
 ```sh
@@ -119,7 +119,7 @@ Options:
   -V, --version          Print version
 ```
 
-belmont works on the infra directory: the nearest of the current directory, or `-C`'s, and
+belmont works on the infrastructure directory: the nearest of the current directory, or `-C`'s, and
 its parents that holds `clusters/` or `services/`, as git finds its root. One declared cluster
 needs no `--cluster`; with several, belmont lists them at a terminal and reads a choice, and
 without one it refuses and names them. The root seed is `--seed` (`BELMONT_SEED`, else
@@ -240,7 +240,7 @@ another relay afterwards is refused.
 ## Services
 
 `belmont apply` also holds your accounts at outside services to what `services/` declares, at
-the root of the infra directory, apart from every cluster: Cloudflare zones, GitHub owners,
+the root of the infrastructure directory, apart from every cluster: Cloudflare zones, GitHub owners,
 Resend domains and Google Workspace domains.
 
 ```

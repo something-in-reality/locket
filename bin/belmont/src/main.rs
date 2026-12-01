@@ -266,7 +266,8 @@ mod tests {
 
     #[test]
     fn settings_precede_or_follow_the_verb() {
-        let arguments = parse(&["--seed", "/seed", "plan", "-C", "/infrastructure"]).expect("a line");
+        let arguments =
+            parse(&["--seed", "/seed", "plan", "-C", "/infrastructure"]).expect("a line");
         assert_eq!(
             arguments.settings.seed.as_deref(),
             Some(std::path::Path::new("/seed"))
@@ -275,12 +276,13 @@ mod tests {
             arguments.settings.directory.as_deref(),
             Some(std::path::Path::new("/infrastructure"))
         );
-        let arguments = parse(&["status", "--directory", "here", "--cluster", "dev"]).expect("a line");
+        let arguments =
+            parse(&["status", "--directory", "here", "--cluster", "dev"]).expect("a line");
         assert_eq!(
             arguments.settings.cluster.as_ref().map(Name::as_str),
             Some("dev")
         );
-        assert!(parse(&["--infra", "/infrastructure", "plan"]).is_err());
+        assert!(parse(&["--infrastructure", "/infrastructure", "plan"]).is_err());
     }
 
     #[test]

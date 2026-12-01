@@ -34,7 +34,9 @@ pub(crate) async fn run(settings: &Settings) -> Result<()> {
                 let hosts = newest.payload.topology().hosts().iter();
                 hosts.map(move |(name, &host)| row(name, host, folds))
             });
-            anstream::stdout().lock().write_all(table(rows).as_bytes())?;
+            anstream::stdout()
+                .lock()
+                .write_all(table(rows).as_bytes())?;
             Ok(())
         })
         .await

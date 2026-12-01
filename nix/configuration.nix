@@ -41,7 +41,7 @@ in
         };
         modules = mkOption {
           type = types.listOf types.str;
-          description = "The infra-relative paths of the modules the host's imports hold, in import order.";
+          description = "The infrastructure-relative paths of the modules the host's imports hold, in import order.";
         };
         users = mkOption {
           type = types.listOf types.str;
@@ -61,7 +61,7 @@ in
                 };
                 source = mkOption {
                   type = types.str;
-                  description = "The infra-relative path of the file's source.";
+                  description = "The infrastructure-relative path of the file's source.";
                 };
               };
             }

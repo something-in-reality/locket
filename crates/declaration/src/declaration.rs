@@ -21,7 +21,7 @@ use crate::secret::Secret;
 use crate::tree::Imports;
 
 /// A cluster's declaration with its pinned identity: `cluster.toml` and `cluster.lock`, read
-/// together and resolved onto every host, with the infra directory it sits in.
+/// together and resolved onto every host, with the infrastructure directory it sits in.
 ///
 /// A `Declaration` exists only if the declaration parses, its tree walks, every host composes, and
 /// `cluster.lock` holds to it: an id for the cluster and the log's host. Each [`Host`], of either
@@ -36,7 +36,7 @@ use crate::tree::Imports;
 /// use declaration::Declaration;
 ///
 /// let root = Seed::<Root>::read("root.seed")?;
-/// let declaration = Declaration::open("infra/clusters/dev", &root)?;
+/// let declaration = Declaration::open("infrastructure/clusters/dev", &root)?;
 /// for host in declaration.hosts() {
 ///     println!("{} ({}): {} files", host.name(), host.platform(), host.files().len());
 /// }
@@ -58,15 +58,15 @@ pub struct Declaration {
 }
 
 impl Declaration {
-    /// Reads the declaration of the cluster at `dir`, which is `<infra>/clusters/<name>`, with the
-    /// infra directory it sits in, resolves it under `root`, writes `cluster.lock` when it changed,
-    /// and returns the cluster with every host resolved.
+    /// Reads the declaration of the cluster at `dir`, which is `<infrastructure>/clusters/<name>`,
+    /// with the infrastructure directory it sits in, resolves it under `root`, writes
+    /// `cluster.lock` when it changed, and returns the cluster with every host resolved.
     ///
-    /// Every id derives from `root`. The log's host and the relay are the ones the first lock
-    /// pins. `cluster.lock` keeps the state version of each host the declaration declares and
-    /// drops the others', so a host removed and declared again is new to it. Each secret a host reads is opened under `root` and sealed under the host's seed as
-    /// the host resolves; sealing is deterministic, so an unchanged secret seals to unchanged
-    /// bytes.
+    /// Every id derives from `root`. The log's host and the relay are the ones the first lock pins.
+    /// `cluster.lock` keeps the state version of each host the declaration declares and drops the
+    /// others', so a host removed and declared again is new to it. Each secret a host reads is
+    /// opened under `root` and sealed under the host's seed as the host resolves; sealing is
+    /// deterministic, so an unchanged secret seals to unchanged bytes.
     ///
     /// # Errors
     ///
@@ -242,8 +242,8 @@ impl Declaration {
         &self.topology
     }
 
-    /// Returns the infra directory the cluster sits in, less what its ignore files exclude, as it
-    /// was read with the declaration.
+    /// Returns the infrastructure directory the cluster sits in, less what its ignore files
+    /// exclude, as it was read with the declaration.
     #[must_use]
     pub fn directory(&self) -> &FileSystemObject {
         &self.directory

@@ -85,7 +85,7 @@
       # The base system of this platform, as the checks compose it.
       base = self.lib.compose (
         lib.importTOML ../tests/cluster/configuration/base.toml // { platform = system; }
-      ) ../tests/cluster/infra { inherit (inputs) nixpkgs; };
+      ) ../tests/cluster/infrastructure { inherit (inputs) nixpkgs; };
     in
     {
       packages = {
@@ -189,7 +189,7 @@
             installPhaseCommand = "mkdir -p $out";
           }
         );
-        # The base system of this platform, composed over the test cluster's infra from the
+        # The base system of this platform, composed over the test cluster's infrastructure from the
         # configuration build renders of it, with this flake's nixpkgs as the cluster's.
         base = base.config.system.build.toplevel;
         # The configuration is read-only: a module that sets any of it, a role, a user, a file,

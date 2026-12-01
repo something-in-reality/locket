@@ -70,7 +70,7 @@ thiserror = "2"
 fs-err = "3"
 hex = "0.4"
 getrandom = "0.4"
-# `.gitignore` semantics over a directory walk: the infra directory as `belmont` reads it.
+# `.gitignore` semantics over a directory walk: the infrastructure directory as `belmont` reads it.
 ignore = "0.4"
 base64 = "0.23"
 # The ESP's FAT filesystem, read and written in place. `chrono` off: every entry carries the DOS

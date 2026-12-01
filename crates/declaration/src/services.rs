@@ -1,5 +1,5 @@
-//! [`services`]: the owner's accounts, read from `services/` at the infra directory's root, with
-//! each provider's token opened under the root seed. No cluster is read.
+//! [`services`]: the owner's accounts, read from `services/` at the infrastructure directory's
+//! root, with each provider's token opened under the root seed. No cluster is read.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -13,20 +13,23 @@ use crate::error::{Error, Result};
 use crate::secret::{DEFAULT, Secret, TOKEN};
 use crate::tree;
 
-/// Reads the accounts `services/` declares in the infra directory `infra`, less what its ignore
-/// files exclude, and opens each provider's client with its token, `services/<provider>/
-/// token.secret`, opened under `root`. Each provider's directory holds its token and its accounts,
-/// each a directory of `default.toml` and one `<name>.toml` per resource. A declaration without
-/// `services/` declares no account. A provider whose token is missing, fails to open or fails to
-/// read as text is held with why.
+/// Reads the accounts `services/` declares in the infrastructure directory `infrastructure`, less
+/// what its ignore files exclude, and opens each provider's client with its token,
+/// `services/<provider>/ token.secret`, opened under `root`. Each provider's directory holds its
+/// token and its accounts, each a directory of `default.toml` and one `<name>.toml` per resource. A
+/// declaration without `services/` declares no account. A provider whose token is missing, fails to
+/// open or fails to read as text is held with why.
 ///
 /// # Errors
 ///
 /// [`Error::Io`] and [`Error::Ignore`] when the declaration fails to read, [`Error::Declared`]
 /// when `services/` holds what its layout does not name, and [`Error::Provision`] when an
 /// account's files break their provider's grammar.
-pub fn services(infra: impl AsRef<Path>, root: &Seed<Root>) -> Result<provision::Accounts> {
-    let directory = tree::directory(infra)?;
+pub fn services(
+    infrastructure: impl AsRef<Path>,
+    root: &Seed<Root>,
+) -> Result<provision::Accounts> {
+    let directory = tree::directory(infrastructure)?;
     let dir = Path::new(SERVICES);
     let refused = |path: &Path| {
         Error::declared(format!(

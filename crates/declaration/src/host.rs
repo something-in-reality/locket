@@ -275,7 +275,7 @@ impl Host {
         Class::from(self.platform)
     }
 
-    /// Returns the `.nix` files its imports hold, infra-relative, in import order.
+    /// Returns the `.nix` files its imports hold, infrastructure-relative, in import order.
     #[must_use]
     pub fn modules(&self) -> &[String] {
         &self.modules

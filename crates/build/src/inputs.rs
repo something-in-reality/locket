@@ -25,10 +25,10 @@ pub const FLAKE_LOCK: &str = "flake.lock";
 /// The line `flake.nix` opens with.
 const HEADER: &str = "# Written by `belmont` from cluster.toml and the inputs its modules state.\n";
 
-/// The expression whose attribute `inputs` reads each module's inputs: `inputs` of each
-/// module of `modules`, a TOML list below the infra directory `infra`, by the module's path. A
-/// module that states none states `{ }`.
-const INPUTS: &str = r#"{ infra, modules }: {
+/// The expression whose attribute `inputs` reads each module's inputs: `inputs` of each module of
+/// `modules`, a TOML list below the infrastructure directory `infrastructure`, by the module's
+/// path. A module that states none states `{ }`.
+const INPUTS: &str = r#"{ infrastructure, modules }: {
   inputs = builtins.listToAttrs (map (module: {
     name = module;
     value = builtins.mapAttrs (
@@ -36,8 +36,8 @@ const INPUTS: &str = r#"{ infra, modules }: {
       if builtins.isString reference then
         reference
       else
-        throw "infra's `${module}` states the input `${name}` as other than a flake reference"
-    ) ((import (/. + "${infra}/${module}")).inputs or { });
+        throw "infrastructure's `${module}` states the input `${name}` as other than a flake reference"
+    ) ((import (/. + "${infrastructure}/${module}")).inputs or { });
   }) (builtins.fromTOML modules).modules);
 }"#;
 
@@ -273,13 +273,13 @@ struct Modules<'a> {
     modules: BTreeSet<&'a str>,
 }
 
-/// Derives the flake of the cluster `declaration` declares with `belmont` as its belmont, writes
-/// it beside `cluster.toml` in the infra directory `infra` when it changed, and has nix lock it
-/// into `flake.lock`, locking again `belmont` and the inputs `update` names; returns the
-/// directory of both files, which the store holds as the cluster's flake.
+/// Derives the flake of the cluster `declaration` declares with `belmont` as its belmont, writes it
+/// beside `cluster.toml` in the infrastructure directory `infrastructure` when it changed, and has
+/// nix lock it into `flake.lock`, locking again `belmont` and the inputs `update` names; returns
+/// the directory of both files, which the store holds as the cluster's flake.
 ///
 /// The inputs are `[cluster]`'s and those the modules the hosts import state, which one
-/// evaluation of nix over the infra directory on disk reads. An input no module states any
+/// evaluation of nix over the infrastructure directory on disk reads. An input no module states any
 /// longer leaves `flake.nix`, and nix drops it from `flake.lock`. `belmont` is locked again on
 /// every call, so `flake.lock` holds the belmont that runs. An input follows a cluster
 /// input only where `flake.lock` shows it declares one; when the lock nix writes shows other
@@ -289,17 +289,19 @@ struct Modules<'a> {
 /// # Errors
 ///
 /// [`Error::Module`] when an input's name breaks its grammar, [`Error::Inputs`] when one name is
-/// stated with two references, [`Error::Nix`] when a module fails to evaluate or nix fails to lock the flake,
-/// as it does for a name `update` holds that is no input, [`Error::Lock`] when `flake.lock`
-/// fails to parse, and [`Error::Io`] when a file fails to read or write.
+/// stated with two references, [`Error::Nix`] when a module fails to evaluate or nix fails to lock
+/// the flake, as it does for a name `update` holds that is no input, [`Error::Lock`] when
+/// `flake.lock` fails to parse, and [`Error::Io`] when a file fails to read or write.
 async fn lock(
     declaration: &Declaration,
-    infra: &Path,
+    infrastructure: &Path,
     belmont: &FlakeRef,
     update: &Update,
 ) -> Result<FileSystemObject> {
-    let infra = fs_err::canonicalize(infra)?;
-    let dir = infra.join(CLUSTERS).join(declaration.name().as_str());
+    let infrastructure = fs_err::canonicalize(infrastructure)?;
+    let dir = infrastructure
+        .join(CLUSTERS)
+        .join(declaration.name().as_str());
     let modules: BTreeSet<&str> = declaration
         .hosts()
         .flat_map(declaration::Host::modules)
@@ -307,7 +309,7 @@ async fn lock(
         .collect();
     let modules = toml::to_string(&Modules { modules }).map_err(Error::Modules)?;
     let stated: BTreeMap<String, BTreeMap<String, String>> = Expression::new(INPUTS)
-        .argstr("infra", infra.display())
+        .argstr("infrastructure", infrastructure.display())
         .arg_from_stdin("modules", modules)
         .value("inputs")
         .await?;
@@ -367,9 +369,7 @@ async fn lock(
         Update::Every => reference.update(std::iter::empty::<&str>()).await?,
         Update::Named(names) => {
             let names = names.iter().map(InputName::as_str);
-            reference
-                .update(names.chain([InputName::BELMONT]))
-                .await?;
+            reference.update(names.chain([InputName::BELMONT])).await?;
         }
     }
     let locked = flake(read_lock(&lock_path)?.as_ref());
@@ -399,16 +399,16 @@ async fn lock(
 /// Each error of [`lock`].
 pub async fn update(
     declaration: &Declaration,
-    infra: &Path,
+    infrastructure: &Path,
     belmont: &FlakeRef,
     update: &Update,
 ) -> Result<Vec<Moved>> {
-    let lock_path = infra
+    let lock_path = infrastructure
         .join(CLUSTERS)
         .join(declaration.name().as_str())
         .join(FLAKE_LOCK);
     let before = read_lock(&lock_path)?;
-    lock(declaration, infra, belmont, update).await?;
+    lock(declaration, infrastructure, belmont, update).await?;
     let after = read_lock(&lock_path)?;
     let revisions = |lock: &Option<LockFile>| {
         lock.as_ref().map_or_else(BTreeMap::new, |lock| {
@@ -438,10 +438,10 @@ pub async fn update(
 /// Each error of [`lock`].
 pub(crate) async fn locked(
     declaration: &Declaration,
-    infra: &Path,
+    infrastructure: &Path,
     belmont: &FlakeRef,
 ) -> Result<FileSystemObject> {
-    lock(declaration, infra, belmont, &Update::default()).await
+    lock(declaration, infrastructure, belmont, &Update::default()).await
 }
 
 #[cfg(test)]
@@ -459,15 +459,20 @@ mod tests {
     #[ignore = "needs nix to read the modules and lock the flake"]
     async fn flake_holds_the_inputs_the_modules_state() {
         let belmont = FlakeRef::from(String::from("github:012-dev/belmont"));
-        let infra = tempfile::tempdir().expect("a directory");
-        copy(&fixture(), infra.path());
-        let cluster = infra.path().join("clusters/dev");
+        let infrastructure = tempfile::tempdir().expect("a directory");
+        copy(&fixture(), infrastructure.path());
+        let cluster = infrastructure.path().join("clusters/dev");
         let open = || Declaration::open(&cluster, &known_root()).expect("the fixture");
         let declaration = open();
         assert_eq!(declaration.belmont(), &belmont);
-        let locked = lock(&declaration, infra.path(), &belmont, &Update::default())
-            .await
-            .expect("the flake");
+        let locked = lock(
+            &declaration,
+            infrastructure.path(),
+            &belmont,
+            &Update::default(),
+        )
+        .await
+        .expect("the flake");
         let flake = fs::read_to_string(cluster.join(FLAKE)).expect("flake.nix");
         assert!(
             flake.contains("url = \"github:something-in-reality/alt\";"),
@@ -491,24 +496,30 @@ mod tests {
             1,
         );
         fs::write(&manifest, text).expect("cluster.toml");
-        lock(&open(), infra.path(), &belmont, &Update::default())
+        lock(&open(), infrastructure.path(), &belmont, &Update::default())
             .await
             .expect("the flake");
         let flake = fs::read_to_string(cluster.join(FLAKE)).expect("flake.nix");
         assert!(!flake.contains("alt"), "{flake}");
 
-        let infra = tempfile::tempdir().expect("a directory");
-        copy(&fixture(), infra.path());
+        let infrastructure = tempfile::tempdir().expect("a directory");
+        copy(&fixture(), infrastructure.path());
         fs::write(
-            infra.path().join("modules/shell/alt.nix"),
+            infrastructure.path().join("modules/shell/alt.nix"),
             "{ inputs.alt = \"github:example/alt\"; }\n",
         )
         .expect("a .nix file");
-        let declaration = Declaration::open(infra.path().join("clusters/dev"), &known_root())
-            .expect("the fixture");
-        let refusal = lock(&declaration, infra.path(), &belmont, &Update::default())
-            .await
-            .expect_err("one input of two references");
+        let declaration =
+            Declaration::open(infrastructure.path().join("clusters/dev"), &known_root())
+                .expect("the fixture");
+        let refusal = lock(
+            &declaration,
+            infrastructure.path(),
+            &belmont,
+            &Update::default(),
+        )
+        .await
+        .expect_err("one input of two references");
         assert_eq!(
             refusal.to_string(),
             "expected one reference for the input `alt`, found `github:something-in-reality/alt` \
@@ -589,8 +600,8 @@ mod tests {
     #[test]
     fn path_reference_encodes_what_a_url_reserves() {
         assert_eq!(
-            path_reference(Path::new("/Users/someone/my infra/clusters/dev")).to_string(),
-            "path:/Users/someone/my%20infra/clusters/dev"
+            path_reference(Path::new("/Users/someone/my infrastructure/clusters/dev")).to_string(),
+            "path:/Users/someone/my%20infrastructure/clusters/dev"
         );
     }
 
@@ -600,7 +611,10 @@ mod tests {
         let names = |names: &[&str]| -> Vec<InputName> {
             names.iter().map(|name| name.parse().expect(name)).collect()
         };
-        assert_eq!(Update::try_from(Vec::new()).expect("every input"), Update::Every);
+        assert_eq!(
+            Update::try_from(Vec::new()).expect("every input"),
+            Update::Every
+        );
         assert_eq!(
             Update::try_from(names(&["nixpkgs", "alt"])).expect("two inputs"),
             Update::Named(names(&["alt", "nixpkgs"]).into_iter().collect())

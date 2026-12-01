@@ -3,22 +3,22 @@
 //! A cluster is `clusters/<name>/cluster.toml`, the declaration its owner writes, and
 //! `clusters/<name>/cluster.lock`, its pinned identity and what each host was first installed
 //! with: the id of the cluster, the id of the log's host, its relay, and each host's
-//! [`StateVersion`]. Reading spawns no process: it parses `cluster.toml`, walks the infra
+//! [`StateVersion`]. Reading spawns no process: it parses `cluster.toml`, walks the infrastructure
 //! directory, and seals under the root seed.
 //!
 //! [`Lock::read`] reads `cluster.lock` alone, for a verb that reaches a host by its name.
-//! [`Secret::write`] seals a plaintext under the root at its source. [`Declaration::open`]
-//! derives every id, writes `cluster.lock` when it changed, and returns the [`Declaration`]: every
-//! [`Host`] of either [`Class`] resolved, with the modules its imports name, the
+//! [`Secret::write`] seals a plaintext under the root at its source. [`Declaration::open`] derives
+//! every id, writes `cluster.lock` when it changed, and returns the [`Declaration`]: every [`Host`]
+//! of either [`Class`] resolved, with the modules its imports name, the
 //! [`protocol::process::File`]s they manage, each secret rekeyed under the host's seed, its users,
-//! and the hypervisor it runs on as a [`Guest`]; and the infra directory as the store holds it,
-//! which [`directory`] reads. The declaration's topology holds every NixOS host, the hosts of the
-//! cluster, and its roles; a darwin host is a Mac belmont composes and activates, and is in no
-//! topology. [`Declaration::record`] records the state version of each host new to
+//! and the hypervisor it runs on as a [`Guest`]; and the infrastructure directory as the store
+//! holds it, which [`directory`] reads. The declaration's topology holds every NixOS host, the
+//! hosts of the cluster, and its roles; a darwin host is a Mac belmont composes and activates, and
+//! is in no topology. [`Declaration::record`] records the state version of each host new to
 //! `cluster.lock`, which the caller evaluates from the cluster's pinned inputs.
 //!
-//! [`services`] reads `services/` at the infra directory's root, which no cluster holds, and opens
-//! each provider's sealed token under the root seed.
+//! [`services`] reads `services/` at the infrastructure directory's root, which no cluster holds,
+//! and opens each provider's sealed token under the root seed.
 //!
 //! # Examples
 //!
@@ -27,7 +27,7 @@
 //! use declaration::Declaration;
 //!
 //! let root = Seed::<Root>::read("root.seed")?;
-//! let declaration = Declaration::open("infra/clusters/dev", &root)?;
+//! let declaration = Declaration::open("infrastructure/clusters/dev", &root)?;
 //! # Ok::<(), declaration::Error>(())
 //! ```
 

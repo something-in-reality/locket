@@ -47,7 +47,7 @@ pub(crate) struct Configuration {
     state_version: StateVersion,
     /// The name of the directories that hold managed files rather than module source, `home/`.
     files_directory: &'static str,
-    /// The infra modules the host's imports hold.
+    /// The infrastructure modules the host's imports hold.
     modules: Vec<String>,
     /// The users the host carries.
     users: Vec<UserName>,
@@ -215,7 +215,8 @@ mod tests {
             .collect()
     }
 
-    /// The cluster test's directory: its infra directory, and the renderings of its cluster.
+    /// The cluster test's directory: its infrastructure directory, and the renderings of its
+    /// cluster.
     fn cluster_test() -> PathBuf {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/cluster")
     }
@@ -261,8 +262,8 @@ mod tests {
             .expect("cluster.lock records the host's state version")
     }
 
-    // Each host of declaration's fixture cluster, of both classes, renders its committed configuration
-    // with the state version cluster.lock records, and so does the base system.
+    // Each host of declaration's fixture cluster, of both classes, renders its committed
+    // configuration with the state version cluster.lock records, and so does the base system.
     #[test]
     fn configuration_is_the_known_answer() {
         let declaration = fixture_declaration();
@@ -288,17 +289,17 @@ mod tests {
     // root; `BLESS=1` seals them again.
     #[test]
     fn cluster_tests_configuration_is_the_known_answer() {
-        let infra = cluster_test().join("infra");
+        let infrastructure = cluster_test().join("infrastructure");
         if std::env::var_os("BLESS").is_some() {
             for (secret, plaintext) in SECRETS {
                 let secret: Secret = secret.parse().expect("a secret's path");
                 secret
-                    .write(&known_root(), &infra, plaintext)
+                    .write(&known_root(), &infrastructure, plaintext)
                     .expect("the sealed secret");
             }
         }
         let dir = tempfile::tempdir().expect("a directory");
-        copy(&infra, dir.path());
+        copy(&infrastructure, dir.path());
         let declaration = Declaration::open(dir.path().join("clusters/test"), &known_root())
             .expect("the cluster test's declaration");
         let renderings = cluster_test().join("configuration");

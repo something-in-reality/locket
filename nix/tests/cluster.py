@@ -1,5 +1,5 @@
-# The cluster test's script, after the prelude cluster.nix writes: INFRA, the test's infra
-# directory; COMMITTED, the infra directory as the repository holds it; SEED, the root seed's
+# The cluster test's script, after the prelude cluster.nix writes: INFRASTRUCTURE, the test's infrastructure
+# directory; COMMITTED, the infrastructure directory as the repository holds it; SEED, the root seed's
 # file; QEMU_IMG, qemu-img.
 #
 # `belmont` runs on `deployer` as the ordinary user who holds the seed, started through the
@@ -34,7 +34,7 @@ USER = "tester"
 # The plaintext of the secret sealed for the user.
 TOKEN = "a token for tester"
 
-# The secret `b`'s unit `reader` reads, in the infra directory.
+# The secret `b`'s unit `reader` reads, in the infrastructure directory.
 SECRET = "modules/reader/home/greeting.secret"
 
 # The least a direct path carries when `b` installs its first closure from `a`: more than the
@@ -57,7 +57,7 @@ tried: list[str] = []
 
 
 # `belmont` run in the deployer's infrastructure directory.
-BELMONT = "belmont -C /home/tester/infra"
+BELMONT = "belmont -C /home/tester/infrastructure"
 
 
 def operator(user: str) -> str:
@@ -198,7 +198,7 @@ def evaluated_nothing(name: str) -> None:
 def declare(host: str, key: str, value: list[str]) -> None:
     """Sets `key` in `host`'s line of cluster.toml to the list `value`."""
     stated = f"{key} = [" + ", ".join(f'"{item}"' for item in value) + "]"
-    path = "/home/tester/infra/clusters/test/cluster.toml"
+    path = "/home/tester/infrastructure/clusters/test/cluster.toml"
     deployer.succeed(
         f"sed -i -E '/^{host} = /s|{key} = \\[[^]]*\\]|{stated}|' {path}",
         f"grep -q -F '{stated}' {path}",
@@ -364,14 +364,14 @@ def boot(machine: QemuMachine, disk: pathlib.Path) -> None:
 
 def build() -> None:
     """Checkpoint 1: the root seed, the secrets and the images, made by the command in a copy of
-    the infra directory that was never applied. `seed new` writes a root seed and refuses to
+    the infrastructure directory that was never applied. `seed new` writes a root seed and refuses to
     overwrite it. `secret` seals the user's secret and the secret `b`'s unit `reader` reads, to
     the bytes the repository holds. Each guest's `build` stamps its image, with no network; the
     first writes cluster.lock."""
     deployer.succeed(
-        f"cp -r {INFRA} /home/tester/infra",
-        "chmod -R u+w /home/tester/infra",
-        "chown -R tester /home/tester/infra",
+        f"cp -r {INFRASTRUCTURE} /home/tester/infrastructure",
+        "chmod -R u+w /home/tester/infrastructure",
+        "chown -R tester /home/tester/infrastructure",
     )
     status, _, err = run("--seed /home/tester/new.seed seed new")
     assert status == 0 and deployer.succeed("wc -c < /home/tester/new.seed").strip() != "0", err
@@ -379,17 +379,17 @@ def build() -> None:
     assert status != 0, "expected `seed new` to refuse to overwrite a root seed"
     deployer.succeed(f"install -o tester -m 600 {SEED} /home/tester/seed")
     for path, plaintext in [(SECRET, "first\n"), ("users/tester/home/.token.secret", TOKEN)]:
-        deployer.succeed(f"rm /home/tester/infra/{path}")
+        deployer.succeed(f"rm /home/tester/infrastructure/{path}")
         status, out, err = run(f"secret {path}", stdin=plaintext)
         assert status == 0, f"{out}{err}"
-        deployer.succeed(f"cmp /home/tester/infra/{path} {COMMITTED}/{path}")
+        deployer.succeed(f"cmp /home/tester/infrastructure/{path} {COMMITTED}/{path}")
     for guest, kind in [("a", "own image"), ("b", "the base")]:
         status, out, err = run(f"build {guest}", CONVERGE)
         assert status == 0 and kind in out, (
             f"expected `build {guest}` to write the {kind} image, found {status}: {out}{err}"
         )
         deployer.succeed(
-            "test -e /home/tester/infra/clusters/test/cluster.lock",
+            "test -e /home/tester/infrastructure/clusters/test/cluster.lock",
             f"mv /home/tester/{guest}.raw /tmp/shared/{guest}.raw",
         )
 
@@ -550,9 +550,9 @@ def change() -> None:
     without evaluating. `a` keeps its system."""
     before = hosts()
     deployer.succeed(
-        "mkdir /home/tester/infra/modules/hello",
+        "mkdir /home/tester/infrastructure/modules/hello",
         "echo '{ nixos = { pkgs, ... }: { environment.systemPackages = [ pkgs.hello ]; }; }'"
-        " > /home/tester/infra/modules/hello/default.nix",
+        " > /home/tester/infrastructure/modules/hello/default.nix",
     )
     declare("b", "modules", MODULES + ["hello"])
     declared = belmont("read declaration")

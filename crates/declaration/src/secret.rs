@@ -37,7 +37,7 @@ pub(crate) fn sealed_stem(name: &str) -> Option<&str> {
     name.strip_suffix(SUFFIX).filter(|stem| !stem.is_empty())
 }
 
-/// A secret: the infra-relative path of a sealed file in a `home/` tree below
+/// A secret: the infrastructure-relative path of a sealed file in a `home/` tree below
 /// `hosts/<default|darwin|nixos>`, `modules/<module>` or `users/<user>`, or of a provider's
 /// token, `services/<provider>/token.secret`.
 ///
@@ -65,7 +65,7 @@ pub struct Secret(String);
 
 impl Secret {
     /// Seals `plaintext` under `root`, with the secret's path as associated data, into the
-    /// secret's file below `workdir`, the infra directory.
+    /// secret's file below `workdir`, the infrastructure directory.
     ///
     /// # Errors
     ///
@@ -90,15 +90,16 @@ impl Secret {
         Secret(format!("{SERVICES}/{provider}/{TOKEN}"))
     }
 
-    /// Opens the secret's file within `infra`, the infra directory, under `root`, with its path
-    /// as associated data.
+    /// Opens the secret's file within `infrastructure`, the infrastructure directory, under `root`,
+    /// with its path as associated data.
     pub(crate) fn open(
         &self,
         root: &Seed<Root>,
-        infra: &FileSystemObject,
+        infrastructure: &FileSystemObject,
     ) -> Result<Zeroizing<Vec<u8>>> {
         let path = Path::new(&self.0);
-        let Some(FileSystemObject::Regular { contents, .. }) = tree::within(infra, path) else {
+        let Some(FileSystemObject::Regular { contents, .. }) = tree::within(infrastructure, path)
+        else {
             return Err(Error::declared(format!(
                 "expected the secret {path}, found none; seal it with `belmont secret {path}`",
                 path = self.0

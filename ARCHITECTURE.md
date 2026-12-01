@@ -32,7 +32,7 @@ the log, and a decision is a function of the log's folds.
 
 ### A declaration
 
-The infra directory holds one or more clusters, each `clusters/<name>/cluster.toml`:
+The infrastructure directory holds one or more clusters, each `clusters/<name>/cluster.toml`:
 
 ```toml
 [cluster]
@@ -199,7 +199,7 @@ holding the root seed knows each host's key by its name. A darwin host serves no
 
 ### Services
 
-The owner's accounts at outside services are declared in `services/`, at the infra directory's
+The owner's accounts at outside services are declared in `services/`, at the infrastructure directory's
 root, apart from every cluster. A provider is the company whose API holds an account, named as
 OpenTofu names it: `cloudflare`, `github`, `resend`, and `google-workspace` (OpenTofu's
 `googleworkspace`); an account is the owner's zone, organisation or domain there.
@@ -242,11 +242,11 @@ crates/declaration/  the declaration: cluster.toml, the tree walk, cluster.lock,
 crates/build/        the cluster's flake, evaluation, each host's configuration, images and disks
 crates/daemon/       `belmont daemon` and `belmont switch`: a NixOS host's process (Linux)
 bin/belmont/         the one program: the verbs (`plan` and `apply`, `update`, `status`, ...), the
-                     settings that find the infra directory and the cluster, the terminal's
+                     settings that find the infrastructure directory and the cluster, the terminal's
                      questions, the styled columns, the Mac (`darwin`, `bootstrap`,
                      `linux_builder`), and the dispatch to `daemon`
 nix/                 lib.compose, options.belmont, the NixOS and darwin modules, the cluster test
-tests/cluster/       the cluster test's infra directory
+tests/cluster/       the cluster test's infrastructure directory
 ```
 
 Each crate's `lib.rs` says what it is and what it exports. `object` depends on no crate of the

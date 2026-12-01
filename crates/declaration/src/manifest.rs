@@ -1,5 +1,5 @@
-//! [`Manifest`]: `clusters/<name>/cluster.toml`, the declaration its owner writes, parsed and
-//! held to the relations its grammar cannot state alone, with the infra directory it sits in.
+//! [`Manifest`]: `clusters/<name>/cluster.toml`, the declaration its owner writes, parsed and held
+//! to the relations its grammar cannot state alone, with the infrastructure directory it sits in.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -16,25 +16,26 @@ use crate::tree::{self, Imports};
 /// The file a cluster's declaration is written in.
 pub const MANIFEST: &str = "cluster.toml";
 
-/// The directory an infra directory holds its clusters in: a cluster is `<infra>/clusters/<name>`.
+/// The directory an infrastructure directory holds its clusters in: a cluster is
+/// `<infrastructure>/clusters/<name>`.
 pub const CLUSTERS: &str = "clusters";
 
-/// A cluster's declaration: `clusters/<name>/cluster.toml`, parsed, with the infra directory it
-/// sits in as [`directory`](crate::directory) reads it.
+/// A cluster's declaration: `clusters/<name>/cluster.toml`, parsed, with the infrastructure
+/// directory it sits in as [`directory`](crate::directory) reads it.
 ///
-/// It names the nixpkgs the hosts build from, the nix-darwin its darwin hosts compose with,
-/// where belmont is fetched from, the relay its endpoints use when it runs one, each role with the hosts that hold it, and each host with its
-/// platform, the modules of `modules/` it lists, and its users. [`Manifest::lock`] resolves it
-/// into a [`Declaration`](crate::Declaration).
+/// It names the nixpkgs the hosts build from, the nix-darwin its darwin hosts compose with, where
+/// belmont is fetched from, the relay its endpoints use when it runs one, each role with the hosts
+/// that hold it, and each host with its platform, the modules of `modules/` it lists, and its
+/// users. [`Manifest::lock`] resolves it into a [`Declaration`](crate::Declaration).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Manifest {
-    /// The cluster's directory, `<infra>/clusters/<name>`.
+    /// The cluster's directory, `<infrastructure>/clusters/<name>`.
     pub(crate) dir: PathBuf,
     /// The cluster's name: its directory's.
     pub(crate) name: Name,
     /// `cluster.toml`, parsed.
     pub(crate) document: Document,
-    /// The infra directory, less what its ignore files exclude.
+    /// The infrastructure directory, less what its ignore files exclude.
     pub(crate) directory: FileSystemObject,
 }
 
@@ -158,8 +159,8 @@ impl Document {
 }
 
 impl Manifest {
-    /// Reads the declaration of the cluster at `dir`, which is `<infra>/clusters/<name>`, and the
-    /// infra directory it sits in.
+    /// Reads the declaration of the cluster at `dir`, which is `<infrastructure>/clusters/<name>`,
+    /// and the infrastructure directory it sits in.
     ///
     /// # Errors
     ///
@@ -170,13 +171,13 @@ impl Manifest {
     pub(crate) fn open(dir: impl AsRef<Path>) -> Result<Self> {
         let dir = fs_err::canonicalize(dir.as_ref())?;
         let path = dir.join(MANIFEST);
-        let infra = dir
+        let infrastructure = dir
             .parent()
             .filter(|parent| parent.file_name().is_some_and(|name| name == CLUSTERS))
             .and_then(Path::parent)
             .ok_or_else(|| {
                 Error::declared(format!(
-                    "expected a cluster at <infra>/{CLUSTERS}/<name>, found {}",
+                    "expected a cluster at <infrastructure>/{CLUSTERS}/<name>, found {}",
                     dir.display()
                 ))
             })?
@@ -191,7 +192,7 @@ impl Manifest {
             })?;
         let document = Document::parse(&fs_err::read_to_string(&path)?, &path)?;
         Ok(Manifest {
-            directory: tree::directory(&infra)?,
+            directory: tree::directory(&infrastructure)?,
             dir,
             name,
             document,

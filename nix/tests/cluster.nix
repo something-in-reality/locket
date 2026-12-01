@@ -1,5 +1,5 @@
 # The cluster test, in NixOS's test framework: `belmont` on `deployer` forms the cluster that
-# tests/cluster/infra declares out of two guests booted from belmont's own images, and
+# tests/cluster/infrastructure declares out of two guests booted from belmont's own images, and
 # cluster.py holds its checkpoints in order.
 #
 # The test's network is one LAN with no route out, and it models what a cluster reaches outside
@@ -36,16 +36,16 @@ let
   # sealed.
   seed = pkgs.writeText "seed" "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f";
 
-  # The test's infra directory: the committed one, naming nixpkgs by the store path of belmont's
+  # The test's infrastructure directory: the committed one, naming nixpkgs by the store path of belmont's
   # own nixpkgs input, which `belmont` resolves and nix reads with no network.
-  infra = pkgs.runCommand "infra" { } ''
-    cp -r ${directory + "/infra"} $out
+  infrastructure = pkgs.runCommand "infrastructure" { } ''
+    cp -r ${directory + "/infrastructure"} $out
     chmod -R u+w $out
     substituteInPlace $out/clusters/test/cluster.toml \
       --replace-fail 'github:NixOS/nixpkgs/nixos-unstable' 'path:${inputs.nixpkgs.outPath}'
   '';
 
-  # What `name`'s committed configuration composes over the committed infra directory, with
+  # What `name`'s committed configuration composes over the committed infrastructure directory, with
   # belmont's nixpkgs input as the cluster's and its release as the state version, which the
   # test's `belmont` records for each host new to cluster.lock: the system `belmont` evaluates in
   # the test.
@@ -56,7 +56,7 @@ let
       // {
         state-version = inputs.nixpkgs.lib.trivial.release;
       }
-    ) (directory + "/infra") { inherit (inputs) nixpkgs; }).config.system.build;
+    ) (directory + "/infrastructure") { inherit (inputs) nixpkgs; }).config.system.build;
 
   # What the cache serves: what nixpkgs builds of the inputs a builder takes to build a NixOS
   # system's own derivations beyond a running system's closure, listed as nixpkgs' installer
@@ -177,14 +177,14 @@ pkgs.testers.runNixOSTest {
   testScript =
     { nodes, ... }:
     let
-      declared = lib.importTOML (directory + "/infra/clusters/test/cluster.toml");
-      substituter = builtins.readFile (directory + "/infra/hosts/nixos/a/substituter.nix");
+      declared = lib.importTOML (directory + "/infrastructure/clusters/test/cluster.toml");
+      substituter = builtins.readFile (directory + "/infrastructure/hosts/nixos/a/substituter.nix");
     in
     assert declared.cluster.relay == "http://${nodes.relay.networking.primaryIPAddress}:3340";
     assert lib.hasInfix "http://${nodes.cache.networking.primaryIPAddress}:5000" substituter;
     ''
-      INFRA = "${infra}"
-      COMMITTED = "${directory + "/infra"}"
+      INFRASTRUCTURE = "${infrastructure}"
+      COMMITTED = "${directory + "/infrastructure"}"
       SEED = "${seed}"
       QEMU_IMG = "${lib.getExe' nodes.a.virtualisation.qemu.package "qemu-img"}"
     ''

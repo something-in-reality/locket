@@ -138,7 +138,8 @@ impl fmt::Display for RelativePath {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Content {
-    /// A file of the infra directory, by its infra-relative path, linked to its store copy.
+    /// A file of the infrastructure directory, by its infrastructure-relative path, linked to its
+    /// store copy.
     Source(String),
     /// A secret rekeyed for the host, which a NixOS host's process opens, and `belmont apply` on
     /// a darwin host's Mac.

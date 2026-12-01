@@ -1,6 +1,6 @@
-//! [`Flake`]: an opened declaration's infra directory and its locked flake in the store, with
-//! each host's state version, ready to evaluate each host's system and image with the inputs the
-//! flake locks.
+//! [`Flake`]: an opened declaration's infrastructure directory and its locked flake in the store,
+//! with each host's state version, ready to evaluate each host's system and image with the inputs
+//! the flake locks.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Display;
@@ -16,11 +16,11 @@ use crate::image::Image;
 use crate::inputs;
 
 /// The expression every evaluation runs: the cluster's flake gives its locked inputs, and its
-/// belmont composes the host's configuration over infra's tree with them into a system of the
-/// host's class, NixOS or darwin.
-const COMPOSE: &str = "{ infra, cluster, host }:
+/// belmont composes the host's configuration over infrastructure's tree with them into a system of
+/// the host's class, NixOS or darwin.
+const COMPOSE: &str = "{ infrastructure, cluster, host }:
   let flake = builtins.getFlake cluster; in
-  flake.inputs.belmont.lib.compose (builtins.fromTOML host) (builtins.fetchTree infra) flake.inputs";
+  flake.inputs.belmont.lib.compose (builtins.fromTOML host) (builtins.fetchTree infrastructure) flake.inputs";
 
 /// The expression whose attribute `nixos` or `darwin` is the newest state version that class's
 /// module system states in the cluster's flake: nixpkgs' release, and nix-darwin's
@@ -41,14 +41,14 @@ const TOPLEVEL: &str = "config.system.build.toplevel";
 /// The attribute of a composed system its disk image is.
 const IMAGE: &str = "config.system.build.image";
 
-/// A cluster's flake ready to evaluate: the [`Declaration`] it borrows, the infra directory it
-/// was read from as a tree in the store, the cluster's `flake.nix` and `flake.lock` as a tree of
-/// their own, each pinned by its NAR hash, and each host's state version as `cluster.lock`
-/// records it.
+/// A cluster's flake ready to evaluate: the [`Declaration`] it borrows, the infrastructure
+/// directory it was read from as a tree in the store, the cluster's `flake.nix` and `flake.lock` as
+/// a tree of their own, each pinned by its NAR hash, and each host's state version as
+/// `cluster.lock` records it.
 ///
 /// Every output evaluates one constant expression: the cluster's belmont's `lib.compose` over a
-/// host's configuration, infra's tree and the cluster's locked inputs. Evaluation is pure and
-/// refuses import-from-derivation, so each output's store path is a function of the host's
+/// host's configuration, infrastructure's tree and the cluster's locked inputs. Evaluation is pure
+/// and refuses import-from-derivation, so each output's store path is a function of the host's
 /// configuration, the tree and `flake.lock`, and a change outside a host's imports leaves the
 /// host's store paths as they were.
 ///
@@ -64,8 +64,8 @@ const IMAGE: &str = "config.system.build.image";
 ///
 /// # async fn evaluate(declaration: declaration::Declaration, belmont: FlakeRef) -> build::Result<()> {
 /// let mut daemon = Daemon::connect().await?;
-/// let infra = Path::new("infra");
-/// let flake = Flake::new(&mut daemon, &declaration, infra, &belmont).await?;
+/// let infrastructure = Path::new("infrastructure");
+/// let flake = Flake::new(&mut daemon, &declaration, infrastructure, &belmont).await?;
 /// for host in declaration.hosts() {
 ///     let derivation = flake.system(host).await?;
 ///     println!("{} {}", host.name(), derivation.drv_path());
@@ -76,17 +76,17 @@ const IMAGE: &str = "config.system.build.image";
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Flake<'a> {
     declaration: &'a Declaration,
-    infra: Tree,
+    infrastructure: Tree,
     flake: Tree,
     state_versions: BTreeMap<Name, StateVersion>,
 }
 
 impl<'a> Flake<'a> {
-    /// Derives and locks the cluster's flake in the infra directory `infra`, which `declaration`
-    /// was read from, with `belmont` as its belmont and locked again to it,
-    /// adds the infra directory `declaration` was read with and the flake to the store through
-    /// `daemon`, and records in `cluster.lock` the state version of each host new to it: the
-    /// newest its class's module system states in the flake.
+    /// Derives and locks the cluster's flake in the infrastructure directory `infrastructure`,
+    /// which `declaration` was read from, with `belmont` as its belmont and locked again to it,
+    /// adds the infrastructure directory `declaration` was read with and the flake to the store
+    /// through `daemon`, and records in `cluster.lock` the state version of each host new to it:
+    /// the newest its class's module system states in the flake.
     ///
     /// # Errors
     ///
@@ -98,14 +98,19 @@ impl<'a> Flake<'a> {
     pub async fn new(
         daemon: &mut Daemon,
         declaration: &'a Declaration,
-        infra: &Path,
+        infrastructure: &Path,
         belmont: &FlakeRef,
     ) -> Result<Self> {
-        let flake = Tree::add(daemon, &inputs::locked(declaration, infra, belmont).await?).await?;
-        let state_versions = state_versions(declaration, infra, &FlakeRef::from(&flake)).await?;
+        let flake = Tree::add(
+            daemon,
+            &inputs::locked(declaration, infrastructure, belmont).await?,
+        )
+        .await?;
+        let state_versions =
+            state_versions(declaration, infrastructure, &FlakeRef::from(&flake)).await?;
         Ok(Flake {
             declaration,
-            infra: Tree::add(daemon, declaration.directory()).await?,
+            infrastructure: Tree::add(daemon, declaration.directory()).await?,
             flake,
             state_versions,
         })
@@ -197,19 +202,20 @@ impl<'a> Flake<'a> {
         attribute: &str,
     ) -> Result<Derivation<T>> {
         let expression = Expression::new(COMPOSE)
-            .argstr("infra", FlakeRef::from(&self.infra))
+            .argstr("infrastructure", FlakeRef::from(&self.infrastructure))
             .argstr("cluster", self.reference())
             .arg_from_stdin("host", configuration.to_string());
         Ok(expression.evaluate(attribute).await?)
     }
 }
 
-/// Returns each host of `declaration`, read from the infra directory `infra`, by its name with its
-/// state version: the one `cluster.lock` records, or for a host new to it, the newest its class's
-/// module system states in the cluster's flake `flake`, which `cluster.lock` records from then on.
+/// Returns each host of `declaration`, read from the infrastructure directory `infrastructure`, by
+/// its name with its state version: the one `cluster.lock` records, or for a host new to it, the
+/// newest its class's module system states in the cluster's flake `flake`, which `cluster.lock`
+/// records from then on.
 async fn state_versions(
     declaration: &Declaration,
-    infra: &Path,
+    infrastructure: &Path,
     flake: &FlakeRef,
 ) -> Result<BTreeMap<Name, StateVersion>> {
     let classes: BTreeSet<Class> = declaration
@@ -225,7 +231,9 @@ async fn state_versions(
             .await?;
         newest.insert(class, version);
     }
-    let dir = infra.join(CLUSTERS).join(declaration.name().as_str());
+    let dir = infrastructure
+        .join(CLUSTERS)
+        .join(declaration.name().as_str());
     declaration
         .record(dir, |class| newest[&class].clone())
         .map_err(Error::Record)

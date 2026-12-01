@@ -61,8 +61,8 @@ mod tests {
 
     /// Opens the declaration of `cluster`, the text of a `cluster.toml` that imports nothing.
     fn declared(cluster: &str) -> Declaration {
-        let infra = tempfile::tempdir().expect("a directory");
-        let dir = infra.path().join("clusters/dev");
+        let infrastructure = tempfile::tempdir().expect("a directory");
+        let dir = infrastructure.path().join("clusters/dev");
         fs::create_dir_all(&dir).expect("the cluster's directory");
         fs::write(dir.join("cluster.toml"), cluster).expect("cluster.toml");
         Declaration::open(&dir, &known_root()).expect("the declaration")
@@ -137,9 +137,9 @@ mod tests {
     /// Returns whether `host` boots its own image in a copy of declaration's fixture whose
     /// `cluster.toml` has `from` replaced by `to`, locked afresh.
     fn own_image(host: &str, from: &str, to: &str) -> bool {
-        let infra = tempfile::tempdir().expect("a directory");
-        copy(&fixture(), infra.path());
-        let dir = infra.path().join("clusters/dev");
+        let infrastructure = tempfile::tempdir().expect("a directory");
+        copy(&fixture(), infrastructure.path());
+        let dir = infrastructure.path().join("clusters/dev");
         fs::remove_file(dir.join("cluster.lock")).expect("cluster.lock");
         let manifest = fs::read_to_string(dir.join("cluster.toml")).expect("cluster.toml");
         assert!(manifest.contains(from), "cluster.toml states `{from}`");

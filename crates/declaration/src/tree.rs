@@ -1,6 +1,6 @@
-//! The infra directory, read as nix's store models it, and the walk over it: each directory a host
-//! imports becomes the modules nix imports and the files it manages. The walk runs once, in Rust,
-//! and nix reads its result as given.
+//! The infrastructure directory, read as nix's store models it, and the walk over it: each
+//! directory a host imports becomes the modules nix imports and the files it manages. The walk runs
+//! once, in Rust, and nix reads its result as given.
 
 use std::borrow::Cow;
 use std::collections::BTreeMap;
@@ -20,7 +20,7 @@ use crate::error::{Error, Result};
 use crate::host::Class;
 use crate::secret;
 
-/// One of the infra directory's three roots, each spelled as its directory.
+/// One of the infrastructure directory's three roots, each spelled as its directory.
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Display, EnumString, IntoStaticStr,
 )]
@@ -97,7 +97,7 @@ pub(crate) enum Import<'a> {
 }
 
 impl<'a> Import<'a> {
-    /// Returns the directory's infra-relative path.
+    /// Returns the directory's infrastructure-relative path.
     pub(crate) fn path(&self) -> PathBuf {
         let (root, below): (Root, &str) = match self {
             Import::Default => (Root::Hosts, DEFAULT),
@@ -144,7 +144,7 @@ impl<'a> Import<'a> {
 }
 
 impl fmt::Display for Import<'_> {
-    /// Writes the directory's infra-relative path.
+    /// Writes the directory's infrastructure-relative path.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.pad(&self.path().to_string_lossy())
     }
@@ -155,11 +155,11 @@ impl fmt::Display for Import<'_> {
 pub(crate) struct Imports(BTreeMap<PathBuf, Contents>);
 
 impl Imports {
-    /// Walks each of `imports` within `infra`, the infra directory, that is yet to be walked, and
-    /// keeps it.
+    /// Walks each of `imports` within `infrastructure`, the infrastructure directory, that is yet
+    /// to be walked, and keeps it.
     pub(crate) fn walk<'a>(
         &mut self,
-        infra: &FileSystemObject,
+        infrastructure: &FileSystemObject,
         imports: impl IntoIterator<Item = Import<'a>>,
     ) -> Result<()> {
         for import in imports {
@@ -167,7 +167,7 @@ impl Imports {
             if self.0.contains_key(&path) {
                 continue;
             }
-            let walked = match within(infra, &path) {
+            let walked = match within(infrastructure, &path) {
                 Some(FileSystemObject::Directory(entries)) => contents(
                     entries.iter().filter(|(_, entry)| import.takes(entry)),
                     &path,
@@ -199,12 +199,16 @@ impl Index<Import<'_>> for Imports {
     }
 }
 
-/// Refuses each directory of `hosts/` within `infra` that no position names: directly below
-/// `hosts/`, any but `default`, `darwin` and `nixos`; directly below `hosts/<class>/`, one that
-/// names no host of that class among `hosts`. Plain files there import nothing, and are skipped.
-pub(crate) fn layout(infra: &FileSystemObject, hosts: &BTreeMap<&str, Class>) -> Result<()> {
+/// Refuses each directory of `hosts/` within `infrastructure` that no position names: directly
+/// below `hosts/`, any but `default`, `darwin` and `nixos`; directly below `hosts/<class>/`, one
+/// that names no host of that class among `hosts`. Plain files there import nothing, and are
+/// skipped.
+pub(crate) fn layout(
+    infrastructure: &FileSystemObject,
+    hosts: &BTreeMap<&str, Class>,
+) -> Result<()> {
     let root = <&str>::from(Root::Hosts);
-    let positions = match within(infra, Path::new(root)) {
+    let positions = match within(infrastructure, Path::new(root)) {
         Some(FileSystemObject::Directory(positions)) => positions,
         None => return Ok(()),
         Some(_) => {
@@ -266,17 +270,17 @@ fn listed(names: &[&str]) -> String {
 /// What one import holds, walked: the modules nix imports, and the files it manages.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Contents {
-    /// The `.nix` files, infra-relative. A leaf is its directory.
+    /// The `.nix` files, infrastructure-relative. A leaf is its directory.
     pub(crate) modules: Vec<String>,
     /// The files it manages, in walk order.
     pub(crate) files: Vec<ManagedFile>,
 }
 
-/// One managed file: its source in the infra directory, and its path below the home of each
-/// user that carries it.
+/// One managed file: its source in the infrastructure directory, and its path below the home of
+/// each user that carries it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ManagedFile {
-    /// The file's infra-relative path.
+    /// The file's infrastructure-relative path.
     pub(crate) source: String,
     /// Its path below a home, a sealed file's suffix off.
     pub(crate) path: String,
@@ -454,14 +458,14 @@ fn walk(object: &FileSystemObject, path: &Path, files: &mut Vec<File>) -> Result
     Ok(())
 }
 
-/// Returns an infra-relative path as the input writes it.
+/// Returns an infrastructure-relative path as the input writes it.
 fn relative(path: &Path) -> String {
     path.to_string_lossy().into_owned()
 }
 
-/// Returns the infra directory at `path` as nix's store models it, less what its ignore files
-/// exclude: `.gitignore` and `.ignore` files, with git's semantics, at every depth below `path`.
-/// Hidden files are kept, and every `.git` is left out.
+/// Returns the infrastructure directory at `path` as nix's store models it, less what its ignore
+/// files exclude: `.gitignore` and `.ignore` files, with git's semantics, at every depth below
+/// `path`. Hidden files are kept, and every `.git` is left out.
 ///
 /// # Errors
 ///
@@ -474,10 +478,10 @@ fn relative(path: &Path) -> String {
 /// ```
 /// use nix::FileSystemObject;
 ///
-/// let infra = tempfile::tempdir()?;
-/// std::fs::write(infra.path().join(".gitignore"), "result\n")?;
-/// std::fs::write(infra.path().join("result"), "built")?;
-/// let FileSystemObject::Directory(entries) = declaration::directory(infra.path())? else {
+/// let infrastructure = tempfile::tempdir()?;
+/// std::fs::write(infrastructure.path().join(".gitignore"), "result\n")?;
+/// std::fs::write(infrastructure.path().join("result"), "built")?;
+/// let FileSystemObject::Directory(entries) = declaration::directory(infrastructure.path())? else {
 ///     unreachable!("a directory reads as one");
 /// };
 /// assert_eq!(entries.keys().collect::<Vec<_>>(), [".gitignore"]);
@@ -568,11 +572,11 @@ mod tests {
         ModuleName::try_from(text.to_owned()).expect("a module's name")
     }
 
-    // Walks `imports` within `infra`.
-    fn walked(infra: &Path, imports: &[Import<'_>]) -> Result<Imports> {
+    // Walks `imports` within `infrastructure`.
+    fn walked(infrastructure: &Path, imports: &[Import<'_>]) -> Result<Imports> {
         let mut walked = Imports::default();
         walked.walk(
-            &directory(infra).expect("the directory"),
+            &directory(infrastructure).expect("the directory"),
             imports.iter().copied(),
         )?;
         Ok(walked)
@@ -582,21 +586,41 @@ mod tests {
     // one module when its only `.nix` file is `default.nix`, else a set of its own.
     #[test]
     fn import_holds_its_nix_files_and_each_leaf_as_itself() {
-        let infra = tempfile::tempdir().expect("a directory");
-        write(infra.path(), "modules/shell/default.nix", "{ }\n");
-        write(infra.path(), "modules/shell/tmux.nix", "{ }\n");
-        write(infra.path(), "modules/shell/zsh/default.nix", "{ }\n");
-        write(infra.path(), "modules/shell/zsh/home/.zshrc", "z\n");
-        write(infra.path(), "modules/shell/typst/default.nix", "{ }\n");
-        write(infra.path(), "modules/shell/typst/tinymist.nix", "{ }\n");
-        write(infra.path(), "modules/shell/firefox/default.nix", "{ }\n");
+        let infrastructure = tempfile::tempdir().expect("a directory");
+        write(infrastructure.path(), "modules/shell/default.nix", "{ }\n");
+        write(infrastructure.path(), "modules/shell/tmux.nix", "{ }\n");
         write(
-            infra.path(),
+            infrastructure.path(),
+            "modules/shell/zsh/default.nix",
+            "{ }\n",
+        );
+        write(
+            infrastructure.path(),
+            "modules/shell/zsh/home/.zshrc",
+            "z\n",
+        );
+        write(
+            infrastructure.path(),
+            "modules/shell/typst/default.nix",
+            "{ }\n",
+        );
+        write(
+            infrastructure.path(),
+            "modules/shell/typst/tinymist.nix",
+            "{ }\n",
+        );
+        write(
+            infrastructure.path(),
+            "modules/shell/firefox/default.nix",
+            "{ }\n",
+        );
+        write(
+            infrastructure.path(),
             "modules/shell/firefox/theme/manifest.json",
             "{}\n",
         );
         let shell = module("shell");
-        let walked = walked(infra.path(), &[Import::Module(&shell)]).expect("the walk");
+        let walked = walked(infrastructure.path(), &[Import::Module(&shell)]).expect("the walk");
         let contents = &walked[Import::Module(&shell)];
         assert_eq!(
             contents.modules,
@@ -618,12 +642,24 @@ mod tests {
     // tree is managed as before. `hosts/<class>` stays a set, since its directories are hosts'.
     #[test]
     fn import_whose_only_nix_file_is_default_is_one_module() {
-        let infra = tempfile::tempdir().expect("a directory");
-        write(infra.path(), "modules/firefox/default.nix", "{ }\n");
-        write(infra.path(), "modules/firefox/settings.toml", "a = 1\n");
-        write(infra.path(), "users/dyl/default.nix", "{ }\n");
-        write(infra.path(), "users/dyl/home/.config/token.secret", "x");
-        write(infra.path(), "hosts/darwin/default.nix", "{ }\n");
+        let infrastructure = tempfile::tempdir().expect("a directory");
+        write(
+            infrastructure.path(),
+            "modules/firefox/default.nix",
+            "{ }\n",
+        );
+        write(
+            infrastructure.path(),
+            "modules/firefox/settings.toml",
+            "a = 1\n",
+        );
+        write(infrastructure.path(), "users/dyl/default.nix", "{ }\n");
+        write(
+            infrastructure.path(),
+            "users/dyl/home/.config/token.secret",
+            "x",
+        );
+        write(infrastructure.path(), "hosts/darwin/default.nix", "{ }\n");
         let firefox = module("firefox");
         let dyl: UserName = "dyl".parse().expect("a user name");
         let imports = [
@@ -631,7 +667,7 @@ mod tests {
             Import::User(&dyl),
             Import::Class(Class::Darwin),
         ];
-        let walked = walked(infra.path(), &imports).expect("the walk");
+        let walked = walked(infrastructure.path(), &imports).expect("the walk");
         assert_eq!(
             walked[Import::Module(&firefox)].modules,
             ["modules/firefox"]
@@ -651,16 +687,20 @@ mod tests {
     // nothing.
     #[test]
     fn class_directory_leaves_each_directory_to_its_host() {
-        let infra = tempfile::tempdir().expect("a directory");
-        write(infra.path(), "hosts/darwin/dock.nix", "{ }\n");
-        write(infra.path(), "hosts/darwin/displays.nix", "{ }\n");
-        write(infra.path(), "hosts/darwin/.DS_Store", "x\n");
+        let infrastructure = tempfile::tempdir().expect("a directory");
+        write(infrastructure.path(), "hosts/darwin/dock.nix", "{ }\n");
+        write(infrastructure.path(), "hosts/darwin/displays.nix", "{ }\n");
+        write(infrastructure.path(), "hosts/darwin/.DS_Store", "x\n");
         write(
-            infra.path(),
+            infrastructure.path(),
             "hosts/darwin/laptop/state-version.nix",
             "{ }\n",
         );
-        write(infra.path(), "hosts/darwin/laptop/home/.hushlogin", "");
+        write(
+            infrastructure.path(),
+            "hosts/darwin/laptop/home/.hushlogin",
+            "",
+        );
         let laptop = name("laptop");
         let imports = [
             Import::Default,
@@ -668,7 +708,7 @@ mod tests {
             Import::Host(Class::Darwin, &laptop),
             Import::Class(Class::Nixos),
         ];
-        let walked = walked(infra.path(), &imports).expect("the walk");
+        let walked = walked(infrastructure.path(), &imports).expect("the walk");
         assert_eq!(walked[Import::Default], Contents::default());
         assert_eq!(walked[Import::Class(Class::Nixos)], Contents::default());
         let class = &walked[Import::Class(Class::Darwin)];
@@ -685,9 +725,9 @@ mod tests {
     // A module and a user must exist, and each names its directory when absent.
     #[test]
     fn absent_module_or_user_is_refused() {
-        let infra = tempfile::tempdir().expect("a directory");
+        let infrastructure = tempfile::tempdir().expect("a directory");
         let ghost = module("ghost");
-        let refusal = walked(infra.path(), &[Import::Module(&ghost)]).expect_err("absent");
+        let refusal = walked(infrastructure.path(), &[Import::Module(&ghost)]).expect_err("absent");
         assert!(
             refusal
                 .to_string()
@@ -695,7 +735,7 @@ mod tests {
             "{refusal}"
         );
         let user: UserName = "sam".parse().expect("a user's name");
-        let refusal = walked(infra.path(), &[Import::User(&user)]).expect_err("absent");
+        let refusal = walked(infrastructure.path(), &[Import::User(&user)]).expect_err("absent");
         assert!(refusal.to_string().contains("`users/sam`"), "{refusal}");
     }
 
@@ -714,16 +754,16 @@ mod tests {
     #[test]
     fn layout_refuses_a_directory_no_position_names() {
         let hosts = BTreeMap::from([("laptop", Class::Darwin), ("dev", Class::Nixos)]);
-        let owners = |infra: &Path| {
-            write(infra, "hosts/darwin/laptop/a.nix", "{ }\n");
-            write(infra, "hosts/darwin/displays.nix", "{ }\n");
-            write(infra, "hosts/nixos/dev/a.nix", "{ }\n");
-            write(infra, "hosts/default/a.nix", "{ }\n");
-            write(infra, "hosts/default/laptop/a.nix", "{ }\n");
-            write(infra, "hosts/.DS_Store", "x\n");
-            write(infra, "hosts/README.md", "x\n");
-            write(infra, "modules/.DS_Store", "x\n");
-            write(infra, "modules/shell/a.nix", "{ }\n");
+        let owners = |infrastructure: &Path| {
+            write(infrastructure, "hosts/darwin/laptop/a.nix", "{ }\n");
+            write(infrastructure, "hosts/darwin/displays.nix", "{ }\n");
+            write(infrastructure, "hosts/nixos/dev/a.nix", "{ }\n");
+            write(infrastructure, "hosts/default/a.nix", "{ }\n");
+            write(infrastructure, "hosts/default/laptop/a.nix", "{ }\n");
+            write(infrastructure, "hosts/.DS_Store", "x\n");
+            write(infrastructure, "hosts/README.md", "x\n");
+            write(infrastructure, "modules/.DS_Store", "x\n");
+            write(infrastructure, "modules/shell/a.nix", "{ }\n");
         };
         for (path, named) in [
             ("hosts/linux/a.nix", "found `hosts/linux`"),
@@ -740,12 +780,12 @@ mod tests {
                 "found `hosts/nixos/laptop`, and the nixos hosts declared are `dev`",
             ),
         ] {
-            let infra = tempfile::tempdir().expect("a directory");
-            owners(infra.path());
-            let tree = directory(infra.path()).expect("the directory");
+            let infrastructure = tempfile::tempdir().expect("a directory");
+            owners(infrastructure.path());
+            let tree = directory(infrastructure.path()).expect("the directory");
             layout(&tree, &hosts).expect("the owner's layout");
-            write(infra.path(), path, "{ }\n");
-            let tree = directory(infra.path()).expect("the directory");
+            write(infrastructure.path(), path, "{ }\n");
+            let tree = directory(infrastructure.path()).expect("the directory");
             let refusal = layout(&tree, &hosts).expect_err(path);
             assert!(refusal.to_string().contains(named), "{path}: {refusal}");
         }
@@ -755,15 +795,23 @@ mod tests {
     // file's name loses its suffix; a file named `.secret` alone lands as it is.
     #[test]
     fn path_is_the_home_trees_position() {
-        let infra = tempfile::tempdir().expect("a directory");
-        write(infra.path(), "hosts/default/git/home/.gitconfig", "[]\n");
+        let infrastructure = tempfile::tempdir().expect("a directory");
         write(
-            infra.path(),
+            infrastructure.path(),
+            "hosts/default/git/home/.gitconfig",
+            "[]\n",
+        );
+        write(
+            infrastructure.path(),
             "hosts/default/home/.config/token.secret",
             "sealed\n",
         );
-        write(infra.path(), "hosts/default/home/.secret", "plain\n");
-        let walked = walked(infra.path(), &[Import::Default]).expect("the walk");
+        write(
+            infrastructure.path(),
+            "hosts/default/home/.secret",
+            "plain\n",
+        );
+        let walked = walked(infrastructure.path(), &[Import::Default]).expect("the walk");
         let managed: Vec<_> = walked[Import::Default]
             .files
             .iter()
@@ -789,12 +837,12 @@ mod tests {
 
     #[test]
     fn link_anywhere_in_an_import_is_refused() {
-        let infra = tempfile::tempdir().expect("a directory");
-        write(infra.path(), "modules/dev/default.nix", "{ }\n");
-        let at = infra.path().join("modules/dev/linked");
+        let infrastructure = tempfile::tempdir().expect("a directory");
+        write(infrastructure.path(), "modules/dev/default.nix", "{ }\n");
+        let at = infrastructure.path().join("modules/dev/linked");
         std::os::unix::fs::symlink("/dev/null", &at).expect("a link");
         let dev = module("dev");
-        let refusal = walked(infra.path(), &[Import::Module(&dev)]).expect_err("a link");
+        let refusal = walked(infrastructure.path(), &[Import::Module(&dev)]).expect_err("a link");
         assert!(
             refusal.to_string().contains("found the symbolic link"),
             "{refusal}"

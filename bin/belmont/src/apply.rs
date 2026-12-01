@@ -148,7 +148,9 @@ fn wrote(before: &[Option<Vec<u8>>; 3], after: &[Option<Vec<u8>>; 3]) -> Option<
 pub(crate) async fn run(settings: &Settings, verb: Verb) -> Result<ExitCode> {
     let infrastructure = settings.infrastructure()?;
     let declared = settings.declared(&infrastructure)?;
-    let written = declared.as_ref().map(|(_, dir)| (dir.clone(), written(dir)));
+    let written = declared
+        .as_ref()
+        .map(|(_, dir)| (dir.clone(), written(dir)));
     let root = bootstrap::root(settings, declared.as_ref(), verb.into())?;
     let services = || Services::plan(&infrastructure, &root);
     let (cluster, belmont, mut daemon) = match open(declared.as_ref(), &root).await {
@@ -165,7 +167,7 @@ pub(crate) async fn run(settings: &Settings, verb: Verb) -> Result<ExitCode> {
         )
         .await
         .context(
-            "locking the cluster's flake and adding it and the infra directory to the nix store",
+            "locking the cluster's flake and adding it and the infrastructure directory to the store",
         );
         let flake = match flake {
             Ok(flake) => flake,
@@ -372,7 +374,11 @@ impl Plan {
                 newest.offset, newest.time
             ),
         };
-        format!("{}  cluster {}, {against}", Heading("machines"), self.cluster)
+        format!(
+            "{}  cluster {}, {against}",
+            Heading("machines"),
+            self.cluster
+        )
     }
 
     /// Returns the section's closing line: how many hosts are new, change, are removed and are
@@ -613,7 +619,10 @@ impl Answers {
         let object_host = hold(&store, &object_hosts, &closures)
             .await
             .with_context(|| format!("declaration {appended} stands"))?;
-        eprintln!("object host `{object_host}` holds the {} closures", closures.len());
+        eprintln!(
+            "object host `{object_host}` holds the {} closures",
+            closures.len()
+        );
 
         let deploys = log.fold(Deploys::insert).await.context(log_host.clone())?;
         let insert = move |diagnostics: &mut Diagnostics, record: Record<Diagnostic>| {
@@ -1162,7 +1171,10 @@ mod tests {
 
     /// Returns `plan` as `plan` prints it, without its styles: its lines.
     fn printed(plan: &Plan) -> Vec<String> {
-        plain(&plan.to_string()).lines().map(str::to_owned).collect()
+        plain(&plan.to_string())
+            .lines()
+            .map(str::to_owned)
+            .collect()
     }
 
     /// The short store path of `host`'s system at `version`.
@@ -1199,7 +1211,10 @@ mod tests {
                 String::from("1 new, 0 change, 0 removed, 0 unchanged"),
             ]
         );
-        assert_eq!(shown("a", 1), format!("nixos-system-a-26.11 ({})", "1".repeat(8)));
+        assert_eq!(
+            shown("a", 1),
+            format!("nixos-system-a-26.11 ({})", "1".repeat(8))
+        );
     }
 
     // A first run on a Mac whose host name names no host: the log, in a guest yet to exist, does
@@ -1221,7 +1236,10 @@ mod tests {
                     "machines  cluster dev, against nothing: the log's host a did not answer \
                      within 30 s, so every host is shown as new"
                 ),
-                format!("a       new         {}, a guest this Mac creates", shown("a", 1)),
+                format!(
+                    "a       new         {}, a guest this Mac creates",
+                    shown("a", 1)
+                ),
                 format!("laptop  new         {}", shown("laptop", 1)),
                 String::from("2 new, 0 change, 0 removed, 0 unchanged"),
             ]
@@ -1391,7 +1409,9 @@ mod tests {
             .collect();
         assert_eq!(
             recorded.printed,
-            [format!("b  failed      build: error: builder failed{lines}")]
+            [format!(
+                "b  failed      build: error: builder failed{lines}"
+            )]
         );
     }
 
@@ -1544,22 +1564,24 @@ mod tests {
     // cluster.lock, the services section runs, and the run fails.
     #[tokio::test]
     async fn a_belmont_without_a_locked_reference_refuses_and_writes_nothing() {
-        let infra = tempfile::tempdir().expect("a directory");
-        let dir = infra.path().join("clusters/dev");
+        let infrastructure = tempfile::tempdir().expect("a directory");
+        let dir = infrastructure.path().join("clusters/dev");
         let fixture =
             Path::new(env!("CARGO_MANIFEST_DIR")).join("../../crates/declaration/tests/fixture");
-        copy(&fixture, infra.path());
+        copy(&fixture, infrastructure.path());
         let locked = fs_err::read_to_string(dir.join("cluster.lock")).expect("the fixture's lock");
-        let seed = infra.path().join("seed");
+        let seed = infrastructure.path().join("seed");
         let hex: String = (0u8..32).map(|byte| format!("{byte:02x}")).collect();
         fs_err::write(&seed, hex).expect("the known-answer seed");
         let settings = Settings {
-            directory: Some(infra.path().to_owned()),
+            directory: Some(infrastructure.path().to_owned()),
             cluster: None,
             seed: Some(seed),
         };
         let root = settings.root().expect("the seed");
-        let declared = settings.declared(infra.path()).expect("one cluster");
+        let declared = settings
+            .declared(infrastructure.path())
+            .expect("one cluster");
         let opened = open(declared.as_ref(), &root).await;
         let Err(refused) = opened.map(|opened| opened.is_some()) else {
             panic!("no locked reference");

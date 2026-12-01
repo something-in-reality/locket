@@ -81,7 +81,10 @@ impl Settings {
             if entry.file_type()?.is_dir() {
                 let name = entry.file_name().to_string_lossy().into_owned();
                 let name: Name = name.parse().with_context(|| {
-                    format!("reading the name of the cluster at {}", entry.path().display())
+                    format!(
+                        "reading the name of the cluster at {}",
+                        entry.path().display()
+                    )
                 })?;
                 declared.push(name);
             }
@@ -235,7 +238,12 @@ mod tests {
         let infrastructure = tempfile::tempdir().expect("a directory");
         let dir = infrastructure.path();
         let clusters = dir.join(CLUSTERS);
-        assert!(settings(None).declared(dir).expect("no clusters/").is_none());
+        assert!(
+            settings(None)
+                .declared(dir)
+                .expect("no clusters/")
+                .is_none()
+        );
         fs_err::create_dir_all(&clusters).expect("clusters/");
         assert!(settings(None).declared(dir).expect("no cluster").is_none());
         assert!(settings(None).cluster(dir).is_err());
@@ -252,7 +260,9 @@ mod tests {
                  --cluster"
             );
         }
-        let (name, found) = settings(Some("prod")).cluster(dir).expect("a named cluster");
+        let (name, found) = settings(Some("prod"))
+            .cluster(dir)
+            .expect("a named cluster");
         assert_eq!((name.as_str(), found), ("prod", clusters.join("prod")));
         assert!(settings(Some("test")).cluster(dir).is_err());
     }

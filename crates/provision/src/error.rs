@@ -8,7 +8,7 @@ pub enum Error {
     /// A file of an account breaks TOML or its provider's grammar.
     #[error("parsing {}", path.display())]
     Toml {
-        /// The file, infra-relative.
+        /// The file, infrastructure-relative.
         path: PathBuf,
         /// Where the grammar was left.
         source: toml::de::Error,

@@ -9,7 +9,7 @@ use zeroize::Zeroizing;
 use crate::settings::Settings;
 
 /// Reads standard input to its end and seals it under the root seed into `secret`'s file in the
-/// infra directory.
+/// infrastructure directory.
 pub(crate) fn run(settings: &Settings, secret: &Secret) -> Result<()> {
     let root = settings.root()?;
     let infrastructure = settings.infrastructure()?;
