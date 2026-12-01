@@ -75,10 +75,7 @@
               mainProgram = pname;
               description = "Run your NixOS machines, your Mac and your service accounts from one declared directory";
               homepage = "https://github.com/something-in-reality/belmont";
-              license = [
-                lib.licenses.mit
-                lib.licenses.asl20
-              ];
+              license = lib.licenses.mit;
               platforms = lib.platforms.linux ++ lib.platforms.darwin;
             };
           }
