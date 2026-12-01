@@ -18,7 +18,7 @@ use tokio::task::JoinSet;
 use tracing::{debug, warn};
 
 use crate::MAX_TOPIC;
-use crate::client::{Log, Outage};
+use crate::client::Log;
 use crate::error::Result;
 use crate::offset::Offset;
 use crate::protocol::{Answer, Append, Item, Message, Payload, Protocol, Subscribe};
@@ -116,11 +116,7 @@ impl Server {
                 tokio::spawn(server.clone().handle(author, message));
             }
         });
-        Log {
-            client: irpc::Client::local(requests),
-            from: Offset::default(),
-            outage: Arc::new(Outage::new(author)),
-        }
+        Log::from_client(irpc::Client::local(requests), author)
     }
 
     /// Answers one request of `author`'s.

@@ -15,7 +15,9 @@
 //! build reads or failing to decode, so one record ends no reader of a log that other builds
 //! append to.
 //! A fold of [`Undecoded`] payloads holds every record of a topic, for the reader that shows the
-//! ones it cannot read. Every wait for the log's answer has one bound, [`ANSWER`].
+//! ones it cannot read. Every wait for the log's answer has one bound, [`ANSWER`] unless
+//! [`Log::timeout`] sets another or none, and [`Log::reachability`] states whether the log answers
+//! the client.
 //!
 //! The `server` feature serves the log: [`server::Server`] is an iroh protocol handler that lets
 //! every endpoint its host admits read every topic, and stores an append when the function it is
@@ -30,7 +32,7 @@ mod record;
 #[cfg(feature = "server")]
 pub mod server;
 
-pub use client::{ANSWER, Log, Writer};
+pub use client::{ANSWER, Log, Reachability, Writer};
 pub use error::{Error, Result};
 pub use offset::Offset;
 pub use record::{Payload, Record, Undecoded};
