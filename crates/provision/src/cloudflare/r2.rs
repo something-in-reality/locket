@@ -460,7 +460,7 @@ impl Provider for Client {
         let jurisdiction = match fields.get(JURISDICTION) {
             Some(value) => Jurisdiction::deserialize(value).map_err(|_| {
                 Failure::Refused(format!(
-                    "invalid `jurisdiction` `{value}` of bucket `{name}`"
+                    "invalid jurisdiction of bucket `{name}`: `{value}`"
                 ))
             })?,
             None => Jurisdiction::Default,
