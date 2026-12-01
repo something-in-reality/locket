@@ -150,7 +150,7 @@ impl Server {
             while let Ok(Some(Payload { bytes, end })) = rx.recv().await {
                 let refusal = refusal(&topic).or_else(|| {
                     let writes = (self.writes)(&author, &topic);
-                    (!writes).then(|| format!("expected a writer of `{topic}`, found {author}"))
+                    (!writes).then(|| format!("{author} not permitted to write `{topic}`"))
                 });
                 let answer = match refusal {
                     Some(reason) => Either::Left(future::ready(Ok(Answer::Refused(reason)))),
@@ -260,7 +260,7 @@ impl Server {
 /// bytes.
 fn refusal(topic: &str) -> Option<String> {
     (topic.is_empty() || topic.len() > MAX_TOPIC)
-        .then(|| format!("expected a topic of 1 to {MAX_TOPIC} bytes, found `{topic}`"))
+        .then(|| format!("invalid topic `{topic}`: must be 1 to {MAX_TOPIC} bytes"))
 }
 
 impl ProtocolHandler for Server {

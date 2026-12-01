@@ -13,7 +13,7 @@ pub type Result<T, E = Error> = std::result::Result<T, E>;
 pub enum Error {
     /// The log refused an append or a subscription: an author outside a topic's writers, or a
     /// topic's name outside the log's bounds.
-    #[error("expected the log to accept the request, found it refused: {reason}")]
+    #[error("the log refused the request: {reason}")]
     Refused {
         /// The log's reason.
         reason: String,
@@ -21,8 +21,8 @@ pub enum Error {
     /// The log stored nothing: the writer is conditional, and the topic's newest record is
     /// another than the one it expects.
     #[error(
-        "expected the topic's newest record {}, found one at offset {found}",
-        expected.map_or_else(|| String::from("to be none"), |offset| format!("at offset {offset}"))
+        "mismatched newest record: expected {}, found offset {found}",
+        expected.map_or_else(|| String::from("none"), |offset| format!("offset {offset}"))
     )]
     Conflict {
         /// The newest record the writer expected, or none for an empty topic.
@@ -33,7 +33,7 @@ pub enum Error {
     /// The log answered nothing within the bound: its host is unreachable, or its store has
     /// stopped writing. The log may hold an append that ends so.
     #[error(
-        "the log did not answer within {}",
+        "the log timed out after {}",
         jiff::fmt::friendly::SpanPrinter::new().unsigned_duration_to_string(.bound)
     )]
     TimedOut {
@@ -59,7 +59,7 @@ pub enum Error {
     },
     /// A stored entry fails to decode.
     #[cfg(feature = "server")]
-    #[error("reading the stored record at offset {offset}")]
+    #[error("failed to decode the stored record at offset {offset}")]
     Entry {
         /// The record's offset.
         offset: Offset,
