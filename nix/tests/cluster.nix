@@ -56,12 +56,16 @@ let
   '';
 
   # The cluster's flake inputs as belmont reads them: belmont's own source and its nixpkgs, each
-  # as the flake of the store path belmont pins it to, which names no revision.
+  # as the flake of the store path belmont pins it to, which names no revision, with the NAR hash
+  # the cluster's lock gives it, which a system links as the input's revision.
   clusterInputs =
     lib.mapAttrs
       (
         _: input:
         builtins.getFlake "path:${builtins.unsafeDiscardStringContext input.outPath}?narHash=${lib.escapeURL input.narHash}"
+        // {
+          inherit (input) narHash;
+        }
       )
       {
         inherit (inputs) nixpkgs;
