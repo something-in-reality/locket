@@ -53,8 +53,7 @@ use std::fmt;
 use std::net::Ipv6Addr;
 use std::ops::RangeInclusive;
 
-use reqwest::Method;
-use reqwest::header::AUTHORIZATION;
+use reqwest::{Method, RequestBuilder};
 use secrecy::{ExposeSecret as _, SecretString};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -279,15 +278,6 @@ impl Directory {
             Directory::Account(account) => Box::new(r2::Client::at(name, account, token, api)),
         }
     }
-}
-
-/// Returns the bearer authorization of `token`: a sensitive header value.
-fn bearer(token: &SecretString) -> Call<reqwest::header::HeaderValue> {
-    let mut authorization =
-        reqwest::header::HeaderValue::try_from(format!("Bearer {}", token.expose_secret()))
-            .map_err(|_| Failure::Refused(String::from("invalid token: not a header value")))?;
-    authorization.set_sensitive(true);
-    Ok(authorization)
 }
 
 /// `<zone>/default.toml`: the zone's settings and bot management, with the records of its
@@ -919,55 +909,20 @@ impl Client {
         }
     }
 
-    /// Returns the request of `method` to `path` with `body`.
-    fn request(
-        &self,
-        method: &Method,
-        path: &str,
-        query: &[(&str, String)],
-        body: Option<&Json>,
-    ) -> Call<reqwest::RequestBuilder> {
-        let authorization = bearer(&self.token)?;
-        let request = self
-            .http
-            .request(method.clone(), format!("{}{path}", self.api))
-            .query(query)
-            .header(AUTHORIZATION, authorization);
-        Ok(match body {
-            Some(body) => request.json(body),
-            None => request,
-        })
+    /// Returns the request of `method` to `path` of the API, carrying the token.
+    fn request(&self, method: Method, path: &str) -> RequestBuilder {
+        let url = format!("{}{path}", self.api);
+        self.http
+            .request(method, url)
+            .bearer_auth(self.token.expose_secret())
     }
 
-    /// Sends `method` to `path` with `body`, again as [`http::retry`] says, and reads the
-    /// answer's result as `T`, with the answer's paging and the paths of its members belmont
-    /// does not read.
-    async fn fetch<T: DeserializeOwned>(
-        &self,
-        method: Method,
-        path: &str,
-        query: &[(&str, String)],
-        body: Option<&Json>,
-    ) -> Call<(T, ResultInfo, Unseen)> {
-        let request = self.request(&method, path, query, body)?;
-        let (answer, unseen): (Answer<T>, _) = http::call::<Client, _>(&method, request).await?;
-        Ok((
-            answer.result,
-            answer.result_info.unwrap_or_default(),
-            unseen,
-        ))
-    }
-
-    /// [`Client::fetch`] of a change, whose answer's unread members the next read reports.
-    async fn call<T: DeserializeOwned>(
-        &self,
-        method: Method,
-        path: &str,
-        query: &[(&str, String)],
-        body: Option<&Json>,
-    ) -> Call<(T, ResultInfo)> {
-        let (result, info, _) = self.fetch(method, path, query, body).await?;
-        Ok((result, info))
+    /// Sends `request` as [`http::call`] does, and reads the answer's result as `T`, with the
+    /// answer's paging and the paths of its members belmont does not read.
+    async fn send<T: DeserializeOwned>(request: RequestBuilder) -> Call<(T, ResultInfo, Unseen)> {
+        let (answer, unseen): (Answer<T>, _) = http::call::<Client, _>(request).await?;
+        let info = answer.result_info.unwrap_or_default();
+        Ok((answer.result, info, unseen))
     }
 
     /// Returns every object of the list at `path`, page by page, until a page is empty or the
@@ -980,8 +935,8 @@ impl Client {
                 ("per_page", PER_PAGE.to_string()),
                 ("page", page.to_string()),
             ];
-            let (found, info, unread): (Vec<T>, _, _) =
-                self.fetch(Method::GET, path, &query, None).await?;
+            let request = self.request(Method::GET, path).query(&query);
+            let (found, info, unread): (Vec<T>, _, _) = Client::send(request).await?;
             unseen.extend(unread);
             let empty = found.is_empty();
             items.extend(found);
@@ -996,9 +951,8 @@ impl Client {
     /// of that name or more than one.
     async fn lookup(&self) -> Call<String> {
         let zone = &self.zone;
-        let (zones, _): (Vec<CloudflareZone>, _) = self
-            .call(Method::GET, "zones", &[("name", zone.clone())], None)
-            .await?;
+        let request = self.request(Method::GET, "zones").query(&[("name", zone)]);
+        let (zones, _, _): (Vec<CloudflareZone>, _, _) = Client::send(request).await?;
         let named: Vec<CloudflareZone> = zones
             .into_iter()
             .filter(|found| {
@@ -1086,7 +1040,7 @@ impl Client {
     async fn settings(&self, id: &str, declared: &[&str]) -> Call<Listing> {
         let path = format!("zones/{id}/settings");
         let (settings, _, unseen): (Vec<CloudflareSetting>, _, _) =
-            self.fetch(Method::GET, &path, &[], None).await?;
+            Client::send(self.request(Method::GET, &path)).await?;
         let listed: BTreeSet<String> = settings.iter().map(|setting| setting.id.clone()).collect();
         let mut listing = Listing {
             listed: settings
@@ -1101,7 +1055,7 @@ impl Client {
             .filter(|setting| !listed.contains(**setting))
         {
             let path = format!("{path}/{setting}");
-            match self.fetch(Method::GET, &path, &[], None).await {
+            match Client::send(self.request(Method::GET, &path)).await {
                 Ok((found, _, unseen)) => listing.extend([Listing {
                     listed: vec![self.setting(found)],
                     unseen,
@@ -1122,7 +1076,7 @@ impl Client {
     /// Returns the bot management of the zone, held as `id`, as listed.
     async fn bot_management(&self, id: &str) -> Call<Listing> {
         let path = format!("zones/{id}/bot_management");
-        let (held, _, unseen) = self.fetch(Method::GET, &path, &[], None).await?;
+        let (held, _, unseen) = Client::send(self.request(Method::GET, &path)).await?;
         Ok(Listing {
             listed: vec![held_bot_management(id, held)],
             unseen,
@@ -1207,7 +1161,8 @@ impl Provider for Client {
         }
         automatic_when_proxied(&mut body);
         let path = format!("zones/{id}/dns_records");
-        let (created, _) = self.call(Method::POST, &path, &[], Some(&body)).await?;
+        let request = self.request(Method::POST, &path).json(&body);
+        let (created, _, _) = Client::send(request).await?;
         Ok(self.record(created))
     }
 
@@ -1220,9 +1175,11 @@ impl Provider for Client {
         match kind {
             Kind::DnsRecord { .. } => {
                 let path = format!("zones/{zone}/dns_records/{id}");
-                let (current, _): (Json, _) = self.call(Method::GET, &path, &[], None).await?;
+                let (current, _, _): (Json, _, _) =
+                    Client::send(self.request(Method::GET, &path)).await?;
                 let body = overwrite(current, fields)?;
-                let (updated, _) = self.call(Method::PUT, &path, &[], Some(&body)).await?;
+                let request = self.request(Method::PUT, &path).json(&body);
+                let (updated, _, _) = Client::send(request).await?;
                 Ok(self.record(updated))
             }
             Kind::Setting { id: setting, .. } => {
@@ -1230,15 +1187,17 @@ impl Provider for Client {
                     Failure::Refused(format!("missing `value` of setting `{setting}`"))
                 })?;
                 let path = format!("zones/{zone}/settings/{setting}");
-                let (updated, _) = self
-                    .call(Method::PATCH, &path, &[], Some(&json!({ "value": value })))
-                    .await?;
+                let request = self
+                    .request(Method::PATCH, &path)
+                    .json(&json!({ "value": value }));
+                let (updated, _, _) = Client::send(request).await?;
                 Ok(self.setting(updated))
             }
             Kind::BotManagement => {
                 let path = format!("zones/{zone}/bot_management");
                 let body = bot_body(&held.fields, fields);
-                let (updated, _) = self.call(Method::PUT, &path, &[], Some(&body)).await?;
+                let request = self.request(Method::PUT, &path).json(&body);
+                let (updated, _, _) = Client::send(request).await?;
                 Ok(held_bot_management(id, updated))
             }
         }
@@ -1253,7 +1212,7 @@ impl Provider for Client {
         }
         let zone = self.zone_id().await?;
         let path = format!("zones/{zone}/dns_records/{id}");
-        let (_, _): (Json, _) = self.call(Method::DELETE, &path, &[], None).await?;
+        let (_, _, _): (Json, _, _) = Client::send(self.request(Method::DELETE, &path)).await?;
         Ok(())
     }
 }

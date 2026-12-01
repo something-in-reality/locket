@@ -112,10 +112,10 @@ impl Client<'_> {
         })
     }
 
-    /// Returns Cloud Storage's answer to `request`, of `method`, as JSON.
-    async fn storage(&self, method: Method, request: RequestBuilder) -> Call<Json> {
+    /// Returns Cloud Storage's answer to `request` as JSON.
+    async fn storage(&self, request: RequestBuilder) -> Call<Json> {
         let request = self.authorized(request).await?;
-        http::call::<Storage, Json>(&method, request)
+        http::call::<Storage, Json>(request)
             .await
             .map(|(answer, _)| answer)
     }
@@ -152,10 +152,8 @@ impl Client<'_> {
             ];
             query.extend(token.take().map(|token| ("pageToken", token)));
             let request = self.http.get(self.url("storage/v1/b")).query(&query);
-            let page: Buckets = serde_json::from_value(self.storage(Method::GET, request).await?)
-                .map_err(|error| {
-                Failure::Unknown(format!("failed to read buckets: {error}"))
-            })?;
+            let page: Buckets = serde_json::from_value(self.storage(request).await?)
+                .map_err(|error| Failure::Unknown(format!("failed to read buckets: {error}")))?;
             for bucket in page.items {
                 if let Some(name) = bucket.name.strip_prefix(&prefix) {
                     staged.entry(name.to_owned()).or_default().1 = Some(bucket.name.clone());
@@ -205,7 +203,7 @@ impl Client<'_> {
             .post(self.url("storage/v1/b"))
             .query(&[("project", &self.project)])
             .json(&body);
-        self.storage(Method::POST, request)
+        self.storage(request)
             .await
             .map_err(|failure| failure.context(&format!("failed to create bucket `{bucket}`")))?;
         self.upload(&bucket, archive, length).await?;
@@ -335,17 +333,11 @@ impl Client<'_> {
         let object = self
             .http
             .delete(self.url(&format!("storage/v1/b/{bucket}/o/{OBJECT}")));
-        self.storage(Method::DELETE, object)
-            .await
-            .map(drop)
-            .or_else(absent)?;
+        self.storage(object).await.map(drop).or_else(absent)?;
         let request = self
             .http
             .delete(self.url(&format!("storage/v1/b/{bucket}")));
-        self.storage(Method::DELETE, request)
-            .await
-            .map(drop)
-            .or_else(absent)
+        self.storage(request).await.map(drop).or_else(absent)
     }
 }
 

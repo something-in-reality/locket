@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use backon::{ExponentialBuilder, Retryable as _};
 use reqwest::header::{HeaderMap, RETRY_AFTER};
-use reqwest::{Method, RequestBuilder, Response, StatusCode};
+use reqwest::{Method, Request, RequestBuilder, Response, StatusCode};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer};
 use serde_ignored::Path;
@@ -383,13 +383,15 @@ impl Attempt for Failed {
     }
 }
 
-/// Sends `request`, of `method`, to `A`'s API, again as [`retry`] says, and reads the answer as
-/// `T`, with the paths of its body that `T` does not read.
+/// Sends `request` to `A`'s API, again as [`retry`] says of its method, and reads the answer as
+/// `T`, with the paths of its body that `T` does not read. A request that does not build fails
+/// as one never answered.
 pub(crate) async fn call<A: Api, T: DeserializeOwned>(
-    method: &Method,
     request: RequestBuilder,
 ) -> Call<(T, Unseen)> {
-    sent::<A, T>(method, &request)
+    let (client, request) = request.build_split();
+    let request = request.map_err(Failure::sent)?;
+    sent::<A, T>(&client, &request)
         .await
         .map_err(|failed| failed.failure)
 }
@@ -397,27 +399,29 @@ pub(crate) async fn call<A: Api, T: DeserializeOwned>(
 /// [`call`] of a request under an object this pass may have just made, sent again as [`found`]
 /// says while `A` answers what it names absent or not yet shown ([`Api::unsettled`]).
 pub(crate) async fn settled<A: Api, T: DeserializeOwned>(
-    method: &Method,
     request: RequestBuilder,
 ) -> Call<(T, Unseen)> {
-    found(|| sent::<A, T>(method, &request))
+    let (client, request) = request.build_split();
+    let request = request.map_err(Failure::sent)?;
+    found(|| sent::<A, T>(&client, &request))
         .await
         .map_err(|failed| failed.failure)
 }
 
-/// Sends `request`, of `method`, to `A`'s API, again as [`retry`] says, and reads the answer.
+/// Sends `request` through `client` to `A`'s API, again as [`retry`] says of its method, and
+/// reads the answer.
 async fn sent<A: Api, T: DeserializeOwned>(
-    method: &Method,
-    request: &RequestBuilder,
+    client: &reqwest::Client,
+    request: &Request,
 ) -> Result<(T, Unseen), Failed> {
     let attempt = || async {
         let request = request
             .try_clone()
             .expect("a request of a JSON or form body clones");
-        let response = request.send().await.map_err(Failed::sent)?;
+        let response = client.execute(request).await.map_err(Failed::sent)?;
         answer::<A, T>(response).await
     };
-    retry(method, &Pace::default(), attempt).await
+    retry(request.method(), &Pace::default(), attempt).await
 }
 
 /// Reads `response`, an answer of `A`'s API: its body as `T` when the status is a success, and

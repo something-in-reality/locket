@@ -59,8 +59,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use data_encoding::BASE64URL_NOPAD;
 use google_cloud_auth::credentials::service_account;
 use google_cloud_auth::signer::Signer;
-use reqwest::header::{AUTHORIZATION, HeaderValue};
 use reqwest::{Method, RequestBuilder, StatusCode};
+use secrecy::{ExposeSecret as _, SecretString};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value as Json, json};
@@ -758,7 +758,7 @@ impl Route {
 /// An access token and when it is asked for again.
 #[derive(Debug)]
 struct Token {
-    authorization: HeaderValue,
+    access: SecretString,
     until: Instant,
 }
 
@@ -845,25 +845,25 @@ impl Client {
             .map(str::to_owned)
     }
 
-    /// Returns the authorization of a token acting as `subject` with `scopes`: the one held
-    /// while it lasts, otherwise a new one.
-    async fn token(&self, subject: &str, scopes: &'static str) -> Call<HeaderValue> {
+    /// Returns a token acting as `subject` with `scopes`: the one held while it lasts, otherwise
+    /// a new one.
+    async fn token(&self, subject: &str, scopes: &'static str) -> Call<SecretString> {
         let mut tokens = self.tokens.lock().await;
         let key = (subject.to_owned(), scopes);
         if let Some(token) = tokens
             .get(&key)
             .filter(|token| Instant::now() < token.until)
         {
-            return Ok(token.authorization.clone());
+            return Ok(token.access.clone());
         }
         let token = self.grant(subject, scopes).await?;
-        let authorization = token.authorization.clone();
+        let access = token.access.clone();
         tokens.insert(key, token);
-        Ok(authorization)
+        Ok(access)
     }
 
-    /// Returns the authorization of a token acting as the administrator.
-    async fn admin(&self) -> Call<HeaderValue> {
+    /// Returns a token acting as the administrator.
+    async fn admin(&self) -> Call<SecretString> {
         self.token(&self.admin, ADMIN_SCOPES).await
     }
 
@@ -902,9 +902,8 @@ impl Client {
             .http
             .post(&self.route.token)
             .form(&[("grant_type", GRANT), ("assertion", assertion.as_str())]);
-        let (granted, _): (Granted, _) = http::call::<Client, _>(&Method::POST, request)
-            .await
-            .map_err(|failure| {
+        let (granted, _): (Granted, _) =
+            http::call::<Client, _>(request).await.map_err(|failure| {
                 failure.map(|message| {
                     let mut text = format!("failed to get a token for `{subject}`: {message}");
                     if text.contains("unauthorized_client") {
@@ -918,79 +917,18 @@ impl Client {
                     text
                 })
             })?;
-        let mut authorization = HeaderValue::try_from(format!("Bearer {}", granted.access_token))
-            .map_err(|_| {
-            Failure::Refused(String::from("invalid access token: not a header value"))
-        })?;
-        authorization.set_sensitive(true);
         let lasts = Duration::from_secs(granted.expires_in).saturating_sub(MARGIN);
         Ok(Token {
-            authorization,
+            access: SecretString::from(granted.access_token),
             until: Instant::now() + lasts,
         })
     }
 
-    /// Returns the request of `method` to `url` with `query` and `body` under `authorization`.
-    fn request(
-        &self,
-        method: &Method,
-        url: &str,
-        query: &[(&str, &str)],
-        body: Option<&Json>,
-        authorization: &HeaderValue,
-    ) -> RequestBuilder {
-        let request = self
-            .http
-            .request(method.clone(), url)
-            .query(query)
-            .header(AUTHORIZATION, authorization.clone());
-        match body {
-            Some(body) => request.json(body),
-            None => request,
-        }
-    }
-
-    /// Sends `method` to `url` with `query` and `body` under `authorization`, again as
-    /// [`http::retry`] says, and reads the answer as `T`, with the paths of its members belmont
-    /// does not read.
-    async fn fetch<T: DeserializeOwned>(
-        &self,
-        method: &Method,
-        url: &str,
-        query: &[(&str, &str)],
-        body: Option<&Json>,
-        authorization: &HeaderValue,
-    ) -> Call<(T, Unseen)> {
-        let request = self.request(method, url, query, body, authorization);
-        http::call::<Client, T>(method, request).await
-    }
-
-    /// [`Client::fetch`] of a change, whose answer's unread members the next read reports.
-    async fn call<T: DeserializeOwned>(
-        &self,
-        method: &Method,
-        url: &str,
-        query: &[(&str, &str)],
-        body: Option<&Json>,
-        authorization: &HeaderValue,
-    ) -> Call<T> {
-        let (answer, _) = self.fetch(method, url, query, body, authorization).await?;
-        Ok(answer)
-    }
-
-    /// [`Client::call`] of a write to a child of an object this pass may have just made, sent
-    /// again as [`http::settled`] says while Google does not yet show its parent.
-    async fn child<T: DeserializeOwned>(
-        &self,
-        method: &Method,
-        url: &str,
-        query: &[(&str, &str)],
-        body: Option<&Json>,
-        authorization: &HeaderValue,
-    ) -> Call<T> {
-        let request = self.request(method, url, query, body, authorization);
-        let (answer, _) = http::settled::<Client, T>(method, request).await?;
-        Ok(answer)
+    /// Returns the request of `method` to `url`, carrying `token`.
+    fn request(&self, method: Method, url: &str, token: &SecretString) -> RequestBuilder {
+        self.http
+            .request(method, url)
+            .bearer_auth(token.expose_secret())
     }
 
     /// Returns every item of the list at `url` with `query`, page by page, with the paths of the
@@ -999,7 +937,7 @@ impl Client {
         &self,
         url: &str,
         query: &[(&str, &str)],
-        authorization: &HeaderValue,
+        token: &SecretString,
     ) -> Call<(Vec<T>, Unseen)> {
         let mut items = Vec::new();
         let mut unseen = Unseen::new();
@@ -1010,8 +948,8 @@ impl Client {
                 if let Some(token) = &next {
                     paged.push(("pageToken", token.as_str()));
                 }
-                self.fetch(&Method::GET, url, &paged, None, authorization)
-                    .await?
+                let request = self.request(Method::GET, url, token).query(&paged);
+                http::call::<Client, _>(request).await?
             };
             unseen.extend(unread);
             items.extend(page.items);
@@ -1026,7 +964,7 @@ impl Client {
     /// settings Google answers, once Google shows the group.
     async fn settings(
         &self,
-        admin: &HeaderValue,
+        admin: &SecretString,
         name: &str,
         fields: &Fields<Json>,
     ) -> Call<Option<Json>> {
@@ -1034,23 +972,19 @@ impl Client {
             return Ok(None);
         };
         let url = format!("{}{}", self.route.settings, self.address(name));
-        self.child(
-            &Method::PATCH,
-            &url,
-            &[("alt", "json")],
-            Some(settings),
-            admin,
-        )
-        .await
-        .map(Some)
+        let request = self
+            .request(Method::PATCH, &url, admin)
+            .query(&[("alt", "json")])
+            .json(settings);
+        let (settings, _) = http::settled::<Client, _>(request).await?;
+        Ok(Some(settings))
     }
 
     /// Lists the send-as addresses of the user `user` but its primary one, acting as the user.
     async fn send_as(&self, user: &str) -> Call<Listing> {
-        let authorization = self.token(&self.address(user), GMAIL_SCOPES).await?;
-        let (page, unseen): (Page<GoogleSendAs>, _) = self
-            .fetch(&Method::GET, &self.route.send_as, &[], None, &authorization)
-            .await?;
+        let token = self.token(&self.address(user), GMAIL_SCOPES).await?;
+        let request = self.request(Method::GET, &self.route.send_as, &token);
+        let (page, unseen): (Page<GoogleSendAs>, _) = http::call::<Client, _>(request).await?;
         let listed = page
             .items
             .into_iter()
@@ -1068,7 +1002,7 @@ impl Client {
     /// settings and each of its members.
     async fn group(
         &self,
-        admin: &HeaderValue,
+        admin: &SecretString,
         name: String,
         group: GoogleGroup,
         whole: bool,
@@ -1091,10 +1025,11 @@ impl Client {
                 Some(listed(kind, address, member.fields()))
             }));
             let url = format!("{}{}", self.route.settings, group.email);
-            settings = Some(
-                self.call(&Method::GET, &url, &[("alt", "json")], None, admin)
-                    .await?,
-            );
+            let request = self
+                .request(Method::GET, &url, admin)
+                .query(&[("alt", "json")]);
+            let (held, _) = http::call::<Client, _>(request).await?;
+            settings = Some(held);
         }
         held.push(group.listed(&name, settings));
         Ok(Listing {
@@ -1239,9 +1174,8 @@ impl Provider for Client {
                 body.insert(String::from("password"), Json::from(password()?));
                 body.insert(String::from("changePasswordAtNextLogin"), Json::from(true));
                 let url = format!("{}users", self.route.directory);
-                let user: GoogleUser = self
-                    .call(&Method::POST, &url, &[], Some(&Json::Object(body)), &admin)
-                    .await?;
+                let request = self.request(Method::POST, &url, &admin).json(&body);
+                let (user, _): (GoogleUser, _) = http::call::<Client, _>(request).await?;
                 Ok(listed(kind.clone(), user.id.clone(), user.fields()))
             }
             Kind::Alias { user, address } => {
@@ -1251,24 +1185,20 @@ impl Provider for Client {
                     self.address(user)
                 );
                 let body = json!({ "alias": address });
-                let _: Json = self
-                    .child(&Method::POST, &url, &[], Some(&body), &self.admin().await?)
-                    .await?;
+                let request = self
+                    .request(Method::POST, &url, &self.admin().await?)
+                    .json(&body);
+                let _: (Json, _) = http::settled::<Client, _>(request).await?;
                 Ok(listed(kind.clone(), address.clone(), Fields::new()))
             }
             Kind::SendAs { user, address } => {
-                let authorization = self.token(&self.address(user), GMAIL_SCOPES).await?;
+                let token = self.token(&self.address(user), GMAIL_SCOPES).await?;
                 let mut body: Map<String, Json> = fields.clone().into_iter().collect();
                 body.insert(String::from("sendAsEmail"), Json::from(address.as_str()));
-                let send_as: GoogleSendAs = self
-                    .child(
-                        &Method::POST,
-                        &self.route.send_as,
-                        &[],
-                        Some(&Json::Object(body)),
-                        &authorization,
-                    )
-                    .await?;
+                let request = self
+                    .request(Method::POST, &self.route.send_as, &token)
+                    .json(&body);
+                let (send_as, _): (GoogleSendAs, _) = http::settled::<Client, _>(request).await?;
                 Ok(send_as.listed(user))
             }
             Kind::Group { name } => {
@@ -1277,9 +1207,8 @@ impl Provider for Client {
                 let mut body = pick(fields, &[NAME, DESCRIPTION]);
                 body.insert(String::from("email"), Json::from(address.as_str()));
                 let url = format!("{}groups", self.route.directory);
-                let group: GoogleGroup = self
-                    .call(&Method::POST, &url, &[], Some(&Json::Object(body)), &admin)
-                    .await?;
+                let request = self.request(Method::POST, &url, &admin).json(&body);
+                let (group, _): (GoogleGroup, _) = http::call::<Client, _>(request).await?;
                 let settings = self
                     .settings(&admin, name, fields)
                     .await
@@ -1296,15 +1225,10 @@ impl Provider for Client {
                 );
                 let mut body = pick(fields, &[ROLE]);
                 body.insert(String::from("email"), Json::from(address.as_str()));
-                let member: GoogleMember = self
-                    .child(
-                        &Method::POST,
-                        &url,
-                        &[],
-                        Some(&Json::Object(body)),
-                        &self.admin().await?,
-                    )
-                    .await?;
+                let request = self
+                    .request(Method::POST, &url, &self.admin().await?)
+                    .json(&body);
+                let (member, _): (GoogleMember, _) = http::settled::<Client, _>(request).await?;
                 Ok(listed(kind.clone(), address.clone(), member.fields()))
             }
         }
@@ -1322,20 +1246,18 @@ impl Provider for Client {
                 let body = user_body(fields);
                 if !body.is_empty() {
                     let url = format!("{}users/{id}", self.route.directory);
-                    let body = Json::Object(body);
-                    let user: GoogleUser = self
-                        .call(&Method::PATCH, &url, &[], Some(&body), &self.admin().await?)
-                        .await?;
+                    let request = self
+                        .request(Method::PATCH, &url, &self.admin().await?)
+                        .json(&body);
+                    let (user, _): (GoogleUser, _) = http::call::<Client, _>(request).await?;
                     updated.fields.extend(user.fields());
                 }
             }
             Kind::SendAs { user, .. } => {
-                let authorization = self.token(&self.address(user), GMAIL_SCOPES).await?;
+                let token = self.token(&self.address(user), GMAIL_SCOPES).await?;
                 let url = format!("{}/{id}", self.route.send_as);
-                let body = Json::Object(fields.clone().into_iter().collect());
-                let send_as: GoogleSendAs = self
-                    .call(&Method::PATCH, &url, &[], Some(&body), &authorization)
-                    .await?;
+                let request = self.request(Method::PATCH, &url, &token).json(fields);
+                let (send_as, _): (GoogleSendAs, _) = http::call::<Client, _>(request).await?;
                 updated.fields.extend(send_as.listed(user).fields);
             }
             Kind::Group { name } => {
@@ -1343,10 +1265,8 @@ impl Provider for Client {
                 let body = pick(fields, &[NAME, DESCRIPTION]);
                 if !body.is_empty() {
                     let url = format!("{}groups/{id}", self.route.directory);
-                    let body = Json::Object(body);
-                    let group: GoogleGroup = self
-                        .call(&Method::PATCH, &url, &[], Some(&body), &admin)
-                        .await?;
+                    let request = self.request(Method::PATCH, &url, &admin).json(&body);
+                    let (group, _): (GoogleGroup, _) = http::call::<Client, _>(request).await?;
                     updated.fields.extend(group.listed(name, None).fields);
                 }
                 if let Some(settings) = self.settings(&admin, name, fields).await? {
@@ -1361,10 +1281,10 @@ impl Provider for Client {
                     self.route.directory,
                     self.address(group)
                 );
-                let body = Json::Object(pick(fields, &[ROLE]));
-                let member: GoogleMember = self
-                    .call(&Method::PATCH, &url, &[], Some(&body), &self.admin().await?)
-                    .await?;
+                let request = self
+                    .request(Method::PATCH, &url, &self.admin().await?)
+                    .json(&pick(fields, &[ROLE]));
+                let (member, _): (GoogleMember, _) = http::call::<Client, _>(request).await?;
                 updated.fields.extend(member.fields());
             }
             Kind::Alias { .. } => {}
@@ -1375,7 +1295,7 @@ impl Provider for Client {
     /// Deletes `kind`, held as `id`: an alias, a send-as address, a group, or a member of a group.
     async fn delete(&self, kind: &Kind, id: &str) -> Call<()> {
         let directory = &self.route.directory;
-        let (authorization, url) = match kind {
+        let (token, url) = match kind {
             Kind::User { .. } => {
                 unreachable!("a user is suspended where it would be deleted (`Removal::Archive`)")
             }
@@ -1393,9 +1313,8 @@ impl Provider for Client {
                 format!("{directory}groups/{}/members/{id}", self.address(group)),
             ),
         };
-        let _: Json = self
-            .call(&Method::DELETE, &url, &[], None, &authorization)
-            .await?;
+        let request = self.request(Method::DELETE, &url, &token);
+        let _: (Json, _) = http::call::<Client, _>(request).await?;
         Ok(())
     }
 }

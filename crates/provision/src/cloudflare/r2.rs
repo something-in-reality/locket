@@ -26,15 +26,13 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::str::FromStr;
 
-use reqwest::header::AUTHORIZATION;
 use reqwest::{Method, RequestBuilder};
-use secrecy::SecretString;
-use serde::de::DeserializeOwned;
+use secrecy::{ExposeSecret as _, SecretString};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value as Json, json};
 
-use super::{Answer, bearer, message};
-use crate::http::{self, Call, Failure, Unseen};
+use super::{Answer, message};
+use crate::http::{self, Call, Failure};
 use crate::kind::{self, Effects, Info, Step};
 use crate::plan::{Fields, Listed, Listing, fields};
 use crate::provider::Provider;
@@ -384,29 +382,14 @@ impl Client {
         }
     }
 
-    /// Returns the request of `method` to the account's buckets, then `path`, in `jurisdiction`.
-    fn request(
-        &self,
-        method: &Method,
-        path: &str,
-        jurisdiction: Jurisdiction,
-    ) -> Call<RequestBuilder> {
-        Ok(self
-            .http
-            .request(
-                method.clone(),
-                format!("{}accounts/{}/r2/buckets{path}", self.api, self.account),
-            )
-            .header(AUTHORIZATION, bearer(&self.token)?)
-            .header(JURISDICTION_HEADER, jurisdiction.to_string()))
-    }
-
-    /// Sends `request`, of `method`, again as [`http::retry`] says, and reads its answer.
-    async fn send<T: DeserializeOwned>(
-        method: &Method,
-        request: RequestBuilder,
-    ) -> Call<(T, Unseen)> {
-        http::call::<Client, T>(method, request).await
+    /// Returns the request of `method` to the account's buckets, then `path`, in `jurisdiction`,
+    /// carrying the token.
+    fn request(&self, method: Method, path: &str, jurisdiction: Jurisdiction) -> RequestBuilder {
+        let url = format!("{}accounts/{}/r2/buckets{path}", self.api, self.account);
+        self.http
+            .request(method, url)
+            .bearer_auth(self.token.expose_secret())
+            .header(JURISDICTION_HEADER, jurisdiction.to_string())
     }
 
     /// Lists the buckets of `jurisdiction`, page by page, until a page is empty or holds no
@@ -419,8 +402,8 @@ impl Client {
                 .into_iter()
                 .chain(cursor.take().map(|cursor| ("cursor", cursor)))
                 .collect();
-            let request = self.request(&Method::GET, "", jurisdiction)?.query(&query);
-            let (page, unseen): (Page, _) = Client::send(&Method::GET, request).await?;
+            let request = self.request(Method::GET, "", jurisdiction).query(&query);
+            let (page, unseen): (Page, _) = http::call::<Client, _>(request).await?;
             listing.unseen.extend(unseen);
             let empty = page.result.buckets.is_empty();
             listing.listed.extend(
@@ -484,8 +467,8 @@ impl Provider for Client {
         if let Some(class) = fields.get(STORAGE_CLASS) {
             body["storageClass"] = class.clone();
         }
-        let request = self.request(&Method::POST, "", jurisdiction)?.json(&body);
-        let (created, _): (Answer<R2Bucket>, _) = Client::send(&Method::POST, request).await?;
+        let request = self.request(Method::POST, "", jurisdiction).json(&body);
+        let (created, _): (Answer<R2Bucket>, _) = http::call::<Client, _>(request).await?;
         Ok(listed(jurisdiction, created.result))
     }
 
@@ -501,9 +484,9 @@ impl Provider for Client {
                 Failure::Refused(format!("missing `storage_class` of bucket `{name}`"))
             })?;
         let request = self
-            .request(&Method::PATCH, &format!("/{}", id.name), id.jurisdiction)?
+            .request(Method::PATCH, &format!("/{}", id.name), id.jurisdiction)
             .header(STORAGE_CLASS_HEADER, class);
-        let (updated, _): (Answer<R2Bucket>, _) = Client::send(&Method::PATCH, request).await?;
+        let (updated, _): (Answer<R2Bucket>, _) = http::call::<Client, _>(request).await?;
         Ok(listed(id.jurisdiction, updated.result))
     }
 
@@ -512,8 +495,8 @@ impl Provider for Client {
     async fn delete(&self, kind: &Kind, id: &str) -> Call<()> {
         let Kind::Bucket { name } = kind;
         let id: Id = id.parse()?;
-        let request = self.request(&Method::DELETE, &format!("/{}", id.name), id.jurisdiction)?;
-        match Client::send::<Answer<Json>>(&Method::DELETE, request).await {
+        let request = self.request(Method::DELETE, &format!("/{}", id.name), id.jurisdiction);
+        match http::call::<Client, Answer<Json>>(request).await {
             Ok(_) => Ok(()),
             Err(Failure::Refused(message)) if message.contains(NOT_EMPTY) => Err(Failure::Refused(
                 format!("cannot delete bucket `{name}`: not empty ({message})"),
