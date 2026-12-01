@@ -711,4 +711,85 @@ pub(super) mod tests {
         assert!(!services(vec![old("23")]).failed());
         assert!(services(vec![old("23"), old("24")]).failed());
     }
+
+    // A Cloudflare account's buckets are laid out under the account's heading as every kind: a
+    // new bucket with its fields, a changed storage class, an undeclared bucket with what it
+    // holds and its question, and each outcome of the pass.
+    #[test]
+    fn an_accounts_buckets_are_laid_out_as_every_kind() {
+        const ID: &str = "0123456789abcdef0123456789abcdef";
+        let declaration = Declaration::new([Source {
+            provider: "cloudflare",
+            account: ID,
+            default: "",
+            files: BTreeMap::from([
+                ("backups", "location = \"weur\""),
+                ("logs", "storage_class = \"InfrequentAccess\""),
+            ]),
+        }])
+        .expect("the declaration");
+        let bucket = |name: &str| Resource {
+            account: String::from(ID),
+            kind: Kind::Cloudflare(cloudflare::Kind::R2Bucket { name: name.into() }),
+        };
+        let held = |name: &str, location: &str| Listed {
+            kind: bucket(name).kind,
+            id: format!("default/{name}"),
+            fields: fields(json!({
+                "jurisdiction": "default", "location": location, "storage_class": "Standard",
+            })),
+        };
+        let listed = vec![held("logs", "WEUR"), held("old", "ENAM")];
+        let services = Services {
+            accounts: declaration.open(|_| Err(io::Error::other("unread"))),
+            plan: provision::Plan::new(
+                declaration.resources(),
+                &Held::from([(
+                    Provider::Cloudflare,
+                    Ok(BTreeMap::from([(String::from(ID), Ok(listed.into()))])),
+                )]),
+            ),
+        };
+        assert_eq!(
+            plain(&services.render(&Layout::default())),
+            format!(
+                "cloudflare · {ID}\n  \
+                 + r2 bucket backups  jurisdiction default · location weur · storage_class \
+                 Standard\n  \
+                 ~ r2 bucket logs     storage_class  Standard → InfrequentAccess\n  \
+                 ? r2 bucket old      jurisdiction default · location ENAM · storage_class \
+                 Standard\n"
+            )
+        );
+        let questions: Vec<String> = services.questions().collect();
+        assert_eq!(
+            questions,
+            [format!(
+                "delete r2 bucket old in cloudflare · {ID} (deletes the bucket and every object \
+                 in it)"
+            )]
+        );
+        let table = services.table(&Layout::default());
+        let outcomes = [
+            ("backups", "created", String::new()),
+            ("logs", "updated", String::new()),
+            (
+                "old",
+                "failed",
+                String::from("refused: cannot delete bucket `old`: not empty"),
+            ),
+        ];
+        let lines: Vec<String> = outcomes
+            .into_iter()
+            .map(|(name, word, detail)| plain(&table.line(&outcome(&bucket(name), word, detail))))
+            .collect();
+        assert_eq!(
+            lines,
+            [
+                "  ✓ r2 bucket backups",
+                "  ✓ r2 bucket logs",
+                "  ✗ r2 bucket old      refused: cannot delete bucket `old`: not empty",
+            ]
+        );
+    }
 }
