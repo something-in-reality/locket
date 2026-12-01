@@ -59,7 +59,7 @@ use serde_json::{Map, Value as Json, json};
 use tokio::sync::OnceCell;
 
 use crate::http::{self, Call, Failure, Unseen};
-use crate::kind::{self, Exists, Info, Step};
+use crate::kind::{self, Asked, Exists, Info, Step};
 use crate::plan::{Fields, Listed, Listing, fields};
 use crate::provider::Provider;
 use crate::resource::Kind as ResourceKind;
@@ -117,7 +117,7 @@ impl kind::Kind for Kind {
     /// address.
     fn info(&self) -> &'static Info {
         const DNS_RECORD: Info = Info {
-            asked: &[PROXIED],
+            asked: &[Asked::Any(PROXIED)],
             ..Info::new(Step::DnsRecord)
         };
         const SETTING: Info = Info {
@@ -192,8 +192,8 @@ impl kind::Kind for Kind {
     }
 
     /// Returns whether `held`, the value of `field` the zone holds, agrees with `declared`: a
-    /// record's content as [`same_content`] compares it, a bot management field the zone's plan
-    /// does not hold, and any other value as [`agrees`] compares it.
+    /// record's content as [`same_content`] compares it, and any other value as [`agrees`]
+    /// compares it.
     fn agrees(&self, field: &str, held: Option<&Json>, declared: &Json) -> bool {
         match (self, held) {
             (Kind::DnsRecord { r#type, .. }, Some(Json::String(held))) if field == CONTENT => {
@@ -201,7 +201,6 @@ impl kind::Kind for Kind {
                     .as_str()
                     .is_some_and(|declared| same_content(r#type, held, declared))
             }
-            (Kind::BotManagement, None) => true,
             (_, Some(held)) => agrees(held, declared),
             (_, None) => false,
         }
@@ -2194,10 +2193,9 @@ mod tests {
         );
     }
 
-    // Bot management is put with the fields it is given alone; a field the zone's plan does not
-    // hold is no drift.
+    // Bot management is put with the fields it is given alone; a field answered null is not held.
     #[tokio::test]
-    async fn bot_management_puts_the_given_fields_and_a_plan_limited_field_is_no_drift() {
+    async fn bot_management_puts_the_given_fields_and_holds_no_null_field() {
         let server = MockServer::start().await;
         zone(&server).await;
         Mock::given(method("GET"))
@@ -2238,7 +2236,6 @@ mod tests {
         let kind = Kind::BotManagement;
         let agrees =
             |field: &str, declared: Json| kind.agrees(field, bot.fields.get(field), &declared);
-        assert!(agrees("sbfm_likely_automated", json!("allow")));
         assert!(agrees("ai_agents", json!({ "openai_agent": "block" })));
         assert!(!agrees("fight_mode", json!(true)));
         client

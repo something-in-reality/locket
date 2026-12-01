@@ -231,7 +231,7 @@ async fn sections(
         .as_ref()
         .map(|machines| machines.as_ref().map(|(plan, _)| plan));
     print!("{}", render(plans, services.as_ref(), &layout));
-    if services.as_ref().is_some_and(Services::unread) {
+    if services.as_ref().is_some_and(Services::failed) {
         failed.insert("services");
     }
     let machines = machines.flatten();

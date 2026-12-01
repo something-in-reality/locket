@@ -67,7 +67,7 @@ use serde_json::{Map, Value as Json, json};
 use tokio::sync::Mutex;
 
 use crate::http::{self, Call, Failure, Unseen};
-use crate::kind::{self, ARCHIVED, Effects, Exists, Info, Kind as _, Removal, Step};
+use crate::kind::{self, Asked, Effects, Exists, Info, Kind as _, Removal, Step};
 use crate::plan::{Fields, Listed, Listing, Note, fields};
 use crate::provider::Provider;
 use crate::resource::Kind as ResourceKind;
@@ -168,14 +168,16 @@ pub enum Kind {
 impl kind::Kind for Kind {
     /// Returns what the plan and the pass know of the kind. A user is suspended where it would be
     /// removed, and a change of its suspension, which signs it in or out, is asked; a group's
-    /// settings say who may read and join it, so their change is asked.
+    /// settings say who may read and join it, so their change is asked; a member whose role
+    /// rises, to manager or owner of its group, is asked.
     fn info(&self) -> &'static Info {
         const USER: Info = Info {
             exists: Exists::OnRequest(Removal::Archive {
+                field: SUSPENDED,
                 verb: "suspend",
                 past: "suspended",
             }),
-            asked: &[SUSPENDED],
+            asked: &[Asked::Any(SUSPENDED)],
             effects: Effects {
                 remove: "suspends the user; its mailbox and files are kept",
                 ..Effects::PLAIN
@@ -191,7 +193,7 @@ impl kind::Kind for Kind {
         };
         const SEND_AS: Info = Info::new(Step::SendAs);
         const GROUP: Info = Info {
-            asked: &[GROUP_SETTINGS],
+            asked: &[Asked::Any(GROUP_SETTINGS)],
             effects: Effects {
                 remove: "deletes the group with its conversations",
                 ..Effects::PLAIN
@@ -199,6 +201,7 @@ impl kind::Kind for Kind {
             ..Info::new(Step::Group)
         };
         const MEMBER: Info = Info {
+            asked: &[Asked::Rise(ROLE, &[self::MEMBER, MANAGER, OWNER])],
             effects: Effects {
                 remove: "removes the member from the group",
                 ..Effects::PLAIN
@@ -455,12 +458,9 @@ fn pick(fields: &Fields<Json>, names: &[&str]) -> Map<String, Json> {
 }
 
 /// Returns a user's body of `fields`: its `name` of the declared names, its organisational unit,
-/// and its suspension, which a removal sets as `archived`.
+/// and its suspension.
 fn user_body(fields: &Fields<Json>) -> Map<String, Json> {
     let mut body = pick(fields, &[ORG_UNIT, SUSPENDED]);
-    if let Some(archived) = fields.get(ARCHIVED) {
-        body.insert(String::from(SUSPENDED), archived.clone());
-    }
     let name = pick(fields, &[GIVEN_NAME, FAMILY_NAME]);
     if !name.is_empty() {
         body.insert(String::from("name"), Json::Object(name));
@@ -579,8 +579,7 @@ struct GoogleName {
 }
 
 impl GoogleUser {
-    /// Returns the user's fields as the plan holds them: a suspended user is also `archived`, the
-    /// field the pass sets where it removes a user.
+    /// Returns the user's fields as the plan holds them.
     fn fields(&self) -> Fields<Json> {
         Fields::from([
             (
@@ -596,7 +595,6 @@ impl GoogleUser {
                 Json::from(self.org_unit_path.as_str()),
             ),
             (String::from(SUSPENDED), Json::from(self.suspended)),
-            (String::from(ARCHIVED), Json::from(self.suspended)),
         ])
     }
 }
@@ -1417,7 +1415,7 @@ mod tests {
 
     use super::{Client, Domain, Kind, Resource, ResourceKind, Route};
     use crate::http::{Api as _, Failure};
-    use crate::kind::{Exists, Kind as _, Removal};
+    use crate::kind::{Asked, Exists, Kind as _, Removal};
     use crate::plan::{Fields, Listed};
     use crate::provider::Provider as _;
 
@@ -1547,7 +1545,7 @@ mod tests {
             Some(&settings),
             &json!({ "isArchived": "true" })
         ));
-        assert!(group.info().asks("settings"));
+        assert!(group.info().asked.contains(&Asked::Any("settings")));
         assert!(user("someone").agrees("givenName", Some(&json!("Some")), &json!("Some")));
     }
 
@@ -1562,12 +1560,13 @@ mod tests {
         assert_eq!(
             info.exists,
             Exists::OnRequest(Removal::Archive {
+                field: "suspended",
                 verb: "suspend",
                 past: "suspended",
             })
         );
         assert!(info.effects.remove.contains("mailbox"));
-        assert!(info.asks("suspended"));
+        assert!(info.asked.contains(&Asked::Any("suspended")));
         assert!(info.replaced_by.is_empty());
         assert_eq!(user.defaults()["suspended"], json!(false));
     }
@@ -1785,7 +1784,7 @@ mod tests {
             )],
             json!({
                 "givenName": "Some", "familyName": "One", "orgUnitPath": "/",
-                "suspended": false, "archived": false,
+                "suspended": false,
             })
         );
         assert_eq!(
@@ -1797,7 +1796,7 @@ mod tests {
             )],
             json!({
                 "givenName": "", "familyName": "", "orgUnitPath": "/",
-                "suspended": true, "archived": true,
+                "suspended": true,
             })
         );
         let alias = Kind::Alias {
@@ -2211,8 +2210,7 @@ mod tests {
         assert_eq!(updated.fields["role"], json!("OWNER"));
     }
 
-    // Where the pass removes a user it sets `archived`, which suspends the user; no call deletes
-    // one.
+    // Where the pass removes a user it sets the field its kind archives with, `suspended`.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_user_is_suspended_by_the_field_the_pass_archives_with() {
         let server = MockServer::start().await;
@@ -2233,20 +2231,32 @@ mod tests {
         let held = Listed {
             kind: crate::Kind::GoogleWorkspace(kind.clone()),
             id: String::from("1"),
-            fields: given(json!({ "suspended": false, "archived": false })),
+            fields: given(json!({ "suspended": false })),
         };
-        let client = client(&server);
-        let updated = client
-            .update(&kind, &held, &given(json!({ "archived": true })))
+        assert_eq!(
+            crate::Kind::GoogleWorkspace(kind.clone()).archived(),
+            Some("suspended")
+        );
+        let updated = client(&server)
+            .update(&kind, &held, &given(json!({ "suspended": true })))
             .await
             .expect("suspended");
-        assert_eq!(updated.fields["archived"], json!(true));
         assert_eq!(updated.fields["suspended"], json!(true));
-        assert!(matches!(
-            client.delete(&kind, "1").await,
-            Err(Failure::Refused(_))
-        ));
-        assert_eq!(requests(&server).await.len(), 1);
+    }
+
+    // The Workspace client refuses to delete a user whatever asks it, and calls nothing.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn workspaces_client_deletes_no_user() {
+        let server = MockServer::start().await;
+        tokens(&server).await;
+        let kind = Kind::User {
+            name: String::from("someone"),
+        };
+        assert_eq!(
+            client(&server).delete(&kind, "1").await,
+            Err(Failure::Refused(String::from("cannot delete a user")))
+        );
+        assert!(requests(&server).await.is_empty());
     }
 
     // A user whose send-as addresses Google refuses to list, as it has no mailbox, fails each

@@ -10,7 +10,7 @@ use serde::Serialize;
 use serde_json::Value as Json;
 
 use crate::http::Failure;
-use crate::kind::{ARCHIVED, Phase, Removal};
+use crate::kind::{Phase, Removal};
 use crate::resource::{Kind, Provider, Resource};
 
 /// A resource's fields by name: belmont's spelling for a field it defines, and the provider's
@@ -234,29 +234,46 @@ impl Entry {
         }
     }
 
-    /// Returns the differences of an update whose change destroys or discloses something, which
-    /// are made only once agreed to.
-    pub(crate) fn asked(&self) -> impl Iterator<Item = &Difference> {
+    /// Returns the differences of an update or a create whose change destroys, discloses or
+    /// grants something, which are made only once agreed to: of an update, each its kind asks;
+    /// of a create, each field it ranks above the lowest value.
+    pub(crate) fn asked(&self) -> Vec<Difference> {
         let info = self.resource.kind.info();
-        let differences = match &self.change {
-            Change::Update { differences, .. } => differences.as_slice(),
-            _ => &[],
-        };
-        differences
-            .iter()
-            .filter(move |difference| info.asks(&difference.field))
+        match &self.change {
+            Change::Update { differences, .. } => differences
+                .iter()
+                .filter(|difference| info.asks(difference))
+                .cloned()
+                .collect(),
+            Change::Create(fields) => fields
+                .iter()
+                .map(|(field, value)| Difference {
+                    field: field.clone(),
+                    held: Json::Null,
+                    declared: value.clone(),
+                })
+                .filter(|difference| info.rises(difference))
+                .collect(),
+            Change::Unchanged
+            | Change::Replace { .. }
+            | Change::Undeclared(_)
+            | Change::Failed(_) => Vec::new(),
+        }
     }
 
     /// Returns the question asked of this resource: whether to replace it, whether to make an
-    /// update whose change destroys or discloses something, and whether to remove it when it is
-    /// undeclared and not already archived.
+    /// update or a create whose change destroys, discloses or grants something, and whether to
+    /// remove it when it is undeclared and not already archived.
     pub(crate) fn question(&self) -> Option<Question<'_>> {
+        let kind = &self.resource.kind;
         match &self.change {
             Change::Replace { .. } => Some(Question::Replace(self)),
-            Change::Update { .. } if self.asked().next().is_some() => Some(Question::Update(self)),
+            Change::Update { .. } if !self.asked().is_empty() => Some(Question::Update(self)),
+            Change::Create(_) if !self.asked().is_empty() => Some(Question::Create(self)),
             Change::Undeclared(held)
-                if !(self.resource.kind.archives()
-                    && held.fields.get(ARCHIVED) == Some(&Json::Bool(true))) =>
+                if !kind
+                    .archived()
+                    .is_some_and(|field| held.fields.get(field) == Some(&Json::Bool(true))) =>
             {
                 Some(Question::Remove(self))
             }
@@ -285,12 +302,14 @@ impl Entry {
 
 /// A question the plan asks before its pass, of one resource, named by it. Its `Display` is the
 /// question: its kind's removal (`delete <resource>`, `archive <resource>`, `suspend
-/// <resource>`), `change <resource>` or `replace <resource>`.
+/// <resource>`), `create <resource>`, `change <resource>` or `replace <resource>`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Question<'a> {
     /// Whether to remove the entry's undeclared resource, as its kind removes it.
     Remove(&'a Entry),
-    /// Whether to set the entry's fields whose change destroys or discloses something.
+    /// Whether to create the entry's resource with fields that grant something.
+    Create(&'a Entry),
+    /// Whether to set the entry's fields whose change destroys, discloses or grants something.
     Update(&'a Entry),
     /// Whether to delete the entry's resource and create it again.
     Replace(&'a Entry),
@@ -301,20 +320,21 @@ impl Question<'_> {
     #[must_use]
     pub fn resource(&self) -> &Resource {
         match self {
-            Question::Remove(entry) | Question::Update(entry) | Question::Replace(entry) => {
-                &entry.resource
-            }
+            Question::Remove(entry)
+            | Question::Create(entry)
+            | Question::Update(entry)
+            | Question::Replace(entry) => &entry.resource,
         }
     }
 
     /// Returns what agreeing does: a removal's effect, as `deletes the user with its mailbox and
-    /// files`, the fields an update sets as held and declared, or a replacement's differences
-    /// and effect.
+    /// files`, the asked fields a create or an update sets as held and declared, or a
+    /// replacement's differences and effect.
     #[must_use]
     pub fn detail(&self) -> String {
         match self {
             Question::Remove(entry) => entry.resource.kind.info().effects.remove.to_owned(),
-            Question::Update(entry) => joined(entry.asked()),
+            Question::Create(entry) | Question::Update(entry) => joined(&entry.asked()),
             Question::Replace(entry) => entry.detail(),
         }
     }
@@ -322,7 +342,7 @@ impl Question<'_> {
 
 impl Question<'_> {
     /// Returns the question's verb: the removal's verb of the resource's kind (`delete`,
-    /// `archive`, `suspend`), `change` or `replace`.
+    /// `archive`, `suspend`), `create`, `change` or `replace`.
     #[must_use]
     pub fn verb(&self) -> &'static str {
         match self {
@@ -332,6 +352,7 @@ impl Question<'_> {
                 .removal()
                 .unwrap_or(Removal::Delete)
                 .verb(),
+            Question::Create(_) => "create",
             Question::Update(_) => "change",
             Question::Replace(_) => "replace",
         }
@@ -382,6 +403,7 @@ impl Plan {
             }
         }
         let (declared, read) = identified(declared, &read);
+        let mut uncompared: Vec<(String, String)> = Vec::new();
         let mut entries: Vec<Entry> = declared
             .iter()
             .filter_map(|(resource, fields)| {
@@ -398,7 +420,20 @@ impl Plan {
                             .iter()
                             .filter(|listed| resource.kind.names(&listed.kind))
                             .collect();
-                        change(resource, fields, &held)
+                        let (change, unanswered) = change(resource, fields, &held);
+                        uncompared.extend(unanswered.into_iter().map(|field| {
+                            let kind = &resource.kind;
+                            (
+                                resource.to_string(),
+                                format!(
+                                    "{} does not return {field} for this {}; it cannot be \
+                                     compared",
+                                    kind.provider(),
+                                    kind.name()
+                                ),
+                            )
+                        }));
+                        change
                     }
                 };
                 Some(Entry {
@@ -456,6 +491,7 @@ impl Plan {
             .iter()
             .flat_map(|((provider, account), listing)| notes(*provider, account, listing))
             .chain(renames(&entries))
+            .chain(uncompared)
             .collect();
         notes.sort();
         Plan {
@@ -481,8 +517,8 @@ impl Plan {
     /// Returns the plan's notes, each of an account, as `<provider>/<account>`, or of a resource,
     /// with its text, in the order of their subjects: what a provider says of it; the members
     /// its provider's answers hold that belmont does not read, a change of the provider's API
-    /// seen before it fails a read; and a creation that may be a rename of an undeclared
-    /// resource.
+    /// seen before it fails a read; a creation that may be a rename of an undeclared resource;
+    /// and each declared field a held resource's answer lacks, which is not compared.
     #[must_use]
     pub fn notes(&self) -> &[(String, String)] {
         &self.notes
@@ -674,21 +710,29 @@ pub(crate) fn differences(
 
 /// Returns the change of the declared `resource` with `declared`, held as `held`: what its
 /// account lists at its name. Its kind's defaults are declared where `declared` leaves them out.
-fn change(resource: &Resource, declared: &Fields<Json>, held: &[&Listed]) -> Change {
+/// Of a held resource, the plan compares the fields its kind compares, and those of them its
+/// provider's answer holds; it returns the others, which are neither compared nor sent.
+fn change(resource: &Resource, declared: &Fields<Json>, held: &[&Listed]) -> (Change, Vec<String>) {
     let kind = &resource.kind;
     let mut fields = kind.defaults();
     fields.extend(declared.clone());
     let held = match held {
-        [] if kind.creates() => return Change::Create(fields),
+        [] if kind.creates() => return (Change::Create(fields), Vec::new()),
         [] => {
-            return Change::Failed(Failure::Refused(format!("{} not found", kind.name())));
+            let failure = Failure::Refused(format!("{} not found", kind.name()));
+            return (Change::Failed(failure), Vec::new());
         }
         [held] => *held,
-        held => return Change::Failed(shared(held)),
+        held => return (Change::Failed(shared(held)), Vec::new()),
     };
-    let differences = differences(kind, &held.fields, &fields);
+    let (answered, unanswered): (Fields<Json>, Fields<Json>) = kind
+        .compared(&held.fields, &fields)
+        .into_iter()
+        .partition(|(field, _)| held.fields.contains_key(field));
+    let unanswered = unanswered.into_keys().collect();
+    let differences = differences(kind, &held.fields, &answered);
     let held = held.clone();
-    if differences.is_empty() {
+    let change = if differences.is_empty() {
         Change::Unchanged
     } else if differences
         .iter()
@@ -701,5 +745,6 @@ fn change(resource: &Resource, declared: &Fields<Json>, held: &[&Listed]) -> Cha
         }
     } else {
         Change::Update { held, differences }
-    }
+    };
+    (change, unanswered)
 }

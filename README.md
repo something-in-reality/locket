@@ -295,10 +295,12 @@ and `google-workspace` (domains: `default.toml` names the administrator, and the
 users and groups; a group lists its `members`, `owners` and `managers`). belmont stores nothing
 of them: each run reads what each account holds, and `apply` reads it again before it changes
 anything, making only a change still as shown. It creates and changes what is declared. It asks
-by name, at a terminal, before it removes, replaces or makes a change that destroys or discloses
-something; a "no", or no terminal, leaves that resource as it is held. A repository is archived
-and a Workspace user suspended, never deleted; a suspended user keeps its mailbox and files, and
-the question says so. A provider's rate limits are waited out as it asks. The plan notes what a
+by name, at a terminal, before it removes, replaces or makes a change that destroys, discloses or
+grants something (a GitHub member made `admin`, a group member made manager or owner); a "no", or
+no terminal, leaves that resource as it is held. A repository is archived and a Workspace user
+suspended, never deleted; a suspended user keeps its mailbox and files, and the question says
+so. An archived repository is frozen: only `archived` is compared. A declared field a provider
+does not return is noted and never set. A provider's rate limits are waited out as it asks. The plan notes what a
 provider says of an account or a resource (a Resend record not yet verified), and a resource
 whose own read fails is failed while the rest of its account is planned. The services need only
 the root seed and `services/`, so they work with no cluster declared.

@@ -124,6 +124,16 @@ impl Kind {
         }
     }
 
+    /// Returns the fields of `declared` the plan compares with `held`, as the kind states.
+    pub(crate) fn compared(&self, held: &Fields<Json>, declared: &Fields<Json>) -> Fields<Json> {
+        match self {
+            Kind::Cloudflare(kind) => kind.compared(held, declared),
+            Kind::Github(kind) => kind.compared(held, declared),
+            Kind::Resend(kind) => kind.compared(held, declared),
+            Kind::GoogleWorkspace(kind) => kind.compared(held, declared),
+        }
+    }
+
     /// Returns the fields the kind declares where a declaration leaves them out, with their
     /// values.
     pub(crate) fn defaults(&self) -> Fields<Json> {
@@ -149,9 +159,13 @@ impl Kind {
         self.removal().is_some()
     }
 
-    /// Returns whether belmont archives an object of this kind where it would delete one.
-    pub(crate) fn archives(&self) -> bool {
-        matches!(self.removal(), Some(Removal::Archive { .. }))
+    /// Returns the field an archived object of this kind holds true, when belmont archives one
+    /// where it would delete it.
+    pub(crate) fn archived(&self) -> Option<&'static str> {
+        match self.removal()? {
+            Removal::Archive { field, .. } => Some(field),
+            Removal::Delete => None,
+        }
     }
 
     /// Returns the kind's step.
