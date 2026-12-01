@@ -96,7 +96,7 @@ impl Bar {
 
     /// Returns the line a bar prints of its phase where standard output is no terminal:
     /// `  … <name>  <phase>`.
-    fn printed(&self) -> String {
+    pub(crate) fn printed(&self) -> String {
         let line = Line::new(Mark::Working, self.name.clone()).with(Detail::text(&self.phase));
         self.table.line(&line)
     }
@@ -124,6 +124,13 @@ impl Bar {
 
     /// Clears the bar, printing nothing.
     pub(crate) fn clear(self) {
+        drop(self);
+    }
+}
+
+impl Drop for Bar {
+    /// Clears the bar from the terminal.
+    fn drop(&mut self) {
         if let Some(progress) = &self.progress {
             progress.finish_and_clear();
         }

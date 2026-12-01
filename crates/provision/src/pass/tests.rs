@@ -711,7 +711,7 @@ async fn an_empty_declaration_plans_nothing_and_calls_no_provider() {
     let server = MockServer::start().await;
     let declaration = declaration(&[]);
     let accounts = accounts(&declaration, &server);
-    let held = accounts.read().await;
+    let held = accounts.read(|_, _| ()).await;
     assert!(held.is_empty(), "{held:?}");
     assert_eq!(accounts.plan().await, Plan::default());
     let requests = server.received_requests().await.expect("requests recorded");
@@ -774,6 +774,60 @@ async fn created(server: &MockServer, domain: &str, region: &str, id: &str) {
         .expect(1)
         .mount(server)
         .await;
+}
+
+// Each account is held as being read while it is read, at plan time and again in the pass, and
+// each change is held as being made while it is made, in the order of the pass's lines.
+#[tokio::test(flavor = "multi_thread")]
+async fn reads_and_changes_are_held_while_they_are_made() {
+    let declaration = declaration(&DOMAINS);
+    let server = MockServer::start().await;
+    domains(&server).await;
+    Mock::given(method("DELETE"))
+        .and(path("/resend/domains/d-1"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "object": "domain", "id": "d-1", "deleted": true,
+        })))
+        .mount(&server)
+        .await;
+    created(&server, "012.dev", "ap-northeast-1", "d-2").await;
+    created(&server, "mail.012.dev", "us-east-1", "d-3").await;
+    let accounts = accounts(&declaration, &server);
+    let read = std::sync::Mutex::new(Vec::new());
+    let reading = |provider: Provider, account: &str| {
+        read.lock()
+            .expect("a lock")
+            .push(format!("{provider}/{account}"));
+    };
+    let plan = accounts.plan_with(reading).await;
+    let mut planned = read.lock().expect("a lock").clone();
+    planned.sort();
+    assert_eq!(planned, ["resend/012.dev", "resend/mail.012.dev"]);
+
+    let agreed = plan
+        .questions()
+        .map(|question| question.resource().clone())
+        .collect();
+    let made = std::sync::Mutex::new(Vec::new());
+    accounts
+        .pass_with(
+            &plan,
+            &agreed,
+            reading,
+            |entry| {
+                made.lock()
+                    .expect("a lock")
+                    .push(entry.resource.to_string())
+            },
+            |_, _, _| (),
+        )
+        .await
+        .expect("the pass");
+    assert_eq!(read.lock().expect("a lock").len(), 4);
+    assert_eq!(
+        *made.lock().expect("a lock"),
+        ["resend/012.dev/domain", "resend/mail.012.dev/domain"]
+    );
 }
 
 // A domain held in another region is replaced once agreed to: deleted, then created in its own

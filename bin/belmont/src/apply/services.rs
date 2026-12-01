@@ -11,10 +11,10 @@ use std::path::Path;
 use anstream::println;
 use anyhow::{Context as _, Result};
 use identity::{Root, Seed};
-use provision::{Accounts, Change, Entry, Question, Resource, SERVICES};
+use provision::{Accounts, Change, Entry, Provider, Question, Resource, SERVICES};
 
 use crate::layout::{Count, Detail, Heading, Layout, Line, Mark, Name, Table};
-use crate::live::Live;
+use crate::live::{Bar, Live};
 use crate::terminal::{self, Answer};
 
 /// The services section's plan: the accounts, and what each holds against its declaration.
@@ -40,7 +40,12 @@ impl Services {
     /// # Errors
     ///
     /// `services/` failing to read, or an account's files breaking their provider's grammar.
-    pub(super) async fn plan(infrastructure: &Path, root: &Seed<Root>) -> Result<Services> {
+    pub(super) async fn plan(
+        infrastructure: &Path,
+        root: &Seed<Root>,
+        layout: &Layout,
+        live: &Live,
+    ) -> Result<Services> {
         #[expect(clippy::disallowed_methods, reason = "apply reads the accounts")]
         let accounts = declaration::services(infrastructure, root).with_context(|| {
             format!(
@@ -48,7 +53,7 @@ impl Services {
                 infrastructure.join(SERVICES).display()
             )
         })?;
-        let plan = accounts.plan().await;
+        let plan = accounts.plan_with(reading(&accounts, layout, live)).await;
         Ok(Services { accounts, plan })
     }
 
@@ -215,20 +220,51 @@ impl Agreed {
             mut left,
         } = self;
         let table = services.table(layout);
-        let bar = live.bar(table, &Name::from("services"), "applying");
+        let making = |entry: &Entry| live.bar(table, &name(&entry.resource), phase(&entry.change));
         let report = |resource: &Resource, word: &str, detail: String| {
             let line = outcome(resource, word, detail);
             left.push(line.mark);
             live.print(&table.line(&line));
-            bar.step(&name(resource).plain());
         };
-        let passed = services
+        services
             .accounts
-            .pass(&services.plan, &agreed, report)
-            .await;
-        bar.clear();
-        passed?;
+            .pass_with(
+                &services.plan,
+                &agreed,
+                reading(&services.accounts, layout, live),
+                making,
+                report,
+            )
+            .await?;
         Ok(left.into_iter().collect())
+    }
+}
+
+/// Returns what an account's read holds while it is read: a bar of the account in `live`, named
+/// as its heading, among the bars of the accounts `accounts` declares.
+fn reading<'a>(
+    accounts: &Accounts,
+    layout: &Layout,
+    live: &'a Live,
+) -> impl Fn(Provider, &str) -> Bar + use<'a> {
+    let named =
+        |provider: Provider, account: &str| Name::from(format!("{provider} · {account}").as_str());
+    let names: Vec<Name> = accounts
+        .accounts()
+        .map(|(provider, account)| named(provider, account))
+        .collect();
+    let table = layout.table(&names);
+    move |provider, account| live.bar(table, &named(provider, account), "reading")
+}
+
+/// Returns the phase of a resource whose `change` is being made.
+fn phase(change: &Change) -> &'static str {
+    match change {
+        Change::Create(_) => "creating",
+        Change::Update { .. } => "updating",
+        Change::Replace { .. } => "replacing",
+        Change::Undeclared(_) => "removing",
+        Change::Unchanged | Change::Failed(_) => "working",
     }
 }
 
@@ -480,9 +516,14 @@ pub(super) mod tests {
         let hex: String = (0u8..32).map(|byte| format!("{byte:02x}")).collect();
         fs_err::write(&seed, hex).expect("the known-answer seed");
         let root = Seed::<Root>::read(&seed).expect("the seed");
-        let unread = Services::plan(infrastructure.path(), &root)
-            .await
-            .expect("the plan");
+        let unread = Services::plan(
+            infrastructure.path(),
+            &root,
+            &Layout::default(),
+            &Live::new(&Layout::default()),
+        )
+        .await
+        .expect("the plan");
         assert_eq!(
             plain(&unread.render(&Layout::default())),
             "cloudflare\n  \
@@ -791,5 +832,32 @@ pub(super) mod tests {
                 "  ✗ r2 bucket old      refused: cannot delete bucket `old`: not empty",
             ]
         );
+    }
+
+    // Where standard output is no terminal, an account's read and a resource's change are bars
+    // that draw nothing; the line each would show is the account's heading or the resource's
+    // name, in the phase of its work.
+    #[test]
+    fn work_on_the_services_is_a_bar_named_as_its_line() {
+        let layout = Layout::default();
+        let live = Live::new(&layout);
+        let services = esther();
+        let reading = reading(&services.accounts, &layout, &live);
+        let read = reading(Provider::Cloudflare, ZONE);
+        let printed = plain(&read.printed());
+        assert!(
+            printed.contains(&format!("cloudflare · {ZONE}")),
+            "{printed}"
+        );
+        assert!(printed.ends_with("reading"), "{printed}");
+        let table = services.table(&layout);
+        let entry = &services.plan.entries()[0];
+        let making = live.bar(table, &name(&entry.resource), phase(&entry.change));
+        assert!(
+            plain(&making.printed()).ends_with(phase(&entry.change)),
+            "{}",
+            making.printed()
+        );
+        assert_eq!(phase(&Change::Unchanged), "working");
     }
 }

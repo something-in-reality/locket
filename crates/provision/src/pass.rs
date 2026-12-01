@@ -131,13 +131,22 @@ fn refused(error: &dyn std::error::Error) -> Failure {
 }
 
 impl Accounts {
+    /// Returns each declared account, by its provider and name.
+    pub fn accounts(&self) -> impl Iterator<Item = (Provider, &str)> {
+        let accounts = self.declaration.accounts.keys();
+        accounts.map(|(provider, account)| (*provider, account.as_str()))
+    }
+
     /// Lists what each account holds, every account of every provider at once, each within its
-    /// bound: the kinds its provider creates on request and those it declares.
-    pub(crate) async fn read(&self) -> Held {
+    /// bound: the kinds its provider creates on request and those it declares. `reading` returns
+    /// what is held while an account is read, which is dropped once it is.
+    pub(crate) async fn read<R>(&self, reading: impl Fn(Provider, &str) -> R) -> Held {
+        let reading = &reading;
         let providers = self.clients.iter().map(|(provider, clients)| async move {
             let held = match clients {
                 Ok(clients) => {
                     let reads = clients.iter().map(|(account, client)| async move {
+                        let _reading = reading(*provider, account);
                         let scope = self.declaration.scope(*provider, account);
                         let read = bounded(client.read(&scope)).await;
                         (account.clone(), read)
@@ -153,7 +162,13 @@ impl Accounts {
 
     /// Reads each account and returns the plan of the declaration against what it holds.
     pub async fn plan(&self) -> Plan {
-        Plan::new(&self.declaration.resources, &self.read().await)
+        self.plan_with(|_, _| ()).await
+    }
+
+    /// Plans as [`Accounts::plan`] does, `reading` returning what is held while an account is
+    /// read.
+    pub async fn plan_with<R>(&self, reading: impl Fn(Provider, &str) -> R) -> Plan {
+        Plan::new(&self.declaration.resources, &self.read(reading).await)
     }
 
     /// Plans again, and makes the changes of `plan` that the new plan holds the same, account
@@ -173,10 +188,28 @@ impl Accounts {
         &self,
         plan: &Plan,
         agreed: &BTreeSet<Resource>,
+        report: impl FnMut(&Resource, &'static str, String),
+    ) -> Result<()> {
+        self.pass_with(plan, agreed, |_, _| (), |_| (), report)
+            .await
+    }
+
+    /// Passes as [`Accounts::pass`] does, `reading` returning what is held while an account is
+    /// read, and `making` what is held while a change is made, each dropped once it is.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Accounts::pass`].
+    pub async fn pass_with<R, M>(
+        &self,
+        plan: &Plan,
+        agreed: &BTreeSet<Resource>,
+        reading: impl Fn(Provider, &str) -> R,
+        making: impl Fn(&Entry) -> M,
         mut report: impl FnMut(&Resource, &'static str, String),
     ) -> Result<()> {
         type Phases<'a> = BTreeMap<Phase, Vec<&'a Entry>>;
-        let now = self.plan().await;
+        let now = self.plan_with(reading).await;
         let mut stopped: Vec<String> = now
             .unread()
             .iter()
@@ -235,6 +268,7 @@ impl Accounts {
                         stopped.push(format!("{} changed since the plan", entry.resource));
                         continue;
                     }
+                    let _making = making(entry);
                     let made = bounded(self.change(entry, agreed, &mut report)).await;
                     let Err(failure) = made else {
                         continue;

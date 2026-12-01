@@ -154,12 +154,15 @@ pub(crate) async fn run(settings: &Settings, verb: Verb) -> Result<ExitCode> {
         .as_ref()
         .map(|(_, dir)| (dir.clone(), written(dir)));
     let root = bootstrap::root(settings, declared.as_ref(), verb.into())?;
-    let services = || Services::plan(&infrastructure, &root);
+    let live = Live::new(&layout);
+    let services = || Services::plan(&infrastructure, &root, &layout, &live);
     let (cluster, mut daemon) = match open(declared.as_ref(), &root).await {
         Ok(Some(opened)) => opened,
-        Ok(None) => return Ok(sections(Ok(None), services().await, &written, verb, layout).await),
+        Ok(None) => {
+            return Ok(sections(Ok(None), services().await, &written, verb, layout, &live).await);
+        }
         Err(error) => {
-            return Ok(sections(Err(error), services().await, &written, verb, layout).await);
+            return Ok(sections(Err(error), services().await, &written, verb, layout, &live).await);
         }
     };
     let applied = cluster.close_after(async {
@@ -169,14 +172,14 @@ pub(crate) async fn run(settings: &Settings, verb: Verb) -> Result<ExitCode> {
         let flake = match flake {
             Ok(flake) => flake,
             Err(error) => {
-                return sections(Err(error), services().await, &written, verb, layout).await;
+                return sections(Err(error), services().await, &written, verb, layout, &live).await;
             }
         };
         let (machines, services) = tokio::join!(
-            Context::new(&cluster, &flake, &root, &mut daemon),
+            Context::new(&cluster, &flake, &root, &mut daemon, &layout, &live),
             services()
         );
-        sections(machines.map(Some), services, &written, verb, layout).await
+        sections(machines.map(Some), services, &written, verb, layout, &live).await
     });
     Ok(applied.await)
 }
@@ -227,6 +230,7 @@ async fn sections(
     written: &Option<(PathBuf, [Option<Vec<u8>>; 3])>,
     verb: Verb,
     layout: Layout,
+    live: &Live,
 ) -> ExitCode {
     let mut failed = BTreeSet::new();
     let machines = reported("machines", machines, &mut failed);
@@ -274,16 +278,15 @@ async fn sections(
     let services =
         services.and_then(|services| reported("services", services.ask(&layout), &mut failed));
     let mut summary = Summary::default();
-    let live = Live::new(&layout);
     if let Some(services) = services {
-        let published = services.publish(&layout, &live).await;
+        let published = services.publish(&layout, live).await;
         let published = reported("services", published, &mut failed);
         summary.changes = published.unwrap_or_default();
     }
     let code = match machines {
         Some((answers, context)) => reported(
             "machines",
-            answers.publish(context, &layout, &live).await,
+            answers.publish(context, &layout, live).await,
             &mut failed,
         ),
         None => None,
@@ -549,17 +552,25 @@ impl<'a> Context<'a> {
         flake: &'a build::Flake<'a>,
         root: &'a Seed<Root>,
         daemon: &'a mut Daemon,
+        layout: &Layout,
+        live: &Live,
     ) -> Result<(Plan, Context<'a>)> {
         let declaration = &cluster.declaration;
         let store = Store::memory(cluster.endpoint());
         let (log, log_host) = cluster.log();
         let ids = declaration.topology().hosts();
+        let names: Vec<layout::Name> = ids
+            .keys()
+            .map(|host| layout::Name::from(host.as_str()))
+            .collect();
+        let table = layout.table(&names);
         let nodename = darwin::nodename();
         let mac = Mac::find(declaration, root, &nodename);
         // Hosts and the Mac's system evaluate at once, and the log folds beside them.
         let evaluating = async {
             let evaluated = stream::iter(ids)
                 .map(|(host, &id)| async move {
+                    let _bar = live.bar(table, &layout::Name::from(host.as_str()), "evaluating");
                     let declared = declaration.host(host)?;
                     let derivation = flake.system(declared).await;
                     let derivation =
@@ -580,7 +591,11 @@ impl<'a> Context<'a> {
         };
         let evaluating_mac = async {
             match &mac {
-                Some(mac) => mac.system(flake).await.map(Some),
+                Some(mac) => {
+                    let name = layout::Name::from(mac.host().name().as_str());
+                    let _bar = live.bar(layout.table([&name]), &name, "evaluating");
+                    mac.system(flake).await.map(Some)
+                }
                 None => Ok(None),
             }
         };
