@@ -422,15 +422,9 @@ impl Plan {
                             .collect();
                         let (change, unanswered) = change(resource, fields, &held);
                         uncompared.extend(unanswered.into_iter().map(|field| {
-                            let kind = &resource.kind;
                             (
                                 resource.to_string(),
-                                format!(
-                                    "{} does not return {field} for this {}; it cannot be \
-                                     compared",
-                                    kind.provider(),
-                                    kind.name()
-                                ),
+                                format!("{field} is not returned, so it is not compared"),
                             )
                         }));
                         change
@@ -487,9 +481,28 @@ impl Plan {
             }));
         }
         entries.sort_by_key(Entry::phase);
+        let mut unseen: BTreeMap<Provider, BTreeSet<&str>> = BTreeMap::new();
+        for ((provider, _), listing) in &read {
+            let paths = listing.unseen.iter().map(String::as_str);
+            unseen.entry(*provider).or_default().extend(paths);
+        }
+        let unseen = unseen
+            .into_iter()
+            .filter(|(_, paths)| !paths.is_empty())
+            .map(|(provider, paths)| {
+                let paths: Vec<&str> = paths.into_iter().collect();
+                (
+                    provider.to_string(),
+                    format!(
+                        "{provider} returns fields belmont does not read: {}",
+                        paths.join(", ")
+                    ),
+                )
+            });
         let mut notes: Vec<(String, String)> = read
             .iter()
             .flat_map(|((provider, account), listing)| notes(*provider, account, listing))
+            .chain(unseen)
             .chain(renames(&entries))
             .chain(uncompared)
             .collect();
@@ -514,11 +527,12 @@ impl Plan {
         &self.unread
     }
 
-    /// Returns the plan's notes, each of an account, as `<provider>/<account>`, or of a resource,
-    /// with its text, in the order of their subjects: what a provider says of it; the members
-    /// its provider's answers hold that belmont does not read, a change of the provider's API
-    /// seen before it fails a read; a creation that may be a rename of an undeclared resource;
-    /// and each declared field a held resource's answer lacks, which is not compared.
+    /// Returns the plan's notes, each of a provider, of an account as `<provider>/<account>`, or
+    /// of a resource, with its text, in the order of their subjects: what a provider says of an
+    /// account or a resource; once per provider, the members its answers hold that belmont does
+    /// not read, a change of the provider's API seen before it fails a read; a creation that may
+    /// be a rename of an undeclared resource; and each declared field a held resource's answer
+    /// lacks, which is not compared.
     #[must_use]
     pub fn notes(&self) -> &[(String, String)] {
         &self.notes
@@ -610,7 +624,7 @@ fn identified<'a>(
 }
 
 /// Returns the notes of `account` of `provider`, read as `listing`: what the provider says of the
-/// account or of a resource of it, and the members its answers hold that belmont does not read.
+/// account or of a resource of it.
 fn notes(provider: Provider, account: &str, listing: &Listing) -> Vec<(String, String)> {
     let subject = |kind: &Option<Kind>| match kind {
         Some(kind) => Resource {
@@ -620,21 +634,10 @@ fn notes(provider: Provider, account: &str, listing: &Listing) -> Vec<(String, S
         .to_string(),
         None => format!("{provider}/{account}"),
     };
-    let unseen = (!listing.unseen.is_empty()).then(|| {
-        let paths: Vec<&str> = listing.unseen.iter().map(String::as_str).collect();
-        (
-            subject(&None),
-            format!(
-                "the provider's answers hold what belmont does not read: {}",
-                paths.join(", ")
-            ),
-        )
-    });
     listing
         .notes
         .iter()
         .map(|note| (subject(&note.kind), note.text.clone()))
-        .chain(unseen)
         .collect()
 }
 

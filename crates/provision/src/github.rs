@@ -522,6 +522,8 @@ impl Answer for OrganizationAnswer {
         "members_can_view_dependency_insights", "members_can_fork_private_repositories",
         "web_commit_signoff_required", "deploy_keys_enabled_for_repositories",
         "secret_scanning_push_protection_custom_link",
+        "secret_scanning_push_protection_custom_link_enabled",
+        "secret_scanning_validity_checks_enabled",
         // Code security defaults for new repositories, which GitHub replaced with code security
         // configurations.
         "advanced_security_enabled_for_new_repositories",

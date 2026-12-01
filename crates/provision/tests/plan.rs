@@ -684,7 +684,7 @@ fn a_kinds_defaults_are_compared_as_declared() {
 // A creation whose declared fields an undeclared resource of its kind holds may be a rename,
 // and is named so; one that declares nothing beyond its kind's defaults, a TXT record keyed by
 // its content among the apex's, is no rename. What the zone's answers hold that belmont does not
-// read is named once for the account.
+// read is named once for the provider.
 #[test]
 fn a_possible_rename_and_unread_members_are_noted() {
     let declaration = Declaration::new([Source {
@@ -734,8 +734,8 @@ fn a_possible_rename_and_unread_members_are_noted() {
     assert_eq!(
         notes,
         [
-            "cloudflare/012.dev the provider's answers hold what belmont does not read: \
-             result[].comment, result[].tags",
+            "cloudflare cloudflare returns fields belmont does not read: result[].comment, \
+             result[].tags",
             "cloudflare/012.dev/dns_record/MX/012.dev may be a rename of \
              cloudflare/012.dev/dns_record/MX/mail.012.dev, which holds its fields",
         ]
@@ -1069,10 +1069,7 @@ fn a_declared_field_the_answer_lacks_is_noted_and_not_compared() {
         plan.notes(),
         [(
             String::from("cloudflare/012.dev/bot_management"),
-            String::from(
-                "cloudflare does not return ai_training for this bot_management; it cannot be \
-                 compared"
-            )
+            String::from("ai_training is not returned, so it is not compared")
         )]
     );
     let Change::Update { differences, .. } = &plan.entries()[0].change else {

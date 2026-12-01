@@ -528,6 +528,7 @@ struct GoogleUser {
     _etag: Option<Json>,
     _is_admin: Option<Json>,
     _is_delegated_admin: Option<Json>,
+    _is_guest_user: Option<Json>,
     _last_login_time: Option<Json>,
     _creation_time: Option<Json>,
     _archival_time: Option<Json>,

@@ -1605,10 +1605,7 @@ async fn a_declared_field_the_answer_lacks_is_not_sent() {
         plan.notes(),
         [(
             String::from("cloudflare/012.dev/bot_management"),
-            String::from(
-                "cloudflare does not return ai_training for this bot_management; it cannot be \
-                 compared"
-            )
+            String::from("ai_training is not returned, so it is not compared")
         )]
     );
     let (passed, lines) = pass(&accounts, &plan, false).await;

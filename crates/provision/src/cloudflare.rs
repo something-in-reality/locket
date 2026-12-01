@@ -637,6 +637,10 @@ struct CloudflareSetting {
     _modified_on: Json,
     #[serde(rename = "time_remaining", default)]
     _time_remaining: Json,
+    #[serde(rename = "certificate_status", default)]
+    _certificate_status: Json,
+    #[serde(rename = "validation_errors", default)]
+    _validation_errors: Json,
 }
 
 /// One account's client: its token and its zone, whose id it looks up once.
