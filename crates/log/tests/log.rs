@@ -486,15 +486,14 @@ async fn fold_skips_a_record_that_fails_to_decode() {
 // Appends log nothing at `info` and above, the levels a host's journal receives, from a remote
 // writer and from the log's own host in process, while a fold follows them: a host that forwards
 // its journal to the log appends nothing that its appends cause.
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test]
 async fn appends_emit_no_event_the_journal_receives() {
     use tracing_subscriber::layer::SubscriberExt as _;
 
     let events = Arc::new(AtomicUsize::new(0));
-    tracing::subscriber::set_global_default(
+    let _subscriber = tracing::subscriber::set_default(
         tracing_subscriber::registry().with(Count(tracing::Level::INFO, Arc::clone(&events))),
-    )
-    .expect("the test's subscriber");
+    );
     tracing::info!("counted");
     assert_eq!(events.load(Ordering::SeqCst), 1);
 
