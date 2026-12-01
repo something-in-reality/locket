@@ -1,11 +1,31 @@
-//! What Google's REST APIs share: a list's pages ([`list`]) and an error's message
-//! ([`message`]), which the Workspace APIs and Cloud Storage answer alike.
+//! What Google's APIs share: a service account's key as a provider's token
+//! ([`service_account`]), and a list's pages ([`list`]) and an error's message ([`message`]),
+//! which the Workspace APIs and Cloud Storage answer alike.
 
 use reqwest::RequestBuilder;
 use serde::Deserialize;
 use serde_json::Value as Json;
 
-use crate::http::{self, Answer, Api, Call, Unseen};
+use crate::http::{self, Answer, Api, Call, Failure, Unseen};
+use crate::resource::Provider;
+
+/// Returns `key`, `provider`'s token, as a service account's key: the JSON `google-cloud-auth`
+/// builds its credentials from. Installs ring as rustls's default provider, which the key's
+/// signing takes.
+///
+/// # Errors
+///
+/// [`refused`] when `key` is not JSON.
+pub(crate) fn service_account(provider: Provider, key: &str) -> Call<Json> {
+    http::install_ring();
+    serde_json::from_str(key)
+        .map_err(|_| refused(provider, "invalid service account key: not JSON"))
+}
+
+/// Returns the refusal of `provider`'s token, a service account's key, for `why`.
+pub(crate) fn refused(provider: Provider, why: &str) -> Failure {
+    Failure::Refused(format!("failed to read the {provider} token: {why}"))
+}
 
 /// A page of a list: its items, under the name the list gives them, and the next page's token.
 #[derive(Debug, Deserialize)]

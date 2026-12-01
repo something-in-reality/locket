@@ -143,17 +143,15 @@ fn client<'a>(
         File::Cloudflare(directory) => directory.client(account, bearer()),
         File::Github(_) => Box::new(github::Client::new(account, bearer())),
         File::Resend(_) => Box::new(resend::Client::new(account, bearer())),
-        File::GoogleWorkspace(file) => Box::new(
-            google_workspace::Client::new(account, file, text).map_err(|error| refused(&error))?,
-        ),
-        File::GoogleCloud(_) => Box::new(
-            google_cloud::Client::new(account, text, images).map_err(|error| refused(&error))?,
-        ),
+        File::GoogleWorkspace(file) => {
+            Box::new(google_workspace::Client::new(account, file, text)?)
+        }
+        File::GoogleCloud(_) => Box::new(google_cloud::Client::new(account, text, images)?),
     })
 }
 
 /// Returns the refusal of a provider whose token fails: `error` and each of its sources.
-fn refused(error: &dyn std::error::Error) -> Failure {
+pub(crate) fn refused(error: &dyn std::error::Error) -> Failure {
     let chain = std::iter::successors(Some(error), |error| error.source());
     Failure::Refused(
         chain

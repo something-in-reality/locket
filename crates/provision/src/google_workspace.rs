@@ -736,22 +736,17 @@ impl Client {
     ///
     /// # Errors
     ///
-    /// [`Error::Token`](crate::Error::Token) when `key` is not a service account's key as JSON.
-    pub(crate) fn new(domain: &str, account: &Domain, key: &str) -> crate::Result<Client> {
-        http::install_ring();
-        let token = |source| crate::Error::Token {
-            provider: crate::Provider::GoogleWorkspace,
-            source,
-        };
-        let key: Json = serde_json::from_str(key)
-            .map_err(|_| token("invalid service account key: not JSON".into()))?;
+    /// [`google::refused`] when `key` is not a service account's key as JSON.
+    pub(crate) fn new(domain: &str, account: &Domain, key: &str) -> Call<Client> {
+        let refused = |why: &str| google::refused(crate::Provider::GoogleWorkspace, why);
+        let key = google::service_account(crate::Provider::GoogleWorkspace, key)?;
         let client_id = key["client_id"]
             .as_str()
-            .ok_or_else(|| token("invalid service account key: missing `client_id`".into()))?
+            .ok_or_else(|| refused("invalid service account key: missing `client_id`"))?
             .to_owned();
         let signer = service_account::Builder::new(key)
             .build_signer()
-            .map_err(|error| token(error.into()))?;
+            .map_err(|error| refused(crate::pass::refused(&error).message()))?;
         Ok(Client::at(
             domain,
             &account.admin,

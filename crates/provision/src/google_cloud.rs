@@ -57,6 +57,7 @@ use serde::Deserialize;
 use serde_json::{Value as Json, json};
 use tokio::sync::OnceCell;
 
+use crate::google;
 use crate::http::{self, Call, Failure};
 use crate::kind::{self, Asked, Effects, Info, Step};
 use crate::plan::{Difference, Fields, Listed, Listing};
@@ -611,22 +612,19 @@ impl<'a> Client<'a> {
     ///
     /// # Errors
     ///
-    /// [`Error::Token`](crate::Error::Token) when `key` is not a service account's key as JSON.
+    /// [`google::refused`] when `key` is not a service account's key as JSON.
     pub(crate) fn new(
         project: &str,
         key: &str,
         images: Option<&'a dyn Images>,
-    ) -> crate::Result<Client<'a>> {
-        http::install_ring();
-        let token = |source| crate::Error::Token {
-            provider: crate::Provider::GoogleCloud,
-            source,
-        };
-        let key: Json = serde_json::from_str(key)
-            .map_err(|_| token("invalid service account key: not JSON".into()))?;
+    ) -> Call<Client<'a>> {
+        let key = google::service_account(crate::Provider::GoogleCloud, key)?;
         let credentials = service_account::Builder::new(key)
             .build()
-            .map_err(|error| token(error.into()))?;
+            .map_err(|error| {
+                let why = crate::pass::refused(&error);
+                google::refused(crate::Provider::GoogleCloud, why.message())
+            })?;
         Ok(Client::at(project, credentials, (COMPUTE, STORAGE), images))
     }
 

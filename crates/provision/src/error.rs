@@ -16,14 +16,6 @@ pub enum Error {
     /// An account states what its provider forbids, or two resources name one object.
     #[error("{0}")]
     Declared(String),
-    /// A provider's token fails to read as its credential.
-    #[error("failed to read the {provider} token")]
-    Token {
-        /// The token's provider.
-        provider: crate::Provider,
-        /// What the provider's credential refused, with nothing of the token.
-        source: Box<dyn std::error::Error + Send + Sync>,
-    },
     /// What the pass did not make: each account unread when it planned again; each kind of an
     /// account whose plan holds a failure; each account stopped at the step of a change that
     /// failed; and each resource that changed since the plan the owner was shown. Every other
