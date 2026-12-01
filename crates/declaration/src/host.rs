@@ -249,8 +249,8 @@ impl TryFrom<String> for Share {
 
 /// A guest, as its `system` table states it: a NixOS host that runs as a virtual machine on a Mac
 /// the cluster declares, its `hypervisor`, with the `memory` and the `disk` it is given and every
-/// core of the Mac, and the folders it shares with the Mac, its optional `shares`, each a path
-/// relative to home.
+/// core of the Mac, the folders it shares with the Mac, its optional `shares`, each a path
+/// relative to home, and its optional `nested-virtualization`, false unless stated.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
 pub struct Guest {
@@ -259,6 +259,8 @@ pub struct Guest {
     pub(crate) disk: ByteSize,
     #[serde(default)]
     pub(crate) shares: Vec<Share>,
+    #[serde(default)]
+    pub(crate) nested_virtualization: bool,
 }
 
 impl Guest {
@@ -284,6 +286,13 @@ impl Guest {
     /// which the guest mounts at the same path relative to its user's home.
     pub fn shares(&self) -> impl Iterator<Item = &str> {
         self.shares.iter().map(Share::as_str)
+    }
+
+    /// Returns whether the guest runs with nested virtualization: it has `/dev/kvm`, and its
+    /// hypervisor never saves its memory at stop, so it cold-boots at each start.
+    #[must_use]
+    pub fn nested_virtualization(&self) -> bool {
+        self.nested_virtualization
     }
 }
 

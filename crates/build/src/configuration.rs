@@ -94,9 +94,11 @@ enum Class {
 }
 
 /// A guest as its hypervisor's configuration holds it: its name, its memory and the size of its
-/// disk, in bytes, the path of the disk it boots from, the users both hosts carry, and the
-/// folders, each a path relative to home, it shares.
+/// disk, in bytes, the path of the disk it boots from, the users both hosts carry, the folders,
+/// each a path relative to home, it shares, and whether it runs with nested virtualization,
+/// omitted when it does not.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
 struct Guest {
     name: Name,
     memory: u64,
@@ -104,6 +106,8 @@ struct Guest {
     image: PathBuf,
     users: Vec<UserName>,
     shares: Vec<String>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    nested_virtualization: bool,
 }
 
 /// Ports a NixOS host serves to the internet, as its firewall's `allowed<Protocol>PortRanges`
@@ -192,6 +196,7 @@ impl Configuration {
                             image: disk(guest.name()),
                             users: shared(guest, host),
                             shares: shares(declared),
+                            nested_virtualization: declared.nested_virtualization(),
                         })
                     })
                     .collect(),
@@ -391,6 +396,37 @@ mod tests {
         assert_eq!(
             rendered["ports"].to_string(),
             r#"[{ from = 443, protocol = "tcp", to = 443 }, { from = 60000, protocol = "udp", to = 61000 }]"#
+        );
+    }
+
+    // A guest with nested virtualization renders it among its hypervisor's guests; one without
+    // renders no key, as the fixture's renderings hold.
+    #[test]
+    fn a_guest_with_nested_virtualization_renders_it_on_its_hypervisor() {
+        let declaration = tempfile::tempdir().expect("a directory");
+        copy(&fixture(), declaration.path());
+        let file = declaration.path().join("clusters/dev.toml");
+        let manifest = fs::read_to_string(&file).expect("the cluster's file");
+        let shares = "shares = [\"code\", \".config/belmont\"] }";
+        assert!(
+            manifest.contains(shares),
+            "the cluster's file states `{shares}`"
+        );
+        let nested = manifest.replacen(
+            shares,
+            "shares = [\"code\", \".config/belmont\"], nested-virtualization = true }",
+            1,
+        );
+        fs::write(&file, nested).expect("the file");
+        let declaration = Declaration::open(&file, &known_root()).expect("the edited fixture");
+        let laptop = declaration
+            .host(&"laptop".parse().expect("a name"))
+            .expect("the host");
+        let rendered = Configuration::host(&declaration, laptop, stated(laptop));
+        let rendered: toml::Table = rendered.to_string().parse().expect("a document");
+        assert_eq!(
+            rendered["guests"][0]["nested-virtualization"],
+            toml::Value::Boolean(true)
         );
     }
 }

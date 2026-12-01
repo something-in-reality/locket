@@ -79,7 +79,7 @@ declaration/
 list), the modules and users every host takes, and the hosts. A host is what the file says: its
 `system`, its `modules` and `users`, after the defaults, and the `state-version` of the release it
 was first installed with. Its `system` is the platform it is, or the table of the Mac it runs on as
-a guest (`hypervisor`, `memory`, `disk`, optional `shares`) or of the
+a guest (`hypervisor`, `memory`, `disk`, optional `shares` and `nested-virtualization`) or of the
 Google Cloud project it runs in. Several clusters share `modules/`, `users/` and `services/`. Here
 a Mac and a NixOS guest on it:
 

@@ -45,6 +45,11 @@ in
                   type = types.listOf types.str;
                   description = "The folders, each a path relative to home, of the host's primary user, which runs the guest, that the guest mounts below that user's home.";
                 };
+                nested-virtualization = mkOption {
+                  type = types.bool;
+                  default = false;
+                  description = "Whether the guest runs with nested virtualization: it has `/dev/kvm`, and the hypervisor never saves its memory at stop, so it cold-boots at each start.";
+                };
               };
             }
           );

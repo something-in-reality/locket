@@ -2,8 +2,8 @@
 # machine of the hypervisor, one process per guest, run in the login session of the host's primary
 # user, `system.primaryUser`, by the launchd agent `hypervisor-<name>`.
 #
-# belmont states a guest's name, directory, disk size, memory, shares and whether its home is
-# mounted, in `<name>.toml` beside the guest's directory; the hypervisor derives the rest and reads
+# belmont states a guest's name, directory, disk size, memory, shares, whether its home is mounted
+# and whether it runs with nested virtualization, in `<name>.toml` beside the guest's directory; the hypervisor derives the rest and reads
 # the file again when it changes. Activation installs the app in the primary user's
 # `~/Applications`, signed with that user's identity, so macOS's permissions name one program
 # across releases; the agent runs that copy, never the store's.
@@ -50,6 +50,7 @@ let
       # The guest has /dev/kvm; the hypervisor then shuts it down at a stop and boots it at a start.
       nested_virtualization = true;
       share = map (share: { inherit (share) path; }) (shares (_: home) [ user ] guest.shares);
+      nested_virtualization = guest.nested-virtualization;
     };
 
   agent =

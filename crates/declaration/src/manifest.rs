@@ -419,7 +419,15 @@ mod tests {
         ))
         .expect("a guest sharing nothing");
         assert!(
-            matches!(&unshared.hosts[&name("dev")].machine, Machine::Guest(guest) if guest.shares.is_empty())
+            matches!(&unshared.hosts[&name("dev")].machine, Machine::Guest(guest) if guest.shares.is_empty() && !guest.nested_virtualization)
+        );
+        let nested = parse(&guest(
+            "hypervisor = \"laptop\", memory = \"1GiB\", disk = \"1GiB\", \
+             nested-virtualization = true",
+        ))
+        .expect("a guest with nested virtualization");
+        assert!(
+            matches!(&nested.hosts[&name("dev")].machine, Machine::Guest(guest) if guest.nested_virtualization)
         );
         for (system, named) in [
             (
