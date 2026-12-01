@@ -544,6 +544,8 @@ async fn an_instance_is_created_from_its_hosts_staged_disk() {
     serve_machine(&server, "ARM64").await;
     let none = || error(404, "not found");
     serve_unstage(&server, (none(), none(), none()), 1).await;
+    let deleted = || ResponseTemplate::new(204);
+    serve_unstage(&server, (done(), deleted(), deleted()), 1).await;
     Mock::given(method("POST"))
         .and(path("/storage/v1/b"))
         .and(query_param("project", PROJECT))

@@ -15,6 +15,7 @@ use super::*;
 use crate::plan::{Listed, Listing};
 use crate::{Kind, Source};
 
+mod google_cloud;
 mod r2;
 
 const TOKEN: &str = "provider-test-token";
