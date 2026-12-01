@@ -50,6 +50,16 @@ const STYLES: Styles = Styles::styled()
     .valid(AnsiColor::Cyan.on_default().bold())
     .invalid(AnsiColor::Yellow.on_default().bold());
 
+/// The label `error:` that opens a failure on standard error, in the style of clap's errors.
+struct Error;
+
+impl std::fmt::Display for Error {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let style = STYLES.get_error();
+        write!(f, "{style}error:{style:#}")
+    }
+}
+
 /// The verbs of each kind, which the help states after the list of verbs.
 const KINDS: &str = "\
 plan, apply, update, build and secret declare: they read the infrastructure directory, the nearest
@@ -191,7 +201,7 @@ async fn main() -> ExitCode {
         Ok(code) => code,
         Err(error) if is_broken_pipe(&error) => ExitCode::SUCCESS,
         Err(error) => {
-            eprintln!("error: {error:?}");
+            anstream::eprintln!("{} {error:?}", Error);
             ExitCode::FAILURE
         }
     }
