@@ -81,7 +81,8 @@ users      = ["dyl"]
   configuration to nix as TOML, typed by the option tree `options.belmont`: Rust decides what the
   declaration states (the class, the imports, each managed file as its owner and its path below
   the owner's home); nix decides what a system holds (users' homes and groups, a guest's share
-  tags and MAC address). hjem places the managed files.
+  tags and MAC address). hjem places the managed files, each replacing a file already at its
+  path.
 - A declaration is evaluated once, by the `belmont` that applies it. What leaves that machine is
   derivations.
 
