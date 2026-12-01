@@ -3,6 +3,8 @@
 //!
 //! - [`root`]: the root seed, created, as [`Seeding::Create`] allows, when neither it nor the
 //!   cluster's `cluster.lock` exists.
+//! - The Mac's own switch ([`Mac::switch`](crate::darwin::Mac::switch)), while the log holds no
+//!   `Status` of the Mac, whose process then switches it, and when a guest is absent.
 //! - [`guests`]: once the Mac runs its system, which creates the guests' directories and their
 //!   launchd daemons, each absent guest's image built, which needs nix on the Mac to build Linux
 //!   unless the store holds the image, kept in the store by a garbage collector root while a

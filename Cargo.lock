@@ -455,7 +455,6 @@ dependencies = [
  "tokio",
  "tracing",
  "tracing-subscriber",
- "uzers",
  "zeroize",
 ]
 

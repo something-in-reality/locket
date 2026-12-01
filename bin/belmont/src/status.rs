@@ -163,6 +163,62 @@ mod tests {
         record(4, 0, SERVER, payload)
     }
 
+    // A darwin host, which no builder builds, is listed as any host: building while it reports
+    // another system than the declaration names, running once its `Status` names that system,
+    // and failed with the error of a `Status` that failed.
+    #[test]
+    fn darwin_host_shows_its_progress_as_any_host() {
+        const LAPTOP: &str = "f1ec1e0343d960f48ada399801608670f30e81f59d61778a814ede0f70e04bcc";
+        const OLD: &str = "/nix/store/zcc3z2y8968rngbmsmwl6lbcpbwhplmg-darwin-system-26.11";
+        const NEW: &str = "/nix/store/4r28akpkqkj54s6zh5vpbpz57z09h2ii-darwin-system-26.11";
+        let hosts = [("laptop", LAPTOP), ("server", SERVER)];
+        let topology = Topology::new(
+            hosts.map(|(host, text)| (name(host), id(text))).into(),
+            Roles::new(name("server"), Vec::new(), vec![name("server")]).expect("the roles"),
+            BTreeMap::new(),
+        )
+        .expect("a topology");
+        let build = Build {
+            derivation: nix::test_utils::derivation(
+                format!("{NEW}.drv").parse().expect("a store path"),
+                NEW.parse().expect("a store path"),
+            ),
+            closure: Closure::from([0x0d; 32]),
+            builder: None,
+        };
+        let builds = BTreeMap::from([(id(LAPTOP), build)]);
+        let payload = Declaration::new(topology, builds).expect("a declaration");
+        let declaration = record(4, 0, SERVER, payload);
+        let deploys = Deploys::default();
+        let layout = Layout::default();
+        let shown = |statuses: &Statuses| {
+            let folds = Folds::new(&declaration, &deploys, statuses);
+            let lines = std::iter::once(line(&name("laptop"), id(LAPTOP), folds, &layout));
+            anstream::adapter::strip_str(&render(&name("dev"), lines, &layout)).to_string()
+        };
+
+        let mut statuses = Statuses::default();
+        statuses.insert(record(2, 2, LAPTOP, status(OLD, Ok(()))));
+        let building = shown(&statuses);
+        assert!(building.contains("laptop  building"), "{building}");
+        assert!(building.contains("26.11 (zcc3z2y8) since"), "{building}");
+
+        let mut failed = statuses.clone();
+        failed.insert(record(5, 5, LAPTOP, status(NEW, Err("failed to activate"))));
+        let failed = shown(&failed);
+        assert!(
+            failed.contains("✗ laptop  switch: failed to activate"),
+            "{failed}"
+        );
+
+        statuses.insert(record(5, 5, LAPTOP, status(NEW, Ok(()))));
+        let running = shown(&statuses);
+        assert!(
+            running.contains("✓ laptop  26.11 (4r28akpk) since"),
+            "{running}"
+        );
+    }
+
     // A recorded log, against declaration 4: dev-3 runs the system an older declaration named,
     // and its switch to the declared one failed; dev-5's build failed and it runs nothing;
     // server runs what is declared; spare, which the declaration names no system for, says so

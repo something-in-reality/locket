@@ -1,6 +1,7 @@
-//! `belmont daemon`: a NixOS host's one belmont process, under systemd.
+//! `belmont daemon`: a host's one belmont process, a NixOS host's under systemd and a darwin
+//! host's under launchd ([`darwin`]).
 //!
-//! The daemon binds the host's one endpoint and serves its protocols on one router: admission,
+//! A NixOS host's daemon binds the host's one endpoint and serves its protocols on one router: admission,
 //! whose `protocol::admission::Admission` is also the endpoint's hook; exec, OpenSSH's `sshd -i` on
 //! each of its streams; and the log and the blob store on the hosts whose roles name them. It runs
 //! its tasks in one set: the journal's forwarder and converge on every host, the task that keeps
@@ -10,17 +11,19 @@
 //!
 //! [`Command`] is the command line `belmont` hands the crate: `belmont daemon`, and the hidden
 //! `belmont switch`, the transient unit converge starts to switch the host's system. Both run on
-//! Linux alone; on another platform [`Command`] has no variant. The modules are `serve`, which
-//! binds the endpoint and spawns the tasks; `systemd`, what binds the process to systemd and
-//! NixOS: the credential, the state directory, `sd_notify`, the journal, NixOS's links and the
-//! switch; `tasks`, converge, the builder and the blob store's tags, each a reconcile that one
-//! driver runs on the log's folds; and what those share: the closure installer, the trial and the secrets. The
-//! crate depends on neither `declaration`, `build` nor `provision`, which `deny.toml` holds: a running
-//! host reads no declaration.
+//! Linux alone; on another platform [`Command`] has no variant, and the binary hands a Mac's
+//! process its identity ([`darwin::serve`]). The modules are `serve`, which binds the endpoint
+//! and spawns the tasks; `systemd`, what binds the process to systemd and NixOS: the credential,
+//! the state directory, `sd_notify`, the journal, NixOS's links and the switch; `tasks`,
+//! converge, the builder and the blob store's tags, each a reconcile that one driver runs on the
+//! log's folds; what those share: the closure installer, the trial and the secrets; and
+//! `darwin`, a Mac's process, which reconciles on the same folds through the same driver and
+//! installer. The crate depends on neither `declaration`, `build` nor `provision`, which
+//! `deny.toml` holds: a running host reads no declaration.
 //!
 //! # State
 //!
-//! Each path the process writes, or has written for it, is a function of the log, of the host's
+//! Each path a NixOS host's process writes, or has written for it, is a function of the log, of the host's
 //! closure or of what the host runs, but for the journal's cursor and the trial, facts about the
 //! machine that no record states:
 //!
@@ -39,7 +42,7 @@
 //! boot's journal again, the builder links each system it builds for the next `Declaration`, and
 //! a blob store fetches its closures again from the cluster's other stores.
 
-#[cfg(target_os = "linux")]
+pub mod darwin;
 mod install;
 #[cfg(target_os = "linux")]
 mod secrets;
@@ -47,7 +50,6 @@ mod secrets;
 mod serve;
 #[cfg(target_os = "linux")]
 mod systemd;
-#[cfg(target_os = "linux")]
 mod tasks;
 #[cfg(target_os = "linux")]
 mod trial;

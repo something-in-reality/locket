@@ -5,21 +5,20 @@ use std::path::Path;
 
 use anyhow::{Context as _, Result, bail};
 use iroh::protocol::Router;
+use log::Log;
 use log::server::Server;
-use log::{Log, Payload, Record};
 use object::Store;
 use protocol::admission::{self, Admission};
 use protocol::process::Process;
 use protocol::{Declaration, Deploys, Relay, Role, Statuses};
 use tokio::signal::unix::{SignalKind, signal};
-use tokio::sync::watch;
 use tokio::task::JoinSet;
 use tracing::info;
 
 use crate::install::Installer;
 use crate::secrets;
 use crate::systemd::{self, Paths};
-use crate::tasks::{Folds, blobs, builder, converge};
+use crate::tasks::{Folds, blobs, builder, converge, fold};
 
 /// Runs the host until its service manager stops the process or a task fails or panics, then
 /// shuts the router down, which closes the blob store.
@@ -141,119 +140,4 @@ pub(crate) async fn serve(config: &Path, secrets: &Path) -> Result<()> {
         .await
         .context("failed to stop the router")?;
     result
-}
-
-/// Folds `T`'s topic with `f` as [`Log::fold`] does, and folds again each time the log fails to
-/// answer within its bound, which the log's client logs once at `warn`. The process's tasks start
-/// once the log answers; until then it serves admission and exec, and admits no other host.
-///
-/// # Errors
-///
-/// The log refusing the subscription.
-async fn fold<T, S, F>(log: &Log, f: F) -> Result<watch::Receiver<S>>
-where
-    T: Payload,
-    S: Default + Send + Sync + 'static,
-    F: FnMut(&mut S, Record<T>) + Clone + Send + 'static,
-{
-    loop {
-        match log.fold(f.clone()).await {
-            Err(error) if error.is_timeout() => {}
-            folded => return Ok(folded?),
-        }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use std::sync::Arc;
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::time::Duration;
-
-    use identity::{EndpointId, Format, SecretKey};
-    use iroh::address_lookup::memory::MemoryLookup;
-    use iroh::endpoint::presets;
-    use iroh::{Endpoint, RelayMode};
-    use serde::{Deserialize, Serialize};
-    use tracing_subscriber::prelude::*;
-
-    use super::*;
-
-    /// A payload of the test's topic.
-    #[derive(Debug, Clone, Serialize, Deserialize)]
-    struct Note(String);
-
-    impl Format for Note {
-        const NAME: &'static str = "a note";
-    }
-
-    impl Payload for Note {
-        const TOPIC: &'static str = "note";
-    }
-
-    /// Counts the events at `warn`.
-    struct Warnings(Arc<AtomicUsize>);
-
-    impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for Warnings {
-        fn on_event(
-            &self,
-            event: &tracing::Event<'_>,
-            _: tracing_subscriber::layer::Context<'_, S>,
-        ) {
-            if *event.metadata().level() == tracing::Level::WARN {
-                self.0.fetch_add(1, Ordering::SeqCst);
-            }
-        }
-    }
-
-    /// Binds an endpoint under the key of `seed` on loopback alone, finding others through
-    /// `lookup`.
-    async fn endpoint(seed: u8, lookup: &MemoryLookup) -> Endpoint {
-        Endpoint::builder(presets::Minimal)
-            .secret_key(SecretKey::from_bytes(&[seed; 32]))
-            .relay_mode(RelayMode::Disabled)
-            .clear_ip_transports()
-            .bind_addr("127.0.0.1:0")
-            .expect("a loopback address")
-            .address_lookup(lookup.clone())
-            .bind()
-            .await
-            .expect("an endpoint")
-    }
-
-    // A host whose log is unreachable when its process starts folds again past the log's bound,
-    // logs that once, and holds the topic once the log's host serves.
-    #[tokio::test]
-    async fn fold_outlasts_a_log_that_does_not_answer_and_says_so_once() {
-        let warnings = Arc::new(AtomicUsize::new(0));
-        let layer = Warnings(Arc::clone(&warnings));
-        let _subscriber =
-            tracing::subscriber::set_default(tracing_subscriber::registry().with(layer));
-
-        let lookup = MemoryLookup::new();
-        let host = endpoint(1, &lookup).await;
-        let log = Log::new(
-            endpoint(2, &lookup).await,
-            host.id().to_string().parse().expect("an id"),
-        );
-        let mut folding = std::pin::pin!(fold(&log, Vec::<Record<Note>>::push));
-        let waited = tokio::time::timeout(Duration::from_secs(35), &mut folding).await;
-        assert!(waited.is_err(), "the fold waits for the log past its bound");
-        assert_eq!(warnings.load(Ordering::SeqCst), 1);
-
-        let state = tempfile::tempdir().expect("a directory");
-        let server = Server::open(state.path(), |_: &EndpointId, _: &str| true).expect("a log");
-        let note = Note("held".into());
-        let mut writer = server.client(&host).writer();
-        writer.append(&note).await.expect("an append");
-        lookup.add_endpoint_info(host.addr());
-        let router = Router::builder(host).accept(log::ALPN, server).spawn();
-        let folded = tokio::time::timeout(Duration::from_secs(35), folding)
-            .await
-            .expect("the fold resolves once the log serves")
-            .expect("the fold");
-        assert_eq!(folded.borrow().len(), 1);
-        assert_eq!(warnings.load(Ordering::SeqCst), 1);
-        router.shutdown().await.expect("the router stops");
-    }
 }

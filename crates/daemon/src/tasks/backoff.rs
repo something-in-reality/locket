@@ -45,6 +45,7 @@ impl Default for Backoff {
 impl Backoff {
     /// Waits the backoff's next delay before a reconcile tries again a peer it waits on, which is
     /// no failure and logs nothing.
+    #[cfg(target_os = "linux")]
     pub(crate) async fn wait(&mut self) {
         let wait = self.0.next().expect("the backoff has no limit");
         tokio::time::sleep(wait).await;

@@ -173,6 +173,12 @@ impl Credential {
         &self.seed
     }
 
+    /// Returns the names of the cluster and of the host.
+    #[must_use]
+    pub fn names(&self) -> &Names {
+        &self.contents.names
+    }
+
     /// Returns the cluster's id.
     #[must_use]
     pub fn cluster(&self) -> Id<Cluster> {

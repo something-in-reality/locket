@@ -2,7 +2,6 @@
 //! `configuration.json`, and [`SystemConfiguration::changes`], what differs between two systems'.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
 
 use nix::{Daemon, StorePath};
 use serde::Deserialize;
@@ -57,14 +56,6 @@ struct Guest {
 }
 
 impl SystemConfiguration {
-    /// Returns the configuration the system at `toplevel`, a system in the local store, links;
-    /// `None` when it links none or it fails to read.
-    #[must_use]
-    pub fn of_toplevel(toplevel: &Path) -> Option<SystemConfiguration> {
-        let text = fs_err::read_to_string(toplevel.join(FILE)).ok()?;
-        serde_json::from_str(&text).ok()
-    }
-
     /// Returns the configuration the system `derivation` builds links, read from the
     /// derivation's references in the store `daemon` serves; `None` when the store holds no such
     /// derivation or it references no configuration.

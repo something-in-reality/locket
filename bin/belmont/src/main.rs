@@ -7,8 +7,8 @@
 //! [`Settings`] the command line names, through which every verb finds its cluster and the root
 //! seed, and `cluster::Reach`: this process's endpoint, which the cluster's key admits to each
 //! host, and through it the cluster's log. `belmont daemon` is a host's process: on Linux, the
-//! one systemd runs on a NixOS host, which the crate `daemon` holds; on a Mac, the one launchd
-//! runs, which serves exec alone (`darwin::serve`).
+//! one systemd runs on a NixOS host; on a Mac, the one launchd runs (`darwin::serve`); the crate
+//! `daemon` holds both.
 
 mod apply;
 mod bootstrap;
@@ -221,12 +221,15 @@ enum Command {
     },
     #[command(flatten)]
     Daemon(daemon::Command),
-    /// A Mac's process, which launchd runs: exec, as the darwin host HOST
+    /// A Mac's process, which launchd runs, as the darwin host HOST
     #[cfg(target_os = "macos")]
     #[command(name = "daemon", hide = true)]
     Darwin {
         /// The darwin host this Mac is
         host: Name,
+        /// The process's configuration, as TOML
+        #[arg(long)]
+        config: std::path::PathBuf,
     },
 }
 
@@ -327,7 +330,7 @@ async fn run(arguments: Arguments) -> anyhow::Result<ExitCode> {
         Command::Proxy { host } => exec::proxy(settings, &host).await?,
         Command::Daemon(command) => command.run().await?,
         #[cfg(target_os = "macos")]
-        Command::Darwin { host } => darwin::serve(settings, &host).await?,
+        Command::Darwin { host, config } => darwin::serve(settings, &host, &config).await?,
     }
     Ok(ExitCode::SUCCESS)
 }
@@ -552,15 +555,19 @@ mod tests {
         assert!(parse(&["proxy"]).is_err());
     }
 
-    // On a Mac, `daemon` takes the darwin host's name.
+    // On a Mac, `daemon` takes the darwin host's name and the process's configuration.
     #[cfg(target_os = "macos")]
     #[test]
-    fn mac_daemon_takes_a_host_name() {
-        let Command::Darwin { host } = command(&["daemon", "laptop"]) else {
+    fn mac_daemon_takes_a_host_name_and_its_configuration() {
+        let Command::Darwin { host, config } =
+            command(&["daemon", "laptop", "--config", "/nix/store/belmont.toml"])
+        else {
             panic!("expected the Mac's daemon");
         };
         assert_eq!(host.as_str(), "laptop");
+        assert_eq!(config, std::path::Path::new("/nix/store/belmont.toml"));
         assert!(parse(&["daemon"]).is_err());
+        assert!(parse(&["daemon", "laptop"]).is_err());
     }
 
     #[test]

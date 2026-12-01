@@ -21,12 +21,12 @@ use anyhow::Result;
 use identity::{Format as _, Host, Id};
 use log::{Log, Record, Writer};
 use nix::System;
-use protocol::{Closure, Declaration, Status, Statuses};
+use protocol::{Closure, Declaration, Status};
 use tokio::signal::unix::Signal;
 use tracing::{info, warn};
 
 use super::backoff::{Backoff, Reconcile};
-use super::{Folds, daemon, folded};
+use super::{Folds, daemon, report};
 use crate::install::{self, Installer};
 use crate::systemd::Paths;
 use crate::systemd::switch::Launcher;
@@ -211,26 +211,15 @@ impl Converge {
         self.append(declaration, folds, &runs).await
     }
 
-    /// Appends `status` when the log is missing it ([`protocol::Folds::missing`]), `declaration`
-    /// being the newest `Declaration`, and returns once the status fold holds it.
+    /// Appends `status` when the log is missing it, `declaration` being the newest `Declaration`,
+    /// and returns once the status fold holds it ([`report`]).
     async fn append(
         &mut self,
         declaration: &Record<Declaration>,
         folds: &mut Folds,
         status: &Status,
     ) -> Result<()> {
-        let host = self.host;
-        let missing = folds.read(declaration, |folds| folds.missing(host, status));
-        if !missing {
-            return Ok(());
-        }
-        let offset = self.writer.append(status).await?;
-        info!(system = %status.system, result = ?status.result, %offset, "reported");
-        let holds = |statuses: &Statuses| {
-            let newest = statuses.get(self.host);
-            newest.is_some_and(|newest| newest.offset >= offset)
-        };
-        folded(&mut folds.statuses, holds).await
+        report(self.host, &mut self.writer, declaration, folds, status).await
     }
 
     /// Starts the switch to `system` ([`Launcher::start`]), then records the trial the switch waits
@@ -292,14 +281,9 @@ impl Reconcile for Converge {
             let install =
                 self.installer
                     .install(system.store_path(), closure, providers, &mut daemon);
-            let mut newest = folds.declarations.clone();
-            let undeclared = newest.wait_for(|newest| {
-                let named = newest.as_ref().map(|newest| newest.payload.names(&system));
-                named != Some(true)
-            });
             tokio::select! {
                 installed = install => installed?,
-                _ = undeclared => {
+                () = folds.undeclared(&system) => {
                     info!(%system, "the newest declaration names the system for no host; leaving the installation");
                     return Ok(());
                 }
@@ -395,7 +379,7 @@ mod tests {
     use iroh::{Endpoint, RelayMode};
     use log::server::Server;
     use nix::StorePath;
-    use protocol::{Build, Deploy, Deploys, Roles, Topology};
+    use protocol::{Build, Deploy, Deploys, Roles, Statuses, Topology};
 
     use super::*;
 

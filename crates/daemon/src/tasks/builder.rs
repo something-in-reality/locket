@@ -6,10 +6,11 @@
 //! [`protocol::Folds::unbuilt`] names for this builder. For each host it installs the
 //! derivation's closure unless the store holds the system already, builds the derivation rooted
 //! at an out-link in the state directory, adds the system's closure to the blob store, and appends
-//! a `Deploy`. A build nix reports failed, or one that outlasts [`BUILD`], appends a `Deploy`
-//! holding nix's error, which names the failed derivations and the lines that carry why, once the
-//! journal's forwarder has forwarded the build's log, or after [`FORWARDED`] without it, so on the
-//! log a failed build's output precedes its `Deploy` unless the forwarder is that far behind.
+//! a `Deploy` ([`Installer::build`]). A build nix reports failed, or one that outlasts its bound,
+//! appends a `Deploy` holding nix's error, which names the failed derivations and the lines that
+//! carry why, once the journal's forwarder has forwarded the build's log, or after [`FORWARDED`]
+//! without it, so on the log a failed build's output precedes its `Deploy` unless the forwarder is
+//! that far behind.
 //! So does a derivation's closure that fails to install from the providers that were reached,
 //! and a built system the blob store fails to take. Any other failure, of the nix daemon, which
 //! includes its refusing an operation and its stopping mid-build, of reaching a provider or of
@@ -28,16 +29,13 @@ use jiff::Timestamp;
 use log::{Log, Record, Writer};
 use nix::{Daemon, System};
 use object::Store;
-use protocol::{Build, Closure, Declaration, Deploy, Deploys};
+use protocol::{Closure, Declaration, Deploy, Deploys};
 use tokio::sync::watch;
 use tracing::{info, warn};
 
 use super::backoff::{Backoff, Reconcile};
-use super::{DAEMON, Folds, daemon, folded};
+use super::{Folds, daemon, folded};
 use crate::install::{self, Installer};
-
-/// The longest one system takes to build.
-const BUILD: Duration = Duration::from_hours(6);
 
 /// The longest a built system's closure takes to enter the blob store.
 const ADD: Duration = Duration::from_hours(2);
@@ -128,16 +126,12 @@ impl Builder {
             .chain([declaration.author])
             .collect();
         for (host, build) in unbuilt {
-            let built = self.build(host, &build, &providers, daemon);
-            let mut newest = folds.declarations.clone();
+            let out_link = self.dir.join("systems").join(host.to_string());
+            let built = self.installer.build(&build, &providers, daemon, &out_link);
             let system = build.system();
-            let undeclared = newest.wait_for(|newest| {
-                let named = newest.as_ref().map(|newest| newest.payload.names(&system));
-                named != Some(true)
-            });
             let built = tokio::select! {
                 built = built => built?,
-                _ = undeclared => {
+                () = folds.undeclared(&system) => {
                     info!(%host, "the newest declaration names the system for no host; leaving the build");
                     return Ok(());
                 }
@@ -242,57 +236,6 @@ impl Builder {
             .await
             .with_context(|| format!("timed out adding `{system}` to the blob store after {ADD:?}"))
     }
-
-    /// Installs the closure of `build`'s derivation from `providers` unless the store holds its
-    /// system, and builds the system, rooted at `host`'s out-link. Returns inside `Ok` the failure
-    /// a `Deploy` records: nix reporting the build failed, the build outlasting [`BUILD`], or the
-    /// derivation's closure failing to install from providers that were reached.
-    ///
-    /// # Errors
-    ///
-    /// Any other failure, which fails the reconcile: an installation that [`retries`], the daemon
-    /// refusing an operation or its connection breaking, its answer outlasting [`DAEMON`], and the
-    /// out-link failing to write.
-    async fn build(
-        &self,
-        host: Id<Host>,
-        build: &Build,
-        providers: &[EndpointId],
-        daemon: &mut Daemon,
-    ) -> Result<Result<System, String>> {
-        let derivation = &build.derivation;
-        let held = daemon.query_path_info(derivation.out_path());
-        let held = tokio::time::timeout(DAEMON, held)
-            .await
-            .with_context(|| format!("timed out waiting for the nix daemon after {DAEMON:?}"))??;
-        if held.is_none() {
-            let installed = self
-                .installer
-                .install(
-                    derivation.drv_path(),
-                    build.closure,
-                    providers.to_vec(),
-                    daemon,
-                )
-                .await;
-            match installed {
-                Ok(()) => {}
-                Err(error) if retries(&error) => return Err(error),
-                Err(error) => return Ok(Err(format!("{error:#}"))),
-            }
-        }
-        let out_link = self.dir.join("systems").join(host.to_string());
-        let built = derivation.build(daemon, &out_link);
-        match tokio::time::timeout(BUILD, built).await {
-            Ok(Ok(system)) => Ok(Ok(system)),
-            Ok(Err(error @ nix::Error::Build { .. })) => Ok(Err(error.to_string())),
-            Ok(Err(error)) => Err(error.into()),
-            Err(_) => Ok(Err(format!(
-                "timed out building `{}` after {BUILD:?}",
-                derivation.out_path()
-            ))),
-        }
-    }
 }
 
 impl Reconcile for Builder {
@@ -303,15 +246,6 @@ impl Reconcile for Builder {
         let mut daemon = daemon().await?;
         self.reconcile_through(folds, &mut daemon).await
     }
-}
-
-/// Returns whether an installation that failed with `error` is tried again as it is: a
-/// transient [`closure::Error`], or the installation outlasting its bound. Any other failure
-/// stands until the closure is published again.
-fn retries(error: &anyhow::Error) -> bool {
-    error
-        .downcast_ref::<closure::Error>()
-        .is_none_or(closure::Error::is_transient)
 }
 
 #[cfg(test)]
@@ -327,7 +261,7 @@ mod tests {
     use log::server::Server;
     use log::{Log, Offset, Payload as _, Record};
     use nix::{Derivation, StorePath};
-    use protocol::{Roles, Statuses, Topology};
+    use protocol::{Build, Roles, Statuses, Topology};
 
     use super::*;
 

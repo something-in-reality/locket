@@ -20,8 +20,7 @@ impl Plan {
     /// the one darwin host declared, which the Mac is taken for once the answer is yes.
     pub(super) fn confirms(&self) -> Option<(&str, &Name)> {
         let nodename = self.unnamed.as_deref()?;
-        let (host, ..) = self.mac.as_ref()?;
-        Some((nodename, host))
+        Some((nodename, self.mac.as_ref()?))
     }
 
     /// Returns the question the plan asks of this Mac, as `apply` asks it.
