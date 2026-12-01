@@ -53,7 +53,7 @@ let
           ];
           # Each share missing in the user's home is created, and the disk grows to the guest's
           # declared size, which systemd-repart grows the pool into on the guest's next boot. The
-          # machine has every core of the host, the firmware's variables created anew at each
+          # machine has every core of the host and nested virtualization, the firmware's variables created anew at each
           # start, since the disk alone decides what boots, and a MAC derived from the guest's name.
           text = ''
             ${lib.concatMapStrings (share: ''
@@ -104,6 +104,7 @@ let
             vfkit --cpus "$(/usr/sbin/sysctl -n hw.ncpu)" ${
               lib.escapeShellArgs (
                 [
+                  "--nested"
                   "--memory"
                   (toString (guest.memory / 1048576))
                   "--bootloader"
