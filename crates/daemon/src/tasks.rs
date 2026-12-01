@@ -26,7 +26,7 @@ use tracing::info;
 /// Folds the `declaration`, `deploy` and `status` topics of `log` ([`Folds::fold`]), and folds
 /// again each time the log fails to answer within its bound, which the log's client logs once at
 /// `warn`. The process's tasks start once the log answers; until then it serves admission and
-/// exec, and admits no other host.
+/// ssh, and admits no other host.
 ///
 /// # Errors
 ///
