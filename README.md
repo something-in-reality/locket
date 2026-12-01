@@ -240,7 +240,7 @@ one, from /etc/belmont/cluster.toml, which every machine of a cluster holds.
 `belmont <command> --help` says more of each. The infrastructure directory is found as git finds
 its root. With several clusters, belmont asks which at a terminal; `--cluster` names one. Outside
 an infrastructure directory, `status`, `exec` and `read` reach the cluster this machine belongs
-to, and with neither belmont says so: `not in an infrastructure directory, and this machine
+to, and with neither belmont says so: `infrastructure directory not found, and this machine
 belongs to no cluster`. `seed new` writes the root seed wherever it runs.
 
 `plan` and `apply` print the machines, then each service account, on standard output: a
