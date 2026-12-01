@@ -49,19 +49,32 @@ let
       --replace-fail 'github:something-in-reality/belmont' 'path:${self.outPath}'
   '';
 
+  # The cluster's flake inputs as belmont reads them: belmont's own source and its nixpkgs, each
+  # as the flake of the store path belmont pins it to, which names no revision.
+  clusterInputs =
+    lib.mapAttrs
+      (
+        _: input:
+        builtins.getFlake "path:${builtins.unsafeDiscardStringContext input.outPath}?narHash=${lib.escapeURL input.narHash}"
+      )
+      {
+        inherit (inputs) nixpkgs;
+        belmont = self;
+      };
+
   # What `name`'s committed configuration composes over the committed infrastructure directory, on
   # the test's system, with belmont's nixpkgs input as the cluster's and its release as the state version, which the
   # test's `belmont` records for each host new to cluster.lock: the system `belmont` evaluates in
   # the test.
   build =
     name:
-    (self.lib.compose (
+    (clusterInputs.belmont.lib.compose (
       lib.importTOML (directory + "/configuration/${name}.toml")
       // {
         platform = system;
         state-version = inputs.nixpkgs.lib.trivial.release;
       }
-    ) (directory + "/infrastructure") { inherit (inputs) nixpkgs; }).config.system.build;
+    ) (directory + "/infrastructure") clusterInputs).config.system.build;
 
   # What the cache serves: what nixpkgs builds of the inputs a builder takes to build a NixOS
   # system's own derivations beyond a running system's closure, listed as nixpkgs' installer
@@ -102,6 +115,10 @@ let
 in
 pkgs.testers.runNixOSTest {
   name = "cluster";
+
+  # Without KVM, QEMU emulates aarch64's pointer authentication in software, which slows the
+  # guests past the driver's five minutes to boot; the guests run with it off.
+  defaults.virtualisation.qemu.options = lib.optional pkgs.stdenv.hostPlatform.isAarch64 "-cpu max,pauth=off";
 
   nodes = {
     a = host 4096 4;
