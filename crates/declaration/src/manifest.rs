@@ -93,7 +93,7 @@ impl Document {
             .find(|(_, host)| !self.hosts.contains_key(*host))
         {
             return Err(Error::declared(format!(
-                "role `{role}` names host `{host}`, which [hosts] does not declare"
+                "unknown host `{host}` in role `{role}`"
             )));
         }
         for (host, declared) in &self.hosts {
@@ -106,8 +106,7 @@ impl Document {
             });
             if !darwin {
                 return Err(Error::declared(format!(
-                    "host `{host}`: expected its hypervisor to be a darwin host the cluster \
-                     declares, found `{hypervisor}`"
+                    "invalid hypervisor `{hypervisor}` of host `{host}`: not a declared Mac"
                 )));
             }
         }
@@ -117,8 +116,7 @@ impl Document {
             .find(|(_, host)| Class::from(self.platform(host)) == Class::Darwin)
         {
             return Err(Error::declared(format!(
-                "role `{role}`: expected a NixOS host, found `{host}`, a darwin host, which holds \
-                 no role"
+                "role `{role}` not permitted on Mac `{host}`"
             )));
         }
         let darwin = self
@@ -127,8 +125,7 @@ impl Document {
             .find(|(name, _)| Class::from(self.platform(name)) == Class::Darwin);
         if let (None, Some((host, _))) = (&self.cluster.nix_darwin, darwin) {
             return Err(Error::declared(format!(
-                "expected `nix-darwin` in [cluster], the nix-darwin that composes the darwin host \
-                 `{host}`, found none"
+                "missing `nix-darwin` in `[cluster]` for Mac `{host}`"
             )));
         }
         for (host, declared) in &self.hosts {
@@ -140,7 +137,7 @@ impl Document {
             let mut seen = BTreeSet::new();
             if let Some((key, twice)) = modules.chain(users).find(|named| !seen.insert(*named)) {
                 return Err(Error::declared(format!(
-                    "host `{host}`: expected each name once in {key}, found `{twice}` twice"
+                    "duplicate `{twice}` in `{key}` of host `{host}`"
                 )));
             }
         }
@@ -177,7 +174,7 @@ impl Manifest {
             .and_then(Path::parent)
             .ok_or_else(|| {
                 Error::declared(format!(
-                    "expected a cluster at {CLUSTERS}/<NAME> in an infrastructure directory, found {}",
+                    "invalid cluster directory `{}`: expected `{CLUSTERS}/<NAME>`",
                     dir.display()
                 ))
             })?
@@ -188,7 +185,10 @@ impl Manifest {
             .unwrap_or_default()
             .parse()
             .map_err(|error| {
-                Error::declared(format!("the cluster at {}: {error}", dir.display()))
+                Error::declared(format!(
+                    "invalid cluster directory `{}`: {error}",
+                    dir.display()
+                ))
             })?;
         let document = Document::parse(&fs_err::read_to_string(&path)?, &path)?;
         Ok(Manifest {
@@ -289,7 +289,7 @@ mod tests {
             ),
             (
                 "log = \"a\"\nbuilder = [\"ghost\"]",
-                "role `builder` names host `ghost`, which [hosts] does not declare",
+                "unknown host `ghost` in role `builder`",
             ),
             (
                 "log = \"ghost\"",
@@ -328,7 +328,7 @@ mod tests {
         ] {
             let refusal = chain(&parse(&with_darwin(roles)).expect_err(roles));
             assert!(
-                refusal.contains("expected a NixOS host, found `laptop`, a darwin host"),
+                refusal.contains("not permitted on Mac `laptop`"),
                 "{roles}: {refusal}"
             );
         }
@@ -341,7 +341,7 @@ mod tests {
             .expect_err("no nix-darwin"),
         );
         assert!(
-            refusal.contains("expected `nix-darwin` in [cluster]") && refusal.contains("`laptop`"),
+            refusal.contains("missing `nix-darwin` in `[cluster]`") && refusal.contains("`laptop`"),
             "{refusal}"
         );
     }
@@ -367,22 +367,21 @@ mod tests {
         for (keys, named) in [
             (
                 "hypervisor = \"laptop\"\nmemory = \"12GiB\"",
-                "expected `hypervisor`, `memory` and `disk` together, found `hypervisor` and \
-                 `memory` alone",
+                "incomplete guest: only `hypervisor` and `memory` stated",
             ),
             (
                 "system = \"aarch64-linux\"\ndisk = \"64GiB\"",
-                "expected `hypervisor`, `memory` and `disk` together, found `disk` alone",
+                "incomplete guest: only `disk` stated",
             ),
             (
                 "system = \"aarch64-linux\"\nhypervisor = \"laptop\"\nmemory = \"1GiB\"\n\
                  disk = \"1GiB\"",
-                "expected no `system` on a guest",
+                "`system` not permitted on a guest",
             ),
-            ("users = []", "expected `system`, the host's platform"),
+            ("users = []", "missing `system`"),
             (
                 "system = \"aarch64-linux\"\nshares = [\"code\"]",
-                "expected `shares` on a guest alone",
+                "`shares` not permitted without `hypervisor`",
             ),
             (
                 "hypervisor = \"laptop\"\nmemory = \"1GiB\"\ndisk = \"1GiB\"\nshares = [\"../etc\"]",
@@ -394,15 +393,15 @@ mod tests {
             ),
             (
                 "hypervisor = \"dev\"\nmemory = \"1GiB\"\ndisk = \"1GiB\"",
-                "expected its hypervisor to be a darwin host the cluster declares, found `dev`",
+                "invalid hypervisor `dev` of host",
             ),
             (
                 "hypervisor = \"ghost\"\nmemory = \"1GiB\"\ndisk = \"1GiB\"",
-                "expected its hypervisor to be a darwin host the cluster declares, found `ghost`",
+                "invalid hypervisor `ghost` of host",
             ),
             (
                 "hypervisor = \"a\"\nmemory = \"1GiB\"\ndisk = \"1GiB\"",
-                "expected its hypervisor to be a darwin host the cluster declares, found `a`",
+                "invalid hypervisor `a` of host",
             ),
         ] {
             let refusal = chain(&parse(&guest(keys)).expect_err(keys));
@@ -446,17 +445,17 @@ mod tests {
             (
                 "system = \"aarch64-linux\"",
                 "system = \"aarch64-linux\"\nusers = [\"root\"]",
-                "other than `root`, found `root`",
+                "and not `root`",
             ),
             (
                 "system = \"aarch64-linux\"",
                 "system = \"aarch64-linux\"\nmodules = [\"shell\", \"shell\"]",
-                "expected each name once in modules, found `shell` twice",
+                "duplicate `shell` in `modules` of host",
             ),
             (
                 "system = \"aarch64-linux\"",
                 "system = \"aarch64-linux\"\nusers = [\"dyl\", \"dyl\"]",
-                "expected each name once in users, found `dyl` twice",
+                "duplicate `dyl` in `users` of host",
             ),
             (
                 "system = \"aarch64-linux\"",

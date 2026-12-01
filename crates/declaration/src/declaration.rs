@@ -254,7 +254,7 @@ impl Declaration {
     pub fn credential(&self, root: &Seed<Root>, host: &Host) -> Result<Credential> {
         if host.class() == Class::Darwin {
             return Err(Error::declared(format!(
-                "host `{}` is a darwin host, which holds no credential",
+                "no credential for Mac `{}`",
                 host.name
             )));
         }

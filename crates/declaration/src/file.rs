@@ -43,8 +43,8 @@ pub(crate) fn files(
             for user in users {
                 if let Some(other) = sources.insert((user, path.clone()), source) {
                     return Err(Error::declared(format!(
-                        "host `{host}`: expected one source for `~{user}/{path}`, found `{other}` \
-                         and `{source}`"
+                        "duplicate source for `~{user}/{path}` on host `{host}`: `{other}` and \
+                         `{source}`"
                     )));
                 }
             }

@@ -33,8 +33,8 @@ pub fn services(
     let dir = Path::new(SERVICES);
     let refused = |path: &Path| {
         Error::declared(format!(
-            "expected {SERVICES}/<provider>/{TOKEN} and {SERVICES}/<provider>/<account>/\
-             {DEFAULT}.toml with <name>.toml beside it, found {}",
+            "unexpected `{}`: expected `{SERVICES}/<provider>/{TOKEN}` and \
+             `{SERVICES}/<provider>/<account>/{DEFAULT}.toml` with `<name>.toml` beside it",
             path.display()
         ))
     };
@@ -52,8 +52,7 @@ pub fn services(
             };
             if provider.parse::<Provider>().is_err() {
                 return Err(Error::declared(format!(
-                    "expected each directory of {SERVICES}/ to name a provider belmont reaches, \
-                     found `{provider}`"
+                    "unknown provider `{provider}` in `{SERVICES}/`"
                 )));
             }
             for (name, object) in entries {
@@ -109,7 +108,7 @@ fn token(
     let opened = secret.open(root, directory)?;
     let text = std::str::from_utf8(&opened).map_err(|_| {
         Error::declared(format!(
-            "reading the token {secret}: expected text, found other bytes"
+            "invalid token `{secret}`: not UTF-8 text"
         ))
     })?;
     Ok(SecretString::from(text.to_owned()))

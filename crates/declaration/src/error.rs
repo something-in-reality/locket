@@ -18,7 +18,7 @@ pub enum Error {
     #[error(transparent)]
     Ignore(#[from] ignore::Error),
     /// A document breaks TOML or its grammar.
-    #[error("parsing {}", path.display())]
+    #[error("failed to parse `{}`", path.display())]
     Toml {
         /// The document that was parsed.
         path: PathBuf,
@@ -49,7 +49,7 @@ pub enum Error {
         source: Box<Error>,
     },
     /// The cluster declares no host of this name.
-    #[error("expected a host `{host}` in cluster `{cluster}`, found none")]
+    #[error("unknown host `{host}` in cluster `{cluster}`")]
     UnknownHost {
         /// The cluster.
         cluster: Name,
@@ -58,8 +58,7 @@ pub enum Error {
     },
     /// `cluster.lock` declares a version other than the one this crate reads.
     #[error(
-        "expected cluster.lock of version {expected}, found version {found}; use the belmont that \
-         wrote it"
+        "unsupported lock file version {found}: expected {expected}; use the belmont that wrote it"
     )]
     Version {
         /// The version the lock declares.
@@ -68,7 +67,7 @@ pub enum Error {
         expected: u32,
     },
     /// A sealed file fails to decode.
-    #[error("reading the sealed file {}", path.display())]
+    #[error("failed to read sealed file `{}`", path.display())]
     Sealed {
         /// The file.
         path: PathBuf,
@@ -76,10 +75,7 @@ pub enum Error {
         source: identity::Error,
     },
     /// `[roles] log` names another host than the one `cluster.lock` pins for the log.
-    #[error(
-        "expected [roles] log to name {pinned}, the log's host cluster.lock pins, found \
-         `{declared}`; moving the log to another host is not built"
-    )]
+    #[error("mismatched log host: `[roles] log` is `{declared}`, the lock file pins {pinned}")]
     LogMoved {
         /// The host `cluster.lock` pins, by name, or by id when the declaration names it no more.
         pinned: String,
@@ -89,10 +85,9 @@ pub enum Error {
     /// `[cluster] relay` names another relay than the one `cluster.lock` pins, or one where it
     /// pins none, or none where it pins one.
     #[error(
-        "expected [cluster] relay to be {}, as cluster.lock pins it and each imaged host's \
-         credential holds it, found {}; moving the relay is not built",
-        stated(.pinned, "absent"),
-        stated(.declared, "none")
+        "mismatched relay: `[cluster] relay` is {}, the lock file pins {}",
+        stated(.declared, "none"),
+        stated(.pinned, "none")
     )]
     RelayMoved {
         /// The relay `cluster.lock` pins.
@@ -103,7 +98,7 @@ pub enum Error {
     /// The root given derives another cluster id than `cluster.lock` or a host's membership pins:
     /// the identity was pinned under another root.
     #[error(
-        "expected the root seed of cluster id {locked}, found the seed of {derived}; pass the root seed the cluster was created with by --seed"
+        "mismatched root seed: it derives cluster id {derived}, the lock file pins {locked}; pass the seed the cluster was created with by `--seed`"
     )]
     Root {
         /// The cluster id pinned.
