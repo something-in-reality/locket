@@ -206,33 +206,47 @@ def declare(host: str, key: str, value: list[str]) -> None:
 
 
 def lines(printed: str, *starts: str) -> bool:
-    """Returns whether `printed` holds, for each of `starts`, a line whose cells begin with its
-    words."""
+    """Returns whether `printed` holds, for each of `starts`, a line whose words begin with its
+    words, as `✓ a` or `… b switching`."""
     cells = [line.split() for line in printed.splitlines()]
     return all(any(row[: len(start.split())] == start.split() for row in cells) for start in starts)
 
 
-def short(path: str) -> str:
-    """Returns the store path `path` as `belmont status` and `belmont plan` print it: its name and
-    the first eight characters of its digest."""
+def short(path: str, host: str) -> str:
+    """Returns `host`'s system at the store path `path` as `belmont status` and `belmont plan`
+    print it: its name without `nixos-system-<host>-`, and the first eight characters of its
+    digest."""
     digest, name = path.removeprefix("/nix/store/").split("-", 1)
-    return f"{name} ({digest[:8]})"
+    return f"{name.removeprefix(f'nixos-system-{host}-')} ({digest[:8]})"
 
 
 def host_lines(printed: str) -> list[str]:
-    """Returns the lines of `plan` or `apply` output whose subject is a host: those but the
-    sections' headings, counts and questions."""
-    return [line for line in printed.splitlines() if line.split()[:1] in (["a"], ["b"])]
+    """Returns the lines of `plan` or `apply` output whose subject is a host, as `= a  26.11 (…)`:
+    those but the sections' headings, counts and questions."""
+    return [line for line in printed.splitlines() if line.split()[1:2] in (["a"], ["b"])]
 
 
-def hosts() -> dict[str, list[str]]:
-    """Returns the rows `belmont status` prints, by host: HOST, STATE, DECLARED, RUNNING and SINCE,
-    each system by its short store path, where an error's cell holds single spaces."""
-    rows = {}
+def unchanged(printed: str) -> bool:
+    """Returns whether `plan` or `apply` output marks each host it names unchanged."""
+    return all(line.split()[0] == "=" for line in host_lines(printed))
+
+
+def hosts() -> dict[str, tuple[str, str, str]]:
+    """Returns each host's lines of `belmont status`, by host: its mark, the system it runs by its
+    short store path, and since when, each `` when it runs none."""
+    rows: dict[str, tuple[str, str, str]] = {}
+    host = ""
     for line in belmont("status").splitlines()[1:]:
-        cells = re.split(r"  +", line.strip())
-        assert len(cells) == 5, f"expected five cells in a host's row, found `{line}`"
-        rows[cells[0]] = cells
+        first = re.match(r"^  (\S) (\S+)(?:  +(.*))?$", line)
+        if first:
+            mark, host, detail = first.groups()
+            rows[host] = (mark, "", "")
+        else:
+            detail = line.strip()
+        running = re.match(r"^(.*) since (\S+)$", detail or "")
+        if running:
+            system, since = running.groups()
+            rows[host] = (rows[host][0], system, since)
     return rows
 
 
@@ -240,7 +254,7 @@ def converged(host: str) -> None:
     """Waits until `belmont status` shows `host` running its declared system."""
     eventually(
         f"{host} running what is declared",
-        lambda: hosts().get(host, [""] * 5)[1] == "running",
+        lambda: hosts().get(host, ("", "", ""))[0] == "✓",
         CONVERGE,
     )
 
@@ -297,7 +311,7 @@ def refused(setting: str, reason: str) -> str:
     status, out, err = run("apply", CONVERGE)
     declare("b", "modules", MODULES)
     reported = any(
-        line.split()[:3] == ["b", "failed", "switch:"] and reason in line
+        line.split()[:3] == ["✗", "b", "switch:"] and reason in line
         for line in out.splitlines()
     )
     assert status == 1 and reported, (
@@ -309,7 +323,7 @@ def refused(setting: str, reason: str) -> str:
 
 def runs(host: str, system: str) -> None:
     """Requires `host` to run `system`, a short store path."""
-    running = short(remote(f"root@{host}", "readlink /run/current-system").strip())
+    running = short(remote(f"root@{host}", "readlink /run/current-system").strip(), host)
     assert running == system, f"expected {host} on {system}, found {running}"
 
 
@@ -460,13 +474,13 @@ def publish() -> None:
                 f"expected apply to keep reporting, found it exiting {status} after "
                 f"{printed}{output('apply', 'err')}"
             )
-        return lines(printed, "a running", "b built")
+        return lines(printed, "✓ a", "… b switching")
 
     eventually("apply reporting a running and b built", reported, CONVERGE)
     signal("apply", "INT")
     status, printed, said = ended("apply"), output("apply"), output("apply", "err")
-    assert lines(printed, "a new", "b new", "a running", "b built"), printed
-    assert "machines  cluster test\n" in printed, printed
+    assert lines(printed, "+ a", "+ b", "✓ a", "… b switching"), printed
+    assert printed.startswith("machines  test"), printed
     assert "interrupted; hosts continue in the background" in said, (
         f"expected apply to say the hosts continue, found {said}"
     )
@@ -477,11 +491,10 @@ def publish() -> None:
     assert token == TOKEN, f"expected a to read its secret, found {token}"
     declared = belmont("read declaration")
     plan = belmont("plan")
-    planned = host_lines(plan)
-    assert len(planned) == 2 and all(line.split()[1] == "unchanged" for line in planned), (
+    assert len(host_lines(plan)) == 2 and unchanged(plan), (
         f"expected an unchanged directory to plan both hosts unchanged, found {plan}"
     )
-    assert "0 new, 0 changes, 0 removed, 2 unchanged" in plan, plan
+    assert "\n  =2\n" in plan, plan
     assert belmont("read declaration") == declared, "expected `plan` to append nothing"
     for topic in ["declaration", "deploy", "status"]:
         assert belmont(f"read {topic}") != "", f"expected records in `{topic}`, found none"
@@ -556,18 +569,18 @@ def change() -> None:
     declare("b", "modules", MODULES + ["hello"])
     declared = belmont("read declaration")
     plan = belmont("plan")
-    assert lines(plan, "a unchanged", "b changes"), (
+    assert lines(plan, "= a", "~ b"), (
         f"expected the plan to keep a and change b, found {plan}"
     )
     assert belmont("read declaration") == declared, "expected `plan` to append nothing"
     sampler = sample("a")
     report = belmont("apply", CONVERGE)
-    assert lines(report, "a unchanged", "b changes", "b built", "b running"), report
+    assert lines(report, "= a", "~ b", "… b switching", "✓ b"), report
     evaluated_nothing(sampler)
     hello = remote(f"{USER}@b", "hello")
     assert "Hello, world!" in hello, f"expected hello's greeting, found {hello}"
     after = hosts()
-    assert after["a"][3:] == before["a"][3:], (
+    assert after["a"][1:] == before["a"][1:], (
         f"expected a to keep its system and its `Status`, found {before['a']} before and "
         f"{after['a']} after"
     )
@@ -580,7 +593,7 @@ def secret() -> None:
     status, out, err = run(f"secret {SECRET}", stdin="second\n")
     assert status == 0, f"{out}{err}"
     report = belmont("apply", CONVERGE)
-    assert lines(report, "a unchanged", "b changes", "b running"), report
+    assert lines(report, "= a", "~ b", "✓ b"), report
     read = read_secret("second")
     assert "first" in read and read[read.index("first") :] == ["first", "second"], (
         "expected reader to read `first` and then `second`, and never miss the secret between, "
@@ -594,7 +607,7 @@ def bad_changes() -> None:
     never reaches the log. Each time `apply` reports `b`'s failed switch and exits 1, `b` returns
     to the system it ran, and the system profile still names it. The checkpoint's own
     diagnostics hold the switch going back. The repaired declaration converges."""
-    good = hosts()["b"][3]
+    good = hosts()["b"][1]
     since = newest_diagnostic()
     for setting, reason in [
         ("broken", "switch-to-configuration"),
@@ -603,12 +616,12 @@ def bad_changes() -> None:
         refused(setting, reason)
         runs("b", good)
         profile = remote("root@b", "readlink -f /nix/var/nix/profiles/system").strip()
-        assert short(profile) == good, f"expected b's profile to name {good}, found {profile}"
+        assert short(profile, "b") == good, f"expected b's profile to name {good}, found {profile}"
     diagnosed(
         since, "belmont-switch.service warning: switching back", "switch-to-configuration"
     )
     repaired = belmont("apply", CONVERGE)
-    assert lines(repaired, "b changes"), f"expected the repair to change b back, found {repaired}"
+    assert lines(repaired, "~ b"), f"expected the repair to change b back, found {repaired}"
     converged("b")
 
 
@@ -641,7 +654,7 @@ def reboot() -> None:
     eventually("b saying its log answers again", lambda: said("answers again") > answers, BOOT)
     spawn("follow", f"{BELMONT} read declaration --follow")
     for guest in ["a", "b"]:
-        booted, system = boot_id(guest), hosts()[guest][3]
+        booted, system = boot_id(guest), hosts()[guest][1]
         remote(f"root@{guest}", "systemd-run --on-active=1 systemctl reboot")
         eventually(f"{guest} rebooted and serving", lambda: boot_id(guest) != booted, BOOT)
         runs(guest, system)
@@ -652,8 +665,8 @@ def reboot() -> None:
     status, out, err = run("apply")
     assert (
         status == 0
-        and all(line.split()[1] == "unchanged" for line in host_lines(out))
-        and "every host runs its declared system" in err
+        and unchanged(out)
+        and out.endswith("✓ no changes\n")
     ), f"expected an unchanged apply to end at once, found {status}: {out}{err}"
     declared = len(before["declaration"].splitlines())
     eventually(
@@ -756,7 +769,7 @@ def wipe() -> None:
     empty("a")
     assert links() == [], f"expected a's out-links gone until the next apply, found {links()}"
     status, out, err = run("apply")
-    assert status == 0 and all(line.split()[1] == "unchanged" for line in host_lines(out)), (
+    assert status == 0 and unchanged(out), (
         f"expected an unchanged apply, found {status}: {out}{err}"
     )
     forwards_again("a", forwarded)
@@ -779,7 +792,7 @@ def crash() -> None:
     """Checkpoint 11: a system whose activation resets the machine: `b` boots again, into the
     system it ran, and appends the failed switch, which `apply` reports. The repaired declaration
     converges."""
-    good, booted = hosts()["b"][3], boot_id("b")
+    good, booted = hosts()["b"][1], boot_id("b")
     refused("crash", "did not complete")
     assert boot_id("b") != booted, "expected the system's activation to reset b"
     runs("b", good)
@@ -793,17 +806,17 @@ def fallback() -> None:
     boot that fails its check before `boot-complete.target` reboots it until systemd-boot boots
     the generation before, whose process appends the failed `Status` and logs that it reported
     the fallback. The repaired declaration finds `b` running."""
-    good, since = hosts()["b"][3], newest_diagnostic()
+    good, since = hosts()["b"][1], newest_diagnostic()
     declare("b", "modules", MODULES + ["fragile"])
     report = belmont("apply", CONVERGE)
     declare("b", "modules", MODULES)
-    assert lines(report, "b running"), (
+    assert lines(report, "✓ b"), (
         f"expected apply to report b running the fragile system, found {report}"
     )
-    committed = hosts()["b"][3]
+    committed = hosts()["b"][1]
     eventually(
         "b's profile naming the fragile system",
-        lambda: short(remote("root@b", "readlink -f /nix/var/nix/profiles/system").strip())
+        lambda: short(remote("root@b", "readlink -f /nix/var/nix/profiles/system").strip(), "b")
         == committed,
         COMMAND,
     )
@@ -812,7 +825,7 @@ def fallback() -> None:
     runs("b", good)
     diagnosed(since, "belmont.service", "reported", "fell back")
     repaired = belmont("apply", CONVERGE)
-    assert lines(repaired, "b running"), f"expected the repair to find b running, found {repaired}"
+    assert lines(repaired, "✓ b"), f"expected the repair to find b running, found {repaired}"
 
 
 def quiet() -> None:
