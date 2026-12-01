@@ -4,9 +4,8 @@
 //! input and output of one `sshd -i`, the inetd mode in which sshd serves one connection on its
 //! standard streams and listens on no port. The client is OpenSSH's `ssh`, whose `ProxyCommand` is
 //! `belmont proxy`, which joins its standard streams to such a stream with [`proxy`]. [`Client`]
-//! writes the client's configuration, and returns the `ssh` command that reads it. ssh shares one
-//! connection between a user's sessions on a host, so the first session runs the `ProxyCommand`
-//! and each later one opens a channel.
+//! writes the client's configuration, and returns the `ssh` command that reads it. Each `ssh`
+//! runs the `ProxyCommand` for a connection of its own.
 //!
 //! [`Keys`] are the SSH keys of one host, which its seed derives: the host key its sshd presents,
 //! and the user key it authorizes for every user it logs in. A host derives both from its seed,

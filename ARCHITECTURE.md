@@ -101,9 +101,9 @@ bytes change with neither belmont nor the cluster's inputs, so the permission is
 
 **SSH.** OpenSSH's `ssh` with `belmont proxy` as its `ProxyCommand`; each stream on a host is
 one `sshd -i`, from the OpenSSH in belmont's closure. A host's SSH keys derive from its seed, so
-a client holding the root seed knows each host's key by its name. A user's sessions on a host
-share one connection for ten minutes after the last ends. On a Mac, a guest of the Mac is
-reached through `hypervisor connect` first, the same sshd over the hypervisor's own channel.
+a client holding the root seed knows each host's key by its name. Each `belmont ssh` opens its
+own connection. On a Mac, a guest of the Mac is reached through `hypervisor connect` first, the
+same sshd over the hypervisor's own channel.
 
 **Services.** `services/<provider>/<account>/` declares the owner's accounts at Cloudflare,
 GitHub, Resend and Google Workspace, one file per resource, beside the provider's sealed token;

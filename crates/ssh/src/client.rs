@@ -27,9 +27,6 @@ const KNOWN_HOSTS: &str = "known_hosts";
 /// The user key's file in a host's directory.
 const KEY: &str = "key";
 
-/// How long a connection stays open after its last session ends, as `ControlPersist` reads it.
-const PERSIST: &str = "10m";
-
 /// The seconds of silence after which the client asks the host whether it is there, as
 /// `ServerAliveInterval` reads them: a connection to a guest that was reset closes by nothing
 /// else.
@@ -41,12 +38,10 @@ const ALIVE: u32 = 15;
 /// authorizes.
 ///
 /// A host's block connects through the `ProxyCommand` it was written with, which reaches the host
-/// by its name, `%n`, and accepts that host's key alone. The sessions of one user on one host
-/// share one connection, as OpenSSH's `ControlMaster` shares it: the first session opens it, its
-/// socket `<user>@<host>` in the client's directory, each later session is a channel on it, and
-/// it closes ten minutes after its last session ends. Plain `ssh` reads the configuration through
-/// one line of `~/.ssh/config`, `Include <directory>/config`, and [`Client::ssh`] runs the `ssh`
-/// of belmont's closure with it alone.
+/// by its name, `%n`, and accepts that host's key alone. Each `ssh` opens its own connection
+/// through the `ProxyCommand`, whose standard error reaches the terminal. Plain `ssh` reads the
+/// configuration through one line of `~/.ssh/config`, `Include <directory>/config`, and
+/// [`Client::ssh`] runs the `ssh` of belmont's closure with it alone.
 ///
 /// A host's files are a function of its name, its keys and the `ProxyCommand`, each written
 /// whole, so clients written at once for several hosts leave each host's files as one of them
@@ -142,8 +137,7 @@ fn quoted(path: &Path) -> String {
 }
 
 /// Returns the `config` of the host `name` of a client whose files are in `directory`: its `Host`
-/// block, which sends the terminal's `COLORTERM`, asks a silent host whether it is there, and
-/// shares one connection per user.
+/// block, which sends the terminal's `COLORTERM` and asks a silent host whether it is there.
 fn host_config(directory: &Path, proxy: &str, name: &Name) -> String {
     let host = directory.join(HOSTS).join(name.as_str());
     [
@@ -158,9 +152,6 @@ fn host_config(directory: &Path, proxy: &str, name: &Name) -> String {
         "\tCheckHostIP no".to_owned(),
         "\tSendEnv COLORTERM".to_owned(),
         format!("\tServerAliveInterval {ALIVE}"),
-        "\tControlMaster auto".to_owned(),
-        format!("\tControlPath {}", quoted(&directory.join("%r@%n"))),
-        format!("\tControlPersist {PERSIST}"),
     ]
     .iter()
     .map(|line| format!("{line}\n"))
@@ -210,11 +201,10 @@ mod tests {
 
     use super::*;
 
-    // A host's block names the host, its proxy with the host's name, the host's own files alone,
-    // sends `COLORTERM`, and shares one connection per user through a socket in the client's
-    // directory.
+    // A host's block names the host, its proxy with the host's name and the host's own files
+    // alone, sends `COLORTERM`, and shares no connection.
     #[test]
-    fn host_config_names_the_host_its_files_and_its_socket() {
+    fn host_config_names_the_host_its_proxy_and_its_files() {
         let config = host_config(
             Path::new("/home/dyl/.ssh/belmont/dev"),
             "belmont proxy %n",
@@ -230,10 +220,7 @@ mod tests {
              \tUpdateHostKeys no\n\
              \tCheckHostIP no\n\
              \tSendEnv COLORTERM\n\
-             \tServerAliveInterval 15\n\
-             \tControlMaster auto\n\
-             \tControlPath \"/home/dyl/.ssh/belmont/dev/%r@%n\"\n\
-             \tControlPersist 10m\n";
+             \tServerAliveInterval 15\n";
         assert_eq!(config, expected);
     }
 
