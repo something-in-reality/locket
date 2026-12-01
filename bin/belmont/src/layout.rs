@@ -1,9 +1,9 @@
 //! How `plan`, `apply`, `update` and `status` lay out what they print. A [`Line`] is a
 //! coloured [`Mark`], a [`Name`] and its [`Detail`]s; a [`Table`] aligns lines in columns at a
-//! [`Layout`]'s width. On a terminal, a name or a value wider than its column is cut with `…`,
-//! details wrap at the terminal's width, and a time prints relative to now; elsewhere every value
-//! prints in full and a time in RFC 3339. `anstream` writes the styles, and strips them where the
-//! stream is no terminal or `NO_COLOR` is set.
+//! [`Layout`]'s width; a [`Count`] states totals in words. On a terminal, a name or a value wider
+//! than its column is cut with `…`, details wrap at the terminal's width, and a time prints
+//! relative to now; elsewhere every value prints in full and a time in RFC 3339. `anstream`
+//! writes the styles, and strips them where the stream is no terminal or `NO_COLOR` is set.
 
 use std::collections::BTreeMap;
 use std::fmt::{self, Display, Write as _};
@@ -76,6 +76,24 @@ impl Mark {
     }
 }
 
+impl Mark {
+    /// Returns what the mark says of a subject, the verb agreeing with a `plural` subject.
+    fn word(self, plural: bool) -> &'static str {
+        match self {
+            Mark::New => "new",
+            Mark::Change if plural => "change",
+            Mark::Change => "changes",
+            Mark::Remove => "removed",
+            Mark::Ask => "undeclared",
+            Mark::Unchanged => "unchanged",
+            Mark::Failed => "failed",
+            Mark::Done => "done",
+            Mark::Left => "left",
+            Mark::Working => "in progress",
+        }
+    }
+}
+
 impl Display for Mark {
     /// Writes the symbol in its colour.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -84,8 +102,7 @@ impl Display for Mark {
     }
 }
 
-/// How many lines bear each mark. Its `Display` is `+1 ~4 =39`, each mark with its count in its
-/// colour, or `no changes` when it counts none.
+/// How many lines bear each mark.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Count(BTreeMap<Mark, usize>);
 
@@ -93,6 +110,21 @@ impl Count {
     /// Returns how many lines bear `mark`.
     pub(crate) fn of(&self, mark: Mark) -> usize {
         self.0.get(&mark).copied().unwrap_or_default()
+    }
+
+    /// Returns the count of each mark in words of `noun`, in its mark's colour and in the order
+    /// of marks: `1 host new`, `2 hosts change`, `46 resources unchanged`.
+    pub(crate) fn words<'a>(&'a self, noun: &'a str) -> impl Iterator<Item = String> + 'a {
+        self.0.iter().map(move |(mark, count)| {
+            let plural = *count != 1;
+            let noun = if plural {
+                format!("{noun}s")
+            } else {
+                noun.to_owned()
+            };
+            let style = mark.style();
+            format!("{style}{count} {noun} {}{style:#}", mark.word(plural))
+        })
     }
 }
 
@@ -103,19 +135,6 @@ impl FromIterator<Mark> for Count {
             *count.entry(mark).or_default() += 1;
         }
         Count(count)
-    }
-}
-
-impl Display for Count {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        if self.0.is_empty() {
-            return f.write_str("no changes");
-        }
-        let counts = self.0.iter().map(|(mark, count)| {
-            let style = mark.style();
-            format!("{style}{}{count}{style:#}", mark.symbol())
-        });
-        f.write_str(&counts.collect::<Vec<_>>().join(" "))
     }
 }
 
@@ -305,6 +324,21 @@ impl Layout {
             Some(Terminal { now, .. }) => ago(time, now),
             None => format!("{time:.0}"),
         }
+    }
+
+    /// Returns `totals`, each a total in words, joined by ` · ` and wrapped between totals at the
+    /// width, indented to the mark column; `no changes` when there is none.
+    pub(crate) fn totals(&self, totals: impl IntoIterator<Item = String>) -> String {
+        let width = self.0.map(|terminal| terminal.width.saturating_sub(2));
+        let lines = pack(totals.into_iter().map(atom), " · ", width);
+        if lines.is_empty() {
+            return String::from("  no changes");
+        }
+        lines
+            .iter()
+            .map(|line| format!("  {line}"))
+            .collect::<Vec<_>>()
+            .join("\n")
     }
 
     /// Returns the table of lines whose names are `names`: the name column as wide as the longest
@@ -530,13 +564,20 @@ mod tests {
         assert_eq!(terminal(80).time(old), "1 week ago");
     }
 
-    // A count lists each mark with its count, and `no changes` when it counts none.
+    // A count states each mark's total in words, its verb agreeing with its noun; totals wrap
+    // between totals at the width, and none is `no changes`.
     #[test]
-    fn counts_list_each_mark() {
-        let count: Count = [Mark::Unchanged, Mark::New, Mark::Unchanged]
+    fn totals_are_words() {
+        let count: Count = [Mark::Unchanged, Mark::Change, Mark::Unchanged]
             .into_iter()
             .collect();
-        assert_eq!(plain(&count.to_string()), "+1 =2");
-        assert_eq!(Count::default().to_string(), "no changes");
+        let words: Vec<String> = count.words("host").map(|word| plain(&word)).collect();
+        assert_eq!(words, ["1 host changes", "2 hosts unchanged"]);
+        let totals = count.words("host").chain(count.words("resource"));
+        assert_eq!(
+            plain(&terminal(48).totals(totals)),
+            "  1 host changes · 2 hosts unchanged\n  1 resource changes · 2 resources unchanged"
+        );
+        assert_eq!(Layout::default().totals([]), "  no changes");
     }
 }

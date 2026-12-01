@@ -55,8 +55,8 @@ impl Services {
     /// resource that is new, changes, is undeclared or failed, with its notes, ordered by mark
     /// and name; why a provider or an account could not be read; and each note of an account, or
     /// of a resource otherwise unchanged. An account whose resources are all unchanged and that
-    /// holds no note has no lines.
-    fn accounts(&self) -> BTreeMap<String, Vec<Line>> {
+    /// holds no note has no lines. Returns beside them the line of each note of a provider.
+    fn accounts(&self) -> (BTreeMap<String, Vec<Line>>, Vec<Line>) {
         let mut notes: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
         for (subject, text) in self.plan.notes() {
             notes.entry(subject).or_default().push(text);
@@ -73,6 +73,14 @@ impl Services {
                 .fold(planned(entry), |line, text| line.with(Detail::text(text)));
             accounts.entry(heading).or_default().push(line);
         }
+        let (providers, notes): (BTreeMap<_, _>, BTreeMap<_, _>) = notes
+            .into_iter()
+            .partition(|(subject, _)| !subject.contains('/'));
+        let providers = providers
+            .into_values()
+            .flatten()
+            .map(|text| Line::new(Mark::Left, Name::default()).with(Detail::text(text)))
+            .collect();
         let unread = self.plan.unread().iter();
         let unread = unread.map(|(subject, why)| (subject.as_str(), Mark::Failed, why.message()));
         let notes = notes.into_iter().flat_map(|(subject, texts)| {
@@ -88,18 +96,19 @@ impl Services {
         for lines in accounts.values_mut() {
             lines.sort_by(|one, two| (one.mark, &one.name).cmp(&(two.mark, &two.name)));
         }
-        accounts
+        (accounts, providers)
     }
 
     /// Returns the table of every account's lines, laid out for `layout`.
     pub(super) fn table(&self, layout: &Layout) -> Table {
-        let accounts = self.accounts();
-        layout.table(accounts.values().flatten().map(|line| &line.name))
+        let (accounts, providers) = self.accounts();
+        let lines = accounts.values().flatten().chain(&providers);
+        layout.table(lines.map(|line| &line.name))
     }
 
     /// Returns the section's count: the mark of each resource, and a failure for each provider or
     /// account that could not be read.
-    fn count(&self) -> Count {
+    pub(super) fn count(&self) -> Count {
         let entries = self.plan.entries().iter();
         let marks = entries.map(|entry| Mark::from(&entry.change));
         let unread = self.plan.unread().iter().map(|_| Mark::Failed);
@@ -107,17 +116,35 @@ impl Services {
     }
 
     /// Returns the section laid out for `layout`: each account's heading and lines, a blank line
-    /// after each, and the count; nothing when no account is declared.
+    /// between them, or `services  <count> unchanged` when no account has a line; then each
+    /// provider's note. Nothing when no account is declared.
     pub(super) fn render(&self, layout: &Layout) -> String {
         if self.plan.entries().is_empty() && self.plan.unread().is_empty() {
             return String::new();
         }
         let table = self.table(layout);
-        let accounts = self.accounts().into_iter().map(|(heading, lines)| {
-            let lines: String = lines.iter().map(|line| table.line(line) + "\n").collect();
-            format!("{}\n{lines}\n", Heading(heading))
-        });
-        format!("{}  {}\n", accounts.collect::<String>(), self.count())
+        let (accounts, providers) = self.accounts();
+        let lines = |lines: &[Line]| -> String {
+            lines.iter().map(|line| table.line(line) + "\n").collect()
+        };
+        let providers = lines(&providers);
+        if accounts.is_empty() {
+            let unchanged = self.count().of(Mark::Unchanged);
+            return format!(
+                "{}  {unchanged} unchanged\n{providers}",
+                Heading("services")
+            );
+        }
+        let accounts: Vec<String> = accounts
+            .iter()
+            .map(|(heading, account)| format!("{}\n{}", Heading(heading), lines(account)))
+            .collect();
+        let providers = if providers.is_empty() {
+            providers
+        } else {
+            format!("\n{providers}")
+        };
+        format!("{}{providers}", accounts.join("\n"))
     }
 
     /// Returns whether the section printed a failed line: a provider or an account that could
@@ -435,7 +462,7 @@ pub(super) mod tests {
     // The section reads `services/` with no cluster beside it: two Cloudflare zones whose
     // provider's token is missing are one failed line under the provider; a GitHub owner's lines
     // stand together under its heading, what is new, what changes with the fields that differ,
-    // and what is undeclared with what it holds; the count closes the section.
+    // and what is undeclared with what it holds.
     #[tokio::test]
     async fn the_plan_is_printed_per_account() {
         let infrastructure = tempfile::tempdir().expect("a directory");
@@ -455,7 +482,7 @@ pub(super) mod tests {
             plain(&unread.render(&Layout::default())),
             "cloudflare\n  \
              ✗ secret `services/cloudflare/token.secret` not found; seal it with \
-             `belmont secret services/cloudflare/token.secret`\n\n  ✗1\n"
+             `belmont secret services/cloudflare/token.secret`\n"
         );
 
         let declaration = Declaration::new([Source {
@@ -507,9 +534,7 @@ pub(super) mod tests {
              github · 012-dev\n  \
              + repository notes    description Notes\n  \
              ~ repository website  description  old → 012.dev\n  \
-             ? repository old      archived false · description retired\n\
-             \n  \
-             +1 ~1 ?1 ✗1\n"
+             ? repository old      archived false · description retired\n"
         );
         let questions: Vec<String> = services.questions().collect();
         assert_eq!(
@@ -522,8 +547,8 @@ pub(super) mod tests {
     }
 
     // A new repository whose fields an undeclared one holds is noted as a possible rename under
-    // its line, and what the owner's answers hold that belmont does not read is noted once under
-    // the account's heading.
+    // its line, and what the provider's answers hold that belmont does not read is noted once for
+    // the provider, after its accounts.
     #[test]
     fn a_possible_rename_and_unread_members_are_noted() {
         let declaration = Declaration::new([Source {
@@ -561,10 +586,58 @@ pub(super) mod tests {
             "github · 012-dev\n  \
              + repository site     description 012.dev\n                        \
              may be a rename of github/012-dev/repository/website, which holds its fields\n  \
-             ? repository website  archived false · description 012.dev\n  \
-             · the provider's answers hold what belmont does not read: [].topics, [].watchers\n\
+             ? repository website  archived false · description 012.dev\n\
              \n  \
-             +1 ?1\n"
+             · github returns fields belmont does not read: [].topics, [].watchers\n"
+        );
+    }
+
+    // A section with no change, no question and no failure is one line of its total, with
+    // each provider's note below it.
+    #[test]
+    fn an_unchanged_section_is_one_line() {
+        let declaration = Declaration::new([Source {
+            provider: "github",
+            account: "012-dev",
+            default: "",
+            files: BTreeMap::from([("site", "description = \"012.dev\"")]),
+        }])
+        .expect("the declaration");
+        let site = Listed {
+            kind: Kind::Github(github::Kind::Repository {
+                name: "site".into(),
+            }),
+            id: "21".into(),
+            fields: BTreeMap::from([
+                (String::from("description"), json!("012.dev")),
+                (String::from("archived"), json!(false)),
+            ]),
+        };
+        let listing = |unseen: &[&str]| Listing {
+            listed: vec![site.clone()],
+            unseen: unseen.iter().copied().map(String::from).collect(),
+            ..Listing::default()
+        };
+        let services = |unseen: &[&str]| Services {
+            accounts: declaration.open(|_| Err(io::Error::other("unread"))),
+            plan: provision::Plan::new(
+                declaration.resources(),
+                &Held::from([(
+                    Provider::Github,
+                    Ok(BTreeMap::from([(
+                        String::from("012-dev"),
+                        Ok(listing(unseen)),
+                    )])),
+                )]),
+            ),
+        };
+        assert_eq!(
+            plain(&services(&[]).render(&Layout::default())),
+            "services  1 unchanged\n"
+        );
+        assert_eq!(
+            plain(&services(&["[].topics"]).render(&Layout::default())),
+            "services  1 unchanged\n  · github returns fields belmont does not read: [].topics\n"
         );
     }
 

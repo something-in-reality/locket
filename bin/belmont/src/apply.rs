@@ -35,7 +35,7 @@
 //!   builder is heard.
 //!
 //! Standard output holds each section's heading, one [`Line`] per host, resource and event,
-//! the section's [`Count`], and under `apply` one line of what the run did; standard error holds
+//! the plan's totals in words, and under `apply` one line of what the run did; standard error holds
 //! what the run does between them. A system is written by its version and short hash.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -296,8 +296,11 @@ async fn sections(
 }
 
 /// Returns the plans laid out for `layout`, a blank line between them: the machines', or that no
-/// cluster is declared, then the services'; each `None` when its section failed.
+/// cluster is declared, then the services'; each `None` when its section failed. Their totals
+/// in words close them.
 fn render(machines: Option<Option<&Plan>>, services: Option<&Services>, layout: &Layout) -> String {
+    let hosts = machines.flatten().map(Plan::count).unwrap_or_default();
+    let resources = services.map(Services::count).unwrap_or_default();
     let machines = machines.map(|plan| match plan {
         Some(plan) => plan.render(layout),
         None => format!("{}  no cluster in {CLUSTERS}/\n", Heading("machines")),
@@ -308,7 +311,8 @@ fn render(machines: Option<Option<&Plan>>, services: Option<&Services>, layout: 
         .flatten()
         .filter(|section| !section.is_empty())
         .collect();
-    sections.join("\n")
+    let totals = layout.totals(hosts.words("host").chain(resources.words("resource")));
+    format!("{}\n{totals}\n", sections.join("\n"))
 }
 
 /// What an `apply` did, as its last line says: the sections that failed, how each host it waited
@@ -463,13 +467,20 @@ impl Plan {
         format!("{}  {}{against}", Heading("machines"), self.cluster)
     }
 
-    /// Returns the section laid out for `layout`: its heading, each host's line, and its count.
+    /// Returns the section's count: the mark of each host's line.
+    fn count(&self) -> Count {
+        self.lines().iter().map(|line| line.mark).collect()
+    }
+
+    /// Returns the section laid out for `layout`: its heading and each host's line.
     fn render(&self, layout: &Layout) -> String {
-        let lines = self.lines();
         let table = self.table(layout);
-        let count: Count = lines.iter().map(|line| line.mark).collect();
-        let lines: String = lines.iter().map(|line| table.line(line) + "\n").collect();
-        format!("{}\n{lines}\n  {count}\n", self.heading(layout))
+        let lines: String = self
+            .lines()
+            .iter()
+            .map(|line| table.line(line) + "\n")
+            .collect();
+        format!("{}\n{lines}", self.heading(layout))
     }
 }
 
@@ -1251,7 +1262,7 @@ mod tests {
 
     // Against a recorded declaration of `a`, `b` and `old`, a declaration that keeps `a`, changes
     // `b`, adds `client` and drops `old` plans a heading, one line of each mark, in the order of
-    // the hosts' names, each naming the system by its version and short hash, and the count;
+    // the hosts' names, each naming the system by its version and short hash;
     // against no declaration every host is new.
     #[test]
     fn plan_is_one_line_per_host_against_the_logs_declaration() {
@@ -1266,8 +1277,6 @@ mod tests {
                 format!("  ~ b       {}", shown("b", 2)),
                 format!("  + client  {}", shown("client", 1)),
                 format!("  - old     {}", shown("old", 1)),
-                String::new(),
-                String::from("  +1 ~1 -1 =1"),
             ]
         );
         assert_eq!(
@@ -1275,8 +1284,6 @@ mod tests {
             [
                 String::from("machines  dev"),
                 format!("  + a  {}", shown("a", 1)),
-                String::new(),
-                String::from("  +1"),
             ]
         );
         assert_eq!(shown("a", 1), format!("26.11 ({})", "1".repeat(8)));
@@ -1303,8 +1310,6 @@ mod tests {
                 ),
                 format!("  + a       {}, new guest", shown("a", 1)),
                 format!("  + laptop  {}", shown("laptop", 1)),
-                String::new(),
-                String::from("  +2"),
             ]
         );
         assert_eq!(first.confirms(), Some(("studio.local", &laptop)));
@@ -1591,8 +1596,6 @@ mod tests {
                 "  = a  26.11 (11111111)",
                 "  ~ b  26.11 (22222222)",
                 "",
-                "  ~1 =1",
-                "",
                 "cloudflare · esther-research.org",
                 "  + dns record TXT esther-research.org  content \"google-site-verification=NhmJ3…",
                 "                                        proxied false · ttl 3600",
@@ -1602,7 +1605,8 @@ mod tests {
                 "  ~ setting min_tls_version             1.0 → 1.2",
                 "  ~ setting ssl                         full → strict",
                 "",
-                "  +1 ~4 =2",
+                "  1 host changes · 1 host unchanged · 1 resource new · 4 resources change",
+                "  2 resources unchanged",
                 "",
                 "  ✓ dns record TXT esther-research.org",
                 "  ✓ setting always_use_https",
@@ -1628,8 +1632,6 @@ mod tests {
                 "  = a  26.11 (11111111)",
                 "  ~ b  26.11 (22222222)",
                 "",
-                "  ~1 =1",
-                "",
                 "cloudflare · esther-research.org",
                 "  + dns record TXT esther-research.org  content \"google-site-verification=NhmJ3sOM0Ewtlb2F9DEd5v85qArUdsqt7BOJXXBYGGI\"",
                 "                                        proxied false · ttl 3600",
@@ -1639,7 +1641,7 @@ mod tests {
                 "  ~ setting min_tls_version             1.0 → 1.2",
                 "  ~ setting ssl                         full → strict",
                 "",
-                "  +1 ~4 =2",
+                "  1 host changes · 1 host unchanged · 1 resource new · 4 resources change · 2 resources unchanged",
                 "",
                 "  ✓ dns record TXT esther-research.org",
                 "  ✓ setting always_use_https",
@@ -1663,8 +1665,6 @@ mod tests {
                 "  = a  26.11 (11111111)",
                 "  ~ b  26.11 (22222222)",
                 "",
-                "  ~1 =1",
-                "",
                 "cloudflare · esther-research.org",
                 "  + dns record TXT esther-research.org  content \"google-site-verification=NhmJ3sOM0Ewtlb2F9DEd5v85qArUdsqt7BOJXXBYGGI\" · proxied false · ttl 3600",
                 "  ~ bot management                      ai_training  disabled → disallow",
@@ -1673,7 +1673,7 @@ mod tests {
                 "  ~ setting min_tls_version             1.0 → 1.2",
                 "  ~ setting ssl                         full → strict",
                 "",
-                "  +1 ~4 =2",
+                "  1 host changes · 1 host unchanged · 1 resource new · 4 resources change · 2 resources unchanged",
                 "",
                 "  ✓ dns record TXT esther-research.org",
                 "  ✓ setting always_use_https",
