@@ -36,4 +36,4 @@ One loop (declare, plan, apply, converge, observe) covers one more kind of thing
 The end state: restore the four kept things onto empty hardware, and everything you run comes
 back.
 
-Pre-1.0. Licensed under [Apache-2.0](LICENSE-APACHE) or [MIT](LICENSE-MIT), at your option.
+Pre-1.0. [MIT](LICENSE-MIT) licensed.
