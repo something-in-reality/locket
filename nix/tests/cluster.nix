@@ -88,10 +88,11 @@ let
 
   # What the cache serves: what nixpkgs builds of the inputs a builder takes to build a NixOS
   # system's own derivations beyond a running system's closure, listed as nixpkgs' installer
-  # test lists its own; the converter that renders a TOML file; and `hello`, which the test adds
-  # to a host. A builder that misses one builds it from source, which the test's network
-  # refuses.
+  # test lists its own; the converter that renders a TOML file; what checks hjem's unit scripts
+  # and its manifest; and `hello`, which the test adds to a host. A builder that misses one builds
+  # it from source, which the test's network refuses.
   substitutes = with pkgs; [
+    cue
     desktop-file-utils
     dieHook
     findXMLCatalogs
@@ -103,6 +104,7 @@ let
     lndir
     makeShellWrapper
     mdadm
+    shellcheck-minimal
     stdenvNoCC
     system-sendmail
     texinfo
