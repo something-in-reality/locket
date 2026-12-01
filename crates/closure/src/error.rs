@@ -17,7 +17,7 @@ pub enum Error {
     #[error(transparent)]
     Object(#[from] object::Error),
     /// A provider of a closure was unreachable.
-    #[error("connecting to {provider}")]
+    #[error("failed to connect to {provider}")]
     Connect {
         /// The provider.
         provider: EndpointId,
@@ -25,7 +25,7 @@ pub enum Error {
         source: ConnectError,
     },
     /// A provider failed to serve a closure's blobs.
-    #[error("expected {provider} to serve closure {closure}")]
+    #[error("failed to fetch build `{closure}` from {provider}")]
     Fetch {
         /// The closure.
         closure: Closure,
@@ -36,7 +36,7 @@ pub enum Error {
     },
     /// A closure has no provider to stream from: the list is empty or names only the caller's
     /// own endpoint.
-    #[error("expected a provider of closure {closure} besides this endpoint, found none")]
+    #[error("no provider for build `{closure}` besides this endpoint")]
     NoProvider {
         /// The closure.
         closure: Closure,
@@ -45,7 +45,7 @@ pub enum Error {
     #[error(transparent)]
     Nix(#[from] nix::Error),
     /// A closure's metadata fails to decode.
-    #[error("reading the metadata of closure {closure}")]
+    #[error("failed to read the metadata of build `{closure}`")]
     Metadata {
         /// The closure.
         closure: Closure,
@@ -53,7 +53,7 @@ pub enum Error {
         source: Box<identity::Error>,
     },
     /// A closure departs from its layout: its metadata, then one NAR per path.
-    #[error("expected closure {closure} to hold its metadata and one NAR per path, found {found}")]
+    #[error("invalid build `{closure}`: expected its metadata and one NAR per path, found {found}")]
     Layout {
         /// The closure.
         closure: Closure,

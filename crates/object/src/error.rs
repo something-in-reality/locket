@@ -18,7 +18,7 @@ pub enum Error {
     #[error(transparent)]
     Store(#[from] iroh_blobs::api::Error),
     /// A peer was unreachable.
-    #[error("connecting to {provider}")]
+    #[error("failed to connect to {provider}")]
     Connect {
         /// The peer.
         provider: EndpointId,
@@ -27,13 +27,13 @@ pub enum Error {
     },
     /// No provider sent any of the content: each failed to connect or to begin serving it, as a
     /// provider not yet reachable does.
-    #[error("expected a provider to serve {}, found none reachable that held it", content.hash)]
+    #[error("no provider served `{}`", content.hash)]
     Unserved {
         /// The content.
         content: HashAndFormat,
     },
     /// No provider served content whole: each was unreachable or failed part way.
-    #[error("expected a provider to serve {}", content.hash)]
+    #[error("failed to fetch `{}`", content.hash)]
     Fetch {
         /// The content.
         content: HashAndFormat,
@@ -41,7 +41,7 @@ pub enum Error {
         source: Box<dyn std::error::Error + Send + Sync>,
     },
     /// A peer's observation of a blob failed before the peer held it whole.
-    #[error("observing {} on {provider}", content.hash)]
+    #[error("failed to observe `{}` on {provider}", content.hash)]
     Observe {
         /// The content the blob is of.
         content: HashAndFormat,
@@ -51,21 +51,21 @@ pub enum Error {
         source: std::io::Error,
     },
     /// A tag prefix is other than one segment.
-    #[error("expected a tag prefix of one segment, non-empty and without `/`, found `{found}`")]
+    #[error("invalid tag prefix `{found}`: must be one non-empty segment without `/`")]
     Prefix {
         /// The text read as a prefix.
         found: String,
     },
     /// Content the caller lacks has no provider to dial: the list is empty or names only the
     /// caller's own endpoint.
-    #[error("expected a provider of {} besides this endpoint, found none", content.hash)]
+    #[error("no provider for `{}` besides this endpoint", content.hash)]
     NoProvider {
         /// The content.
         content: HashAndFormat,
     },
     /// The disk lacks room for content, so the fetch is refused.
     #[error(
-        "expected room for {}, {needed} bytes, found {available} bytes free; free space on the \
+        "not enough space for `{}`: {needed} bytes needed, {available} free; free space on the \
          blob store's disk",
         content.hash
     )]
@@ -78,7 +78,7 @@ pub enum Error {
         available: u64,
     },
     /// The free space of the blob store's disk failed to read.
-    #[error("reading the free space of {}", path.display())]
+    #[error("failed to read the free space of `{}`", path.display())]
     Disk {
         /// The blob store's directory.
         path: PathBuf,

@@ -402,7 +402,7 @@ async fn held(remote: &Remote, connection: Connection, hash: Hash) -> io::Result
     }
     Err(io::Error::new(
         io::ErrorKind::UnexpectedEof,
-        format!("expected the observation of {hash} to last until the peer holds it"),
+        format!("observation of `{hash}` ended before the peer held it"),
     ))
 }
 
