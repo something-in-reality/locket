@@ -22,6 +22,10 @@ let
     in
     lib.concatStringsSep ":" ([ "02" ] ++ lib.genList (i: builtins.substring (2 * i) 2 digest) 5);
 
+  # A MAC as macOS's DHCP server writes it in /var/db/dhcpd_leases: each byte without its leading
+  # zero.
+  leased = address: lib.concatMapStringsSep ":" (lib.removePrefix "0") (lib.splitString ":" address);
+
   # The guest's directory holds `disk.raw`, which `belmont build` and `belmont apply` write as the
   # primary user; `efi-variables`; `console.log`, the guest's console; `vfkit.sock`, vfkit's REST
   # interface; and `vfkit.log`, the daemon's standard error.
@@ -33,6 +37,10 @@ let
       socket = "${directory}/vfkit.sock";
       # The guest's shares, folders of the primary user's home, each under ../shares.nix's tag.
       offered = shares home [ user ] guest.shares;
+      # The primary user's home on the guest, which the guest serves as the SMB share named for
+      # the user (nixos/homes.nix) when the guest carries the user, mounted at ~/<guest>.
+      mounted = lib.elem user guest.users;
+      point = lib.escapeShellArg "${home user}/${guest.name}";
     in
     lib.nameValuePair "belmont-guest-${guest.name}" {
       command = lib.getExe (
@@ -51,6 +59,46 @@ let
             ${lib.concatMapStrings (share: ''
               mkdir -p ${lib.escapeShellArg share.path}
             '') offered}
+            ${lib.optionalString mounted ''
+              # The guest's address: the lease vmnet's DHCP server holds for its MAC.
+              address() {
+                /usr/bin/awk -v hw=${lib.escapeShellArg "hw_address=1,${leased (mac guest.name)}"} \
+                  '/ip_address=/ { sub(/.*=/, ""); ip = $0 } $1 == hw { print ip; exit }' \
+                  /var/db/dhcpd_leases
+              }
+              # Whether the guest's home is mounted at ~/<guest>.
+              attached() {
+                /sbin/mount | /usr/bin/grep -F ${lib.escapeShellArg " on ${home user}/${guest.name} ("} > /dev/null
+              }
+              # Unmounts the guest's home, by force when a file is open, and removes its empty
+              # mount point.
+              detach() {
+                if attached; then
+                  /sbin/umount ${point} || /sbin/umount -f ${point} || true
+                fi
+                rmdir ${point} 2> /dev/null || true
+              }
+              # Mounts the guest's home once the guest's SMB server answers, while vfkit runs. A
+              # mount point that holds files of the Mac's own stays as it is.
+              attach() {
+                while kill -0 "$vfkit" 2> /dev/null; do
+                  ip=$(address)
+                  if [ -n "$ip" ] && /usr/bin/nc -z -G 1 "$ip" 445 2> /dev/null; then
+                    if [ -n "$(/usr/bin/find ${point} -mindepth 1 -maxdepth 1 2> /dev/null)" ]; then
+                      echo "${home user}/${guest.name} holds files; the guest's home stays unmounted" >&2
+                      return
+                    fi
+                    mkdir -p ${point}
+                    if /sbin/mount -t smbfs -o nobrowse,soft "//guest:@$ip/${user}" ${point}; then
+                      return
+                    fi
+                  fi
+                  sleep 2
+                done
+              }
+              # A mount the last run left, as when launchd killed it.
+              detach
+            ''}
             truncate --size='>${toString guest.disk}' ${lib.escapeShellArg disk}
             rm -f ${lib.escapeShellArg socket}
             vfkit --cpus "$(/usr/sbin/sysctl -n hw.ncpu)" ${
@@ -78,10 +126,16 @@ let
               )
             } &
             vfkit=$!
-            # launchd's SIGTERM asks the guest to power off through vfkit's REST interface; vfkit
-            # exits once the guest has, or launchd kills it at ExitTimeOut. vfkit receives no
-            # signal, since its own SIGTERM handler forces the machine off after 5 s.
+            ${lib.optionalString mounted ''
+              attach &
+              attaching=$!
+            ''}
+            # launchd's SIGTERM unmounts the guest's home, then asks the guest to power off through
+            # vfkit's REST interface; vfkit exits once the guest has, or launchd kills it at
+            # ExitTimeOut. vfkit receives no signal, since its own SIGTERM handler forces the
+            # machine off after 5 s.
             stop() {
+              ${lib.optionalString mounted "detach"}
               curl --silent --unix-socket ${lib.escapeShellArg socket} \
                 --header "Content-Type: application/json" --data '{"state":"Stop"}' \
                 http://localhost/vm/state || true
@@ -91,6 +145,10 @@ let
             while kill -0 "$vfkit" 2> /dev/null; do
               wait "$vfkit" || true
             done
+            ${lib.optionalString mounted ''
+              kill "$attaching" 2> /dev/null || true
+              detach
+            ''}
           '';
         }
       );

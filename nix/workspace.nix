@@ -230,7 +230,9 @@
           assert !evaluates { belmont.membership.name = "other"; };
           pkgs.emptyFile;
         # A guest's shares, on declaration's fixture guest: each mounts at its path below its
-        # user's home, and the directory above the nested one is that user's.
+        # user's home, and the directory above the nested one is that user's. The guest serves the
+        # home of each user it shares with its hypervisor, to the hypervisor alone, as that user;
+        # the base system serves none.
         shares =
           let
             guest =
@@ -238,12 +240,18 @@
                 lib.importTOML ../crates/build/tests/configuration/dev-3.toml // { platform = system; }
               ) ../crates/declaration/tests/fixture { inherit (inputs) nixpkgs; }).config;
             parents = guest.systemd.tmpfiles.settings."10-belmont-shares";
+            samba = guest.services.samba.settings;
           in
           assert guest.fileSystems."/home/dyl/.config/belmont".fsType == "virtiofs";
           assert guest.fileSystems ? "/home/dyl/code";
           assert lib.attrNames parents == [ "/home/dyl/.config" ];
           assert parents."/home/dyl/.config".d.user == "dyl";
           assert parents."/home/dyl/.config".d.group == "users";
+          assert samba.dyl.path == "/home/dyl";
+          assert samba.dyl."force user" == "dyl";
+          assert samba.global."hosts allow" == "_gateway";
+          assert lib.elem 445 guest.networking.firewall.allowedTCPPorts;
+          assert !base.config.services.samba.enable;
           pkgs.emptyFile;
         # A NixOS host's system installs its membership, which this check builds, at
         # /etc/belmont/cluster.toml; the base system belongs to no cluster and installs none.

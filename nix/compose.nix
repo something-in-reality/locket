@@ -112,6 +112,7 @@ let
         (hjemFiles (config: config.belmont.files ++ config.belmont.process.files))
         linked
         ./nixos/configuration.nix
+        ./nixos/homes.nix
       ]
       ++ map module host.modules;
     };
