@@ -251,11 +251,11 @@ async fn a_zone_is_brought_to_its_declaration() {
         assert_eq!(
             words(&plan),
             [
-                "cloudflare/012.dev/dns_record/MX/012.dev aspmx.l.google.com changes",
-                "cloudflare/012.dev/dns_record/TXT/012.dev \"v=spf1 -all\" new",
+                "cloudflare/012.dev/dns_record/MX/012.dev changes",
+                "cloudflare/012.dev/dns_record/TXT/012.dev new",
                 "cloudflare/012.dev/setting/ssl changes",
                 "cloudflare/012.dev/bot_management changes",
-                "cloudflare/012.dev/dns_record/TXT/old.012.dev \"stale\" undeclared",
+                "cloudflare/012.dev/dns_record/TXT/old.012.dev undeclared",
             ]
         );
         let undeclared = plan.entries().last().expect("the undeclared record");
@@ -266,13 +266,14 @@ async fn a_zone_is_brought_to_its_declaration() {
         let (passed, lines) = pass(&accounts, &plan, agree).await;
         passed.expect("the pass");
         let mut expected = vec![
-            "cloudflare/012.dev/dns_record/MX/012.dev aspmx.l.google.com updated ttl: 3600",
-            "cloudflare/012.dev/dns_record/TXT/012.dev \"v=spf1 -all\" created proxied: false, ttl: 1",
+            "cloudflare/012.dev/dns_record/MX/012.dev updated ttl: 3600",
+            "cloudflare/012.dev/dns_record/TXT/012.dev created content: \"v=spf1 -all\", proxied: \
+             false, ttl: 1",
             "cloudflare/012.dev/setting/ssl updated value: strict",
             "cloudflare/012.dev/bot_management updated fight_mode: false",
         ];
         if agree {
-            expected.push("cloudflare/012.dev/dns_record/TXT/old.012.dev \"stale\" deleted old-1");
+            expected.push("cloudflare/012.dev/dns_record/TXT/old.012.dev deleted old-1");
         }
         assert_eq!(lines, expected);
     }
@@ -1320,7 +1321,7 @@ async fn a_removal_of_an_absent_object_is_done() {
     assert_eq!(
         lines,
         [
-            "cloudflare/012.dev/dns_record/TXT/old.012.dev \"stale\" absent already; 404: 81044: \
+            "cloudflare/012.dev/dns_record/TXT/old.012.dev absent already; 404: 81044: \
           Record does not exist."
         ]
     );
@@ -1358,17 +1359,18 @@ async fn an_agreed_removal_gone_since_the_plan_is_absent_already() {
     let plan = accounts.plan().await;
     assert_eq!(
         words(&plan),
-        ["cloudflare/012.dev/dns_record/TXT/old.012.dev \"stale\" undeclared"]
+        ["cloudflare/012.dev/dns_record/TXT/old.012.dev undeclared"]
     );
     let (passed, lines) = pass(&accounts, &plan, true).await;
     passed.expect("the pass");
     assert_eq!(
         lines,
-        ["cloudflare/012.dev/dns_record/TXT/old.012.dev \"stale\" absent already"]
+        ["cloudflare/012.dev/dns_record/TXT/old.012.dev absent already"]
     );
 }
 
-// Two held records of one name fail their kind alone: the zone's setting is still set.
+// Two held records of one type, name and content fail their kind alone: the zone's setting is
+// still set.
 #[tokio::test(flavor = "multi_thread")]
 async fn two_objects_of_one_name_block_their_kind_alone() {
     let declaration = declaration(&[(
@@ -1383,7 +1385,7 @@ async fn two_objects_of_one_name_block_their_kind_alone() {
         json!([
             { "id": "c-1", "type": "CNAME", "name": "send.012.dev", "content": "a.example.net",
               "ttl": 1, "proxied": false },
-            { "id": "c-2", "type": "CNAME", "name": "send.012.dev", "content": "b.example.net",
+            { "id": "c-2", "type": "CNAME", "name": "send.012.dev", "content": "a.example.net",
               "ttl": 1, "proxied": false },
         ]),
     )
@@ -1437,8 +1439,93 @@ async fn an_object_created_under_another_name_fails() {
         lines,
         [
             "cloudflare/012.dev/dns_record/CNAME/send.012.dev failed cloudflare holds it as \
-          cloudflare/012.dev/dns_record/CNAME/mail.012.dev, which its declared name does not \
-          find; the next plan would create it again"
+          cloudflare/012.dev/dns_record/CNAME/mail.012.dev send.example.net, which its declared \
+          name does not find; the next plan would create it again"
+        ]
+    );
+}
+
+const DMARC: &str = r#"
+[[records]]
+type = "TXT"
+name = "_dmarc.012.dev"
+content = "v=DMARC1; p=quarantine"
+"#;
+
+/// Mounts on `server` the zone holding the record `dmarc-1`, `_dmarc.012.dev` with
+/// `v=DMARC1; p=none`, which its update answers holding `answered`.
+async fn dmarc_held(server: &MockServer, answered: &str) {
+    let held = json!({
+        "id": "dmarc-1", "type": "TXT", "name": "_dmarc.012.dev", "content": "v=DMARC1; p=none",
+        "ttl": 1, "proxied": false,
+    });
+    zone_holding(server, json!([held])).await;
+    Mock::given(method("GET"))
+        .and(path("/cloudflare/zones/zone-1/dns_records/dmarc-1"))
+        .respond_with(answer(held.clone()))
+        .mount(server)
+        .await;
+    let mut updated = held;
+    updated["content"] = json!(answered);
+    Mock::given(method("PUT"))
+        .and(path("/cloudflare/zones/zone-1/dns_records/dmarc-1"))
+        .and(body_partial_json(
+            json!({ "content": "v=DMARC1; p=quarantine" }),
+        ))
+        .respond_with(answer(updated))
+        .expect(1)
+        .mount(server)
+        .await;
+    for verb in ["POST", "DELETE"] {
+        Mock::given(method(verb))
+            .respond_with(ResponseTemplate::new(500))
+            .expect(0)
+            .mount(server)
+            .await;
+    }
+}
+
+// A record alone at its type and name, declared and held with another content, is changed in
+// place: its content is put to the held record's id, nothing is created or deleted, and nothing
+// is asked.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_records_changed_content_is_updated_in_place() {
+    let declaration = declaration(&[("cloudflare", "012.dev", "", &[("dmarc", DMARC)])]);
+    let server = MockServer::start().await;
+    dmarc_held(&server, "v=DMARC1; p=quarantine").await;
+    let accounts = accounts(&declaration, &server);
+    let plan = accounts.plan().await;
+    assert_eq!(
+        words(&plan),
+        ["cloudflare/012.dev/dns_record/TXT/_dmarc.012.dev changes"]
+    );
+    assert_eq!(plan.questions().count(), 0);
+    let (passed, lines) = pass(&accounts, &plan, false).await;
+    passed.expect("the pass");
+    assert_eq!(
+        lines,
+        [
+            "cloudflare/012.dev/dns_record/TXT/_dmarc.012.dev updated content: v=DMARC1; \
+             p=quarantine"
+        ]
+    );
+}
+
+// A content update the provider accepts and keeps the old content of fails its change.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_content_update_the_provider_keeps_fails() {
+    let declaration = declaration(&[("cloudflare", "012.dev", "", &[("dmarc", DMARC)])]);
+    let server = MockServer::start().await;
+    dmarc_held(&server, "v=DMARC1; p=none").await;
+    let accounts = accounts(&declaration, &server);
+    let plan = accounts.plan().await;
+    let (passed, lines) = pass(&accounts, &plan, false).await;
+    assert!(passed.is_err());
+    assert_eq!(
+        lines,
+        [
+            "cloudflare/012.dev/dns_record/TXT/_dmarc.012.dev failed cloudflare accepted the \
+             change and kept content: v=DMARC1; p=none"
         ]
     );
 }

@@ -22,8 +22,10 @@
 //! ttl      = 3600
 //! ```
 //!
-//! A record is identified by its type, name and content, and a CNAME, the one record at its
-//! name, by its type and name.
+//! A record is identified by its type, name and content. Where the zone declares at most one
+//! record of a type at a name and holds at most one, the record is identified by its type and
+//! name alone, and its content is a field: a changed content is an update of the held record.
+//! A name declares at most one CNAME.
 //!
 //! A held record's name is read in full, lower case, without a trailing dot, its Unicode labels
 //! in Punycode as Cloudflare holds them, and its content as the zone holds it. A declared name
@@ -97,7 +99,7 @@ pub enum Kind {
         r#type: String,
         /// The record's name, lower case, without a trailing dot, in Punycode.
         name: String,
-        /// The record's content; `None` names the one record of its type at its name: a CNAME.
+        /// The record's content; `None` names the one record of its type at its name.
         content: Option<String>,
     },
     /// A setting of the zone, by Cloudflare's id of it.
@@ -170,6 +172,25 @@ impl kind::Kind for Kind {
         }
     }
 
+    /// Returns a record's key without its content, its type and name, with its content as the
+    /// field it holds.
+    fn discriminator(&self) -> Option<(Kind, String, Json)> {
+        let Kind::DnsRecord {
+            r#type,
+            name,
+            content: Some(content),
+        } = self
+        else {
+            return None;
+        };
+        let key = Kind::DnsRecord {
+            r#type: r#type.clone(),
+            name: name.clone(),
+            content: None,
+        };
+        Some((key, String::from(CONTENT), Json::from(content.clone())))
+    }
+
     /// Returns whether `held`, the value of `field` the zone holds, agrees with `declared`: a
     /// record's content as [`same_content`] compares it, a bot management field the zone's plan
     /// does not hold, and any other value as [`agrees`] compares it.
@@ -207,11 +228,6 @@ impl fmt::Display for Kind {
             Kind::BotManagement => f.write_str("bot_management"),
         }
     }
-}
-
-/// Returns the content a record's key holds: none for a CNAME, the one record at its name.
-fn keyed(r#type: &str, content: &str) -> Option<String> {
-    (r#type != "CNAME").then(|| content.to_owned())
 }
 
 /// `<zone>/default.toml`: the zone's settings and bot management, with the records of its
@@ -475,13 +491,24 @@ impl Zone {
     }
 
     /// Returns the refusal of the zone `zone`, declared in `dir`, when a record declares what
-    /// [`Record::validate`] refuses.
+    /// [`Record::validate`] refuses, or a name declares two CNAME records.
     pub(crate) fn validate(&self, dir: &str, zone: &str) -> crate::Result<()> {
-        self.records.iter().try_for_each(|record| {
-            record.validate(zone).map_err(|expected| {
+        let mut cnames = BTreeSet::new();
+        self.records
+            .iter()
+            .try_for_each(|record| {
+                record.validate(zone)?;
+                if record.r#type == Type::Cname && !cnames.insert(normal(&record.name)) {
+                    return Err(format!(
+                        "one CNAME record at a name, found two at `{}`",
+                        record.name
+                    ));
+                }
+                Ok(())
+            })
+            .map_err(|expected| {
                 crate::Error::declared(format!("{dir}/: zone `{zone}`: expected {expected}"))
             })
-        })
     }
 
     /// Returns the resources the zone declares, each with its declared fields.
@@ -493,25 +520,19 @@ impl Zone {
             } else {
                 record.content.clone()
             };
-            let content = keyed(&r#type, &written);
-            let mut fields = Fields::new();
-            if content.is_none() {
-                fields.insert(String::from(CONTENT), Json::from(written));
-            }
             let optional = [
                 ("ttl", record.ttl.map(Json::from)),
                 (PROXIED, record.proxied.map(Json::from)),
                 ("priority", record.priority.map(Json::from)),
             ];
-            fields.extend(
-                optional
-                    .into_iter()
-                    .filter_map(|(field, value)| Some((String::from(field), value?))),
-            );
+            let fields = optional
+                .into_iter()
+                .filter_map(|(field, value)| Some((String::from(field), value?)))
+                .collect();
             let kind = Kind::DnsRecord {
                 r#type,
                 name: normal(&record.name),
-                content,
+                content: Some(written),
             };
             (kind, fields)
         });
@@ -979,7 +1000,7 @@ impl Client {
         );
         Listed {
             kind: ResourceKind::Cloudflare(Kind::DnsRecord {
-                content: keyed(&record.r#type, &content),
+                content: Some(content),
                 r#type: record.r#type,
                 name,
             }),
@@ -1591,7 +1612,7 @@ mod tests {
             lines,
             [
                 r#"dns_record/MX/012.dev aspmx.l.google.com {"priority":1}"#,
-                r#"dns_record/CNAME/send.012.dev {"content":"target.example.net"}"#,
+                r#"dns_record/CNAME/send.012.dev target.example.net {}"#,
             ]
         );
     }
@@ -2422,8 +2443,10 @@ mod tests {
         assert!(!record(Some("203.0.113.7")).names(&record(None)));
     }
 
+    // A record is declared keyed by its content; the plan keys a record alone at its type and
+    // name by its discriminator's removal, its content then a field.
     #[test]
-    fn a_record_is_keyed_by_its_content_except_a_cname() {
+    fn a_record_is_declared_keyed_by_its_content() {
         let zone = declared(DEFAULT, &[WEB, MAIL]);
         zone.validate("", "012.dev").expect("valid");
         let lines: Vec<String> = zone
@@ -2436,7 +2459,7 @@ mod tests {
         assert_eq!(
             lines,
             [
-                r#"dns_record/CNAME/send.012.dev {"content":"target.example.net"}"#,
+                r#"dns_record/CNAME/send.012.dev target.example.net {}"#,
                 r#"dns_record/AAAA/v6.012.dev 2001:db8::1 {}"#,
                 r#"dns_record/TXT/012.dev v=spf1 include:_spf.example.net -all {}"#,
                 r#"dns_record/MX/012.dev aspmx.l.google.com {"priority":0}"#,
@@ -2446,6 +2469,34 @@ mod tests {
                 r#"bot_management {"ai_agents":{"openai_agent":"block"},"fight_mode":true,"sbfm_likely_automated":"allow"}"#,
             ]
         );
+        let (key, field, value) = kind("TXT", "_dmarc.012.dev", Some("v=DMARC1; p=none"))
+            .discriminator()
+            .expect("a record's content discriminates it");
+        assert_eq!(key, kind("TXT", "_dmarc.012.dev", None));
+        assert_eq!(
+            (field.as_str(), value),
+            (CONTENT, json!("v=DMARC1; p=none"))
+        );
+        assert!(Kind::BotManagement.discriminator().is_none());
+    }
+
+    #[test]
+    fn a_name_declares_one_cname() {
+        let cname = |content: &str| {
+            format!(
+                "[[records]]\ntype = \"CNAME\"\nname = \"send.012.dev\"\ncontent = \"{content}\"\n"
+            )
+        };
+        let one = cname("a.example.net");
+        declared("", &[&one])
+            .validate("", "012.dev")
+            .expect("one CNAME");
+        let two = format!("{one}{}", cname("b.example.net"));
+        let refused = declared("", &[&two])
+            .validate("", "012.dev")
+            .expect_err("two CNAMEs")
+            .to_string();
+        assert!(refused.contains("found two at `send.012.dev`"), "{refused}");
     }
 
     // A record declares what Cloudflare's API accepts: `proxied` of an A, AAAA or CNAME, a TTL of
