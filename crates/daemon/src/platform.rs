@@ -67,7 +67,11 @@ pub(crate) struct Reporter<'a> {
     pub(crate) writer: &'a mut Writer<Status>,
     /// The folds the `Status` is held by once appended.
     pub(crate) folds: &'a mut Folds,
-    /// The log.
+    /// The log, which a NixOS host folds to confirm a switch.
+    #[cfg_attr(
+        not(target_os = "linux"),
+        expect(dead_code, reason = "a Mac's switch has no trial to confirm")
+    )]
     pub(crate) log: &'a Log,
 }
 
