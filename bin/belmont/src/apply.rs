@@ -233,7 +233,7 @@ async fn sections(
     }
     if let Some(services) = &services {
         print!("{services}");
-        failed |= services.unread();
+        failed |= services.failed();
     }
     if verb == Verb::Plan {
         let questions = machines

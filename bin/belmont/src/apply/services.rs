@@ -102,9 +102,15 @@ impl Services {
         )
     }
 
-    /// Returns whether a provider or an account could not be read.
-    pub(super) fn unread(&self) -> bool {
+    /// Returns whether the section printed a failed line: a provider or an account that could
+    /// not be read, or a resource whose plan failed.
+    pub(super) fn failed(&self) -> bool {
         !self.plan.unread().is_empty()
+            || self
+                .plan
+                .entries()
+                .iter()
+                .any(|entry| matches!(entry.change, Change::Failed(_)))
     }
 
     /// Returns each question of the plan, as `apply` asks it: what agreeing does, with what it
@@ -327,5 +333,71 @@ mod tests {
              github/012-dev/repository/website  undeclared  archived: false, description: 012.dev\n\
              1 new, 0 changes, 1 undeclared, 0 unchanged, 0 failed\n"
         );
+    }
+
+    // Without a terminal nobody answers: each question leaves its resource as held and agrees
+    // to nothing.
+    #[test]
+    fn a_question_nobody_answered_agrees_to_nothing() {
+        let declaration = Declaration::new([Source {
+            provider: "github",
+            account: "012-dev",
+            default: "",
+            files: BTreeMap::new(),
+        }])
+        .expect("the declaration");
+        let old = Listed {
+            kind: Kind::Github(github::Kind::Repository { name: "old".into() }),
+            id: "23".into(),
+            fields: BTreeMap::from([(String::from("archived"), json!(false))]),
+        };
+        let held = Held::from([(
+            Provider::Github,
+            Ok(BTreeMap::from([(
+                String::from("012-dev"),
+                Ok(vec![old].into()),
+            )])),
+        )]);
+        let services = Services {
+            accounts: declaration.open(|_| Err(io::Error::other("unread"))),
+            plan: provision::Plan::new(declaration.resources(), &held),
+        };
+        assert_eq!(services.questions().count(), 1);
+        assert!(!terminal::is_terminal(), "the test runs without a terminal");
+        let agreed = services.ask().expect("the answers");
+        assert!(agreed.agreed.is_empty(), "{:?}", agreed.agreed);
+    }
+
+    // A resource whose plan failed, as a name two held objects share, fails the section, so
+    // `plan` exits non-zero when it prints a failed line.
+    #[test]
+    fn a_failed_resource_fails_the_section() {
+        let declaration = Declaration::new([Source {
+            provider: "github",
+            account: "012-dev",
+            default: "",
+            files: BTreeMap::new(),
+        }])
+        .expect("the declaration");
+        let old = |id: &str| Listed {
+            kind: Kind::Github(github::Kind::Repository { name: "old".into() }),
+            id: id.into(),
+            fields: BTreeMap::from([(String::from("archived"), json!(false))]),
+        };
+        let services = |listed: Vec<Listed>| Services {
+            accounts: declaration.open(|_| Err(io::Error::other("unread"))),
+            plan: provision::Plan::new(
+                declaration.resources(),
+                &Held::from([(
+                    Provider::Github,
+                    Ok(BTreeMap::from([(
+                        String::from("012-dev"),
+                        Ok(listed.into()),
+                    )])),
+                )]),
+            ),
+        };
+        assert!(!services(vec![old("23")]).failed());
+        assert!(services(vec![old("23"), old("24")]).failed());
     }
 }
