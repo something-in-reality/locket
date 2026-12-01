@@ -134,10 +134,12 @@ design, the code map and the invariants.
 
 ## Inspired by
 
-- **NixOS**: a machine is a function of its configuration.
-- **OpenTofu**: show the plan, then apply it, through each account's own API.
-- **git**: one directory, found from wherever you stand, with content named by hash.
+belmont builds towards den and wasmCloud, on NixOS and Nix.
+
+- **NixOS and Nix**: a machine is a function of its configuration.
+- **den**: a feature written once, as a module that configures every class of host it touches.
 - **wasmCloud**: programs as stateless WebAssembly components.
+- **OpenTofu**: show the plan, then apply it, through each account's own API.
 
 ## Where it is going
 
