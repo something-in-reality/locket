@@ -100,7 +100,7 @@ pub(crate) async fn serve(config: &Path, secrets: &Path) -> Result<()> {
         let installer = Installer::new(endpoint.clone(), store.clone());
 
         let mut tasks: JoinSet<Result<Infallible>> = JoinSet::new();
-        let forwarded = systemd::diagnostics(&mut tasks, &log, &state, &folds);
+        systemd::diagnostics(&mut tasks, &log, &state, &folds);
         if let Some(server) = server {
             tasks.spawn(async move {
                 server.closed().await;
@@ -118,14 +118,8 @@ pub(crate) async fn serve(config: &Path, secrets: &Path) -> Result<()> {
         if let Some(store) = &store
             && process.roles.contains(&Role::Builder)
         {
-            let builder = builder::Builder::new(
-                host,
-                &state,
-                store.clone(),
-                &log,
-                forwarded,
-                installer.clone(),
-            )?;
+            let builder =
+                builder::Builder::new(host, &state, store.clone(), &log, installer.clone())?;
             tasks.spawn(builder.run(folds));
         }
         match tasks.join_next().await.context("no task running")? {

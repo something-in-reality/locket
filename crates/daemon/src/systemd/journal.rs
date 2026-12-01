@@ -39,7 +39,6 @@ use serde::Deserialize;
 use serde_json::Value;
 use tokio::io::AsyncRead;
 use tokio::process::Command;
-use tokio::sync::watch;
 use tokio_util::codec::{FramedRead, LinesCodec};
 use tracing::{info, warn};
 
@@ -63,33 +62,28 @@ const SAVE: ExponentialBuilder = ExponentialBuilder::new()
 /// What the forwarder says when a cursor fails to save.
 const STOPPED: &str = "failed to save the journal cursor; forwarding stopped";
 
-/// The forwarder: the journal matches it follows, the file it saves its cursor in, its writer of
-/// `Diagnostic`, and the journal time of the newest entry the log holds.
+/// The forwarder: the journal matches it follows, the file it saves its cursor in, and its
+/// writer of `Diagnostic`.
 #[derive(Debug)]
 pub(crate) struct Journal {
     matches: Vec<String>,
     cursor: PathBuf,
     writer: Writer<Diagnostic>,
-    forwarded: watch::Sender<Timestamp>,
 }
 
 impl Journal {
     /// Returns the forwarder of the entries `matches` select, as `journalctl` reads its match
-    /// arguments, appending to `log` and saving its cursor in `cursor`; and the journal time of
-    /// the newest entry it has forwarded, which starts at the time it is made.
+    /// arguments, appending to `log` and saving its cursor in `cursor`.
     pub(crate) fn new(
         matches: impl IntoIterator<Item = impl Into<String>>,
         cursor: PathBuf,
         log: &Log,
-    ) -> (Journal, watch::Receiver<Timestamp>) {
-        let (forwarded, receiver) = watch::channel(Timestamp::now());
-        let journal = Journal {
+    ) -> Journal {
+        Journal {
             matches: matches.into_iter().map(Into::into).collect(),
             cursor,
             writer: log.writer(),
-            forwarded,
-        };
-        (journal, receiver)
+        }
     }
 
     /// Follows the journal from the saved cursor, or from its first entry, and forwards its
@@ -155,9 +149,8 @@ impl Journal {
                 let diagnostics = pending.iter().map(|(_, diagnostic)| diagnostic);
                 let appended = self.writer.append_all(diagnostics).await;
                 let stored = appended.iter().take_while(|stored| stored.is_ok()).count();
-                if let Some((cursor, diagnostic)) = stored.checked_sub(1).map(|at| &pending[at]) {
+                if let Some((cursor, _)) = stored.checked_sub(1).map(|at| &pending[at]) {
                     self.save(Some(cursor)).await;
-                    self.forwarded.send_replace(diagnostic.time);
                 }
                 pending = &pending[stored..];
                 match appended.into_iter().nth(stored) {
@@ -297,6 +290,7 @@ mod tests {
     use identity::{EndpointId, SecretKey};
     use log::Record;
     use log::server::Server;
+    use tokio::sync::watch;
 
     use super::*;
 
@@ -372,7 +366,7 @@ mod tests {
             Server::open(state.path().join("log"), |_: &EndpointId, _: &str| true).expect("a log");
         let log = server.client(&endpoint().await);
         let cursor = state.path().join("cursor");
-        let (mut forwarder, _) = Journal::new(["unused"], cursor.clone(), &log);
+        let mut forwarder = Journal::new(["unused"], cursor.clone(), &log);
         let (_senders, mut folds) = folds();
         forwarder
             .forward(journal.as_bytes(), &mut folds)
@@ -435,7 +429,7 @@ mod tests {
         writable(false);
         let cursor = full.join("cursor");
 
-        let (mut forwarder, _) = Journal::new(["unused"], cursor.clone(), &log);
+        let mut forwarder = Journal::new(["unused"], cursor.clone(), &log);
         let (mut journal, yielded) = tokio::io::duplex(1 << 16);
         let forwarding = tokio::spawn(async move {
             let (_senders, mut folds) = folds();
@@ -533,7 +527,7 @@ mod tests {
     /// message.
     async fn forward(log: &Log, identifier: &str, cursor: &Path, count: usize) -> Vec<String> {
         let matches = [format!("SYSLOG_IDENTIFIER={identifier}")];
-        let (journal, _) = Journal::new(matches, cursor.to_owned(), log);
+        let journal = Journal::new(matches, cursor.to_owned(), log);
         let (_senders, folds) = folds();
         let forwarding = tokio::spawn(journal.run(folds));
         let mut folded = log
@@ -593,7 +587,7 @@ mod tests {
         write(&identifier, &["refused"]).await;
 
         let matches = [format!("SYSLOG_IDENTIFIER={identifier}")];
-        let (journal, _) = Journal::new(matches, state.path().join("cursor"), &log);
+        let journal = Journal::new(matches, state.path().join("cursor"), &log);
         let ((declared, _deployed, _statused), folds) = folds();
         let forwarding = tokio::spawn(journal.run(folds));
         let mut folded = log
