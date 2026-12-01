@@ -682,7 +682,8 @@ mod tests {
         appended.await.expect("the failure");
         assert_eq!(converge.target(&folds), None);
         host.deploy(&declaration).await;
-        folds.changed().await.expect("the fold");
+        let deployed = folds.wait_for(|folds| folds.failure(host.host).is_none());
+        deployed.await.expect("the fold");
         let target = converge.target(&folds);
         assert_eq!(target.map(|(system, _)| system), Some(running));
     }
