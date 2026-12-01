@@ -121,8 +121,9 @@ impl Accounts {
                     .await
                     .unwrap_or_else(|_| {
                         Err(Failure::Unknown(format!(
-                            "did not answer within {} s",
-                            READ.as_secs()
+                            "did not answer within {}",
+                            jiff::fmt::friendly::SpanPrinter::new()
+                                .unsigned_duration_to_string(&READ)
                         )))
                     });
                 (account.clone(), read)

@@ -29,7 +29,7 @@ pub(crate) async fn run(settings: &Settings, topic: Topic, follow: bool) -> Resu
     cluster
         .close_after(async {
             let (log, name) = cluster.log();
-            let host = format!("the log's host `{name}`");
+            let host = format!("log host `{name}`");
             let declarations = log.fold(Declaration::newest).await.context(host.clone())?;
             match topic {
                 Topic::Declaration => print::<Declaration>(&log, &host, declarations, follow).await,

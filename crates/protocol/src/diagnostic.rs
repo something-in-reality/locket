@@ -77,13 +77,12 @@ pub enum Priority {
 }
 
 impl fmt::Display for Diagnostic {
-    /// Writes `<time> <unit> <priority>: <message>`, the time to the second and the message
-    /// escaped onto one line.
+    /// Writes `<unit> <priority>: <message>`, the message escaped onto one line. The record that
+    /// holds the entry states its time.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             f,
-            "{:.0} {} {}: {}",
-            self.time,
+            "{} {}: {}",
             self.unit,
             self.priority,
             self.message.escape_debug()

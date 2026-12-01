@@ -28,6 +28,8 @@ fs-err.workspace = true
 futures-util.workspace = true
 identity.workspace = true
 iroh.workspace = true
+# The one form a duration prints in, jiff's friendly format.
+jiff.workspace = true
 # The temporary tag that holds each closure `apply` adds until a store tags it.
 iroh-blobs.workspace = true
 # The log's client.

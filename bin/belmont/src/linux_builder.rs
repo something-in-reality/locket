@@ -238,8 +238,8 @@ impl LinuxBuilder {
             }
             if started.elapsed() > BOOT {
                 bail!(
-                    "the Linux builder's sshd did not answer within {} s:\n{}",
-                    BOOT.as_secs(),
+                    "the Linux builder's sshd did not answer within {}:\n{}",
+                    crate::style::duration(BOOT),
                     tail(console)
                 );
             }
