@@ -139,7 +139,7 @@ impl ProtocolHandler for Server {
             Ok(()) => {
                 connection.closed().await;
             }
-            Err(error) => warn!(%remote, %error, "relaying sshd's output"),
+            Err(error) => warn!(%remote, %error, "failed to relay sshd output"),
         }
         Ok(())
     }
