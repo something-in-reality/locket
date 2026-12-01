@@ -20,11 +20,11 @@ pub(crate) async fn run(settings: &Settings) -> Result<()> {
     cluster
         .close_after(async {
             let (log, id) = cluster.log();
-            let host = format!("log host {id}");
+            let host = format!("failed to read the log of host `{id}`");
             let declarations = log.fold(Declaration::newest).await.context(host.clone())?;
             let deploys = log.fold(Deploys::insert).await.context(host.clone())?;
             let statuses = log.fold(Statuses::insert).await.context(host.clone())?;
-            warn_skipped(&log, &host).await?;
+            warn_skipped(&log, id).await?;
             let declaration = declarations.borrow();
             let (deploys, statuses) = (deploys.borrow(), statuses.borrow());
             let lines = declaration.iter().flat_map(|newest| {

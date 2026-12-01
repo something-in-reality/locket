@@ -23,7 +23,7 @@ pub(crate) async fn run(settings: &Settings, inputs: Vec<InputName>) -> Result<(
     let belmont = locked::belmont(declaration.belmont())?;
     let moved = build::update(&declaration, &infrastructure, &belmont, &update)
         .await
-        .context("locking the cluster's flake")?;
+        .context("failed to lock the cluster's flake")?;
     let lines: Vec<Line> = moved
         .iter()
         .map(

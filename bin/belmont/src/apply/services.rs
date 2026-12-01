@@ -41,8 +41,12 @@ impl Services {
     /// `services/` failing to read, or an account's files breaking their provider's grammar.
     pub(super) async fn plan(infrastructure: &Path, root: &Seed<Root>) -> Result<Services> {
         #[expect(clippy::disallowed_methods, reason = "apply reads the accounts")]
-        let accounts = declaration::services(infrastructure, root)
-            .with_context(|| format!("reading {}", infrastructure.join(SERVICES).display()))?;
+        let accounts = declaration::services(infrastructure, root).with_context(|| {
+            format!(
+                "failed to read `{}`",
+                infrastructure.join(SERVICES).display()
+            )
+        })?;
         let plan = accounts.plan().await;
         Ok(Services { accounts, plan })
     }
@@ -63,15 +67,18 @@ impl Services {
             let path = entry.resource.to_string();
             let (heading, _) = place(&path);
             let noted = notes.remove(path.as_str());
-            let line = noted.into_iter().flatten().fold(planned(entry), |line, text| {
-                line.with(Detail::text(text))
-            });
+            let line = noted
+                .into_iter()
+                .flatten()
+                .fold(planned(entry), |line, text| line.with(Detail::text(text)));
             accounts.entry(heading).or_default().push(line);
         }
         let unread = self.plan.unread().iter();
         let unread = unread.map(|(subject, why)| (subject.as_str(), Mark::Failed, why.message()));
         let notes = notes.into_iter().flat_map(|(subject, texts)| {
-            texts.into_iter().map(move |text| (subject, Mark::Left, text))
+            texts
+                .into_iter()
+                .map(move |text| (subject, Mark::Left, text))
         });
         for (subject, mark, text) in unread.chain(notes) {
             let (heading, name) = place(subject);
@@ -244,7 +251,10 @@ fn planned(entry: &Entry) -> Line {
     match &entry.change {
         Change::Unchanged => line,
         Change::Create(created) => line.with(fields(created)),
-        Change::Update { held, differences } | Change::Replace { held, differences, .. } => {
+        Change::Update { held, differences }
+        | Change::Replace {
+            held, differences, ..
+        } => {
             let single = match differences.as_slice() {
                 [difference] => held.fields.keys().all(|field| *field == difference.field),
                 _ => false,
@@ -437,7 +447,7 @@ pub(super) mod tests {
         assert_eq!(
             plain(&unread.render(&Layout::default())),
             "cloudflare\n  \
-             ✗ expected the secret services/cloudflare/token.secret, found none; seal it with \
+             ✗ secret `services/cloudflare/token.secret` not found; seal it with \
              `belmont secret services/cloudflare/token.secret`\n\n  ✗1\n"
         );
 
@@ -467,7 +477,7 @@ pub(super) mod tests {
             (
                 Provider::Cloudflare,
                 Err(Failure::Refused(String::from(
-                    "expected the secret services/cloudflare/token.secret, found none",
+                    "secret `services/cloudflare/token.secret` not found",
                 ))),
             ),
             (
@@ -485,10 +495,10 @@ pub(super) mod tests {
         assert_eq!(
             plain(&services.render(&Layout::default())),
             "cloudflare\n  \
-             ✗ expected the secret services/cloudflare/token.secret, found none\n\
+             ✗ secret `services/cloudflare/token.secret` not found\n\
              \n\
              github · 012-dev\n  \
-             + repository notes    description Notes · visibility private\n  \
+             + repository notes    description Notes\n  \
              ~ repository website  description  old → 012.dev\n  \
              ? repository old      archived false · description retired\n\
              \n  \
@@ -504,8 +514,9 @@ pub(super) mod tests {
         );
     }
 
-    // A new repository whose fields an undeclared one holds is noted as a possible rename, and
-    // what the owner's answers hold that belmont does not read is noted once for the account.
+    // A new repository whose fields an undeclared one holds is noted as a possible rename under
+    // its line, and what the owner's answers hold that belmont does not read is noted once under
+    // the account's heading.
     #[test]
     fn a_possible_rename_and_unread_members_are_noted() {
         let declaration = Declaration::new([Source {
@@ -540,7 +551,13 @@ pub(super) mod tests {
         };
         assert_eq!(
             plain(&services.render(&Layout::default())),
-            "TODO"
+            "github · 012-dev\n  \
+             + repository site     description 012.dev\n                        \
+             may be a rename of github/012-dev/repository/website, which holds its fields\n  \
+             ? repository website  archived false · description 012.dev\n  \
+             · the provider's answers hold what belmont does not read: [].topics, [].watchers\n\
+             \n  \
+             +1 ?1\n"
         );
     }
 }

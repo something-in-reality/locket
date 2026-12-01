@@ -144,11 +144,12 @@ fn skipped(skipped: &mut Skipped, record: Record<Undecoded<Declaration>>) {
 /// belmont skips, with its offset and the reason: the hosts that read it act on it, and this
 /// process acts on the newest it reads. `host` names the log's host.
 pub(crate) async fn warn_skipped(log: &Log, host: impl Display) -> Result<()> {
-    let folded = log.fold(skipped).await.with_context(|| format!("failed to read the log of host `{host}`"))?;
+    let folded = log
+        .fold(skipped)
+        .await
+        .with_context(|| format!("failed to read the log of host `{host}`"))?;
     if let Some((offset, reason)) = &*folded.borrow() {
-        eprintln!(
-            "declaration {offset} unreadable: {reason}; update belmont"
-        );
+        eprintln!("declaration {offset} unreadable: {reason}; update belmont");
     }
     Ok(())
 }

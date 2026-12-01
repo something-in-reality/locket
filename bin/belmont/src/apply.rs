@@ -161,16 +161,9 @@ pub(crate) async fn run(settings: &Settings, verb: Verb) -> Result<ExitCode> {
         }
     };
     let applied = cluster.close_after(async {
-        let flake = build::Flake::new(
-            &mut daemon,
-            &cluster.declaration,
-            &infrastructure,
-            &belmont,
-        )
-        .await
-        .context(
-            "locking the cluster's flake and adding it and the infrastructure directory to the store",
-        );
+        let flake = build::Flake::new(&mut daemon, &cluster.declaration, &infrastructure, &belmont)
+            .await
+            .context("failed to lock the cluster's flake and add it to the store");
         let flake = match flake {
             Ok(flake) => flake,
             Err(error) => {
@@ -197,7 +190,7 @@ async fn open(
     let belmont = locked::belmont(declaration.belmont())?;
     let daemon = Daemon::connect()
         .await
-        .context("connecting to the local nix daemon")?;
+        .context("failed to connect to the local nix daemon")?;
     let cluster = Cluster::new(declaration, root).await?;
     Ok(Some((cluster, belmont, daemon)))
 }
@@ -210,7 +203,7 @@ fn reported<T>(
 ) -> Option<T> {
     result
         .inspect_err(|error| {
-            eprintln!("belmont: {section}: {error:#}");
+            eprintln!("error: {section}: {error:?}");
             failed.insert(section);
         })
         .ok()
@@ -516,7 +509,7 @@ impl<'a> Context<'a> {
         let mut held = Vec::new();
         let ids = declaration.topology().hosts();
         for (host, &id) in ids {
-            let evaluating = || format!("evaluating host `{host}`");
+            let evaluating = || format!("failed to evaluate host `{host}`");
             let declared = declaration.host(host)?;
             let derivation = flake.system(declared).await.with_context(evaluating)?;
             let builder = build::builder(declaration, declared).map(|builder| ids[builder.name()]);
@@ -537,8 +530,8 @@ impl<'a> Context<'a> {
         };
         if mac.is_none() && cfg!(target_os = "macos") {
             eprintln!(
-                "this Mac's host name `{nodename}` matches no declared darwin host; the Mac is \
-                 left as it is"
+                "this Mac matches no declared host (host name `{nodename}`); the Mac is left as \
+                 it is"
             );
         }
         let guests = mac
@@ -551,7 +544,7 @@ impl<'a> Context<'a> {
         let (log, log_host) = cluster.log();
         let folded = fold(&log).await.ok();
         if folded.is_some() {
-            warn_skipped(&log, format!("log host `{log_host}`")).await?;
+            warn_skipped(&log, &log_host).await?;
         }
         let against = match &folded {
             Some((declarations, ..)) => Against::Newest(declarations.borrow().clone()),
@@ -602,7 +595,8 @@ impl Answers {
         let plan = self.into_plan();
         let table = plan.table(layout);
         let mut marks = Vec::new();
-        let log_host = format!("log host `{}`", plan.log);
+        let log_host = plan.log.clone();
+        let reading = format!("failed to read the log of host `{log_host}`");
         let Context {
             cluster,
             flake,
@@ -643,7 +637,7 @@ impl Answers {
             let folded = match folded {
                 Some(folded) => folded,
                 None => {
-                    let folded = fold(&log).await.context(log_host.clone())?;
+                    let folded = fold(&log).await.context(reading.clone())?;
                     warn_skipped(&log, &log_host).await?;
                     folded
                 }
@@ -673,12 +667,12 @@ impl Answers {
         let planned = newest.map(|newest| newest.offset);
         let mut writer = log.writer().after(planned);
         let appended = writer.append(&record).await.map_err(|error| match error {
-            log::Error::Conflict { .. } => anyhow!(
-                "another apply published since this plan was made; run `belmont plan` again"
-            ),
+            log::Error::Conflict { .. } => {
+                anyhow!("declaration superseded by another apply; run `belmont plan` again")
+            }
             error if error.is_timeout() => anyhow::Error::from(error).context(format!(
-                "{log_host} did not confirm; `belmont read declaration` shows whether the change \
-                 was published"
+                "timed out waiting for log host `{log_host}` to confirm the declaration; check \
+                 with `belmont read declaration`"
             )),
             error => anyhow::Error::from(error),
         })?;
@@ -686,20 +680,16 @@ impl Answers {
 
         let object_host = hold(&store, &object_hosts, &closures)
             .await
-            .context("the change is published")?;
+            .context("failed to deliver the published systems")?;
         tracing::info!(%object_host, closures = closures.len(), "an object host holds the closures");
 
-        let deploys = log.fold(Deploys::insert).await.context(log_host.clone())?;
+        let deploys = log.fold(Deploys::insert).await.context(reading.clone())?;
         let insert = move |diagnostics: &mut Diagnostics, record: Record<Diagnostic>| {
             if authors.contains(&record.author) {
                 diagnostics.entry(record.author).or_default().push(record);
             }
         };
-        let diagnostics = log
-            .after(appended)
-            .fold(insert)
-            .await
-            .context(log_host.clone())?;
+        let diagnostics = log.after(appended).fold(insert).await.context(reading)?;
         let mut report = Report::new(appended, waiting.into_iter());
         let folds = Folds {
             declarations,
@@ -941,7 +931,7 @@ async fn follow(report: &mut Report, table: &Table, folds: Folds) -> Result<Opti
             eprintln!("a newer apply replaced this one; run `belmont status` to follow it");
             return Ok(Some(outcome));
         }
-        let ended = || anyhow!("the log ended a fold");
+        let ended = || anyhow!("log connection closed");
         tokio::select! {
             changed = deploys.changed() => changed.map_err(|_| ended())?,
             changed = statuses.changed() => changed.map_err(|_| ended())?,
@@ -967,7 +957,7 @@ async fn follow(report: &mut Report, table: &Table, folds: Folds) -> Result<Opti
                 return Ok(Some(Outcome::Converging));
             }
             interrupted = &mut interrupt => {
-                interrupted.context("listening for an interrupt")?;
+                interrupted.context("failed to listen for an interrupt")?;
                 eprintln!(
                     "interrupted; hosts continue in the background; run `belmont status` to \
                      follow them"
@@ -988,7 +978,7 @@ async fn add(
 ) -> Result<(Build, TempTag)> {
     let (closure, tag) = closure::add(store, derivation.drv_path(), daemon)
         .await
-        .with_context(|| format!("adding the closure of {}", derivation.drv_path()))?;
+        .with_context(|| format!("failed to add `{}` to the store", derivation.drv_path()))?;
     let build = Build {
         derivation,
         closure,
@@ -1011,7 +1001,7 @@ async fn hold(
                 .map(|closure| store.await_completion(closure::content(*closure), *id));
             try_join_all(held)
                 .await
-                .with_context(|| format!("object host `{name}`"))?;
+                .with_context(|| format!("failed to send the systems to object host `{name}`"))?;
             Ok::<_, anyhow::Error>(name.clone())
         })
     });
@@ -1019,7 +1009,7 @@ async fn hold(
         .await
         .map_err(|_| {
             anyhow!(
-                "no object host took the systems within {}",
+                "timed out sending the systems to an object host after {}",
                 layout::duration(HOLD)
             )
         })
@@ -1032,12 +1022,12 @@ async fn reachable(cluster: &Cluster) -> Result<Vec<(Name, EndpointId)>> {
     let topology = cluster.declaration.topology();
     let attempts = topology.roles().object().iter().map(|name| async move {
         let id = topology.hosts()[name].into();
-        let host = format!("object host `{name}`");
+        let host = format!("failed to connect to object host `{name}`");
         let connecting = cluster.endpoint().connect(id, object::ALPN);
         let connected = match tokio::time::timeout(log::ANSWER, connecting).await {
             Ok(connected) => connected.with_context(|| host.clone()),
             Err(_) => Err(anyhow!(
-                "{host} did not answer within {}",
+                "timed out connecting to object host `{name}` after {}",
                 layout::duration(log::ANSWER)
             )),
         };
@@ -1052,7 +1042,7 @@ async fn reachable(cluster: &Cluster) -> Result<Vec<(Name, EndpointId)>> {
         }
     }
     if reachable.is_empty() {
-        bail!("no object host answered: {}", refusals.join("; "));
+        bail!("no object host reachable: {}", refusals.join("; "));
     }
     Ok(reachable)
 }
@@ -1607,9 +1597,9 @@ mod tests {
                 "                              proxied false · ttl 3600",
                 "  ~ bot management            ai_training  disabled → disallow",
                 "                              ai_user      disabled → only_on_ad_pages",
-                "  ~ setting always_use_https  value  off → on",
-                "  ~ setting min_tls_version   value  1.0 → 1.2",
-                "  ~ setting ssl               value  full → strict",
+                "  ~ setting always_use_https  off → on",
+                "  ~ setting min_tls_version   1.0 → 1.2",
+                "  ~ setting ssl               full → strict",
                 "",
                 "  +1 ~4 =2",
                 "",
@@ -1643,9 +1633,9 @@ mod tests {
                 "                              proxied false · ttl 3600",
                 "  ~ bot management            ai_training  disabled → disallow",
                 "                              ai_user      disabled → only_on_ad_pages",
-                "  ~ setting always_use_https  value  off → on",
-                "  ~ setting min_tls_version   value  1.0 → 1.2",
-                "  ~ setting ssl               value  full → strict",
+                "  ~ setting always_use_https  off → on",
+                "  ~ setting min_tls_version   1.0 → 1.2",
+                "  ~ setting ssl               full → strict",
                 "",
                 "  +1 ~4 =2",
                 "",
@@ -1686,9 +1676,9 @@ mod tests {
                     at("bot management")
                 ),
                 &format!("{under}ai_user      disabled → only_on_ad_pages"),
-                &format!("  ~ {}  value  off → on", at("setting always_use_https")),
-                &format!("  ~ {}  value  1.0 → 1.2", at("setting min_tls_version")),
-                &format!("  ~ {}  value  full → strict", at("setting ssl")),
+                &format!("  ~ {}  off → on", at("setting always_use_https")),
+                &format!("  ~ {}  1.0 → 1.2", at("setting min_tls_version")),
+                &format!("  ~ {}  full → strict", at("setting ssl")),
                 "",
                 "  +1 ~4 =2",
                 "",
