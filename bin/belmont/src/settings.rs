@@ -19,10 +19,10 @@ pub(crate) struct Settings {
     /// Run as if started in DIR
     #[arg(short = 'C', long, global = true, value_name = "DIR")]
     pub(crate) directory: Option<PathBuf>,
-    /// The cluster, when the infrastructure directory declares several
+    /// The cluster, when the directory declares several
     #[arg(long, global = true, value_name = "NAME")]
     pub(crate) cluster: Option<Name>,
-    /// The root seed's file [default: $XDG_CONFIG_HOME/belmont/seed, else ~/.config/belmont/seed]
+    /// The root seed [default: $XDG_CONFIG_HOME/belmont/seed]
     #[arg(long, global = true, env = "BELMONT_SEED", value_name = "PATH")]
     pub(crate) seed: Option<PathBuf>,
 }
