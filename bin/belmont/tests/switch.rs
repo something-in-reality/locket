@@ -348,7 +348,7 @@ fn unrecorded_failure_still_returns_to_the_running_system() {
 }
 
 // A switch the host process never confirms returns to the system that was running and records
-// that the system not confirmed in the log.
+// that the system was not confirmed in the log.
 #[test]
 #[ignore = "needs this machine's nix daemon to set a profile"]
 fn unconfirmed_switch_returns_to_the_running_system() {
