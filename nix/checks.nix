@@ -15,10 +15,12 @@
       inherit (pkgs.stdenv) hostPlatform;
       inherit (workspace) craneLib commonArgs args;
 
-      # The programs the tests run.
+      # The programs the tests run, and the certificate roots a TLS client reads as it is built:
+      # Compute's SDK refuses to build its client where the machine has none, as in the sandbox.
       tools = [
         pkgs.nix
         pkgs.procps
+        pkgs.cacert
       ];
 
       # The base system of this platform, as the checks compose it.
