@@ -11,9 +11,6 @@
 # Before the second declaration the builder reports a build of dev-3 over a declaration the log
 # has yet to hold, which changes nothing.
 #
-# The first declaration states a topic beyond belmont's own records, `model`, written by dev-1 and
-# dev-3. The second leaves dev-3 out of its writers.
-#
 # A belmont process then locks again: a third declaration, the same topology and builds with a
 # Mac, laptop, that builds its own system. A failure of dev-3's switch from the second
 # declaration's Deploy lands before the builder deploys dev-3's failed system once more. dev-3
@@ -26,7 +23,6 @@ author = "d252a4666ac7d8850a67a5c03e803fc0686e0feafdc3456fbc6633c39f117ee7"
 
 [declaration.topology]
 roles = { log = "server", object = ["server"], builder = ["server"] }
-topics = { model = ["dev-1", "dev-3"] }
 
 [declaration.topology.hosts]
 server = "6a35dfdf21c63fe1292e01d2ac3ddc9174b6f7a456bead63d2c4f848189c6d4b"
@@ -121,7 +117,6 @@ author = "d252a4666ac7d8850a67a5c03e803fc0686e0feafdc3456fbc6633c39f117ee7"
 
 [declaration.topology]
 roles = { log = "server", object = ["server"], builder = ["server", "dev-1"] }
-topics = { model = ["dev-1"] }
 
 [declaration.topology.hosts]
 server = "6a35dfdf21c63fe1292e01d2ac3ddc9174b6f7a456bead63d2c4f848189c6d4b"
@@ -218,7 +213,6 @@ author = "d252a4666ac7d8850a67a5c03e803fc0686e0feafdc3456fbc6633c39f117ee7"
 
 [declaration.topology]
 roles = { log = "server", object = ["server"], builder = ["server", "dev-1"] }
-topics = { model = ["dev-1"] }
 
 [declaration.topology.hosts]
 server = "6a35dfdf21c63fe1292e01d2ac3ddc9174b6f7a456bead63d2c4f848189c6d4b"
@@ -508,8 +502,8 @@ at = 21
 builder = "6a35dfdf21c63fe1292e01d2ac3ddc9174b6f7a456bead63d2c4f848189c6d4b"
 hosts = ["6a35dfdf21c63fe1292e01d2ac3ddc9174b6f7a456bead63d2c4f848189c6d4b"]
 
-# Who writes a topic, after the record at `at`: what the newest declaration's topology decides,
-# and for `declaration` that no host does.
+# Who writes a topic, after the record at `at`: the hosts' own records by what the newest
+# declaration's topology decides, and every other topic, `declaration` among them, by no host.
 [[writes]]
 at = 18
 endpoint = "6a35dfdf21c63fe1292e01d2ac3ddc9174b6f7a456bead63d2c4f848189c6d4b"
@@ -545,33 +539,6 @@ at = 18
 endpoint = "d252a4666ac7d8850a67a5c03e803fc0686e0feafdc3456fbc6633c39f117ee7"
 topic = "status"
 writes = false
-
-# A topic the declaration states is written by the hosts it names for it and by no other. dev-3
-# writes `model` under the first declaration and not under the second, which leaves it out. A
-# topic no declaration states is written by none.
-[[writes]]
-at = 9
-endpoint = "493b2d3b6138015f623f49d18125ff29d7c4bf9a16ed8ddf1277e75ef7a28716"
-topic = "model"
-writes = true
-
-[[writes]]
-at = 9
-endpoint = "6a35dfdf21c63fe1292e01d2ac3ddc9174b6f7a456bead63d2c4f848189c6d4b"
-topic = "model"
-writes = false
-
-[[writes]]
-at = 11
-endpoint = "493b2d3b6138015f623f49d18125ff29d7c4bf9a16ed8ddf1277e75ef7a28716"
-topic = "model"
-writes = false
-
-[[writes]]
-at = 11
-endpoint = "9f0d2e549fc723b164b3c05c01a596407725b4ba9090fed7e96c1650be296f93"
-topic = "model"
-writes = true
 
 [[writes]]
 at = 18

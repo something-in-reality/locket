@@ -585,7 +585,7 @@ mod tests {
             };
             let hosts = BTreeMap::from([(name, self.host)]);
             let payload = Declaration::new(
-                Topology::new(hosts, roles, BTreeMap::new()).expect("a topology"),
+                Topology::new(hosts, roles).expect("a topology"),
                 BTreeMap::from([(self.host, build)]),
             )
             .expect("a declaration");

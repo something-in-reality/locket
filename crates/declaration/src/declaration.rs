@@ -1,13 +1,13 @@
 //! [`Declaration`]: a cluster's declaration, resolved onto every host under the root seed, with the
 //! identity its ids derive to.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::path::Path;
 
 use identity::{Credential, Id, Name, Names, Root, Seed};
 use nix::{FileSystemObject, FlakeRef};
+use protocol::Topology;
 use protocol::process::{File, RekeyedSecret};
-use protocol::{Topic, Topology};
 use zeroize::Zeroizing;
 
 use crate::error::{Error, Result};
@@ -94,15 +94,13 @@ impl Declaration {
             .keys()
             .map(|name| (name.clone(), cluster.child(name).id()))
             .collect();
-        // The declaration states no topic beyond the hosts' own records, and so no host writes one.
-        let topics = BTreeMap::<Topic, BTreeSet<Name>>::new();
         let declared = &document.cluster;
         let pinned = Pinned::derive(&cluster, document.roles.log(), declared.relay.clone());
         Ok(Declaration {
             nixpkgs: declared.nixpkgs.clone(),
             nix_darwin: declared.nix_darwin.clone(),
             belmont: declared.belmont.clone(),
-            topology: Topology::new(ids, document.roles.clone(), topics)?,
+            topology: Topology::new(ids, document.roles.clone())?,
             name: manifest.name,
             cluster: pinned,
             hosts,

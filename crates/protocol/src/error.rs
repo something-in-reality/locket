@@ -1,9 +1,9 @@
-//! The crate's error: roles, a topic and its writers, a declaration's builds, a closure's hash
-//! and a managed file's path that fail to parse.
+//! The crate's error: roles, a declaration's builds, a closure's hash and a managed file's path
+//! that fail to parse.
 
 use identity::{Host, Id, Name};
 
-use crate::topology::{Role, Topic};
+use crate::topology::Role;
 
 /// The result of a `protocol` operation.
 pub type Result<T, E = Error> = std::result::Result<T, E>;
@@ -24,24 +24,6 @@ pub enum Error {
     Path {
         /// The text offered as a path.
         found: String,
-    },
-    /// The text is other than the name of a topic a topology states the writers of.
-    #[error(
-        "invalid topic `{found}`: must be 1 to {} ASCII letters, digits, `_`, `-`, `.`, `#` and \
-         `$`, and not reserved by belmont",
-        log::MAX_TOPIC
-    )]
-    Topic {
-        /// The text offered as a topic.
-        found: String,
-    },
-    /// A topic's writers name a host the topology lacks.
-    #[error("unknown host `{found}` as writer of `{topic}`")]
-    Writer {
-        /// The topic.
-        topic: Topic,
-        /// The name it gives.
-        found: Name,
     },
     /// A role's list names a host twice.
     #[error("duplicate host `{found}` in role `{role}`")]

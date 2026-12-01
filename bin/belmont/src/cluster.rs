@@ -192,7 +192,7 @@ mod tests {
         let roles = protocol::Roles::new(name.clone(), Vec::new(), Vec::new()).expect("the roles");
         let host = "6a35dfdf21c63fe1292e01d2ac3ddc9174b6f7a456bead63d2c4f848189c6d4b";
         let hosts = BTreeMap::from([(name, host.parse().expect("an id"))]);
-        let topology = protocol::Topology::new(hosts, roles, BTreeMap::new()).expect("a topology");
+        let topology = protocol::Topology::new(hosts, roles).expect("a topology");
         let readable = Declaration::new(topology, BTreeMap::new()).expect("a declaration");
         skipped(&mut newest, record(4, &readable.encode()));
         assert_eq!(newest, None);

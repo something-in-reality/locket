@@ -120,7 +120,7 @@ impl Admission {
     }
 
     /// Sets the log's folds, whose newest `Declaration`'s topology then decides which hosts are
-    /// admitted and who writes each topic.
+    /// admitted and who writes a host's own records.
     ///
     /// # Panics
     ///
@@ -138,8 +138,7 @@ impl Admission {
     }
 
     /// Returns whether `author` writes `topic`. The topic of a host's own record is written by
-    /// the hosts `protocol` fixes; every other topic by a signed process and by the hosts the
-    /// newest `Declaration`'s topology states for it.
+    /// the hosts `protocol` fixes ([`Writers::of`]); every other topic by a signed process.
     #[must_use]
     pub fn writes(&self, author: &EndpointId, topic: &str) -> bool {
         self.topology(|topology| {
@@ -147,9 +146,7 @@ impl Admission {
             match Writers::of(topic) {
                 Some(Writers::Role(role)) => host.is_some_and(|(t, host)| t.holds(host, role)),
                 Some(Writers::Hosts) => host.is_some(),
-                None => {
-                    self.is_signed(author) || host.is_some_and(|(t, host)| t.writes(host, topic))
-                }
+                None => self.is_signed(author),
             }
         })
     }

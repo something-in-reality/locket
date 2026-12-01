@@ -436,7 +436,7 @@ mod tests {
         let name = |text: &str| text.parse().expect("a name");
         let roles = Roles::new(name("server"), vec![name("server")], vec![name("server")]);
         let hosts = BTreeMap::from([(name("server"), host(1)), (name("laptop"), laptop())]);
-        let topology = Topology::new(hosts, roles.expect("the roles"), BTreeMap::new());
+        let topology = Topology::new(hosts, roles.expect("the roles"));
         let out_path = toplevel(generation).store_path().clone();
         let drv_path = format!("{out_path}.drv").parse().expect("a store path");
         let build = Build {

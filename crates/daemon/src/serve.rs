@@ -34,8 +34,9 @@ const SSH: &str = "ssh";
 /// serves on one router admission, ssh, whose sshd reads the files it writes below `ssh` in the
 /// state directory, and the log and the blob store when its roles name them, opens its secrets
 /// below the link `secrets`, and tells its service manager it is ready. It then folds the
-/// `declaration`, `deploy` and `status` topics ([`fold`]), hands the folds to its admission, and runs the journal's forwarder and converge, on a host with a blob store the task
-/// that keeps its tags, and on a builder the builder, each a task of one set.
+/// `declaration`, `deploy` and `status` topics ([`fold`]), hands the folds to its admission, and
+/// runs the journal's forwarder and converge, on a host with a blob store the task that keeps
+/// its tags, and on a builder the builder, each a task of one set.
 pub(crate) async fn serve(config: &Path, secrets: &Path) -> Result<()> {
     let process: Process = fs_err::read_to_string(config)?.parse().with_context(|| {
         format!(

@@ -140,7 +140,6 @@ mod tests {
         Topology::new(
             BTreeMap::from([(name("dev-3"), DEV_3.parse().expect("an id"))]),
             roles,
-            BTreeMap::new(),
         )
         .expect("a topology")
     }

@@ -501,9 +501,8 @@ fn outcome_replays_to_the_known_answer() {
     }
 }
 
-// A host's admission answers who writes a topic from the newest declaration's topology: its own
-// records by the roles, and a topic the declaration states by the hosts it names for it, so a
-// host a newer declaration leaves out of a topic's writers writes it no longer.
+// A host's admission answers who writes a topic from the newest declaration's topology: the hosts'
+// own records by the roles, and every other topic by no host.
 #[test]
 fn writers_replay_to_the_known_answer() {
     let replay = Replay::read();

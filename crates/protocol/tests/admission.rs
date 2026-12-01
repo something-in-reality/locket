@@ -1,7 +1,7 @@
 //! Admission in process: a host's endpoint with its [`Admission`] hook and protocol, and clients
 //! on other endpoints, every endpoint on loopback with relays disabled.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::time::Duration;
 
@@ -168,68 +168,29 @@ fn clusters() -> (Seed<Cluster>, Seed<Cluster>) {
     )
 }
 
-/// Returns the newest declaration, naming `server` (the log, object host and builder) and `dev`,
-/// and `topics` with the hosts that write each.
-fn declaration(server: Id<Host>, dev: Id<Host>, topics: &[(&str, &[&str])]) -> Record<Declaration> {
+/// Returns the newest declaration, naming `server` (the log, object host and builder) and `dev`.
+fn declaration(server: Id<Host>, dev: Id<Host>) -> Record<Declaration> {
     let name = |text: &str| text.parse().expect("a name");
     let roles =
         Roles::new(name("server"), vec![name("server")], vec![name("server")]).expect("the roles");
     let hosts = BTreeMap::from([(name("server"), server), (name("dev"), dev)]);
-    let topics = topics.iter().map(|(topic, writers)| {
-        let writers: BTreeSet<_> = writers.iter().map(|writer| name(writer)).collect();
-        (topic.parse().expect("a topic"), writers)
-    });
     Record {
         offset: Offset::from(3),
         time: "2026-11-18T09:00:00Z".parse().expect("a time"),
         author: SecretKey::from_bytes(&[9; 32]).public(),
         payload: Declaration::new(
-            Topology::new(hosts, roles, topics.collect()).expect("a topology"),
+            Topology::new(hosts, roles).expect("a topology"),
             BTreeMap::new(),
         )
         .expect("a declaration"),
     }
 }
 
-// No declaration names a host among the writers of `declaration`, which a signed process alone
-// writes. `model` is a topic like any beyond the hosts' own: a host writes it once a signer's
-// declaration names it, and no other host does.
-#[test]
-fn no_declaration_names_a_writer_of_declaration() {
-    let name = |text: &str| -> identity::Name { text.parse().expect("a name") };
-    let (server, dev) = (
-        host_id(&SecretKey::from_bytes(&[1; 32])),
-        host_id(&SecretKey::from_bytes(&[2; 32])),
-    );
-    let topology = Topology::new(
-        BTreeMap::from([(name("server"), server)]),
-        Roles::new(name("server"), vec![], vec![]).expect("the roles"),
-        BTreeMap::from([(
-            Declaration::TOPIC.parse().expect("a topic"),
-            BTreeSet::from([name("server")]),
-        )]),
-    )
-    .expect("a topology");
-    let refusal = Declaration::new(topology, BTreeMap::new()).expect_err("a host writing it");
-    assert!(
-        refusal.to_string().contains("invalid topic `declaration`"),
-        "{refusal}"
-    );
-
-    let (cluster, _) = clusters();
-    let admission = Admission::new(cluster.id());
-    let declared = declaration(server, dev, &[("model", &["dev"])]);
-    let (_fold, declarations) = watch::channel(Some(declared));
-    admission.set_folds(folds(declarations));
-    assert!(admission.writes(&EndpointId::from(dev), "model"));
-    assert!(!admission.writes(&EndpointId::from(server), "model"));
-}
-
 // Before any `Declaration`, a host admits a signed process alone, which writes every topic beyond
 // the hosts' own records, as it does while the fold is set and has yet to read one, as after the
 // log's host restarts. Once the fold holds one, its declared hosts are admitted and write their
-// topics, an undeclared endpoint is closed, and a signed process is admitted beside them. A
-// signed process writes none of the hosts' own records.
+// own records, an undeclared endpoint is closed, and a signed process is admitted beside them. A
+// signed process writes none of the hosts' own records, and a host writes no other topic.
 #[tokio::test(flavor = "multi_thread")]
 async fn hosts_are_admitted_by_the_declaration_and_processes_by_signature() {
     let (cluster, _) = clusters();
@@ -277,7 +238,7 @@ async fn hosts_are_admitted_by_the_declaration_and_processes_by_signature() {
             "{topic} before the fold reads"
         );
     }
-    fold.send_replace(Some(declaration(server, dev, &[])));
+    fold.send_replace(Some(declaration(server, dev)));
     assert!(reaches(&dev_endpoint, host).await, "a declared host");
     assert!(!reaches(&stranger, host).await, "an undeclared endpoint");
     assert!(reaches(client.endpoint(), host).await, "a signed process");
@@ -475,86 +436,6 @@ impl Format for Model {
 
 impl Payload for Model {
     const TOPIC: &'static str = "model";
-}
-
-// The second consumer of a host's log: a topic `protocol` knows nothing of, with a payload this
-// test defines, is written and folded through the log a host serves under its admission once the
-// newest declaration states the topic's writers. The host it names writes it, any other host and
-// a topic no declaration states are refused, and a declaration that leaves the host out of the
-// topic's writers ends its appends.
-#[tokio::test(flavor = "multi_thread")]
-async fn topic_the_declaration_states_is_written_through_a_hosts_log() {
-    let (cluster, _) = clusters();
-    let lookup = MemoryLookup::new();
-    let (server_key, dev_key) = (
-        SecretKey::from_bytes(&[1; 32]),
-        SecretKey::from_bytes(&[2; 32]),
-    );
-    let (server, dev) = (host_id(&server_key), host_id(&dev_key));
-    let admission = Admission::new(cluster.id());
-    let (declared, declarations) = watch::channel(Some(declaration(server, dev, &[])));
-    admission.set_folds(folds(declarations));
-
-    let state = tempfile::tempdir().expect("a directory");
-    let writes = admission.clone();
-    let served = Server::open(state.path(), move |author: &EndpointId, topic: &str| {
-        writes.writes(author, topic)
-    })
-    .expect("a log");
-    let endpoint = builder(&lookup, LOOPBACK)
-        .secret_key(server_key)
-        .hooks(admission.clone())
-        .bind()
-        .await
-        .expect("the host's endpoint");
-    lookup.add_endpoint_info(endpoint.addr());
-    let host_log = served.client(&endpoint);
-    let router = Router::builder(endpoint)
-        .accept(admission::ALPN, admission.clone())
-        .accept(log::ALPN, served)
-        .spawn();
-
-    let dev_log = Log::new(self::endpoint(dev_key, &lookup).await, server);
-    let model = Model {
-        name: "weights".into(),
-        blob: [7; 32],
-    };
-    let mut writer = dev_log.writer::<Model>();
-    let refused = writer
-        .append(&model)
-        .await
-        .expect_err("a topic no declaration states");
-    assert!(matches!(refused, log::Error::Refused { .. }), "{refused}");
-
-    declared.send_replace(Some(declaration(server, dev, &[("model", &["dev"])])));
-    let offset = writer.append(&model).await.expect("a writer of the topic");
-    let refused = host_log.writer::<Model>().append(&model).await;
-    let refused = refused.expect_err("a host the topic's writers leave out");
-    assert!(matches!(refused, log::Error::Refused { .. }), "{refused}");
-    let folded = host_log
-        .fold(|models: &mut Vec<Record<Model>>, record| models.push(record))
-        .await
-        .expect("the fold");
-    let held: Vec<_> = folded
-        .borrow()
-        .iter()
-        .map(|record| (record.offset, record.author, record.payload.clone()))
-        .collect();
-    assert_eq!(held, [(offset, EndpointId::from(dev), model.clone())]);
-
-    declared.send_replace(Some(declaration(server, dev, &[("model", &["server"])])));
-    let refused = writer
-        .append(&model)
-        .await
-        .expect_err("a host left out of the writers");
-    assert!(matches!(refused, log::Error::Refused { .. }), "{refused}");
-    host_log
-        .writer::<Model>()
-        .append(&model)
-        .await
-        .expect("the topic's new writer");
-
-    router.shutdown().await.expect("the router stops");
 }
 
 // A signed process writes a topic beyond the hosts' own records through the log of a host that

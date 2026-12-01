@@ -168,7 +168,6 @@ mod tests {
         let topology = Topology::new(
             hosts.map(|(host, text)| (name(host), id(text))).into(),
             Roles::new(name("server"), Vec::new(), vec![name("server")]).expect("the roles"),
-            BTreeMap::new(),
         )
         .expect("a topology");
         let builds = builds.map(|(host, toplevel)| (id(host), build(toplevel)));
@@ -188,7 +187,6 @@ mod tests {
         let topology = Topology::new(
             hosts.map(|(host, text)| (name(host), id(text))).into(),
             Roles::new(name("server"), Vec::new(), vec![name("server")]).expect("the roles"),
-            BTreeMap::new(),
         )
         .expect("a topology");
         let build = Build {
