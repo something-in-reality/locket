@@ -782,7 +782,13 @@ fn relay_is_pinned_by_the_first_resolution() {
     let credential = declaration
         .credential(&known_root(), host)
         .expect("a credential");
-    assert_eq!((declaration.membership().cluster().relay(), credential.relay()), (None, None));
+    assert_eq!(
+        (
+            declaration.membership().cluster().relay(),
+            credential.relay()
+        ),
+        (None, None)
+    );
 
     let dir = fixture_copy();
     let manifest = fs::read_to_string(dir.path().join(MANIFEST)).expect("cluster.toml");
@@ -817,7 +823,10 @@ fn relay_is_pinned_by_the_first_resolution() {
         .expect("a credential");
     let relay = credential.relay().map(|relay| relay.as_str());
     assert_eq!(relay, Some("https://relay.example.org/"));
-    assert_eq!(declaration.membership().cluster().relay(), credential.relay());
+    assert_eq!(
+        declaration.membership().cluster().relay(),
+        credential.relay()
+    );
     open(dir.path()).expect("the pinned relay");
     assert_eq!(fs::read_to_string(&lock).expect("cluster.lock"), pinned);
 

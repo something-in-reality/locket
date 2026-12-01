@@ -72,8 +72,9 @@ impl Settings {
         if self.directory.is_some() {
             return Err(outside(&start));
         }
-        let membership = Membership::read(membership)?
-            .context("not in an infrastructure directory, and this machine belongs to no cluster")?;
+        let membership = Membership::read(membership)?.context(
+            "not in an infrastructure directory, and this machine belongs to no cluster",
+        )?;
         if let Some(cluster) = &self.cluster
             && cluster != membership.name()
         {
@@ -421,14 +422,20 @@ log = "493b2d3b6138015f623f49d18125ff29d7c4bf9a16ed8ddf1277e75ef7a28716"
             }
         );
         let refused = found.membership().expect_err("no cluster.lock");
-        assert!(refused.to_string().contains("`belmont plan` writes it"), "{refused}");
+        assert!(
+            refused.to_string().contains("`belmont plan` writes it"),
+            "{refused}"
+        );
 
         let found = settings(None)
             .source_from(outside.path(), &membership)
             .expect("the membership");
         let read = Membership::read(&membership).expect("a membership");
         assert_eq!(found, Source::Membership(read.clone().expect("a file")));
-        assert_eq!(found.membership().expect("the membership"), read.expect("a file"));
+        assert_eq!(
+            found.membership().expect("the membership"),
+            read.expect("a file")
+        );
         assert!(matches!(
             settings(Some("dev")).source_from(outside.path(), &membership),
             Ok(Source::Membership(_))
@@ -453,10 +460,12 @@ log = "493b2d3b6138015f623f49d18125ff29d7c4bf9a16ed8ddf1277e75ef7a28716"
             directory: Some(outside.path().to_owned()),
             ..settings(None)
         };
-        let refused = named
-            .source_from(dir, &membership)
-            .expect_err("-C outside");
-        assert!(refused.to_string().starts_with("not in an infrastructure directory: "));
+        let refused = named.source_from(dir, &membership).expect_err("-C outside");
+        assert!(
+            refused
+                .to_string()
+                .starts_with("not in an infrastructure directory: ")
+        );
     }
 
     // The seed is named by `--seed` or by its variable, the option first. The test reads the

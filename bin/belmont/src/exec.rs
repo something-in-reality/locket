@@ -137,7 +137,12 @@ pub(crate) async fn proxy(settings: &Settings, host: &Name) -> Result<()> {
     let input = threaded(io::stdin()).context("reading standard input")?;
     let id = reach.host(host);
     let proxied = reach
-        .close_after(exec::proxy(reach.endpoint(), id.into(), input, tokio::io::stdout()))
+        .close_after(exec::proxy(
+            reach.endpoint(),
+            id.into(),
+            input,
+            tokio::io::stdout(),
+        ))
         .await;
     proxied.with_context(|| format!("carrying ssh's connection to host `{host}`"))
 }
@@ -171,8 +176,15 @@ fn proxy_command(infrastructure: Option<&Path>, seed: &Path, name: &Name) -> Res
         words.extend(["-C".to_owned(), text(&infrastructure)?.to_owned()]);
         words.extend(["--cluster".to_owned(), name.to_string()]);
     }
-    words.extend(["--seed".to_owned(), text(&seed)?.to_owned(), "proxy".to_owned()]);
-    Ok(format!("{} %n", shlex::try_join(words.iter().map(String::as_str))?))
+    words.extend([
+        "--seed".to_owned(),
+        text(&seed)?.to_owned(),
+        "proxy".to_owned(),
+    ]);
+    Ok(format!(
+        "{} %n",
+        shlex::try_join(words.iter().map(String::as_str))?
+    ))
 }
 
 /// Returns `path` as UTF-8, which ssh's configuration holds.

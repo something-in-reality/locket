@@ -107,10 +107,7 @@ relay = "https://relay.example.org/"
             cluster.relay().map(|relay| relay.as_str()),
             Some("https://relay.example.org/")
         );
-        assert_eq!(
-            toml::to_string(&membership).expect("a document"),
-            DOCUMENT
-        );
+        assert_eq!(toml::to_string(&membership).expect("a document"), DOCUMENT);
         for edited in [
             DOCUMENT.replacen("[cluster]", "[cluster]\nname = \"dev\"", 1),
             format!("version = 1\n{DOCUMENT}"),

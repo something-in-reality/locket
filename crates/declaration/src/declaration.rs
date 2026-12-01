@@ -16,8 +16,8 @@ use crate::error::{Error, Result};
 use crate::file::{self, Rekey};
 use crate::host::{Class, Declared, Host};
 use crate::lock::{LOCK, Lock, Pinned, StateVersion};
-use crate::membership::Membership;
 use crate::manifest::Manifest;
+use crate::membership::Membership;
 use crate::secret::Secret;
 use crate::tree::Imports;
 
@@ -292,7 +292,10 @@ impl Manifest {
                 .hosts
                 .keys()
                 .find(|host| cluster.child(host).id() == locked.cluster.log)
-                .map_or_else(|| locked.cluster.log.to_string(), |name| format!("`{name}`"));
+                .map_or_else(
+                    || locked.cluster.log.to_string(),
+                    |name| format!("`{name}`"),
+                );
             return Err(Error::LogMoved {
                 pinned,
                 declared: declared.clone(),
