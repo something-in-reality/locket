@@ -31,8 +31,8 @@
 //! management field the zone's plan does not hold as agreeing. A record is changed by overwriting it whole, so its comment
 //! and tags are kept; a proxied record's TTL is 1. A setting is patched with its typed value and
 //! never deleted; bot management takes the fields Cloudflare's reference names writable, each
-//! with the values it lists ([`BotManagement`]), and is put whole, the held configuration with
-//! the declared fields laid over it, `ai_agents` by agent. A zone on Cloudflare's per-category
+//! with the values it lists ([`BotManagement`]), and is put with the declared fields alone,
+//! `ai_agents` with its held agents under the declared ones. A zone on Cloudflare's per-category
 //! AI controls accepts `ai_bots_protection` and keeps its held value, which the pass reports as
 //! a failure of the change. A request is sent again as [`http::retry`] says.
 
@@ -758,28 +758,25 @@ fn overwrite(current: Json, fields: &Fields<Json>) -> Call<Json> {
     Ok(body)
 }
 
-/// The fields of bot management's answer that Cloudflare's reference names read-only, which a
-/// write does not take.
-const BOT_ASSIGNED: [&str; 2] = ["using_latest_model", "stale_zone_configuration"];
-
-/// Returns the body of bot management's put: `held`, the configuration held, with `fields` laid
-/// over it, an object field by its members, less the read-only fields.
+/// Returns the body of bot management's put: the declared `fields` alone, as the reference's
+/// examples put the fields they change, an object field with the members `held` holds of it
+/// under the declared ones.
 fn bot_body(held: &Fields<Json>, fields: &Fields<Json>) -> Json {
-    let mut body: Map<String, Json> = held
+    let body: Map<String, Json> = fields
         .iter()
-        .filter(|(field, _)| !BOT_ASSIGNED.contains(&field.as_str()))
-        .map(|(field, value)| (field.clone(), value.clone()))
+        .map(|(field, value)| {
+            let value = match (held.get(field), value) {
+                (Some(Json::Object(held)), Json::Object(declared)) => {
+                    let mut members = held.clone();
+                    members.retain(|_, member| !member.is_null());
+                    members.extend(declared.clone());
+                    Json::Object(members)
+                }
+                _ => value.clone(),
+            };
+            (field.clone(), value)
+        })
         .collect();
-    for (field, value) in fields {
-        match (body.get_mut(field), value) {
-            (Some(Json::Object(held)), Json::Object(declared)) => {
-                held.extend(declared.clone());
-            }
-            _ => {
-                body.insert(field.clone(), value.clone());
-            }
-        }
-    }
     Json::Object(body)
 }
 
@@ -1062,9 +1059,7 @@ impl Provider for Client {
 
     /// Sets `fields` of `kind`, held as `held`, and returns it as Cloudflare answers it. A record
     /// is overwritten whole: read, `fields` laid over it, written back. A setting is patched with
-    /// its value. Bot management is put whole, as its reference leaves open whether a field the
-    /// body omits keeps its value: the configuration held, `fields` laid over it, less the
-    /// read-only fields.
+    /// its value. Bot management is put with `fields` alone, as [`bot_body`] builds it.
     async fn update(&self, kind: &Kind, held: &Listed, fields: &Fields<Json>) -> Call<Listed> {
         let zone = self.zone_id().await?;
         let id = &held.id;
@@ -1112,9 +1107,10 @@ impl Provider for Client {
 mod tests {
     use crate::kind::Kind as _;
     use secrecy::SecretString;
-    use serde_json::{Value as Json, json};
+    use serde_json::{Map, Value as Json, json};
+    use std::sync::Mutex;
     use wiremock::matchers::{body_json, header, method, path, query_param};
-    use wiremock::{Mock, MockServer, ResponseTemplate};
+    use wiremock::{Mock, MockServer, Request, Respond, ResponseTemplate};
 
     use super::{
         CONTENT, Call, Client, Failure, Fields, Group, Kind, Listed, Provider as _, ResourceKind,
@@ -1878,10 +1874,10 @@ mod tests {
         assert!(!agrees("ssl", json!("strict")));
     }
 
-    // Bot management is put whole: the held configuration, which keeps every field the
-    // declaration leaves out, with the declared fields over it, less the read-only fields.
+    // Bot management is put with the declared fields alone; a field the zone's plan does not hold
+    // is no drift.
     #[tokio::test]
-    async fn bot_management_is_put_whole_and_a_plan_limited_field_is_no_drift() {
+    async fn bot_management_puts_the_declared_fields_and_a_plan_limited_field_is_no_drift() {
         let server = MockServer::start().await;
         zone(&server).await;
         Mock::given(method("GET"))
@@ -1906,10 +1902,7 @@ mod tests {
             .await;
         Mock::given(method("PUT"))
             .and(path("/zones/z1/bot_management"))
-            .and(body_json(json!({
-                "fight_mode": true, "enable_js": true,
-                "ai_agents": { "openai_agent": "block", "muse": "disabled" },
-            })))
+            .and(body_json(json!({ "fight_mode": true })))
             .respond_with(answer(json!({ "fight_mode": true })))
             .expect(1)
             .mount(&server)
@@ -1934,11 +1927,79 @@ mod tests {
             .expect("put");
     }
 
-    // The per-category AI controls are declared, read, compared and put whole: the held
-    // configuration with the declared fields over it, `ai_agents` by agent, less the read-only
-    // fields; the answer holds what was put.
+    /// Bot management as a zone holds it: a put sets each field it carries, an object field to the
+    /// object it carries, and is answered with the whole configuration.
+    struct Bot(Mutex<Map<String, Json>>);
+
+    impl Respond for Bot {
+        fn respond(&self, request: &Request) -> ResponseTemplate {
+            let Ok(Json::Object(put)) = request.body_json::<Json>() else {
+                return failure(400, 1, "a put carries an object");
+            };
+            let mut held = self.0.lock().expect("the configuration");
+            held.extend(put);
+            answer(Json::Object(held.clone()))
+        }
+    }
+
+    // A field the declaration leaves out keeps its value across an update, and so do the members
+    // of an object field it declares in part.
     #[tokio::test]
-    async fn bot_managements_ai_controls_are_read_compared_and_put_whole() {
+    async fn a_bot_management_setting_left_undeclared_survives_an_update() {
+        let held = json!({
+            "fight_mode": false, "enable_js": true, "suppress_session_score": true,
+            "ai_agents": { "openai_agent": "disabled", "muse": "block" },
+            "using_latest_model": true,
+        });
+        let held: Map<String, Json> = serde_json::from_value(held).expect("a configuration");
+        let server = MockServer::start().await;
+        zone(&server).await;
+        Mock::given(method("PUT"))
+            .and(path("/zones/z1/bot_management"))
+            .respond_with(Bot(Mutex::new(held.clone())))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let before = Listed {
+            kind: ResourceKind::Cloudflare(Kind::BotManagement),
+            id: String::from("z1"),
+            fields: held.into_iter().collect(),
+        };
+        let declared = fields(json!({
+            "fight_mode": true, "ai_agents": { "openai_agent": "block" },
+        }));
+        let updated = client(&server)
+            .update(&Kind::BotManagement, &before, &declared)
+            .await
+            .expect("put");
+        let puts: Vec<Json> = server
+            .received_requests()
+            .await
+            .expect("requests")
+            .iter()
+            .filter(|request| request.method.as_str() == "PUT")
+            .map(|request| request.body_json().expect("a JSON body"))
+            .collect();
+        assert_eq!(
+            puts,
+            [json!({
+                "fight_mode": true, "ai_agents": { "openai_agent": "block", "muse": "block" },
+            })]
+        );
+        assert_eq!(updated.fields["fight_mode"], true);
+        assert_eq!(updated.fields["enable_js"], true);
+        assert_eq!(updated.fields["suppress_session_score"], true);
+        assert_eq!(
+            updated.fields["ai_agents"],
+            json!({ "openai_agent": "block", "muse": "block" })
+        );
+    }
+
+    // The per-category AI controls are declared, read, compared and put: the declared fields
+    // alone, `ai_agents` with its held agents under the declared one; the answer holds the
+    // configuration after the put.
+    #[tokio::test]
+    async fn bot_managements_ai_controls_are_read_compared_and_put() {
         let default = r#"
             [bot-management]
             ai_training = "block"
@@ -1959,12 +2020,18 @@ mod tests {
             "stale_zone_configuration": { "sbfm_likely_automated": "allow" },
         });
         let put = json!({
+            "content_bots_protection": "block", "crawler_protection": "enabled",
+            "ai_training": "block", "ai_search": "block", "ai_user": "disabled",
+            "ai_agents": { "anthropic_agent": "disabled", "openai_agent": "block" },
+            "is_robots_txt_managed": true,
+        });
+        let after = json!({
             "enable_js": false, "fight_mode": false, "ai_bots_protection": "disabled",
             "content_bots_protection": "block", "crawler_protection": "enabled",
             "ai_training": "block", "ai_search": "block", "ai_user": "disabled",
             "ai_agents": { "anthropic_agent": "disabled", "openai_agent": "block" },
             "is_robots_txt_managed": true, "cf_robots_variant": "policy_only",
-            "ai_bots_migration_opt_out": false,
+            "ai_bots_migration_opt_out": false, "using_latest_model": true,
         });
         let server = MockServer::start().await;
         zone(&server).await;
@@ -1980,8 +2047,8 @@ mod tests {
             .await;
         Mock::given(method("PUT"))
             .and(path("/zones/z1/bot_management"))
-            .and(body_json(put.clone()))
-            .respond_with(answer(put))
+            .and(body_json(put))
+            .respond_with(answer(after))
             .expect(1)
             .mount(&server)
             .await;
