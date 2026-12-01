@@ -13,8 +13,9 @@
 //! - [`Context::new`] → [`Plan`] and [`Context`]: what was decided, and what acting on it
 //!   takes; nothing changed. It opens the declaration, with the cluster's flake locked and its
 //!   `belmont` locked to this belmont; evaluates the system of every NixOS host to its
-//!   derivation and adds the derivation's closure to a store in memory, and on a Mac the system
-//!   of the darwin host the Mac is ([`Mac::find`]). The plan prints one line per host against the
+//!   derivation and adds the closure of each derivation the newest `Declaration` does not name to
+//!   a store in memory, and on a Mac the system of the darwin host the Mac is ([`Mac::find`]). The
+//!   plan prints one line per host against the
 //!   newest `Declaration` the log holds, each guest of the Mac whose disk is absent as new, and
 //!   the Mac's against the system it runs. `plan` ends there.
 //! - [`Plan::ask`] → [`Answers`]: whether the Mac is the one darwin host its name does not name;
@@ -535,9 +536,10 @@ struct Context<'a> {
 }
 
 impl<'a> Context<'a> {
-    /// Evaluates every host of `cluster` through `flake` and `daemon` and adds its closure
-    /// to a store in memory, finds this Mac and its guests whose disk is absent, and folds the
-    /// log; returns the plan decided and what acting on it takes.
+    /// Evaluates every host of `cluster` through `flake` and folds the log, then adds the closure of
+    /// each host whose system the log's newest `Declaration` does not name to a store in memory
+    /// through `daemon`, and finds this Mac and its guests whose disk is absent; returns the plan
+    /// decided and what acting on it takes.
     ///
     /// # Errors
     ///
@@ -553,30 +555,22 @@ impl<'a> Context<'a> {
         let store = Store::memory(cluster.endpoint());
         let (log, log_host) = cluster.log();
         let ids = declaration.topology().hosts();
-        // Hosts evaluate at once and are added to the store in order, through the one daemon;
-        // the log folds beside them.
-        let hosts = async {
-            let mut builds = BTreeMap::new();
-            let mut held = Vec::new();
-            let mut evaluated = stream::iter(ids)
+        let nodename = darwin::nodename();
+        let mac = Mac::find(declaration, root, &nodename);
+        // Hosts and the Mac's system evaluate at once, and the log folds beside them.
+        let evaluating = async {
+            let evaluated = stream::iter(ids)
                 .map(|(host, &id)| async move {
                     let declared = declaration.host(host)?;
                     let derivation = flake.system(declared).await;
                     let derivation =
                         derivation.with_context(|| format!("failed to evaluate host `{host}`"))?;
-                    Ok::<_, anyhow::Error>((host, id, declared, derivation))
+                    let builder =
+                        build::builder(declaration, declared).map(|builder| ids[builder.name()]);
+                    Ok::<_, anyhow::Error>((host, id, builder, derivation))
                 })
                 .buffered(ids.len());
-            while let Some((host, id, declared, derivation)) = evaluated.try_next().await? {
-                let builder =
-                    build::builder(declaration, declared).map(|builder| ids[builder.name()]);
-                let (build, tag) = add(&store, derivation, builder, daemon)
-                    .await
-                    .with_context(|| format!("failed to evaluate host `{host}`"))?;
-                builds.insert(id, build);
-                held.push(tag);
-            }
-            Ok::<_, anyhow::Error>((builds, held))
+            evaluated.try_collect::<Vec<_>>().await
         };
         let folding = async {
             let folded = fold(&log).await.ok();
@@ -585,16 +579,46 @@ impl<'a> Context<'a> {
             }
             Ok::<_, anyhow::Error>(folded)
         };
-        let ((builds, held), folded) = tokio::try_join!(hosts, folding)?;
-        let record = Declaration::new(declaration.topology().clone(), builds)?;
-        let nodename = darwin::nodename();
-        let mac = match Mac::find(declaration, root, &nodename) {
-            Some(mac) => {
-                let derivation = mac.system(flake).await?;
-                Some((mac, derivation))
+        let evaluating_mac = async {
+            match &mac {
+                Some(mac) => mac.system(flake).await.map(Some),
+                None => Ok(None),
             }
-            None => None,
         };
+        let (evaluated, derivation, folded) =
+            tokio::try_join!(evaluating, evaluating_mac, folding)?;
+        let mac = mac.zip(derivation);
+        let against = match &folded {
+            Some((declarations, ..)) => Against::Newest(declarations.borrow().clone()),
+            None => Against::Nothing,
+        };
+        let newest = against.newest().map(|newest| &newest.payload);
+        // A host whose system the newest declaration names keeps that build's closure, which the
+        // object hosts hold; the closure of any other is added to the store, in order, through
+        // the one daemon.
+        let mut builds = BTreeMap::new();
+        let mut held = Vec::new();
+        for (host, id, builder, derivation) in evaluated {
+            let named = newest
+                .and_then(|newest| newest.builds().get(&id))
+                .filter(|named| named.system() == System::from(&derivation));
+            let build = match named {
+                Some(named) => Build {
+                    derivation,
+                    closure: named.closure,
+                    builder,
+                },
+                None => {
+                    let (build, tag) = add(&store, derivation, builder, daemon)
+                        .await
+                        .with_context(|| format!("failed to add host `{host}` to the store"))?;
+                    held.push(tag);
+                    build
+                }
+            };
+            builds.insert(id, build);
+        }
+        let record = Declaration::new(declaration.topology().clone(), builds)?;
         if mac.is_none() && cfg!(target_os = "macos") {
             eprintln!(
                 "this Mac matches no declared host (host name `{nodename}`); the Mac is left as \
@@ -607,12 +631,6 @@ impl<'a> Context<'a> {
             .filter(|guest| !build::disk(guest.name()).exists())
             .map(|guest| guest.name().clone())
             .collect();
-
-        let against = match &folded {
-            Some((declarations, ..)) => Against::Newest(declarations.borrow().clone()),
-            None => Against::Nothing,
-        };
-        let newest = against.newest().map(|newest| &newest.payload);
         let mut changes = BTreeMap::new();
         for (host, id, change, _) in record.plan(newest) {
             let held = newest.and_then(|newest| newest.builds().get(&id));
