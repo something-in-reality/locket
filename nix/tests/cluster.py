@@ -193,7 +193,10 @@ def sample(guest: str) -> str:
 def evaluated_nothing(name: str) -> None:
     """Stops the listing `sample` started, and requires that it lasted and saw no `nix`."""
     status = deployer.succeed(f"cat /home/tester/{name}.status 2> /dev/null || true")
-    assert status == "", f"expected the listing of `nix` processes to last, found it ended {status}"
+    assert status == "", (
+        f"expected the listing of `nix` processes to last, found it ended {status}: "
+        f"{output(name, 'err')}"
+    )
     signal(name, "KILL")
     seen = output(name)
     assert seen == "", f"expected no `nix` process on the builder, found {seen}"
