@@ -71,7 +71,6 @@ impl Build {
 
 impl Format for Declaration {
     const NAME: &'static str = "a declaration";
-    const VERSION: u32 = 2;
 }
 
 impl Declaration {

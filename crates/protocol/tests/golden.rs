@@ -46,10 +46,11 @@ fn known<T: Format + PartialEq + std::fmt::Debug>(record: &T, known: &str) {
     assert_eq!(&T::decode(&bytes).expect("the vector decodes"), record);
 }
 
-// Version 2, then the topology: one host and its id; and the log, one object host and one
-// builder, each by name. Then the builds: one, by its host's id: the derivation's `.drv` and
-// output paths, the closure's 32 bytes, and the builder's id as a present option. A declaration of
-// version 1, whose topology also stated topics and their writers, is refused by number.
+// Version 1, as every belmont since its first reads and writes it, then the topology: one host
+// and its id; the log, one object host and one builder, each by name; and the empty map where
+// version 1 held declared topics, which no belmont wrote. Then the builds: one, by its host's id:
+// the derivation's `.drv` and output paths, the closure's 32 bytes, and the builder's id as a
+// present option. A topology whose map of topics holds one fails to decode.
 #[test]
 fn declaration_is_the_known_answer() {
     let server = name("server");
@@ -71,20 +72,31 @@ fn declaration_is_the_known_answer() {
     known(
         &declaration,
         &format!(
-            "01\
+            "00\
              01{server}{SERVER}\
              {server}01{server}01{server}\
+             00\
              01{SERVER}{drv}{system}{closure}01{SERVER}",
             drv = string(DRV),
             system = string(SYSTEM),
             closure = "0e".repeat(32),
         ),
     );
-    let mut first = declaration.encode();
-    first[0] = 0;
-    let refused = Declaration::decode(&first).expect_err("a declaration of version 1");
+    let stated = format!(
+        "00\
+         01{server}{SERVER}\
+         {server}01{server}01{server}\
+         01{model}01{server}\
+         01{SERVER}{drv}{system}{closure}01{SERVER}",
+        model = string("model"),
+        drv = string(DRV),
+        system = string(SYSTEM),
+        closure = "0e".repeat(32),
+    );
+    let bytes = hex::decode(stated).expect("the vector is hex");
+    let refused = Declaration::decode(&bytes).expect_err("a topology stating a topic");
     assert!(
-        matches!(refused, identity::Error::Version { .. }),
+        matches!(refused, identity::Error::Decode { .. }),
         "{refused}"
     );
 }

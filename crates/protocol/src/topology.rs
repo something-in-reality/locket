@@ -3,10 +3,13 @@
 //! [`Writers`] fixes the writers of the hosts' own records.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
 
 use identity::{EndpointId, Host, Id, Name};
 use log::Payload as _;
-use serde::{Deserialize, Serialize};
+use serde::de::{self, IgnoredAny, MapAccess, Visitor};
+use serde::ser::SerializeMap as _;
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::deploy::Deploy;
 use crate::diagnostic::Diagnostic;
@@ -180,18 +183,20 @@ impl Writers {
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(try_from = "Fields")]
+#[serde(try_from = "Fields", into = "Fields")]
 pub struct Topology {
     hosts: BTreeMap<Name, Id<Host>>,
     roles: Roles,
 }
 
-/// A topology's fields before they parse.
-#[derive(Deserialize)]
+/// A topology's fields as it is encoded, before they parse.
+#[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Fields {
     hosts: BTreeMap<Name, Id<Host>>,
     roles: Roles,
+    #[serde(default)]
+    topics: Topics,
 }
 
 impl TryFrom<Fields> for Topology {
@@ -199,6 +204,48 @@ impl TryFrom<Fields> for Topology {
 
     fn try_from(fields: Fields) -> Result<Self> {
         Topology::new(fields.hosts, fields.roles)
+    }
+}
+
+impl From<Topology> for Fields {
+    fn from(topology: Topology) -> Self {
+        Fields {
+            hosts: topology.hosts,
+            roles: topology.roles,
+            topics: Topics,
+        }
+    }
+}
+
+/// The place in a topology's version-1 encoding where it held declared topics, which no belmont
+/// ever wrote: an empty map, written as one and read only as one.
+#[derive(Debug, Default)]
+struct Topics;
+
+impl Serialize for Topics {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_map(Some(0))?.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for Topics {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        deserializer.deserialize_map(Topics)
+    }
+}
+
+impl<'de> Visitor<'de> for Topics {
+    type Value = Topics;
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("an empty map of topics")
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Topics, A::Error> {
+        match map.next_key::<IgnoredAny>()? {
+            None => Ok(Topics),
+            Some(_) => Err(de::Error::invalid_length(1, &self)),
+        }
     }
 }
 

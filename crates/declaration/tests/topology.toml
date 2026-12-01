@@ -8,3 +8,5 @@ local-server = "6a35dfdf21c63fe1292e01d2ac3ddc9174b6f7a456bead63d2c4f848189c6d4b
 log = "dev-3"
 object = ["dev-3", "local-server"]
 builder = ["dev-3", "local-server"]
+
+[topics]

@@ -11,6 +11,9 @@
 # Before the second declaration the builder reports a build of dev-3 over a declaration the log
 # has yet to hold, which changes nothing.
 #
+# Each topology is written as version 1 of a declaration's encoding writes it, with the empty map
+# of topics no belmont fills.
+#
 # A belmont process then locks again: a third declaration, the same topology and builds with a
 # Mac, laptop, that builds its own system. A failure of dev-3's switch from the second
 # declaration's Deploy lands before the builder deploys dev-3's failed system once more. dev-3
@@ -23,6 +26,7 @@ author = "d252a4666ac7d8850a67a5c03e803fc0686e0feafdc3456fbc6633c39f117ee7"
 
 [declaration.topology]
 roles = { log = "server", object = ["server"], builder = ["server"] }
+topics = {}
 
 [declaration.topology.hosts]
 server = "6a35dfdf21c63fe1292e01d2ac3ddc9174b6f7a456bead63d2c4f848189c6d4b"
@@ -117,6 +121,7 @@ author = "d252a4666ac7d8850a67a5c03e803fc0686e0feafdc3456fbc6633c39f117ee7"
 
 [declaration.topology]
 roles = { log = "server", object = ["server"], builder = ["server", "dev-1"] }
+topics = {}
 
 [declaration.topology.hosts]
 server = "6a35dfdf21c63fe1292e01d2ac3ddc9174b6f7a456bead63d2c4f848189c6d4b"
@@ -213,6 +218,7 @@ author = "d252a4666ac7d8850a67a5c03e803fc0686e0feafdc3456fbc6633c39f117ee7"
 
 [declaration.topology]
 roles = { log = "server", object = ["server"], builder = ["server", "dev-1"] }
+topics = {}
 
 [declaration.topology.hosts]
 server = "6a35dfdf21c63fe1292e01d2ac3ddc9174b6f7a456bead63d2c4f848189c6d4b"
