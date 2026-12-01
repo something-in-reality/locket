@@ -585,14 +585,10 @@ impl<'a> IntoIterator for &'a Plan {
     }
 }
 
-/// Returns the failure of a name `held`, two or more objects, share: each is left alone.
+/// Returns the failure of a name `held`, two or more objects, share.
 fn shared(held: &[&Listed]) -> Failure {
     let ids: Vec<&str> = held.iter().map(|held| held.id.as_str()).collect();
-    Failure::Refused(format!(
-        "{} objects share this name, held as {}; each is left alone",
-        ids.len(),
-        ids.join(", ")
-    ))
+    Failure::Refused(format!("duplicate name: held as {}", ids.join(", ")))
 }
 
 /// Returns the fields of `declared` whose values in `held`, an object of `kind`, do not agree, as
@@ -623,7 +619,7 @@ fn change(resource: &Resource, declared: &Fields<Json>, held: &[&Listed]) -> Cha
         [] if kind.creates() => return Change::Create(fields),
         [] => {
             return Change::Failed(Failure::Refused(format!(
-                "the provider holds no {}, and creates none on request",
+                "{} not found",
                 kind.name()
             )));
         }

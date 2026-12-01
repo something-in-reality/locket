@@ -433,7 +433,7 @@ async fn answer<A: Api, T: DeserializeOwned>(response: Response) -> Result<(T, U
             .map_err(|error| Failed {
                 status: Some(status.as_u16()),
                 absent: false,
-                failure: Failure::Unknown(format!("{status}: reading the answer: {error}")),
+                failure: Failure::Unknown(format!("{status}: failed to read the answer: {error}")),
             });
     }
     let text = A::message(&body).unwrap_or_else(|| String::from("no message"));

@@ -92,7 +92,7 @@ impl Secret {
 
     /// Opens the secret's file within `infrastructure`, the infrastructure directory, under `root`,
     /// with its path as associated data. A file `root` fails to open was sealed under another
-    /// root seed, which the refusal says, naming `root`'s file.
+    /// root seed; the refusal names `root`'s file.
     pub(crate) fn open(
         &self,
         root: &Seed<Root>,
@@ -112,12 +112,12 @@ impl Secret {
         })?;
         root.open(&[self.0.as_bytes()], &sealed).map_err(|_| {
             let seed = match root.path() {
-                Some(seed) => format!("the root seed at {}", seed.display()),
+                Some(seed) => format!("the root seed at `{}`", seed.display()),
                 None => String::from("this root seed"),
             };
             Error::declared(format!(
-                "expected {} sealed under {seed}, found one that seed fails to open: it was sealed \
-                 under another root seed; name that seed with --seed or BELMONT_SEED",
+                "failed to open secret `{}` with {seed}; pass the seed it was sealed under with \
+                 `--seed` or `BELMONT_SEED`",
                 path.display()
             ))
         })
@@ -212,11 +212,11 @@ mod tests {
             .expect_err("another seed")
             .to_string();
         assert!(
-            refusal.contains(&format!("the root seed at {}", seed.display())),
+            refusal.contains(&format!("the root seed at `{}`", seed.display())),
             "{refusal}"
         );
         assert!(
-            refusal.contains("sealed under another root seed"),
+            refusal.contains("the seed it was sealed under"),
             "{refusal}"
         );
         assert!(!refusal.contains("belmont secret"), "{refusal}");

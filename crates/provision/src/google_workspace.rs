@@ -379,12 +379,12 @@ impl TryFrom<BTreeMap<String, String>> for Settings {
         let setting = |name: &str| settings.get(name).map(String::as_str);
         match (setting("archiveOnly"), setting("whoCanPostMessage")) {
             (Some("true"), Some(post)) if post != NONE => Err(format!(
-                "archiveOnly = \"true\" sets whoCanPostMessage to \"{NONE}\": expected that \
-                 value, found \"{post}\""
+                "invalid `whoCanPostMessage` `{post}`: must be `{NONE}` when `archiveOnly` is \
+                 `true`"
             )),
             (Some("false"), Some(NONE)) => Err(format!(
-                "whoCanPostMessage = \"{NONE}\" needs archiveOnly = \"true\": expected that \
-                 value, found \"false\""
+                "invalid `archiveOnly` `false`: must be `true` when `whoCanPostMessage` is \
+                 `{NONE}`"
             )),
             _ => Ok(Settings(settings)),
         }
@@ -472,7 +472,7 @@ fn user_body(fields: &Fields<Json>) -> Map<String, Json> {
 fn password() -> Call<String> {
     let mut random = [0_u8; 24];
     getrandom::fill(&mut random)
-        .map_err(|error| Failure::Refused(format!("drawing a password: {error}")))?;
+        .map_err(|error| Failure::Refused(format!("failed to draw a password: {error}")))?;
     Ok(BASE64URL_NOPAD.encode(&random))
 }
 
@@ -798,10 +798,10 @@ impl Client {
             source,
         };
         let key: Json = serde_json::from_str(key)
-            .map_err(|_| token("expected a service account's key as JSON".into()))?;
+            .map_err(|_| token("invalid service account key: not JSON".into()))?;
         let client_id = key["client_id"]
             .as_str()
-            .ok_or_else(|| token("expected a service account's key with its client_id".into()))?
+            .ok_or_else(|| token("invalid service account key: missing `client_id`".into()))?
             .to_owned();
         let signer = service_account::Builder::new(key)
             .build_signer()
@@ -877,10 +877,10 @@ impl Client {
             .signer
             .client_email()
             .await
-            .map_err(|error| refused("reading the key", &error))?;
+            .map_err(|error| refused("failed to read the key", &error))?;
         let issued = SystemTime::now()
             .duration_since(UNIX_EPOCH)
-            .map_err(|error| refused("reading the clock", &error))?
+            .map_err(|error| refused("failed to read the clock", &error))?
             .as_secs();
         let header = BASE64URL_NOPAD.encode(br#"{"alg":"RS256","typ":"JWT"}"#);
         let claims = json!({
@@ -897,7 +897,7 @@ impl Client {
             .signer
             .sign(signed.as_bytes())
             .await
-            .map_err(|error| refused("signing the assertion", &error))?;
+            .map_err(|error| refused("failed to sign the assertion", &error))?;
         let assertion = format!("{signed}.{}", BASE64URL_NOPAD.encode(&signature));
         let request = self
             .http
@@ -907,12 +907,11 @@ impl Client {
             .await
             .map_err(|failure| {
                 failure.map(|message| {
-                    let mut text = format!("a token acting as {subject}: {message}");
+                    let mut text = format!("failed to get a token for `{subject}`: {message}");
                     if text.contains("unauthorized_client") {
                         text.push_str(&format!(
-                            "; in the admin console, Security > Access and data control > API \
-                             controls > Manage domain-wide delegation, add client id {} with \
-                             the scopes {}",
+                            "; add client id {} with the scopes {} to domain-wide delegation \
+                             in the admin console",
                             self.client_id,
                             delegated()
                         ));
@@ -922,7 +921,7 @@ impl Client {
             })?;
         let mut authorization = HeaderValue::try_from(format!("Bearer {}", granted.access_token))
             .map_err(|_| {
-            Failure::Refused(String::from("the access token is no header value"))
+            Failure::Refused(String::from("invalid access token: not a header value"))
         })?;
         authorization.set_sensitive(true);
         let lasts = Duration::from_secs(granted.expires_in).saturating_sub(MARGIN);
@@ -1286,7 +1285,7 @@ impl Provider for Client {
                     .settings(&admin, name, fields)
                     .await
                     .map_err(|failure| {
-                        failure.context(&format!("{address} is created; its settings"))
+                        failure.context(&format!("{address} created; failed to set its settings"))
                     })?;
                 Ok(group.listed(name, settings))
             }
@@ -1381,7 +1380,7 @@ impl Provider for Client {
         let (authorization, url) = match kind {
             Kind::User { .. } => {
                 return Err(Failure::Refused(String::from(
-                    "belmont deletes no user, and suspends one",
+                    "cannot delete a user",
                 )));
             }
             Kind::Alias { user, .. } => (
@@ -1594,11 +1593,11 @@ mod tests {
         let rewritten =
             declare("archiveOnly = \"true\"\nwhoCanPostMessage = \"ALL_MEMBERS_CAN_POST\"");
         assert!(rewritten.is_err_and(|error| error.contains(
-            "archiveOnly = \"true\" sets whoCanPostMessage to \"NONE_CAN_POST\": expected \
-                 that value, found \"ALL_MEMBERS_CAN_POST\""
+            "invalid `whoCanPostMessage` `ALL_MEMBERS_CAN_POST`: must be `NONE_CAN_POST` when \
+             `archiveOnly` is `true`"
         )));
         let refused = declare("archiveOnly = \"false\"\nwhoCanPostMessage = \"NONE_CAN_POST\"");
-        assert!(refused.is_err_and(|error| error.contains("needs archiveOnly = \"true\"")));
+        assert!(refused.is_err_and(|error| error.contains("invalid `archiveOnly` `false`: must be `true`")));
     }
 
     // A 403 is a rate limit by its reason, and a 429 whatever its body says.
@@ -1974,15 +1973,15 @@ mod tests {
         let failure = client(&server).read(&[]).await.expect_err("a refusal");
         assert_eq!(
             failure.message(),
-            "a token acting as admin@012.dev: 401: unauthorized_client: Client is unauthorized \
-             to retrieve access tokens using this method.; in the admin console, Security > \
-             Access and data control > API controls > Manage domain-wide delegation, add client \
-             id 1234567890 with the scopes \
+            "failed to get a token for `admin@012.dev`: 401: unauthorized_client: Client is \
+             unauthorized to retrieve access tokens using this method.; add client id \
+             1234567890 with the scopes \
              https://www.googleapis.com/auth/admin.directory.user,\
              https://www.googleapis.com/auth/admin.directory.group,\
              https://www.googleapis.com/auth/apps.groups.settings,\
              https://www.googleapis.com/auth/gmail.settings.basic,\
-             https://www.googleapis.com/auth/gmail.settings.sharing"
+             https://www.googleapis.com/auth/gmail.settings.sharing to domain-wide delegation \
+             in the admin console"
         );
     }
 

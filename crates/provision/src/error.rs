@@ -6,7 +6,7 @@ use std::path::PathBuf;
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     /// A file of an account breaks TOML or its provider's grammar.
-    #[error("parsing {}", path.display())]
+    #[error("failed to parse `{}`", path.display())]
     Toml {
         /// The file, infrastructure-relative.
         path: PathBuf,
@@ -17,7 +17,7 @@ pub enum Error {
     #[error("{0}")]
     Declared(String),
     /// A provider's token fails to read as its credential.
-    #[error("reading the {provider} token")]
+    #[error("failed to read the {provider} token")]
     Token {
         /// The token's provider.
         provider: crate::Provider,
@@ -36,7 +36,7 @@ pub enum Error {
 pub type Result<T, E = Error> = std::result::Result<T, E>;
 
 impl Error {
-    /// Returns a refusal of the declaration, with `message` naming what was found and expected.
+    /// Returns a refusal of the declaration, with `message`.
     pub(crate) fn declared(message: impl Into<String>) -> Error {
         Error::Declared(message.into())
     }

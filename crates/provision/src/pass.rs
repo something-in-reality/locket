@@ -40,7 +40,7 @@ const LIMIT: Duration = Duration::from_secs(300);
 async fn bounded<T>(call: impl Future<Output = Call<T>>) -> Call<T> {
     tokio::time::timeout(LIMIT, call).await.unwrap_or_else(|_| {
         Err(Failure::Unknown(format!(
-            "did not finish within {}; plan again to read what the provider holds",
+            "timed out after {}; plan again to read what the provider holds",
             jiff::fmt::friendly::SpanPrinter::new().unsigned_duration_to_string(&LIMIT)
         )))
     })
@@ -180,7 +180,7 @@ impl Accounts {
         let mut stopped: Vec<String> = now
             .unread()
             .iter()
-            .map(|(subject, failure)| format!("{subject}, unread: {}", failure.message()))
+            .map(|(subject, failure)| format!("failed to read {subject}: {}", failure.message()))
             .collect();
         let vanished = plan.entries().iter().filter(|entry| {
             matches!(entry.change, Change::Undeclared(_))
@@ -205,7 +205,7 @@ impl Accounts {
                 .map(|entry| entry.resource.kind.step())
                 .collect();
             stopped.extend(blocked.iter().map(|step| {
-                format!("{provider}/{account} at {step}, as its plan holds a failure")
+                format!("{provider}/{account} at {step}: plan failed")
             }));
             'phases: for (phase, entries) in phases {
                 for entry in entries {
@@ -243,10 +243,10 @@ impl Accounts {
                         .map(|(phase, _)| phase.to_string())
                         .collect();
                     stopped.push(if rest.is_empty() {
-                        format!("{provider}/{account} at {phase}")
+                        format!("{provider}/{account} failed at {phase}")
                     } else {
                         format!(
-                            "{provider}/{account} at {phase}: {} did not run",
+                            "{provider}/{account} failed at {phase}; {} not run",
                             rest.join(", ")
                         )
                     });
@@ -351,12 +351,12 @@ impl Accounts {
         let clients = self
             .clients
             .get(&resource.kind.provider())
-            .ok_or_else(|| Failure::Refused(String::from("its provider is not declared")))?;
+            .ok_or_else(|| Failure::Refused(String::from("provider not declared")))?;
         let clients = clients.as_ref().map_err(Clone::clone)?;
         clients
             .get(&resource.account)
             .map(AsRef::as_ref)
-            .ok_or_else(|| Failure::Refused(String::from("its account is not declared")))
+            .ok_or_else(|| Failure::Refused(String::from("account not declared")))
     }
 }
 
@@ -381,8 +381,7 @@ fn applied(resource: &Resource, sent: &Fields<Json>, held: &Listed) -> Call<()> 
             kind: held.kind.clone(),
         };
         return Err(Failure::Kept(format!(
-            "{} holds it as {named}, which its declared name does not find; the next plan \
-             would create it again",
+            "{} holds it as {named}, not under its declared name",
             kind.provider()
         )));
     }
