@@ -14,8 +14,8 @@
 //! storage_class = "Standard"
 //! ```
 //!
-//! A bucket is identified by its name. Its jurisdiction and location are set when it is created:
-//! an update that sets either is refused, and the bucket stays as held. Its storage class is
+//! A bucket is identified by its name. Its jurisdiction and location are set when it is created,
+//! so a change of either replaces the bucket, once agreed to by name. Its storage class is
 //! patched. A held bucket the account does not declare is deleted only once agreed to by name;
 //! Cloudflare deletes an empty bucket alone, and its refusal of another fails the deletion.
 //! Objects are never listed, read or written. The account's buckets are listed in the `default`
@@ -49,9 +49,6 @@ const LOCATION: &str = "location";
 /// The field a bucket holds the storage class of newly uploaded objects in.
 const STORAGE_CLASS: &str = "storage_class";
 
-/// The fields a bucket takes only when it is created.
-const FIXED: [&str; 2] = [JURISDICTION, LOCATION];
-
 /// The header naming the jurisdiction a request reaches.
 const JURISDICTION_HEADER: &str = "cf-r2-jurisdiction";
 
@@ -77,12 +74,15 @@ pub enum Kind {
 
 impl kind::Kind for Kind {
     /// Returns what the plan and the pass know of a bucket: created and deleted on request, its
-    /// removal deleting every object in it.
+    /// jurisdiction and location taken only by a new bucket, its removal deleting every object
+    /// in it.
     fn info(&self) -> &'static Info {
         const BUCKET: Info = Info {
+            replaced_by: &[JURISDICTION, LOCATION],
             effects: Effects {
+                update: None,
+                replace: "deletes the bucket and every object in it, then creates it",
                 remove: "deletes the bucket and every object in it",
-                ..Effects::PLAIN
             },
             ..Info::new(Step::R2Bucket)
         };
@@ -490,14 +490,9 @@ impl Provider for Client {
     }
 
     /// Sets the storage class of the bucket `kind`, held as `held`, and returns it as Cloudflare
-    /// answers it. A jurisdiction or a location is refused: a bucket takes them when created.
+    /// answers it.
     async fn update(&self, kind: &Kind, held: &Listed, fields: &Fields<Json>) -> Call<Listed> {
         let Kind::Bucket { name } = kind;
-        if let Some(field) = FIXED.iter().find(|field| fields.contains_key(**field)) {
-            return Err(Failure::Refused(format!(
-                "cannot change `{field}` of existing bucket `{name}`"
-            )));
-        }
         let id: Id = held.id.parse()?;
         let class = fields
             .get(STORAGE_CLASS)

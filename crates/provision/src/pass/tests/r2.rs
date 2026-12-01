@@ -113,13 +113,14 @@ async fn a_bucket_held_as_declared_is_unchanged() {
     assert!(plan.notes().is_empty(), "{:?}", plan.notes());
 }
 
-// A declared jurisdiction or location other than the held one fails the bucket's change with
-// the field named, and no write is made: no deletion, no creation.
+// A declared jurisdiction or location other than the held one replaces the bucket, asked by
+// name: not agreed to, no write is made and the bucket stays as held; agreed to, it is deleted,
+// then created as declared.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_declared_field_fixed_at_creation_differing_is_refused() {
-    for (text, field) in [
-        ("jurisdiction = \"eu\"", "jurisdiction"),
-        ("location = \"enam\"", "location"),
+async fn a_declared_field_fixed_at_creation_differing_replaces_the_bucket() {
+    for (text, difference) in [
+        ("jurisdiction = \"eu\"", "jurisdiction: default -> eu"),
+        ("location = \"enam\"", "location: WEUR -> enam"),
     ] {
         let server = MockServer::start().await;
         listing(&server, "default", json!([held("backups", "WEUR")]), 2).await;
@@ -136,17 +137,53 @@ async fn a_declared_field_fixed_at_creation_differing_is_refused() {
         let accounts = accounts(&declaration, &server);
         let plan = accounts.plan().await;
         assert_eq!(words(&plan), [format!("{} changes", bucket("backups"))]);
-        assert_eq!(plan.questions().count(), 0);
-        let (passed, lines) = pass(&accounts, &plan, true).await;
-        assert!(passed.is_err());
+        let questions: Vec<String> = plan
+            .questions()
+            .map(|question| question.to_string())
+            .collect();
+        assert_eq!(questions, [format!("replace {}", bucket("backups"))]);
+        let (passed, lines) = pass(&accounts, &plan, false).await;
+        passed.expect("the pass");
         assert_eq!(
             lines,
-            [format!(
-                "{} failed refused: cannot change `{field}` of existing bucket `backups`",
-                bucket("backups")
-            )]
+            [format!("{} left as held: {difference}", bucket("backups"))]
         );
     }
+
+    let server = MockServer::start().await;
+    listing(&server, "default", json!([held("backups", "WEUR")]), 2).await;
+    Mock::given(method("DELETE"))
+        .and(path(format!("{BUCKETS}/backups")))
+        .and(header(JURISDICTION, "default"))
+        .respond_with(answer(json!({})))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path(BUCKETS))
+        .and(header(JURISDICTION, "default"))
+        .and(body_json(json!({
+            "name": "backups", "locationHint": "enam", "storageClass": "Standard",
+        })))
+        .respond_with(answer(held("backups", "ENAM")))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let declaration = backups("location = \"enam\"");
+    let accounts = accounts(&declaration, &server);
+    let plan = accounts.plan().await;
+    let (passed, lines) = pass(&accounts, &plan, true).await;
+    passed.expect("the pass");
+    assert_eq!(
+        lines,
+        [
+            format!("{} deleted default/backups", bucket("backups")),
+            format!(
+                "{} created jurisdiction: default, location: enam, storage_class: Standard",
+                bucket("backups")
+            ),
+        ]
+    );
 }
 
 // A held bucket the account does not declare is listed and asked by name, its question saying

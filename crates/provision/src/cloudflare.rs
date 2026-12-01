@@ -37,7 +37,7 @@
 //! and splitting into 255-byte strings, an AAAA up to address notation, a setting's value as
 //! JSON, and a bot management field the zone's plan does not hold as agreeing. A declared record
 //! is refused where Cloudflare's API refuses it whatever the zone's plan: `proxied = true` of a
-//! type it does not proxy, and a TTL or a priority outside its range. A record is changed by
+//! type it does not proxy or with a TTL other than 1, and a TTL or a priority outside its range. A record is changed by
 //! overwriting it whole, so its comment and tags are kept; a proxied record's TTL is 1. A
 //! setting is patched with its typed value and never deleted, and read by its id where the
 //! zone's list leaves it out. Bot management takes the fields Cloudflare's reference names
@@ -501,7 +501,8 @@ pub(crate) struct Record {
 impl Record {
     /// Returns why the record, declared in the zone `zone`, is invalid: its name is not lower
     /// case without a trailing dot and in the zone, `proxied = true` is not of a type Cloudflare
-    /// proxies, or a TTL or a priority is out of the range Cloudflare takes.
+    /// proxies or has a TTL other than 1, or a TTL or a priority is out of the range Cloudflare
+    /// takes.
     fn validate(&self, zone: &str) -> Result<(), String> {
         let Record {
             r#type,
@@ -525,6 +526,11 @@ impl Record {
             return Err(format!(
                 "invalid `proxied` of {} record `{name}`: only A, AAAA and CNAME records are proxied",
                 r#type
+            ));
+        }
+        if let (Some(true), Some(ttl)) = (proxied, ttl.filter(|ttl| *ttl != 1)) {
+            return Err(format!(
+                "invalid `ttl` `{ttl}` of proxied record `{name}`: must be 1, Cloudflare's automatic"
             ));
         }
         if let Some(ttl) = ttl.filter(|ttl| *ttl != 1 && !TTL.contains(ttl)) {
@@ -843,20 +849,10 @@ fn message(body: &[u8]) -> Option<String> {
     Some(errors.join("; "))
 }
 
-/// Sets a proxied record's TTL to automatic, and refuses a proxied record whose declared TTL is
-/// another: Cloudflare controls a proxied record's TTL.
-fn automatic_when_proxied(body: &mut Json, fields: &Fields<Json>) -> Call<()> {
-    if body["proxied"] != Json::Bool(true) {
-        return Ok(());
-    }
-    match fields.get("ttl") {
-        Some(ttl) if ttl.as_f64() != Some(1.0) => Err(Failure::Refused(format!(
-            "invalid `ttl` `{ttl}`: must be 1 on a proxied record"
-        ))),
-        _ => {
-            body["ttl"] = Json::from(1);
-            Ok(())
-        }
+/// Sets a proxied record's TTL to automatic: Cloudflare controls a proxied record's TTL.
+fn automatic_when_proxied(body: &mut Json) {
+    if body["proxied"] == Json::Bool(true) {
+        body["ttl"] = Json::from(1);
     }
 }
 
@@ -885,7 +881,7 @@ fn overwrite(current: Json, fields: &Fields<Json>) -> Call<Json> {
     held.retain(|field, value| !value.is_null() && !ASSIGNED.contains(&field.as_str()));
     held.extend(fields.clone());
     let mut body = Json::Object(held);
-    automatic_when_proxied(&mut body, fields)?;
+    automatic_when_proxied(&mut body);
     Ok(body)
 }
 
@@ -1209,7 +1205,7 @@ impl Provider for Client {
         for (field, value) in fields {
             body[field.as_str()] = value.clone();
         }
-        automatic_when_proxied(&mut body, fields)?;
+        automatic_when_proxied(&mut body);
         let path = format!("zones/{id}/dns_records");
         let (created, _) = self.call(Method::POST, &path, &[], Some(&body)).await?;
         Ok(self.record(created))
@@ -1767,7 +1763,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_proxied_record_takes_ttl_one_and_refuses_another() {
+    async fn a_proxied_record_takes_ttl_one() {
         let server = MockServer::start().await;
         zone(&server).await;
         Mock::given(method("POST"))
@@ -1788,18 +1784,6 @@ mod tests {
             .create(&record, &fields(json!({ "proxied": true })))
             .await
             .expect("created");
-        let refused = client
-            .create(&record, &fields(json!({ "proxied": true, "ttl": 300 })))
-            .await;
-        assert!(matches!(refused, Err(Failure::Refused(message)) if message.contains("ttl")));
-        let received = server.received_requests().await.expect("requests");
-        assert_eq!(
-            received
-                .iter()
-                .filter(|request| request.method.as_str() == "POST")
-                .count(),
-            1
-        );
     }
 
     #[tokio::test]
@@ -2553,6 +2537,10 @@ mod tests {
                 "invalid `proxied` of TXT record `mail.012.dev`",
             ),
             (
+                "type = \"A\"\nproxied = true\nttl = 300",
+                "invalid `ttl` `300` of proxied record `mail.012.dev`: must be 1",
+            ),
+            (
                 "type = \"A\"\nttl = 0",
                 "invalid `ttl` `0` of record `mail.012.dev`: must be 1 or 60 to 86400",
             ),
@@ -2572,6 +2560,7 @@ mod tests {
         }
         for fields in [
             "type = \"A\"\nproxied = true",
+            "type = \"A\"\nproxied = true\nttl = 1",
             "type = \"AAAA\"\nproxied = true",
             "type = \"CNAME\"\nproxied = true",
             "type = \"MX\"\nproxied = false",
