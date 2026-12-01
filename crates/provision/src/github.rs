@@ -27,7 +27,8 @@
 //! read_only = true
 //! ```
 //!
-//! A repository is archived, never deleted.
+//! A repository is archived, never deleted. An archived repository is frozen: GitHub holds it
+//! read-only, so the plan compares its `archived` alone.
 //!
 //! Every request is sent again as [`http::retry`] says: a rate limit, a 403 or 429 with
 //! `Retry-After` or with `X-RateLimit-Remaining` at zero until `X-RateLimit-Reset`, is waited out
@@ -50,7 +51,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value as Json, json};
 
 use crate::http::{self, AGENT, Attempt as _, CONNECT, Call, Failure, Pace, REQUEST, Unseen};
-use crate::kind::{self, Effects, Exists, Info, Removal, Step};
+use crate::kind::{self, Asked, Effects, Exists, Info, Removal, Step};
 use crate::plan::{Fields, Listed, Listing, fields};
 use crate::provider::Provider;
 use crate::resource::Kind as ResourceKind;
@@ -74,6 +75,9 @@ const INTERNAL: &str = "members_can_create_internal_repositories";
 
 /// A repository's visibility: `public`, `private` or `internal`.
 const VISIBILITY: &str = "visibility";
+
+/// Whether a repository is archived, which GitHub then holds read-only.
+const ARCHIVED: &str = "archived";
 
 /// A GitHub resource, with the names its owner tells it from its siblings by.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, strum::IntoStaticStr)]
@@ -122,8 +126,7 @@ impl kind::Kind for Kind {
     }
 
     /// Returns whether `held`, the value of `field` GitHub holds, agrees with `declared`: a
-    /// deploy key by its type and base64, an organization's internal-repositories flag that its
-    /// plan does not hold, and any other value by equality.
+    /// deploy key by its type and base64, and any other value by equality.
     fn agrees(&self, field: &str, held: Option<&Json>, declared: &Json) -> bool {
         match (self, held) {
             (Kind::DeployKey { .. }, Some(Json::String(held))) if field == "key" => {
@@ -132,23 +135,38 @@ impl kind::Kind for Kind {
                     None => declared.as_str() == Some(held.as_str()),
                 }
             }
-            (Kind::Organization, None) => field == INTERNAL,
             (_, held) => held == Some(declared),
         }
     }
 
+    /// Returns the fields of `declared` the plan compares with `held`: of a repository held
+    /// archived, which GitHub holds read-only, `archived` alone; otherwise each.
+    fn compared(&self, held: &Fields<Json>, declared: &Fields<Json>) -> Fields<Json> {
+        let frozen = matches!(self, Kind::Repository { .. })
+            && held.get(ARCHIVED) == Some(&Json::Bool(true));
+        declared
+            .iter()
+            .filter(|(field, _)| !frozen || *field == ARCHIVED)
+            .map(|(field, value)| (field.clone(), value.clone()))
+            .collect()
+    }
+
     /// Returns what the plan and the pass know of the kind. An organization exists with its
-    /// owner; a repository is archived, never deleted, and a change of its visibility, which
-    /// detaches its forks or discloses it, is asked; GitHub changes none of a deploy key's fields.
+    /// owner; a membership that rises to `admin`, an owner of the organization, is asked; a
+    /// repository is archived, never deleted, and a change of its visibility, which detaches its
+    /// forks or discloses it, is asked; GitHub changes none of a deploy key's fields.
     fn info(&self) -> &'static Info {
         const ORGANIZATION: Info = Info {
             exists: Exists::WithParent,
             ..Info::new(Step::Organization)
         };
-        const MEMBERSHIP: Info = Info::new(Step::Membership);
+        const MEMBERSHIP: Info = Info {
+            asked: &[Asked::Rise("role", &["member", "admin"])],
+            ..Info::new(Step::Membership)
+        };
         const REPOSITORY: Info = Info {
             exists: Exists::OnRequest(Removal::ARCHIVE),
-            asked: &[VISIBILITY],
+            asked: &[Asked::Any(VISIBILITY)],
             effects: Effects {
                 remove: "archives the repository; GitHub keeps it",
                 ..Effects::PLAIN
@@ -559,7 +577,7 @@ impl RepositoryAnswer {
             ("has_issues", self.has_issues.map(Json::from)),
             ("has_projects", self.has_projects.map(Json::from)),
             ("has_wiki", self.has_wiki.map(Json::from)),
-            ("archived", self.archived.map(Json::from)),
+            (ARCHIVED, self.archived.map(Json::from)),
         ];
         Listed {
             kind: ResourceKind::Github(Kind::Repository { name: self.name }),
@@ -664,8 +682,6 @@ fn membership_listed(login: &str, user: &str, role: &str) -> Listed {
 /// nowhere else.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Refusal {
-    /// 403: the repository is archived, and GitHub holds it read-only.
-    Archived,
     /// 422: the visibility asked is the one the repository holds.
     Unchanged,
     /// 422: another operation on the repository is still running.
@@ -718,7 +734,6 @@ impl Rejected {
             None => Failure::answered(status, message),
         };
         let refusal = match (&failure, status) {
-            (Failure::Refused(_), 403) if lower.contains("archived") => Some(Refusal::Archived),
             (Failure::Refused(_), 422) if lower.contains("visibility is already") => {
                 Some(Refusal::Unchanged)
             }
@@ -737,14 +752,6 @@ impl Rejected {
     /// Returns whether GitHub said `refusal`.
     fn is(&self, refusal: Refusal) -> bool {
         self.refusal == Some(refusal)
-    }
-
-    /// Returns the rejection with its failure's message replaced by `message`'s.
-    fn map(self, message: impl FnOnce(String) -> String) -> Rejected {
-        Rejected {
-            failure: self.failure.map(message),
-            ..self
-        }
     }
 }
 
@@ -1069,7 +1076,7 @@ impl Client {
 
     /// Archives the repository at `route`, or unarchives it.
     async fn archive(&self, route: &str, archived: bool) -> Reply<()> {
-        self.patch(route, &json!({ "archived": archived }))
+        self.patch(route, &json!({ ARCHIVED: archived }))
             .await
             .map(drop)
     }
@@ -1095,9 +1102,7 @@ impl Client {
     async fn edit(&self, name: &str, fields: &Fields<Json>) -> Reply<()> {
         let route = format!("repos/{}/{name}", self.login);
         let mut settings: Map<String, Json> = fields.clone().into_iter().collect();
-        let archived = settings
-            .remove("archived")
-            .and_then(|value| value.as_bool());
+        let archived = settings.remove(ARCHIVED).and_then(|value| value.as_bool());
         let visibility = settings.remove(VISIBILITY);
         if archived == Some(false) {
             self.archive(&route, false).await?;
@@ -1112,41 +1117,6 @@ impl Client {
             self.archive(&route, true).await?;
         }
         Ok(())
-    }
-
-    /// Runs `call`, a change of the owner's repository `name` or of its keys. When GitHub refuses
-    /// it because the repository is archived, unarchives the repository, runs `call` again, and
-    /// archives the repository again whatever the call's outcome. A repository that cannot be
-    /// unarchived stays archived and the change fails; one that cannot be archived again fails
-    /// the change with a message that says it was left unarchived, whether `call` succeeded or
-    /// not.
-    async fn writable<T>(&self, name: &str, call: impl AsyncFn() -> Reply<T>) -> Reply<T> {
-        match call().await {
-            Err(rejected) if rejected.is(Refusal::Archived) => {
-                let route = format!("repos/{}/{name}", self.login);
-                self.archive(&route, false).await.map_err(|rejected| {
-                    rejected.map(|message| format!("failed to unarchive the repository: {message}"))
-                })?;
-                let done = call().await;
-                match (done, self.archive(&route, true).await) {
-                    (done, Ok(())) => done,
-                    (Ok(_), Err(left)) => Err(left.map(|message| {
-                        format!(
-                            "change made; failed to archive the repository again, leaving it \
-                             unarchived: {message}"
-                        )
-                    })),
-                    (Err(done), Err(left)) => Err(done.map(|message| {
-                        format!(
-                            "{message}; failed to archive the repository again, leaving it \
-                             unarchived: {}",
-                            left.failure.message()
-                        )
-                    })),
-                }
-            }
-            done => done,
-        }
     }
 
     /// Returns the owner's repository `name` as GitHub holds it, read again.
@@ -1188,11 +1158,8 @@ impl Client {
             .unwrap_or_default();
         let route = format!("repos/{}/{repository}/keys", self.login);
         let body = json!({ "title": title, "key": key, "read_only": read_only });
-        let (created, _): (KeyAnswer, Unseen) = self
-            .writable(repository, async || -> Reply<_> {
-                KeyAnswer::read(self.request(&Method::POST, &route, Some(&body)).await?)
-            })
-            .await?;
+        let (created, _): (KeyAnswer, Unseen) =
+            KeyAnswer::read(self.request(&Method::POST, &route, Some(&body)).await?)?;
         Ok(created.listed(repository))
     }
 
@@ -1204,23 +1171,9 @@ impl Client {
         match kind {
             Kind::Organization => {
                 let route = format!("orgs/{login}");
-                let mut settings: Map<String, Json> = fields.clone().into_iter().collect();
-                let mut held = None;
-                if settings.contains_key(INTERNAL) {
-                    let (organization, _): (OrganizationAnswer, _) = self.fetch(&route).await?;
-                    if !organization.is_enterprise() {
-                        settings.remove(INTERNAL);
-                    }
-                    held = Some(organization);
-                }
-                let organization = match held {
-                    Some(organization) if settings.is_empty() => organization,
-                    _ => {
-                        let answer = self.patch(&route, &Json::Object(settings)).await?;
-                        OrganizationAnswer::read(answer)?.0
-                    }
-                };
-                Ok(organization.listed(id.to_owned()))
+                let settings = Json::Object(fields.clone().into_iter().collect());
+                let answer = self.patch(&route, &settings).await?;
+                Ok(OrganizationAnswer::read(answer)?.0.listed(id.to_owned()))
             }
             Kind::Membership { user } => {
                 let body = Json::Object(fields.clone().into_iter().collect());
@@ -1230,8 +1183,7 @@ impl Client {
                 Ok(membership_listed(login, user, &membership.role))
             }
             Kind::Repository { name } => {
-                self.writable(name, async || self.edit(name, fields).await)
-                    .await?;
+                self.edit(name, fields).await?;
                 self.repository(name).await
             }
             Kind::DeployKey { .. } => Err(Rejected::refused("cannot update a deploy key")),
@@ -1255,10 +1207,7 @@ impl Client {
                     .parse()
                     .map_err(|_| Rejected::refused(format!("invalid deploy key id `{id}`")))?;
                 let route = format!("repos/{login}/{repository}/keys/{key}");
-                self.writable(repository, async || -> Reply<_> {
-                    self.request(&Method::DELETE, &route, None).await.map(drop)
-                })
-                .await
+                self.request(&Method::DELETE, &route, None).await.map(drop)
             }
         }
     }
@@ -1305,16 +1254,13 @@ impl Provider for Client {
         })
     }
 
-    /// Sets `fields` of `kind`, held as `held`, and returns it as GitHub holds it. A change
-    /// GitHub refuses because the repository is archived is made by unarchiving the repository
-    /// around it.
+    /// Sets `fields` of `kind`, held as `held`, and returns it as GitHub holds it.
     async fn update(&self, kind: &Kind, held: &Listed, fields: &Fields<Json>) -> Call<Listed> {
         Ok(self.change(kind, &held.id, fields).await?)
     }
 
     /// Deletes `kind`, held as `id`: a membership, which cancels an invitation not yet accepted,
-    /// or a deploy key, unarchiving its repository around the delete when GitHub refuses it as
-    /// archived. GitHub holding none is [`Failure::Absent`]. belmont deletes no organization,
+    /// or a deploy key. GitHub holding none is [`Failure::Absent`]. belmont deletes no organization,
     /// and archives a repository where it would delete one.
     async fn delete(&self, kind: &Kind, id: &str) -> Call<()> {
         self.remove(kind, id).await?;
@@ -1334,7 +1280,7 @@ mod tests {
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
     use super::{
-        Answer, Client, INTERNAL, Kind, Owner, RepositoryAnswer, RepositoryTable, UserAnswer,
+        Answer, Client, Kind, Owner, RepositoryAnswer, RepositoryTable, UserAnswer,
         key_tokens, limit,
     };
     use crate::http::{Call, Failure, Pace};
@@ -1727,43 +1673,25 @@ mod tests {
         );
     }
 
-    // A change GitHub refuses because the repository is archived is made between an unarchive
-    // and an archive; one archived or unarchived by the fields is edited around the change: an
-    // unarchive first, an archive last.
+    // A repository's fields are edited in the order GitHub takes them: an unarchive first, an
+    // archive last. A change GitHub refuses because the repository is archived fails.
     #[tokio::test(flavor = "multi_thread")]
-    async fn an_archived_repository_is_unarchived_around_a_change() {
+    async fn a_repository_is_unarchived_first_and_archived_last() {
         let archived = MockServer::start().await;
         Mock::given(method("PATCH"))
             .and(path("/github/repos/o/r"))
-            .and(body_json(json!({ "description": "d" })))
             .respond_with(refused(403, "Repository was archived so is read-only."))
-            .up_to_n_times(1)
             .mount(&archived)
             .await;
-        serve_rest(&archived, ok(json!({ "id": 1, "name": "r" }))).await;
         let github = client(&account("o", "", &[]), &archived);
         let fields = given(json!({ "description": "d" }));
-        let updated = github.update(&repository("r"), &at("1"), &fields).await;
-        assert!(updated.is_ok(), "{updated:?}");
         assert_eq!(
-            calls(&archived).await,
-            [
-                (
-                    String::from("PATCH repos/o/r"),
-                    json!({ "description": "d" })
-                ),
-                (
-                    String::from("PATCH repos/o/r"),
-                    json!({ "archived": false })
-                ),
-                (
-                    String::from("PATCH repos/o/r"),
-                    json!({ "description": "d" })
-                ),
-                (String::from("PATCH repos/o/r"), json!({ "archived": true })),
-                (String::from("GET repos/o/r"), Json::Null),
-            ]
+            github.update(&repository("r"), &at("1"), &fields).await,
+            Err(Failure::Refused(String::from(
+                "403: Repository was archived so is read-only."
+            )))
         );
+        assert_eq!(calls(&archived).await.len(), 1);
 
         let archiving = MockServer::start().await;
         serve_rest(&archiving, ok(json!({ "id": 1, "name": "r" }))).await;
@@ -1821,26 +1749,25 @@ mod tests {
         assert!(calls(&server).await.is_empty());
     }
 
-    // A deploy key is created with its title; a field of it is never updated; a delete GitHub
-    // refuses because the repository is archived is made between an unarchive and an archive,
-    // and any other refusal fails it.
+    // A deploy key is created with its title and deleted by its id; a field of it is never
+    // updated; a delete GitHub refuses, as of an archived repository, fails.
     #[tokio::test(flavor = "multi_thread")]
-    async fn a_deploy_key_is_created_and_deleted_from_an_archived_repository() {
+    async fn a_deploy_key_is_created_deleted_and_never_updated() {
         let server = MockServer::start().await;
-        Mock::given(method("DELETE"))
-            .and(path("/github/repos/o/archived/keys/41"))
-            .respond_with(refused(403, "Repository was archived so is read-only."))
-            .up_to_n_times(1)
-            .mount(&server)
-            .await;
         serve(
             &server,
             "DELETE",
             "repos/o/archived/keys/41",
+            refused(403, "Repository was archived so is read-only."),
+        )
+        .await;
+        serve(
+            &server,
+            "DELETE",
+            "repos/o/r/keys/41",
             ResponseTemplate::new(204),
         )
         .await;
-        serve(&server, "PATCH", "repos/o/archived", ok(json!({ "id": 2 }))).await;
         serve(
             &server,
             "DELETE",
@@ -1883,20 +1810,16 @@ mod tests {
             github.update(&key("open"), &at("42"), &fields).await,
             Err(Failure::Refused(_))
         ));
-        assert_eq!(github.delete(&key("archived"), "41").await, Ok(()));
+        assert_eq!(github.delete(&key("r"), "41").await, Ok(()));
+        assert!(matches!(
+            github.delete(&key("archived"), "41").await,
+            Err(Failure::Refused(message)) if message.starts_with("403")
+        ));
         assert_eq!(
             calls(&server).await[1..],
             [
+                (String::from("DELETE repos/o/r/keys/41"), Json::Null),
                 (String::from("DELETE repos/o/archived/keys/41"), Json::Null),
-                (
-                    String::from("PATCH repos/o/archived"),
-                    json!({ "archived": false })
-                ),
-                (String::from("DELETE repos/o/archived/keys/41"), Json::Null),
-                (
-                    String::from("PATCH repos/o/archived"),
-                    json!({ "archived": true })
-                ),
             ]
         );
         assert!(matches!(
@@ -1982,10 +1905,9 @@ mod tests {
         assert!(!key.agrees("key", Some(&held), &json!("ssh-ed25519 BBBB")));
     }
 
-    // Zero values and cleared strings are sent; the enterprise-only flag is sent on an
-    // enterprise plan and dropped off it; an organization is never created or deleted.
+    // Zero values and cleared strings are sent; an organization is never created or deleted.
     #[tokio::test(flavor = "multi_thread")]
-    async fn an_organizations_zero_values_are_sent_and_its_enterprise_flag_follows_the_plan() {
+    async fn an_organizations_zero_values_are_sent() {
         let server = MockServer::start().await;
         serve_rest(&server, ok(json!({ "id": 7, "plan": { "name": "free" } }))).await;
         let github = client(&account("012-dev", "", &[]), &server);
@@ -1994,51 +1916,15 @@ mod tests {
             "description": "",
             "blog": "",
             "has_repository_projects": false,
-            "members_can_create_internal_repositories": true,
         }));
         let updated = github.update(&organization, &at("7"), &fields).await;
         assert!(updated.is_ok(), "{updated:?}");
         assert_eq!(
             calls(&server).await,
-            [
-                (String::from("GET orgs/012-dev"), Json::Null),
-                (
-                    String::from("PATCH orgs/012-dev"),
-                    json!({ "description": "", "blog": "", "has_repository_projects": false })
-                ),
-            ]
-        );
-
-        let off = MockServer::start().await;
-        serve_rest(&off, ok(json!({ "id": 7, "plan": { "name": "free" } }))).await;
-        let github = client(&account("012-dev", "", &[]), &off);
-        let only = given(json!({ "members_can_create_internal_repositories": true }));
-        github
-            .update(&organization, &at("7"), &only)
-            .await
-            .expect("updated");
-        assert_eq!(
-            calls(&off).await,
-            [(String::from("GET orgs/012-dev"), Json::Null)]
-        );
-
-        let enterprise = MockServer::start().await;
-        serve_rest(
-            &enterprise,
-            ok(json!({ "id": 7, "plan": { "name": "enterprise" } })),
-        )
-        .await;
-        let github = client(&account("012-dev", "", &[]), &enterprise);
-        github
-            .update(&organization, &at("7"), &only)
-            .await
-            .expect("updated");
-        assert_eq!(
-            calls(&enterprise).await[1],
-            (
+            [(
                 String::from("PATCH orgs/012-dev"),
-                json!({ "members_can_create_internal_repositories": true })
-            )
+                json!({ "description": "", "blog": "", "has_repository_projects": false })
+            )]
         );
 
         assert!(matches!(
@@ -2052,7 +1938,7 @@ mod tests {
     }
 
     // GitHub's `null` is `""` and `false`; the enterprise-only flag is not held off an
-    // enterprise plan, and agrees with what is declared.
+    // enterprise plan.
     #[tokio::test(flavor = "multi_thread")]
     async fn an_organizations_null_fields_are_held_as_empty() {
         let server = MockServer::start().await;
@@ -2090,7 +1976,6 @@ mod tests {
             )]
         );
         let organization = Kind::Organization;
-        assert!(organization.agrees(INTERNAL, None, &json!(true)));
         assert!(!organization.agrees("blog", None, &json!("")));
     }
 
@@ -2495,81 +2380,6 @@ mod tests {
             Err(Failure::Refused(String::from(
                 "422: Validation Failed: name already exists on this account; plain; \
                  homepage invalid"
-            )))
-        );
-    }
-
-    // A repository that cannot be archived again is a failure of the change that says it was left
-    // unarchived, whether the change was made or not; one that cannot be unarchived stays archived
-    // and the change fails with that said.
-    #[tokio::test(flavor = "multi_thread")]
-    async fn a_repository_left_unarchived_is_a_failure_that_says_so() {
-        let read_only = || refused(403, "Repository was archived so is read-only.");
-        let described = || {
-            Mock::given(method("PATCH"))
-                .and(path("/github/repos/o/r"))
-                .and(body_json(json!({ "description": "d" })))
-        };
-        let archives = |archived: bool, response: ResponseTemplate| {
-            Mock::given(method("PATCH"))
-                .and(path("/github/repos/o/r"))
-                .and(body_json(json!({ "archived": archived })))
-                .respond_with(response)
-        };
-        let fields = given(json!({ "description": "d" }));
-
-        let made = MockServer::start().await;
-        archives(true, refused(403, "Must have admin rights"))
-            .mount(&made)
-            .await;
-        described()
-            .respond_with(read_only())
-            .up_to_n_times(1)
-            .mount(&made)
-            .await;
-        serve_rest(&made, ok(json!({ "id": 1, "name": "r" }))).await;
-        let github = client(&account("o", "", &[]), &made);
-        assert_eq!(
-            github.update(&repository("r"), &at("1"), &fields).await,
-            Err(Failure::Refused(String::from(
-                "change made; failed to archive the repository again, leaving it unarchived: \
-                 403: Must have admin rights"
-            )))
-        );
-
-        let both = MockServer::start().await;
-        archives(true, refused(403, "Must have admin rights"))
-            .mount(&both)
-            .await;
-        described()
-            .respond_with(read_only())
-            .up_to_n_times(1)
-            .mount(&both)
-            .await;
-        described()
-            .respond_with(refused(422, "Validation Failed"))
-            .mount(&both)
-            .await;
-        serve_rest(&both, ok(json!({ "id": 1, "name": "r" }))).await;
-        let github = client(&account("o", "", &[]), &both);
-        assert_eq!(
-            github.update(&repository("r"), &at("1"), &fields).await,
-            Err(Failure::Refused(String::from(
-                "422: Validation Failed; failed to archive the repository again, leaving it \
-                 unarchived: 403: Must have admin rights"
-            )))
-        );
-
-        let stays = MockServer::start().await;
-        archives(false, refused(403, "Must have admin rights"))
-            .mount(&stays)
-            .await;
-        described().respond_with(read_only()).mount(&stays).await;
-        let github = client(&account("o", "", &[]), &stays);
-        assert_eq!(
-            github.update(&repository("r"), &at("1"), &fields).await,
-            Err(Failure::Refused(String::from(
-                "failed to unarchive the repository: 403: Must have admin rights"
             )))
         );
     }

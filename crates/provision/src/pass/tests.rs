@@ -235,7 +235,7 @@ async fn a_zone_is_brought_to_its_declaration() {
         Mock::given(method("PUT"))
             .and(path("/cloudflare/zones/zone-1/bot_management"))
             .and(body_json(json!({ "fight_mode": false })))
-            .respond_with(answer(json!({ "fight_mode": false })))
+            .respond_with(answer(json!({ "fight_mode": false, "enable_js": false })))
             .expect(1)
             .mount(&server)
             .await;
@@ -326,9 +326,10 @@ const OWNERS: [Files; 2] = [
     ("github", "someone", "", &[("notes", NOTES)]),
 ];
 
-// An organization and a user: the organization's settings and a membership are set where they
-// differ; a missing repository is created private, then given its fields; a deploy key whose key
-// differs is replaced once agreed to; the user's undeclared repository is listed and left alone.
+// An organization and a user: the organization's settings are set where they differ; a
+// membership raised to admin and a deploy key whose key differs are changed once agreed to; a
+// missing repository is created private, then given its fields; the user's undeclared
+// repository is listed and left alone.
 #[tokio::test(flavor = "multi_thread")]
 async fn owners_are_brought_to_their_declaration() {
     let server = MockServer::start().await;
@@ -412,9 +413,10 @@ async fn owners_are_brought_to_their_declaration() {
     Mock::given(method("PATCH"))
         .and(path("/github/orgs/012-dev"))
         .and(body_json(json!({ "blog": "012.dev" })))
-        .respond_with(ok(
-            json!({ "login": "012-dev", "id": 7, "blog": "012.dev" }),
-        ))
+        .respond_with(ok(json!({
+            "login": "012-dev", "id": 7, "name": "012", "blog": "012.dev",
+            "billing_email": "billing@example.org",
+        })))
         .expect(1)
         .mount(&server)
         .await;
@@ -488,16 +490,16 @@ async fn owners_are_brought_to_their_declaration() {
     assert_eq!(
         questions,
         [
+            "change github/012-dev/membership/someone",
             "replace github/someone/deploy_key/notes/read",
             "archive github/someone/repository/other",
         ]
     );
-    let agreed = BTreeSet::from([plan
+    let agreed: BTreeSet<Resource> = plan
         .questions()
-        .next()
-        .expect("a question")
-        .resource()
-        .clone()]);
+        .take(2)
+        .map(|question| question.resource().clone())
+        .collect();
     let mut lines = Vec::new();
     accounts
         .pass(&plan, &agreed, |resource, word, _| {
@@ -773,9 +775,9 @@ async fn created(server: &MockServer, domain: &str, region: &str, id: &str) {
         .await;
 }
 
-// A domain held in another region is replaced once agreed to: deleted, then created in its own;
-// a missing domain is created. Not agreed to, the replacement fails its step and the pass stops
-// there, before the missing domain's creation in the same step.
+// A domain held in another region is replaced once agreed to: deleted, then created in its own
+// with a new DKIM key; a missing domain is created. Not agreed to, the domain is left as held
+// and the missing domain is still created.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_domain_in_another_region_is_replaced_only_when_agreed() {
     let declaration = declaration(&DOMAINS);
@@ -798,7 +800,7 @@ async fn a_domain_in_another_region_is_replaced_only_when_agreed() {
     assert_eq!(
         entries[0].detail(),
         "region: us-east-1 -> ap-northeast-1, status: pending -> verified; deletes it, then \
-         creates it"
+         creates it with a new DKIM key; declare its DNS records again"
     );
     let (passed, lines) = pass(&accounts, &plan, true).await;
     passed.expect("the pass");
@@ -1293,34 +1295,68 @@ async fn a_resource_changed_since_the_plan_is_left_alone() {
     );
 }
 
-// A removal the provider answers absent is done, and said to be absent already.
+/// The zone's list of records as Cloudflare answers it: `result` on one page.
+fn records(result: serde_json::Value) -> ResponseTemplate {
+    ResponseTemplate::new(200).set_body_json(json!({
+        "success": true, "errors": [], "messages": [], "result": result,
+        "result_info": { "page": 1, "total_pages": 1 },
+    }))
+}
+
+// A removal the provider answers absent is confirmed by a read of its account: gone, it is done
+// and said to be absent already; still held, the removal fails with the provider's answer, as a
+// token without permission is answered not found, and stops its account.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_removal_of_an_absent_object_is_done() {
+async fn a_removal_answered_absent_is_done_only_once_a_read_confirms_it() {
     let declaration = declaration(&[("cloudflare", "012.dev", "", &[])]);
-    let server = MockServer::start().await;
-    zone_holding(
-        &server,
-        json!([{ "id": "old-1", "type": "TXT", "name": "old.012.dev", "content": "\"stale\"",
-                 "ttl": 1, "proxied": false }]),
-    )
-    .await;
-    Mock::given(method("DELETE"))
-        .and(path("/cloudflare/zones/zone-1/dns_records/old-1"))
-        .respond_with(refusal(404, 81044, "Record does not exist."))
-        .expect(1)
-        .mount(&server)
-        .await;
-    let accounts = accounts(&declaration, &server);
-    let plan = accounts.plan().await;
-    let (passed, lines) = pass(&accounts, &plan, true).await;
-    passed.expect("the pass");
-    assert_eq!(
-        lines,
-        [
-            "cloudflare/012.dev/dns_record/TXT/old.012.dev \"stale\" absent already; 404: 81044: \
-          Record does not exist."
-        ]
-    );
+    let stale = json!([{ "id": "old-1", "type": "TXT", "name": "old.012.dev",
+                         "content": "\"stale\"", "ttl": 1, "proxied": false }]);
+    for gone in [true, false] {
+        let server = MockServer::start().await;
+        if gone {
+            Mock::given(method("GET"))
+                .and(path("/cloudflare/zones/zone-1/dns_records"))
+                .respond_with(records(stale.clone()))
+                .up_to_n_times(2)
+                .expect(2)
+                .mount(&server)
+                .await;
+            zone_holding(&server, json!([])).await;
+        } else {
+            zone_holding(&server, stale.clone()).await;
+        }
+        Mock::given(method("DELETE"))
+            .and(path("/cloudflare/zones/zone-1/dns_records/old-1"))
+            .respond_with(refusal(404, 81044, "Record does not exist."))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let accounts = accounts(&declaration, &server);
+        let plan = accounts.plan().await;
+        let (passed, lines) = pass(&accounts, &plan, true).await;
+        let record = "cloudflare/012.dev/dns_record/TXT/old.012.dev \"stale\"";
+        if gone {
+            passed.expect("the pass");
+            assert_eq!(
+                lines,
+                [format!(
+                    "{record} absent already; 404: 81044: Record does not exist."
+                )]
+            );
+        } else {
+            assert_eq!(
+                passed.expect_err("stopped").to_string(),
+                "stopped: cloudflare/012.dev failed at cloudflare dns_record deletion"
+            );
+            assert_eq!(
+                lines,
+                [format!(
+                    "{record} failed refused: still held after a not-found answer: 404: 81044: \
+                     Record does not exist."
+                )]
+            );
+        }
+    }
 }
 
 // An agreed removal whose object is gone when the pass reads the zone again is absent already,
@@ -1329,12 +1365,6 @@ async fn a_removal_of_an_absent_object_is_done() {
 async fn an_agreed_removal_gone_since_the_plan_is_absent_already() {
     let declaration = declaration(&[("cloudflare", "012.dev", "", &[])]);
     let server = MockServer::start().await;
-    let records = |result: serde_json::Value| {
-        ResponseTemplate::new(200).set_body_json(json!({
-            "success": true, "errors": [], "messages": [], "result": result,
-            "result_info": { "page": 1, "total_pages": 1 },
-        }))
-    };
     Mock::given(method("GET"))
         .and(path("/cloudflare/zones/zone-1/dns_records"))
         .respond_with(records(json!([{

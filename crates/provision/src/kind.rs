@@ -7,7 +7,7 @@ use std::fmt;
 
 use serde_json::Value as Json;
 
-use crate::plan::Fields;
+use crate::plan::{Difference, Fields};
 
 /// A kind of each provider, in the order the pass creates them; it deletes them in the reverse
 /// order.
@@ -88,9 +88,11 @@ pub(crate) enum Exists {
 pub(crate) enum Removal {
     /// Deleted.
     Delete,
-    /// Archived: its field [`ARCHIVED`] set to true, which the provider names `verb`, done
-    /// `past`: a repository is archived, a Workspace user suspended.
+    /// Archived: its boolean `field` set to true, which the provider names `verb`, done `past`: a
+    /// repository is archived, a Workspace user suspended.
     Archive {
+        /// The field an archived object holds true.
+        field: &'static str,
         /// The provider's verb of it, as a question asks it.
         verb: &'static str,
         /// Its past participle, as the pass reports it.
@@ -101,6 +103,7 @@ pub(crate) enum Removal {
 impl Removal {
     /// A repository's archiving.
     pub(crate) const ARCHIVE: Removal = Removal::Archive {
+        field: "archived",
         verb: "archive",
         past: "archived",
     };
@@ -122,9 +125,6 @@ impl Removal {
     }
 }
 
-/// The field an archived object holds true.
-pub(crate) const ARCHIVED: &str = "archived";
-
 /// What a change of a resource of a kind does beside setting its fields, as the plan prints it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Effects {
@@ -145,6 +145,32 @@ impl Effects {
     };
 }
 
+/// A field whose change is asked before it is made.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Asked {
+    /// The field, any change of which destroys or discloses something.
+    Any(&'static str),
+    /// The field and its values, lowest first: a change to a value ranked above the held one
+    /// grants more. A value it does not list, or none, ranks lowest.
+    Rise(&'static str, &'static [&'static str]),
+}
+
+impl Asked {
+    /// Returns whether `difference` sets this ranked field to a value ranked above the held one.
+    fn rises(&self, difference: &Difference) -> bool {
+        let Asked::Rise(field, values) = *self else {
+            return false;
+        };
+        let rank = |value: &Json| {
+            values
+                .iter()
+                .position(|ranked| value.as_str() == Some(*ranked))
+                .unwrap_or_default()
+        };
+        difference.field == field && rank(&difference.declared) > rank(&difference.held)
+    }
+}
+
 /// What the plan and the pass know of a kind.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Info {
@@ -154,8 +180,9 @@ pub(crate) struct Info {
     pub(crate) exists: Exists,
     /// The fields only a new object takes.
     pub(crate) replaced_by: &'static [&'static str],
-    /// The fields whose change destroys or discloses something, set only once agreed to by name.
-    pub(crate) asked: &'static [&'static str],
+    /// The fields whose change destroys, discloses or grants something, set only once agreed to
+    /// by name.
+    pub(crate) asked: &'static [Asked],
     /// The fields the provider sets after its call returns: a change requests them, and the next
     /// plan reads them.
     pub(crate) asynchronous: &'static [&'static str],
@@ -182,9 +209,20 @@ impl Info {
         self.replaced_by.contains(&field)
     }
 
-    /// Returns whether a change of `field` destroys or discloses something.
-    pub(crate) fn asks(&self, field: &str) -> bool {
-        self.asked.contains(&field)
+    /// Returns whether setting `difference` of a held object is asked: a change of a field asked
+    /// whatever its values, or a rise of a ranked field.
+    pub(crate) fn asks(&self, difference: &Difference) -> bool {
+        self.rises(difference)
+            || self
+                .asked
+                .iter()
+                .any(|asked| matches!(asked, Asked::Any(field) if *field == difference.field))
+    }
+
+    /// Returns whether `difference` sets a ranked field to a value ranked above the held one; a
+    /// create's held value is none.
+    pub(crate) fn rises(&self, difference: &Difference) -> bool {
+        self.asked.iter().any(|asked| asked.rises(difference))
     }
 
     /// Returns whether the provider sets `field` after its call returns.
@@ -203,6 +241,12 @@ pub(crate) trait Kind: PartialEq {
     /// a create sends them. None.
     fn defaults(&self) -> Fields<Json> {
         Fields::new()
+    }
+
+    /// Returns the fields of `declared` the plan compares with `held`, what the provider holds:
+    /// each of them.
+    fn compared(&self, _held: &Fields<Json>, declared: &Fields<Json>) -> Fields<Json> {
+        declared.clone()
     }
 
     /// Returns whether `self`, a declared kind, names `listed`, a kind the provider lists: they

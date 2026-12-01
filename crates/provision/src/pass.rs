@@ -5,12 +5,14 @@
 //! resource whose entry differs is left alone and said to have changed since the plan. It makes
 //! each account's changes on their own: one step for each kind in the order of
 //! [`Step`](crate::kind::Step), creating, updating and replacing, then one for each kind in
-//! reverse, deleting and archiving, each replacement, asked update and removal only once agreed
-//! to; a resource whose question is not agreed to is left as held. Each change is one or two calls
-//! through the account's [`DynProvider`] within [`LIMIT`], whose answer is compared with what was
-//! sent: a field the provider accepted and did not set, or an object created under a name its
-//! declaration does not find, fails the change. A removal the provider answers absent, or whose
-//! object the new plan no longer finds, is done. A change that fails stops its account, and a
+//! reverse, deleting and archiving, each replacement, asked create, asked update and removal only
+//! once agreed to; a resource whose question is not agreed to is left as held. Each change is one
+//! or two calls through the account's [`DynProvider`] within [`LIMIT`], whose answer is compared
+//! with what was held and sent: a field the provider accepted and did not set, a field not sent
+//! that no longer holds its value, or an object created under a name its declaration does not
+//! find, fails the change. A removal the provider answers absent is done once a read of its
+//! account no longer finds it, and one whose object the new plan no longer finds is done. A
+//! change that fails stops its account, and a
 //! kind whose plan holds a failure makes no change in its account; the other accounts and kinds
 //! go on, and the next plan reads what the accounts then hold.
 
@@ -25,8 +27,8 @@ use serde_json::Value as Json;
 use crate::declaration::{Declaration, File};
 use crate::error::{Error, Result};
 use crate::http::{Call, Failure, Pace};
-use crate::kind::{ARCHIVED, Phase, Removal, Step};
-use crate::plan::{Change, Entry, Fields, Held, Listed, Plan, differences, joined, shown};
+use crate::kind::{Phase, Removal, Step};
+use crate::plan::{Change, Entry, Fields, Held, Listed, Plan, differences, joined, shown, text};
 use crate::provider::DynProvider;
 use crate::resource::{Provider, Resource};
 use crate::{cloudflare, github, google_workspace, resend};
@@ -263,10 +265,11 @@ impl Accounts {
         }
     }
 
-    /// Makes `entry`'s change through its account's client, a replacement, an update that asks
-    /// or a removal only when `agreed`, and reports it. An update or a replacement not agreed to
-    /// leaves the resource as held, every field of it, and says so. A removal, or a
-    /// replacement's deletion, that the provider answers absent is done, and says so.
+    /// Makes `entry`'s change through its account's client, a replacement, a create or an update
+    /// that asks, or a removal only when `agreed`, and reports it. A create not agreed to makes
+    /// nothing, and an update or a replacement not agreed to leaves the resource as held, every
+    /// field of it; each says so. A removal, or a replacement's deletion, that the provider
+    /// answers absent is done once confirmed, and says so.
     async fn change(
         &self,
         entry: &Entry,
@@ -277,9 +280,17 @@ impl Accounts {
         let kind = &resource.kind;
         match &entry.change {
             Change::Failed(failure) => Err(failure.clone()),
+            Change::Create(_) if !agreed && entry.question().is_some() => {
+                report(
+                    resource,
+                    "left",
+                    format!("not created: {}", joined(&entry.asked())),
+                );
+                Ok(())
+            }
             Change::Create(fields) => {
                 let created = self.client(resource)?.create(kind, fields).await?;
-                applied(resource, fields, &created)?;
+                applied(resource, fields, None, &created)?;
                 report(resource, "created", shown(fields));
                 Ok(())
             }
@@ -299,37 +310,51 @@ impl Accounts {
                     .map(|difference| (difference.field.clone(), difference.declared.clone()))
                     .collect();
                 let updated = self.client(resource)?.update(kind, held, &fields).await?;
-                applied(resource, &fields, &updated)?;
+                applied(resource, &fields, Some(held), &updated)?;
                 report(resource, "updated", shown(&fields));
                 Ok(())
             }
             Change::Replace { held, fields, .. } => {
                 self.delete(resource, held, report).await?;
                 let created = self.client(resource)?.create(kind, fields).await?;
-                applied(resource, fields, &created)?;
+                applied(resource, fields, None, &created)?;
                 report(resource, "created", shown(fields));
                 Ok(())
             }
-            Change::Undeclared(held) if agreed && kind.archives() => {
-                let archived = Fields::from([(String::from(ARCHIVED), Json::Bool(true))]);
-                match self.client(resource)?.update(kind, held, &archived).await {
-                    Ok(updated) => {
-                        applied(resource, &archived, &updated)?;
-                        let removal = kind.removal().unwrap_or(Removal::ARCHIVE);
-                        report(resource, removal.past(), held.id.clone());
-                    }
-                    Err(Failure::Absent(message)) => absent(resource, message, report),
-                    Err(failure) => return Err(failure),
-                }
-                Ok(())
-            }
-            Change::Undeclared(held) if agreed => self.delete(resource, held, report).await,
+            Change::Undeclared(held) if agreed => match kind.archived() {
+                Some(field) => self.archive(resource, held, field, report).await,
+                None => self.delete(resource, held, report).await,
+            },
             Change::Unchanged | Change::Undeclared(_) => Ok(()),
         }
     }
 
+    /// Archives `resource`, held as `held`, by setting its `field` true, and reports it as its
+    /// kind's removal says, or already absent when its provider answers so and a read confirms
+    /// it.
+    async fn archive(
+        &self,
+        resource: &Resource,
+        held: &Listed,
+        field: &str,
+        report: &mut impl FnMut(&Resource, &'static str, String),
+    ) -> Call<()> {
+        let kind = &resource.kind;
+        let archived = Fields::from([(String::from(field), Json::Bool(true))]);
+        match self.client(resource)?.update(kind, held, &archived).await {
+            Ok(updated) => {
+                applied(resource, &archived, Some(held), &updated)?;
+                let removal = kind.removal().unwrap_or(Removal::ARCHIVE);
+                report(resource, removal.past(), held.id.clone());
+                Ok(())
+            }
+            Err(Failure::Absent(message)) => self.confirm(resource, held, &message, report).await,
+            Err(failure) => Err(failure),
+        }
+    }
+
     /// Deletes `resource`, held as `held`, and reports it deleted, or already absent when its
-    /// provider answers so.
+    /// provider answers so and a read confirms it.
     async fn delete(
         &self,
         resource: &Resource,
@@ -341,10 +366,47 @@ impl Accounts {
             .delete(&resource.kind, &held.id)
             .await
         {
-            Ok(()) => report(resource, "deleted", held.id.clone()),
-            Err(Failure::Absent(message)) => absent(resource, message, report),
-            Err(failure) => return Err(failure),
+            Ok(()) => {
+                report(resource, "deleted", held.id.clone());
+                Ok(())
+            }
+            Err(Failure::Absent(message)) => self.confirm(resource, held, &message, report).await,
+            Err(failure) => Err(failure),
         }
+    }
+
+    /// Reads `resource`'s account again after its provider answered a removal of `held` absent
+    /// with `message`: when the account no longer holds `held`, reports it absent already;
+    /// otherwise fails with the provider's answer, as a provider answers not found for an object
+    /// its token may not change.
+    async fn confirm(
+        &self,
+        resource: &Resource,
+        held: &Listed,
+        message: &str,
+        report: &mut impl FnMut(&Resource, &'static str, String),
+    ) -> Call<()> {
+        let scope = self
+            .declaration
+            .scope(resource.kind.provider(), &resource.account);
+        let listing = self.client(resource)?.read(&scope).await?;
+        if let Some((_, failure)) = listing
+            .failed
+            .iter()
+            .find(|(kind, _)| resource.kind.names(kind))
+        {
+            return Err(failure.clone());
+        }
+        let still = listing
+            .listed
+            .iter()
+            .any(|listed| listed.id == held.id && resource.kind.names(&listed.kind));
+        if still {
+            return Err(Failure::Refused(format!(
+                "still held after a not-found answer: {message}"
+            )));
+        }
+        report(resource, "absent", format!("already; {message}"));
         Ok(())
     }
 
@@ -362,20 +424,17 @@ impl Accounts {
     }
 }
 
-/// Reports `resource` already absent, as its provider answered with `message`.
-fn absent(
+/// Returns the failure of a change of `resource`, held as `before` when it existed, whose
+/// provider accepted `sent` and now holds `held`: when `held` is under a name `resource` does
+/// not find, which the next plan would create again; when a field of `sent` the provider sets
+/// before its call returns does not agree with what `held` holds; or when a field `before` holds
+/// and `sent` leaves out no longer agrees with its value, each as the kind compares them.
+fn applied(
     resource: &Resource,
-    message: String,
-    report: &mut impl FnMut(&Resource, &'static str, String),
-) {
-    report(resource, "absent", format!("already; {message}"));
-}
-
-/// Returns the failure of a change of `resource` whose provider accepted `sent` and holds `held`:
-/// when `held` is under a name `resource` does not find, which the next plan would create again;
-/// or when a field of `sent` the provider sets before its call returns does not agree with what
-/// `held` holds, as the kind compares them.
-fn applied(resource: &Resource, sent: &Fields<Json>, held: &Listed) -> Call<()> {
+    sent: &Fields<Json>,
+    before: Option<&Listed>,
+    held: &Listed,
+) -> Call<()> {
     let kind = &resource.kind;
     if !kind.names(&held.kind) {
         let named = Resource {
@@ -394,17 +453,47 @@ fn applied(resource: &Resource, sent: &Fields<Json>, held: &Listed) -> Call<()> 
         .map(|(field, value)| (field.clone(), value.clone()))
         .collect();
     let kept = differences(kind, &held.fields, &settled);
-    if kept.is_empty() {
-        return Ok(());
+    let unsent: Fields<Json> = before
+        .into_iter()
+        .flat_map(|before| &before.fields)
+        .filter(|(field, _)| !sent.contains_key(*field))
+        .map(|(field, value)| (field.clone(), value.clone()))
+        .collect();
+    let changed = differences(kind, &held.fields, &unsent);
+    let mut failures = Vec::new();
+    if !kept.is_empty() {
+        failures.push(format!(
+            "{} accepted the change and kept {}",
+            kind.provider(),
+            shown(
+                kept.iter()
+                    .map(|difference| (&difference.field, &difference.held))
+            )
+        ));
     }
-    Err(Failure::Kept(format!(
-        "{} accepted the change and kept {}",
-        kind.provider(),
-        shown(
-            kept.iter()
-                .map(|difference| (&difference.field, &difference.held))
-        )
-    )))
+    if !changed.is_empty() {
+        let changed: Vec<String> = changed
+            .iter()
+            .map(|difference| {
+                format!(
+                    "{}: {} -> {}",
+                    difference.field,
+                    text(&difference.declared),
+                    text(&difference.held)
+                )
+            })
+            .collect();
+        failures.push(format!(
+            "{} changed a field not sent: {}",
+            kind.provider(),
+            changed.join(", ")
+        ));
+    }
+    if failures.is_empty() {
+        Ok(())
+    } else {
+        Err(Failure::Kept(failures.join("; ")))
+    }
 }
 
 #[cfg(test)]
