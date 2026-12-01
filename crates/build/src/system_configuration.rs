@@ -9,7 +9,7 @@ use serde::Deserialize;
 /// The name of the file a system's toplevel links, which `lib.compose` writes into the store.
 const FILE: &str = "configuration.json";
 
-/// How many of one kind of managed file's changes a change lists by name: more are counted.
+/// How many modules or managed files of one change a change lists by name: more are counted.
 const LISTED: usize = 3;
 
 /// The bytes of a gibibyte, the unit a guest's memory and disk are shown in.
@@ -77,9 +77,11 @@ impl SystemConfiguration {
     }
 
     /// Returns what differs from `self` to `to`, each as a few words: each input that moved,
-    /// `nixpkgs e713fda → 1b2c3d4`; each module and user added or removed, and each module whose
-    /// source changed; the managed files added, changed and removed, each by name up to three
-    /// and counted past them; each guest added or removed, each guest's memory and disk,
+    /// `nixpkgs e713fda → 1b2c3d4`; the modules added, changed, moved and removed, a module
+    /// removed under one path and added under another with the same source in the store being
+    /// moved, `module modules/zsh → modules/shell/zsh`; each user added or removed; the managed
+    /// files added, changed and removed; modules and files each by name up to [`LISTED`] of one
+    /// change and counted past it; each guest added or removed, each guest's memory and disk,
     /// `dev memory 12 → 14 GiB`, and each guest that restarts: one whose host comes to run its
     /// guests under the hypervisor, the input `to` holds and `self` does not.
     #[must_use]
@@ -106,7 +108,7 @@ impl SystemConfiguration {
             sourced(&old.modules, &self.sources),
             sourced(&new.modules, &to.sources),
         );
-        changes.extend(set("module", paired(&modules.0, &modules.1)));
+        changes.extend(counted("module", moved(paired(&modules.0, &modules.1))));
         let users = |users: &[String]| -> BTreeMap<String, ()> {
             users.iter().map(|user| (user.clone(), ())).collect()
         };
@@ -122,7 +124,11 @@ impl SystemConfiguration {
                 .collect::<BTreeMap<_, _>>()
         };
         let files = (files(old, &self.sources), files(new, &to.sources));
-        changes.extend(counted("file", paired(&files.0, &files.1)));
+        let files = paired(&files.0, &files.1).filter_map(|(name, values)| {
+            let change = change(values)?;
+            Some((change, format!("{name} {change}")))
+        });
+        changes.extend(counted("file", files));
         let guests = |host: &Host| -> BTreeMap<String, (u64, u64)> {
             let guests = host.guests.iter();
             guests
@@ -163,7 +169,7 @@ fn paired<'a, K: Ord, V>(
         .map(|key| (key, (old.get(key), new.get(key))))
 }
 
-/// Returns each of `paired`'s `kind` added, changed or removed, as `module users/dyl added`.
+/// Returns each of `paired`'s `kind` added, changed or removed, as `user guest added`.
 fn set<'a, V: PartialEq + 'a>(
     kind: &'a str,
     paired: impl Iterator<Item = (&'a String, (Option<&'a V>, Option<&'a V>))> + 'a,
@@ -174,27 +180,60 @@ fn set<'a, V: PartialEq + 'a>(
     })
 }
 
-/// Returns each of `paired`'s `kind` added, changed and removed: by name, as
-/// `file ~dyl/.zshrc changed`, while one change lists at most [`LISTED`], and else counted, as
-/// `4 files changed`.
-fn counted<'a, V: PartialEq + 'a>(
-    kind: &str,
-    paired: impl Iterator<Item = (&'a String, (Option<&'a V>, Option<&'a V>))>,
-) -> Vec<String> {
-    let mut changed: BTreeMap<&str, Vec<&String>> = BTreeMap::new();
+/// The source of a module in the store, when the system's configuration names one.
+type Source = Option<String>;
+
+/// Returns each of `paired`'s modules that differs, as `(change, words)`: a module removed whose
+/// source is that of a module added is moved, `modules/zsh → modules/shell/zsh`, and any other is
+/// its name and its change, `modules/zsh changed`.
+fn moved<'a>(
+    paired: impl Iterator<Item = (&'a String, (Option<&'a Source>, Option<&'a Source>))>,
+) -> Vec<(&'static str, String)> {
+    let mut changes = Vec::new();
+    let mut added: Vec<(&String, &String)> = Vec::new();
+    let mut removed = Vec::new();
     for (name, values) in paired {
-        if let Some(change) = change(values) {
-            changed.entry(change).or_default().push(name);
+        match values {
+            (None, Some(Some(source))) => added.push((name, source)),
+            (Some(Some(source)), None) => removed.push((name, source)),
+            values => {
+                changes.extend(change(values).map(|change| (change, format!("{name} {change}"))))
+            }
         }
     }
-    ["added", "changed", "removed"]
+    for (name, source) in removed {
+        match added.iter().position(|(_, to)| *to == source) {
+            Some(index) => {
+                let (to, _) = added.remove(index);
+                changes.push(("moved", format!("{name} → {to}")));
+            }
+            None => changes.push(("removed", format!("{name} removed"))),
+        }
+    }
+    changes.extend(
+        added
+            .into_iter()
+            .map(|(name, _)| ("added", format!("{name} added"))),
+    );
+    changes
+}
+
+/// Returns `changes` of `kind`, each `(change, words)`, in the order added, changed, moved,
+/// removed: by its words, as `file ~dyl/.zshrc changed`, while one change lists at most
+/// [`LISTED`], and else counted, as `4 files changed`.
+fn counted(kind: &str, changes: impl IntoIterator<Item = (&'static str, String)>) -> Vec<String> {
+    let mut listed: BTreeMap<&str, Vec<String>> = BTreeMap::new();
+    for (change, words) in changes {
+        listed.entry(change).or_default().push(words);
+    }
+    ["added", "changed", "moved", "removed"]
         .into_iter()
-        .filter_map(|change| Some((change, changed.remove(change)?)))
-        .flat_map(|(change, names)| match names.len() {
+        .filter_map(|change| Some((change, listed.remove(change)?)))
+        .flat_map(|(change, words)| match words.len() {
             count if count > LISTED => vec![format!("{count} {kind}s {change}")],
-            _ => names
+            _ => words
                 .into_iter()
-                .map(|name| format!("{kind} {name} {change}"))
+                .map(|words| format!("{kind} {words}"))
                 .collect(),
         })
         .collect()
@@ -231,14 +270,14 @@ mod tests {
         serde_json::from_value(value).expect("a configuration")
     }
 
-    // Each input that moved, module and user added or removed, module whose source changed,
-    // managed file added, changed or removed, counted past three, and guest setting that changed
-    // is named; what is equal is not.
+    // Each input that moved, module added, changed, moved to another path with its source or
+    // removed, user added or removed, managed file added, changed or removed, counted past three,
+    // and guest setting that changed is named; what is equal is not.
     #[test]
     fn changes_name_what_differs() {
         let old = configuration(json!({
             "configuration": {
-                "modules": ["hosts/default", "modules/zsh", "modules/old"],
+                "modules": ["hosts/default", "modules/zsh", "modules/old", "modules/git"],
                 "users": ["dyl"],
                 "files": [
                     { "owner": "dyl", "path": ".zshrc", "source": "modules/zsh/home/.zshrc" },
@@ -251,11 +290,12 @@ mod tests {
             "sources": {
                 "hosts/default": "/nix/store/a", "modules/zsh": "/nix/store/b",
                 "modules/zsh/home/.zshrc": "/nix/store/c", "a": "/nix/store/d",
+                "modules/git": "/nix/store/g",
             },
         }));
         let new = configuration(json!({
             "configuration": {
-                "modules": ["hosts/default", "modules/zsh", "modules/new"],
+                "modules": ["hosts/default", "modules/zsh", "modules/new", "modules/tools/git"],
                 "users": ["dyl", "guest"],
                 "files": [
                     { "owner": "dyl", "path": ".zshrc", "source": "modules/zsh/home/.zshrc" },
@@ -271,6 +311,7 @@ mod tests {
             "sources": {
                 "hosts/default": "/nix/store/a", "modules/zsh": "/nix/store/e",
                 "modules/zsh/home/.zshrc": "/nix/store/f", "a": "/nix/store/d",
+                "modules/tools/git": "/nix/store/g",
             },
         }));
         assert_eq!(
@@ -279,8 +320,9 @@ mod tests {
                 "belmont 0.63.0 → 0.64.0",
                 "nix-darwin 1111111 → 2222222",
                 "module modules/new added",
-                "module modules/old removed",
                 "module modules/zsh changed",
+                "module modules/git → modules/tools/git",
+                "module modules/old removed",
                 "user guest added",
                 "4 files added",
                 "file ~dyl/.zshrc changed",
@@ -290,6 +332,31 @@ mod tests {
         );
         assert!(new.changes(&new).is_empty());
         assert_eq!(gib(GIB * 3 / 2), "1.5");
+    }
+
+    // Forty modules moved from one directory to another, each with its source, are one counted
+    // line.
+    #[test]
+    fn modules_moved_together_are_counted() {
+        let system = |directory: &str| {
+            let modules: Vec<String> = (0..40)
+                .map(|index| format!("{directory}/{index}"))
+                .collect();
+            let sources: serde_json::Map<String, serde_json::Value> = modules
+                .iter()
+                .enumerate()
+                .map(|(index, module)| (module.clone(), json!(format!("/nix/store/{index}"))))
+                .collect();
+            configuration(json!({
+                "configuration": { "modules": modules },
+                "inputs": {},
+                "sources": sources,
+            }))
+        };
+        assert_eq!(
+            system("modules/shell").changes(&system("modules/tools")),
+            ["40 modules moved"]
+        );
     }
 
     // A host whose system gains the hypervisor as an input restarts each guest it keeps; a

@@ -11,9 +11,9 @@
 //! `daemon` holds both.
 
 mod apply;
-mod bootstrap;
 mod build;
 mod cluster;
+mod create;
 mod darwin;
 mod layout;
 mod live;
@@ -146,16 +146,19 @@ Examples:
 
 /// What `build` writes.
 const BUILD: &str = "\
-Writes HOST.raw in the current directory: the disk a machine boots from, or
-a guest's disk for its hypervisor.";
+Writes HOST.raw in the current directory: the disk a NixOS host on a machine
+of its own boots from. apply creates the others: a Mac, run on it; a guest,
+run on its hypervisor; a cloud host's instance.";
 
-/// The example of `seal`.
+/// The examples of `seal`.
 const SEAL: &str = "\
 Reads the secret from standard input and writes it, sealed, at PATH in the
-declaration. apply opens it on each host that reads it.
+declaration. apply opens it on each host that reads it. A secret is sealed
+with its path, so a moved one is sealed again with --from.
 
-Example:
-  belmont seal modules/backup/home/password.secret < password.txt";
+Examples:
+  belmont seal modules/backup/home/password.secret < password.txt
+  belmont seal modules/backup/home/password.secret --from users/dyl/home/password.secret";
 
 /// What `seed` writes.
 const SEED: &str = "\
@@ -232,6 +235,9 @@ enum Command {
     Seal {
         /// Path of the secret in the declaration, ending in .secret
         path: ::declaration::Secret,
+        /// Seal the secret at OLD as PATH, and remove OLD, instead of reading standard input
+        #[arg(long, value_name = "OLD")]
+        from: Option<::declaration::Secret>,
     },
     /// Create the root seed
     #[command(after_help = SEED)]
@@ -348,7 +354,7 @@ async fn run(arguments: Arguments) -> anyhow::Result<ExitCode> {
         Command::Ssh { host, command } => match ssh::run(settings, host, &command)? {},
         Command::Log { topic, follow } => read::run(settings, topic, follow).await?,
         Command::Build { host } => build::run(settings, &host).await?,
-        Command::Seal { path } => seal::run(settings, &path)?,
+        Command::Seal { path, from } => seal::run(settings, &path, from.as_ref())?,
         Command::Seed => seed::run(settings)?,
         Command::Proxy { host } => ssh::proxy(settings, &host).await?,
         Command::Daemon(command) => command.run().await?,
@@ -561,12 +567,27 @@ mod tests {
     }
 
     #[test]
-    fn secret_takes_a_path() {
-        let Command::Seal { path } = command(&["seal", "users/dyl/home/.netrc.secret"]) else {
-            panic!("expected secret");
+    fn seal_takes_a_path_and_where_it_moved_from() {
+        let Command::Seal { path, from } = command(&["seal", "users/dyl/home/.netrc.secret"])
+        else {
+            panic!("expected seal");
         };
         assert_eq!(path.to_string(), "users/dyl/home/.netrc.secret");
+        assert_eq!(from, None);
         assert!(parse(&["seal", "users/dyl/.netrc"]).is_err());
+        let Command::Seal { from, .. } = command(&[
+            "seal",
+            "users/dyl/home/.netrc.secret",
+            "--from",
+            "modules/net/home/.netrc.secret",
+        ]) else {
+            panic!("expected seal");
+        };
+        assert_eq!(
+            from.map(|from| from.to_string()).as_deref(),
+            Some("modules/net/home/.netrc.secret")
+        );
+        assert!(parse(&["seal", "users/dyl/home/.netrc.secret", "--from", "x"]).is_err());
     }
 
     #[test]

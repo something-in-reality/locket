@@ -6,9 +6,8 @@
 //! for ([`Mac::find`]); on any other machine there is none. A Mac switches itself: its process
 //! builds the system the newest `Declaration` names for it and switches to it, as a NixOS host's
 //! does. [`Mac::switch`] is that switch run by `belmont apply` on the Mac, for a Mac whose
-//! process has yet to report or whose system creates a guest's directory and daemon: when the
-//! system differs from the one the Mac runs, it builds the system with the local nix daemon and
-//! switches to it ([`daemon::darwin::switch`]). [`Mac::authorize`] has sudo ask for the password
+//! process has yet to report: when the system differs from the one the Mac runs, it builds the
+//! system with the local nix daemon and switches to it ([`daemon::darwin::switch`]). [`Mac::authorize`] has sudo ask for the password
 //! first, when it needs one.
 //!
 //! `serve` is the Mac's process, `belmont daemon <host> --config <file>`, which the host's
@@ -17,18 +16,12 @@
 //! ([`Settings::source`](crate::settings::Settings::source)), and its identity derives from the
 //! root seed the Mac holds.
 
-use std::path::PathBuf;
-
 use anyhow::{Context as _, Result};
 use declaration::{Class, Declaration};
 use identity::Name;
 use nix::{Daemon, Derivation, System};
 
 use crate::live::Bar;
-
-/// The garbage collector roots of the images the Mac's guests boot, below the cluster's cache
-/// directory on the Mac.
-const IMAGES: &str = "images";
 
 /// This Mac as a darwin host the cluster declares.
 pub(crate) struct Mac<'a> {
@@ -61,17 +54,6 @@ impl<'a> Mac<'a> {
     /// Returns the guests of the host, which run on this Mac.
     pub(crate) fn guests(&self) -> impl Iterator<Item = &'a declaration::Host> + use<'a> {
         self.declaration.guests(self.host)
-    }
-
-    /// Returns the directory that holds a garbage collector root of each image the Mac's guests
-    /// boot, each link named for its image: `~/Library/Caches/belmont/<cluster>/images`, with the
-    /// home resolved.
-    ///
-    /// # Errors
-    ///
-    /// The current user not found.
-    pub(crate) fn images(&self) -> Result<PathBuf> {
-        Ok(daemon::darwin::cache(self.declaration.name())?.join(IMAGES))
     }
 
     /// Asks for the user's password at the terminal when activating `derivation`, a system other

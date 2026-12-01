@@ -82,14 +82,11 @@ in
     launchd.user.agents = lib.listToAttrs (map agent cfg.guests);
 
     system.activationScripts.extraActivation.text = ''
-      # The guests' directory and the one above it are root's, mode 0711; each guest's own is the
-      # primary user's, mode 0700; each configuration replaces the last in one rename.
-      install -d -m 0711 -o root -g wheel ${
-        lib.escapeShellArgs [
-          (dirOf guests)
-          guests
-        ]
-      }
+      # The directory above the guests' is root's, mode 0711; the guests' directory and each
+      # guest's own are the primary user's, mode 0700, so `belmont apply` creates a guest as that
+      # user; each configuration replaces the last in one rename.
+      install -d -m 0711 -o root -g wheel ${lib.escapeShellArg (dirOf guests)}
+      install -d -m 0700 -o ${lib.escapeShellArg user} -g staff ${lib.escapeShellArg guests}
       ${lib.concatMapStrings (guest: ''
         install -d -m 0700 -o ${lib.escapeShellArg user} -g staff ${lib.escapeShellArg (directory guest)}
         install -m 0644 ${configuration guest} ${lib.escapeShellArg "${file guest}.new"}

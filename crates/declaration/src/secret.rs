@@ -1,5 +1,6 @@
 //! [`Secret`]: a secret sealed under the root at its source, a file in a `home/` tree or a
-//! provider's token. `belmont seal` writes one with [`Secret::write`];
+//! provider's token. `belmont seal` writes one with [`Secret::write`], and seals a moved one
+//! again from what [`Secret::read`] opens;
 //! [`Declaration::open`](crate::Declaration::open) opens each one a host reads to rekey it for
 //! that host, and [`services`](crate::services) opens each provider's token.
 
@@ -88,9 +89,8 @@ impl Secret {
         Secret(format!("{SERVICES}/{provider}/{TOKEN}"))
     }
 
-    /// Opens the secret's file within `infrastructure`, the declaration, under `root`,
-    /// with its path as associated data. A file `root` fails to open was sealed under another
-    /// root seed; the refusal names `root`'s file.
+    /// Opens the secret's file within `infrastructure`, the declaration's tree, under `root`,
+    /// with its path as associated data, as [`Secret::read`] does.
     pub(crate) fn open(
         &self,
         root: &Seed<Root>,
@@ -104,6 +104,26 @@ impl Secret {
                 path = self.0
             )));
         };
+        self.unseal(root, contents)
+    }
+
+    /// Opens the secret's file below `workdir`, the declaration's directory on disk, under
+    /// `root`, as [`Secret::write`] sealed it.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Io`] when the file fails to read, [`Error::Sealed`] when it holds no sealed
+    /// value, and [`Error::Declared`] when `root` fails to open it.
+    pub fn read(&self, root: &Seed<Root>, workdir: impl AsRef<Path>) -> Result<Zeroizing<Vec<u8>>> {
+        let contents = fs_err::read(workdir.as_ref().join(&self.0))?;
+        self.unseal(root, &contents)
+    }
+
+    /// Opens `contents`, the secret's sealed file, under `root`, with the secret's path as
+    /// associated data. A file `root` fails to open was sealed under another root seed; the
+    /// refusal names `root`'s file.
+    fn unseal(&self, root: &Seed<Root>, contents: &[u8]) -> Result<Zeroizing<Vec<u8>>> {
+        let path = Path::new(&self.0);
         let sealed = Sealed::decode(contents).map_err(|source| Error::Sealed {
             path: path.to_owned(),
             source,

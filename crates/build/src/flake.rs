@@ -1,5 +1,5 @@
 //! [`Flake`]: an opened declaration's declaration and its locked flake in the store,
-//! with each host's state version, ready to evaluate each host's system and image with the inputs
+//! with each host's configuration, ready to evaluate each host's system and image with the inputs
 //! the flake locks.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -84,14 +84,13 @@ pub struct Flake<'a> {
     declaration: &'a Declaration,
     flake: Tree,
     systems: Tree,
-    state_versions: BTreeMap<Name, StateVersion>,
 }
 
 impl<'a> Flake<'a> {
     /// Derives and locks the cluster's flake in the declaration `infrastructure`,
     /// which `declaration` was read from, adds the declaration `declaration` was read
-    /// with and the flake to the store through `daemon`, and takes each host's state version from
-    /// the declaration.
+    /// with and the flake to the store through `daemon`, and writes each host's state version into
+    /// its configuration.
     ///
     /// # Errors
     ///
@@ -114,7 +113,6 @@ impl<'a> Flake<'a> {
             declaration,
             flake,
             systems: Tree::add(daemon, &systems).await?,
-            state_versions,
         })
     }
 
@@ -167,31 +165,6 @@ impl<'a> Flake<'a> {
         } else {
             self.base_image(host).await
         }
-    }
-
-    /// Returns the name of the image [`Flake::boot_image`] evaluates for `host`, equal for every
-    /// host that boots the same image: the host's name for its own image, and
-    /// `base-<platform>-<state version>` for a base image, as `base-aarch64-linux-26.11`.
-    #[must_use]
-    pub fn boot_image_name(&self, host: &Host) -> String {
-        if crate::boots_own_image(self.declaration, host) {
-            return host.name().to_string();
-        }
-        let state_version = match self.state_version(host) {
-            StateVersion::Release(release) => release.clone(),
-            StateVersion::Number(number) => number.to_string(),
-        };
-        format!("base-{}-{state_version}", host.platform())
-    }
-
-    /// Returns `host`'s state version, as the declaration states it.
-    ///
-    /// # Panics
-    ///
-    /// Panics when `host` is no host of the declaration, every one of which
-    /// [`Flake::new`] holds a state version of.
-    fn state_version(&self, host: &Host) -> &StateVersion {
-        &self.state_versions[host.name()]
     }
 
     /// Returns the reference to the cluster's flake in the store, whose inputs are the ones every

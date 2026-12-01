@@ -1,0 +1,211 @@
+//! How a machine comes to exist: one way for each place a host runs, as its
+//! [`Machine`](declaration::Machine) states.
+//!
+//! | `Machine` | Created by | How |
+//! |---|---|---|
+//! | `Own`, a Darwin platform | `belmont apply` on the Mac | switched there while the log holds no `Status` of it ([`switch`]) |
+//! | `Own`, a Linux platform | its owner, from `belmont build <host>` | [`Disks::write`] to `<host>.raw`, which the machine boots |
+//! | `Guest` | `belmont apply` on its hypervisor | [`Disks::write`] to its disk ([`guest`]), which the Mac's launchd agent boots |
+//! | `Cloud` | `belmont apply`'s services section | [`Disks`] as [`provision::Images`]: the disk its instance is created from |
+//!
+//! [`Disks::write`] is the one way from a host to its boot disk: the image the host boots,
+//! evaluated and built, written with the host's credential.
+
+use std::fs::{DirBuilder, File, OpenOptions};
+use std::io;
+use std::os::unix::fs::DirBuilderExt as _;
+use std::path::Path;
+
+use anyhow::{Context as _, Result, bail};
+use declaration::Host;
+use futures_util::future::LocalBoxFuture;
+use identity::{Name, Root, Seed};
+use log::Log;
+use nix::{Config, Daemon, Derivation, StorePath, System};
+use protocol::{Failure, Folds, Progress};
+
+use crate::apply::{self, QUIET};
+use crate::darwin::Mac;
+use crate::layout::{self, Table};
+use crate::live::Live;
+
+/// The boot disks of a cluster's hosts: each host's image, which `flake` gives, built through the
+/// local nix daemon and its remote builders, and written with the host's credential, which `root`
+/// derives.
+#[derive(Debug)]
+pub(crate) struct Disks<'a> {
+    flake: &'a build::Flake<'a>,
+    root: &'a Seed<Root>,
+}
+
+impl<'a> Disks<'a> {
+    /// Returns the disks of the hosts of `flake`, under `root`.
+    pub(crate) fn new(flake: &'a build::Flake<'a>, root: &'a Seed<Root>) -> Self {
+        Disks { flake, root }
+    }
+
+    /// Evaluates the image a new machine for the NixOS host `host` boots
+    /// ([`build::Flake::boot_image`]), builds it through `daemon`, and writes it with the host's
+    /// credential to a new file at `path`. Returns the image's store path.
+    ///
+    /// # Errors
+    ///
+    /// The image failing to evaluate or to build, the host's credential failing to derive, and
+    /// the disk failing to write, which includes a file already at `path`.
+    pub(crate) async fn write(
+        &self,
+        host: &Host,
+        daemon: &mut Daemon,
+        path: &Path,
+    ) -> Result<StorePath> {
+        let image = self.image(host).await?;
+        let credential = self.flake.declaration().credential(self.root, host)?;
+        let link = tempfile::tempdir()?;
+        let image = image
+            .build(daemon, &link.path().join("image"))
+            .await
+            .with_context(|| format!("failed to build the image of host `{}`", host.name()))?;
+        let built = image.store_path().clone();
+        let stamped = path.to_owned();
+        tokio::task::spawn_blocking(move || image.stamp(&credential, stamped))
+            .await?
+            .with_context(|| format!("failed to write `{}`", path.display()))?;
+        Ok(built)
+    }
+
+    /// Evaluates the image a new machine for `host` boots.
+    async fn image(&self, host: &Host) -> Result<Derivation<build::Image>> {
+        self.flake
+            .boot_image(host)
+            .await
+            .with_context(|| format!("failed to evaluate the image of host `{}`", host.name()))
+    }
+}
+
+impl provision::Images for Disks<'_> {
+    /// Returns the cloud host `host`'s boot disk, open, as [`Disks::write`] writes it in a
+    /// temporary directory, through a connection of its own to the local nix daemon; the
+    /// directory is removed before it returns.
+    fn disk<'b>(
+        &'b self,
+        host: &'b str,
+    ) -> LocalBoxFuture<'b, Result<File, Box<dyn std::error::Error + Send + Sync>>> {
+        Box::pin(async move {
+            let disk = async {
+                let host = self.flake.declaration().host(&host.parse()?)?;
+                let mut daemon = Daemon::connect()
+                    .await
+                    .context("failed to connect to the local nix daemon")?;
+                let directory = tempfile::tempdir()?;
+                let path = directory.path().join("disk.raw");
+                self.write(host, &mut daemon, &path).await?;
+                Ok::<_, anyhow::Error>(OpenOptions::new().read(true).write(true).open(&path)?)
+            };
+            disk.await.map_err(|error| format!("{error:#}").into())
+        })
+    }
+}
+
+/// Makes this Mac, `mac`, its host: has sudo ask for the password when it needs one, then builds
+/// `derivation`, the host's system, through `daemon` and switches to it, as a bar of `live` in
+/// `table`.
+///
+/// # Errors
+///
+/// The password refused, and the build or the switch failing; the bar then settles into the
+/// host's failed line.
+pub(crate) async fn switch(
+    mac: &Mac<'_>,
+    derivation: &Derivation<System>,
+    daemon: &mut Daemon,
+    live: &Live,
+    table: Table,
+) -> Result<()> {
+    let host = mac.host().name();
+    mac.authorize(derivation)?;
+    let mut bar = live.bar(table, &host.as_str().into(), "switching");
+    match mac.switch(derivation, daemon, &mut bar).await {
+        Ok(_) => {
+            bar.clear();
+            Ok(())
+        }
+        Err(error) => {
+            let failure = Failure::Switch(format!("{error:#}"));
+            bar.finish(&apply::progressed(host, &Progress::Failed(failure)));
+            bail!("failed to switch host `{host}`")
+        }
+    }
+}
+
+/// Creates `guest`, a guest of `mac`, this Mac, whose disk is absent: refuses an image the store
+/// lacks when nix on this Mac builds no Linux, creates the guest's directory when it is absent,
+/// and writes the guest's disk ([`build::disk`]) with `disks` through `daemon`. The Mac's system
+/// runs the guest once its disk exists.
+///
+/// # Errors
+///
+/// The image failing to evaluate, the store or nix's settings failing to answer, an image the
+/// store lacks where nix on this Mac builds no Linux, the directory failing to create, and the
+/// disk failing to write.
+pub(crate) async fn guest(
+    disks: &Disks<'_>,
+    mac: &Mac<'_>,
+    guest: &Host,
+    daemon: &mut Daemon,
+) -> Result<()> {
+    let name = guest.name();
+    let image = disks.image(guest).await?;
+    let built = image
+        .built(daemon)
+        .await
+        .with_context(|| format!("failed to query the nix store for `{}`", image.out_path()))?;
+    let platform = mac.host().platform().linux();
+    if !built
+        && !Config::show()
+            .await
+            .context("failed to read the nix settings")?
+            .builds(platform)
+    {
+        bail!(
+            "cannot build the image of host `{name}`: nix on this Mac builds no {platform}; add \
+             a Linux builder to its nix, such as nix-darwin's `nix.linux-builder`"
+        );
+    }
+    let path = build::disk(name);
+    let directory = path.parent().unwrap_or(&path);
+    match DirBuilder::new().mode(0o700).create(directory) {
+        Err(error) if error.kind() != io::ErrorKind::AlreadyExists => {
+            return Err(error)
+                .with_context(|| format!("failed to create `{}`", directory.display()));
+        }
+        _ => {}
+    }
+    let written = disks.write(guest, daemon, &path).await?;
+    eprintln!("wrote {}: host `{name}`'s disk, {written}", path.display());
+    Ok(())
+}
+
+/// Folds the log's [`Folds`] from `log`, whose host is `host`, waiting for the log to answer for
+/// as long as [`QUIET`]: a log whose host this run created answers once its machine boots.
+///
+/// # Errors
+///
+/// The log refusing the fold, and no answer within [`QUIET`], which names the console log of
+/// `host` when it is a guest of `mac`, this Mac.
+pub(crate) async fn folds(log: &Log, host: &Name, mac: Option<&Mac<'_>>) -> Result<Folds> {
+    let unbounded = log.timeout(None);
+    let Ok(folds) = tokio::time::timeout(QUIET, Folds::fold(&unbounded)).await else {
+        let console = mac
+            .filter(|mac| mac.guests().any(|guest| guest.name() == host))
+            .map(|_| {
+                let console = build::disk(host).with_file_name("console.log");
+                format!("; its console log is `{}`", console.display())
+            })
+            .unwrap_or_default();
+        bail!(
+            "log host `{host}` did not answer within {}{console}",
+            layout::duration(QUIET)
+        );
+    };
+    folds.with_context(|| format!("failed to read the log of host `{host}`"))
+}

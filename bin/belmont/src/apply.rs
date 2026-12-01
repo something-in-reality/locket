@@ -21,9 +21,9 @@
 //!   a declined or unasked question leaves the machines as they are. An `Answers` owns the plan
 //!   it answers, and [`Plan::ask`] alone makes one.
 //! - [`Answers::publish`], through the [`Context`]: the effects. On a Mac whose process has yet
-//!   to report to the log, or that creates a guest, it makes the Mac its host ([`Mac::switch`]);
-//!   it brings up each absent guest ([`bootstrap::guests`]), and reads the log again when it did
-//!   not answer the plan, as on a first run, whose log lives in a guest yet to exist. Then it
+//!   to report to the log, it makes the Mac its host ([`create::switch`]); it creates each absent
+//!   guest ([`create::guest`]), and reads the log again when it did not answer the plan
+//!   ([`create::folds`]), as on a first run, whose log lives in a guest yet to exist. Then it
 //!   serves the closures and appends a `Declaration` conditional on the one the
 //!   plan read; an error before the append leaves the log as it was. Then it waits until an
 //!   object host holds every closure the record names, and follows the `deploy`, `status` and
@@ -50,10 +50,10 @@ use std::time::Duration;
 
 use anstream::{eprintln, print, println};
 use anyhow::{Context as _, Result, anyhow, bail};
-use declaration::{CLUSTERS, Class};
+use declaration::{CLUSTERS, Class, MEMBERSHIP, Membership};
 use futures_util::future::{join_all, select_ok, try_join_all};
 use futures_util::{StreamExt as _, TryStreamExt as _, stream};
-use identity::{EndpointId, Host, Id, Name, Root, Seed};
+use identity::{EndpointId, Host, Id, Name, RelayUrl, Root, Seed};
 use iroh::protocol::Router;
 use iroh_blobs::api::TempTag;
 use log::{Log, Offset, Record};
@@ -68,11 +68,12 @@ use tokio::time::{Instant, sleep_until};
 
 use build::SystemConfiguration;
 
-use crate::bootstrap::{self, Seeding};
 use crate::cluster::{Cluster, warn_skipped};
+use crate::create::{self, Disks};
 use crate::darwin::{self, Mac};
 use crate::layout::{self, Count, Detail, Heading, Layout, Line, Mark, Table};
 use crate::live::{Bar, Live};
+use crate::seed::{self, Seeding};
 use crate::settings::{self, Settings};
 
 mod answers;
@@ -87,7 +88,7 @@ const HOLD: Duration = Duration::from_secs(300);
 /// How long `apply` follows the cluster with nothing heard before it ends: longer than a host
 /// takes to fall back from a system that fails at boot, three boots of it and one of the system
 /// before.
-const QUIET: Duration = Duration::from_mins(10);
+pub(crate) const QUIET: Duration = Duration::from_mins(10);
 
 /// How many of a failed build's last lines `apply` prints, as many as nix prints.
 const LOG_LINES: usize = 25;
@@ -135,7 +136,7 @@ fn wrote(lock: &Path, before: &Option<Vec<u8>>, after: &Option<Vec<u8>>) -> Opti
 }
 
 /// Runs `verb` over the declaration `settings` names: reads the root seed, or under
-/// [`Verb::Apply`] creates it for a cluster yet to be locked ([`bootstrap::root`]); plans both
+/// [`Verb::Apply`] creates it for a cluster yet to be locked ([`seed::root`]); plans both
 /// sections at once, prints them, and under [`Verb::Apply`] asks and publishes each. An
 /// declaration that declares no cluster has an empty machines section. Returns the
 /// run's exit code: a failure unless both sections succeed.
@@ -153,7 +154,7 @@ pub(crate) async fn run(settings: &Settings, verb: Verb) -> Result<ExitCode> {
         let before = written(&lock);
         (lock, before)
     });
-    let root = bootstrap::root(settings, declared.as_ref(), verb.into())?;
+    let root = seed::root(settings, declared.as_ref(), verb.into())?;
     let live = Live::new(&layout);
     let services = || Services::plan(&infrastructure, &root, None, &layout, &live);
     let (cluster, mut daemon) = match open(declared.as_ref(), &root).await {
@@ -175,7 +176,7 @@ pub(crate) async fn run(settings: &Settings, verb: Verb) -> Result<ExitCode> {
                 return sections(Err(error), services().await, &written, verb, layout, &live).await;
             }
         };
-        let disks = crate::build::Disks::new(&flake, &root);
+        let disks = Disks::new(&flake, &root);
         let (machines, services) = tokio::join!(
             Context::new(&cluster, &flake, &root, &mut daemon, &layout, &live),
             Services::plan(
@@ -202,11 +203,45 @@ async fn open(
         return Ok(None);
     };
     let declaration = settings::open(dir, root)?;
+    let installed = Membership::read(MEMBERSHIP)?;
+    held(
+        installed.as_ref(),
+        &declaration.membership(),
+        declaration.topology().roles().log(),
+    )?;
     let daemon = Daemon::connect()
         .await
         .context("failed to connect to the local nix daemon")?;
     let cluster = Cluster::new(declaration, root).await?;
     Ok(Some((cluster, daemon)))
+}
+
+/// Refuses `declared`, the membership the declaration gives its hosts, whose log's host is `log`,
+/// when `installed`, this machine's membership, is of the same cluster and pins another log host
+/// or relay: moving the log or the relay is not built. A machine of no cluster holds nothing.
+fn held(installed: Option<&Membership>, declared: &Membership, log: &Name) -> Result<()> {
+    let Some(installed) = installed.filter(|installed| installed.name() == declared.name()) else {
+        return Ok(());
+    };
+    let (installed, declared) = (installed.cluster(), declared.cluster());
+    if installed.log() != declared.log() {
+        bail!(
+            "log host `{log}` differs from the one this machine's membership pins at \
+             `{MEMBERSHIP}`; moving the log is not built"
+        );
+    }
+    if installed.relay() != declared.relay() {
+        let relay = |relay: Option<&RelayUrl>| {
+            relay.map_or(String::from("n0's"), |relay| format!("`{relay}`"))
+        };
+        bail!(
+            "relay {} differs from {}, which this machine's membership pins at `{MEMBERSHIP}`; \
+             moving the relay is not built",
+            relay(declared.relay()),
+            relay(installed.relay())
+        );
+    }
+    Ok(())
 }
 
 /// Returns `result`'s value, or reports its error as `section`'s and adds `section` to `failed`.
@@ -679,8 +714,8 @@ impl<'a> Context<'a> {
 
 impl Answers {
     /// Makes the plan's changes through `context`: switches this Mac itself when its process has
-    /// yet to report to the log or it creates a guest, whose directory and daemon its system
-    /// holds, and brings up the guests it creates; reads the log again when the plan could not,
+    /// yet to report to the log, and creates the guests it runs whose disk is absent; reads the
+    /// log again when the plan could not,
     /// and appends the `Declaration`; then waits until an object host holds its closures, follows
     /// the cluster, printing each host's line laid out for `layout`, and returns the section's
     /// exit code with the count of how each host ended. A darwin host other than this Mac whose
@@ -722,34 +757,24 @@ impl Answers {
         let plan = record.plan(newest.map(|newest| &newest.payload));
         let (folds, object_hosts) = async {
             if let Some(mac) = &mac {
-                let host = mac.host();
-                let id = record.topology().hosts()[host.name()];
+                let id = record.topology().hosts()[mac.host().name()];
                 let reported = folded
                     .as_ref()
                     .is_some_and(|folds| folds.borrow().statuses().get(id).is_some());
-                if !reported || !guests.is_empty() {
+                if !reported {
                     let derivation = &record.builds()[&id].derivation;
-                    mac.authorize(derivation)?;
-                    let mut bar = live.bar(table, &host.name().as_str().into(), "switching");
-                    match mac.switch(derivation, daemon, &mut bar).await {
-                        Ok(_) => bar.clear(),
-                        Err(error) => {
-                            let failure = Failure::Switch(format!("{error:#}"));
-                            bar.finish(&progressed(host.name(), &Progress::Failed(failure)));
-                            bail!("failed to switch host `{}`", host.name());
-                        }
-                    }
+                    create::switch(mac, derivation, daemon, live, table).await?;
                 }
-                let guests = guests
-                    .iter()
-                    .map(|guest| cluster.declaration.host(guest))
-                    .collect::<Result<Vec<_>, _>>()?;
-                bootstrap::guests(cluster, flake, root, mac, &guests, daemon).await?;
+                let disks = Disks::new(flake, root);
+                for guest in &guests {
+                    let guest = cluster.declaration.host(guest)?;
+                    create::guest(&disks, mac, guest, daemon).await?;
+                }
             }
             let folded = match folded {
                 Some(folded) => folded,
                 None => {
-                    let folded = Folds::fold(&log).await.context(reading.clone())?;
+                    let folded = create::folds(&log, &log_host, mac.as_ref()).await?;
                     warn_skipped(&log, &log_host).await?;
                     folded
                 }
@@ -842,21 +867,6 @@ impl Answers {
         let left = unreported.iter().map(|_| Mark::Working);
         Ok((code, report.marks().chain(left).collect()))
     }
-}
-
-/// Returns whether the host `id` answers on ssh's protocol within [`QUIET`], tried every
-/// [`log::ANSWER`]: once its new machine runs, only that machine can.
-pub(crate) async fn answers(cluster: &Cluster, id: Id<Host>) -> bool {
-    let tries = async {
-        loop {
-            let connecting = cluster.endpoint().connect(EndpointId::from(id), ssh::ALPN);
-            if let Ok(Ok(_)) = tokio::time::timeout(log::ANSWER, connecting).await {
-                return;
-            }
-            tokio::time::sleep(log::ANSWER).await;
-        }
-    };
-    tokio::time::timeout(QUIET, tries).await.is_ok()
 }
 
 /// Returns `system` as `host`'s line shows it: its short store path without the
@@ -1274,6 +1284,38 @@ mod tests {
         assert_eq!(
             wrote(&lock, &before, &written(&lock)).as_deref(),
             Some("wrote clusters/dev.lock")
+        );
+    }
+
+    // A declaration whose log host or relay differs from what this machine's membership of the
+    // same cluster pins is refused, naming which; a machine of no cluster, or of another, is not
+    // held.
+    #[test]
+    fn a_declaration_that_moves_the_log_or_the_relay_is_refused() {
+        let membership = |name: &str, log: &str, relay: &str| -> Membership {
+            format!("name = \"{name}\"\n[cluster]\nid = \"{OLD}\"\nlog = \"{log}\"\n{relay}")
+                .parse()
+                .expect("a membership")
+        };
+        let relay = "relay = \"https://relay.example.org/\"";
+        let installed = membership("dev", A, relay);
+        let log = name("a");
+        assert!(held(None, &installed, &log).is_ok());
+        assert!(held(Some(&installed), &installed, &log).is_ok());
+        assert!(held(Some(&membership("prod", B, "")), &installed, &log).is_ok());
+        let moved = held(Some(&installed), &membership("dev", B, relay), &name("b"))
+            .expect_err("the log moved");
+        assert_eq!(
+            moved.to_string(),
+            "log host `b` differs from the one this machine's membership pins at \
+             `/etc/belmont/cluster.toml`; moving the log is not built"
+        );
+        let moved =
+            held(Some(&installed), &membership("dev", A, ""), &log).expect_err("the relay moved");
+        assert_eq!(
+            moved.to_string(),
+            "relay n0's differs from `https://relay.example.org/`, which this machine's \
+             membership pins at `/etc/belmont/cluster.toml`; moving the relay is not built"
         );
     }
 
