@@ -18,6 +18,7 @@ mod darwin;
 mod layout;
 mod live;
 mod read;
+mod report;
 mod seal;
 mod seed;
 mod settings;

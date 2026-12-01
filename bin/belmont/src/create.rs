@@ -9,7 +9,8 @@
 //! | `Cloud` | `belmont apply`'s services section | [`Disks`] as [`provision::Images`]: the disk its instance is created from |
 //!
 //! [`Disks::write`] is the one way from a host to its boot disk: the image the host boots,
-//! evaluated and built, written with the host's credential.
+//! evaluated and built, written with the host's credential. `apply` then takes the log's folds
+//! ([`folds`]), waiting for a log whose host it has just created.
 
 use std::fs::{DirBuilder, File, OpenOptions};
 use std::io;
@@ -22,9 +23,10 @@ use futures_util::future::LocalBoxFuture;
 use identity::{Name, Root, Seed};
 use log::Log;
 use nix::{Config, Daemon, Derivation, StorePath, System};
-use protocol::{Failure, Folds, Progress};
+use protocol::Folds;
 
-use crate::apply::{self, QUIET};
+use crate::apply::QUIET;
+use crate::cluster::warn_skipped;
 use crate::darwin::Mac;
 use crate::layout::{self, Table};
 use crate::live::Live;
@@ -112,8 +114,7 @@ impl provision::Images for Disks<'_> {
 ///
 /// # Errors
 ///
-/// The password refused, and the build or the switch failing; the bar then settles into the
-/// host's failed line.
+/// The password refused, and the build or the switch failing.
 pub(crate) async fn switch(
     mac: &Mac<'_>,
     derivation: &Derivation<System>,
@@ -124,17 +125,11 @@ pub(crate) async fn switch(
     let host = mac.host().name();
     mac.authorize(derivation)?;
     let mut bar = live.bar(table, &host.as_str().into(), "switching");
-    match mac.switch(derivation, daemon, &mut bar).await {
-        Ok(_) => {
-            bar.clear();
-            Ok(())
-        }
-        Err(error) => {
-            let failure = Failure::Switch(format!("{error:#}"));
-            bar.finish(&apply::progressed(host, &Progress::Failed(failure)));
-            bail!("failed to switch host `{host}`")
-        }
-    }
+    mac.switch(derivation, daemon, &mut bar)
+        .await
+        .with_context(|| format!("failed to switch host `{host}`"))?;
+    bar.clear();
+    Ok(())
 }
 
 /// Creates `guest`, a guest of `mac`, this Mac, whose disk is absent: refuses an image the store
@@ -186,7 +181,8 @@ pub(crate) async fn guest(
 }
 
 /// Folds the log's [`Folds`] from `log`, whose host is `host`, waiting for the log to answer for
-/// as long as [`QUIET`]: a log whose host this run created answers once its machine boots.
+/// as long as [`QUIET`]: a log whose host this run created answers once its machine boots. Says
+/// on standard error when the newest `Declaration` is one this belmont skips ([`warn_skipped`]).
 ///
 /// # Errors
 ///
@@ -207,5 +203,7 @@ pub(crate) async fn folds(log: &Log, host: &Name, mac: Option<&Mac<'_>>) -> Resu
             layout::duration(QUIET)
         );
     };
-    folds.with_context(|| format!("failed to read the log of host `{host}`"))
+    let folds = folds.with_context(|| format!("failed to read the log of host `{host}`"))?;
+    warn_skipped(log, host).await?;
+    Ok(folds)
 }

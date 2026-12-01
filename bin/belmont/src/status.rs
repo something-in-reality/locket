@@ -1,16 +1,16 @@
 //! `belmont status`: each host the newest declaration names, with its progress toward the system
-//! declared for it, and the system the host runs since when, one line per host.
+//! declared for it, and the system the host runs since when, one line per host
+//! ([`line`]).
 
 use std::io::Write as _;
 
 use anyhow::{Context as _, Result};
-use identity::{Host, Id, Name};
-use protocol::fold::Ref;
-use protocol::{Folds, Progress};
+use identity::Name;
+use protocol::Folds;
 
-use crate::apply::{progressed, unreported_line, version};
 use crate::cluster::{Reach, warn_skipped};
-use crate::layout::{Detail, Heading, Layout, Line, Mark};
+use crate::layout::{Heading, Layout, Line};
+use crate::report::line;
 use crate::settings::Settings;
 
 /// Folds the `declaration`, `deploy` and `status` topics to their ends, and prints a heading
@@ -47,39 +47,11 @@ fn render(cluster: &Name, lines: impl Iterator<Item = Line>, layout: &Layout) ->
     format!("{}  {cluster}\n{lines}", Heading("machines"))
 }
 
-/// Returns `host`'s line, named `name`: its progress toward the system the newest declaration of
-/// `folds` names for it, a failure by the first line of its error; then the system its newest
-/// successful `Status` runs, since that record's time as `layout` shows it.
-fn line(name: &Name, host: Id<Host>, folds: &Ref<'_>, layout: &Layout) -> Line {
-    if folds.unreported(host) {
-        return unreported_line(name);
-    }
-    let line = match folds.progress(host) {
-        Some(Progress::Failed(failure)) => {
-            let failure = failure.to_string();
-            let first = failure.lines().next().unwrap_or_default();
-            Line::new(Mark::Failed, name.as_str().into()).with(Detail::text(first))
-        }
-        Some(progress) => progressed(name, &progress),
-        None => {
-            Line::new(Mark::Left, name.as_str().into()).with(Detail::text("no system declared"))
-        }
-    };
-    match folds.running(host) {
-        Some(record) => line.with(Detail::Text(format!(
-            "{} since {}",
-            version(name, &record.payload.system),
-            layout.time(record.time)
-        ))),
-        None => line,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
 
-    use identity::EndpointId;
+    use identity::{EndpointId, Host, Id};
     use log::{Offset, Record};
     use nix::System;
     use protocol::{
@@ -239,9 +211,9 @@ mod tests {
     }
 
     // A recorded log, against declaration 4: dev-3 runs the system an older declaration named,
-    // and its switch to the declared one failed; dev-5's build failed and it runs nothing;
-    // server runs what is declared; spare, which the declaration names no system for, says so
-    // with the system it runs. Each host's `Deploy` is its builder's for declaration 4. On a
+    // and its switch to the declared one failed; dev-5's build failed and it runs nothing; each
+    // failure prints every line of its error. server runs what is declared; spare, which the
+    // declaration names no system for, says so with the system it runs. Each host's `Deploy` is its builder's for declaration 4. On a
     // terminal each time prints relative to now.
     #[test]
     fn each_host_shows_its_progress_and_what_it_runs() {
@@ -280,8 +252,10 @@ mod tests {
             [
                 String::from("machines  dev"),
                 String::from("  ✗ dev-3   switch: activation failed"),
+                String::from("              exit 4"),
                 format!("            26.11 (zcc3z2y8) since {}", since[0]),
                 String::from("  ✗ dev-5   build: error: builder failed"),
+                String::from("              exit 1"),
                 format!("  ✓ server  26.11 (4sd8k75h) since {}", since[1]),
                 String::from("  · spare   no system declared"),
                 format!(

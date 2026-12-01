@@ -7,35 +7,30 @@
 //! each account holds against its declaration, and once its questions are answered makes the
 //! changes, before the machines' are published.
 //!
-//! The machines section is three steps, each a type consumed to make the next, so publishing an
-//! unasked plan cannot be written.
+//! The machines section is four steps, each a type made only from the one before, so publishing
+//! an unasked plan cannot be written.
 //!
 //! - [`Context::new`] → [`Plan`] and [`Context`]: what was decided, and what acting on it
 //!   takes; nothing changed. It opens the declaration, with the cluster's flake locked; evaluates
 //!   the system of every host, of either class, to its derivation and adds the closure of each
-//!   derivation the newest `Declaration` does not name to a store in memory, and on a Mac finds
-//!   the darwin host the Mac is ([`Mac::find`]). The plan prints one line per host against the
-//!   newest `Declaration` the log holds, each guest of the Mac whose disk is absent as new.
-//!   `plan` ends there.
+//!   derivation the newest `Declaration` does not name to a store in memory; folds the log; and
+//!   on a Mac finds the darwin host the Mac is ([`Mac::find`]) and its guests whose disk is
+//!   absent. The plan prints one line per host against the newest `Declaration` the log holds
+//!   ([`report::planned`]). `plan` ends there.
 //! - [`Plan::ask`] → [`Answers`]: whether the Mac is the one darwin host its name does not name;
-//!   a declined or unasked question leaves the machines as they are. An `Answers` owns the plan
-//!   it answers, and [`Plan::ask`] alone makes one.
-//! - [`Answers::publish`], through the [`Context`]: the effects. On a Mac whose process has yet
-//!   to report to the log, it makes the Mac its host ([`create::switch`]); it creates each absent
-//!   guest ([`create::guest`]), and reads the log again when it did not answer the plan
-//!   ([`create::folds`]), as on a first run, whose log lives in a guest yet to exist. Then it
-//!   serves the closures and appends a `Declaration` conditional on the one the
-//!   plan read; an error before the append leaves the log as it was. Then it waits until an
-//!   object host holds every closure the record names, and follows the `deploy`, `status` and
-//!   `diagnostic` topics, each host a [`Bar`] of its [`Progress`] and its newest diagnostic, until
-//!   every host it waits for runs its system or has failed, or until nothing has been heard for
-//!   [`QUIET`]. A failed build's line holds nix's error from its `Deploy`, the failed derivations
-//!   and the lines that carry why, then the last lines its builder forwarded before the `Deploy`.
-//!   It waits for each host the plan names changed or new, and each unchanged host that runs
-//!   another system than its own as the plan is read; a diagnostic from one of them or from its
-//!   builder is heard. A darwin host, which builds and switches itself, is waited for as any
-//!   other, but for a Mac other than this one whose process has yet to report: its line says to
-//!   run `belmont apply` on it.
+//!   a declined or unasked question leaves the machines as they are.
+//! - [`Answers::create`] → [`Created`]: every absent machine this run can make exists
+//!   ([`create`]): this Mac switched while the log holds no `Status` of it, and each absent guest
+//!   of it written. A `Created` holds the log's folds: the plan's, or, when the log did not answer
+//!   the plan, as on a first run whose log lives in a guest yet to exist, folded once it answers.
+//! - [`Created::publish`]: serves the closures and appends a `Declaration` conditional on the one
+//!   the plan read; an error before the append leaves the log as it was. Then it waits until an
+//!   object host holds every closure the record names, and follows the cluster
+//!   ([`report::follow`]) until every host it waits for runs its system or has failed, or until
+//!   nothing has been heard for [`QUIET`]. It waits for each host the plan names changed or new,
+//!   and each unchanged host that runs another system than its own as the plan is read. A Mac
+//!   other than this one whose process has yet to report is left, its line naming
+//!   `belmont apply` on it.
 //!
 //! Standard output holds each section's heading, one [`Line`] per host, resource and event,
 //! the plan's totals in words, the [`Live`] lines of work in progress, and under `apply` one line
@@ -43,7 +38,6 @@
 //! says what changes ([`SystemConfiguration::changes`]) and its system's short hash.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fmt::{self, Display};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Duration;
@@ -56,15 +50,10 @@ use futures_util::{StreamExt as _, TryStreamExt as _, stream};
 use identity::{EndpointId, Host, Id, Name, RelayUrl, Root, Seed};
 use iroh::protocol::Router;
 use iroh_blobs::api::TempTag;
-use log::{Log, Offset, Record};
+use log::{Log, Record};
 use nix::{Daemon, Derivation, System};
 use object::Store;
-use protocol::fold::Ref;
-use protocol::{
-    Build, Change, Closure, Declaration, Deploy, Diagnostic, Failure, Folds, Outcome, Progress,
-};
-use tokio::sync::watch;
-use tokio::time::{Instant, sleep_until};
+use protocol::{Build, Change, Closure, Declaration, Diagnostic, Folds, Outcome};
 
 use build::SystemConfiguration;
 
@@ -72,7 +61,8 @@ use crate::cluster::{Cluster, warn_skipped};
 use crate::create::{self, Disks};
 use crate::darwin::{self, Mac};
 use crate::layout::{self, Count, Detail, Heading, Layout, Line, Mark, Table};
-use crate::live::{Bar, Live};
+use crate::live::Live;
+use crate::report::{self, Diagnostics, Followed, Report, Summary};
 use crate::seed::{self, Seeding};
 use crate::settings::{self, Settings};
 
@@ -89,12 +79,6 @@ const HOLD: Duration = Duration::from_secs(300);
 /// takes to fall back from a system that fails at boot, three boots of it and one of the system
 /// before.
 pub(crate) const QUIET: Duration = Duration::from_mins(10);
-
-/// How many of a failed build's last lines `apply` prints, as many as nix prints.
-const LOG_LINES: usize = 25;
-
-/// The diagnostics `apply` has heard since its declaration, by author.
-type Diagnostics = BTreeMap<EndpointId, Vec<Record<Diagnostic>>>;
 
 /// The exit code of an `apply` an interrupt ended: 128 and `SIGINT`.
 const INTERRUPTED: u8 = 130;
@@ -326,11 +310,13 @@ async fn sections(
         summary.changes = published.unwrap_or_default();
     }
     let code = match machines {
-        Some((answers, context)) => reported(
-            "machines",
-            answers.publish(context, &layout, live).await,
-            &mut failed,
-        ),
+        Some((answers, context)) => {
+            let published = async {
+                let created = answers.create(context, &layout, live).await?;
+                created.publish(&layout, live).await
+            };
+            reported("machines", published.await, &mut failed)
+        }
         None => None,
     };
     let code = code.map(|(code, hosts)| {
@@ -368,64 +354,6 @@ fn render(
         .collect();
     let totals = layout.totals(hosts.words("host").chain(resources.words("resource")));
     format!("{}\n{totals}\n", sections.join("\n"))
-}
-
-/// What an `apply` did, as its last line says: the sections that failed, how each host it waited
-/// for ended, and each change to the services.
-#[derive(Debug, Default)]
-struct Summary {
-    failed: BTreeSet<&'static str>,
-    hosts: Count,
-    changes: Count,
-}
-
-impl Summary {
-    /// Returns the run's mark: failed when a section, a host or a change failed; in progress when
-    /// a host is; done otherwise.
-    fn mark(&self) -> Mark {
-        let failures = self.hosts.of(Mark::Failed) + self.changes.of(Mark::Failed);
-        if !self.failed.is_empty() || failures > 0 {
-            Mark::Failed
-        } else if self.hosts.of(Mark::Working) > 0 {
-            Mark::Working
-        } else {
-            Mark::Done
-        }
-    }
-}
-
-impl Display for Summary {
-    /// Writes `<mark> <counts>`: each section that failed, then each count that is not zero,
-    /// joined by ` · `, or `no changes`; as `✓ 2 hosts running · 5 changes`.
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let (hosts, changes) = (&self.hosts, &self.changes);
-        let counts = [
-            counted(hosts.of(Mark::Failed), "host", " failed"),
-            counted(changes.of(Mark::Failed), "change", " failed"),
-            counted(hosts.of(Mark::Done), "host", " running"),
-            counted(hosts.of(Mark::Working), "host", " pending"),
-            counted(changes.of(Mark::Done), "change", ""),
-            counted(changes.of(Mark::Left), "change", " left"),
-        ];
-        let parts: Vec<String> = self
-            .failed
-            .iter()
-            .map(|section| format!("{section} failed"))
-            .chain(counts.into_iter().flatten())
-            .collect();
-        let parts = if parts.is_empty() {
-            String::from("no changes")
-        } else {
-            parts.join(" · ")
-        };
-        write!(f, "{} {parts}", self.mark())
-    }
-}
-
-/// Returns `<count> <noun><state>`, the noun agreeing in number, or `None` when `count` is zero.
-fn counted(count: usize, noun: &str, state: &str) -> Option<String> {
-    let plural = if count == 1 { "" } else { "s" };
-    (count > 0).then(|| format!("{count} {noun}{plural}{state}"))
 }
 
 /// What a plan is read against, as its first line says.
@@ -471,48 +399,17 @@ struct Plan {
 }
 
 impl Plan {
-    /// Returns the line of each host against the newest `Declaration`, each guest this Mac
-    /// creates as new.
+    /// Returns the line of each host against the newest `Declaration` ([`report::planned`]).
     fn lines(&self) -> Vec<Line> {
         let newest = self.against.newest().map(|newest| &newest.payload);
-        let hosts = self
-            .record
-            .plan(newest)
-            .into_iter()
+        let hosts = self.record.plan(newest).into_iter();
+        hosts
             .map(|(host, _, change, system)| {
-                let mark = if self.guests.contains(&host) {
-                    Mark::New
-                } else {
-                    change.into()
-                };
-                let detail = self.detail(&host, mark, &system);
-                Line::new(mark, host.as_str().into()).with(detail)
-            });
-        hosts.collect()
-    }
-
-    /// Returns what `host`'s line, of `mark`, says of its system `system`: `new`, or `new guest`
-    /// for a guest this Mac creates, and the system's short hash for a new host; what changes and the short hash for a host whose
-    /// changes read; and otherwise the system's version and short hash.
-    fn detail(&self, host: &Name, mark: Mark, system: &System) -> Detail {
-        let hash = system.store_path().short().to_string();
-        let hash = hash
-            .rsplit_once(' ')
-            .map_or(hash.as_str(), |(_, hash)| hash);
-        match (mark, self.changes.get(host)) {
-            (Mark::New, _) if self.guests.contains(host) => {
-                Detail::Text(format!("new guest {hash}"))
-            }
-            (Mark::New, _) => Detail::Text(format!("new {hash}")),
-            (Mark::Change, Some(changes)) if !changes.is_empty() => {
-                let mut items = changes.clone();
-                if let Some(last) = items.last_mut() {
-                    last.push_str(&format!(" {hash}"));
-                }
-                Detail::Items(items)
-            }
-            _ => Detail::Text(version(host, system)),
-        }
+                let guest = self.guests.contains(&host);
+                let changes = self.changes.get(&host).map(Vec::as_slice);
+                report::planned(&host, change, &system, guest, changes)
+            })
+            .collect()
     }
 
     /// Returns the table of the section's lines, laid out for `layout`.
@@ -566,7 +463,7 @@ struct Context<'a> {
     reused: Vec<Derivation<System>>,
     mac: Option<Mac<'a>>,
     log: Log,
-    folded: Option<Folds>,
+    folds: Option<Folds>,
 }
 
 impl<'a> Context<'a> {
@@ -706,87 +603,117 @@ impl<'a> Context<'a> {
             reused,
             mac,
             log,
-            folded,
+            folds: folded,
         };
         Ok((plan, context))
     }
 }
 
 impl Answers {
-    /// Makes the plan's changes through `context`: switches this Mac itself when its process has
-    /// yet to report to the log, and creates the guests it runs whose disk is absent; reads the
-    /// log again when the plan could not,
-    /// and appends the `Declaration`; then waits until an object host holds its closures, follows
-    /// the cluster, printing each host's line laid out for `layout`, and returns the section's
-    /// exit code with the count of how each host ended. A darwin host other than this Mac whose
-    /// process has yet to report is left, its line naming `belmont apply` on it.
+    /// Makes every absent machine this run can make exist, through `context`: switches this Mac
+    /// while the log holds no `Status` of it ([`create::switch`]), as a bar of `live` laid out for
+    /// `layout`, and creates each guest of it whose disk is absent ([`create::guest`]); then takes
+    /// the log's folds, the plan's, or, when the log did not answer the plan, folded once it
+    /// answers ([`create::folds`]).
     ///
     /// # Errors
     ///
-    /// Any step before the append, with nothing appended; the append refused; and, with the
-    /// declaration standing, no object host taking the closures.
-    async fn publish(
+    /// The Mac's switch or a guest's creation failing, and the log failing to fold.
+    async fn create<'a>(
         self,
-        context: Context<'_>,
+        context: Context<'a>,
         layout: &Layout,
         live: &Live,
-    ) -> Result<(ExitCode, Count)> {
+    ) -> Result<Created<'a>> {
         let plan = self.into_plan();
-        let table = plan.table(layout);
-        let log_host = plan.log.clone();
-        let reading = format!("failed to read the log of host `{log_host}`");
         let Context {
             cluster,
             flake,
             root,
             daemon,
             store,
-            mut held,
+            held,
             reused,
             mac,
             log,
-            folded,
+            folds,
         } = context;
-        let Plan {
-            record,
-            against,
-            guests,
-            ..
-        } = plan;
-        let newest = against.newest();
-        let plan = record.plan(newest.map(|newest| &newest.payload));
-        let (folds, object_hosts) = async {
-            if let Some(mac) = &mac {
-                let id = record.topology().hosts()[mac.host().name()];
-                let reported = folded
-                    .as_ref()
-                    .is_some_and(|folds| folds.borrow().statuses().get(id).is_some());
-                if !reported {
-                    let derivation = &record.builds()[&id].derivation;
-                    create::switch(mac, derivation, daemon, live, table).await?;
-                }
-                let disks = Disks::new(flake, root);
-                for guest in &guests {
-                    let guest = cluster.declaration.host(guest)?;
-                    create::guest(&disks, mac, guest, daemon).await?;
-                }
+        if let Some(mac) = &mac {
+            let id = plan.record.topology().hosts()[mac.host().name()];
+            let reported = folds
+                .as_ref()
+                .is_some_and(|folds| folds.borrow().statuses().get(id).is_some());
+            if !reported {
+                let derivation = &plan.record.builds()[&id].derivation;
+                create::switch(mac, derivation, daemon, live, plan.table(layout)).await?;
             }
-            let folded = match folded {
-                Some(folded) => folded,
-                None => {
-                    let folded = create::folds(&log, &log_host, mac.as_ref()).await?;
-                    warn_skipped(&log, &log_host).await?;
-                    folded
-                }
-            };
-            let object_hosts = reachable(cluster).await?;
-            Ok::<_, anyhow::Error>((folded, object_hosts))
+            let disks = Disks::new(flake, root);
+            for guest in &plan.guests {
+                let guest = cluster.declaration.host(guest)?;
+                create::guest(&disks, mac, guest, daemon).await?;
+            }
         }
-        .await?;
+        let folds = match folds {
+            Some(folds) => folds,
+            None => create::folds(&log, &plan.log, mac.as_ref()).await?,
+        };
+        Ok(Created {
+            plan,
+            cluster,
+            daemon,
+            store,
+            held,
+            reused,
+            log,
+            folds,
+        })
+    }
+}
 
-        let local = mac.as_ref().map(|mac| mac.host().name());
-        let (unreported, plan): (Vec<_>, Vec<_>) =
-            plan.into_iter().partition(|(host, id, change, _)| {
+/// What publishing acts through once every absent machine this run can make exists: the plan
+/// answered, the cluster and its log, the local nix daemon, the closures held in memory and the
+/// derivations whose closures are not, and the log's folds.
+struct Created<'a> {
+    plan: Plan,
+    cluster: &'a Cluster,
+    daemon: &'a mut Daemon,
+    store: Store,
+    held: Vec<TempTag>,
+    reused: Vec<Derivation<System>>,
+    log: Log,
+    folds: Folds,
+}
+
+impl Created<'_> {
+    /// Appends the plan's `Declaration`, serving its closures until an object host holds them,
+    /// then follows the cluster, printing each host's line laid out for `layout`, and returns the
+    /// section's exit code with the count of how each host ended. A darwin host other than this
+    /// Mac whose process has yet to report is left, its line naming `belmont apply` on it.
+    ///
+    /// # Errors
+    ///
+    /// No object host reachable or a closure failing to add, with nothing appended; the append
+    /// refused; and, with the declaration standing, no object host taking the closures.
+    async fn publish(self, layout: &Layout, live: &Live) -> Result<(ExitCode, Count)> {
+        let Created {
+            plan,
+            cluster,
+            daemon,
+            store,
+            mut held,
+            reused,
+            log,
+            folds,
+        } = self;
+        let table = plan.table(layout);
+        let log_host = &plan.log;
+        let record = &plan.record;
+        let newest = plan.against.newest();
+        let hosts = record.plan(newest.map(|newest| &newest.payload));
+        let object_hosts = reachable(cluster).await?;
+        let local = plan.mac.as_ref();
+        let (unreported, hosts): (Vec<_>, Vec<_>) =
+            hosts.into_iter().partition(|(host, id, change, _)| {
                 let declared = cluster.declaration.host(host);
                 *change != Change::Removed
                     && Some(host) != local
@@ -794,22 +721,16 @@ impl Answers {
                     && folds.borrow().statuses().get(*id).is_none()
             });
         for (host, ..) in &unreported {
-            let line = unreported_line(host);
-            live.bar(table, &host.as_str().into(), "switching")
-                .finish(&line);
+            live.print(&table.line(&report::unreported(host)));
         }
-        let waiting: Vec<_> = plan
+        let waiting: Vec<_> = hosts
             .iter()
             .filter(|(_, id, change, system)| folds.borrow().awaits(*id, *change, system))
-            .map(|(host, id, _, system)| {
-                let builder = record.builder(*id);
-                (host.clone(), *id, builder, system.clone())
-            })
+            .map(|(host, id, ..)| (host.clone(), *id, record.builder(*id)))
             .collect();
-
         let authors: BTreeSet<EndpointId> = waiting
             .iter()
-            .flat_map(|(_, id, ..)| record.heard(*id))
+            .flat_map(|(_, id, _)| record.heard(*id))
             .map(EndpointId::from)
             .collect();
 
@@ -830,7 +751,7 @@ impl Answers {
         let closures: BTreeSet<Closure> = builds.map(|build| build.closure).collect();
         let planned = newest.map(|newest| newest.offset);
         let mut writer = log.writer().after(planned);
-        let appended = writer.append(&record).await.map_err(|error| match error {
+        let appended = writer.append(record).await.map_err(|error| match error {
             log::Error::Conflict { .. } => {
                 anyhow!("declaration superseded by another apply; run `belmont plan` again")
             }
@@ -849,13 +770,17 @@ impl Answers {
 
         let insert = move |diagnostics: &mut Diagnostics, record: Record<Diagnostic>| {
             if authors.contains(&record.author) {
-                diagnostics.entry(record.author).or_default().push(record);
+                diagnostics.insert(record.author, record);
             }
         };
-        let diagnostics = log.after(appended).fold(insert).await.context(reading)?;
+        let diagnostics = log
+            .after(appended)
+            .fold(insert)
+            .await
+            .with_context(|| format!("failed to read the log of host `{log_host}`"))?;
         let mut report = Report::new(appended, waiting.into_iter());
         let followed = Followed { folds, diagnostics };
-        let outcome = follow(&mut report, live, table, followed).await?;
+        let outcome = report::follow(&mut report, live, table, layout, followed).await?;
         drop(held);
         router.shutdown().await.ok();
         let code = match outcome {
@@ -866,322 +791,6 @@ impl Answers {
         // A Mac left for its own `apply` is counted as pending.
         let left = unreported.iter().map(|_| Mark::Working);
         Ok((code, report.marks().chain(left).collect()))
-    }
-}
-
-/// Returns `system` as `host`'s line shows it: its short store path without the
-/// `nixos-system-<host>-` or `darwin-system-` its name starts with, as `26.11 (rb1q4nif)`.
-pub(crate) fn version(host: &Name, system: &System) -> String {
-    let short = system.store_path().short().to_string();
-    let nixos = format!("nixos-system-{host}-");
-    [nixos.as_str(), "darwin-system-"]
-        .into_iter()
-        .find_map(|prefix| short.strip_prefix(prefix))
-        .unwrap_or(&short)
-        .to_owned()
-}
-
-/// Returns the line of the Mac `host`, whose process has never reported: nothing builds its system
-/// until `belmont apply` runs on the Mac.
-pub(crate) fn unreported_line(host: &Name) -> Line {
-    let detail = "no status from its process; run `belmont apply` on the Mac";
-    Line::new(Mark::Left, host.as_str().into()).with(Detail::text(detail))
-}
-
-/// Returns `host`'s line at `progress`: building and switching in progress, running done, and a
-/// failure with its error.
-pub(crate) fn progressed(host: &Name, progress: &Progress) -> Line {
-    let line = Line::new(progress.into(), host.as_str().into());
-    match progress {
-        Progress::Pending => line.with(Detail::text("building")),
-        Progress::Built => line.with(Detail::text("switching")),
-        Progress::Running => line,
-        Progress::Failed(failure) => line.with(Detail::Text(failure.to_string())),
-    }
-}
-
-impl From<Change> for Mark {
-    fn from(change: Change) -> Mark {
-        match change {
-            Change::New => Mark::New,
-            Change::Changes => Mark::Change,
-            Change::Removed => Mark::Remove,
-            Change::Unchanged => Mark::Unchanged,
-        }
-    }
-}
-
-impl From<&Progress> for Mark {
-    fn from(progress: &Progress) -> Mark {
-        match progress {
-            Progress::Pending | Progress::Built => Mark::Working,
-            Progress::Running => Mark::Done,
-            Progress::Failed(_) => Mark::Failed,
-        }
-    }
-}
-
-/// What `apply` waits for once it has appended: the declaration's offset, and each host whose
-/// system changes.
-#[derive(Debug)]
-struct Report {
-    declaration: Offset,
-    hosts: BTreeMap<Name, Waited>,
-}
-
-/// A host `apply` waits for: its id, its builder, its system, and the progress last printed.
-#[derive(Debug)]
-struct Waited {
-    id: Id<Host>,
-    builder: Option<Id<Host>>,
-    system: System,
-    progress: Progress,
-}
-
-impl Report {
-    /// Returns the report of the declaration at `declaration` over `hosts`, each with its id, its
-    /// builder and its system, and each pending.
-    fn new(
-        declaration: Offset,
-        hosts: impl Iterator<Item = (Name, Id<Host>, Option<Id<Host>>, System)>,
-    ) -> Report {
-        let hosts = hosts.map(|(host, id, builder, system)| {
-            let progress = Progress::Pending;
-            let waited = Waited {
-                id,
-                builder,
-                system,
-                progress,
-            };
-            (host, waited)
-        });
-        Report {
-            declaration,
-            hosts: hosts.collect(),
-        }
-    }
-
-    /// Reads each host's progress from `folds`, and returns the line of each host whose progress
-    /// changed. Progress is read once the folds hold the report's declaration as the newest. A
-    /// failed build's detail holds the build's log from `diagnostics`.
-    fn update(&mut self, folds: &Ref<'_>, diagnostics: &Diagnostics) -> Vec<(Name, Line)> {
-        let newest = folds.declaration().map(|newest| newest.offset);
-        if newest != Some(self.declaration) {
-            return Vec::new();
-        }
-        let mut changed = Vec::new();
-        for (host, waited) in &mut self.hosts {
-            if waited.progress.is_final() {
-                continue;
-            }
-            let Some(progress) = folds.progress(waited.id) else {
-                continue;
-            };
-            let deploy = folds.deploy(waited.id);
-            if progress != waited.progress {
-                let line = match (&progress, deploy) {
-                    (Progress::Failed(failure @ Failure::Build(_)), Some(deploy)) => {
-                        let log = std::iter::once(failure.to_string())
-                            .chain(build_log(diagnostics, deploy))
-                            .collect::<Vec<_>>()
-                            .join("\n");
-                        Line::new(Mark::Failed, host.as_str().into()).with(Detail::Text(log))
-                    }
-                    (progress, _) => progressed(host, progress),
-                };
-                changed.push((host.clone(), line));
-                waited.progress = progress;
-            }
-        }
-        changed
-    }
-
-    /// Returns what `host` is doing in its phase, the first line of the newest diagnostic from
-    /// `diagnostics` that tells of it: its builder's while it builds, its own while it switches;
-    /// each store path named by its name alone.
-    fn step(&self, host: &Name, diagnostics: &Diagnostics) -> Option<String> {
-        let waited = self.hosts.get(host)?;
-        let author = match waited.progress {
-            Progress::Pending => waited.builder.unwrap_or(waited.id),
-            _ => waited.id,
-        };
-        let newest = diagnostics.get(&EndpointId::from(author))?.last()?;
-        let line = newest.payload.message.lines().next()?;
-        Some(line.split(' ').map(stored).collect::<Vec<_>>().join(" "))
-    }
-
-    /// Returns the line of each host still on its way once [`QUIET`] passes, with what it waits
-    /// for.
-    fn pending(&self) -> Vec<(Name, Line)> {
-        self.hosts
-            .iter()
-            .filter(|(_, waited)| !waited.progress.is_final())
-            .map(|(host, waited)| {
-                let system = version(host, &waited.system);
-                let detail = match waited.progress {
-                    Progress::Built => format!("built; no switch to {system} reported"),
-                    _ => format!("no build of {system} reported"),
-                };
-                let line = Line::new(Mark::Working, host.as_str().into());
-                (host.clone(), line.with(Detail::Text(detail)))
-            })
-            .collect()
-    }
-
-    /// Returns the mark of each host's progress.
-    fn marks(&self) -> impl Iterator<Item = Mark> + '_ {
-        self.hosts.values().map(|waited| (&waited.progress).into())
-    }
-
-    /// Returns how the report's hosts stand together.
-    fn outcome(&self) -> Outcome {
-        self.hosts.values().map(|waited| &waited.progress).collect()
-    }
-}
-
-/// Returns `word` with a store path in it named by its name alone, without the store's
-/// directory, the digest and a derivation's `.drv`: `'/nix/store/<digest>-belmont-0.64.0.drv'`
-/// as `'belmont-0.64.0'`.
-fn stored(word: &str) -> String {
-    let Some((before, path)) = word.split_once("/nix/store/") else {
-        return word.to_owned();
-    };
-    let name = path.get(33..).unwrap_or(path);
-    let (name, after) = name
-        .find(['\'', '"', ':', ','])
-        .map_or((name, ""), |end| name.split_at(end));
-    let name = name.strip_suffix(".drv").unwrap_or(name);
-    format!("{before}{name}{after}")
-}
-
-/// Returns the messages of the last [`LOG_LINES`] of `diagnostics` that the author of `deploy`, a
-/// failed build's, forwarded before it: the build's log, which a builder forwards before its
-/// `Deploy`.
-fn build_log<'a>(
-    diagnostics: &'a Diagnostics,
-    deploy: &Record<Deploy>,
-) -> impl Iterator<Item = String> + 'a {
-    let before: Vec<_> = diagnostics
-        .get(&deploy.author)
-        .into_iter()
-        .flatten()
-        .filter(|diagnostic| diagnostic.offset < deploy.offset)
-        .collect();
-    let skipped = before.len().saturating_sub(LOG_LINES);
-    before
-        .into_iter()
-        .skip(skipped)
-        .map(|diagnostic| diagnostic.payload.message.clone())
-}
-
-/// The folds `apply` follows once it has appended: the log's, and the diagnostics of the hosts
-/// it waits for.
-struct Followed {
-    folds: Folds,
-    diagnostics: watch::Receiver<Diagnostics>,
-}
-
-/// Follows the folds, each of `report`'s hosts a bar of `live` in `table` showing its phase and
-/// its step, until every host is running or failed, a newer declaration supersedes the report's,
-/// [`QUIET`] passes with nothing heard, or an interrupt comes; each bar settles into its host's
-/// final line. Returns how the report's hosts then stand, or `None` after an interrupt.
-async fn follow(
-    report: &mut Report,
-    live: &Live,
-    table: Table,
-    followed: Followed,
-) -> Result<Option<Outcome>> {
-    let Followed {
-        mut folds,
-        mut diagnostics,
-    } = followed;
-    let mut bars: BTreeMap<Name, Bar> = report
-        .hosts
-        .keys()
-        .map(|host| {
-            (
-                host.clone(),
-                live.bar(table, &host.as_str().into(), "building"),
-            )
-        })
-        .collect();
-    let interrupt = tokio::signal::ctrl_c();
-    tokio::pin!(interrupt);
-    let mut deadline = Instant::now() + QUIET;
-    let mut count = 0;
-    loop {
-        let changed = report.update(&folds.borrow(), &diagnostics.borrow_and_update());
-        if !changed.is_empty() {
-            deadline = Instant::now() + QUIET;
-        }
-        for (host, line) in changed {
-            match line.mark {
-                Mark::Working => {
-                    if let Some(bar) = bars.get_mut(&host) {
-                        bar.phase(&line.summary());
-                    }
-                }
-                _ => {
-                    if let Some(bar) = bars.remove(&host) {
-                        bar.finish(&line);
-                    }
-                }
-            }
-        }
-        for (host, bar) in &bars {
-            if let Some(step) = report.step(host, &diagnostics.borrow()) {
-                bar.step(&step);
-            }
-        }
-        let outcome = report.outcome();
-        if outcome != Outcome::Converging {
-            return Ok(Some(outcome));
-        }
-        let superseded = folds
-            .borrow()
-            .declaration()
-            .map(|newest| newest.offset)
-            .filter(|newest| *newest > report.declaration);
-        if let Some(newer) = superseded {
-            tracing::info!(%newer, "a newer declaration supersedes the report's");
-            bars.into_values().for_each(Bar::clear);
-            eprintln!("a newer apply replaced this one; run `belmont status` to follow it");
-            return Ok(Some(outcome));
-        }
-        let ended = || anyhow!("log connection closed");
-        tokio::select! {
-            changed = folds.changed() => changed.map_err(|_| ended())?,
-            changed = diagnostics.changed() => {
-                changed.map_err(|_| ended())?;
-                let held = diagnostics.borrow().values().map(Vec::len).sum::<usize>();
-                if held > count {
-                    count = held;
-                    deadline = Instant::now() + QUIET;
-                }
-            }
-            () = sleep_until(deadline) => {
-                for (host, line) in report.pending() {
-                    if let Some(bar) = bars.remove(&host) {
-                        bar.finish(&line);
-                    }
-                }
-                eprintln!(
-                    "no progress for {}; hosts continue in the background; run `belmont status` \
-                     to follow them",
-                    layout::duration(QUIET)
-                );
-                return Ok(Some(Outcome::Converging));
-            }
-            interrupted = &mut interrupt => {
-                interrupted.context("failed to listen for an interrupt")?;
-                bars.into_values().for_each(Bar::clear);
-                eprintln!(
-                    "interrupted; hosts continue in the background; run `belmont status` to \
-                     follow them"
-                );
-                return Ok(None);
-            }
-        }
     }
 }
 
@@ -1265,11 +874,13 @@ async fn reachable(cluster: &Cluster) -> Result<Vec<(Name, EndpointId)>> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::path::PathBuf;
 
+    use log::Offset;
     use nix::StorePath;
-    use protocol::{Deploys, Status, Statuses};
+    use protocol::{Deploy, Deploys, Status, Statuses};
+    use tokio::sync::watch;
 
     use super::*;
 
@@ -1402,8 +1013,8 @@ mod tests {
         assert!(shared[0].to_string().ends_with("-shared"), "{shared:?}");
     }
 
-    const A: &str = "493b2d3b6138015f623f49d18125ff29d7c4bf9a16ed8ddf1277e75ef7a28716";
-    const B: &str = "330e4b32bb0bed5b85fc62cf0ab5ef03b0d9c8b5ca02510d1913a248d0cca3fa";
+    pub(crate) const A: &str = "493b2d3b6138015f623f49d18125ff29d7c4bf9a16ed8ddf1277e75ef7a28716";
+    pub(crate) const B: &str = "330e4b32bb0bed5b85fc62cf0ab5ef03b0d9c8b5ca02510d1913a248d0cca3fa";
     const OLD: &str = "6a35dfdf21c63fe1292e01d2ac3ddc9174b6f7a456bead63d2c4f848189c6d4b";
     const CLIENT: &str = "9f0d2e549fc723b164b3c05c01a596407725b4ba9090fed7e96c1650be296f93";
     const LAPTOP: &str = "f1ec1e0343d960f48ada399801608670f30e81f59d61778a814ede0f70e04bcc";
@@ -1416,25 +1027,26 @@ mod tests {
         ("client", CLIENT),
         ("laptop", LAPTOP),
     ];
-    const PROCESS: &str = "6a35dfdf21c63fe1292e01d2ac3ddc9174b6f7a456bead63d2c4f848189c6d4b";
+    pub(crate) const PROCESS: &str =
+        "6a35dfdf21c63fe1292e01d2ac3ddc9174b6f7a456bead63d2c4f848189c6d4b";
 
-    fn name(text: &str) -> Name {
+    pub(crate) fn name(text: &str) -> Name {
         text.parse().expect("a name")
     }
 
-    fn id(text: &str) -> Id<Host> {
+    pub(crate) fn id(text: &str) -> Id<Host> {
         text.parse().expect("an id")
     }
 
     /// The system of `host` at `version`.
-    fn system(host: &str, version: u8) -> System {
+    pub(crate) fn system(host: &str, version: u8) -> System {
         let hash = format!("{version}").repeat(32);
         let path = format!("/nix/store/{hash}-nixos-system-{host}-26.11");
         nix::test_utils::system(path.parse::<StorePath>().expect("a store path"))
     }
 
     /// A declaration naming each of `hosts` at its version, built by `a`.
-    fn declaration(hosts: &[(&str, u8)]) -> Declaration {
+    pub(crate) fn declaration(hosts: &[(&str, u8)]) -> Declaration {
         let host_id = |host| {
             id(HOSTS
                 .iter()
@@ -1488,7 +1100,7 @@ mod tests {
     }
 
     /// Returns `text` without its ANSI styles.
-    fn plain(text: &str) -> String {
+    pub(crate) fn plain(text: &str) -> String {
         anstream::adapter::strip_str(text).to_string()
     }
 
@@ -1502,7 +1114,7 @@ mod tests {
 
     /// The version and short hash of `host`'s system at `version`.
     fn shown(host: &str, version: u8) -> String {
-        super::version(&name(host), &system(host, version))
+        report::version(&name(host), &system(host, version))
     }
 
     // Against a recorded declaration of `a`, `b` and `old`, a declaration that keeps `a`, changes
@@ -1647,7 +1259,7 @@ mod tests {
         assert_eq!((count.of(Mark::Unchanged), count.of(Mark::Change)), (1, 1));
     }
 
-    fn record<T>(offset: u64, author: &str, payload: T) -> Record<T> {
+    pub(crate) fn record<T>(offset: u64, author: &str, payload: T) -> Record<T> {
         Record {
             offset: Offset::from(offset),
             time: "2026-11-18T09:00:00Z".parse().expect("a time"),
@@ -1659,7 +1271,12 @@ mod tests {
     /// Returns the `Deploy` of `host`'s build for the declaration at `declared` by `a`, the
     /// builder `declaration` assigns every host: the closure of the build of `version`, or the
     /// error.
-    fn deploy(offset: u64, host: &str, declared: u64, result: Result<u8, &str>) -> Record<Deploy> {
+    pub(crate) fn deploy(
+        offset: u64,
+        host: &str,
+        declared: u64,
+        result: Result<u8, &str>,
+    ) -> Record<Deploy> {
         let result = result
             .map(|version| Closure::from([version; 32]))
             .map_err(str::to_owned);
@@ -1671,7 +1288,12 @@ mod tests {
         record(offset, A, deploy)
     }
 
-    fn status(offset: u64, host: &str, version: u8, result: Result<(), &str>) -> Record<Status> {
+    pub(crate) fn status(
+        offset: u64,
+        host: &str,
+        version: u8,
+        result: Result<(), &str>,
+    ) -> Record<Status> {
         let status = Status::new(
             system(if host == A { "a" } else { "b" }, version),
             result.map_err(str::to_owned),
@@ -1679,172 +1301,11 @@ mod tests {
         record(offset, host, status)
     }
 
-    /// A report of declaration 10, waiting for `a` and `b` at version 2, its lines printed as
-    /// `apply` prints them, and the folds of a recorded log.
-    struct Recorded {
-        declaration: Record<Declaration>,
-        report: Report,
-        table: Table,
-        deploys: Deploys,
-        statuses: Statuses,
-        diagnostics: Diagnostics,
-        printed: Vec<String>,
-    }
-
-    impl Recorded {
-        fn new() -> Recorded {
-            let mut statuses = Statuses::default();
-            statuses.insert(status(2, A, 1, Ok(())));
-            statuses.insert(status(3, B, 1, Ok(())));
-            let hosts = [("a", A), ("b", B)]
-                .map(|(host, text)| (name(host), id(text), Some(id(A)), system(host, 2)));
-            Recorded {
-                declaration: record(10, PROCESS, declaration(&[("a", 2), ("b", 2)])),
-                report: Report::new(Offset::from(10), hosts.into_iter()),
-                table: Layout::default().table([&"a".into(), &"b".into()]),
-                deploys: Deploys::default(),
-                statuses,
-                diagnostics: Diagnostics::new(),
-                printed: Vec::new(),
-            }
-        }
-
-        /// Folds `deploys` and `statuses` in, and prints what changed.
-        fn fold(&mut self, deploys: Vec<Record<Deploy>>, statuses: Vec<Record<Status>>) {
-            for deploy in deploys {
-                self.deploys.insert(deploy);
-            }
-            for status in statuses {
-                self.statuses.insert(status);
-            }
-            let folds = Folds::new(
-                watch::channel(Some(self.declaration.clone())).1,
-                watch::channel(self.deploys.clone()).1,
-                watch::channel(self.statuses.clone()).1,
-            );
-            for line in self.report.update(&folds.borrow(), &self.diagnostics) {
-                self.printed.push(plain(&self.table.line(&line.1)));
-            }
-        }
-    }
-
-    // A recorded log: a deploy of the declaration before is no build of this one; `a` builds and
-    // runs its system; `b`'s build fails, with every line of its error; the report fails.
-    #[test]
-    fn a_failed_build_fails_the_report() {
-        let mut recorded = Recorded::new();
-        recorded.fold(vec![deploy(4, A, 1, Ok(1))], vec![]);
-        assert!(recorded.printed.is_empty(), "{:?}", recorded.printed);
-        recorded.fold(vec![deploy(11, A, 10, Ok(2))], vec![]);
-        recorded.fold(
-            vec![deploy(12, B, 10, Err("error: builder failed\nexit code 1"))],
-            vec![status(13, A, 2, Ok(()))],
-        );
-        assert_eq!(
-            recorded.printed,
-            [
-                "  … a  switching",
-                "  ✓ a",
-                "  ✗ b  build: error: builder failed\n       exit code 1",
-            ]
-        );
-        assert_eq!(recorded.report.outcome(), Outcome::Failed);
-    }
-
-    // A recorded log: `a` forwards thirty lines of `b`'s build, then `b`'s failed `Deploy`, then
-    // another line; `b`'s failed line holds the last 25 lines before the `Deploy`.
-    #[test]
-    fn a_failed_build_prints_its_last_lines() {
-        let mut recorded = Recorded::new();
-        for index in 1..=30u64 {
-            let diagnostic = Diagnostic {
-                unit: "belmont.service".into(),
-                priority: protocol::Priority::Informational,
-                time: "2026-11-18T09:00:00Z".parse().expect("a time"),
-                message: format!("line {index}"),
-            };
-            let after = record(if index == 30 { 50 } else { 10 + index }, A, diagnostic);
-            recorded
-                .diagnostics
-                .entry(after.author)
-                .or_default()
-                .push(after);
-        }
-        recorded.fold(
-            vec![deploy(40, B, 10, Err("error: builder failed"))],
-            vec![],
-        );
-        let indent = " ".repeat(7);
-        let lines: String = (5..=29)
-            .map(|index| format!("\n{indent}line {index}"))
-            .collect();
-        assert_eq!(
-            recorded.printed,
-            [format!("  ✗ b  build: error: builder failed{lines}")]
-        );
-    }
-
-    // A recorded log: both build; `a` runs its system, and `b`'s switch fails and is reported
-    // once; a failed switch from before the declaration is no failure of this one.
-    #[test]
-    fn a_failed_switch_fails_the_report() {
-        let mut recorded = Recorded::new();
-        recorded.fold(vec![], vec![status(5, B, 2, Err("an old failure"))]);
-        assert!(recorded.printed.is_empty(), "{:?}", recorded.printed);
-        recorded.fold(
-            vec![deploy(11, A, 10, Ok(2)), deploy(12, B, 10, Ok(2))],
-            vec![status(13, A, 2, Ok(()))],
-        );
-        recorded.fold(
-            vec![],
-            vec![status(14, B, 2, Err("switch-to-configuration failed"))],
-        );
-        recorded.fold(
-            vec![],
-            vec![status(15, B, 2, Err("switch-to-configuration failed"))],
-        );
-        assert_eq!(
-            recorded.printed,
-            [
-                "  ✓ a",
-                "  … b  switching",
-                "  ✗ b  switch: switch-to-configuration failed",
-            ]
-        );
-        assert_eq!(recorded.report.outcome(), Outcome::Failed);
-    }
-
-    // A recorded log: `a` converges and `b` never answers after its build; once the bound passes
-    // with nothing heard, `b` is pending with what it waits for, and the exit is a success. Every
-    // host running is a success too.
-    #[test]
-    fn a_host_that_never_answers_is_pending() {
-        let mut recorded = Recorded::new();
-        recorded.fold(
-            vec![deploy(11, A, 10, Ok(2)), deploy(12, B, 10, Ok(2))],
-            vec![status(13, A, 2, Ok(()))],
-        );
-        assert_eq!(recorded.report.outcome(), Outcome::Converging);
-        let pending = recorded.report.pending();
-        assert_eq!(
-            pending
-                .iter()
-                .map(|(_, line)| plain(&recorded.table.line(line)))
-                .collect::<Vec<_>>(),
-            [format!(
-                "  … b  built; no switch to {} reported",
-                shown("b", 2)
-            )]
-        );
-        recorded.fold(vec![], vec![status(14, B, 2, Ok(()))]);
-        assert_eq!(recorded.report.outcome(), Outcome::Converged);
-    }
-
     /// Returns a plan and an apply run as `apply` prints them for `layout`, without styles: the
     /// machines, `a` unchanged and `b` changed in its inputs and a guest's memory, against the
     /// apply of 09:00; the services of
-    /// [`services::tests::esther`]; then each change's outcome, one failing, `b` switching and
-    /// running, and the summary.
+    /// [`services::tests::esther`]; then each change's outcome, one failing, `b` switching from
+    /// the system it ran at 09:00 and running, and the summary.
     fn applied(layout: Layout) -> String {
         use services::tests::{setting, verification, zone};
         let newest = record(9, PROCESS, declaration(&[("a", 1), ("b", 1)]));
@@ -1887,8 +1348,19 @@ mod tests {
             printed += &(table.line(&line) + "\n");
         }
         let hosts = machines.table(&layout);
-        for progress in [Progress::Built, Progress::Running] {
-            printed += &(hosts.line(&progressed(&name("b"), &progress)) + "\n");
+        let declared = record(10, PROCESS, declaration(&[("a", 1), ("b", 2)]));
+        let mut deploys = Deploys::default();
+        deploys.insert(deploy(11, B, 10, Ok(2)));
+        let mut statuses = Statuses::default();
+        for running in [status(3, B, 1, Ok(())), status(12, B, 2, Ok(()))] {
+            statuses.insert(running);
+            let folds = Folds::new(
+                watch::channel(Some(declared.clone())).1,
+                watch::channel(deploys.clone()).1,
+                watch::channel(statuses.clone()).1,
+            );
+            let line = report::line(&name("b"), id(B), &folds.borrow(), &layout);
+            printed += &(hosts.line(&line) + "\n");
         }
         let summary = Summary {
             failed: BTreeSet::new(),
@@ -1941,7 +1413,8 @@ mod tests {
                 "  ✓ setting ssl",
                 "  ✓ bot management",
                 "  … b  switching",
-                "  ✓ b",
+                "       26.11 (11111111) since 12 minutes ago",
+                "  ✓ b  26.11 (22222222) since 12 minutes ago",
                 "✗ 1 change failed · 1 host running · 4 changes",
             ])
         );
@@ -1975,7 +1448,8 @@ mod tests {
                 "  ✓ setting ssl",
                 "  ✓ bot management",
                 "  … b  switching",
-                "  ✓ b",
+                "       26.11 (11111111) since 12 minutes ago",
+                "  ✓ b  26.11 (22222222) since 12 minutes ago",
                 "✗ 1 change failed · 1 host running · 4 changes",
             ])
         );
@@ -2007,7 +1481,8 @@ mod tests {
                 "  ✓ setting ssl",
                 "  ✓ bot management",
                 "  … b  switching",
-                "  ✓ b",
+                "       26.11 (11111111) since 2026-11-18T09:00:00Z",
+                "  ✓ b  26.11 (22222222) since 2026-11-18T09:00:00Z",
                 "✗ 1 change failed · 1 host running · 4 changes",
             ])
         );
@@ -2026,89 +1501,6 @@ mod tests {
             )),
             "machines  dev\n\n  no changes\n"
         );
-    }
-
-    // A host's step is the first line of the newest diagnostic of its builder while it builds,
-    // and of its own once built, each store path named by its name.
-    #[test]
-    fn a_hosts_step_is_its_newest_diagnostic() {
-        let mut recorded = Recorded::new();
-        let diagnostic = |offset, author, message: &str| {
-            let diagnostic = Diagnostic {
-                unit: "belmont.service".into(),
-                priority: protocol::Priority::Informational,
-                time: "2026-11-18T09:00:00Z".parse().expect("a time"),
-                message: message.into(),
-            };
-            record(offset, author, diagnostic)
-        };
-        for (offset, author, message) in [
-            (
-                11,
-                A,
-                "building '/nix/store/7ivs6pay5p8878wmv7m9y1qxlap9jxxx-belmont-0.64.0.drv'",
-            ),
-            (12, B, "switching\nto a"),
-        ] {
-            let record = diagnostic(offset, author, message);
-            recorded
-                .diagnostics
-                .entry(record.author)
-                .or_default()
-                .push(record);
-        }
-        let step = |recorded: &Recorded| recorded.report.step(&name("b"), &recorded.diagnostics);
-        assert_eq!(
-            step(&recorded).as_deref(),
-            Some("building 'belmont-0.64.0'")
-        );
-        recorded.fold(vec![deploy(13, B, 10, Ok(2))], vec![]);
-        assert_eq!(step(&recorded).as_deref(), Some("switching"));
-    }
-
-    // The diagnostic fold notifies on every record of the topic, and holds only those of the
-    // hosts the report waits for and their builders: a cluster that keeps logging elsewhere
-    // leaves the report pending once the bound passes, and a diagnostic the fold holds is heard.
-    #[tokio::test(start_paused = true)]
-    async fn a_diagnostic_from_another_host_is_not_heard() {
-        let recorded = Recorded::new();
-        let (_declarations, declarations) = watch::channel(Some(recorded.declaration.clone()));
-        let (_deploys, deploys) = watch::channel(Deploys::default());
-        let (_statuses, statuses) = watch::channel(recorded.statuses.clone());
-        let (logged, diagnostics) = watch::channel(Diagnostics::new());
-        let followed = Followed {
-            folds: Folds::new(declarations, deploys, statuses),
-            diagnostics,
-        };
-        let started = Instant::now();
-        let logging = tokio::spawn(async move {
-            tokio::time::sleep(QUIET / 2).await;
-            let diagnostic = Diagnostic {
-                unit: "belmont.service".into(),
-                priority: protocol::Priority::Informational,
-                time: "2026-11-18T09:00:00Z".parse().expect("a time"),
-                message: "building".into(),
-            };
-            logged.send_modify(|held| {
-                held.entry(A.parse().expect("an endpoint id"))
-                    .or_default()
-                    .push(record(11, A, diagnostic));
-            });
-            loop {
-                tokio::time::sleep(QUIET / 2).await;
-                logged.send_modify(|_| {});
-            }
-        });
-        let mut report = recorded.report;
-        let live = Live::new(&Layout::default());
-        let followed = follow(&mut report, &live, recorded.table, followed);
-        let outcome = tokio::time::timeout(QUIET * 4, followed).await;
-        logging.abort();
-        assert_eq!(
-            outcome.expect("the bound ends it").expect("an outcome"),
-            Some(Outcome::Converging)
-        );
-        assert_eq!(started.elapsed(), QUIET / 2 + QUIET);
     }
 
     // A declaration that declares no cluster has an empty machines section: `plan`
