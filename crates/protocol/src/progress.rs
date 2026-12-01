@@ -1,7 +1,8 @@
-//! What `belmont apply` plans and reports, each a decision over the folds.
+//! What `belmont apply` plans and reports: decisions of a `Declaration` against the newest, and
+//! decisions over the folds.
 //!
 //! [`Declaration::plan`] is how each host's system changes, a [`Change`], from the newest
-//! `Declaration` to the one `apply` appends; [`Statuses::awaits`] the hosts it then waits for,
+//! `Declaration` to the one `apply` appends; [`Ref::awaits`] the hosts it then waits for,
 //! and [`Declaration::heard`] the hosts whose diagnostics it hears. [`Progress`] is how far one
 //! host has come toward the system a `Declaration` names for it, which [`Ref::progress`]
 //! reads from the folds of the `deploy` and `status` topics: `apply` reports each change of it,
@@ -14,7 +15,7 @@ use identity::{Host, Id, Name};
 use nix::System;
 
 use crate::declaration::{Build, Declaration};
-use crate::fold::{Ref, Statuses};
+use crate::fold::Ref;
 
 /// How a host's system changes from the newest `Declaration` the log holds to the one
 /// `belmont apply` appends.
@@ -106,7 +107,7 @@ pub enum Failure {
     Switch(String),
 }
 
-impl Statuses {
+impl Ref<'_> {
     /// Returns whether `belmont apply` waits for `host`, whose `system` its plan names with
     /// `change`: a host that changes or is new, and an unchanged host whose newest successful
     /// `Status` names another system than its own, or none.
@@ -120,9 +121,7 @@ impl Statuses {
             Change::Changes | Change::New => true,
         }
     }
-}
 
-impl Ref<'_> {
     /// Returns whether `host` builds its own system, as a Mac does, and its process has appended
     /// no `Status`: nothing builds or switches the host until its process runs, and the process
     /// reports once it has.

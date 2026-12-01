@@ -62,9 +62,8 @@ type Connections = Arc<Mutex<BTreeMap<EndpointId, usize>>>;
 /// admission connections that have presented no signature.
 ///
 /// It answers every question of who may do what on the host: the endpoint's hook admits an
-/// endpoint (`Admission::admits`), the log's server asks whether an author writes a topic
-/// ([`Admission::writes`]), and ssh whether a caller is a signed process
-/// ([`Admission::is_signed`]). It is the endpoint's [`EndpointHooks`] and the
+/// endpoint (`Admission::admits`), and the log's server asks whether an author writes a topic
+/// ([`Admission::writes`]). It is the endpoint's [`EndpointHooks`] and the
 /// [`ProtocolHandler`] of [`ALPN`]. Clones share one state.
 ///
 /// Before the folds are set, and while they hold no `Declaration`, the host admits
@@ -154,7 +153,7 @@ impl Admission {
     /// Returns whether `endpoint` is a `belmont` process the cluster's key signed, whose admission
     /// connection is open.
     #[must_use]
-    pub fn is_signed(&self, endpoint: &EndpointId) -> bool {
+    fn is_signed(&self, endpoint: &EndpointId) -> bool {
         lock(&self.0.signed).contains_key(endpoint)
     }
 
@@ -168,18 +167,12 @@ impl Admission {
 }
 
 impl EndpointHooks for Admission {
-    /// Accepts a connection this endpoint opens, a connection on [`ALPN`], and a connection from
-    /// an endpoint `Admission::admits`; closes every other.
+    /// Accepts a connection on [`ALPN`], and otherwise as [`admit`] does with
+    /// `Admission::admits`.
     async fn after_handshake(&self, connection: &Connection) -> AfterHandshakeOutcome {
-        let remote = connection.remote_id();
-        if connection.side() == Side::Client || connection.alpn() == ALPN || self.admits(&remote) {
-            return AfterHandshakeOutcome::Accept;
-        }
-        debug!(%remote, "closing a connection from an endpoint the host does not admit");
-        AfterHandshakeOutcome::Reject {
-            error_code: NOT_ADMITTED,
-            reason: b"not admitted".to_vec(),
-        }
+        admit(connection, |remote| {
+            connection.alpn() == ALPN || self.admits(remote)
+        })
     }
 }
 
@@ -430,16 +423,27 @@ impl EndpointHooks for Hooks {
         }
     }
 
-    /// Accepts a connection this endpoint opens, and one from a host it was bound with; closes
-    /// every other.
+    /// Accepts a connection as [`admit`] does with the hosts it was bound with.
     async fn after_handshake(&self, connection: &Connection) -> AfterHandshakeOutcome {
-        if connection.side() == Side::Client || self.0.hosts.contains(&connection.remote_id()) {
-            return AfterHandshakeOutcome::Accept;
-        }
-        AfterHandshakeOutcome::Reject {
-            error_code: NOT_ADMITTED,
-            reason: b"not admitted".to_vec(),
-        }
+        admit(connection, |remote| self.0.hosts.contains(remote))
+    }
+}
+
+/// Returns what an endpoint's hook does with `connection` once its handshake completes: accepts
+/// it when this endpoint opened it or `admits` its remote endpoint, and closes it as
+/// [`NOT_ADMITTED`] otherwise.
+fn admit(
+    connection: &Connection,
+    admits: impl FnOnce(&EndpointId) -> bool,
+) -> AfterHandshakeOutcome {
+    let remote = connection.remote_id();
+    if connection.side() == Side::Client || admits(&remote) {
+        return AfterHandshakeOutcome::Accept;
+    }
+    debug!(%remote, "closing a connection from an endpoint not admitted");
+    AfterHandshakeOutcome::Reject {
+        error_code: NOT_ADMITTED,
+        reason: b"not admitted".to_vec(),
     }
 }
 

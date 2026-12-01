@@ -775,12 +775,9 @@ impl Answers {
         }
         let waiting: Vec<_> = plan
             .iter()
-            .filter(|(_, id, change, system)| {
-                let folds = folds.borrow();
-                folds.statuses().awaits(*id, *change, system)
-            })
+            .filter(|(_, id, change, system)| folds.borrow().awaits(*id, *change, system))
             .map(|(host, id, _, system)| {
-                let builder = record.heard(*id).nth(1);
+                let builder = record.builder(*id);
                 (host.clone(), *id, builder, system.clone())
             })
             .collect();

@@ -130,7 +130,7 @@ impl Declaration {
 
     /// Returns the builder this declaration assigns `host`'s build.
     #[must_use]
-    pub(crate) fn builder(&self, host: Id<Host>) -> Option<Id<Host>> {
+    pub fn builder(&self, host: Id<Host>) -> Option<Id<Host>> {
         self.build(host)?.builder
     }
 

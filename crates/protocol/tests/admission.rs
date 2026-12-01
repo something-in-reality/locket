@@ -218,7 +218,6 @@ async fn hosts_are_admitted_by_the_declaration_and_processes_by_signature() {
         "a host before any declaration"
     );
     assert!(reaches(client.endpoint(), host).await, "a signed process");
-    assert!(admission.is_signed(&process));
     let signed = [Declaration::TOPIC, "model"];
     let hosts = [Status::TOPIC, Deploy::TOPIC, Diagnostic::TOPIC];
     for topic in signed {
@@ -279,10 +278,9 @@ async fn signature_admits_its_own_endpoint_while_its_connection_is_open() {
         .expect("the client");
     let process = client.endpoint().id();
     assert!(reaches(client.endpoint(), host).await);
-    assert!(admission.is_signed(&process));
     client.endpoint().close().await;
     eventually("the closed process dropped", async || {
-        !admission.is_signed(&process)
+        !admission.writes(&process, Declaration::TOPIC)
     })
     .await;
 
@@ -296,7 +294,7 @@ async fn signature_admits_its_own_endpoint_while_its_connection_is_open() {
         !present(&impostor, host, &cluster.sign(&elsewhere)).await,
         "a signature over another endpoint's id"
     );
-    assert!(!admission.is_signed(&impostor.id()));
+    assert!(!admission.writes(&impostor.id(), Declaration::TOPIC));
     assert!(!reaches(&impostor, host).await);
     assert!(present(&impostor, host, &cluster.sign(&impostor.id())).await);
 
@@ -398,7 +396,7 @@ async fn client_is_admitted_again_by_a_restarted_host() {
         reaches(client.endpoint(), host_id).await
     })
     .await;
-    assert!(restarted.is_signed(&client.endpoint().id()));
+    assert!(restarted.writes(&client.endpoint().id(), Declaration::TOPIC));
 
     router.shutdown().await.expect("the router stops");
 }

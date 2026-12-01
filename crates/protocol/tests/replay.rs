@@ -468,7 +468,7 @@ fn plan_replays_to_the_known_answer() {
                 Planned {
                     host,
                     change: change.to_string(),
-                    awaited: folds.statuses.awaits(id, change, &system),
+                    awaited: folds.folds().borrow().awaits(id, change, &system),
                     system: system.store_path().clone(),
                     heard: heard.map(named).collect(),
                 }
