@@ -14,6 +14,7 @@ use identity::{Root, Seed};
 use provision::{Accounts, Change, Entry, Question, Resource, SERVICES};
 
 use crate::layout::{Count, Detail, Heading, Layout, Line, Mark, Name, Table};
+use crate::live::Live;
 use crate::terminal::{self, Answer};
 
 /// The services section's plan: the accounts, and what each holds against its declaration.
@@ -199,30 +200,34 @@ impl Services {
 
 impl Agreed {
     /// Plans again and makes the plan's changes still as shown, each removal and replacement as
-    /// agreed, printing a line of each change made and of each resource changed since the plan,
-    /// laid out for `layout`. Returns the count of the questions left and of each change's
-    /// outcome.
+    /// agreed, with a bar in `live` while the pass runs, printing a line of each change made and
+    /// of each resource changed since the plan, laid out for `layout`. Returns the count of the
+    /// questions left and of each change's outcome.
     ///
     /// # Errors
     ///
     /// A change failing, which stops its account at its step; a kind whose plan holds a failure;
     /// an account unread; a resource changed since the plan.
-    pub(super) async fn publish(self, layout: &Layout) -> Result<Count> {
+    pub(super) async fn publish(self, layout: &Layout, live: &Live) -> Result<Count> {
         let Agreed {
             services,
             agreed,
             mut left,
         } = self;
         let table = services.table(layout);
+        let bar = live.bar(table, &Name::from("services"), "applying");
         let report = |resource: &Resource, word: &str, detail: String| {
             let line = outcome(resource, word, detail);
             left.push(line.mark);
-            println!("{}", table.line(&line));
+            live.print(&table.line(&line));
+            bar.step(&name(resource).plain());
         };
-        services
+        let passed = services
             .accounts
             .pass(&services.plan, &agreed, report)
-            .await?;
+            .await;
+        bar.clear();
+        passed?;
         Ok(left.into_iter().collect())
     }
 }

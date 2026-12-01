@@ -31,6 +31,8 @@ exec.workspace = true
 fs-err.workspace = true
 futures-util.workspace = true
 identity.workspace = true
+# The live lines `apply` redraws while hosts build and switch.
+indicatif.workspace = true
 iroh.workspace = true
 # The one form a duration prints in, jiff's friendly format.
 jiff.workspace = true

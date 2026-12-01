@@ -18,6 +18,7 @@ mod darwin;
 mod exec;
 mod layout;
 mod linux_builder;
+mod live;
 mod locked;
 mod read;
 mod secret;

@@ -297,6 +297,15 @@ impl Line {
         self.details.push(detail);
         self
     }
+
+    /// Returns the line's details on one line, unstyled, each of their lines joined by ` · `.
+    pub(crate) fn summary(&self) -> String {
+        let lines = self.details.iter().flat_map(|detail| detail.lines(None));
+        let lines: Vec<String> = lines
+            .map(|line| anstream::adapter::strip_str(&line).to_string())
+            .collect();
+        lines.join(" · ")
+    }
 }
 
 /// Where a terminal shows output: its width, and the time now.
@@ -400,6 +409,16 @@ impl Table {
             write!(text, "{:padding$}{detail}", "").expect("a string takes every write");
         }
         text
+    }
+}
+
+impl Table {
+    /// Returns `name` as a line in the table starts it, its kind dimmed, padded to the detail
+    /// column: `  dev   `, without the margin.
+    pub(crate) fn padded(&self, name: &Name) -> String {
+        let (styled, shown) = name.styled(self.width.map(|width| width.saturating_sub(MARGIN)));
+        let padding = self.name.saturating_sub(shown) + GAP;
+        format!("{styled}{:padding$}", "")
     }
 }
 

@@ -9,7 +9,8 @@
 //! them; then, when the system differs from the one the Mac runs, it builds the system with the
 //! local nix daemon and runs, through `sudo`, what `darwin-rebuild switch` runs
 //! ([`System::switch_commands`]): the system's `nix-env --set` on the system profile, then the
-//! system's `activate`.
+//! system's `activate`, their output written to a file in the user's cache directory
+//! ([`Mac::output`]). [`Mac::authorize`] has sudo ask for the password first, when it needs one.
 //!
 //! `serve` is the Mac's process, `belmont daemon <host>`, which the host's system runs under
 //! launchd as its primary user: exec alone, as a NixOS host's process serves it, logging in that
@@ -31,6 +32,8 @@ use protocol::process::{Content, File};
 use tokio::process::Command;
 use uzers::os::unix::UserExt as _;
 
+use crate::live::Bar;
+
 /// The mode of a written secret: read and written by its owner.
 const SECRET: u32 = 0o600;
 
@@ -42,6 +45,13 @@ const STATE: &str = "Library/Application Support/belmont";
 
 /// The manifest of the secrets written for a cluster, below its directory in [`STATE`].
 const MANIFEST: &str = "secrets";
+
+/// The user's cache directory of belmont, below the home, as macOS places an application's
+/// caches.
+const CACHE: &str = "Library/Caches/belmont";
+
+/// The output of the Mac's last activation, below its cluster's directory in [`CACHE`].
+const OUTPUT: &str = "switch.log";
 
 /// This Mac as a darwin host the cluster declares: the host and its seed.
 pub(crate) struct Mac<'a> {
@@ -100,9 +110,72 @@ impl<'a> Mac<'a> {
         self.declaration.guests(self.host)
     }
 
+    /// Returns the file the output of the Mac's activation is written to, below the home as
+    /// `~/<path>`: `~/Library/Caches/belmont/<cluster>/switch.log`.
+    pub(crate) fn output(&self) -> PathBuf {
+        Path::new("~")
+            .join(CACHE)
+            .join(self.declaration.name().as_str())
+            .join(OUTPUT)
+    }
+
+    /// Returns the last `count` lines of [`Mac::output`]; none when it holds none or fails to
+    /// read.
+    pub(crate) fn output_tail(&self, count: usize) -> Vec<String> {
+        let Ok(user) = user() else {
+            return Vec::new();
+        };
+        let path = self.output();
+        let path = user
+            .home_dir()
+            .join(path.strip_prefix("~").unwrap_or(&path));
+        let text = fs_err::read_to_string(path).unwrap_or_default();
+        let lines: Vec<&str> = text.lines().collect();
+        let skipped = lines.len().saturating_sub(count);
+        lines[skipped..]
+            .iter()
+            .map(|line| (*line).to_owned())
+            .collect()
+    }
+
+    /// Asks for the user's password at the terminal when activating `derivation`, a system other
+    /// than the one the Mac runs, needs one: before the system's first activation installs the
+    /// sudoers rule that lets the user switch without it.
+    ///
+    /// # Errors
+    ///
+    /// `sudo` failing to run, or the password refused.
+    pub(crate) fn authorize(&self, derivation: &Derivation<System>) -> Result<()> {
+        if running().as_ref() == Some(&System::from(derivation)) {
+            return Ok(());
+        }
+        let sudo = |args: &[&str], stdio: fn() -> Stdio| {
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "spawns `sudo`, which the darwin module owns"
+            )]
+            std::process::Command::new("sudo")
+                .args(args)
+                .stdin(stdio())
+                .stdout(Stdio::null())
+                .stderr(stdio())
+                .status()
+                .context("failed to run sudo")
+        };
+        if sudo(&["-n", "-l"], Stdio::null)?.success() {
+            return Ok(());
+        }
+        let status = sudo(&["-v"], Stdio::inherit)?;
+        if !status.success() {
+            bail!("sudo refused the password: {status}");
+        }
+        Ok(())
+    }
+
     /// Makes this Mac the host: writes its secrets, opened with the host's seed, and when
     /// `derivation`, the host's system, is other than the one the Mac runs, builds it through
-    /// `daemon` and activates it. Returns the system the Mac then runs.
+    /// `daemon` and activates it, `bar` in each phase, the activation's output written to
+    /// [`Mac::output`]. Returns the system the Mac then runs.
     ///
     /// # Errors
     ///
@@ -113,10 +186,11 @@ impl<'a> Mac<'a> {
         &self,
         derivation: &Derivation<System>,
         daemon: &mut Daemon,
+        bar: &mut Bar,
     ) -> Result<System> {
         let user = user()?;
-        let manifest = user
-            .home_dir()
+        let home = user.home_dir();
+        let manifest = home
             .join(STATE)
             .join(self.declaration.name().as_str())
             .join(MANIFEST);
@@ -125,6 +199,16 @@ impl<'a> Mac<'a> {
         if running().as_ref() == Some(&system) {
             return Ok(system);
         }
+        let output = home.join(self.output().strip_prefix("~")?);
+        if let Some(directory) = output.parent() {
+            DirBuilder::new()
+                .recursive(true)
+                .mode(DIRECTORY)
+                .create(directory)
+                .with_context(|| format!("failed to create `{}`", directory.display()))?;
+        }
+        let output = fs_err::File::create(&output)?;
+        bar.phase("building");
         let link = tempfile::tempdir()?;
         let system = derivation
             .build(daemon, &link.path().join("system"))
@@ -132,7 +216,9 @@ impl<'a> Mac<'a> {
             .with_context(|| {
                 format!("failed to build the system of host `{}`", self.host.name())
             })?;
-        activate(&system).await?;
+        bar.phase("activating");
+        bar.suspend(|| self.authorize(derivation))?;
+        activate(&system, output.into_parts().0).await?;
         Ok(system)
     }
 }
@@ -320,31 +406,33 @@ fn write(path: &Path, contents: &[u8]) -> Result<()> {
 }
 
 /// Runs, as root through `sudo`, what `darwin-rebuild switch` runs ([`System::switch_commands`]):
-/// sets the system profile to `system`, then runs the system's `activate`. The sudoers rule the
-/// system installs lets the primary user run both without a password; before the system's first
-/// activation, sudo asks for the user's password at the terminal.
-async fn activate(system: &System) -> Result<()> {
+/// sets the system profile to `system`, then runs the system's `activate`, their output written to
+/// `output`. The sudoers rule the system installs lets the primary user run both without a
+/// password; before the system's first activation, [`Mac::authorize`] has sudo hold the user's.
+async fn activate(system: &System, output: std::fs::File) -> Result<()> {
     let [set, activate] = system.switch_commands();
-    sudo(&set)
+    sudo(&set, &output)
         .await
         .with_context(|| format!("failed to set the system profile to {system}"))?;
-    sudo(&activate)
+    sudo(&activate, &output)
         .await
         .with_context(|| format!("failed to activate {system}"))
 }
 
-/// Runs `command`'s program with its arguments as root through `sudo -H`, its standard streams
-/// this process's.
-async fn sudo(command: &std::process::Command) -> Result<()> {
+/// Runs `command`'s program with its arguments as root through `sudo -H -n`, its standard input
+/// this process's and its output written to `output`.
+async fn sudo(command: &std::process::Command, output: &std::fs::File) -> Result<()> {
     #[expect(
         clippy::disallowed_methods,
         reason = "spawns `sudo`, which the darwin module owns"
     )]
     let mut sudo = Command::new("sudo");
-    sudo.arg("-H")
+    sudo.args(["-H", "-n"])
         .arg(command.get_program())
         .args(command.get_args())
         .stdin(Stdio::inherit())
+        .stdout(output.try_clone()?)
+        .stderr(output.try_clone()?)
         .kill_on_drop(true);
     let status = sudo.status().await.context("failed to run sudo")?;
     if !status.success() {

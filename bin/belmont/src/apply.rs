@@ -40,7 +40,6 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::{self, Display};
-use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Duration;
@@ -68,6 +67,7 @@ use crate::bootstrap::{self, Seeding};
 use crate::cluster::{Cluster, warn_skipped};
 use crate::darwin::{self, Mac};
 use crate::layout::{self, Count, Detail, Heading, Layout, Line, Mark, Table};
+use crate::live::{Bar, Live};
 use crate::locked;
 use crate::settings::{self, Settings};
 
@@ -272,14 +272,16 @@ async fn sections(
     let services =
         services.and_then(|services| reported("services", services.ask(&layout), &mut failed));
     let mut summary = Summary::default();
+    let live = Live::new(&layout);
     if let Some(services) = services {
-        let published = reported("services", services.publish(&layout).await, &mut failed);
+        let published = services.publish(&layout, &live).await;
+        let published = reported("services", published, &mut failed);
         summary.changes = published.unwrap_or_default();
     }
     let code = match machines {
         Some((answers, context)) => reported(
             "machines",
-            answers.publish(context, &layout).await,
+            answers.publish(context, &layout, &live).await,
             &mut failed,
         ),
         None => None,
@@ -654,9 +656,18 @@ impl Answers {
     ///
     /// Any step before the append, with nothing appended; the append refused; and, with the
     /// declaration standing, no object host taking the closures.
-    async fn publish(self, context: Context<'_>, layout: &Layout) -> Result<(ExitCode, Count)> {
+    async fn publish(
+        self,
+        context: Context<'_>,
+        layout: &Layout,
+        live: &Live,
+    ) -> Result<(ExitCode, Count)> {
         let plan = self.into_plan();
         let table = plan.table(layout);
+        let switched_mac = plan
+            .mac
+            .as_ref()
+            .is_some_and(|(_, change, _)| *change != Change::Unchanged);
         let mut marks = Vec::new();
         let log_host = plan.log.clone();
         let reading = format!("failed to read the log of host `{log_host}`");
@@ -682,14 +693,12 @@ impl Answers {
         let ((declarations, statuses), object_hosts) = async {
             if let Some((mac, derivation)) = &mac {
                 let host = mac.host();
-                let switched = mac.switch(derivation, daemon).await;
-                let progress = match &switched {
-                    Ok(_) => Progress::Running,
-                    Err(error) => Progress::Failed(Failure::Switch(format!("{error:#}"))),
-                };
-                let line = progressed(host.name(), &progress);
+                mac.authorize(derivation)?;
+                let mut bar = live.bar(table, &host.name().as_str().into(), "switching");
+                let switched = mac.switch(derivation, daemon, &mut bar).await;
+                let line = activated(mac, switched_mac, &switched);
                 marks.push(line.mark);
-                println!("{}", table.line(&line));
+                bar.finish(&line);
                 switched?;
                 let guests = guests
                     .iter()
@@ -713,12 +722,15 @@ impl Answers {
         let waiting: Vec<_> = plan
             .iter()
             .filter(|(_, id, change, system)| statuses.borrow().awaits(*id, *change, system))
-            .map(|(host, id, _, system)| (host.clone(), *id, system.clone()))
+            .map(|(host, id, _, system)| {
+                let builder = record.heard(*id).nth(1);
+                (host.clone(), *id, builder, system.clone())
+            })
             .collect();
 
         let authors: BTreeSet<EndpointId> = waiting
             .iter()
-            .flat_map(|(_, id, _)| record.heard(*id))
+            .flat_map(|(_, id, ..)| record.heard(*id))
             .map(EndpointId::from)
             .collect();
 
@@ -760,7 +772,7 @@ impl Answers {
             statuses: statuses.clone(),
             diagnostics,
         };
-        let outcome = follow(&mut report, &table, folds).await?;
+        let outcome = follow(&mut report, live, table, folds).await?;
         drop(held);
         router.shutdown().await.ok();
         let code = match outcome {
@@ -769,6 +781,26 @@ impl Answers {
             Some(_) => ExitCode::SUCCESS,
         };
         Ok((code, marks.into_iter().chain(report.marks()).collect()))
+    }
+}
+
+/// Returns the Mac's line once [`Mac::switch`] ended with `switched`: running, naming the file of
+/// its activation's output when it `activated` a system; or failed with the error and the
+/// output's last lines.
+fn activated(mac: &Mac<'_>, activated: bool, switched: &Result<System>) -> Line {
+    let host = mac.host().name();
+    let output = format!("output in {}", mac.output().display());
+    match switched {
+        Ok(_) if activated => progressed(host, &Progress::Running).with(Detail::Text(output)),
+        Ok(_) => progressed(host, &Progress::Running),
+        Err(error) => {
+            let failure = Failure::Switch(format!("{error:#}"));
+            let lines = std::iter::once(failure.to_string())
+                .chain(mac.output_tail(LOG_LINES))
+                .chain(std::iter::once(output));
+            Line::new(Mark::Failed, host.as_str().into())
+                .with(Detail::Text(lines.collect::<Vec<_>>().join("\n")))
+        }
     }
 }
 
@@ -833,21 +865,42 @@ impl From<&Progress> for Mark {
 }
 
 /// What `apply` waits for once it has appended: the declaration's offset, and each host whose
-/// system changes, with its id, its system and the progress last printed.
+/// system changes.
 #[derive(Debug)]
 struct Report {
     declaration: Offset,
-    hosts: BTreeMap<Name, (Id<Host>, System, Progress)>,
+    hosts: BTreeMap<Name, Waited>,
+}
+
+/// A host `apply` waits for: its id, its builder, its system, and the progress last printed.
+#[derive(Debug)]
+struct Waited {
+    id: Id<Host>,
+    builder: Option<Id<Host>>,
+    system: System,
+    progress: Progress,
 }
 
 impl Report {
-    /// Returns the report of the declaration at `declaration` over `hosts`, each pending.
-    fn new(declaration: Offset, hosts: impl Iterator<Item = (Name, Id<Host>, System)>) -> Report {
+    /// Returns the report of the declaration at `declaration` over `hosts`, each with its id, its
+    /// builder and its system, and each pending.
+    fn new(
+        declaration: Offset,
+        hosts: impl Iterator<Item = (Name, Id<Host>, Option<Id<Host>>, System)>,
+    ) -> Report {
+        let hosts = hosts.map(|(host, id, builder, system)| {
+            let progress = Progress::Pending;
+            let waited = Waited {
+                id,
+                builder,
+                system,
+                progress,
+            };
+            (host, waited)
+        });
         Report {
             declaration,
-            hosts: hosts
-                .map(|(host, id, system)| (host, (id, system, Progress::Pending)))
-                .collect(),
+            hosts: hosts.collect(),
         }
     }
 
@@ -861,22 +914,22 @@ impl Report {
         deploys: &Deploys,
         statuses: &Statuses,
         diagnostics: &Diagnostics,
-    ) -> Vec<Line> {
+    ) -> Vec<(Name, Line)> {
         let Some(declaration) = declaration.filter(|newest| newest.offset == self.declaration)
         else {
             return Vec::new();
         };
         let folds = protocol::Folds::new(declaration, deploys, statuses);
         let mut changed = Vec::new();
-        for (host, (id, _, printed)) in &mut self.hosts {
-            if printed.is_final() {
+        for (host, waited) in &mut self.hosts {
+            if waited.progress.is_final() {
                 continue;
             }
-            let Some(progress) = folds.progress(*id) else {
+            let Some(progress) = folds.progress(waited.id) else {
                 continue;
             };
-            let deploy = folds.deploy(*id);
-            if progress != *printed {
+            let deploy = folds.deploy(waited.id);
+            if progress != waited.progress {
                 let line = match (&progress, deploy) {
                     (Progress::Failed(failure @ Failure::Build(_)), Some(deploy)) => {
                         let log = std::iter::once(failure.to_string())
@@ -887,39 +940,69 @@ impl Report {
                     }
                     (progress, _) => progressed(host, progress),
                 };
-                changed.push(line);
-                *printed = progress;
+                changed.push((host.clone(), line));
+                waited.progress = progress;
             }
         }
         changed
     }
 
+    /// Returns what `host` is doing in its phase, the first line of the newest diagnostic from
+    /// `diagnostics` that tells of it: its builder's while it builds, its own while it switches;
+    /// each store path named by its name alone.
+    fn step(&self, host: &Name, diagnostics: &Diagnostics) -> Option<String> {
+        let waited = self.hosts.get(host)?;
+        let author = match waited.progress {
+            Progress::Pending => waited.builder.unwrap_or(waited.id),
+            _ => waited.id,
+        };
+        let newest = diagnostics.get(&EndpointId::from(author))?.last()?;
+        let line = newest.payload.message.lines().next()?;
+        Some(line.split(' ').map(stored).collect::<Vec<_>>().join(" "))
+    }
+
     /// Returns the line of each host still on its way once [`QUIET`] passes, with what it waits
     /// for.
-    fn pending(&self) -> Vec<Line> {
+    fn pending(&self) -> Vec<(Name, Line)> {
         self.hosts
             .iter()
-            .filter(|(_, (.., progress))| !progress.is_final())
-            .map(|(host, (_, system, progress))| {
-                let system = version(host, system);
-                let detail = match progress {
+            .filter(|(_, waited)| !waited.progress.is_final())
+            .map(|(host, waited)| {
+                let system = version(host, &waited.system);
+                let detail = match waited.progress {
                     Progress::Built => format!("built; no switch to {system} reported"),
                     _ => format!("no build of {system} reported"),
                 };
-                Line::new(Mark::Working, host.as_str().into()).with(Detail::Text(detail))
+                let line = Line::new(Mark::Working, host.as_str().into());
+                (host.clone(), line.with(Detail::Text(detail)))
             })
             .collect()
     }
 
     /// Returns the mark of each host's progress.
     fn marks(&self) -> impl Iterator<Item = Mark> + '_ {
-        self.hosts.values().map(|(.., progress)| progress.into())
+        self.hosts.values().map(|waited| (&waited.progress).into())
     }
 
     /// Returns how the report's hosts stand together.
     fn outcome(&self) -> Outcome {
-        self.hosts.values().map(|(.., progress)| progress).collect()
+        self.hosts.values().map(|waited| &waited.progress).collect()
     }
+}
+
+/// Returns `word` with a store path in it named by its name alone, without the store's
+/// directory, the digest and a derivation's `.drv`: `'/nix/store/<digest>-belmont-0.64.0.drv'`
+/// as `'belmont-0.64.0'`.
+fn stored(word: &str) -> String {
+    let Some((before, path)) = word.split_once("/nix/store/") else {
+        return word.to_owned();
+    };
+    let name = path.get(33..).unwrap_or(path);
+    let (name, after) = name
+        .find(['\'', '"', ':', ','])
+        .map_or((name, ""), |end| name.split_at(end));
+    let name = name.strip_suffix(".drv").unwrap_or(name);
+    format!("{before}{name}{after}")
 }
 
 /// Returns the messages of the last [`LOG_LINES`] of `diagnostics` that the author of `deploy`, a
@@ -950,17 +1033,32 @@ struct Folds {
     diagnostics: watch::Receiver<Diagnostics>,
 }
 
-/// Follows the folds and prints each change of `report`'s hosts in `table`, until every host is
-/// running or failed, a newer declaration supersedes the report's, [`QUIET`] passes with nothing
-/// heard, or an interrupt comes. Returns how the report's hosts then stand, or `None` after an
-/// interrupt.
-async fn follow(report: &mut Report, table: &Table, folds: Folds) -> Result<Option<Outcome>> {
+/// Follows the folds, each of `report`'s hosts a bar of `live` in `table` showing its phase and
+/// its step, until every host is running or failed, a newer declaration supersedes the report's,
+/// [`QUIET`] passes with nothing heard, or an interrupt comes; each bar settles into its host's
+/// final line. Returns how the report's hosts then stand, or `None` after an interrupt.
+async fn follow(
+    report: &mut Report,
+    live: &Live,
+    table: Table,
+    folds: Folds,
+) -> Result<Option<Outcome>> {
     let Folds {
         mut declarations,
         mut deploys,
         mut statuses,
         mut diagnostics,
     } = folds;
+    let mut bars: BTreeMap<Name, Bar> = report
+        .hosts
+        .keys()
+        .map(|host| {
+            (
+                host.clone(),
+                live.bar(table, &host.as_str().into(), "building"),
+            )
+        })
+        .collect();
     let interrupt = tokio::signal::ctrl_c();
     tokio::pin!(interrupt);
     let mut deadline = Instant::now() + QUIET;
@@ -975,11 +1073,25 @@ async fn follow(report: &mut Report, table: &Table, folds: Folds) -> Result<Opti
         if !changed.is_empty() {
             deadline = Instant::now() + QUIET;
         }
-        let mut stdout = anstream::stdout().lock();
-        for line in changed {
-            writeln!(stdout, "{}", table.line(&line))?;
+        for (host, line) in changed {
+            match line.mark {
+                Mark::Working => {
+                    if let Some(bar) = bars.get_mut(&host) {
+                        bar.phase(&line.summary());
+                    }
+                }
+                _ => {
+                    if let Some(bar) = bars.remove(&host) {
+                        bar.finish(&line);
+                    }
+                }
+            }
         }
-        drop(stdout);
+        for (host, bar) in &bars {
+            if let Some(step) = report.step(host, &diagnostics.borrow()) {
+                bar.step(&step);
+            }
+        }
         let outcome = report.outcome();
         if outcome != Outcome::Converging {
             return Ok(Some(outcome));
@@ -991,6 +1103,7 @@ async fn follow(report: &mut Report, table: &Table, folds: Folds) -> Result<Opti
             .filter(|newest| *newest > report.declaration);
         if let Some(newer) = superseded {
             tracing::info!(%newer, "a newer declaration supersedes the report's");
+            bars.into_values().for_each(Bar::clear);
             eprintln!("a newer apply replaced this one; run `belmont status` to follow it");
             return Ok(Some(outcome));
         }
@@ -1008,9 +1121,10 @@ async fn follow(report: &mut Report, table: &Table, folds: Folds) -> Result<Opti
                 }
             }
             () = sleep_until(deadline) => {
-                let mut stdout = anstream::stdout().lock();
-                for line in report.pending() {
-                    writeln!(stdout, "{}", table.line(&line))?;
+                for (host, line) in report.pending() {
+                    if let Some(bar) = bars.remove(&host) {
+                        bar.finish(&line);
+                    }
                 }
                 eprintln!(
                     "no progress for {}; hosts continue in the background; run `belmont status` \
@@ -1021,6 +1135,7 @@ async fn follow(report: &mut Report, table: &Table, folds: Folds) -> Result<Opti
             }
             interrupted = &mut interrupt => {
                 interrupted.context("failed to listen for an interrupt")?;
+                bars.into_values().for_each(Bar::clear);
                 eprintln!(
                     "interrupted; hosts continue in the background; run `belmont status` to \
                      follow them"
@@ -1476,8 +1591,8 @@ mod tests {
             let mut statuses = Statuses::default();
             statuses.insert(status(2, A, 1, Ok(())));
             statuses.insert(status(3, B, 1, Ok(())));
-            let hosts =
-                [("a", A), ("b", B)].map(|(host, text)| (name(host), id(text), system(host, 2)));
+            let hosts = [("a", A), ("b", B)]
+                .map(|(host, text)| (name(host), id(text), Some(id(A)), system(host, 2)));
             Recorded {
                 declaration: record(10, PROCESS, declaration(&[("a", 2), ("b", 2)])),
                 report: Report::new(Offset::from(10), hosts.into_iter()),
@@ -1504,7 +1619,7 @@ mod tests {
                 &self.statuses,
                 &self.diagnostics,
             ) {
-                self.printed.push(plain(&self.table.line(&line)));
+                self.printed.push(plain(&self.table.line(&line.1)));
             }
         }
     }
@@ -1610,7 +1725,7 @@ mod tests {
         assert_eq!(
             pending
                 .iter()
-                .map(|line| plain(&recorded.table.line(line)))
+                .map(|(_, line)| plain(&recorded.table.line(line)))
                 .collect::<Vec<_>>(),
             [format!(
                 "  … b  built; no switch to {} reported",
@@ -1792,6 +1907,44 @@ mod tests {
         );
     }
 
+    // A host's step is the first line of the newest diagnostic of its builder while it builds,
+    // and of its own once built, each store path named by its name.
+    #[test]
+    fn a_hosts_step_is_its_newest_diagnostic() {
+        let mut recorded = Recorded::new();
+        let diagnostic = |offset, author, message: &str| {
+            let diagnostic = Diagnostic {
+                unit: "belmont.service".into(),
+                priority: protocol::Priority::Informational,
+                time: "2026-11-18T09:00:00Z".parse().expect("a time"),
+                message: message.into(),
+            };
+            record(offset, author, diagnostic)
+        };
+        for (offset, author, message) in [
+            (
+                11,
+                A,
+                "building '/nix/store/7ivs6pay5p8878wmv7m9y1qxlap9jxxx-belmont-0.64.0.drv'",
+            ),
+            (12, B, "switching\nto a"),
+        ] {
+            let record = diagnostic(offset, author, message);
+            recorded
+                .diagnostics
+                .entry(record.author)
+                .or_default()
+                .push(record);
+        }
+        let step = |recorded: &Recorded| recorded.report.step(&name("b"), &recorded.diagnostics);
+        assert_eq!(
+            step(&recorded).as_deref(),
+            Some("building 'belmont-0.64.0'")
+        );
+        recorded.fold(vec![deploy(13, B, 10, Ok(2))], vec![]);
+        assert_eq!(step(&recorded).as_deref(), Some("switching"));
+    }
+
     // The diagnostic fold notifies on every record of the topic, and holds only those of the
     // hosts the report waits for and their builders: a cluster that keeps logging elsewhere
     // leaves the report pending once the bound passes, and a diagnostic the fold holds is heard.
@@ -1828,7 +1981,8 @@ mod tests {
             }
         });
         let mut report = recorded.report;
-        let followed = follow(&mut report, &recorded.table, folds);
+        let live = Live::new(&Layout::default());
+        let followed = follow(&mut report, &live, recorded.table, folds);
         let outcome = tokio::time::timeout(QUIET * 4, followed).await;
         logging.abort();
         assert_eq!(
