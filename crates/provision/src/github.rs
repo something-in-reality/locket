@@ -47,11 +47,10 @@ use octocrab::service::middleware::retry::RetryConfig;
 use octocrab::{GitHubError, Octocrab, Page};
 use reqwest::Method;
 use secrecy::SecretString;
-use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value as Json, json};
 
-use crate::http::{self, Attempt as _, CONNECT, Call, Failure, Pace, REQUEST, Unseen};
+use crate::http::{self, Answer, Attempt as _, CONNECT, Call, Failure, Pace, REQUEST, Unseen};
 use crate::kind::{self, Asked, Effects, Exists, Info, Removal, Step};
 use crate::plan::{Fields, Listed, Listing, fields};
 use crate::provider::Provider;
@@ -394,33 +393,10 @@ impl Owner {
     }
 }
 
-/// A GitHub object, read as the members belmont reads of it.
-trait Answer: DeserializeOwned {
-    /// The members GitHub documents of the object that belmont reads nothing of: `Self` names
-    /// none of them, and none is reported unread.
-    const IGNORED: &'static [&'static str];
-
-    /// Returns `value`, GitHub's answer, read as `Self`, with the path of each member that
-    /// neither `Self` nor [`Answer::IGNORED`] names, spelled as [`http::parse`] spells it.
-    fn read(mut value: Json) -> Reply<(Self, Unseen)> {
-        ignore(&mut value, Self::IGNORED);
-        http::parse(value)
-            .map_err(|error| Rejected::unanswered(format!("failed to read the answer: {error}")))
-    }
-}
-
-/// A list of objects, each read as `T`.
-impl<T: Answer> Answer for Vec<T> {
-    const IGNORED: &'static [&'static str] = T::IGNORED;
-}
-
-/// Removes the members `names` names from `value`, an object, or from each object of an array.
-fn ignore(value: &mut Json, names: &[&str]) {
-    match value {
-        Json::Object(object) => object.retain(|member, _| !names.contains(&member.as_str())),
-        Json::Array(items) => items.iter_mut().for_each(|item| ignore(item, names)),
-        _ => {}
-    }
+/// Returns `value`, GitHub's answer, read as `T` ([`http::read`]).
+fn read<T: Answer>(value: Json) -> Reply<(T, Unseen)> {
+    http::read(value)
+        .map_err(|error| Rejected::unanswered(format!("failed to read the answer: {error}")))
 }
 
 /// A user, or an owner, as GitHub answers it. An owner or the token's user is looked up and not
@@ -937,7 +913,7 @@ impl Client {
 
     /// Returns the object at `route` as `T`, with the paths of its unread members.
     async fn fetch<T: Answer>(&self, route: &str) -> Reply<(T, Unseen)> {
-        T::read(self.request(&Method::GET, route, None).await?)
+        read(self.request(&Method::GET, route, None).await?)
     }
 
     /// Returns the object at `route` as `T`, or `None` when GitHub holds none.
@@ -965,7 +941,7 @@ impl Client {
                 Ok(self.crab.all_pages(first).await?)
             })
             .await?;
-        <Vec<T>>::read(Json::Array(items))
+        read(Json::Array(items))
     }
 
     /// Returns the owner `login`, or `None` when GitHub holds none.
@@ -1169,7 +1145,7 @@ impl Client {
         let route = format!("repos/{}/{repository}/keys", self.login);
         let body = json!({ "title": title, "key": key, "read_only": read_only });
         let (created, _): (KeyAnswer, Unseen) =
-            KeyAnswer::read(self.request(&Method::POST, &route, Some(&body)).await?)?;
+            read(self.request(&Method::POST, &route, Some(&body)).await?)?;
         Ok(created.listed(repository))
     }
 
@@ -1183,13 +1159,14 @@ impl Client {
                 let route = format!("orgs/{login}");
                 let settings = Json::Object(fields.clone().into_iter().collect());
                 let answer = self.patch(&route, &settings).await?;
-                Ok(OrganizationAnswer::read(answer)?.0.listed(id.to_owned()))
+                let (organization, _): (OrganizationAnswer, _) = read(answer)?;
+                Ok(organization.listed(id.to_owned()))
             }
             Kind::Membership { user } => {
                 let body = Json::Object(fields.clone().into_iter().collect());
                 let route = format!("orgs/{login}/memberships/{user}");
                 let answer = self.request(&Method::PUT, &route, Some(&body)).await?;
-                let (membership, _) = MembershipAnswer::read(answer)?;
+                let (membership, _): (MembershipAnswer, _) = read(answer)?;
                 Ok(membership_listed(login, user, &membership.role))
             }
             Kind::Repository { name } => {
@@ -1291,8 +1268,8 @@ mod tests {
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
     use super::{
-        Answer, Client, Kind, Owner, RepositoryAnswer, RepositoryTable, UserAnswer, WRITE_GAP,
-        key_tokens, limit,
+        Client, Kind, Owner, RepositoryAnswer, RepositoryTable, UserAnswer, WRITE_GAP, key_tokens,
+        limit,
     };
     use crate::http::{Call, Failure, Pace};
     use crate::plan::{Fields, Listed};
@@ -2399,7 +2376,7 @@ mod tests {
     // names as ignored; the members of the owner's lookups are not reported.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_read_reports_the_members_it_does_not_read() {
-        let (repositories, unseen) = <Vec<RepositoryAnswer>>::read(json!([{
+        let (repositories, unseen) = super::read::<Vec<RepositoryAnswer>>(json!([{
             "id": 1, "name": "r", "topics": [], "url": "u", "owner": { "login": "o" },
             "brand_new": true,
         }]))

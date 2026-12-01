@@ -7,7 +7,7 @@
 //! ([`call`], [`Api`], [`Failure::answered`]) and its body a value with the paths it holds that
 //! the value's type does not read ([`parse`]).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Once};
 use std::time::Duration;
 
@@ -17,6 +17,7 @@ use reqwest::{Method, Request, RequestBuilder, Response, StatusCode};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer};
 use serde_ignored::Path;
+use serde_json::Value as Json;
 use tokio::sync::Mutex;
 use tokio::time::Instant;
 
@@ -289,6 +290,57 @@ pub(crate) type Call<T> = Result<T, Failure>;
 /// `result[].comment`: a list's element is `[]`.
 pub(crate) type Unseen = BTreeSet<String>;
 
+/// A provider's answer, read as the members belmont reads of it.
+pub(crate) trait Answer: DeserializeOwned {
+    /// The members the provider documents of the answer that belmont reads nothing of: none of
+    /// them is reported unread.
+    const IGNORED: &'static [&'static str] = &[];
+
+    /// Removes from `value`, the answer, the members [`Answer::IGNORED`] names, and those that
+    /// each answer it holds ignores.
+    fn ignore(value: &mut Json) {
+        without(value, Self::IGNORED);
+    }
+}
+
+/// A list of answers, each read as `T`.
+impl<T: Answer> Answer for Vec<T> {
+    fn ignore(value: &mut Json) {
+        if let Json::Array(items) = value {
+            items.iter_mut().for_each(T::ignore);
+        }
+    }
+}
+
+/// An answer that may be absent, read as `T` when present.
+impl<T: Answer> Answer for Option<T> {
+    fn ignore(value: &mut Json) {
+        T::ignore(value);
+    }
+}
+
+impl Answer for Json {}
+
+impl Answer for BTreeMap<String, Json> {}
+
+/// Removes the members `names` names from `value`, an object.
+pub(crate) fn without(value: &mut Json, names: &[&str]) {
+    if let Json::Object(object) = value {
+        object.retain(|member, _| !names.contains(&member.as_str()));
+    }
+}
+
+/// Returns `value`, an answer, read as `T`, with the path of each member that neither `T` reads
+/// nor it ignores ([`Answer::ignore`]).
+///
+/// # Errors
+///
+/// The value failing to read as `T`.
+pub(crate) fn read<T: Answer>(mut value: Json) -> Result<(T, Unseen), serde_json::Error> {
+    T::ignore(&mut value);
+    parse(value)
+}
+
 /// Returns the value `deserializer` holds as `T`, with the path of each member it holds that `T`
 /// does not read.
 ///
@@ -386,9 +438,7 @@ impl Attempt for Failed {
 /// Sends `request` to `A`'s API, again as [`retry`] says of its method, and reads the answer as
 /// `T`, with the paths of its body that `T` does not read. A request that does not build fails
 /// as one never answered.
-pub(crate) async fn call<A: Api, T: DeserializeOwned>(
-    request: RequestBuilder,
-) -> Call<(T, Unseen)> {
+pub(crate) async fn call<A: Api, T: Answer>(request: RequestBuilder) -> Call<(T, Unseen)> {
     let (client, request) = request.build_split();
     let request = request.map_err(Failure::sent)?;
     sent::<A, T>(&client, &request)
@@ -398,9 +448,7 @@ pub(crate) async fn call<A: Api, T: DeserializeOwned>(
 
 /// [`call`] of a request under an object this pass may have just made, sent again as [`found`]
 /// says while `A` answers what it names absent or not yet shown ([`Api::unsettled`]).
-pub(crate) async fn settled<A: Api, T: DeserializeOwned>(
-    request: RequestBuilder,
-) -> Call<(T, Unseen)> {
+pub(crate) async fn settled<A: Api, T: Answer>(request: RequestBuilder) -> Call<(T, Unseen)> {
     let (client, request) = request.build_split();
     let request = request.map_err(Failure::sent)?;
     found(|| sent::<A, T>(&client, &request))
@@ -410,7 +458,7 @@ pub(crate) async fn settled<A: Api, T: DeserializeOwned>(
 
 /// Sends `request` through `client` to `A`'s API, again as [`retry`] says of its method, and
 /// reads the answer.
-async fn sent<A: Api, T: DeserializeOwned>(
+async fn sent<A: Api, T: Answer>(
     client: &reqwest::Client,
     request: &Request,
 ) -> Result<(T, Unseen), Failed> {
@@ -424,18 +472,18 @@ async fn sent<A: Api, T: DeserializeOwned>(
     retry(request.method(), &Pace::default(), attempt).await
 }
 
-/// Reads `response`, an answer of `A`'s API: its body as `T` when the status is a success, and
-/// otherwise the failure its status stands for ([`Failure::answered`]), rate limited where `A`
-/// reads it so, with the message `A` reads from the body, prefixed with the status.
-async fn answer<A: Api, T: DeserializeOwned>(response: Response) -> Result<(T, Unseen), Failed> {
+/// Reads `response`, an answer of `A`'s API: its body as `T` when the status is a success
+/// ([`read`]), and otherwise the failure its status stands for ([`Failure::answered`]), rate
+/// limited where `A` reads it so, with the message `A` reads from the body, prefixed with the
+/// status.
+async fn answer<A: Api, T: Answer>(response: Response) -> Result<(T, Unseen), Failed> {
     let status = response.status();
     let after = retry_after(response.headers());
     let body = response.bytes().await.map_err(Failed::sent)?;
     if status.is_success() {
         let body: &[u8] = if body.is_empty() { b"null" } else { &body };
-        let mut deserializer = serde_json::Deserializer::from_slice(body);
-        return parse(&mut deserializer)
-            .and_then(|parsed| deserializer.end().map(|()| parsed))
+        return serde_json::from_slice(body)
+            .and_then(read)
             .map_err(|error| Failed {
                 status: Some(status.as_u16()),
                 absent: false,

@@ -287,12 +287,20 @@ impl FromStr for Id {
 struct Page {
     result: Buckets,
     result_info: Option<Cursor>,
-    #[serde(rename = "success", default)]
-    _success: Json,
-    #[serde(rename = "errors", default)]
-    _errors: Json,
-    #[serde(rename = "messages", default)]
-    _messages: Json,
+}
+
+impl http::Answer for Page {
+    const IGNORED: &'static [&'static str] = &["success", "errors", "messages"];
+
+    fn ignore(value: &mut Json) {
+        http::without(value, Self::IGNORED);
+        if let Some(buckets) = value.pointer_mut("/result/buckets") {
+            <Vec<R2Bucket>>::ignore(buckets);
+        }
+        if let Some(cursor) = value.get_mut("result_info") {
+            Cursor::ignore(cursor);
+        }
+    }
 }
 
 /// A page's buckets.
@@ -305,22 +313,23 @@ struct Buckets {
 #[derive(Debug, Deserialize)]
 struct Cursor {
     cursor: Option<String>,
-    #[serde(rename = "per_page", default)]
-    _per_page: Json,
-    #[serde(rename = "total_count", default)]
-    _total_count: Json,
 }
 
-/// A bucket, as Cloudflare holds it: the members belmont reads, then its creation date, which it
-/// knows and does not read.
+impl http::Answer for Cursor {
+    const IGNORED: &'static [&'static str] = &["per_page", "total_count"];
+}
+
+/// A bucket, as Cloudflare holds it, in the members belmont reads.
 #[derive(Debug, Deserialize)]
 struct R2Bucket {
     name: String,
     jurisdiction: Option<String>,
     location: Option<String>,
     storage_class: Option<String>,
-    #[serde(rename = "creation_date", default)]
-    _creation_date: Json,
+}
+
+impl http::Answer for R2Bucket {
+    const IGNORED: &'static [&'static str] = &["creation_date"];
 }
 
 /// Returns `bucket`, reached in `jurisdiction`, as listed: its jurisdiction, as answered or else

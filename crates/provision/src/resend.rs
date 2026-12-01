@@ -158,8 +158,17 @@ impl Domain {
 struct Domains {
     data: Vec<Summary>,
     has_more: bool,
-    #[serde(rename = "object", default)]
-    _object: Json,
+}
+
+impl http::Answer for Domains {
+    const IGNORED: &'static [&'static str] = &["object"];
+
+    fn ignore(value: &mut Json) {
+        http::without(value, Self::IGNORED);
+        if let Some(data) = value.get_mut("data") {
+            <Vec<Summary>>::ignore(data);
+        }
+    }
 }
 
 /// A domain as Resend answers it: an element of the list, and the single read, which holds the
@@ -171,18 +180,21 @@ struct Summary {
     status: String,
     region: String,
     records: Option<Vec<Record>>,
-    #[serde(rename = "object", default)]
-    _object: Json,
-    #[serde(rename = "created_at", default)]
-    _created_at: Json,
-    #[serde(rename = "capabilities", default)]
-    _capabilities: Json,
-    #[serde(rename = "open_tracking", default)]
-    _open_tracking: Json,
-    #[serde(rename = "click_tracking", default)]
-    _click_tracking: Json,
-    #[serde(rename = "tracking_subdomain", default)]
-    _tracking_subdomain: Json,
+}
+
+impl http::Answer for Summary {
+    #[rustfmt::skip]
+    const IGNORED: &'static [&'static str] = &[
+        "object", "created_at", "capabilities", "open_tracking", "click_tracking",
+        "tracking_subdomain",
+    ];
+
+    fn ignore(value: &mut Json) {
+        http::without(value, Self::IGNORED);
+        if let Some(records) = value.get_mut("records") {
+            <Vec<Record>>::ignore(records);
+        }
+    }
 }
 
 /// A DNS record Resend requires of a domain, with its verification.
@@ -191,18 +203,17 @@ struct Record {
     r#type: String,
     name: String,
     status: String,
-    #[serde(rename = "record", default)]
-    _record: Json,
-    #[serde(rename = "value", default)]
-    _value: Json,
-    #[serde(rename = "ttl", default)]
-    _ttl: Json,
-    #[serde(rename = "priority", default)]
-    _priority: Json,
-    #[serde(rename = "routing_policy", default)]
-    _routing_policy: Json,
-    #[serde(rename = "proxy_status", default)]
-    _proxy_status: Json,
+}
+
+impl http::Answer for Record {
+    const IGNORED: &'static [&'static str] = &[
+        "record",
+        "value",
+        "ttl",
+        "priority",
+        "routing_policy",
+        "proxy_status",
+    ];
 }
 
 impl Summary {
@@ -341,7 +352,7 @@ impl Client {
                 .send_raw(Method::GET, "/domains", Some(&options), None::<()>, None)
         })
         .await?;
-        http::parse(answer)
+        http::read(answer)
             .map_err(|error| Failure::Unknown(format!("failed to read domains: {error}")))
     }
 
@@ -383,7 +394,7 @@ impl Client {
                 .send_raw(Method::GET, &path, None::<()>, None::<()>, None)
         })
         .await?;
-        http::parse(answer).map_err(|error| {
+        http::read(answer).map_err(|error| {
             Failure::Unknown(format!("failed to read domain `{}`: {error}", self.domain))
         })
     }

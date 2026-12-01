@@ -55,7 +55,6 @@ use std::ops::RangeInclusive;
 
 use reqwest::{Method, RequestBuilder};
 use secrecy::{ExposeSecret as _, SecretString};
-use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value as Json, json};
 use tokio::sync::OnceCell;
@@ -604,24 +603,32 @@ impl Zone {
 struct Answer<T> {
     result: T,
     result_info: Option<ResultInfo>,
-    #[serde(rename = "success", default)]
-    _success: Json,
-    #[serde(rename = "errors", default)]
-    _errors: Json,
-    #[serde(rename = "messages", default)]
-    _messages: Json,
+}
+
+impl<T: http::Answer> http::Answer for Answer<T> {
+    const IGNORED: &'static [&'static str] = &["success", "errors", "messages"];
+
+    fn ignore(value: &mut Json) {
+        http::without(value, Self::IGNORED);
+        if let Some(result) = value.get_mut("result") {
+            T::ignore(result);
+        }
+        if let Some(info) = value.get_mut("result_info") {
+            ResultInfo::ignore(info);
+        }
+    }
 }
 
 /// A list's paging.
 #[derive(Debug, Default, Deserialize)]
 struct ResultInfo {
-    #[serde(rename = "page", default)]
-    _page: Json,
-    #[serde(rename = "count", default)]
-    _count: Json,
     per_page: Option<u32>,
     total_count: Option<u32>,
     total_pages: Option<u32>,
+}
+
+impl http::Answer for ResultInfo {
+    const IGNORED: &'static [&'static str] = &["page", "count"];
 }
 
 impl ResultInfo {
@@ -643,9 +650,10 @@ struct CloudflareZone {
     name: Option<String>,
 }
 
-/// A DNS record, as Cloudflare holds it: the members belmont reads, then those it knows and
-/// does not, which the note of unread members leaves out. A record's `data`, which holds the
-/// value of a CAA, SRV or HTTPS record, is unknown and named.
+impl http::Answer for CloudflareZone {}
+
+/// A DNS record, as Cloudflare holds it, in the members belmont reads. A record's `data`, which
+/// holds the value of a CAA, SRV or HTTPS record, is not ignored and is named unread.
 #[derive(Debug, Deserialize)]
 struct CloudflareRecord {
     id: String,
@@ -655,49 +663,29 @@ struct CloudflareRecord {
     ttl: Option<u32>,
     proxied: Option<bool>,
     priority: Option<u16>,
-    #[serde(rename = "comment", default)]
-    _comment: Json,
-    #[serde(rename = "tags", default)]
-    _tags: Json,
-    #[serde(rename = "meta", default)]
-    _meta: Json,
-    #[serde(rename = "settings", default)]
-    _settings: Json,
-    #[serde(rename = "private_routing", default)]
-    _private_routing: Json,
-    #[serde(rename = "proxiable", default)]
-    _proxiable: Json,
-    #[serde(rename = "created_on", default)]
-    _created_on: Json,
-    #[serde(rename = "modified_on", default)]
-    _modified_on: Json,
-    #[serde(rename = "comment_modified_on", default)]
-    _comment_modified_on: Json,
-    #[serde(rename = "tags_modified_on", default)]
-    _tags_modified_on: Json,
-    #[serde(rename = "zone_id", default)]
-    _zone_id: Json,
-    #[serde(rename = "zone_name", default)]
-    _zone_name: Json,
 }
 
-/// A zone's setting, as Cloudflare holds it: the members belmont reads, then those it knows and
-/// does not.
+impl http::Answer for CloudflareRecord {
+    #[rustfmt::skip]
+    const IGNORED: &'static [&'static str] = &[
+        "comment", "tags", "meta", "settings", "private_routing", "proxiable", "created_on",
+        "modified_on", "comment_modified_on", "tags_modified_on", "zone_id", "zone_name",
+    ];
+}
+
+/// A zone's setting, as Cloudflare holds it, in the members belmont reads.
 #[derive(Debug, Deserialize)]
 struct CloudflareSetting {
     id: String,
     /// The value; a setting that holds none is listed without one.
     value: Option<Json>,
-    #[serde(rename = "editable", default)]
-    _editable: Json,
-    #[serde(rename = "modified_on", default)]
-    _modified_on: Json,
-    #[serde(rename = "time_remaining", default)]
-    _time_remaining: Json,
-    #[serde(rename = "certificate_status", default)]
-    _certificate_status: Json,
-    #[serde(rename = "validation_errors", default)]
-    _validation_errors: Json,
+}
+
+impl http::Answer for CloudflareSetting {
+    #[rustfmt::skip]
+    const IGNORED: &'static [&'static str] = &[
+        "editable", "modified_on", "time_remaining", "certificate_status", "validation_errors",
+    ];
 }
 
 /// One account's client: its token and its zone, whose id it looks up once.
@@ -919,7 +907,7 @@ impl Client {
 
     /// Sends `request` as [`http::call`] does, and reads the answer's result as `T`, with the
     /// answer's paging and the paths of its members belmont does not read.
-    async fn send<T: DeserializeOwned>(request: RequestBuilder) -> Call<(T, ResultInfo, Unseen)> {
+    async fn send<T: http::Answer>(request: RequestBuilder) -> Call<(T, ResultInfo, Unseen)> {
         let (answer, unseen): (Answer<T>, _) = http::call::<Client, _>(request).await?;
         let info = answer.result_info.unwrap_or_default();
         Ok((answer.result, info, unseen))
@@ -927,7 +915,7 @@ impl Client {
 
     /// Returns every object of the list at `path`, page by page, until a page is empty or the
     /// answer names it the last, with the paths of the pages' members belmont does not read.
-    async fn list<T: DeserializeOwned>(&self, path: &str) -> Call<(Vec<T>, Unseen)> {
+    async fn list<T: http::Answer>(&self, path: &str) -> Call<(Vec<T>, Unseen)> {
         let mut items = Vec::new();
         let mut unseen = Unseen::new();
         for page in 1.. {

@@ -61,7 +61,6 @@ use google_cloud_auth::credentials::service_account;
 use google_cloud_auth::signer::Signer;
 use reqwest::{Method, RequestBuilder, StatusCode};
 use secrecy::{ExposeSecret as _, SecretString};
-use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value as Json, json};
 use tokio::sync::Mutex;
@@ -491,8 +490,6 @@ fn message(body: &[u8]) -> Option<String> {
 }
 
 /// A page of a list: its items, under the name the list gives them, and the next page's token.
-/// The members named with a leading underscore here and below are documented, and not read: they
-/// are read as JSON, which the note of unread members does not list.
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Page<T> {
@@ -506,8 +503,19 @@ struct Page<T> {
     items: Vec<T>,
     #[serde(default)]
     next_page_token: Option<String>,
-    _kind: Option<Json>,
-    _etag: Option<Json>,
+}
+
+impl<T: http::Answer> http::Answer for Page<T> {
+    const IGNORED: &'static [&'static str] = &["kind", "etag"];
+
+    fn ignore(value: &mut Json) {
+        http::without(value, Self::IGNORED);
+        for items in ["items", "users", "groups", "members", "sendAs"] {
+            if let Some(items) = value.get_mut(items) {
+                <Vec<T>>::ignore(items);
+            }
+        }
+    }
 }
 
 /// A user, as the Directory API answers it.
@@ -524,47 +532,27 @@ struct GoogleUser {
     aliases: Vec<String>,
     #[serde(default)]
     suspended: bool,
-    _kind: Option<Json>,
-    _etag: Option<Json>,
-    _is_admin: Option<Json>,
-    _is_delegated_admin: Option<Json>,
-    _is_guest_user: Option<Json>,
-    _last_login_time: Option<Json>,
-    _creation_time: Option<Json>,
-    _archival_time: Option<Json>,
-    _suspension_reason: Option<Json>,
-    _suspension_time: Option<Json>,
-    _agreed_to_terms: Option<Json>,
-    _archived: Option<Json>,
-    _change_password_at_next_login: Option<Json>,
-    _ip_whitelisted: Option<Json>,
-    _customer_id: Option<Json>,
-    _is_mailbox_setup: Option<Json>,
-    #[serde(rename = "isEnrolledIn2Sv")]
-    _is_enrolled_in_2sv: Option<Json>,
-    #[serde(rename = "isEnforcedIn2Sv")]
-    _is_enforced_in_2sv: Option<Json>,
-    _include_in_global_address_list: Option<Json>,
-    _non_editable_aliases: Option<Json>,
-    _recovery_email: Option<Json>,
-    _recovery_phone: Option<Json>,
-    _thumbnail_photo_url: Option<Json>,
-    _thumbnail_photo_etag: Option<Json>,
-    _emails: Option<Json>,
-    _languages: Option<Json>,
-    _addresses: Option<Json>,
-    _external_ids: Option<Json>,
-    _gender: Option<Json>,
-    _ims: Option<Json>,
-    _keywords: Option<Json>,
-    _locations: Option<Json>,
-    _notes: Option<Json>,
-    _organizations: Option<Json>,
-    _phones: Option<Json>,
-    _posix_accounts: Option<Json>,
-    _relations: Option<Json>,
-    _ssh_public_keys: Option<Json>,
-    _websites: Option<Json>,
+}
+
+impl http::Answer for GoogleUser {
+    #[rustfmt::skip]
+    const IGNORED: &'static [&'static str] = &[
+        "kind", "etag", "isAdmin", "isDelegatedAdmin", "isGuestUser", "lastLoginTime",
+        "creationTime", "archivalTime", "suspensionReason", "suspensionTime", "agreedToTerms",
+        "archived", "changePasswordAtNextLogin", "ipWhitelisted", "customerId", "isMailboxSetup",
+        "isEnrolledIn2Sv", "isEnforcedIn2Sv", "includeInGlobalAddressList",
+        "nonEditableAliases", "recoveryEmail", "recoveryPhone", "thumbnailPhotoUrl",
+        "thumbnailPhotoEtag", "emails", "languages", "addresses", "externalIds", "gender", "ims",
+        "keywords", "locations", "notes", "organizations", "phones", "posixAccounts",
+        "relations", "sshPublicKeys", "websites",
+    ];
+
+    fn ignore(value: &mut Json) {
+        http::without(value, Self::IGNORED);
+        if let Some(name) = value.get_mut("name") {
+            http::without(name, &["fullName", "displayName"]);
+        }
+    }
 }
 
 /// A user's names.
@@ -575,8 +563,6 @@ struct GoogleName {
     given_name: String,
     #[serde(default)]
     family_name: String,
-    _full_name: Option<Json>,
-    _display_name: Option<Json>,
 }
 
 impl GoogleUser {
@@ -610,12 +596,13 @@ struct GoogleGroup {
     name: String,
     #[serde(default)]
     description: String,
-    _kind: Option<Json>,
-    _etag: Option<Json>,
-    _direct_members_count: Option<Json>,
-    _admin_created: Option<Json>,
-    _aliases: Option<Json>,
-    _non_editable_aliases: Option<Json>,
+}
+
+impl http::Answer for GoogleGroup {
+    #[rustfmt::skip]
+    const IGNORED: &'static [&'static str] = &[
+        "kind", "etag", "directMembersCount", "adminCreated", "aliases", "nonEditableAliases",
+    ];
 }
 
 impl GoogleGroup {
@@ -643,11 +630,10 @@ impl GoogleGroup {
 struct GoogleMember {
     email: Option<String>,
     role: Option<String>,
-    _kind: Option<Json>,
-    _etag: Option<Json>,
-    _id: Option<Json>,
-    _type: Option<Json>,
-    _status: Option<Json>,
+}
+
+impl http::Answer for GoogleMember {
+    const IGNORED: &'static [&'static str] = &["kind", "etag", "id", "type", "status"];
 }
 
 impl GoogleMember {
@@ -671,10 +657,11 @@ struct GoogleSendAs {
     treat_as_alias: bool,
     #[serde(default)]
     is_primary: bool,
-    _signature: Option<Json>,
-    _is_default: Option<Json>,
-    _smtp_msa: Option<Json>,
-    _verification_status: Option<Json>,
+}
+
+impl http::Answer for GoogleSendAs {
+    const IGNORED: &'static [&'static str] =
+        &["signature", "isDefault", "smtpMsa", "verificationStatus"];
 }
 
 impl GoogleSendAs {
@@ -713,6 +700,8 @@ struct Granted {
     access_token: String,
     expires_in: u64,
 }
+
+impl http::Answer for Granted {}
 
 /// Returns a listed resource of `kind`, held as `id` with `fields`.
 fn listed(kind: Kind, id: String, fields: Fields<Json>) -> Listed {
@@ -933,7 +922,7 @@ impl Client {
 
     /// Returns every item of the list at `url` with `query`, page by page, with the paths of the
     /// pages' members belmont does not read.
-    async fn list<T: DeserializeOwned>(
+    async fn list<T: http::Answer>(
         &self,
         url: &str,
         query: &[(&str, &str)],
