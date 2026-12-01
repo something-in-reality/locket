@@ -285,7 +285,7 @@ mod tests {
             (r#"object = ["a"]"#, "missing field `log`"),
             (
                 "log = \"a\"\nbuilder = [\"b\", \"b\"]",
-                "expected role `builder` to name each host once, found `b` twice",
+                "duplicate host `b` in role `builder`",
             ),
             (
                 "log = \"a\"\nbuilder = [\"ghost\"]",

@@ -412,7 +412,7 @@ impl Shared {
             if answer == [ADMITTED] {
                 Ok::<_, Box<dyn std::error::Error + Send + Sync>>(connection)
             } else {
-                Err(format!("expected the host to admit this endpoint, found {answer:?}").into())
+                Err(format!("the host did not admit this endpoint: answered {answer:?}").into())
             }
         };
         presented

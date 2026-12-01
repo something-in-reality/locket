@@ -203,7 +203,7 @@ fn no_declaration_names_a_writer_of_declaration() {
     .expect("a topology");
     let refusal = Declaration::new(topology, BTreeMap::new()).expect_err("a host writing it");
     assert!(
-        refusal.to_string().contains("found `declaration`"),
+        refusal.to_string().contains("invalid topic `declaration`"),
         "{refusal}"
     );
 
