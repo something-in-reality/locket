@@ -664,8 +664,8 @@ async fn githubs_client_deletes_no_repository() {
     );
 }
 
-// An account reads its own domain from one list: held as declared, it is unchanged, and another
-// domain the token reaches is not planned.
+// An account reads its own domain from one list and one single read: held as declared, it is
+// unchanged, and another domain the token reaches is not read or planned.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_account_reads_its_own_domain_alone() {
     let server = MockServer::start().await;
@@ -673,7 +673,7 @@ async fn an_account_reads_its_own_domain_alone() {
     Mock::given(method("GET"))
         .and(path("/resend/domains"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-            "object": "list",
+            "object": "list", "has_more": false,
             "data": [
                 { "id": "d-1", "name": "012.dev", "status": "verified", "region": "us-east-1",
                   "created_at": "2026-01-01T00:00:00.000Z" },
@@ -682,6 +682,21 @@ async fn an_account_reads_its_own_domain_alone() {
             ],
         })))
         .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/resend/domains/d-1"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "object": "domain", "id": "d-1", "name": "012.dev", "status": "verified",
+            "region": "us-east-1", "created_at": "2026-01-01T00:00:00.000Z", "records": [],
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/resend/domains/d-3"))
+        .respond_with(ResponseTemplate::new(404))
+        .expect(0)
         .mount(&server)
         .await;
     let plan = accounts(&declaration, &server).plan().await;
@@ -708,17 +723,27 @@ const DOMAINS: [Files; 2] = [
     ("resend", "mail.012.dev", "region = \"us-east-1\"", &[]),
 ];
 
-/// Mounts on `server` Resend's list of domains: `012.dev` held as `d-1` in `us-east-1`, pending.
+/// Mounts on `server` Resend's list of domains and the single read of its domain: `012.dev` held
+/// as `d-1` in `us-east-1`, pending.
 async fn domains(server: &MockServer) {
+    let domain = json!({
+        "id": "d-1", "name": "012.dev", "status": "pending", "region": "us-east-1",
+        "created_at": "2026-01-01T00:00:00.000Z",
+    });
     Mock::given(method("GET"))
         .and(path("/resend/domains"))
         .and(header("authorization", format!("Bearer {TOKEN}").as_str()))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-            "object": "list",
-            "data": [{
-                "id": "d-1", "name": "012.dev", "status": "pending", "region": "us-east-1",
-                "created_at": "2026-01-01T00:00:00.000Z",
-            }],
+            "object": "list", "has_more": false, "data": [domain],
+        })))
+        .mount(server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/resend/domains/d-1"))
+        .and(header("authorization", format!("Bearer {TOKEN}").as_str()))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "object": "domain", "id": "d-1", "name": "012.dev", "status": "pending",
+            "region": "us-east-1", "created_at": "2026-01-01T00:00:00.000Z", "records": [],
         })))
         .mount(server)
         .await;
@@ -823,9 +848,9 @@ async fn a_failure_stops_its_own_account_alone() {
     let server = MockServer::start().await;
     Mock::given(method("GET"))
         .and(path("/resend/domains"))
-        .respond_with(
-            ResponseTemplate::new(200).set_body_json(json!({ "object": "list", "data": [] })),
-        )
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "object": "list", "has_more": false, "data": [],
+        })))
         .mount(&server)
         .await;
     Mock::given(method("POST"))
@@ -1226,22 +1251,31 @@ async fn a_resource_changed_since_the_plan_is_left_alone() {
     let server = MockServer::start().await;
     let held = |status: &str| {
         ResponseTemplate::new(200).set_body_json(json!({
-            "object": "list",
-            "data": [{
-                "id": "d-3", "name": "mail.012.dev", "status": status, "region": "us-east-1",
-                "created_at": "2026-01-01T00:00:00.000Z",
-            }],
+            "object": "domain", "id": "d-3", "name": "mail.012.dev", "status": status,
+            "region": "us-east-1", "created_at": "2026-01-01T00:00:00.000Z", "records": [],
         }))
     };
     Mock::given(method("GET"))
         .and(path("/resend/domains"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "object": "list", "has_more": false,
+            "data": [{
+                "id": "d-3", "name": "mail.012.dev", "status": "pending", "region": "us-east-1",
+                "created_at": "2026-01-01T00:00:00.000Z",
+            }],
+        })))
+        .expect(2)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/resend/domains/d-3"))
         .respond_with(held("pending"))
         .up_to_n_times(1)
         .expect(1)
         .mount(&server)
         .await;
     Mock::given(method("GET"))
-        .and(path("/resend/domains"))
+        .and(path("/resend/domains/d-3"))
         .respond_with(held("failed"))
         .expect(1)
         .mount(&server)
