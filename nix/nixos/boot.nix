@@ -1,6 +1,7 @@
 # How every belmont host boots: UEFI firmware loads systemd-boot from the ESP's fallback path, and
 # systemd-boot loads the ESP's default NixOS generation, from the ESP mounted at /boot. The disk
 # alone decides what boots, so the firmware's variables stay as the platform set them.
+{ lib, ... }:
 {
   boot.loader.systemd-boot.enable = true;
   boot.loader.efi.canTouchEfiVariables = false;
@@ -11,15 +12,10 @@
   # panic timeout.
   boot.loader.systemd-boot.bootCounting.enable = true;
 
-  # The 1 GiB ESP holds the newest four generations, and nix's garbage collector runs daily over
-  # generations older than a week, so the ESP and /nix stay bounded. The current generation is
+  # The 1 GiB ESP holds the kernel and initrd of each generation it lists, so the number is
+  # bounded; a declaration states another where its generations fit. The current generation is
   # always kept.
-  boot.loader.systemd-boot.configurationLimit = 4;
-  nix.gc = {
-    automatic = true;
-    dates = "daily";
-    options = "--delete-older-than 7d";
-  };
+  boot.loader.systemd-boot.configurationLimit = lib.mkDefault 4;
 
   # The kernel's consoles: the first serial port and the virtio console, the last one present being
   # /dev/console; the reboot 10 s after a panic; and a panic when the initrd reaches
