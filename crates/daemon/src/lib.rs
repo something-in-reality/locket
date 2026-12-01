@@ -9,11 +9,12 @@
 //! the log's folds through `protocol`'s pure decisions. The process runs until systemd stops it or
 //! a task fails, when it exits and systemd restarts it.
 //!
-//! [`Command`] is the command line `belmont` hands the crate: `belmont daemon`, and the hidden
-//! `belmont switch`, the transient unit converge starts to switch the host's system. Both run on
-//! Linux alone; on another platform [`Command`] has no variant, and the binary hands a Mac's
-//! process its identity ([`darwin::serve`]). The modules are `serve`, which binds the endpoint
-//! and spawns the tasks; `systemd`, what binds the process to systemd and NixOS: the credential,
+//! [`Command`] is the command line `belmont` hands the crate: `belmont daemon`; the hidden
+//! `belmont switch`, the transient unit converge starts to switch the host's system; and the
+//! hidden `belmont sshd`, the sshd a guest's vsock socket runs. Each runs on Linux alone; on
+//! another platform [`Command`] has no variant, and the binary hands a Mac's process its identity
+//! ([`darwin::serve`]). The modules are `serve`, which binds the endpoint, spawns the tasks and
+//! runs that sshd; `systemd`, what binds the process to systemd and NixOS: the credential,
 //! the state directory, `sd_notify`, the journal, NixOS's links and the switch; `tasks`,
 //! converge, the builder and the blob store's tags, each a reconcile that one driver runs on the
 //! log's folds; what those share: the closure installer, the trial and the secrets; and
@@ -63,7 +64,7 @@ use clap::Subcommand;
 #[cfg(target_os = "linux")]
 pub use crate::systemd::switch::Switch;
 
-/// What systemd runs on a NixOS host, and the switch the daemon starts.
+/// What systemd runs on a NixOS host: the daemon, the switch it starts, and a guest's vsock sshd.
 #[derive(Debug, Subcommand)]
 pub enum Command {
     /// A NixOS host's process, which systemd runs
@@ -82,14 +83,18 @@ pub enum Command {
     #[cfg(target_os = "linux")]
     #[command(hide = true)]
     Switch(Switch),
+    /// One sshd on the standard streams, as a guest's vsock socket runs it
+    #[cfg(target_os = "linux")]
+    #[command(hide = true)]
+    Sshd,
 }
 
 impl Command {
-    /// Runs the daemon or the switch, its events to the journal.
+    /// Runs the daemon, the switch or sshd, their events to the journal.
     ///
     /// # Errors
     ///
-    /// The subscriber failing to start, and what the daemon or the switch returns.
+    /// The subscriber failing to start, and what the daemon, the switch or sshd returns.
     pub async fn run(self) -> Result<()> {
         #[cfg(target_os = "linux")]
         systemd::subscriber()?;
@@ -98,6 +103,8 @@ impl Command {
             Command::Daemon { config, secrets } => serve::serve(&config, &secrets).await,
             #[cfg(target_os = "linux")]
             Command::Switch(switch) => switch.run().await,
+            #[cfg(target_os = "linux")]
+            Command::Sshd => match serve::sshd()? {},
         }
     }
 }
@@ -132,5 +139,11 @@ mod tests {
         assert_eq!(config, Path::new("/c"));
         assert_eq!(secrets, Path::new("/s"));
         assert!(parse(&["daemon", "--config", "/c"]).is_err());
+    }
+
+    #[test]
+    fn sshd_takes_nothing() {
+        assert!(matches!(parse(&["sshd"]), Ok(Command::Sshd)));
+        assert!(parse(&["sshd", "-i"]).is_err());
     }
 }

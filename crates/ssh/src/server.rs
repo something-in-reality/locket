@@ -3,7 +3,7 @@
 use std::fs::Permissions;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
+use std::process::{self, Stdio};
 use std::sync::Arc;
 
 use identity::UserName;
@@ -35,7 +35,9 @@ const CONFIG: &str = "sshd_config";
 /// the host's users, each session the user's login shell through PAM, whose `sshd` service the
 /// host's system declares with a logind session. Run as a user, as a Mac's process runs, it logs
 /// in that user alone and without PAM, as OpenSSH serves a user without privileges. A connection
-/// reaches the handler once the endpoint's hook admits its endpoint.
+/// reaches the handler once the endpoint's hook admits its endpoint. `Server::from(directory)`
+/// writes nothing and reads the files written there before; its [`Server::sshd`] is the command
+/// a process runs to serve one connection on its own standard streams.
 ///
 /// # Examples
 ///
@@ -80,16 +82,30 @@ impl Server {
             authorized.as_bytes(),
             0o644,
         )?;
-        let config = directory.join(CONFIG);
         let root = rustix::process::geteuid().is_root();
         write(
-            &config,
+            &directory.join(CONFIG),
             sshd_config(&directory, users, root).as_bytes(),
             0o644,
         )?;
-        Ok(Server {
-            config: Arc::from(config),
-        })
+        Ok(Server::from(directory))
+    }
+
+    /// Returns the `sshd -i` of belmont's closure reading this server's `sshd_config`: one
+    /// connection on its standard input and output, its log on its standard error.
+    pub fn sshd(&self) -> process::Command {
+        let mut command = process::Command::new(program("sshd"));
+        command.arg("-i").arg("-e").arg("-f").arg(&*self.config);
+        command
+    }
+}
+
+impl From<PathBuf> for Server {
+    /// Returns the server whose files [`Server::new`] wrote into `directory`, writing nothing.
+    fn from(directory: PathBuf) -> Server {
+        Server {
+            config: Arc::from(directory.join(CONFIG)),
+        }
     }
 }
 
@@ -105,15 +121,10 @@ impl ProtocolHandler for Server {
             debug!(%remote, "a connection closed before it opened a stream");
             return Ok(());
         };
-        let mut command = Command::new(program("sshd"));
+        let mut command = Command::from(self.sshd());
         command
-            .arg("-i")
-            .arg("-e")
-            .arg("-f")
-            .arg(&*self.config)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::inherit())
             .kill_on_drop(true);
         let mut sshd = command.spawn().map_err(AcceptError::from_err)?;
         info!(%remote, "ssh");
@@ -250,5 +261,19 @@ mod tests {
             format!("{}\n", keys.user_public().expect("a line"))
         );
         Server::new(&directory, &keys, &[]).expect("the same files again");
+    }
+
+    // A server of a directory runs the sshd of belmont's closure in inetd mode, its log on its
+    // standard error, on the directory's `sshd_config`.
+    #[test]
+    fn sshd_reads_the_directorys_config() {
+        let server = Server::from(PathBuf::from("/var/lib/belmont/ssh"));
+        let sshd = server.sshd();
+        assert_eq!(Path::new(sshd.get_program()), program("sshd"));
+        let arguments: Vec<_> = sshd.get_args().collect();
+        assert_eq!(
+            arguments,
+            ["-i", "-e", "-f", "/var/lib/belmont/ssh/sshd_config"]
+        );
     }
 }

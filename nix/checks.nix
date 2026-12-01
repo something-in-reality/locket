@@ -88,7 +88,8 @@
           assert samba.dev-3.path == "/home/dyl";
           assert samba.global.interfaces == "127.0.0.1";
           assert !lib.elem 445 guest.networking.firewall.allowedTCPPorts;
-          assert lib.hasSuffix "/bin/sshd -i -e -f /var/lib/belmont/ssh/sshd_config" ssh.ExecStart;
+          assert lib.hasSuffix "/bin/belmont sshd" ssh.ExecStart;
+          assert ssh.StateDirectory == "belmont";
           assert !base.config.services.samba.enable;
           assert !(base.options ? hypervisor);
           pkgs.emptyFile;

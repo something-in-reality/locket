@@ -98,7 +98,7 @@
       packages = {
         default = config.packages.belmont;
         # The `belmont` command.
-        belmont = binary "belmont" { } { inherit tests openssh; };
+        belmont = binary "belmont" { } { inherit tests; };
       };
     };
 }

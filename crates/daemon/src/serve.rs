@@ -1,6 +1,8 @@
-//! [`serve`]: the host process's protocol handlers and tasks.
+//! [`serve`]: the host process's protocol handlers and tasks; [`sshd`]: one sshd of the process's
+//! ssh server on the standard streams.
 
 use std::convert::Infallible;
+use std::os::unix::process::CommandExt as _;
 use std::path::Path;
 
 use anyhow::{Context as _, Result, bail};
@@ -19,6 +21,9 @@ use crate::install::Installer;
 use crate::secrets;
 use crate::systemd::{self, Paths};
 use crate::tasks::{Folds, blobs, builder, converge, fold};
+
+/// The directory of ssh's server in the state directory.
+const SSH: &str = "ssh";
 
 /// Runs the host until its service manager stops the process or a task fails or panics, then
 /// shuts the router down, which closes the blob store.
@@ -78,7 +83,7 @@ pub(crate) async fn serve(config: &Path, secrets: &Path) -> Result<()> {
     };
 
     let keys = ssh::Keys::from(credential.seed());
-    let ssh = ssh::Server::new(state.join("ssh"), &keys, &process.users)
+    let ssh = ssh::Server::new(state.join(SSH), &keys, &process.users)
         .context("failed to write the sshd files")?;
     router = router.accept(ssh::ALPN, ssh);
 
@@ -140,4 +145,17 @@ pub(crate) async fn serve(config: &Path, secrets: &Path) -> Result<()> {
         .await
         .context("failed to stop the router")?;
     result
+}
+
+/// Replaces this process with the sshd of the server [`serve`] writes below `ssh` in the state
+/// directory, on this process's standard input and output, as a guest's vsock socket runs it.
+/// Returns only the reason sshd failed to start.
+///
+/// # Errors
+///
+/// `$STATE_DIRECTORY` missing, and sshd failing to start.
+pub(crate) fn sshd() -> Result<Infallible> {
+    let state = systemd::state()?;
+    let error = ssh::Server::from(state.join(SSH)).sshd().exec();
+    Err(error).context("failed to run sshd")
 }
