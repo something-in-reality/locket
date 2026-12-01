@@ -1276,12 +1276,12 @@ mod tests {
     use ::http::{HeaderMap, HeaderValue};
     use secrecy::SecretString;
     use serde_json::{Value as Json, json};
-    use wiremock::matchers::{any, body_json, header, method, path, query_param};
+    use wiremock::matchers::{any, header, method, path, query_param};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
     use super::{
-        Answer, Client, Kind, Owner, RepositoryAnswer, RepositoryTable, UserAnswer,
-        key_tokens, limit,
+        Answer, Client, Kind, Owner, RepositoryAnswer, RepositoryTable, UserAnswer, key_tokens,
+        limit,
     };
     use crate::http::{Call, Failure, Pace};
     use crate::plan::{Fields, Listed};

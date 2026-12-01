@@ -67,7 +67,7 @@ fn held_user(id: &str, name: &str, suspended: bool) -> Listed {
         id: id.to_owned(),
         fields: fields(json!({
             "givenName": "Some", "familyName": "One", "orgUnitPath": "/",
-            "suspended": suspended, "archived": suspended,
+            "suspended": suspended,
         })),
     }
 }
@@ -112,8 +112,8 @@ fn a_workspace_user_and_its_aliases_are_compared_and_removed_only_when_asked_by_
             format!("{} new ", alias("hi@012.dev")),
             format!("{} undeclared ", alias("old@012.dev")),
             format!(
-                "{} undeclared archived: false, familyName: One, givenName: Some, \
-                 orgUnitPath: /, suspended: false",
+                "{} undeclared familyName: One, givenName: Some, orgUnitPath: /, suspended: \
+                 false",
                 user("other")
             ),
         ]
@@ -210,13 +210,16 @@ fn member(address: &str) -> Resource {
     }
 }
 
-// A member's role is the list of the declaration that names it, and is compared: a role changed
-// outside belmont is an ordinary change, and a member held and not declared is undeclared.
+// A member's role is the list of the declaration that names it, and is compared: a role that
+// rises, to manager or owner, is asked by name, created or changed; a role lowered, or a member
+// created with the lowest role, is an ordinary change; a member held and not declared is
+// undeclared.
 #[test]
-fn a_workspace_members_role_is_compared() {
+fn a_workspace_members_rising_role_is_asked() {
     let declaration = workspace(&[(
         "team",
-        "[group]\nowners = [\"a@012.dev\"]\nmembers = [\"b@012.dev\"]",
+        "[group]\nowners = [\"a@012.dev\"]\nmanagers = [\"d@012.dev\", \"e@012.dev\"]\n\
+         members = [\"b@012.dev\", \"f@012.dev\"]",
     )]);
     let listed = |kind: Resource, id: &str, fields: Json| Listed {
         kind: kind.kind,
@@ -236,6 +239,7 @@ fn a_workspace_members_role_is_compared() {
             json!({ "role": "MEMBER" }),
         ),
         listed(member("c@012.dev"), "c@012.dev", json!({ "role": "OWNER" })),
+        listed(member("d@012.dev"), "d@012.dev", json!({ "role": "OWNER" })),
     ]);
     let accounts = BTreeMap::from([(String::from("012.dev"), Ok(held))]);
     let plan = Plan::new(
@@ -248,7 +252,31 @@ fn a_workspace_members_role_is_compared() {
             format!("{} unchanged ", team()),
             format!("{} changes role: MEMBER -> OWNER", member("a@012.dev")),
             format!("{} unchanged ", member("b@012.dev")),
+            format!("{} changes role: OWNER -> MANAGER", member("d@012.dev")),
+            format!("{} new role: MANAGER", member("e@012.dev")),
+            format!("{} new role: MEMBER", member("f@012.dev")),
             format!("{} undeclared role: OWNER", member("c@012.dev")),
+        ]
+    );
+    let asked: Vec<(String, String)> = plan
+        .questions()
+        .map(|question| (question.to_string(), question.detail()))
+        .collect();
+    assert_eq!(
+        asked,
+        [
+            (
+                format!("change {}", member("a@012.dev")),
+                String::from("role: MEMBER -> OWNER")
+            ),
+            (
+                format!("create {}", member("e@012.dev")),
+                String::from("role: none -> MANAGER")
+            ),
+            (
+                format!("delete {}", member("c@012.dev")),
+                String::from("removes the member from the group")
+            ),
         ]
     );
     let refused = Declaration::new([Source {
@@ -764,4 +792,149 @@ fn a_failed_read_of_one_resource_fails_it_alone_and_a_providers_notes_are_shown(
             ),
         ]
     );
+}
+
+// An archived repository is frozen: GitHub holds it read-only, so only `archived` is compared,
+// its other fields shown as no change. Declared archived, or silent on it, it is unchanged;
+// declared unarchived, it is first a change of `archived` alone, unasked, and its other fields
+// compare on the next plan. A repository held unarchived compares every field.
+#[test]
+fn an_archived_repository_compares_archived_alone() {
+    let declaration = Declaration::new([Source {
+        provider: "github",
+        account: "012-dev",
+        default: "[repository]\nhas_wiki = false",
+        files: BTreeMap::from([
+            ("docs", "archived = true\ndescription = \"Docs\""),
+            ("map", ""),
+            ("revived", "archived = false\ndescription = \"new\""),
+            ("live", ""),
+        ]),
+    }])
+    .expect("the declaration");
+    let repository = |name: &str, archived: bool, description: &str| {
+        github(
+            github::Kind::Repository { name: name.into() },
+            name,
+            json!({ "archived": archived, "has_wiki": true, "description": description }),
+        )
+    };
+    let held = owner(vec![
+        repository("docs", true, "old"),
+        repository("map", true, ""),
+        repository("revived", true, "old"),
+        repository("live", false, ""),
+    ]);
+    let plan = Plan::new(declaration.resources(), &held);
+    assert_eq!(
+        lines(&plan),
+        [
+            "github/012-dev/repository/docs unchanged ",
+            "github/012-dev/repository/live changes has_wiki: true -> false",
+            "github/012-dev/repository/map unchanged ",
+            "github/012-dev/repository/revived changes archived: true -> false",
+        ]
+    );
+    assert!(questions(&plan).is_empty());
+    assert!(plan.notes().is_empty(), "{:?}", plan.notes());
+}
+
+// A membership that rises to `admin`, an owner of the organization, is asked by name, created
+// or changed; one lowered to `member`, or created as `member`, is an ordinary change.
+#[test]
+fn a_github_membership_rising_to_admin_is_asked() {
+    let declaration = Declaration::new([Source {
+        provider: "github",
+        account: "012-dev",
+        default: "[members.raised]\nrole = \"admin\"\n[members.lowered]\nrole = \"member\"\n\
+                  [members.owner]\nrole = \"admin\"\n[members.joined]\nrole = \"member\"",
+        files: BTreeMap::new(),
+    }])
+    .expect("the declaration");
+    let membership = |user: &str, role: &str| {
+        github(
+            github::Kind::Membership { user: user.into() },
+            user,
+            json!({ "role": role }),
+        )
+    };
+    let held = owner(vec![
+        membership("raised", "member"),
+        membership("lowered", "admin"),
+    ]);
+    let plan = Plan::new(declaration.resources(), &held);
+    assert_eq!(
+        lines(&plan),
+        [
+            "github/012-dev/membership/joined new role: member",
+            "github/012-dev/membership/lowered changes role: admin -> member",
+            "github/012-dev/membership/owner new role: admin",
+            "github/012-dev/membership/raised changes role: member -> admin",
+        ]
+    );
+    let asked: Vec<(String, String)> = plan
+        .questions()
+        .map(|question| (question.to_string(), question.detail()))
+        .collect();
+    assert_eq!(
+        asked,
+        [
+            (
+                String::from("create github/012-dev/membership/owner"),
+                String::from("role: none -> admin")
+            ),
+            (
+                String::from("change github/012-dev/membership/raised"),
+                String::from("role: member -> admin")
+            ),
+        ]
+    );
+}
+
+// A declared field the provider's answer does not hold is never equal: it is not compared, and
+// the plan notes it on its resource. The fields the answer holds compare as ever.
+#[test]
+fn a_declared_field_the_answer_lacks_is_noted_and_not_compared() {
+    let declaration = Declaration::new([Source {
+        provider: "cloudflare",
+        account: "012.dev",
+        default: "bot-management = { fight_mode = true, ai_training = \"block\" }",
+        files: BTreeMap::new(),
+    }])
+    .expect("the declaration");
+    let bot = Listed {
+        kind: Kind::Cloudflare(cloudflare::Kind::BotManagement),
+        id: String::from("zone-1"),
+        fields: fields(json!({ "fight_mode": false })),
+    };
+    let plan = Plan::new(declaration.resources(), &zone(vec![bot.clone()], &[]));
+    assert_eq!(
+        lines(&plan),
+        ["cloudflare/012.dev/bot_management changes fight_mode: false -> true"]
+    );
+    assert_eq!(
+        plan.notes(),
+        [(
+            String::from("cloudflare/012.dev/bot_management"),
+            String::from(
+                "cloudflare does not return ai_training for this bot_management; it cannot be \
+                 compared"
+            )
+        )]
+    );
+    let Change::Update { differences, .. } = &plan.entries()[0].change else {
+        panic!("an update: {:?}", plan.entries());
+    };
+    assert_eq!(differences.len(), 1);
+
+    let agreeing = Listed {
+        fields: fields(json!({ "fight_mode": true })),
+        ..bot
+    };
+    let plan = Plan::new(declaration.resources(), &zone(vec![agreeing], &[]));
+    assert_eq!(
+        lines(&plan),
+        ["cloudflare/012.dev/bot_management unchanged "]
+    );
+    assert_eq!(plan.notes().len(), 1);
 }

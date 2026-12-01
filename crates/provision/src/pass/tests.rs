@@ -1480,3 +1480,208 @@ async fn a_call_past_its_time_limit_is_unknown() {
         )))
     );
 }
+
+/// Mounts on `server` the zone `012.dev` as `zone-1`, holding no record or setting and its bot
+/// management as `bot`.
+async fn zone_with_bot_management(server: &MockServer, bot: serde_json::Value) {
+    zone_holding(server, json!([])).await;
+    Mock::given(method("GET"))
+        .and(path("/cloudflare/zones/zone-1/bot_management"))
+        .respond_with(answer(bot))
+        .mount(server)
+        .await;
+}
+
+// A declared field the provider's answer lacks is noted and never sent; the fields it holds are
+// set.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_declared_field_the_answer_lacks_is_not_sent() {
+    let declaration = declaration(&[(
+        "cloudflare",
+        "012.dev",
+        "bot-management = { fight_mode = true, ai_training = \"block\" }",
+        &[],
+    )]);
+    let server = MockServer::start().await;
+    zone_with_bot_management(&server, json!({ "fight_mode": false })).await;
+    Mock::given(method("PUT"))
+        .and(path("/cloudflare/zones/zone-1/bot_management"))
+        .and(body_json(json!({ "fight_mode": true })))
+        .respond_with(answer(json!({ "fight_mode": true })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let accounts = accounts(&declaration, &server);
+    let plan = accounts.plan().await;
+    assert_eq!(
+        plan.notes(),
+        [(
+            String::from("cloudflare/012.dev/bot_management"),
+            String::from(
+                "cloudflare does not return ai_training for this bot_management; it cannot be \
+                 compared"
+            )
+        )]
+    );
+    let (passed, lines) = pass(&accounts, &plan, false).await;
+    passed.expect("the pass");
+    assert_eq!(
+        lines,
+        ["cloudflare/012.dev/bot_management updated fight_mode: true"]
+    );
+}
+
+// After an update, each field not sent holds the value it held before: one the provider changed
+// fails the change, naming the field as held before and after, and stops its account.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_field_not_sent_that_changes_fails_the_update() {
+    let declaration = declaration(&[(
+        "cloudflare",
+        "012.dev",
+        "bot-management = { ai_bots_protection = \"block\" }",
+        &[],
+    )]);
+    let server = MockServer::start().await;
+    zone_with_bot_management(&server, per_category()).await;
+    let mut reset = per_category();
+    reset["ai_bots_protection"] = json!("block");
+    reset["ai_search"] = json!("block");
+    reset.as_object_mut().expect("an object").remove("ai_user");
+    Mock::given(method("PUT"))
+        .and(path("/cloudflare/zones/zone-1/bot_management"))
+        .and(body_json(json!({ "ai_bots_protection": "block" })))
+        .respond_with(answer(reset))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let accounts = accounts(&declaration, &server);
+    let plan = accounts.plan().await;
+    let (passed, lines) = pass(&accounts, &plan, false).await;
+    assert_eq!(
+        passed.expect_err("stopped").to_string(),
+        "stopped: cloudflare/012.dev failed at cloudflare bot_management"
+    );
+    assert_eq!(
+        lines,
+        [
+            "cloudflare/012.dev/bot_management failed cloudflare changed a field not sent: \
+             ai_search: disabled -> block, ai_user: only_on_ad_pages -> none"
+        ]
+    );
+}
+
+/// Mounts on `server` the organization `012-dev` with no member, no repository and none of the
+/// memberships the declaration names.
+async fn empty_organization(server: &MockServer) {
+    Mock::given(method("GET"))
+        .and(path("/github/users/012-dev"))
+        .respond_with(ok(
+            json!({ "login": "012-dev", "id": 7, "type": "Organization" }),
+        ))
+        .mount(server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/github/orgs/012-dev"))
+        .respond_with(ok(json!({ "login": "012-dev", "id": 7 })))
+        .mount(server)
+        .await;
+    for list in ["members", "repos"] {
+        Mock::given(method("GET"))
+            .and(path(format!("/github/orgs/012-dev/{list}")))
+            .respond_with(ok(json!([])))
+            .mount(server)
+            .await;
+    }
+    Mock::given(method("GET"))
+        .and(path("/github/orgs/012-dev/memberships/owner"))
+        .respond_with(ResponseTemplate::new(404).set_body_json(json!({ "message": "Not Found" })))
+        .mount(server)
+        .await;
+}
+
+// A membership created as `admin` grants ownership of the organization: it is asked, and not
+// agreed to, nothing is sent and the pass says it was not created.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_membership_created_as_admin_is_made_only_when_agreed() {
+    let declaration = declaration(&[(
+        "github",
+        "012-dev",
+        "[members.owner]\nrole = \"admin\"",
+        &[],
+    )]);
+    for agree in [false, true] {
+        let server = MockServer::start().await;
+        empty_organization(&server).await;
+        Mock::given(method("PUT"))
+            .and(path("/github/orgs/012-dev/memberships/owner"))
+            .and(body_json(json!({ "role": "admin" })))
+            .respond_with(ok(json!({ "state": "pending", "role": "admin" })))
+            .expect(u64::from(agree))
+            .mount(&server)
+            .await;
+        let accounts = accounts(&declaration, &server);
+        let plan = accounts.plan().await;
+        let questions: Vec<String> = plan
+            .questions()
+            .map(|question| format!("{question} ({})", question.detail()))
+            .collect();
+        assert_eq!(
+            questions,
+            ["create github/012-dev/membership/owner (role: none -> admin)"]
+        );
+        let (passed, lines) = pass(&accounts, &plan, agree).await;
+        passed.expect("the pass");
+        let line = if agree {
+            "created role: admin"
+        } else {
+            "left not created: role: none -> admin"
+        };
+        assert_eq!(lines, [format!("github/012-dev/membership/owner {line}")]);
+    }
+}
+
+// An agreed removal whose name holds another object when the pass reads the account again is
+// left alone and named, and nothing is sent: agreeing named the object the plan showed.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agreed_removal_whose_name_holds_another_object_is_left_alone() {
+    let declaration = declaration(&[("github", "012-dev", "", &[])]);
+    let server = MockServer::start().await;
+    let repository = |id: u64| {
+        ok(json!([{
+            "id": id, "name": "old", "owner": { "login": "012-dev" }, "archived": false,
+        }]))
+    };
+    Mock::given(method("GET"))
+        .and(path("/github/orgs/012-dev/repos"))
+        .respond_with(repository(23))
+        .up_to_n_times(1)
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/github/orgs/012-dev/repos"))
+        .respond_with(repository(24))
+        .mount(&server)
+        .await;
+    undeclared_repository(&server, false, 0).await;
+    let accounts = accounts(&declaration, &server);
+    let plan = accounts.plan().await;
+    assert_eq!(
+        plan.questions()
+            .map(|question| question.to_string())
+            .collect::<Vec<_>>(),
+        ["archive github/012-dev/repository/old"]
+    );
+    let (passed, lines) = pass(&accounts, &plan, true).await;
+    assert_eq!(
+        passed.expect_err("left").to_string(),
+        "stopped: github/012-dev/repository/old changed since the plan"
+    );
+    assert_eq!(
+        lines,
+        [
+            "github/012-dev/repository/old left changed since the plan, now undeclared archived: \
+             false, description:"
+        ]
+    );
+}
