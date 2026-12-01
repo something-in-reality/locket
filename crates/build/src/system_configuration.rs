@@ -15,6 +15,9 @@ const LISTED: usize = 3;
 /// The bytes of a gibibyte, the unit a guest's memory and disk are shown in.
 const GIB: u64 = 1 << 30;
 
+/// The input a system is composed with when it is a guest of the hypervisor or runs one.
+const HYPERVISOR: &str = "hypervisor";
+
 /// What a system was composed from: the host's configuration as `lib.compose` read it, each
 /// input of the cluster's flake by its short revision, belmont by its version, and the store
 /// path of each module and managed file by its path in the declaration.
@@ -76,8 +79,9 @@ impl SystemConfiguration {
     /// Returns what differs from `self` to `to`, each as a few words: each input that moved,
     /// `nixpkgs e713fda → 1b2c3d4`; each module and user added or removed, and each module whose
     /// source changed; the managed files added, changed and removed, each by name up to three
-    /// and counted past them; each guest added or removed, and each guest's memory and disk,
-    /// `dev memory 12 → 14 GiB`.
+    /// and counted past them; each guest added or removed, each guest's memory and disk,
+    /// `dev memory 12 → 14 GiB`, and each guest that restarts: one whose host comes to run its
+    /// guests under the hypervisor, the input `to` holds and `self` does not.
     #[must_use]
     pub fn changes(&self, to: &SystemConfiguration) -> Vec<String> {
         let (old, new) = (&self.configuration, &to.configuration);
@@ -126,6 +130,7 @@ impl SystemConfiguration {
                 .collect()
         };
         let guests = (guests(old), guests(new));
+        let moved = !self.inputs.contains_key(HYPERVISOR) && to.inputs.contains_key(HYPERVISOR);
         for (guest, sizes) in paired(&guests.0, &guests.1) {
             match sizes {
                 (Some((memory, disk)), Some((to_memory, to_disk))) => {
@@ -135,6 +140,9 @@ impl SystemConfiguration {
                             format!("{guest} {setting} {} → {} GiB", gib(*from), gib(*to))
                         },
                     ));
+                    if moved {
+                        changes.push(format!("restarts guest {guest} under the hypervisor"));
+                    }
                 }
                 (None, Some(_)) => changes.push(format!("guest {guest} added")),
                 (Some(_), None) => changes.push(format!("guest {guest} removed")),
@@ -282,5 +290,32 @@ mod tests {
         );
         assert!(new.changes(&new).is_empty());
         assert_eq!(gib(GIB * 3 / 2), "1.5");
+    }
+
+    // A host whose system gains the hypervisor as an input restarts each guest it keeps; a
+    // later move of the input restarts none.
+    #[test]
+    fn guest_restarts_when_its_host_comes_to_run_it_under_the_hypervisor() {
+        let system = |inputs: serde_json::Value| {
+            configuration(json!({
+                "configuration": {
+                    "guests": [{ "name": "dev", "memory": 12 * GIB, "disk": 64 * GIB }],
+                },
+                "inputs": inputs,
+                "sources": {},
+            }))
+        };
+        let vfkit = system(json!({ "belmont": "0.67.0" }));
+        let first = system(json!({ "belmont": "0.68.0", "hypervisor": "1ac171c" }));
+        let second = system(json!({ "belmont": "0.68.0", "hypervisor": "2bd282d" }));
+        assert_eq!(
+            vfkit.changes(&first),
+            [
+                "belmont 0.67.0 → 0.68.0",
+                "input hypervisor added",
+                "restarts guest dev under the hypervisor",
+            ]
+        );
+        assert_eq!(first.changes(&second), ["hypervisor 1ac171c → 2bd282d"]);
     }
 }

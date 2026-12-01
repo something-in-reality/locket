@@ -63,7 +63,7 @@ mod inputs;
 mod system_configuration;
 
 pub use builder::{boots_own_image, builder};
-pub use configuration::disk;
+pub use configuration::{GUESTS, disk};
 pub use error::{Error, Result};
 pub use flake::Flake;
 pub use image::Image;

@@ -14,9 +14,9 @@ use serde::Serialize;
 
 use crate::builder;
 
-/// The directory of a hypervisor's guests, each in its own directory `<name>/`, which the
-/// hypervisor's system creates at activation.
-const GUESTS: &str = "/var/lib/belmont/guests";
+/// The directory of a hypervisor's guests, which the hypervisor's system creates at activation:
+/// each guest's own directory, `<name>/`, and its configuration, `<name>.toml`.
+pub const GUESTS: &str = "/var/lib/belmont/guests";
 
 /// Returns the path of the disk the guest `name` boots from on its hypervisor: the image
 /// `belmont build <guest>` writes there, and the path the hypervisor's configuration names for the
