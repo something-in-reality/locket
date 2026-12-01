@@ -1,9 +1,9 @@
 //! [`Image`]: a composed system's raw GPT disk, built into the store, which [`Image::stamp`] copies
 //! with a host's credential.
 //!
-//! Stamping copies a whole disk, so it blocks, as `std::fs` does: an async caller runs it with
-//! `tokio::task::spawn_blocking`. It writes the disk whole with [`identity::file::create_new`],
-//! refusing a file already at its destination.
+//! Stamping copies a whole disk where its filesystem clones none, so it blocks, as `std::fs` does:
+//! an async caller runs it with `tokio::task::spawn_blocking`. It writes the disk whole with
+//! [`identity::file::create_new_from`], refusing a file already at its destination.
 
 use std::fs::File;
 use std::io::{self, Seek as _, SeekFrom, Write as _};
@@ -84,8 +84,11 @@ impl Image {
     /// Copies the image's disk to a new file at `path`, readable and writable by its owner
     /// alone, with `credential` at the root of its ESP, named [`Credential::NAME`].
     ///
-    /// The copy holds the host's seed in the clear. It is written beside `path` and persists there
-    /// once complete, so a failure leaves nothing at `path`. This blocks.
+    /// The copy is a clone of the disk in the store where `path`'s filesystem holds the store and
+    /// clones files, and otherwise a copy of its bytes ([`identity::file::create_new_from`]); the
+    /// credential lands in the copy's own blocks, leaving the store's disk as it was. The copy
+    /// holds the host's seed in the clear. It is written beside `path` and persists there once
+    /// complete, so a failure leaves nothing at `path`. This blocks.
     ///
     /// # Errors
     ///
@@ -94,9 +97,8 @@ impl Image {
     /// write as FAT.
     pub fn stamp(&self, credential: &Credential, path: impl AsRef<Path>) -> Result<()> {
         let path = path.as_ref();
-        identity::file::create_new(path, 0o600, |disk| {
-            let mut image = fs_err::File::open(PathBuf::from(&self.store_path).join(DISK))?;
-            io::copy(&mut image, disk)?;
+        let image = PathBuf::from(&self.store_path).join(DISK);
+        identity::file::create_new_from(image, path, 0o600, |disk| {
             write_credential(disk, self.esp.clone(), credential).map_err(|source| Error::Fat {
                 path: path.to_owned(),
                 source,

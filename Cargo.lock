@@ -2405,6 +2405,7 @@ dependencies = [
  "iroh-base",
  "postcard",
  "proptest",
+ "reflink-copy",
  "serde",
  "serde_with",
  "tempfile",
