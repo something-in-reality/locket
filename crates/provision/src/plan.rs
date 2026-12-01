@@ -300,6 +300,28 @@ impl Entry {
     }
 }
 
+/// What a plan's note or failed read is of: a provider, one of its accounts, or a resource.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Subject {
+    /// A provider.
+    Provider(Provider),
+    /// An account of a provider, by its name.
+    Account(Provider, String),
+    /// A resource.
+    Resource(Resource),
+}
+
+impl fmt::Display for Subject {
+    /// Writes `<provider>`, `<provider>/<account>` or the resource.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Subject::Provider(provider) => write!(f, "{provider}"),
+            Subject::Account(provider, account) => write!(f, "{provider}/{account}"),
+            Subject::Resource(resource) => write!(f, "{resource}"),
+        }
+    }
+}
+
 /// A question the plan asks before its pass, of one resource, named by it. Its `Display` is the
 /// question: its kind's removal (`delete <resource>`, `archive <resource>`, `suspend
 /// <resource>`), `create <resource>`, `change <resource>` or `replace <resource>`.
@@ -371,8 +393,8 @@ impl fmt::Display for Question<'_> {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Plan {
     entries: Vec<Entry>,
-    unread: Vec<(String, Failure)>,
-    notes: Vec<(String, String)>,
+    unread: Vec<(Subject, Failure)>,
+    notes: Vec<(Subject, String)>,
 }
 
 impl Plan {
@@ -387,7 +409,7 @@ impl Plan {
         let mut read: BTreeMap<Account<'_>, &Listing> = BTreeMap::new();
         for (provider, accounts) in held {
             match accounts {
-                Err(failure) => unread.push((provider.to_string(), failure.clone())),
+                Err(failure) => unread.push((Subject::Provider(*provider), failure.clone())),
                 Ok(accounts) => {
                     for (account, listing) in accounts {
                         match listing {
@@ -395,7 +417,8 @@ impl Plan {
                                 read.insert((*provider, account.as_str()), listing);
                             }
                             Err(failure) => {
-                                unread.push((format!("{provider}/{account}"), failure.clone()));
+                                let account = Subject::Account(*provider, account.clone());
+                                unread.push((account, failure.clone()));
                             }
                         }
                     }
@@ -403,7 +426,7 @@ impl Plan {
             }
         }
         let (declared, read) = identified(declared, &read);
-        let mut uncompared: Vec<(String, String)> = Vec::new();
+        let mut uncompared: Vec<(Subject, String)> = Vec::new();
         let mut entries: Vec<Entry> = declared
             .iter()
             .filter_map(|(resource, fields)| {
@@ -423,7 +446,7 @@ impl Plan {
                         let (change, unanswered) = change(resource, fields, &held);
                         uncompared.extend(unanswered.into_iter().map(|field| {
                             (
-                                resource.to_string(),
+                                Subject::Resource(resource.clone()),
                                 format!("{field} is not returned, so it is not compared"),
                             )
                         }));
@@ -492,21 +515,21 @@ impl Plan {
             .map(|(provider, paths)| {
                 let paths: Vec<&str> = paths.into_iter().collect();
                 (
-                    provider.to_string(),
+                    Subject::Provider(provider),
                     format!(
                         "{provider} returns fields belmont does not read: {}",
                         paths.join(", ")
                     ),
                 )
             });
-        let mut notes: Vec<(String, String)> = read
+        let mut notes: Vec<(Subject, String)> = read
             .iter()
             .flat_map(|((provider, account), listing)| notes(*provider, account, listing))
             .chain(unseen)
             .chain(renames(&entries))
             .chain(uncompared)
             .collect();
-        notes.sort();
+        notes.sort_by_cached_key(|(subject, text)| (subject.to_string(), text.clone()));
         Plan {
             entries,
             unread,
@@ -520,21 +543,21 @@ impl Plan {
         &self.entries
     }
 
-    /// Returns what could not be read: each provider whose token failed, by its name, and each
-    /// account that failed its read, as `<provider>/<account>`, with why.
+    /// Returns what could not be read: each provider whose token failed, and each account that
+    /// failed its read, with why.
     #[must_use]
-    pub fn unread(&self) -> &[(String, Failure)] {
+    pub fn unread(&self) -> &[(Subject, Failure)] {
         &self.unread
     }
 
-    /// Returns the plan's notes, each of a provider, of an account as `<provider>/<account>`, or
-    /// of a resource, with its text, in the order of their subjects: what a provider says of an
+    /// Returns the plan's notes, each of a provider, of an account or of a resource, with its
+    /// text, in the order of their subjects as written: what a provider says of an
     /// account or a resource; once per provider, the members its answers hold that belmont does
     /// not read, a change of the provider's API seen before it fails a read; a creation that may
     /// be a rename of an undeclared resource; and each declared field a held resource's answer
     /// lacks, which is not compared.
     #[must_use]
-    pub fn notes(&self) -> &[(String, String)] {
+    pub fn notes(&self) -> &[(Subject, String)] {
         &self.notes
     }
 
@@ -553,12 +576,14 @@ impl Plan {
     /// Returns whether the plan read `resource`'s account: its provider's token opened, and the
     /// account's read did not fail.
     pub(crate) fn reads(&self, resource: &Resource) -> bool {
-        let provider = resource.kind.provider().to_string();
-        let account = format!("{provider}/{}", resource.account);
-        !self
-            .unread
-            .iter()
-            .any(|(subject, _)| *subject == provider || *subject == account)
+        let provider = resource.kind.provider();
+        !self.unread.iter().any(|(subject, _)| match subject {
+            Subject::Provider(unread) => *unread == provider,
+            Subject::Account(unread, account) => {
+                *unread == provider && *account == resource.account
+            }
+            Subject::Resource(_) => false,
+        })
     }
 }
 
@@ -625,14 +650,13 @@ fn identified<'a>(
 
 /// Returns the notes of `account` of `provider`, read as `listing`: what the provider says of the
 /// account or of a resource of it.
-fn notes(provider: Provider, account: &str, listing: &Listing) -> Vec<(String, String)> {
+fn notes(provider: Provider, account: &str, listing: &Listing) -> Vec<(Subject, String)> {
     let subject = |kind: &Option<Kind>| match kind {
-        Some(kind) => Resource {
+        Some(kind) => Subject::Resource(Resource {
             account: account.to_owned(),
             kind: kind.clone(),
-        }
-        .to_string(),
-        None => format!("{provider}/{account}"),
+        }),
+        None => Subject::Account(provider, account.to_owned()),
     };
     listing
         .notes
@@ -644,7 +668,7 @@ fn notes(provider: Provider, account: &str, listing: &Listing) -> Vec<(String, S
 /// Returns the note of each resource of `entries` created that may be a rename of an undeclared
 /// one: the first undeclared resource of its account and kind that holds each field the create
 /// declares beyond its kind's defaults, when it declares one.
-fn renames(entries: &[Entry]) -> impl Iterator<Item = (String, String)> {
+fn renames(entries: &[Entry]) -> impl Iterator<Item = (Subject, String)> {
     entries.iter().filter_map(|entry| {
         let Change::Create(fields) = &entry.change else {
             return None;
@@ -666,7 +690,7 @@ fn renames(entries: &[Entry]) -> impl Iterator<Item = (String, String)> {
                     && differences(kind, &held.fields, &declared).is_empty() =>
             {
                 Some((
-                    entry.resource.to_string(),
+                    Subject::Resource(entry.resource.clone()),
                     format!(
                         "may be a rename of {}, which holds its fields",
                         other.resource

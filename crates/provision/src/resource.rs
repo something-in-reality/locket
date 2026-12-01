@@ -63,7 +63,7 @@ pub enum Provider {
 impl Kind {
     /// Returns the provider whose API holds the kind.
     #[must_use]
-    pub(crate) fn provider(&self) -> Provider {
+    pub fn provider(&self) -> Provider {
         match self {
             Kind::Cloudflare(_) | Kind::R2(_) => Provider::Cloudflare,
             Kind::Github(_) => Provider::Github,
@@ -74,7 +74,8 @@ impl Kind {
     }
 
     /// Returns the kind's name, as its provider names it: `dns_record`, `repository`.
-    pub(crate) fn name(&self) -> &'static str {
+    #[must_use]
+    pub fn name(&self) -> &'static str {
         match self {
             Kind::Cloudflare(kind) => kind.into(),
             Kind::R2(kind) => kind.into(),
@@ -83,6 +84,23 @@ impl Kind {
             Kind::GoogleWorkspace(kind) => kind.into(),
             Kind::GoogleCloud(kind) => kind.into(),
         }
+    }
+
+    /// Returns the kind's key, what tells the object from its siblings, as the kind writes it
+    /// after `<name>/`: `TXT/012.dev`, `website`; empty for the one object of a kind, as
+    /// `bot_management`.
+    #[must_use]
+    pub fn key(&self) -> String {
+        let written = match self {
+            Kind::Cloudflare(kind) => kind.to_string(),
+            Kind::R2(kind) => kind.to_string(),
+            Kind::Github(kind) => kind.to_string(),
+            Kind::Resend(kind) => kind.to_string(),
+            Kind::GoogleWorkspace(kind) => kind.to_string(),
+            Kind::GoogleCloud(kind) => kind.to_string(),
+        };
+        let key = written.strip_prefix(self.name()).unwrap_or(&written);
+        key.strip_prefix('/').unwrap_or(key).to_owned()
     }
 
     /// Returns what the plan and the pass know of the kind, as its provider states it.

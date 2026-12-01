@@ -12,8 +12,8 @@ use wiremock::matchers::{body_json, body_partial_json, header, method, path, que
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 use super::*;
-use crate::plan::{Listed, Listing};
-use crate::{Kind, Source};
+use crate::plan::{Listed, Listing, Subject};
+use crate::{Kind, Source, cloudflare};
 
 mod google_cloud;
 mod r2;
@@ -93,8 +93,8 @@ async fn pass(accounts: &Accounts<'_>, plan: &Plan, agree: bool) -> (Result<()>,
         .collect();
     let mut lines = Vec::new();
     let passed = accounts
-        .pass(plan, &agreed, |resource, word, detail| {
-            lines.push(format!("{resource} {word} {detail}"));
+        .pass(plan, &agreed, |resource, outcome| {
+            lines.push(format!("{resource} {outcome}"));
         })
         .await;
     assert!(!format!("{lines:?}").contains(TOKEN), "{lines:?}");
@@ -505,7 +505,10 @@ async fn owners_are_brought_to_their_declaration() {
         .collect();
     let mut lines = Vec::new();
     accounts
-        .pass(&plan, &agreed, |resource, word, _| {
+        .pass(&plan, &agreed, |resource, outcome| {
+            let Outcome::Made(word, _) = outcome else {
+                panic!("made: {resource} {outcome}");
+            };
             lines.push(format!("{resource} {word}"));
         })
         .await
@@ -545,7 +548,10 @@ async fn a_user_other_than_the_tokens_fails_the_read() {
     let [(subject, failure)] = plan.unread() else {
         panic!("one account unread: {:?}", plan.unread());
     };
-    assert_eq!(subject, "github/someone-else");
+    assert_eq!(
+        *subject,
+        Subject::Account(Provider::Github, String::from("someone-else"))
+    );
     assert!(
         failure.message().contains("the token of `someone`"),
         "{failure:?}"
@@ -798,7 +804,7 @@ async fn reads_and_changes_are_held_while_they_are_made() {
                     .expect("a lock")
                     .push(entry.resource.to_string())
             },
-            |_, _, _| (),
+            |_, _| (),
         )
         .await
         .expect("the pass");
@@ -1046,7 +1052,7 @@ async fn every_account_of_a_provider_opens_with_its_providers_token() {
     assert_eq!(
         plan.unread(),
         [(
-            String::from("github"),
+            Subject::Provider(Provider::Github),
             Failure::Refused(String::from("no github token"))
         )]
     );
@@ -1640,7 +1646,10 @@ async fn a_declared_field_the_answer_lacks_is_not_sent() {
     assert_eq!(
         plan.notes(),
         [(
-            String::from("cloudflare/012.dev/bot_management"),
+            Subject::Resource(Resource {
+                account: String::from("012.dev"),
+                kind: Kind::Cloudflare(cloudflare::Kind::BotManagement),
+            }),
             String::from("ai_training is not returned, so it is not compared")
         )]
     );

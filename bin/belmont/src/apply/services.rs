@@ -12,7 +12,9 @@ use std::path::Path;
 use anstream::println;
 use anyhow::{Context as _, Result};
 use identity::{Root, Seed};
-use provision::{Accounts, Change, Entry, Provider, Question, Resource, SERVICES};
+use provision::{
+    Accounts, Change, Entry, Outcome, Provider, Question, Resource, SERVICES, Subject,
+};
 
 use crate::build::Disks;
 use crate::layout::{Count, Detail, Heading, Layout, Line, Mark, Name, Table};
@@ -73,32 +75,34 @@ impl<'a> Services<'a> {
     /// of a resource otherwise unchanged. An account whose resources are all unchanged and that
     /// holds no note has no lines. Returns beside them the line of each note of a provider.
     fn accounts(&self) -> (BTreeMap<String, Vec<Line>>, Vec<Line>) {
-        let mut notes: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+        let providers = self
+            .plan
+            .notes()
+            .iter()
+            .filter(|(subject, _)| matches!(subject, Subject::Provider(_)))
+            .map(|(_, text)| Line::new(Mark::Left, Name::default()).with(Detail::text(text)))
+            .collect();
+        let mut notes: BTreeMap<&Subject, Vec<&str>> = BTreeMap::new();
         for (subject, text) in self.plan.notes() {
-            notes.entry(subject).or_default().push(text);
+            if !matches!(subject, Subject::Provider(_)) {
+                notes.entry(subject).or_default().push(text);
+            }
         }
         let mut accounts: BTreeMap<String, Vec<Line>> = BTreeMap::new();
         let entries = self.plan.entries().iter();
         for entry in entries.filter(|entry| entry.change != Change::Unchanged) {
-            let path = entry.resource.to_string();
-            let (heading, _) = place(&path);
-            let noted = notes.remove(path.as_str());
+            let noted = notes.remove(&Subject::Resource(entry.resource.clone()));
             let line = noted
                 .into_iter()
                 .flatten()
                 .fold(planned(entry), |line, text| line.with(Detail::text(text)));
-            accounts.entry(heading).or_default().push(line);
+            accounts
+                .entry(heading(&entry.resource))
+                .or_default()
+                .push(line);
         }
-        let (providers, notes): (BTreeMap<_, _>, BTreeMap<_, _>) = notes
-            .into_iter()
-            .partition(|(subject, _)| !subject.contains('/'));
-        let providers = providers
-            .into_values()
-            .flatten()
-            .map(|text| Line::new(Mark::Left, Name::default()).with(Detail::text(text)))
-            .collect();
         let unread = self.plan.unread().iter();
-        let unread = unread.map(|(subject, why)| (subject.as_str(), Mark::Failed, why.message()));
+        let unread = unread.map(|(subject, why)| (subject, Mark::Failed, why.message()));
         let notes = notes.into_iter().flat_map(|(subject, texts)| {
             texts
                 .into_iter()
@@ -231,8 +235,8 @@ impl Agreed<'_> {
         } = self;
         let table = services.table(layout);
         let making = |entry: &Entry| live.bar(table, &name(&entry.resource), phase(&entry.change));
-        let report = |resource: &Resource, word: &str, detail: String| {
-            let line = outcome(resource, word, detail);
+        let report = |resource: &Resource, made: Outcome| {
+            let line = outcome(resource, made);
             left.push(line.mark);
             live.print(&table.line(&line));
         };
@@ -290,34 +294,27 @@ impl From<&Change> for Mark {
     }
 }
 
-/// Returns the heading and the name of the plan's subject `subject`, a provider, an account as
-/// `<provider>/<account>`, or a resource's path: the heading `<provider>`, or
-/// `<provider> · <account>`; the name below it, empty for a provider or an account, and for a
-/// resource its path's part after the account, the kind with `_` as a space, and the rest with
-/// `/` as a space.
-fn place(subject: &str) -> (String, Name) {
-    let mut parts = subject.splitn(3, '/');
-    let provider = parts.next().unwrap_or_default();
-    let Some(account) = parts.next() else {
-        return (provider.to_owned(), Name::default());
-    };
-    let heading = format!("{provider} · {account}");
-    let Some(below) = parts.next() else {
-        return (heading, Name::default());
-    };
-    let (kind, rest) = below.split_once('/').unwrap_or((below, ""));
-    let name = Name::new(kind.replace('_', " "), rest.replace('/', " "));
-    (heading, name)
+/// Returns the heading and the name of the plan's subject `subject`: the heading `<provider>`,
+/// or `<provider> · <account>`; the name below it, empty for a provider or an account, and a
+/// resource's as [`name`] names it.
+fn place(subject: &Subject) -> (String, Name) {
+    match subject {
+        Subject::Provider(provider) => (provider.to_string(), Name::default()),
+        Subject::Account(provider, account) => (format!("{provider} · {account}"), Name::default()),
+        Subject::Resource(resource) => (heading(resource), name(resource)),
+    }
 }
 
 /// Returns `resource`'s account heading: `<provider> · <account>`.
 fn heading(resource: &Resource) -> String {
-    place(&resource.to_string()).0
+    format!("{} · {}", resource.kind.provider(), resource.account)
 }
 
-/// Returns `resource`'s name below its account, as [`place`] names it.
+/// Returns `resource`'s name below its account: its kind's name with `_` as a space, and its key
+/// with `/` as a space.
 fn name(resource: &Resource) -> Name {
-    place(&resource.to_string()).1
+    let kind = &resource.kind;
+    Name::new(kind.name().replace('_', " "), kind.key().replace('/', " "))
 }
 
 /// Returns the line `plan` prints of `entry`: the fields a new resource is created with, each
@@ -370,17 +367,19 @@ fn asked(question: &Question<'_>) -> String {
     )
 }
 
-/// Returns the line of a change the pass reports with `word` and `detail`: failed with why;
-/// left with why; absent, its removal found made, left with `absent` before its detail; and
-/// done for each word of a change made: created, updated, deleted, and its kind's removal, as
-/// archived or suspended.
-pub(super) fn outcome(resource: &Resource, word: &str, detail: String) -> Line {
+/// Returns the line of a change the pass reports as `made`: failed with why; left with why;
+/// absent, its removal found made, left with `absent` before why; and done for a change made.
+pub(super) fn outcome(resource: &Resource, made: Outcome) -> Line {
     let name = name(resource);
-    match word {
-        "failed" => Line::new(Mark::Failed, name).with(Detail::Text(detail)),
-        "left" => Line::new(Mark::Left, name).with(Detail::Text(detail)),
-        "absent" => Line::new(Mark::Left, name).with(Detail::Text(format!("absent {detail}"))),
-        _ => Line::new(Mark::Done, name),
+    match made {
+        Outcome::Failed(failure) => {
+            Line::new(Mark::Failed, name).with(Detail::Text(failure.to_string()))
+        }
+        Outcome::Left(why) => Line::new(Mark::Left, name).with(Detail::Text(why)),
+        Outcome::Absent(why) => {
+            Line::new(Mark::Left, name).with(Detail::Text(format!("absent {why}")))
+        }
+        Outcome::Made(..) => Line::new(Mark::Done, name),
     }
 }
 
@@ -824,17 +823,18 @@ pub(super) mod tests {
         );
         let table = services.table(&Layout::default());
         let outcomes = [
-            ("backups", "created", String::new()),
-            ("logs", "updated", String::new()),
+            ("backups", Outcome::Made("created", String::new())),
+            ("logs", Outcome::Made("updated", String::new())),
             (
                 "old",
-                "failed",
-                String::from("refused: cannot delete bucket `old`: not empty"),
+                Outcome::Failed(Failure::Refused(String::from(
+                    "cannot delete bucket `old`: not empty",
+                ))),
             ),
         ];
         let lines: Vec<String> = outcomes
             .into_iter()
-            .map(|(name, word, detail)| plain(&table.line(&outcome(&bucket(name), word, detail))))
+            .map(|(name, made)| plain(&table.line(&outcome(&bucket(name), made))))
             .collect();
         assert_eq!(
             lines,

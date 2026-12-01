@@ -15,7 +15,7 @@ use super::*;
 use crate::kind::Kind as _;
 use crate::plan::{Change, Held, Plan};
 use crate::resource::{Provider as ResourceProvider, Resource};
-use crate::{Declaration, Source};
+use crate::{Declaration, Source, Subject};
 
 const PROJECT: &str = "acme-infra";
 
@@ -282,7 +282,7 @@ async fn a_project_is_read_only_with_the_clusters_hosts() {
     assert_eq!(
         plan.unread(),
         [(
-            String::from("google-cloud"),
+            Subject::Provider(ResourceProvider::GoogleCloud),
             Failure::Refused(String::from(
                 "not read: its resources derive from the cluster's hosts"
             ))
@@ -293,7 +293,7 @@ async fn a_project_is_read_only_with_the_clusters_hosts() {
         matches!(
             plan.unread(),
             [(provider, Failure::Refused(message))]
-                if provider == "google-cloud" && message.contains("google-cloud token")
+                if *provider == Subject::Provider(ResourceProvider::GoogleCloud) && message.contains("google-cloud token")
         ),
         "{plan:?}"
     );

@@ -789,7 +789,7 @@ async fn unread(dir: &Path) -> Vec<(String, String)> {
         .await
         .unread()
         .iter()
-        .map(|(subject, why)| (subject.clone(), why.message().to_owned()))
+        .map(|(subject, why)| (subject.to_string(), why.message().to_owned()))
         .collect()
 }
 

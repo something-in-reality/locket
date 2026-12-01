@@ -86,6 +86,8 @@ pub use declaration::{Declaration, SERVICES, Source};
 pub use error::{Error, Result};
 pub use google_cloud::Images;
 pub use http::Failure;
-pub use pass::Accounts;
-pub use plan::{Change, Difference, Entry, Held, Listed, Listing, Note, Plan, Question, text};
+pub use pass::{Accounts, Outcome};
+pub use plan::{
+    Change, Difference, Entry, Held, Listed, Listing, Note, Plan, Question, Subject, text,
+};
 pub use resource::{Kind, Provider, Resource};

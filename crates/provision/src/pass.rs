@@ -17,6 +17,7 @@
 //! go on, and the next plan reads what the accounts then hold.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
 use std::ops::Bound::{Excluded, Unbounded};
 use std::time::Duration;
 
@@ -43,6 +44,33 @@ async fn bounded<T>(limit: Duration, call: impl Future<Output = Call<T>>) -> Cal
             jiff::fmt::friendly::SpanPrinter::new().unsigned_duration_to_string(&limit)
         )))
     })
+}
+
+/// What the pass did with one resource, as it reports it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Outcome {
+    /// Made: `created` or `updated` with the fields it set, or removed, `deleted` or as its
+    /// kind's archiving (`archived`, `suspended`), with the provider's id of it.
+    Made(&'static str, String),
+    /// Left as held, with why.
+    Left(String),
+    /// Found absent, its removal already made, with what says so.
+    Absent(String),
+    /// Failed, with why.
+    Failed(Failure),
+}
+
+impl fmt::Display for Outcome {
+    /// Writes its word, then its detail: `created <fields>`, `left <why>`, `absent <why>`,
+    /// `failed <failure>`.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Outcome::Made(word, detail) => write!(f, "{word} {detail}"),
+            Outcome::Left(why) => write!(f, "left {why}"),
+            Outcome::Absent(why) => write!(f, "absent {why}"),
+            Outcome::Failed(failure) => write!(f, "failed {failure}"),
+        }
+    }
 }
 
 /// The clients of one provider's accounts, by account, or why its token failed.
@@ -182,11 +210,9 @@ impl<'a> Accounts<'a> {
 
     /// Plans again, and makes the changes of `plan` that the new plan holds the same, account
     /// by account, each replacement, asked update and removal only when `agreed` names its
-    /// resource. Reports each change made as its resource, its word (`created`, `updated`,
-    /// `deleted`, its kind's archiving as `archived` or `suspended`, `absent`, `left` or
-    /// `failed`) and its detail; a resource whose entry changed since `plan` is left alone and
-    /// reported `left` with its new entry, and an agreed removal whose object the new plan no
-    /// longer holds is reported `absent` `already`.
+    /// resource. Reports each change as its resource and its [`Outcome`]; a resource whose entry
+    /// changed since `plan` is left alone and reported left with its new entry, and an agreed
+    /// removal whose object the new plan no longer holds is reported absent `already`.
     ///
     /// # Errors
     ///
@@ -197,7 +223,7 @@ impl<'a> Accounts<'a> {
         &self,
         plan: &Plan,
         agreed: &BTreeSet<Resource>,
-        report: impl FnMut(&Resource, &'static str, String),
+        report: impl FnMut(&Resource, Outcome),
     ) -> Result<()> {
         self.pass_with(plan, agreed, |_, _| (), |_| (), report)
             .await
@@ -215,7 +241,7 @@ impl<'a> Accounts<'a> {
         agreed: &BTreeSet<Resource>,
         reading: impl Fn(Provider, &str) -> R,
         making: impl Fn(&Entry) -> M,
-        mut report: impl FnMut(&Resource, &'static str, String),
+        mut report: impl FnMut(&Resource, Outcome),
     ) -> Result<()> {
         type Phases<'a> = BTreeMap<Phase, Vec<&'a Entry>>;
         let now = self.plan_with(reading).await;
@@ -264,16 +290,13 @@ impl<'a> Accounts<'a> {
                         continue;
                     }
                     if now.entry(&entry.resource).is_none() {
-                        report(&entry.resource, "absent", String::from("already"));
+                        report(&entry.resource, Outcome::Absent(String::from("already")));
                         continue;
                     }
                     if plan.entry(&entry.resource) != Some(*entry) {
                         let now = format!("{} {}", entry.word(), entry.detail());
-                        report(
-                            &entry.resource,
-                            "left",
-                            format!("changed since the plan, now {}", now.trim_end()),
-                        );
+                        let why = format!("changed since the plan, now {}", now.trim_end());
+                        report(&entry.resource, Outcome::Left(why));
                         stopped.push(format!("{} changed since the plan", entry.resource));
                         continue;
                     }
@@ -283,7 +306,7 @@ impl<'a> Accounts<'a> {
                     let Err(failure) = made else {
                         continue;
                     };
-                    report(&entry.resource, "failed", failure.to_string());
+                    report(&entry.resource, Outcome::Failed(failure.clone()));
                     let rest: Vec<String> = phases
                         .range((Excluded(*phase), Unbounded))
                         .map(|(phase, _)| phase.to_string())
@@ -316,34 +339,28 @@ impl<'a> Accounts<'a> {
         &self,
         entry: &Entry,
         agreed: bool,
-        report: &mut impl FnMut(&Resource, &'static str, String),
+        report: &mut impl FnMut(&Resource, Outcome),
     ) -> Call<()> {
         let resource = &entry.resource;
         let kind = &resource.kind;
         match &entry.change {
             Change::Failed(failure) => Err(failure.clone()),
             Change::Create(_) if !agreed && entry.question().is_some() => {
-                report(
-                    resource,
-                    "left",
-                    format!("not created: {}", joined(&entry.asked())),
-                );
+                let why = format!("not created: {}", joined(&entry.asked()));
+                report(resource, Outcome::Left(why));
                 Ok(())
             }
             Change::Create(fields) => {
                 let created = self.client(resource)?.create(kind, fields).await?;
                 applied(resource, fields, None, &created)?;
-                report(resource, "created", shown(fields));
+                report(resource, Outcome::Made("created", shown(fields)));
                 Ok(())
             }
             Change::Update { differences, .. } | Change::Replace { differences, .. }
                 if !agreed && entry.question().is_some() =>
             {
-                report(
-                    resource,
-                    "left",
-                    format!("as held: {}", joined(differences)),
-                );
+                let why = format!("as held: {}", joined(differences));
+                report(resource, Outcome::Left(why));
                 Ok(())
             }
             Change::Update { held, differences } => {
@@ -353,14 +370,14 @@ impl<'a> Accounts<'a> {
                     .collect();
                 let updated = self.client(resource)?.update(kind, held, &fields).await?;
                 applied(resource, &fields, Some(held), &updated)?;
-                report(resource, "updated", shown(&fields));
+                report(resource, Outcome::Made("updated", shown(&fields)));
                 Ok(())
             }
             Change::Replace { held, fields, .. } => {
                 self.delete(resource, held, report).await?;
                 let created = self.client(resource)?.create(kind, fields).await?;
                 applied(resource, fields, None, &created)?;
-                report(resource, "created", shown(fields));
+                report(resource, Outcome::Made("created", shown(fields)));
                 Ok(())
             }
             Change::Undeclared(held) if agreed => match kind.archived() {
@@ -379,7 +396,7 @@ impl<'a> Accounts<'a> {
         resource: &Resource,
         held: &Listed,
         field: &str,
-        report: &mut impl FnMut(&Resource, &'static str, String),
+        report: &mut impl FnMut(&Resource, Outcome),
     ) -> Call<()> {
         let kind = &resource.kind;
         let archived = Fields::from([(String::from(field), Json::Bool(true))]);
@@ -387,7 +404,7 @@ impl<'a> Accounts<'a> {
             Ok(updated) => {
                 applied(resource, &archived, Some(held), &updated)?;
                 let removal = kind.removal().unwrap_or(Removal::ARCHIVE);
-                report(resource, removal.past(), held.id.clone());
+                report(resource, Outcome::Made(removal.past(), held.id.clone()));
                 Ok(())
             }
             Err(Failure::Absent(message)) => self.confirm(resource, held, &message, report).await,
@@ -401,7 +418,7 @@ impl<'a> Accounts<'a> {
         &self,
         resource: &Resource,
         held: &Listed,
-        report: &mut impl FnMut(&Resource, &'static str, String),
+        report: &mut impl FnMut(&Resource, Outcome),
     ) -> Call<()> {
         match self
             .client(resource)?
@@ -409,7 +426,7 @@ impl<'a> Accounts<'a> {
             .await
         {
             Ok(()) => {
-                report(resource, "deleted", held.id.clone());
+                report(resource, Outcome::Made("deleted", held.id.clone()));
                 Ok(())
             }
             Err(Failure::Absent(message)) => self.confirm(resource, held, &message, report).await,
@@ -426,7 +443,7 @@ impl<'a> Accounts<'a> {
         resource: &Resource,
         held: &Listed,
         message: &str,
-        report: &mut impl FnMut(&Resource, &'static str, String),
+        report: &mut impl FnMut(&Resource, Outcome),
     ) -> Call<()> {
         let scope = self
             .declaration
@@ -448,7 +465,7 @@ impl<'a> Accounts<'a> {
                 "still held after a not-found answer: {message}"
             )));
         }
-        report(resource, "absent", format!("already; {message}"));
+        report(resource, Outcome::Absent(format!("already; {message}")));
         Ok(())
     }
 

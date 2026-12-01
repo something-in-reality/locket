@@ -1818,22 +1818,29 @@ mod tests {
         let services = services::tests::esther();
         let mut printed = render(Some(Some(&machines)), Some(&services), &layout) + "\n";
         let table = services.table(&layout);
-        let limited = "rate limited: 429: 971: Please wait and consider throttling your request \
-                       speed";
+        let made = |word, detail: &str| provision::Outcome::Made(word, detail.to_owned());
+        let limited = provision::Outcome::Failed(provision::Failure::Limited {
+            after: None,
+            message: String::from(
+                "429: 971: Please wait and consider throttling your request speed",
+            ),
+        });
         let outcomes = [
-            (verification(), "created", "proxied: false, ttl: 3600"),
-            (setting("always_use_https"), "updated", "value: on"),
-            (setting("min_tls_version"), "failed", limited),
-            (setting("ssl"), "updated", "value: strict"),
+            (verification(), made("created", "proxied: false, ttl: 3600")),
+            (setting("always_use_https"), made("updated", "value: on")),
+            (setting("min_tls_version"), limited),
+            (setting("ssl"), made("updated", "value: strict")),
             (
                 zone(provision::cloudflare::Kind::BotManagement),
-                "updated",
-                "ai_training: disallow, ai_user: only_on_ad_pages",
+                made(
+                    "updated",
+                    "ai_training: disallow, ai_user: only_on_ad_pages",
+                ),
             ),
         ];
         let mut changes = Vec::new();
-        for (resource, word, detail) in outcomes {
-            let line = services::outcome(&resource, word, detail.to_owned());
+        for (resource, outcome) in outcomes {
+            let line = services::outcome(&resource, outcome);
             changes.push(line.mark);
             printed += &(table.line(&line) + "\n");
         }

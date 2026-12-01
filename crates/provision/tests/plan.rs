@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use provision::{
     Change, Declaration, Failure, Held, Kind, Listed, Listing, Note, Plan, Provider, Resource,
-    Source, cloudflare, github, google_workspace, resend,
+    Source, Subject, cloudflare, github, google_workspace, resend,
 };
 use serde_json::{Value as Json, json};
 
@@ -490,8 +490,11 @@ fn an_unread_provider_or_account_is_named_once_and_plans_nothing() {
     assert_eq!(
         plan.unread(),
         [
-            (String::from("cloudflare"), missing),
-            (String::from("github/012-dev"), refused),
+            (Subject::Provider(Provider::Cloudflare), missing),
+            (
+                Subject::Account(Provider::Github, String::from("012-dev")),
+                refused
+            ),
         ]
     );
     assert_eq!(lines(&plan), ["github/someone/repository/notes new "]);
@@ -791,11 +794,14 @@ fn a_failed_read_of_one_resource_fails_it_alone_and_a_providers_notes_are_shown(
         plan.notes(),
         [
             (
-                String::from("cloudflare/012.dev"),
+                Subject::Account(Provider::Cloudflare, String::from("012.dev")),
                 String::from("the zone is paused")
             ),
             (
-                String::from("cloudflare/012.dev/setting/ssl"),
+                Subject::Resource(Resource {
+                    account: String::from("012.dev"),
+                    kind: Kind::Cloudflare(cloudflare::Kind::Setting { id: "ssl".into() }),
+                }),
                 String::from("its certificate is pending")
             ),
         ]
@@ -1068,7 +1074,10 @@ fn a_declared_field_the_answer_lacks_is_noted_and_not_compared() {
     assert_eq!(
         plan.notes(),
         [(
-            String::from("cloudflare/012.dev/bot_management"),
+            Subject::Resource(Resource {
+                account: String::from("012.dev"),
+                kind: Kind::Cloudflare(cloudflare::Kind::BotManagement),
+            }),
             String::from("ai_training is not returned, so it is not compared")
         )]
     );
