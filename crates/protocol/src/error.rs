@@ -1,5 +1,5 @@
 //! The crate's error: roles, a declaration's builds, a closure's hash and a managed file's path
-//! that fail to parse.
+//! that fail to parse, and a host's endpoint that fails to bind its port.
 
 use identity::{Host, Id, Name};
 
@@ -44,6 +44,14 @@ pub enum Error {
     Build {
         /// The host the build is for.
         found: Id<Host>,
+    },
+    /// A host's endpoint failed to bind its UDP port ([`Relay::host`](crate::Relay::host)).
+    #[error("failed to bind UDP port `{port}`")]
+    Bind {
+        /// The port.
+        port: u16,
+        /// What the endpoint's binding refused.
+        source: iroh::endpoint::BindError,
     },
     /// A declaration's build names a builder its topology's roles lack.
     #[error("unknown builder `{found}` for the build of `{host}`")]

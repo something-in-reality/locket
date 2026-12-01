@@ -16,8 +16,8 @@
 //!   may do what there, from the newest `Declaration`'s topology and the processes whose
 //!   signature it holds; [`admission::Client`] is a `belmont` process's half.
 //! - The relay: [`Relay`], the preset every endpoint of a cluster is built with, from the relay
-//!   the cluster declares or n0's, with what an endpoint publishes of its addresses; a host binds
-//!   its endpoint with [`Relay::host`], on the port its firewall accepts.
+//!   the cluster declares or n0's; a host binds its endpoint with [`Relay::host`], on
+//!   [`Relay::PORT`], which its firewall opens.
 //! - The process's configuration: [`process::Process`], what a host's process reads of its closure,
 //!   which `build` writes and the process reads.
 //! - The folds: [`Folds`] folds the `declaration`, `deploy` and `status` topics of a log and keeps

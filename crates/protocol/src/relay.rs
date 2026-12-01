@@ -1,6 +1,6 @@
 //! [`Relay`]: the preset of every endpoint of a cluster, a host's and a `belmont` process's alike:
-//! the relay it homes on, how it finds its peers and what it publishes of itself; and
-//! [`Relay::host`], which binds a host's endpoint on the hosts' UDP port.
+//! the relay it homes on and how it finds its peers; and [`Relay::host`], which binds a host's
+//! endpoint on the hosts' UDP port, [`Relay::PORT`].
 
 use std::net::Ipv4Addr;
 
@@ -8,15 +8,11 @@ use futures_util::StreamExt as _;
 use futures_util::stream::{self, BoxStream};
 use identity::{EndpointId, RelayUrl};
 use iroh::address_lookup::{self, AddressLookup, EndpointInfo, Item};
+use iroh::endpoint::Builder;
 use iroh::endpoint::presets::{self, Preset};
-use iroh::endpoint::{BindError, Builder};
 use iroh::{Endpoint, EndpointAddr, RelayMode};
-use tracing::warn;
 
-/// The UDP port a host's endpoint binds, which belmont's NixOS module opens in the host's
-/// firewall. IANA assigns it to no service, and it is below the ports Linux and macOS give a
-/// socket that names none.
-const PORT: u16 = 23566;
+use crate::error::{Error, Result};
 
 /// A cluster's relay, as the [`Preset`] of each of its endpoints.
 ///
@@ -51,17 +47,19 @@ impl From<Option<RelayUrl>> for Relay {
 }
 
 impl Relay {
-    /// The UDP port a host's endpoint binds, which a cloud host's firewall rule admits.
-    pub const PORT: u16 = PORT;
+    /// The UDP port a host's endpoint binds on IPv4, which the host's firewall opens. Open, it
+    /// lets a peer behind an address-dependent NAT reach a host with a public address directly,
+    /// once the relay has told the peer the host's address; nothing publishes the address. IANA
+    /// assigns the port to no service, and it is below the ports Linux and macOS give a socket
+    /// that names none.
+    pub const PORT: u16 = 23566;
 
     /// Binds a host's endpoint: this preset's builder as `configure` completes it, on UDP port
-    /// 23566, which the host's firewall accepts, so a peer's first packet reaches it. While another
-    /// socket holds the port, the endpoint binds a port of the system's choosing and the host
-    /// says so: its peers then reach it through the relay first.
+    /// [`Relay::PORT`].
     ///
     /// # Errors
     ///
-    /// The endpoint failing to bind on either port.
+    /// [`Error::Bind`] when the endpoint fails to bind, as while another socket holds the port.
     ///
     /// # Examples
     ///
@@ -76,21 +74,15 @@ impl Relay {
     /// # Ok(())
     /// # }
     /// ```
-    pub async fn host(
-        &self,
-        configure: impl Fn(Builder) -> Builder,
-    ) -> Result<Endpoint, BindError> {
-        let builder = || configure(Endpoint::builder(self.clone()));
-        let fixed = builder()
-            .bind_addr((Ipv4Addr::UNSPECIFIED, PORT))
+    pub async fn host(&self, configure: impl FnOnce(Builder) -> Builder) -> Result<Endpoint> {
+        let builder = configure(Endpoint::builder(self.clone()))
+            .bind_addr((Ipv4Addr::UNSPECIFIED, Relay::PORT))
             .expect("the unspecified address is a bind address");
-        match fixed.bind().await {
-            Ok(endpoint) => Ok(endpoint),
-            Err(error) => {
-                warn!(%error, port = PORT, "failed to bind the host's port; binding another");
-                builder().bind().await
-            }
-        }
+        let bound = builder.bind().await;
+        bound.map_err(|source| Error::Bind {
+            port: Relay::PORT,
+            source,
+        })
     }
 }
 
@@ -128,22 +120,36 @@ mod tests {
 
     use super::*;
 
-    // A host's endpoint binds the hosts' port, unless a socket of this machine holds it already;
-    // a second host of the machine binds another port.
+    // A host's endpoint binds the hosts' port, and fails to bind, naming the port, while another
+    // socket holds it. Where another program of this machine holds the port, as a host's own
+    // process does, the refusal alone is held to.
     #[tokio::test]
-    async fn a_host_binds_the_port_and_a_second_host_another() {
-        let free = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, PORT)).is_ok();
+    async fn a_host_binds_the_port_and_fails_to_while_another_socket_holds_it() {
         let relay = Relay::from(Some("https://relay.invalid".parse().expect("a relay URL")));
-        let port = |endpoint: &Endpoint| {
-            let sockets = endpoint.bound_sockets();
-            let v4 = sockets.iter().find(|socket| socket.is_ipv4());
-            v4.expect("an IPv4 socket").port()
+        let taken = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, Relay::PORT));
+        let refused = relay
+            .host(|builder| builder)
+            .await
+            .expect_err("the port taken");
+        assert!(
+            matches!(
+                refused,
+                Error::Bind {
+                    port: Relay::PORT,
+                    ..
+                }
+            ),
+            "{refused}"
+        );
+        assert!(refused.to_string().contains("`23566`"), "{refused}");
+        let Ok(taken) = taken else {
+            return;
         };
-        let first = relay.host(|builder| builder).await.expect("a host");
-        assert_eq!(port(&first) == PORT, free);
-        let second = relay.host(|builder| builder).await.expect("a second host");
-        assert_ne!(port(&second), PORT);
-        first.close().await;
-        second.close().await;
+        drop(taken);
+        let host = relay.host(|builder| builder).await.expect("a host");
+        let sockets = host.bound_sockets();
+        let v4 = sockets.iter().find(|socket| socket.is_ipv4());
+        assert_eq!(v4.expect("an IPv4 socket").port(), Relay::PORT);
+        host.close().await;
     }
 }
