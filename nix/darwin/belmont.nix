@@ -1,6 +1,6 @@
 # services.belmont on a darwin host: the Mac's belmont process, the launchd daemon `belmont`, which
 # runs as the host's primary user, `system.primaryUser`, serves ssh, logging in that user alone,
-# writes the host's secrets, and switches the Mac to the system the cluster's log names for it;
+# opens the host's secrets below services.belmont.secrets, and switches the Mac to the system the cluster's log names for it;
 # and the sudoers rule that lets that user run, without a password, the commands that switch the
 # Mac's system, which belmont.switch-commands states as the process runs them.
 #
@@ -27,6 +27,15 @@ let
   );
 in
 {
+  options.services.belmont.secrets = lib.mkOption {
+    type = lib.types.path;
+    default = "${config.system.primaryUserHome}/Library/Application Support/belmont/secrets";
+    defaultText = lib.literalExpression ''"''${config.system.primaryUserHome}/Library/Application Support/belmont/secrets"'';
+    readOnly = true;
+    internal = true;
+    description = "The link to the directory the process opens the host's secrets into, each at `<owner>/<path>`.";
+  };
+
   options.services.belmont.launcher = lib.mkOption {
     type = lib.types.package;
     default = self.packages.${pkgs.stdenv.hostPlatform.system}.launcher;
@@ -53,18 +62,18 @@ in
       '';
     }
     (lib.mkIf (user != null) {
-      # The process runs as the primary user, and writes that user's secrets alone.
+      # The process runs as the primary user, and opens that user's secrets alone.
       assertions = [
         {
           assertion = others == [ ];
-          message = "secrets declared for users ${lib.concatStringsSep ", " others} not permitted: the host's process writes those of `system.primaryUser`, `${user}`, alone";
+          message = "secrets declared for users ${lib.concatStringsSep ", " others} not permitted: the host's process opens those of `system.primaryUser`, `${user}`, alone";
         }
       ];
 
       # launchd starts the launcher at boot, once the store is mounted, and again whenever it
       # exits; the process's standard error, with sshd's log, is the user's
       # `~/Library/Logs/belmont.log`. `--config` is belmont.process as TOML: the managed files
-      # whose rekeyed secrets the process writes. An activation that changes the process's program
+      # whose rekeyed secrets the process opens below `--secrets`. An activation that changes the process's program
       # or configuration reloads the daemon, which launchd stops and starts.
       launchd.daemons.belmont = {
         command = lib.escapeShellArgs [
@@ -74,6 +83,8 @@ in
           cfg.name
           "--config"
           (toml.generate "belmont.toml" cfg.process)
+          "--secrets"
+          config.services.belmont.secrets
         ];
         serviceConfig = {
           UserName = user;

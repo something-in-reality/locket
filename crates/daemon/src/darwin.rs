@@ -2,10 +2,10 @@
 //! under launchd as its primary user, and the Mac's switch.
 //!
 //! [`serve`] binds the host's endpoint under the key its seed derives, and serves admission and
-//! ssh, whose sshd, run as this process's user, logs in that user alone. It writes the host's
-//! secrets into its user's home (`secrets`), folds the log, and converges (`converge`): it builds
-//! the system the newest `Declaration` names for the host, switches to it, and appends the
-//! `Status` of the system the Mac runs. The host holds no role, so it serves neither the log nor
+//! ssh, whose sshd, run as this process's user, logs in that user alone. It opens the host's
+//! secrets below a link in its state directory, as a NixOS host's process does, folds the log,
+//! and converges (`converge`): it builds the system the newest `Declaration` names for the host,
+//! switches to it, and appends the `Status` of the system the Mac runs. The host holds no role, so it serves neither the log nor
 //! a blob store, and builds no system but its own.
 //!
 //! [`switch`] is the switch, which converge runs, and `belmont apply` on a Mac that has yet to
@@ -14,18 +14,16 @@
 //!
 //! # State
 //!
-//! Each path the process writes is below its user's home, in the directory of its cluster:
+//! Each path the process writes is below its user's home:
 //!
 //! | Path | Written by | A function of |
 //! |---|---|---|
-//! | `~/Library/Application Support/belmont/<cluster>/ssh/` | ssh's server | the host's seed and the process's user |
-//! | `~/Library/Application Support/belmont/<cluster>/secrets` | the process, at its start | the destinations of the secrets it wrote |
-//! | each secret's destination | the process, at its start | the closure's rekeyed secrets and the host's seed |
+//! | `~/Library/Application Support/belmont/ssh/` | ssh's server | the host's seed and the process's user |
+//! | the opened secrets, below `~/Library/Application Support/belmont/secrets` | the process, at its start | the closure's rekeyed secrets and the host's seed |
 //! | `~/Library/Caches/belmont/<cluster>/switch.log` | a switch | the last switch's output |
 //! | the system profile | a switch | the system switched to |
 
 mod converge;
-mod secrets;
 mod switch;
 
 use std::convert::Infallible;
@@ -39,17 +37,15 @@ use protocol::admission::{self, Admission};
 use protocol::process::Process;
 use protocol::{Folds, Relay};
 use tokio::signal::unix::{SignalKind, signal};
-use tracing::{error, info};
+use tracing::info;
 use uzers::os::unix::UserExt as _;
 
 pub use self::switch::{authorize, switch};
 use crate::install::Installer;
+use crate::secrets;
 
 /// The user's state directory of belmont, below the home, as macOS places an application's data.
 const STATE: &str = "Library/Application Support/belmont";
-
-/// The manifest of the secrets written for a cluster, below its directory in [`STATE`].
-const MANIFEST: &str = "secrets";
 
 /// The user's cache directory of belmont, below the home, as macOS places an application's
 /// caches.
@@ -73,16 +69,15 @@ pub fn cache(cluster: &Name) -> Result<PathBuf> {
 /// ([`protocol::process::Process`]), binds the host's endpoint on the relay `credential` holds,
 /// or n0's, and on the hosts' port ([`Relay::host`]), with its [`Admission`] as the hook, and
 /// serves on one router admission and ssh,
-/// whose sshd reads the files it writes below `ssh` in the cluster's directory of belmont's
-/// state. It then writes the host's secrets, a failure of which it logs, folds the
-/// `declaration`, `deploy` and `status` topics, hands the folds to its admission, and
-/// converges.
+/// whose sshd reads the files it writes below `ssh` in belmont's state directory. It then opens
+/// the host's secrets below the link `secrets` ([`secrets::open`]), folds the `declaration`,
+/// `deploy` and `status` topics, hands the folds to its admission, and converges.
 ///
 /// # Errors
 ///
-/// `config` failing to read, the endpoint failing to bind, ssh's files failing to write, and a
-/// fold ending.
-pub async fn serve(credential: &Credential, config: &Path) -> Result<()> {
+/// `config` failing to read, the endpoint failing to bind, ssh's files failing to write, a
+/// secret failing to open, and a fold ending.
+pub async fn serve(credential: &Credential, config: &Path, secrets: &Path) -> Result<()> {
     let process: Process = fs_err::read_to_string(config)?.parse().with_context(|| {
         format!(
             "failed to read the process configuration `{}`",
@@ -98,7 +93,7 @@ pub async fn serve(credential: &Credential, config: &Path) -> Result<()> {
         .to_str()
         .context("invalid user name: not UTF-8")?
         .parse()?;
-    let state = user.home_dir().join(STATE).join(cluster.as_str());
+    let state = user.home_dir().join(STATE);
     let ssh = ssh::Server::new(state.join("ssh"), &ssh::Keys::from(seed), &[name])
         .context("failed to write the sshd files")?;
     let admission = Admission::new(credential.cluster());
@@ -117,9 +112,7 @@ pub async fn serve(credential: &Credential, config: &Path) -> Result<()> {
     info!(id = %endpoint.id(), "serving");
     let mut terminate = signal(SignalKind::terminate()).context("failed to handle SIGTERM")?;
     let tasks = async {
-        if let Err(error) = secrets::write(&process.files, seed, &user, &state.join(MANIFEST)) {
-            error!(error = %format_args!("{error:#}"), "failed to write the host's secrets");
-        }
+        secrets::open(&process.files, seed, secrets)?;
         let log = Log::new(endpoint.clone(), credential.log());
         let folds = Folds::fold(&log.timeout(None)).await?;
         admission.set_folds(folds.clone());

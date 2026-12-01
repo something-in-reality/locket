@@ -45,7 +45,6 @@
 
 pub mod darwin;
 mod install;
-#[cfg(target_os = "linux")]
 mod secrets;
 #[cfg(target_os = "linux")]
 mod serve;

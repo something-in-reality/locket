@@ -260,6 +260,10 @@ enum Command {
         /// The process's configuration, as TOML
         #[arg(long)]
         config: std::path::PathBuf,
+        /// The link to the directory the host's secrets are opened into, which each secret's
+        /// destination links through
+        #[arg(long)]
+        secrets: std::path::PathBuf,
     },
 }
 
@@ -360,7 +364,11 @@ async fn run(arguments: Arguments) -> anyhow::Result<ExitCode> {
         Command::Proxy { host } => ssh::proxy(settings, &host).await?,
         Command::Daemon(command) => command.run().await?,
         #[cfg(target_os = "macos")]
-        Command::Darwin { host, config } => darwin::serve(settings, &host, &config).await?,
+        Command::Darwin {
+            host,
+            config,
+            secrets,
+        } => darwin::serve(settings, &host, &config, &secrets).await?,
     }
     Ok(ExitCode::SUCCESS)
 }
@@ -600,19 +608,32 @@ mod tests {
         assert!(parse(&["proxy"]).is_err());
     }
 
-    // On a Mac, `daemon` takes the darwin host's name and the process's configuration.
+    // On a Mac, `daemon` takes the darwin host's name, the process's configuration and the
+    // secrets' link.
     #[cfg(target_os = "macos")]
     #[test]
-    fn mac_daemon_takes_a_host_name_and_its_configuration() {
-        let Command::Darwin { host, config } =
-            command(&["daemon", "laptop", "--config", "/nix/store/belmont.toml"])
+    fn mac_daemon_takes_a_host_name_and_its_paths() {
+        let line = [
+            "daemon",
+            "laptop",
+            "--config",
+            "/nix/store/belmont.toml",
+            "--secrets",
+            "/s",
+        ];
+        let Command::Darwin {
+            host,
+            config,
+            secrets,
+        } = command(&line)
         else {
             panic!("expected the Mac's daemon");
         };
         assert_eq!(host.as_str(), "laptop");
         assert_eq!(config, std::path::Path::new("/nix/store/belmont.toml"));
+        assert_eq!(secrets, std::path::Path::new("/s"));
         assert!(parse(&["daemon"]).is_err());
-        assert!(parse(&["daemon", "laptop"]).is_err());
+        assert!(parse(&line[..4]).is_err());
     }
 
     #[test]

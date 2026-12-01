@@ -1,15 +1,17 @@
 //! The host's secrets: each secret rekeyed for the host among its managed files, opened with the
-//! host's seed into a new directory on `/run`, the tmpfs NixOS mounts, which one link then names,
-//! as agenix and sops-nix swap theirs. Each opened secret sits at `<owner>/<path>` below the
+//! host's seed into a new directory beside one link, which the link then names, as agenix and
+//! sops-nix swap theirs. On NixOS the directory is on `/run`, the tmpfs NixOS mounts; on a Mac,
+//! in the process's state directory. Each opened secret sits at `<owner>/<path>` below the
 //! directory, owned by its owner and the owner's group and readable by its owner alone; each
 //! `<owner>` directory is its owner's, mode 0500, so no other user lists the names below it;
 //! `lib.compose` links the path below the owner's home to it through the link, so every such path
 //! names an opened secret while the process restarts and opens them again.
 
+use std::collections::BTreeMap;
 use std::fs::Permissions;
 use std::io::Write as _;
 use std::os::unix::fs::{PermissionsExt as _, chown, fchown};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result};
 use identity::{Host, Seed};
@@ -21,16 +23,21 @@ const MODE: u32 = 0o400;
 /// The mode of an owner's directory: read and searched by its owner.
 const OWNER: u32 = 0o500;
 
+/// The mode of an owner's directory while its generation is removed: its owner's alone.
+const REMOVED: u32 = 0o700;
+
 /// The prefix of a generation's directory, which tells it apart from the link beside it.
 const GENERATION: &str = ".tmp";
 
-/// Opens each secret among `files` with `seed` into a new directory below `<link>.d`, in memory,
-/// points `link` at it, and removes every other generation there.
+/// Opens each secret among `files` with `seed` into a new directory below `<link>.d`, points
+/// `link` at it, and removes every other generation there. Each owner's directory is given its
+/// owner and mode once its secrets are written, so a process that is not root opens its own
+/// user's.
 ///
 /// # Errors
 ///
-/// A secret that fails to open, an owner the host lacks, and the directories or the link failing to
-/// write.
+/// A secret that fails to open, an owner the host lacks or this process may not give a file to,
+/// and the directories or the link failing to write.
 pub(crate) fn open(files: &[File], seed: &Seed<Host>, link: &Path) -> Result<()> {
     let generations = link.with_extension("d");
     fs_err::create_dir_all(&generations)?;
@@ -40,6 +47,7 @@ pub(crate) fn open(files: &[File], seed: &Seed<Host>, link: &Path) -> Result<()>
         .tempdir_in(&generations)?
         .keep();
     let directory = directory.as_path();
+    let mut owners: BTreeMap<PathBuf, (u32, u32)> = BTreeMap::new();
     for file in files {
         let Content::Secret(secret) = &file.content else {
             continue;
@@ -52,15 +60,18 @@ pub(crate) fn open(files: &[File], seed: &Seed<Host>, link: &Path) -> Result<()>
         let (uid, gid) = (owner.uid(), owner.primary_group_id());
         let owned = directory.join(file.owner.as_str());
         let path = file.path.below(&owned);
-        let parent = path.parent().unwrap_or(&owned);
-        fs_err::create_dir_all(parent)?;
-        chown(&owned, Some(uid), Some(gid))?;
-        fs_err::set_permissions(&owned, Permissions::from_mode(OWNER))?;
+        fs_err::create_dir_all(path.parent().unwrap_or(&owned))?;
         identity::file::write(&path, MODE, |opened| {
             opened.write_all(&plaintext)?;
             fchown(&*opened, Some(uid), Some(gid))
         })
         .with_context(|| format!("failed to write `{}`", path.display()))?;
+        owners.insert(owned, (uid, gid));
+    }
+    for (owned, (uid, gid)) in owners {
+        chown(&owned, Some(uid), Some(gid))
+            .with_context(|| format!("failed to give `{}` its owner", owned.display()))?;
+        fs_err::set_permissions(&owned, Permissions::from_mode(OWNER))?;
     }
     let swapped = generations.join(".link");
     if swapped.exists() {
@@ -72,8 +83,103 @@ pub(crate) fn open(files: &[File], seed: &Seed<Host>, link: &Path) -> Result<()>
         let entry = entry?;
         let generation = entry.file_name().to_string_lossy().starts_with(GENERATION);
         if generation && entry.path() != directory {
-            fs_err::remove_dir_all(entry.path())?;
+            remove(&entry.path())?;
         }
     }
     Ok(())
+}
+
+/// Removes the generation `generation`, each owner's directory made writable by its owner first,
+/// so a process that is not root removes its own user's.
+fn remove(generation: &Path) -> Result<()> {
+    for owned in fs_err::read_dir(generation)? {
+        let owned = owned?.path();
+        if owned.is_dir() {
+            fs_err::set_permissions(&owned, Permissions::from_mode(REMOVED))?;
+        }
+    }
+    fs_err::remove_dir_all(generation)?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use identity::Root;
+    use protocol::process::RekeyedSecret;
+
+    use super::*;
+
+    /// The seed of a host `laptop`.
+    fn laptop() -> Seed<Host> {
+        Seed::<Root>::generate()
+            .child(&"dev".parse().expect("a name"))
+            .child(&"laptop".parse().expect("a name"))
+    }
+
+    /// The name of this process's user.
+    fn user() -> String {
+        let user = uzers::get_user_by_uid(uzers::get_current_uid()).expect("this process's user");
+        user.name().to_str().expect("a UTF-8 name").to_owned()
+    }
+
+    /// A secret of `owner` at `path` below its home, holding `plaintext` sealed under `seed`.
+    fn secret(seed: &Seed<Host>, owner: &str, path: &str, plaintext: &[u8]) -> File {
+        let associated_data = [
+            "users/owner/home/token.secret".to_owned(),
+            format!("~/{path}"),
+        ];
+        File {
+            owner: owner.parse().expect("a user name"),
+            path: path.to_owned().try_into().expect("a path"),
+            content: Content::Secret(RekeyedSecret {
+                sealed: seed.seal(&associated_data.each_ref().map(String::as_bytes), plaintext),
+                associated_data,
+            }),
+        }
+    }
+
+    /// Returns the permission bits of `path`.
+    fn mode(path: &Path) -> u32 {
+        let metadata = fs_err::metadata(path).expect("the file");
+        metadata.permissions().mode() & 0o777
+    }
+
+    // A process opens its own user's secrets as that user, as a Mac's does: each at
+    // `<owner>/<path>` through the link, readable by its owner alone, below the owner's
+    // directory of mode 0500. Opening again swaps the link to a new generation and removes the
+    // one before, whose owner's directory the process may not write; a secret the files no
+    // longer name is then gone from the link.
+    #[test]
+    fn secrets_open_through_the_link_and_the_generation_before_is_removed() {
+        let dir = tempfile::tempdir().expect("a directory");
+        let link = dir.path().join("secrets");
+        let (seed, owner) = (laptop(), user());
+        let files = [
+            secret(&seed, &owner, ".token", b"first"),
+            secret(&seed, &owner, ".config/git/credentials", b"second"),
+        ];
+        open(&files, &seed, &link).expect("the secrets");
+        let owned = link.join(&owner);
+        assert_eq!(
+            fs_err::read(owned.join(".token")).expect("a secret"),
+            b"first"
+        );
+        let credentials = owned.join(".config/git/credentials");
+        assert_eq!(fs_err::read(&credentials).expect("a secret"), b"second");
+        assert_eq!(mode(&credentials), MODE);
+        assert_eq!(mode(&owned), OWNER);
+        let first = fs_err::read_link(&link).expect("the link");
+
+        open(&files[..1], &seed, &link).expect("the secrets again");
+        let second = fs_err::read_link(&link).expect("the link");
+        assert_ne!(first, second);
+        assert!(!first.exists(), "the generation before is removed");
+        assert_eq!(
+            fs_err::read(owned.join(".token")).expect("a secret"),
+            b"first"
+        );
+        assert!(!credentials.exists());
+        let generations = fs_err::read_dir(link.with_extension("d")).expect("the generations");
+        assert_eq!(generations.count(), 1);
+    }
 }

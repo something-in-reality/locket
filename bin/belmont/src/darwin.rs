@@ -103,7 +103,8 @@ impl<'a> Mac<'a> {
 }
 
 /// Serves as the darwin host `host` of the cluster this machine belongs to, reading `config`,
-/// what the host's system states for its process, until launchd stops the process
+/// what the host's system states for its process, and opening its secrets below the link
+/// `secrets`, until launchd stops the process
 /// ([`daemon::darwin::serve`]). Finds the cluster as each reaching verb does
 /// ([`Settings::source`](crate::settings::Settings::source)), holds its identity to the root
 /// seed, and derives the host's credential from that seed.
@@ -117,6 +118,7 @@ pub(crate) async fn serve(
     settings: &crate::settings::Settings,
     host: &Name,
     config: &std::path::Path,
+    secrets: &std::path::Path,
 ) -> Result<()> {
     use identity::{Credential, Names};
 
@@ -129,7 +131,7 @@ pub(crate) async fn serve(
         host: host.clone(),
     };
     let credential = Credential::new(&root, names, pinned.log(), pinned.relay().cloned());
-    daemon::darwin::serve(&credential, config).await
+    daemon::darwin::serve(&credential, config, secrets).await
 }
 
 /// Returns the darwin host of `declaration` that `nodename` names, or, when it names none, the

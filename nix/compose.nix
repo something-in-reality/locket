@@ -136,7 +136,7 @@ let
         self.inputs.hjem.darwinModules.default
         (import ./configuration.nix { inherit self; })
         { belmont = host; }
-        (hjemFiles (config: config.belmont.files))
+        (hjemFiles (config: config.belmont.files ++ config.belmont.process.files))
         linked
         ./darwin/configuration.nix
       ]
