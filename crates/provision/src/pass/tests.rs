@@ -15,6 +15,8 @@ use super::*;
 use crate::plan::{Listed, Listing};
 use crate::{Kind, Source};
 
+mod r2;
+
 const TOKEN: &str = "provider-test-token";
 
 /// An account: its provider, its name, its `default.toml`, and its other files, each by name.
