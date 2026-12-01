@@ -17,6 +17,11 @@ owner = "dyl"
 path = ".config/git/config"
 source = "users/dyl/home/.config/git/config"
 
+[[ports]]
+protocol = "udp"
+from = 23566
+to = 23566
+
 [process]
 users = ["dyl"]
 roles = ["object", "builder"]

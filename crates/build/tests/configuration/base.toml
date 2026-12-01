@@ -7,6 +7,11 @@ files = []
 class = "nixos"
 emulated-systems = []
 
+[[ports]]
+protocol = "udp"
+from = 23566
+to = 23566
+
 [process]
 users = []
 files = []

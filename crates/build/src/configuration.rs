@@ -6,7 +6,7 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-use declaration::{Declaration, Host, Machine, Membership, Port, StateVersion};
+use declaration::{Declaration, Host, Machine, Membership, Port, Protocol, StateVersion};
 use identity::{Name, UserName};
 use nix::Platform;
 use protocol::process::{Content, File, Process};
@@ -71,13 +71,12 @@ pub(crate) struct Configuration {
 )]
 enum Class {
     /// A NixOS host: the platforms it builds for under emulation, whether it is a Compute Engine
-    /// instance, the ports it serves to the internet, the hypervisor it runs on when it is a
-    /// guest, and [`Process`], what its process reads.
+    /// instance, the ports it serves to the internet ([`ports`]), the hypervisor it runs on when
+    /// it is a guest, and [`Process`], what its process reads.
     Nixos {
         emulated_systems: BTreeSet<Platform>,
         #[serde(skip_serializing_if = "std::ops::Not::not")]
         google_cloud: bool,
-        #[serde(skip_serializing_if = "Vec::is_empty")]
         ports: Vec<Ports>,
         #[serde(skip_serializing_if = "Option::is_none")]
         hypervisor: Option<Hypervisor>,
@@ -129,6 +128,17 @@ impl From<&Port> for Ports {
     }
 }
 
+/// Returns the ports a NixOS host serves to the internet: the hosts' UDP port
+/// ([`protocol::Relay::PORT`]), which its endpoint binds, so a peer's first packet reaches it with
+/// no relay, then `declared`.
+fn ports(declared: &[Port]) -> Vec<Ports> {
+    let endpoint = Port::new(Protocol::Udp, protocol::Relay::PORT);
+    std::iter::once(&endpoint)
+        .chain(declared)
+        .map(Ports::from)
+        .collect()
+}
+
 /// A guest's hypervisor as the guest's configuration holds it: the users both hosts carry, and
 /// the folders, each a path relative to home, the guest mounts below each of their homes.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -172,7 +182,7 @@ impl Configuration {
             declaration::Class::Nixos => Class::Nixos {
                 emulated_systems: builder::emulated_systems(declaration, host),
                 google_cloud: matches!(host.machine(), Machine::Cloud(_)),
-                ports: host.ports().iter().map(Ports::from).collect(),
+                ports: ports(host.ports()),
                 hypervisor: match (host.machine(), declaration.hypervisor(host)) {
                     (Machine::Guest(guest), Some(hypervisor)) => Some(Hypervisor {
                         users: shared(host, hypervisor),
@@ -231,7 +241,7 @@ impl Configuration {
             class: Class::Nixos {
                 emulated_systems: BTreeSet::new(),
                 google_cloud: false,
-                ports: Vec::new(),
+                ports: ports(&[]),
                 hypervisor: None,
                 process: Process::default(),
             },
@@ -368,9 +378,9 @@ mod tests {
         );
     }
 
-    // A cloud host renders that it is a Compute Engine instance, and each port it serves as a
-    // range of its protocol; a host that is neither and serves none renders neither, as the
-    // fixture's renderings hold.
+    // A cloud host renders that it is a Compute Engine instance, and the hosts' UDP port, then
+    // each port it serves, as a range of its protocol; a host that is no cloud host renders the
+    // hosts' UDP port alone, as the fixture's renderings hold.
     #[test]
     fn a_cloud_hosts_configuration_names_its_instance_and_ports() {
         let declaration = tempfile::tempdir().expect("a directory");
@@ -395,7 +405,7 @@ mod tests {
         assert_eq!(rendered["google-cloud"], toml::Value::Boolean(true));
         assert_eq!(
             rendered["ports"].to_string(),
-            r#"[{ from = 443, protocol = "tcp", to = 443 }, { from = 60000, protocol = "udp", to = 61000 }]"#
+            r#"[{ from = 23566, protocol = "udp", to = 23566 }, { from = 443, protocol = "tcp", to = 443 }, { from = 60000, protocol = "udp", to = 61000 }]"#
         );
     }
 
