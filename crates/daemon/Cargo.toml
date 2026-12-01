@@ -18,9 +18,13 @@ clap.workspace = true
 # The closures a builder adds and a host installs.
 closure.workspace = true
 fs-err.workspace = true
+futures-util.workspace = true
 identity.workspace = true
 iroh.workspace = true
-log.workspace = true
+# The temporary tag that holds each closure a builder adds until a store tags it.
+iroh-blobs.workspace = true
+# The log's client, and its server on the log's host.
+log = { workspace = true, features = ["server"] }
 nix.workspace = true
 # A host's blob store.
 object.workspace = true
@@ -28,7 +32,7 @@ protocol.workspace = true
 # The host's sshd, per stream.
 ssh.workspace = true
 # A generation's directory of opened secrets, the unnamed file that tests the cursor's disk, and
-# the link a Mac's build is rooted at.
+# the link a build is rooted at.
 tempfile.workspace = true
 tokio = { workspace = true, features = [
   "io-util",
@@ -40,17 +44,14 @@ tokio = { workspace = true, features = [
   "time",
 ] }
 tracing.workspace = true
+# The filter of the process's events, and a Mac's writer of them to standard error.
+tracing-subscriber.workspace = true
 # The owner and group a secret's file is given, by name, and the user a Mac's process runs as.
 uzers.workspace = true
 
-# A NixOS host's process, which runs on Linux alone.
+# What binds a NixOS host's process to systemd, which runs on Linux alone.
 [target.'cfg(target_os = "linux")'.dependencies]
-futures-util.workspace = true
-# The temporary tag that holds each closure a builder adds until a store tags it.
-iroh-blobs.workspace = true
 jiff.workspace = true
-# The log's server on the log's host.
-log = { workspace = true, features = ["server"] }
 sd-notify.workspace = true
 # The trial's format.
 serde.workspace = true
@@ -59,7 +60,6 @@ serde_json.workspace = true
 # `journalctl`'s output as lines of a bounded length.
 tokio-util = { workspace = true, features = ["codec"] }
 tracing-journald.workspace = true
-tracing-subscriber.workspace = true
 
 [dev-dependencies]
 # `test-utils`: the derivations and systems of the tests.

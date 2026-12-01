@@ -1,11 +1,11 @@
-//! [`serve`]: the host process's protocol handlers and tasks; [`sshd`]: one sshd of the process's
-//! ssh server on the standard streams.
+//! [`serve`]: a host's process on any [`Platform`]: its protocol handlers and tasks; and
+//! [`filter`], the events it logs.
 
 use std::convert::Infallible;
-use std::os::unix::process::CommandExt as _;
 use std::path::Path;
 
 use anyhow::{Context as _, Result, bail};
+use identity::Credential;
 use iroh::protocol::Router;
 use log::Log;
 use log::server::Server;
@@ -16,36 +16,61 @@ use protocol::{Folds, Relay, Role};
 use tokio::signal::unix::{SignalKind, signal};
 use tokio::task::JoinSet;
 use tracing::info;
+use tracing_subscriber::EnvFilter;
 
 use crate::install::Installer;
+use crate::platform::Platform;
 use crate::secrets;
-use crate::systemd::{self, Paths};
 use crate::tasks::{blobs, builder, converge};
 
 /// The directory of ssh's server in the state directory.
-const SSH: &str = "ssh";
+pub(crate) const SSH: &str = "ssh";
 
-/// Runs the host until its service manager stops the process or a task fails or panics, then
-/// shuts the router down, which closes the blob store.
+/// The events the process logs, and on NixOS forwards to the `diagnostic` topic, unless
+/// `RUST_LOG` names others: those at `info` and above, of QUIC's state machine and iroh's router
+/// their errors alone, and of iroh's connection pool its warnings alone. The first warns of each
+/// path it gives up on, which every client that leaves without closing its connection causes,
+/// the second of each connection no protocol took, which any endpoint that reaches the host's
+/// port causes, and the third informs of each connection it hands out to a fetch. A protocol's
+/// handler logs what its own connection did wrong.
+const EVENTS: &str = "info,noq_proto=error,iroh::protocol=error,iroh_util::connection_pool=warn";
+
+/// Returns the filter of the events the process logs: `RUST_LOG`, or without it [`EVENTS`].
+pub(crate) fn filter() -> EnvFilter {
+    EnvFilter::new(std::env::var("RUST_LOG").unwrap_or_else(|_| EVENTS.to_owned()))
+}
+
+/// Runs the host `credential` names on `platform` until its service manager stops the process
+/// or a task fails or panics, then shuts the router down, which closes the blob store.
 ///
-/// The process reads its credential and its state directory from systemd, binds the host's
-/// endpoint on the relay its credential holds, or n0's, and on the hosts' port
-/// ([`Relay::host`]), with its [`Admission`] as the hook,
-/// serves on one router admission, ssh, whose sshd reads the files it writes below `ssh` in the
-/// state directory, and the log and the blob store when its roles name them, opens its secrets
-/// below the link `secrets`, and tells its service manager it is ready. It then folds the
-/// `declaration`, `deploy` and `status` topics, waiting for the log without bound, hands the folds to its admission, and
-/// runs the journal's forwarder and converge, on a host with a blob store the task that keeps
-/// its tags, and on a builder the builder, each a task of one set.
-pub(crate) async fn serve(config: &Path, secrets: &Path) -> Result<()> {
+/// The process reads `config`, what its system states of the host ([`Process`]), binds the
+/// host's endpoint on the relay its credential holds, or n0's, and on the hosts' port
+/// ([`Relay::host`]), with its [`Admission`] as the hook, serves on one router admission, ssh,
+/// whose sshd reads the files it writes below `ssh` in the platform's state directory and logs in
+/// the host's users, and the log and the blob store when its roles name them, opens its secrets
+/// below the link `secrets` ([`secrets::open`]), and tells its service manager it is ready. It
+/// then folds the `declaration`, `deploy` and `status` topics, waiting for the log without bound,
+/// hands the folds to its admission, and runs the platform's diagnostics and converge, on a host
+/// with a blob store the task that keeps its tags, and on a builder the builder, each a task of
+/// one set.
+///
+/// # Errors
+///
+/// `config` failing to read, the endpoint failing to bind, a store or ssh's files failing to
+/// open, a secret failing to open, and a task failing.
+pub(crate) async fn serve(
+    platform: impl Platform,
+    credential: Credential,
+    config: &Path,
+    secrets: &Path,
+) -> Result<()> {
     let process: Process = fs_err::read_to_string(config)?.parse().with_context(|| {
         format!(
             "failed to read the process configuration `{}`",
             config.display()
         )
     })?;
-    let credential = systemd::credential()?;
-    let state = systemd::state()?;
+    let state = platform.state().to_owned();
     let host = credential.seed().id();
     let admission = Admission::new(credential.cluster());
 
@@ -93,23 +118,21 @@ pub(crate) async fn serve(config: &Path, secrets: &Path) -> Result<()> {
     let tasks = async {
         secrets::open(&process.files, credential.seed(), secrets)?;
         let hangups = signal(SignalKind::hangup()).context("failed to handle SIGHUP")?;
-        systemd::ready()?;
+        platform.ready()?;
 
         let folds = Folds::fold(&log.timeout(None)).await?;
         admission.set_folds(folds.clone());
         let installer = Installer::new(endpoint.clone(), store.clone());
 
         let mut tasks: JoinSet<Result<Infallible>> = JoinSet::new();
-        systemd::diagnostics(&mut tasks, &log, &state, &folds);
+        platform.diagnostics(&mut tasks, &log, &folds);
         if let Some(server) = server {
             tasks.spawn(async move {
                 server.closed().await;
                 bail!("log store stopped writing after a failed commit")
             });
         }
-        let paths = Paths::default();
-        let converge =
-            converge::Converge::new(host, &log, installer.clone(), state.clone(), paths)?;
+        let converge = converge::Converge::new(host, &log, installer.clone(), platform);
         tasks.spawn(converge.run(folds.clone(), hangups));
         if let Some(store) = &store {
             let tags = blobs::Tags::new(store.clone(), host);
@@ -136,17 +159,4 @@ pub(crate) async fn serve(config: &Path, secrets: &Path) -> Result<()> {
         .await
         .context("failed to stop the router")?;
     result
-}
-
-/// Replaces this process with the sshd of the server [`serve`] writes below `ssh` in the state
-/// directory, on this process's standard input and output, as a guest's vsock socket runs it.
-/// Returns only the reason sshd failed to start.
-///
-/// # Errors
-///
-/// `$STATE_DIRECTORY` missing, and sshd failing to start.
-pub(crate) fn sshd() -> Result<Infallible> {
-    let state = systemd::state()?;
-    let error = ssh::Server::from(state.join(SSH)).sshd().exec();
-    Err(error).context("failed to run sshd")
 }

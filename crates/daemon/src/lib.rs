@@ -1,32 +1,34 @@
 //! `belmont daemon`: a host's one belmont process, a NixOS host's under systemd and a darwin
-//! host's under launchd ([`darwin`]).
+//! host's under launchd, one program over each one's platform.
 //!
-//! A NixOS host's daemon binds the host's one endpoint and serves its protocols on one router: admission,
+//! The daemon binds the host's one endpoint and serves its protocols on one router: admission,
 //! whose `protocol::admission::Admission` is also the endpoint's hook; ssh, OpenSSH's `sshd -i` on
-//! each of its streams; and the log and the blob store on the hosts whose roles name them. It runs
-//! its tasks in one set: the journal's forwarder and converge on every host, the task that keeps
-//! the blob store's tags beside a blob store, and the builder on a builder. Each task decides from
-//! the log's folds through `protocol`'s pure decisions. The process runs until systemd stops it or
-//! a task fails, when it exits and systemd restarts it.
+//! each of its streams; and the log and the blob store on the hosts whose roles name them. It
+//! opens the host's secrets, and runs its tasks in one set: converge on every host, the task that
+//! keeps the blob store's tags beside a blob store, the builder on a builder, and on NixOS the
+//! journal's forwarder. Each task decides from the log's folds through `protocol`'s pure
+//! decisions. The process runs until its service manager stops it or a task fails, when it exits
+//! and the service manager starts it again.
 //!
-//! [`Command`] is the command line `belmont` hands the crate: `belmont daemon`; the hidden
-//! `belmont switch`, the transient unit converge starts to switch the host's system; and the
-//! hidden `belmont sshd`, the sshd a guest's vsock socket runs. Each runs on Linux alone; on
-//! another platform [`Command`] has no variant, and the binary hands a Mac's process its identity
-//! ([`darwin::serve`]). The modules are `serve`, which binds the endpoint, spawns the tasks and
-//! runs that sshd; `systemd`, what binds the process to systemd and NixOS: the credential,
-//! the state directory, `sd_notify`, the journal, NixOS's links and the switch; `tasks`,
-//! converge, the builder and the blob store's tags, each a reconcile that one driver runs on the
-//! log's folds; what those share: the closure installer, the trial and the secrets; and
-//! `darwin`, a Mac's process, which reconciles on the same folds through the same driver and
-//! installer. The crate depends on neither `declaration`, `build` nor `provision`: a running host
-//! reads no declaration.
+//! [`Command`] is the command line `belmont` hands the crate: `belmont daemon` ([`Daemon`]); on
+//! Linux the hidden `belmont switch`, the transient unit a NixOS host's converge starts to switch
+//! the host's system, and the hidden `belmont sshd`, the sshd a guest's vsock socket runs. On
+//! Linux `Command::run` runs each; on a Mac the binary derives the host's credential from the
+//! root seed and hands it to [`darwin::serve`]. The modules are `serve`, the process on any
+//! platform; `platform`, what the process does differently on each: its state directory, its
+//! notification of the service manager, its diagnostics, what it reports of the machine and its
+//! switch; `systemd`, NixOS's under systemd: the credential, the state directory, `sd_notify`,
+//! the journal, NixOS's links, the trial and the switch; [`darwin`], a Mac's under launchd, and
+//! its switch; `tasks`, converge, the builder and the blob store's tags, each a reconcile that one
+//! driver runs on the log's folds; and what those share: the closure installer and the secrets.
+//! The crate depends on neither `declaration`, `build` nor `provision`: a running host reads no
+//! declaration.
 //!
 //! # State
 //!
 //! Each path a NixOS host's process writes, or has written for it, is a function of the log, of the host's
 //! closure or of what the host runs, but for the journal's cursor and the trial, facts about the
-//! machine that no record states:
+//! machine that no record states; a Mac's are [`darwin`]'s:
 //!
 //! | Path | Written by | A function of |
 //! |---|---|---|
@@ -45,8 +47,8 @@
 
 pub mod darwin;
 mod install;
+mod platform;
 mod secrets;
-#[cfg(target_os = "linux")]
 mod serve;
 #[cfg(target_os = "linux")]
 mod systemd;
@@ -54,30 +56,22 @@ mod tasks;
 #[cfg(target_os = "linux")]
 mod trial;
 
-#[cfg(target_os = "linux")]
 use std::path::PathBuf;
 
+#[cfg(target_os = "linux")]
 use anyhow::Result;
 use clap::Subcommand;
 
 #[cfg(target_os = "linux")]
 pub use crate::systemd::switch::Switch;
 
-/// What systemd runs on a NixOS host: the daemon, the switch it starts, and a guest's vsock sshd.
+/// What a host's service manager runs: the daemon; on Linux the switch it starts, and a guest's
+/// vsock sshd.
 #[derive(Debug, Subcommand)]
 pub enum Command {
-    /// A NixOS host's process, which systemd runs
-    #[cfg(target_os = "linux")]
+    /// A host's process, which its service manager runs
     #[command(hide = true)]
-    Daemon {
-        /// The process's configuration, as TOML
-        #[arg(long)]
-        config: PathBuf,
-        /// The link to the directory the host's secrets are opened into, which each secret's
-        /// destination links through
-        #[arg(long)]
-        secrets: PathBuf,
-    },
+    Daemon(Daemon),
     /// Switch the host to a system, and back on failure
     #[cfg(target_os = "linux")]
     #[command(hide = true)]
@@ -88,6 +82,23 @@ pub enum Command {
     Sshd,
 }
 
+/// `belmont daemon`'s arguments: on a Mac the darwin host it is, and on both platforms the
+/// process's configuration and the link its secrets are opened below.
+#[derive(Debug, clap::Args)]
+pub struct Daemon {
+    /// The darwin host this Mac is
+    #[cfg(target_os = "macos")]
+    pub host: identity::Name,
+    /// The process's configuration, as TOML
+    #[arg(long)]
+    pub config: PathBuf,
+    /// The link to the directory the host's secrets are opened into, which each secret's
+    /// destination links through
+    #[arg(long)]
+    pub secrets: PathBuf,
+}
+
+#[cfg(target_os = "linux")]
 impl Command {
     /// Runs the daemon, the switch or sshd, their events to the journal.
     ///
@@ -95,15 +106,15 @@ impl Command {
     ///
     /// The subscriber failing to start, and what the daemon, the switch or sshd returns.
     pub async fn run(self) -> Result<()> {
-        #[cfg(target_os = "linux")]
         systemd::subscriber()?;
         match self {
-            #[cfg(target_os = "linux")]
-            Command::Daemon { config, secrets } => serve::serve(&config, &secrets).await,
-            #[cfg(target_os = "linux")]
+            Command::Daemon(Daemon { config, secrets }) => {
+                let platform = systemd::Systemd::new()?;
+                let credential = systemd::credential()?;
+                serve::serve(platform, credential, &config, &secrets).await
+            }
             Command::Switch(switch) => switch.run().await,
-            #[cfg(target_os = "linux")]
-            Command::Sshd => match serve::sshd()? {},
+            Command::Sshd => match systemd::sshd()? {},
         }
     }
 }
@@ -130,7 +141,7 @@ mod tests {
 
     #[test]
     fn daemon_takes_its_paths() {
-        let Ok(Command::Daemon { config, secrets }) =
+        let Ok(Command::Daemon(Daemon { config, secrets })) =
             parse(&["daemon", "--config", "/c", "--secrets", "/s"])
         else {
             panic!("expected daemon");

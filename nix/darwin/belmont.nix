@@ -90,7 +90,6 @@ in
           UserName = user;
           RunAtLoad = true;
           KeepAlive = true;
-          EnvironmentVariables.RUST_LOG = "info";
           StandardErrorPath = "${config.system.primaryUserHome}/Library/Logs/belmont.log";
         };
       };

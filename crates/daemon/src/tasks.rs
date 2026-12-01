@@ -1,15 +1,12 @@
-//! The tasks that reconcile on the log's folds: on a NixOS host, [`converge`] on every host,
-//! [`blobs`] beside a blob store, and [`builder`] on a builder; on a Mac, its own converge
-//! ([`crate::darwin`]); and what they share: each task's reconcile on the [`Folds`] ([`backoff::Reconcile`]) and its driver
-//! ([`backoff::Backoff::run`]), the nix daemon's connection, a host's `Status` appended when the
-//! log is missing it ([`report`]), and the wait for a record a task appended.
+//! The tasks that reconcile on the log's folds: [`converge`] on every host, [`blobs`] beside a
+//! blob store, and [`builder`] on a builder; and what they share: each task's reconcile on the
+//! [`Folds`] ([`backoff::Reconcile`]) and its driver ([`backoff::Backoff::run`]), the nix
+//! daemon's connection, a host's `Status` appended when the log is missing it ([`report`]), and
+//! the wait for a record a task appended.
 
 pub(crate) mod backoff;
-#[cfg(target_os = "linux")]
 pub(crate) mod blobs;
-#[cfg(target_os = "linux")]
 pub(crate) mod builder;
-#[cfg(target_os = "linux")]
 pub(crate) mod converge;
 
 use std::time::Duration;

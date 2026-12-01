@@ -251,20 +251,6 @@ enum Command {
     },
     #[command(flatten)]
     Daemon(daemon::Command),
-    /// A Mac's process, which launchd runs, as the darwin host HOST
-    #[cfg(target_os = "macos")]
-    #[command(name = "daemon", hide = true)]
-    Darwin {
-        /// The darwin host this Mac is
-        host: Name,
-        /// The process's configuration, as TOML
-        #[arg(long)]
-        config: std::path::PathBuf,
-        /// The link to the directory the host's secrets are opened into, which each secret's
-        /// destination links through
-        #[arg(long)]
-        secrets: std::path::PathBuf,
-    },
 }
 
 /// Returns belmont's command line: its help lists the verbs under [`GROUPS`], and a verb's help
@@ -362,13 +348,12 @@ async fn run(arguments: Arguments) -> anyhow::Result<ExitCode> {
         Command::Seal { path, from } => seal::run(settings, &path, from.as_ref())?,
         Command::Seed => seed::run(settings)?,
         Command::Proxy { host } => ssh::proxy(settings, &host).await?,
+        #[cfg(target_os = "linux")]
         Command::Daemon(command) => command.run().await?,
         #[cfg(target_os = "macos")]
-        Command::Darwin {
-            host,
-            config,
-            secrets,
-        } => darwin::serve(settings, &host, &config, &secrets).await?,
+        Command::Daemon(daemon::Command::Daemon(arguments)) => {
+            darwin::serve(settings, arguments).await?;
+        }
     }
     Ok(ExitCode::SUCCESS)
 }
@@ -621,11 +606,11 @@ mod tests {
             "--secrets",
             "/s",
         ];
-        let Command::Darwin {
+        let Command::Daemon(daemon::Command::Daemon(daemon::Daemon {
             host,
             config,
             secrets,
-        } = command(&line)
+        })) = command(&line)
         else {
             panic!("expected the Mac's daemon");
         };

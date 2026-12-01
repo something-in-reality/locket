@@ -1,12 +1,15 @@
-//! What binds the process to systemd and NixOS: the credential and state directory systemd hands
-//! the unit, the journal as the process's subscriber and its diagnostics ([`journal`]),
-//! `sd_notify`, NixOS's links, and the switch's transient unit ([`switch`]).
+//! What binds the process to systemd and NixOS: [`Systemd`], a NixOS host's platform; the
+//! credential and state directory systemd hands the unit, the journal as the process's
+//! subscriber and its diagnostics ([`journal`]), `sd_notify`, NixOS's links, the switch's
+//! transient unit ([`switch`]), and [`sshd`], the sshd a guest's vsock socket runs.
 
 mod journal;
+mod platform;
 pub(crate) mod switch;
 
 use std::convert::Infallible;
 use std::env;
+use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result};
@@ -15,17 +18,10 @@ use log::Log;
 use nix::{Profile, System};
 use protocol::Folds;
 use tokio::task::JoinSet;
-use tracing_subscriber::EnvFilter;
 use tracing_subscriber::prelude::*;
 
-/// The events that reach the journal, and from it the `diagnostic` topic, unless `RUST_LOG` names
-/// others: those at `info` and above, of QUIC's state machine and iroh's router their errors
-/// alone, and of iroh's connection pool its warnings alone. The first warns of each path it gives
-/// up on, which every client that leaves without closing its connection causes, the second of
-/// each connection no protocol took, which any endpoint that reaches the host's port causes, and
-/// the third informs of each connection it hands out to a fetch. A protocol's handler logs what
-/// its own connection did wrong.
-const EVENTS: &str = "info,noq_proto=error,iroh::protocol=error,iroh_util::connection_pool=warn";
+pub(crate) use self::platform::Systemd;
+use crate::serve::{self, SSH};
 
 /// The host process's unit, `services.belmont`'s.
 const UNIT: &str = "belmont.service";
@@ -33,7 +29,7 @@ const UNIT: &str = "belmont.service";
 /// The transient unit a switch runs as.
 const SWITCH_UNIT: &str = "belmont-switch.service";
 
-/// What converge reads the host from: NixOS's links, by default.
+/// What a NixOS host is read from: NixOS's links, by default.
 #[derive(Debug, Clone)]
 pub(crate) struct Paths {
     /// The link to the system the host runs.
@@ -77,17 +73,16 @@ pub(crate) fn state() -> Result<PathBuf> {
     Ok(PathBuf::from(state))
 }
 
-/// Sends the process's events to the journal, under the process's unit, filtered by `RUST_LOG`
-/// or, without it, [`EVENTS`].
+/// Sends the process's events to the journal, under the process's unit, and from it to the
+/// `diagnostic` topic, filtered as [`serve::filter`] says.
 ///
 /// # Errors
 ///
 /// The journal failing to connect.
 pub(crate) fn subscriber() -> Result<()> {
-    let filter = env::var("RUST_LOG").unwrap_or_else(|_| EVENTS.to_owned());
     tracing_subscriber::registry()
         .with(tracing_journald::layer().context("failed to connect to the journal")?)
-        .with(EnvFilter::new(filter))
+        .with(serve::filter())
         .init();
     Ok(())
 }
@@ -97,19 +92,27 @@ pub(crate) fn subscriber() -> Result<()> {
 /// # Errors
 ///
 /// The notification failing to send.
-pub(crate) fn ready() -> Result<()> {
+fn ready() -> Result<()> {
     sd_notify::notify(&[sd_notify::NotifyState::Ready]).context("failed to notify systemd")
 }
 
 /// Spawns into `tasks` the journal's forwarder of belmont's units ([`journal::Journal`]), which
 /// appends to `log`, waits on `folds` after a refusal, and keeps its cursor in `state`.
-pub(crate) fn diagnostics(
-    tasks: &mut JoinSet<Result<Infallible>>,
-    log: &Log,
-    state: &Path,
-    folds: &Folds,
-) {
+fn diagnostics(tasks: &mut JoinSet<Result<Infallible>>, log: &Log, state: &Path, folds: &Folds) {
     let units = [UNIT, SWITCH_UNIT].map(|unit| format!("--unit={unit}"));
     let journal = journal::Journal::new(units, state.join("journal-cursor"), log);
     tasks.spawn(journal.run(folds.clone()));
+}
+
+/// Replaces this process with the sshd of the server the host's process writes below `ssh` in the
+/// state directory ([`serve::serve`]), on this process's standard input and output, as a guest's
+/// vsock socket runs it. Returns only the reason sshd failed to start.
+///
+/// # Errors
+///
+/// `$STATE_DIRECTORY` missing, and sshd failing to start.
+pub(crate) fn sshd() -> Result<Infallible> {
+    let state = state()?;
+    let error = ssh::Server::from(state.join(SSH)).sshd().exec();
+    Err(error).context("failed to run sshd")
 }
