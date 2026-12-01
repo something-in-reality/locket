@@ -6,8 +6,9 @@
 //! directory or this machine's membership. The verbs share what they reach the cluster with: the
 //! [`Settings`] the command line names, through which every verb finds its cluster and the root
 //! seed, and `cluster::Reach`: this process's endpoint, which the cluster's key admits to each
-//! host, and through it the cluster's log. `belmont daemon`, on Linux alone,
-//! is the process systemd runs on a NixOS host, and the crate `daemon` holds it.
+//! host, and through it the cluster's log. `belmont daemon` is a host's process: on Linux, the
+//! one systemd runs on a NixOS host, which the crate `daemon` holds; on a Mac, the one launchd
+//! runs, which serves exec alone (`darwin::serve`).
 
 mod apply;
 mod bootstrap;
@@ -160,6 +161,13 @@ enum Command {
     },
     #[command(flatten)]
     Daemon(daemon::Command),
+    /// A Mac's process, which launchd runs: exec, as the darwin host HOST
+    #[cfg(target_os = "macos")]
+    #[command(name = "daemon", hide = true)]
+    Darwin {
+        /// The darwin host this Mac is
+        host: Name,
+    },
 }
 
 /// What `belmont seed` does.
@@ -211,6 +219,8 @@ async fn run(arguments: Arguments) -> anyhow::Result<ExitCode> {
         Command::Seed { command: Seed::New } => seed::run(settings)?,
         Command::Proxy { host } => exec::proxy(settings, &host).await?,
         Command::Daemon(command) => command.run().await?,
+        #[cfg(target_os = "macos")]
+        Command::Darwin { host } => darwin::serve(settings, &host).await?,
     }
     Ok(ExitCode::SUCCESS)
 }
@@ -377,6 +387,17 @@ mod tests {
         };
         assert_eq!(host.as_str(), "dev-3");
         assert!(parse(&["proxy"]).is_err());
+    }
+
+    // On a Mac, `daemon` takes the darwin host's name.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn mac_daemon_takes_a_host_name() {
+        let Command::Darwin { host } = command(&["daemon", "laptop"]) else {
+            panic!("expected the Mac's daemon");
+        };
+        assert_eq!(host.as_str(), "laptop");
+        assert!(parse(&["daemon"]).is_err());
     }
 
     #[test]

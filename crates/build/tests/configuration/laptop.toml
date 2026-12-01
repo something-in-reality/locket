@@ -5,6 +5,7 @@ files-directory = "home"
 modules = ["hosts/default/time.nix", "hosts/darwin/dock.nix", "hosts/darwin/laptop", "modules/apps/alt", "modules/shell/tmux.nix", "modules/shell/zsh", "users/sam", "users/dyl"]
 users = ["sam", "dyl"]
 class = "darwin"
+switch-commands = ["/nix/store/*/sw/bin/nix-env --profile /nix/var/nix/profiles/system --set /nix/store/*", '/nix/store/*/activate ""']
 
 [[files]]
 owner = "sam"

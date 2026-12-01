@@ -256,15 +256,25 @@
       // lib.optionalAttrs hostPlatform.isDarwin {
         # The darwin host of declaration's fixture cluster on this platform, composed from the
         # configuration build renders of it, with this flake's nixpkgs and nix-darwin as the
-        # cluster's; its system installs its membership at /etc/belmont/cluster.toml.
+        # cluster's; its system installs its membership at /etc/belmont/cluster.toml, runs its
+        # process as its primary user, `belmont daemon laptop`, logging to that user's
+        # ~/Library/Logs, and lets that user run the switch's commands as root without a password.
         darwin =
           let
             host =
               (self.lib.compose (
                 lib.importTOML ../crates/build/tests/configuration/laptop.toml // { platform = system; }
               ) ../crates/declaration/tests/fixture { inherit (inputs) nixpkgs nix-darwin; }).config;
+            daemon = host.launchd.daemons.belmont.serviceConfig;
+            rule = ''dyl ALL = (root) NOPASSWD: /nix/store/*/sw/bin/nix-env --profile /nix/var/nix/profiles/system --set /nix/store/*, /nix/store/*/activate ""'';
           in
           assert host.environment.etc."belmont/cluster.toml".enable;
+          assert daemon.Label == "org.nixos.belmont";
+          assert daemon.UserName == "dyl";
+          assert lib.hasSuffix "/bin/belmont daemon laptop" (lib.last daemon.ProgramArguments);
+          assert daemon.StandardErrorPath == "/Users/dyl/Library/Logs/belmont.log";
+          assert lib.elem rule (lib.splitString "\n" host.security.sudo.extraConfig);
+          assert lib.hasInfix "/usr/sbin/visudo -c" host.system.checks.text;
           host.system.build.toplevel;
       };
 

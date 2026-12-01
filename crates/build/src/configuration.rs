@@ -78,9 +78,13 @@ enum Class {
         hypervisor: Option<Hypervisor>,
         process: Process,
     },
-    /// A darwin host: the guests it runs. Its secrets are none of its system's: `belmont apply`
-    /// on the Mac writes them.
-    Darwin { guests: Vec<Guest> },
+    /// A darwin host: the guests it runs, and the commands that switch it as root as sudoers
+    /// states them ([`nix::System::sudoers_commands`]), which its primary user runs without a
+    /// password. Its secrets are none of its system's: `belmont apply` on the Mac writes them.
+    Darwin {
+        guests: Vec<Guest>,
+        switch_commands: Vec<String>,
+    },
 }
 
 /// A guest as its hypervisor's configuration holds it: its name, its memory and the size of its
@@ -160,6 +164,7 @@ impl Configuration {
                         })
                     })
                     .collect(),
+                switch_commands: nix::System::sudoers_commands(),
             },
         };
         Configuration {

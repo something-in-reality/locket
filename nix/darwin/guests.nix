@@ -106,14 +106,8 @@ let
 in
 {
   config = {
-    assertions = [
-      {
-        assertion = cfg.guests == [ ] || user != null;
-        message = "a darwin host runs its guests as its primary user; set `system.primaryUser`";
-      }
-    ]
     # The guest mounts each share at its path relative to the primary user's home on the guest.
-    ++ map (guest: {
+    assertions = map (guest: {
       assertion = guest.shares == [ ] || user == null || lib.elem user guest.users;
       message = "guest `${guest.name}` shares folders of `${user}`, the primary user, which runs it; add `${user}` to the guest's `users`";
     }) cfg.guests;
