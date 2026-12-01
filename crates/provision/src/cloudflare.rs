@@ -36,7 +36,7 @@
 //! AI controls accepts `ai_bots_protection` and keeps its held value, which the pass reports as
 //! a failure of the change. A request is sent again as [`http::retry`] says.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::net::Ipv6Addr;
 use std::ops::RangeInclusive;
@@ -576,7 +576,8 @@ struct CloudflareRecord {
 #[derive(Debug, Deserialize)]
 struct CloudflareSetting {
     id: String,
-    value: Json,
+    /// The value; a setting that holds none is listed without one.
+    value: Option<Json>,
 }
 
 /// One account's client: its token and its zone, whose id it looks up once.
@@ -937,12 +938,16 @@ impl Client {
         }
     }
 
-    /// Returns `setting` as listed: its value.
+    /// Returns `setting` as listed: its value, when it holds one.
     fn setting(&self, setting: CloudflareSetting) -> Listed {
         Listed {
             id: format!("{}/{}", self.zone, setting.id),
             kind: ResourceKind::Cloudflare(Kind::Setting { id: setting.id }),
-            fields: Fields::from([(String::from(VALUE), setting.value)]),
+            fields: setting
+                .value
+                .map(|value| (String::from(VALUE), value))
+                .into_iter()
+                .collect(),
         }
     }
 
@@ -957,16 +962,33 @@ impl Client {
         Ok(Listing { listed, unseen })
     }
 
-    /// Returns the settings of the zone, held as `id`, as listed.
-    async fn settings(&self, id: &str) -> Call<Listing> {
+    /// Returns the settings of the zone, held as `id`, as listed: its list of them, and each of
+    /// `declared` the list leaves out, read by its id; a setting Cloudflare answers absent is not
+    /// listed.
+    async fn settings(&self, id: &str, declared: &[&str]) -> Call<Listing> {
         let path = format!("zones/{id}/settings");
         let (settings, _, unseen): (Vec<CloudflareSetting>, _, _) =
             self.fetch(Method::GET, &path, &[], None).await?;
-        let listed = settings
-            .into_iter()
-            .map(|setting| self.setting(setting))
-            .collect();
-        Ok(Listing { listed, unseen })
+        let listed: BTreeSet<String> = settings.iter().map(|setting| setting.id.clone()).collect();
+        let mut listing = Listing {
+            listed: settings
+                .into_iter()
+                .map(|setting| self.setting(setting))
+                .collect(),
+            unseen,
+        };
+        for setting in declared.iter().filter(|setting| !listed.contains(**setting)) {
+            let path = format!("{path}/{setting}");
+            match self.fetch(Method::GET, &path, &[], None).await {
+                Ok((found, _, unseen)) => listing.extend([Listing {
+                    listed: vec![self.setting(found)],
+                    unseen,
+                }]),
+                Err(Failure::Absent(_)) => {}
+                Err(failure) => return Err(failure.context(&format!("setting `{setting}`"))),
+            }
+        }
+        Ok(listing)
     }
 
     /// Returns the bot management of the zone, held as `id`, as listed.
@@ -1014,11 +1036,15 @@ impl Provider for Client {
     async fn read(&self, scope: &[&Kind]) -> Call<Listing> {
         let id = self.zone_id().await?;
         let mut listing = self.records(id).await?;
-        if scope
+        let declared: Vec<&str> = scope
             .iter()
-            .any(|kind| matches!(kind, Kind::Setting { .. }))
-        {
-            listing.extend([self.settings(id).await?]);
+            .filter_map(|kind| match kind {
+                Kind::Setting { id } => Some(id.as_str()),
+                _ => None,
+            })
+            .collect();
+        if !declared.is_empty() {
+            listing.extend([self.settings(id, &declared).await?]);
         }
         if scope.iter().any(|kind| matches!(kind, Kind::BotManagement)) {
             listing.extend([self.bot_management(id).await?]);
@@ -1872,6 +1898,65 @@ mod tests {
         assert!(agrees("browser_cache_ttl", json!(30)));
         assert!(agrees("ciphers", json!(["ECDHE-ECDSA-AES128-GCM-SHA256"])));
         assert!(!agrees("ssl", json!("strict")));
+    }
+
+    // A declared setting the zone's list leaves out is read by its id; one Cloudflare answers
+    // absent is not listed, and one that holds no value is listed without it. Another failure of
+    // a single read fails the read, naming the setting.
+    #[tokio::test]
+    async fn a_setting_the_list_leaves_out_is_read_by_its_id() {
+        let default = r#"settings = {
+            ssl = "strict", min_tls_version = "1.2", no_such_setting = "on", odd = "on"
+        }"#;
+        let server = MockServer::start().await;
+        zone(&server).await;
+        Mock::given(method("GET"))
+            .and(path("/zones/z1/dns_records"))
+            .respond_with(answer(json!([])))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/zones/z1/settings"))
+            .respond_with(answer(json!([
+                { "id": "ssl", "value": "full", "editable": true },
+                { "id": "odd", "editable": true },
+            ])))
+            .expect(2)
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/zones/z1/settings/min_tls_version"))
+            .respond_with(answer(json!({ "id": "min_tls_version", "value": "1.2" })))
+            .expect(2)
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/zones/z1/settings/no_such_setting"))
+            .respond_with(failure(404, 1007, "no such setting"))
+            .up_to_n_times(1)
+            .expect(1)
+            .mount(&server)
+            .await;
+        let client = client(&server);
+        let held = read(&client, default).await.expect("read");
+        let by_id = |id: &str| held.iter().find(|listed| listed.id == format!("012.dev/{id}"));
+        assert_eq!(by_id("min_tls_version").expect("read alone").fields["value"], "1.2");
+        assert_eq!(by_id("ssl").expect("listed").fields["value"], "full");
+        assert!(by_id("odd").expect("listed bare").fields.is_empty());
+        assert!(by_id("no_such_setting").is_none());
+
+        Mock::given(method("GET"))
+            .and(path("/zones/z1/settings/no_such_setting"))
+            .respond_with(failure(403, 9109, "no access"))
+            .expect(1)
+            .mount(&server)
+            .await;
+        assert_eq!(
+            read(&client, default).await,
+            Err(Failure::Refused(String::from(
+                "setting `no_such_setting`: 403: 9109: no access"
+            )))
+        );
     }
 
     // Bot management is put with the declared fields alone; a field the zone's plan does not hold
