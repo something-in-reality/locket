@@ -48,7 +48,8 @@
       };
 
       # The workspace member `pname`'s binary, with `env` in its build environment and `passthru`
-      # beside it.
+      # beside it, and its bash, fish and zsh completions, which the binary prints under
+      # `COMPLETE=<shell>`.
       binary =
         pname: env: passthru:
         craneLib.buildPackage (
@@ -58,7 +59,23 @@
             env = args.env // env;
             cargoExtraArgs = "-p ${pname}";
             doCheck = false;
-            meta.mainProgram = pname;
+            nativeBuildInputs = [ pkgs.installShellFiles ];
+            postInstall = lib.optionalString (pkgs.stdenv.buildPlatform.canExecute hostPlatform) ''
+              installShellCompletion --cmd ${pname} \
+                --bash <(COMPLETE=bash $out/bin/${pname}) \
+                --fish <(COMPLETE=fish $out/bin/${pname}) \
+                --zsh <(COMPLETE=zsh $out/bin/${pname})
+            '';
+            meta = {
+              mainProgram = pname;
+              description = "Run your NixOS machines, your Mac and your service accounts from one declared directory";
+              homepage = "https://github.com/something-in-reality/belmont";
+              license = [
+                lib.licenses.mit
+                lib.licenses.asl20
+              ];
+              platforms = lib.platforms.linux ++ lib.platforms.darwin;
+            };
           }
         );
 
