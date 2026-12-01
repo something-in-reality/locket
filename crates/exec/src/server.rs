@@ -174,6 +174,7 @@ fn sshd_config(directory: &Path, users: &[UserName], root: bool) -> String {
         Some("Subsystem sftp internal-sftp".to_owned()),
         Some("AcceptEnv COLORTERM".to_owned()),
         Some("PrintMotd no".to_owned()),
+        Some("PrintLastLog no".to_owned()),
         root.then(|| "UsePAM yes".to_owned()),
     ];
     lines
