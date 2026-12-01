@@ -70,7 +70,7 @@ fn row(name: &Name, host: Id<Host>, folds: Folds<'_>) -> [String; 5] {
     let short = |system: &nix::System| system.store_path().short().to_string();
     [
         name.to_string(),
-        system.map_or_else(dash, short),
+        system.map_or_else(dash, |system| short(&system)),
         progress.unwrap_or_else(dash),
         running.map_or_else(dash, |record| short(&record.payload.system)),
         running.map_or_else(dash, |record| format!("{:.0}", record.time)),
