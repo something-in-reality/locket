@@ -60,14 +60,25 @@ fn alias(address: &str) -> Resource {
     }
 }
 
+/// Returns the Workspace user `name` of `012.dev`, held as `id`, suspended or not.
+fn held_user(id: &str, name: &str, suspended: bool) -> Listed {
+    Listed {
+        kind: user(name).kind,
+        id: id.to_owned(),
+        fields: fields(json!({
+            "givenName": "Some", "familyName": "One", "orgUnitPath": "/",
+            "suspended": suspended, "archived": suspended,
+        })),
+    }
+}
+
 /// Returns what `012.dev` holds: each of `users`, held as declared, and the aliases `aliases`
 /// of `someone`.
 fn users(users: &[&str], aliases: &[&str]) -> Held {
-    let users = users.iter().enumerate().map(|(index, name)| Listed {
-        kind: user(name).kind,
-        id: index.to_string(),
-        fields: fields(json!({ "givenName": "Some", "familyName": "One", "orgUnitPath": "/" })),
-    });
+    let users = users
+        .iter()
+        .enumerate()
+        .map(|(index, name)| held_user(&index.to_string(), name, false));
     let aliases = aliases.iter().map(|address| Listed {
         kind: alias(address).kind,
         id: (*address).to_owned(),
@@ -83,10 +94,10 @@ fn users(users: &[&str], aliases: &[&str]) -> Held {
 // A declared user Google holds is compared with its declaration and never created over; each of
 // its aliases is a resource, matched in any case: a declared alias held is unchanged, one not
 // held is new and asks nothing, and one held and not declared is undeclared, asked by name. An
-// undeclared user is listed with what it holds and asked of by name, the question saying its
-// mailbox is deleted with it.
+// undeclared user is listed with what it holds and asked of by name, the question saying it is
+// suspended and its mailbox kept.
 #[test]
-fn a_workspace_user_and_its_aliases_are_compared_and_deleted_only_when_asked_by_name() {
+fn a_workspace_user_and_its_aliases_are_compared_and_removed_only_when_asked_by_name() {
     let held = users(&["someone", "other"], &["hello@012.dev", "old@012.dev"]);
     let declaration = workspace(&[(
         "someone",
@@ -101,7 +112,8 @@ fn a_workspace_user_and_its_aliases_are_compared_and_deleted_only_when_asked_by_
             format!("{} new ", alias("hi@012.dev")),
             format!("{} undeclared ", alias("old@012.dev")),
             format!(
-                "{} undeclared familyName: One, givenName: Some, orgUnitPath: /",
+                "{} undeclared archived: false, familyName: One, givenName: Some, \
+                 orgUnitPath: /, suspended: false",
                 user("other")
             ),
         ]
@@ -118,11 +130,8 @@ fn a_workspace_user_and_its_aliases_are_compared_and_deleted_only_when_asked_by_
                 String::from("deletes the alias; mail to it is refused")
             ),
             (
-                format!("delete {}", user("other")),
-                String::from(
-                    "deletes the user with its mailbox and files; the admin console restores it \
-                     within 20 days"
-                )
+                format!("archive {}", user("other")),
+                String::from("suspends the user; its mailbox and files are kept")
             ),
         ]
     );
@@ -139,9 +148,121 @@ fn a_workspace_user_and_its_aliases_are_compared_and_deleted_only_when_asked_by_
     let plan = Plan::new(new.resources(), &users(&[], &[]));
     assert_eq!(
         lines(&plan),
-        [format!("{} new givenName: Fresh", user("fresh"))]
+        [format!(
+            "{} new givenName: Fresh, suspended: false",
+            user("fresh")
+        )]
     );
     assert!(questions(&plan).is_empty());
+}
+
+// A user is not suspended unless declared: one suspended and declared is a change asked by name,
+// and one suspended and not declared is not asked of again.
+#[test]
+fn a_suspended_workspace_user_is_asked_only_when_declared() {
+    let listing = Listing::from(vec![
+        held_user("0", "someone", false),
+        held_user("1", "other", false),
+        held_user("2", "gone", true),
+        held_user("3", "away", true),
+    ]);
+    let accounts = BTreeMap::from([(String::from("012.dev"), Ok(listing))]);
+    let held = Held::from([(Provider::GoogleWorkspace, Ok(accounts))]);
+    let declaration = workspace(&[("someone", "[user]"), ("away", "[user]")]);
+    let plan = Plan::new(declaration.resources(), &held);
+    let asked: Vec<(String, String)> = plan
+        .questions()
+        .map(|question| (question.to_string(), question.detail()))
+        .collect();
+    assert_eq!(
+        asked,
+        [
+            (
+                format!("change {}", user("away")),
+                String::from("suspended: true -> false")
+            ),
+            (
+                format!("archive {}", user("other")),
+                String::from("suspends the user; its mailbox and files are kept")
+            ),
+        ]
+    );
+}
+
+/// Returns the Workspace group `team` of `012.dev`.
+fn team() -> Resource {
+    Resource {
+        account: String::from("012.dev"),
+        kind: Kind::GoogleWorkspace(google_workspace::Kind::Group {
+            name: String::from("team"),
+        }),
+    }
+}
+
+/// Returns the member `address` of the group `team` of `012.dev`.
+fn member(address: &str) -> Resource {
+    Resource {
+        account: String::from("012.dev"),
+        kind: Kind::GoogleWorkspace(google_workspace::Kind::Member {
+            group: String::from("team"),
+            address: address.to_owned(),
+        }),
+    }
+}
+
+// A member's role is the list of the declaration that names it, and is compared: a role changed
+// outside belmont is an ordinary change, and a member held and not declared is undeclared.
+#[test]
+fn a_workspace_members_role_is_compared() {
+    let declaration = workspace(&[(
+        "team",
+        "[group]\nowners = [\"a@012.dev\"]\nmembers = [\"b@012.dev\"]",
+    )]);
+    let listed = |kind: Resource, id: &str, fields: Json| Listed {
+        kind: kind.kind,
+        id: id.to_owned(),
+        fields: self::fields(fields),
+    };
+    let held = Listing::from(vec![
+        listed(team(), "g1", json!({ "name": "", "description": "" })),
+        listed(
+            member("a@012.dev"),
+            "a@012.dev",
+            json!({ "role": "MEMBER" }),
+        ),
+        listed(
+            member("b@012.dev"),
+            "b@012.dev",
+            json!({ "role": "MEMBER" }),
+        ),
+        listed(member("c@012.dev"), "c@012.dev", json!({ "role": "OWNER" })),
+    ]);
+    let accounts = BTreeMap::from([(String::from("012.dev"), Ok(held))]);
+    let plan = Plan::new(
+        declaration.resources(),
+        &Held::from([(Provider::GoogleWorkspace, Ok(accounts))]),
+    );
+    assert_eq!(
+        lines(&plan),
+        [
+            format!("{} unchanged ", team()),
+            format!("{} changes role: MEMBER -> OWNER", member("a@012.dev")),
+            format!("{} unchanged ", member("b@012.dev")),
+            format!("{} undeclared role: OWNER", member("c@012.dev")),
+        ]
+    );
+    let refused = Declaration::new([Source {
+        provider: "google-workspace",
+        account: "012.dev",
+        default: "admin = \"someone@012.dev\"",
+        files: BTreeMap::from([(
+            "team",
+            "[group.settings]\narchiveOnly = \"true\"\nwhoCanPostMessage = \"ALL_MEMBERS_CAN_POST\"",
+        )]),
+    }])
+    .expect_err("settings Google never accepts together");
+    let grammar = std::error::Error::source(&refused).expect("the grammar's error");
+    assert!(grammar.to_string().contains("NONE_CAN_POST"), "{grammar}");
 }
 
 /// Returns what the GitHub owner `012-dev` holds: `listed`.

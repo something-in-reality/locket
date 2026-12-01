@@ -16,12 +16,17 @@
 //! with the key; its service account credential has no subject. The APIs are called over
 //! belmont's `reqwest` client.
 //!
-//! Fields are Google's names, and a field the declaration leaves out is Google's. Each alias of a
-//! user and each member of a group is a resource of its own, named by its address in lower case,
-//! so one held and not declared is undeclared like any other; a group's settings are compared by
-//! the settings declared. Names and addresses match in any case, as Google's do. belmont never sets a known password or reads one: Google
-//! takes a password with each new user, so a user belmont creates gets 192 random bits nobody
-//! holds and must change at its first sign-in, after an administrator resets it.
+//! Fields are Google's names, and a field the declaration leaves out is Google's, except a user's
+//! `suspended`, which is false. Each alias of a user and each member of a group is a resource of
+//! its own, named by its address in lower case, so one held and not declared is undeclared like
+//! any other; a member's `role` is the group's list that names it, `members`, `managers` or
+//! `owners`. A group's settings are compared by the settings declared, and a declaration states
+//! none that Google rewrites or refuses together. Names and addresses match in any case, as
+//! Google's do. A user held and not declared is suspended, its mailbox and files kept, and
+//! declared again is signed in; belmont deletes no user. belmont never sets a known password or
+//! reads one: Google takes a password with each new user, so a user belmont creates gets 192
+//! random bits nobody holds and must change at its first sign-in, after an administrator resets
+//! it.
 //!
 //! ```toml
 //! # services/google-workspace/012.dev/default.toml
@@ -38,8 +43,10 @@
 //!
 //! # services/google-workspace/012.dev/team.toml
 //! [group]
-//! name    = "Team"
-//! members = ["someone@012.dev"]
+//! name     = "Team"
+//! owners   = ["someone@012.dev"]
+//! managers = ["other@012.dev"]
+//! members  = ["third@012.dev"]
 //!
 //! [group.settings]
 //! whoCanPostMessage = "ALL_MEMBERS_CAN_POST"
@@ -60,7 +67,7 @@ use serde_json::{Map, Value as Json, json};
 use tokio::sync::Mutex;
 
 use crate::http::{self, Call, Failure, Unseen};
-use crate::kind::{self, Effects, Info, Kind as _, Step};
+use crate::kind::{self, ARCHIVED, Effects, Exists, Info, Kind as _, Removal, Step};
 use crate::plan::{Fields, Listed, Listing, fields};
 use crate::provider::Provider;
 use crate::resource::Kind as ResourceKind;
@@ -100,15 +107,26 @@ const MARGIN: Duration = Duration::from_secs(60);
 const USERS_PAGE: &str = "500";
 const GROUPS_PAGE: &str = "200";
 
-/// A user's fields: its given and family names and organisational unit.
+/// A user's fields: its given and family names, organisational unit, and suspension.
 const GIVEN_NAME: &str = "givenName";
 const FAMILY_NAME: &str = "familyName";
 const ORG_UNIT: &str = "orgUnitPath";
+const SUSPENDED: &str = "suspended";
 
 /// A group's fields: its name, description and settings.
 const NAME: &str = "name";
 const DESCRIPTION: &str = "description";
 const GROUP_SETTINGS: &str = "settings";
+
+/// A member's field, its role in the group, and the roles the Directory API names.
+const ROLE: &str = "role";
+const OWNER: &str = "OWNER";
+const MANAGER: &str = "MANAGER";
+const MEMBER: &str = "MEMBER";
+
+/// The prefixes of the messages with which Google answers a write whose parent it has made and
+/// not yet shows: a 412, and a 400 of `Invalid Input: resource_id`. A 404 is [`Failure::Absent`].
+const UNSETTLED: [&str; 2] = ["412: ", "400: Invalid Input: resource_id"];
 
 /// A Google Workspace resource of the account's domain, by the local part of its address.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, strum::IntoStaticStr)]
@@ -148,15 +166,16 @@ pub enum Kind {
 }
 
 impl kind::Kind for Kind {
-    /// Returns what the plan and the pass know of the kind. A user's removal deletes its mailbox
-    /// and files; a group's settings say who may read and join it, so their change is asked.
+    /// Returns what the plan and the pass know of the kind. A user is suspended where it would be
+    /// removed, and a change of its suspension, which signs it in or out, is asked; a group's
+    /// settings say who may read and join it, so their change is asked.
     fn info(&self) -> &'static Info {
         const USER: Info = Info {
+            exists: Exists::OnRequest(Removal::Archive),
+            asked: &[SUSPENDED],
             effects: Effects {
-                update: None,
-                replace: "deletes the user with its mailbox and files, then creates it",
-                remove: "deletes the user with its mailbox and files; the admin console restores \
-                         it within 20 days",
+                remove: "suspends the user; its mailbox and files are kept",
+                ..Effects::PLAIN
             },
             ..Info::new(Step::User)
         };
@@ -189,6 +208,15 @@ impl kind::Kind for Kind {
             Kind::SendAs { .. } => &SEND_AS,
             Kind::Group { .. } => &GROUP,
             Kind::Member { .. } => &MEMBER,
+        }
+    }
+
+    /// Returns the fields the kind declares where the file leaves them out: a user is not
+    /// suspended.
+    fn defaults(&self) -> Fields<Json> {
+        match self {
+            Kind::User { .. } => Fields::from([(String::from(SUSPENDED), Json::Bool(false))]),
+            _ => Fields::new(),
         }
     }
 
@@ -287,6 +315,8 @@ pub(crate) struct User {
     family_name: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     org_unit_path: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    suspended: Option<bool>,
     /// The aliases, each a resource of its own.
     #[serde(default, skip_serializing)]
     aliases: BTreeSet<String>,
@@ -307,8 +337,8 @@ pub(crate) struct SendAs {
     treat_as_alias: Option<bool>,
 }
 
-/// The fields of a group belmont sets: Google's names, its members' addresses, and its settings
-/// as the Groups Settings API states them.
+/// The fields of a group belmont sets: Google's names, its members' addresses by role, and its
+/// settings as the Groups Settings API states them.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Group {
@@ -316,11 +346,46 @@ pub(crate) struct Group {
     name: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     description: Option<String>,
-    /// The members' addresses, each a resource of its own.
+    /// The addresses of the members whose role is `MEMBER`, each a resource of its own.
     #[serde(default, skip_serializing)]
     members: BTreeSet<String>,
+    /// The addresses of the members whose role is `MANAGER`.
+    #[serde(default, skip_serializing)]
+    managers: BTreeSet<String>,
+    /// The addresses of the members whose role is `OWNER`.
+    #[serde(default, skip_serializing)]
+    owners: BTreeSet<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    settings: Option<BTreeMap<String, String>>,
+    settings: Option<Settings>,
+}
+
+/// A group's settings by name, each a string as the Groups Settings API states it, of a
+/// combination Google accepts.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "BTreeMap<String, String>")]
+pub(crate) struct Settings(BTreeMap<String, String>);
+
+impl TryFrom<BTreeMap<String, String>> for Settings {
+    type Error = String;
+
+    /// Returns the settings `settings`, unless they state `archiveOnly` with a `whoCanPostMessage`
+    /// Google rewrites or refuses: `archiveOnly` true sets it to `NONE_CAN_POST`, and false
+    /// refuses it.
+    fn try_from(settings: BTreeMap<String, String>) -> Result<Settings, String> {
+        const NONE: &str = "NONE_CAN_POST";
+        let setting = |name: &str| settings.get(name).map(String::as_str);
+        match (setting("archiveOnly"), setting("whoCanPostMessage")) {
+            (Some("true"), Some(post)) if post != NONE => Err(format!(
+                "archiveOnly = \"true\" sets whoCanPostMessage to \"{NONE}\": expected that \
+                 value, found \"{post}\""
+            )),
+            (Some("false"), Some(NONE)) => Err(format!(
+                "whoCanPostMessage = \"{NONE}\" needs archiveOnly = \"true\": expected that \
+                 value, found \"false\""
+            )),
+            _ => Ok(Settings(settings)),
+        }
+    }
 }
 
 impl Domain {
@@ -357,13 +422,20 @@ impl Domain {
                 }
                 Resource::Group(group) => {
                     resources.push((Kind::Group { name: name.clone() }, fields(group)));
-                    resources.extend(group.members.iter().map(|address| {
-                        let kind = Kind::Member {
-                            group: name.clone(),
-                            address: address.to_lowercase(),
-                        };
-                        (kind, Fields::new())
-                    }));
+                    let roles = [
+                        (MEMBER, &group.members),
+                        (MANAGER, &group.managers),
+                        (OWNER, &group.owners),
+                    ];
+                    for (role, addresses) in roles {
+                        resources.extend(addresses.iter().map(|address| {
+                            let kind = Kind::Member {
+                                group: name.clone(),
+                                address: address.to_lowercase(),
+                            };
+                            (kind, Fields::from([(String::from(ROLE), Json::from(role))]))
+                        }));
+                    }
                 }
             }
         }
@@ -379,10 +451,13 @@ fn pick(fields: &Fields<Json>, names: &[&str]) -> Map<String, Json> {
         .collect()
 }
 
-/// Returns a user's body of `fields`: its `name` of the declared names, and its organisational
-/// unit.
+/// Returns a user's body of `fields`: its `name` of the declared names, its organisational unit,
+/// and its suspension, which a removal sets as `archived`.
 fn user_body(fields: &Fields<Json>) -> Map<String, Json> {
-    let mut body = pick(fields, &[ORG_UNIT]);
+    let mut body = pick(fields, &[ORG_UNIT, SUSPENDED]);
+    if let Some(archived) = fields.get(ARCHIVED) {
+        body.insert(String::from(SUSPENDED), archived.clone());
+    }
     let name = pick(fields, &[GIVEN_NAME, FAMILY_NAME]);
     if !name.is_empty() {
         body.insert(String::from("name"), Json::Object(name));
@@ -413,6 +488,8 @@ fn message(body: &[u8]) -> Option<String> {
 }
 
 /// A page of a list: its items, under the name the list gives them, and the next page's token.
+/// The members named with a leading underscore here and below are documented, and not read: they
+/// are read as JSON, which the note of unread members does not list.
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Page<T> {
@@ -426,6 +503,8 @@ struct Page<T> {
     items: Vec<T>,
     #[serde(default)]
     next_page_token: Option<String>,
+    _kind: Option<Json>,
+    _etag: Option<Json>,
 }
 
 /// A user, as the Directory API answers it.
@@ -440,6 +519,48 @@ struct GoogleUser {
     org_unit_path: String,
     #[serde(default)]
     aliases: Vec<String>,
+    #[serde(default)]
+    suspended: bool,
+    _kind: Option<Json>,
+    _etag: Option<Json>,
+    _is_admin: Option<Json>,
+    _is_delegated_admin: Option<Json>,
+    _last_login_time: Option<Json>,
+    _creation_time: Option<Json>,
+    _archival_time: Option<Json>,
+    _suspension_reason: Option<Json>,
+    _suspension_time: Option<Json>,
+    _agreed_to_terms: Option<Json>,
+    _archived: Option<Json>,
+    _change_password_at_next_login: Option<Json>,
+    _ip_whitelisted: Option<Json>,
+    _customer_id: Option<Json>,
+    _is_mailbox_setup: Option<Json>,
+    #[serde(rename = "isEnrolledIn2Sv")]
+    _is_enrolled_in_2sv: Option<Json>,
+    #[serde(rename = "isEnforcedIn2Sv")]
+    _is_enforced_in_2sv: Option<Json>,
+    _include_in_global_address_list: Option<Json>,
+    _non_editable_aliases: Option<Json>,
+    _recovery_email: Option<Json>,
+    _recovery_phone: Option<Json>,
+    _thumbnail_photo_url: Option<Json>,
+    _thumbnail_photo_etag: Option<Json>,
+    _emails: Option<Json>,
+    _languages: Option<Json>,
+    _addresses: Option<Json>,
+    _external_ids: Option<Json>,
+    _gender: Option<Json>,
+    _ims: Option<Json>,
+    _keywords: Option<Json>,
+    _locations: Option<Json>,
+    _notes: Option<Json>,
+    _organizations: Option<Json>,
+    _phones: Option<Json>,
+    _posix_accounts: Option<Json>,
+    _relations: Option<Json>,
+    _ssh_public_keys: Option<Json>,
+    _websites: Option<Json>,
 }
 
 /// A user's names.
@@ -450,10 +571,13 @@ struct GoogleName {
     given_name: String,
     #[serde(default)]
     family_name: String,
+    _full_name: Option<Json>,
+    _display_name: Option<Json>,
 }
 
 impl GoogleUser {
-    /// Returns the user's fields as the plan holds them.
+    /// Returns the user's fields as the plan holds them: a suspended user is also `archived`, the
+    /// field the pass sets where it removes a user.
     fn fields(&self) -> Fields<Json> {
         Fields::from([
             (
@@ -468,12 +592,15 @@ impl GoogleUser {
                 String::from(ORG_UNIT),
                 Json::from(self.org_unit_path.as_str()),
             ),
+            (String::from(SUSPENDED), Json::from(self.suspended)),
+            (String::from(ARCHIVED), Json::from(self.suspended)),
         ])
     }
 }
 
 /// A group, as the Directory API answers it.
 #[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct GoogleGroup {
     id: String,
     email: String,
@@ -481,6 +608,12 @@ struct GoogleGroup {
     name: String,
     #[serde(default)]
     description: String,
+    _kind: Option<Json>,
+    _etag: Option<Json>,
+    _direct_members_count: Option<Json>,
+    _admin_created: Option<Json>,
+    _aliases: Option<Json>,
+    _non_editable_aliases: Option<Json>,
 }
 
 impl GoogleGroup {
@@ -501,10 +634,26 @@ impl GoogleGroup {
     }
 }
 
-/// A member of a group: a customer member has no address.
+/// A member of a group: a customer member has no address, and a member without a role is a
+/// `MEMBER`.
 #[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct GoogleMember {
     email: Option<String>,
+    role: Option<String>,
+    _kind: Option<Json>,
+    _etag: Option<Json>,
+    _id: Option<Json>,
+    _type: Option<Json>,
+    _status: Option<Json>,
+}
+
+impl GoogleMember {
+    /// Returns the member's fields as the plan holds them.
+    fn fields(&self) -> Fields<Json> {
+        let role = self.role.as_deref().unwrap_or(MEMBER);
+        Fields::from([(String::from(ROLE), Json::from(role))])
+    }
 }
 
 /// A send-as address, as Gmail answers it.
@@ -520,6 +669,10 @@ struct GoogleSendAs {
     treat_as_alias: bool,
     #[serde(default)]
     is_primary: bool,
+    _signature: Option<Json>,
+    _is_default: Option<Json>,
+    _smtp_msa: Option<Json>,
+    _verification_status: Option<Json>,
 }
 
 impl GoogleSendAs {
@@ -557,6 +710,17 @@ fn delegated() -> String {
 struct Granted {
     access_token: String,
     expires_in: u64,
+}
+
+/// Returns `failure` as [`Failure::Absent`] when it is an answer of [`UNSETTLED`], which Google
+/// gives a write whose parent it has made and not yet shows, as it gives a 404.
+fn unsettled(failure: Failure) -> Failure {
+    match failure {
+        Failure::Refused(message) if UNSETTLED.iter().any(|prefix| message.starts_with(prefix)) => {
+            Failure::Absent(message)
+        }
+        failure => failure,
+    }
 }
 
 /// Returns a listed resource of `kind`, held as `id` with `fields`.
@@ -812,6 +976,25 @@ impl Client {
         Ok(answer)
     }
 
+    /// [`Client::call`] of a write to a child of an object this pass may have just made: the
+    /// write is sent again, as [`http::found`] reads again, while Google answers its parent
+    /// absent.
+    async fn child<T: DeserializeOwned>(
+        &self,
+        method: &Method,
+        url: &str,
+        query: &[(&str, &str)],
+        body: Option<&Json>,
+        authorization: &HeaderValue,
+    ) -> Call<T> {
+        http::found(|| async move {
+            self.call(method, url, query, body, authorization)
+                .await
+                .map_err(unsettled)
+        })
+        .await
+    }
+
     /// Returns every item of the list at `url` with `query`, page by page, with the paths of the
     /// pages' members belmont does not read.
     async fn list<T: DeserializeOwned>(
@@ -842,7 +1025,7 @@ impl Client {
     }
 
     /// Sets the settings of the group `name` where `fields` declares them, and returns the
-    /// settings Google answers.
+    /// settings Google answers, once Google shows the group.
     async fn settings(
         &self,
         admin: &HeaderValue,
@@ -853,7 +1036,7 @@ impl Client {
             return Ok(None);
         };
         let url = format!("{}{}", self.route.settings, self.address(name));
-        self.call(
+        self.child(
             &Method::PATCH,
             &url,
             &[("alt", "json")],
@@ -898,12 +1081,12 @@ impl Client {
                 .await?;
             unseen.extend(unread);
             held.extend(members.into_iter().filter_map(|member| {
-                let address = member.email?.to_lowercase();
+                let address = member.email.as_deref()?.to_lowercase();
                 let kind = Kind::Member {
                     group: name.clone(),
                     address: address.clone(),
                 };
-                Some(listed(kind, address, Fields::new()))
+                Some(listed(kind, address, member.fields()))
             }));
             let url = format!("{}{}", self.route.settings, group.email);
             settings = Some(
@@ -925,7 +1108,8 @@ impl http::Api for Client {
     }
 
     /// Returns whether Google answered a rate limit: a 429, or a 403 whose reason is
-    /// `rateLimitExceeded`, `userRateLimitExceeded` or `quotaExceeded`.
+    /// `rateLimitExceeded`, `userRateLimitExceeded` or `quotaExceeded`, as the Directory and
+    /// Gmail APIs document. Any other 403 is a refusal.
     fn limited(status: StatusCode, body: &[u8]) -> bool {
         status == StatusCode::TOO_MANY_REQUESTS
             || status == StatusCode::FORBIDDEN
@@ -955,7 +1139,9 @@ impl Provider for Client {
     }
 
     /// Lists the domain's users and groups; the aliases and the send-as addresses of each user
-    /// `scope` names, and the settings and members of each group `scope` names.
+    /// `scope` names, and the settings and members of each group `scope` names. A user whose
+    /// send-as addresses Google refuses to list, as it has no usable mailbox, lists none: the
+    /// create of each it declares fails with Google's answer for that user.
     async fn read(&self, scope: &[&Kind]) -> Call<Listing> {
         let admin = self.admin().await?;
         let domain = self.domain.as_str();
@@ -988,7 +1174,11 @@ impl Provider for Client {
                 |kind| matches!(kind, Kind::SendAs { user: owner, .. } if owner.eq_ignore_ascii_case(&name)),
             );
             if sends {
-                held.extend([self.send_as(&name).await?]);
+                match self.send_as(&name).await {
+                    Ok(listing) => held.extend([listing]),
+                    Err(Failure::Refused(_) | Failure::Absent(_)) => {}
+                    Err(failure) => return Err(failure),
+                }
             }
             held.listed
                 .push(listed(kind, user.id.clone(), user.fields()));
@@ -1008,9 +1198,10 @@ impl Provider for Client {
     }
 
     /// Creates `kind` with `fields`, and returns it as Google answers the create. A user takes
-    /// a random password it must change at its first sign-in; a group's settings follow its
-    /// create, and settings Google refuses fail the create, which the next plan holds as an
-    /// update.
+    /// a random password it must change at its first sign-in; an alias, a send-as address, a
+    /// member and a group's settings, which follow the create of their parent, are sent again
+    /// while Google does not yet show it. Settings Google refuses fail the group's create, which
+    /// the next plan holds as an update.
     async fn create(&self, kind: &Kind, fields: &Fields<Json>) -> Call<Listed> {
         match kind {
             Kind::User { name } => {
@@ -1033,7 +1224,7 @@ impl Provider for Client {
                 );
                 let body = json!({ "alias": address });
                 let _: Json = self
-                    .call(&Method::POST, &url, &[], Some(&body), &self.admin().await?)
+                    .child(&Method::POST, &url, &[], Some(&body), &self.admin().await?)
                     .await?;
                 Ok(listed(kind.clone(), address.clone(), Fields::new()))
             }
@@ -1042,7 +1233,7 @@ impl Provider for Client {
                 let mut body: Map<String, Json> = fields.clone().into_iter().collect();
                 body.insert(String::from("sendAsEmail"), Json::from(address.as_str()));
                 let send_as: GoogleSendAs = self
-                    .call(
+                    .child(
                         &Method::POST,
                         &self.route.send_as,
                         &[],
@@ -1075,18 +1266,26 @@ impl Provider for Client {
                     self.route.directory,
                     self.address(group)
                 );
-                let body = json!({ "email": address });
-                let _: Json = self
-                    .call(&Method::POST, &url, &[], Some(&body), &self.admin().await?)
+                let mut body = pick(fields, &[ROLE]);
+                body.insert(String::from("email"), Json::from(address.as_str()));
+                let member: GoogleMember = self
+                    .child(
+                        &Method::POST,
+                        &url,
+                        &[],
+                        Some(&Json::Object(body)),
+                        &self.admin().await?,
+                    )
                     .await?;
-                Ok(listed(kind.clone(), address.clone(), Fields::new()))
+                Ok(listed(kind.clone(), address.clone(), member.fields()))
             }
         }
     }
 
     /// Sets `fields` of `kind`, held as `held`, and returns it as Google answers the change, a
-    /// field no call sets as held: a user's names and unit; a send-as address's fields; a group's
-    /// name and description, and its declared settings. An alias and a member hold no field.
+    /// field no call sets as held: a user's names, unit and suspension; a send-as address's
+    /// fields; a group's name and description, and its declared settings; a member's role. An
+    /// alias holds no field.
     async fn update(&self, kind: &Kind, held: &Listed, fields: &Fields<Json>) -> Call<Listed> {
         let id = &held.id;
         let mut updated = held.clone();
@@ -1128,17 +1327,33 @@ impl Provider for Client {
                         .insert(String::from(GROUP_SETTINGS), settings);
                 }
             }
-            Kind::Alias { .. } | Kind::Member { .. } => {}
+            Kind::Member { group, .. } => {
+                let url = format!(
+                    "{}groups/{}/members/{id}",
+                    self.route.directory,
+                    self.address(group)
+                );
+                let body = Json::Object(pick(fields, &[ROLE]));
+                let member: GoogleMember = self
+                    .call(&Method::PATCH, &url, &[], Some(&body), &self.admin().await?)
+                    .await?;
+                updated.fields.extend(member.fields());
+            }
+            Kind::Alias { .. } => {}
         }
         Ok(updated)
     }
 
-    /// Deletes `kind`, held as `id`: a user with its mailbox, an alias, a send-as address, a
-    /// group, or a member of a group.
+    /// Deletes `kind`, held as `id`: an alias, a send-as address, a group, or a member of a group.
+    /// belmont deletes no user, and suspends one where it would delete one.
     async fn delete(&self, kind: &Kind, id: &str) -> Call<()> {
         let directory = &self.route.directory;
         let (authorization, url) = match kind {
-            Kind::User { .. } => (self.admin().await?, format!("{directory}users/{id}")),
+            Kind::User { .. } => {
+                return Err(Failure::Refused(String::from(
+                    "belmont deletes no user, and suspends one",
+                )));
+            }
             Kind::Alias { user, .. } => (
                 self.admin().await?,
                 format!("{directory}users/{}/aliases/{id}", self.address(user)),
@@ -1163,14 +1378,19 @@ impl Provider for Client {
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
+    use std::time::Duration;
 
     use google_cloud_auth::signer::{self, Signer, SigningProvider};
+    use reqwest::StatusCode;
     use serde_json::{Value as Json, json};
-    use wiremock::matchers::{body_partial_json, body_string_contains, method, path, query_param};
+    use wiremock::matchers::{
+        body_json, body_partial_json, body_string_contains, method, path, query_param,
+    };
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
-    use super::{Client, Domain, Kind, Resource, Route};
-    use crate::kind::Kind as _;
+    use super::{Client, Domain, Kind, Resource, Route, unsettled};
+    use crate::http::{Api as _, Failure};
+    use crate::kind::{Exists, Kind as _, Removal};
     use crate::plan::{Fields, Listed};
     use crate::provider::Provider as _;
 
@@ -1236,12 +1456,13 @@ mod tests {
     fn a_domain_declares_its_users_send_as_addresses_and_groups() {
         let domain: Domain = toml::from_str("admin = \"admin@012.dev\"").expect("a domain");
         let user: Resource = toml::from_str(
-            "[user]\ngivenName = \"Some\"\naliases = [\"Hello@012.dev\"]\n\
+            "[user]\ngivenName = \"Some\"\nsuspended = true\naliases = [\"Hello@012.dev\"]\n\
              [user.send-as.\"Hello@012.dev\"]\ntreatAsAlias = true\n",
         )
         .expect("a user");
         let group: Resource = toml::from_str(
             "[group]\nname = \"Team\"\nmembers = [\"someone@012.dev\"]\n\
+             owners = [\"Boss@012.dev\"]\n\
              [group.settings]\nwhoCanJoin = \"INVITED_CAN_JOIN\"\n",
         )
         .expect("a group");
@@ -1259,11 +1480,12 @@ mod tests {
         assert_eq!(
             lines,
             [
-                r#"user/someone {"givenName":"Some"}"#,
+                r#"user/someone {"givenName":"Some","suspended":true}"#,
                 r#"alias/someone/hello@012.dev {}"#,
                 r#"send_as/someone/hello@012.dev {"treatAsAlias":true}"#,
                 r#"group/team {"name":"Team","settings":{"whoCanJoin":"INVITED_CAN_JOIN"}}"#,
-                r#"member/team/someone@012.dev {}"#,
+                r#"member/team/someone@012.dev {"role":"MEMBER"}"#,
+                r#"member/team/boss@012.dev {"role":"OWNER"}"#,
             ]
         );
         assert!(toml::from_str::<Resource>("[user]\npassword = \"x\"").is_err());
@@ -1302,13 +1524,107 @@ mod tests {
         assert!(user("someone").agrees("givenName", Some(&json!("Some")), &json!("Some")));
     }
 
+    // A user is suspended where it would be removed, keeps its mailbox, is not suspended unless
+    // declared, and its suspension is asked.
     #[test]
-    fn a_users_removal_says_it_deletes_the_mailbox() {
+    fn a_user_is_suspended_not_deleted_and_not_suspended_unless_declared() {
         let user = Kind::User {
             name: String::from("someone"),
         };
-        assert!(user.info().effects.remove.contains("mailbox"));
-        assert!(user.info().replaced_by.is_empty());
+        let info = user.info();
+        assert_eq!(info.exists, Exists::OnRequest(Removal::Archive));
+        assert!(info.effects.remove.contains("mailbox"));
+        assert!(info.asks("suspended"));
+        assert!(info.replaced_by.is_empty());
+        assert_eq!(user.defaults()["suspended"], json!(false));
+    }
+
+    // Group settings Google rewrites or refuses together are refused as declared; every other
+    // pair, and each alone, is declared.
+    #[test]
+    fn settings_google_never_accepts_together_are_refused_at_declaration() {
+        let declare = |settings: &str| {
+            toml::from_str::<Resource>(&format!("[group.settings]\n{settings}"))
+                .map_err(|error| error.to_string())
+        };
+        for settings in [
+            "archiveOnly = \"true\"\nwhoCanPostMessage = \"NONE_CAN_POST\"",
+            "archiveOnly = \"false\"\nwhoCanPostMessage = \"ALL_MEMBERS_CAN_POST\"",
+            "archiveOnly = \"true\"",
+            "whoCanPostMessage = \"NONE_CAN_POST\"",
+        ] {
+            assert!(declare(settings).is_ok(), "{settings}");
+        }
+        let rewritten =
+            declare("archiveOnly = \"true\"\nwhoCanPostMessage = \"ALL_MEMBERS_CAN_POST\"");
+        assert!(rewritten.is_err_and(|error| error.contains(
+            "archiveOnly = \"true\" sets whoCanPostMessage to \"NONE_CAN_POST\": expected \
+                 that value, found \"ALL_MEMBERS_CAN_POST\""
+        )));
+        let refused = declare("archiveOnly = \"false\"\nwhoCanPostMessage = \"NONE_CAN_POST\"");
+        assert!(refused.is_err_and(|error| error.contains("needs archiveOnly = \"true\"")));
+    }
+
+    // A 403 is a rate limit by its reason, and a 429 whatever its body says.
+    #[test]
+    fn a_403_is_a_rate_limit_by_its_reason() {
+        let body = |reason: &str| {
+            json!({ "error": {
+                "code": 403, "message": "m",
+                "errors": [{ "domain": "usageLimits", "reason": reason, "message": "m" }],
+            } })
+            .to_string()
+        };
+        for reason in [
+            "rateLimitExceeded",
+            "userRateLimitExceeded",
+            "quotaExceeded",
+        ] {
+            assert!(
+                Client::limited(StatusCode::FORBIDDEN, body(reason).as_bytes()),
+                "{reason}"
+            );
+        }
+        for reason in [
+            "forbidden",
+            "insufficientPermissions",
+            "domainPolicy",
+            "dailyLimitExceeded",
+        ] {
+            assert!(
+                !Client::limited(StatusCode::FORBIDDEN, body(reason).as_bytes()),
+                "{reason}"
+            );
+        }
+        assert!(Client::limited(StatusCode::TOO_MANY_REQUESTS, b"{}"));
+        assert!(!Client::limited(
+            StatusCode::BAD_REQUEST,
+            body("rateLimitExceeded").as_bytes()
+        ));
+    }
+
+    // A 412 and a 400 of `Invalid Input: resource_id` stand for an absent parent; any other
+    // refusal stays one.
+    #[test]
+    fn an_answer_of_a_parent_not_yet_shown_is_absent() {
+        for message in [
+            "412: Precondition Failed",
+            "400: Invalid Input: resource_id",
+        ] {
+            assert!(matches!(
+                unsettled(Failure::Refused(String::from(message))),
+                Failure::Absent(_)
+            ));
+        }
+        for message in [
+            "400: Invalid Input: primaryEmail",
+            "403: Not Authorized to access this resource/api",
+        ] {
+            assert!(matches!(
+                unsettled(Failure::Refused(String::from(message))),
+                Failure::Refused(_)
+            ));
+        }
     }
 
     // The read lists the domain's users and groups as the administrator, a scoped user's aliases,
@@ -1323,11 +1639,15 @@ mod tests {
             .and(query_param("domain", "012.dev"))
             .and(query_param("projection", "basic"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "kind": "admin#directory#users", "etag": "e",
                 "users": [
-                    { "id": "1", "primaryEmail": "someone@012.dev",
-                      "name": { "givenName": "Some", "familyName": "One" },
-                      "orgUnitPath": "/", "aliases": ["Hello@012.dev"] },
-                    { "id": "2", "primaryEmail": "other@012.dev", "orgUnitPath": "/" },
+                    { "kind": "admin#directory#user", "etag": "e1", "id": "1",
+                      "primaryEmail": "someone@012.dev", "isAdmin": false,
+                      "name": { "givenName": "Some", "familyName": "One",
+                                "fullName": "Some One" },
+                      "orgUnitPath": "/", "aliases": ["Hello@012.dev"], "phones": [] },
+                    { "id": "2", "primaryEmail": "other@012.dev", "orgUnitPath": "/",
+                      "suspended": true, "somethingNew": true },
                 ],
             })))
             .expect(1)
@@ -1348,8 +1668,10 @@ mod tests {
         Mock::given(method("GET"))
             .and(path("/admin/directory/v1/groups"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "kind": "admin#directory#groups", "etag": "e",
                 "groups": [
-                    { "id": "g1", "email": "team@012.dev", "name": "Team" },
+                    { "kind": "admin#directory#group", "id": "g1", "email": "team@012.dev",
+                      "name": "Team", "directMembersCount": "2" },
                     { "id": "g2", "email": "else@012.dev", "name": "Else" },
                 ],
             })))
@@ -1359,7 +1681,12 @@ mod tests {
         Mock::given(method("GET"))
             .and(path("/admin/directory/v1/groups/g1/members"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "members": [{ "email": "Someone@012.dev", "role": "OWNER" }, { "id": "C01" }],
+                "members": [
+                    { "kind": "admin#directory#member", "id": "m1", "type": "USER",
+                      "email": "Someone@012.dev", "role": "OWNER", "status": "ACTIVE" },
+                    { "email": "third@012.dev" },
+                    { "id": "C01", "type": "CUSTOMER" },
+                ],
             })))
             .expect(1)
             .mount(&server)
@@ -1384,11 +1711,15 @@ mod tests {
         let someone = Kind::User {
             name: String::from("Someone"),
         };
-        let listed = client(&server)
+        let listing = client(&server)
             .read(&[&someone, &send_as, &team])
             .await
-            .expect("a read")
-            .listed;
+            .expect("a read");
+        assert_eq!(
+            listing.unseen.iter().collect::<Vec<_>>(),
+            ["users[].somethingNew"]
+        );
+        let listed = listing.listed;
         let held: BTreeMap<String, Json> = listed
             .iter()
             .map(
@@ -1403,7 +1734,7 @@ mod tests {
             )
             .collect();
         let line = |kind: Kind, id: &str| format!("{:?} {id}", crate::Kind::GoogleWorkspace(kind));
-        assert_eq!(held.len(), 7);
+        assert_eq!(held.len(), 8);
         assert_eq!(
             held[&line(send_as.clone(), "hello@012.dev")],
             json!({ "displayName": "012", "replyToAddress": "", "treatAsAlias": true })
@@ -1415,7 +1746,22 @@ mod tests {
                 },
                 "1"
             )],
-            json!({ "givenName": "Some", "familyName": "One", "orgUnitPath": "/" })
+            json!({
+                "givenName": "Some", "familyName": "One", "orgUnitPath": "/",
+                "suspended": false, "archived": false,
+            })
+        );
+        assert_eq!(
+            held[&line(
+                Kind::User {
+                    name: String::from("other")
+                },
+                "2"
+            )],
+            json!({
+                "givenName": "", "familyName": "", "orgUnitPath": "/",
+                "suspended": true, "archived": true,
+            })
         );
         let alias = Kind::Alias {
             user: String::from("someone"),
@@ -1426,7 +1772,18 @@ mod tests {
             group: String::from("team"),
             address: String::from("someone@012.dev"),
         };
-        assert_eq!(held[&line(member, "someone@012.dev")], json!({}));
+        assert_eq!(
+            held[&line(member, "someone@012.dev")],
+            json!({ "role": "OWNER" })
+        );
+        let member = Kind::Member {
+            group: String::from("team"),
+            address: String::from("third@012.dev"),
+        };
+        assert_eq!(
+            held[&line(member, "third@012.dev")],
+            json!({ "role": "MEMBER" })
+        );
         assert_eq!(
             held[&line(team, "g1")]["settings"]["whoCanJoin"],
             json!("INVITED_CAN_JOIN")
@@ -1463,6 +1820,7 @@ mod tests {
                 "primaryEmail": "someone@012.dev",
                 "name": { "givenName": "Some", "familyName": "One" },
                 "changePasswordAtNextLogin": true,
+                "suspended": false,
             })))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
                 "id": "1", "primaryEmail": "someone@012.dev",
@@ -1490,7 +1848,9 @@ mod tests {
         let kind = Kind::User {
             name: String::from("someone"),
         };
-        let fields = given(json!({ "givenName": "Some", "familyName": "One" }));
+        let fields = given(json!({
+            "givenName": "Some", "familyName": "One", "suspended": false,
+        }));
         for _ in 0..2 {
             let created = client.create(&kind, &fields).await.expect("created");
             assert_eq!(created.id, "1");
@@ -1584,5 +1944,315 @@ mod tests {
              https://www.googleapis.com/auth/gmail.settings.basic,\
              https://www.googleapis.com/auth/gmail.settings.sharing"
         );
+    }
+
+    /// A Google error answer of `code`, `reason` and `message`.
+    fn error(code: u16, reason: &str, message: &str) -> ResponseTemplate {
+        ResponseTemplate::new(code).set_body_json(json!({ "error": {
+            "code": code, "message": message,
+            "errors": [{ "domain": "global", "reason": reason, "message": message }],
+        } }))
+    }
+
+    fn member(group: &str, address: &str) -> Kind {
+        Kind::Member {
+            group: String::from(group),
+            address: String::from(address),
+        }
+    }
+
+    // A 403 that names each rate limit is waited out, as the answer asks, and a delete then
+    // succeeds.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn each_403_rate_limit_is_waited_out() {
+        let server = MockServer::start().await;
+        tokens(&server).await;
+        let delete = || {
+            Mock::given(method("DELETE")).and(path(
+                "/admin/directory/v1/groups/team@012.dev/members/a@012.dev",
+            ))
+        };
+        for reason in [
+            "rateLimitExceeded",
+            "userRateLimitExceeded",
+            "quotaExceeded",
+        ] {
+            delete()
+                .respond_with(
+                    error(403, reason, "Rate Limit Exceeded").insert_header("Retry-After", "0"),
+                )
+                .up_to_n_times(1)
+                .expect(1)
+                .mount(&server)
+                .await;
+        }
+        delete()
+            .respond_with(ResponseTemplate::new(204))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let deleted = client(&server)
+            .delete(&member("team", "a@012.dev"), "a@012.dev")
+            .await;
+        assert_eq!(deleted, Ok(()));
+        assert_eq!(requests(&server).await.len(), 4);
+    }
+
+    // A rate limit that outlasts the budget is `Limited`, in a 403 as in a 429; a 403 of an
+    // authorisation or delegation error is refused with Google's message, once.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_rate_limit_is_limited_and_an_authorisation_error_is_refused() {
+        let server = MockServer::start().await;
+        tokens(&server).await;
+        for (address, answer) in [
+            ("a", error(403, "quotaExceeded", "Quota exceeded")),
+            ("b", error(429, "rateLimitExceeded", "Too many requests")),
+        ] {
+            Mock::given(method("DELETE"))
+                .and(path(format!(
+                    "/admin/directory/v1/groups/team@012.dev/members/{address}@012.dev"
+                )))
+                .respond_with(answer.insert_header("Retry-After", "3600"))
+                .expect(1)
+                .mount(&server)
+                .await;
+        }
+        Mock::given(method("DELETE"))
+            .and(path(
+                "/admin/directory/v1/groups/team@012.dev/members/c@012.dev",
+            ))
+            .respond_with(error(
+                403,
+                "forbidden",
+                "Not Authorized to access this resource/api",
+            ))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let client = client(&server);
+        for address in ["a", "b"] {
+            let deleted = client
+                .delete(
+                    &member("team", &format!("{address}@012.dev")),
+                    &format!("{address}@012.dev"),
+                )
+                .await;
+            assert!(
+                matches!(deleted, Err(Failure::Limited { after: Some(after), .. }) if after == Duration::from_secs(3600)),
+                "{deleted:?}"
+            );
+        }
+        let refused = client
+            .delete(&member("team", "c@012.dev"), "c@012.dev")
+            .await;
+        assert_eq!(
+            refused,
+            Err(Failure::Refused(String::from(
+                "403: Not Authorized to access this resource/api"
+            )))
+        );
+    }
+
+    // A write to a child of an object just made is sent again while Google answers its parent
+    // absent: a group's settings after the group (404), an alias after its user (400
+    // `Invalid Input: resource_id`), and a member after its group (412), which then holds its role.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_write_to_a_child_is_sent_again_until_google_shows_its_parent() {
+        let server = MockServer::start().await;
+        tokens(&server).await;
+        Mock::given(method("POST"))
+            .and(path("/admin/directory/v1/groups"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "id": "g1", "email": "team@012.dev", "name": "Team",
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("PATCH"))
+            .and(path("/groups/v1/groups/team@012.dev"))
+            .respond_with(error(404, "notFound", "Resource Not Found: groupKey"))
+            .up_to_n_times(1)
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("PATCH"))
+            .and(path("/groups/v1/groups/team@012.dev"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(json!({ "whoCanJoin": "INVITED_CAN_JOIN" })),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/admin/directory/v1/users/someone@012.dev/aliases"))
+            .respond_with(error(400, "invalid", "Invalid Input: resource_id"))
+            .up_to_n_times(1)
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/admin/directory/v1/users/someone@012.dev/aliases"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "alias": "x" })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/admin/directory/v1/groups/team@012.dev/members"))
+            .respond_with(error(412, "conditionNotMet", "Precondition Failed"))
+            .up_to_n_times(1)
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/admin/directory/v1/groups/team@012.dev/members"))
+            .and(body_partial_json(
+                json!({ "email": "a@012.dev", "role": "MANAGER" }),
+            ))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "id": "m1", "email": "a@012.dev", "role": "MANAGER", "type": "USER",
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let client = client(&server);
+        let group = Kind::Group {
+            name: String::from("team"),
+        };
+        let fields = given(json!({
+            "name": "Team", "settings": { "whoCanJoin": "INVITED_CAN_JOIN" },
+        }));
+        let created = client.create(&group, &fields).await.expect("a group");
+        assert_eq!(
+            created.fields["settings"],
+            json!({ "whoCanJoin": "INVITED_CAN_JOIN" })
+        );
+        let alias = Kind::Alias {
+            user: String::from("someone"),
+            address: String::from("hello@012.dev"),
+        };
+        client
+            .create(&alias, &Fields::new())
+            .await
+            .expect("an alias");
+        let created = client
+            .create(
+                &member("team", "a@012.dev"),
+                &given(json!({ "role": "MANAGER" })),
+            )
+            .await
+            .expect("a member");
+        assert_eq!(created.fields["role"], json!("MANAGER"));
+    }
+
+    // A member's role is changed in place, by the member's address.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_members_role_is_patched() {
+        let server = MockServer::start().await;
+        tokens(&server).await;
+        Mock::given(method("PATCH"))
+            .and(path(
+                "/admin/directory/v1/groups/team@012.dev/members/a@012.dev",
+            ))
+            .and(body_json(json!({ "role": "OWNER" })))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "id": "m1", "email": "a@012.dev", "role": "OWNER", "type": "USER",
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let kind = member("team", "a@012.dev");
+        let held = Listed {
+            kind: crate::Kind::GoogleWorkspace(kind.clone()),
+            id: String::from("a@012.dev"),
+            fields: given(json!({ "role": "MEMBER" })),
+        };
+        let updated = client(&server)
+            .update(&kind, &held, &given(json!({ "role": "OWNER" })))
+            .await
+            .expect("updated");
+        assert_eq!(updated.fields["role"], json!("OWNER"));
+    }
+
+    // Where the pass removes a user it sets `archived`, which suspends the user; no call deletes
+    // one.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_user_is_suspended_by_the_field_the_pass_archives_with() {
+        let server = MockServer::start().await;
+        tokens(&server).await;
+        Mock::given(method("PATCH"))
+            .and(path("/admin/directory/v1/users/1"))
+            .and(body_json(json!({ "suspended": true })))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "id": "1", "primaryEmail": "someone@012.dev", "orgUnitPath": "/",
+                "suspended": true,
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let kind = Kind::User {
+            name: String::from("someone"),
+        };
+        let held = Listed {
+            kind: crate::Kind::GoogleWorkspace(kind.clone()),
+            id: String::from("1"),
+            fields: given(json!({ "suspended": false, "archived": false })),
+        };
+        let client = client(&server);
+        let updated = client
+            .update(&kind, &held, &given(json!({ "archived": true })))
+            .await
+            .expect("suspended");
+        assert_eq!(updated.fields["archived"], json!(true));
+        assert_eq!(updated.fields["suspended"], json!(true));
+        assert!(matches!(
+            client.delete(&kind, "1").await,
+            Err(Failure::Refused(_))
+        ));
+        assert_eq!(requests(&server).await.len(), 1);
+    }
+
+    // A user whose send-as addresses Google refuses to list, as it has no mailbox, lists none,
+    // and the rest of the domain is still read.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_user_without_a_mailbox_does_not_stop_the_read() {
+        let server = MockServer::start().await;
+        tokens(&server).await;
+        Mock::given(method("GET"))
+            .and(path("/admin/directory/v1/users"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "users": [{ "id": "1", "primaryEmail": "someone@012.dev", "orgUnitPath": "/" }],
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/gmail/v1/users/me/settings/sendAs"))
+            .respond_with(error(400, "failedPrecondition", "Mail service not enabled"))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/admin/directory/v1/groups"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "groups": [{ "id": "g1", "email": "team@012.dev", "name": "Team" }],
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let send_as = Kind::SendAs {
+            user: String::from("someone"),
+            address: String::from("hello@012.dev"),
+        };
+        let listing = client(&server)
+            .read(&[&send_as])
+            .await
+            .expect("a read of the rest");
+        let kinds: Vec<String> = listing
+            .listed
+            .iter()
+            .map(|listed| listed.kind.name().to_owned())
+            .collect();
+        assert_eq!(kinds, ["user", "group"]);
     }
 }
