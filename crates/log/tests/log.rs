@@ -244,9 +244,7 @@ async fn a_stale_conditional_append_is_refused() {
         .expect_err("a stale append");
     assert_eq!(
         refused.to_string(),
-        format!(
-            "expected the topic's newest record at offset {first}, found one at offset {second}"
-        )
+        format!("mismatched newest record: expected offset {first}, found offset {second}")
     );
     let third = planned
         .append(&Note("third".into()))

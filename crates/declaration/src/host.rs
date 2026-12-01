@@ -103,8 +103,7 @@ impl TryFrom<Fields> for Declared {
             }),
             (None, None, None) if fields.shares.is_some() => {
                 return Err(Error::declared(
-                    "expected `shares` on a guest alone, beside its `hypervisor`, found it on a \
-                     host of its own machine",
+                    "`shares` not permitted without `hypervisor`",
                 ));
             }
             (None, None, None) => None,
@@ -120,7 +119,7 @@ impl TryFrom<Fields> for Declared {
                     .map(|(key, _)| format!("`{key}`"))
                     .collect();
                 return Err(Error::declared(format!(
-                    "expected `hypervisor`, `memory` and `disk` together, found {} alone",
+                    "incomplete guest: only {} stated",
                     stated.join(" and ")
                 )));
             }
@@ -128,17 +127,13 @@ impl TryFrom<Fields> for Declared {
         let machine = match (guest, fields.system) {
             (Some(_), Some(system)) => {
                 return Err(Error::declared(format!(
-                    "expected no `system` on a guest, which runs its hypervisor's architecture \
-                     on Linux, found `{system}`"
+                    "`system` not permitted on a guest: `{system}`"
                 )));
             }
             (Some(guest), None) => Machine::Guest(guest),
             (None, Some(system)) => Machine::Own { system },
             (None, None) => {
-                return Err(Error::declared(
-                    "expected `system`, the host's platform, on a host of its own machine, found \
-                     none",
-                ));
+                return Err(Error::declared("missing `system`"));
             }
         };
         Ok(Declared {

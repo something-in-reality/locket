@@ -175,7 +175,7 @@ mod tests {
         );
         assert_eq!(
             refusal.to_string(),
-            "expected a pair of version 1, found version 2"
+            "unsupported version 2 of a pair: expected 1"
         );
         let refusal = Triple::decode(b"\x00\x03dev\x01").expect_err("version 1");
         assert!(

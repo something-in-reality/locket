@@ -392,7 +392,7 @@ mod tests {
             Topology::new(hosts, object, BTreeMap::new()).expect_err("an unknown object host");
         assert_eq!(
             refusal.to_string(),
-            "expected role `object` to name a host of the topology, found `dev`"
+            "unknown host `dev` in role `object`"
         );
 
         let text = format!(
@@ -424,7 +424,7 @@ mod tests {
         }
         let stated = "hosts = {}\nroles = { log = \"a\" }\ntopics = { deploy = [] }\n";
         let refusal = toml::from_str::<Topology>(stated).expect_err("writers of `deploy`");
-        assert!(refusal.to_string().contains("found `deploy`"), "{refusal}");
+        assert!(refusal.to_string().contains("invalid topic `deploy`"), "{refusal}");
     }
 
     // A topic whose writers name a host outside the topology's hosts is refused, as built and as
@@ -438,7 +438,7 @@ mod tests {
         let refusal = Topology::new(hosts, roles, BTreeMap::from([(topic, writers)]));
         assert_eq!(
             refusal.expect_err("an unknown writer").to_string(),
-            "expected a writer of `notes` to be a host of the topology, found `dev`"
+            "unknown host `dev` as writer of `notes`"
         );
         let text = format!(
             "hosts = {{ server = \"{SERVER}\" }}\n\
@@ -494,11 +494,11 @@ mod tests {
             ("object = [\"a\"]", "missing field `log`"),
             (
                 "log = \"a\"\nbuilder = [\"b\", \"b\"]",
-                "expected role `builder` to name each host once, found `b` twice",
+                "duplicate host `b` in role `builder`",
             ),
             (
                 "log = \"a\"\nobject = [\"b\", \"b\"]",
-                "expected role `object` to name each host once, found `b` twice",
+                "duplicate host `b` in role `object`",
             ),
             ("log = \"a\"\nstore = [\"a\"]", "unknown field `store`"),
         ] {

@@ -14,8 +14,8 @@ pub type Result<T, E = Error> = std::result::Result<T, E>;
 pub enum Error {
     /// The text breaks the DNS label grammar.
     #[error(
-        "expected a DNS label of lowercase letters, digits and dashes, beginning and ending on a \
-         letter or a digit, at most {MAX_LEN} characters, found `{found}`"
+        "invalid name `{found}`: must be a DNS label of lowercase letters, digits and `-`, \
+         beginning and ending with a letter or digit, at most {MAX_LEN} characters"
     )]
     Name {
         /// The text offered as a name.
@@ -23,17 +23,15 @@ pub enum Error {
     },
     /// The text breaks the user name grammar or names the superuser.
     #[error(
-        "expected a user name of a lowercase letter or `_`, then lowercase letters, digits, `_` \
-         and `-`, at most {USER_NAME_MAX} characters, other than `root`, found `{found}`"
+        "invalid user name `{found}`: must be a lowercase letter or `_`, then lowercase letters, \
+         digits, `_` and `-`, at most {USER_NAME_MAX} characters, and not `root`"
     )]
     UserName {
         /// The text offered as a user name.
         found: String,
     },
     /// The text fails to parse as an endpoint id.
-    #[error(
-        "expected an endpoint id as 64 hex characters or 52 base32 characters, found `{found}`"
-    )]
+    #[error("invalid endpoint id `{found}`: must be 64 hex or 52 base32 characters")]
     Id {
         /// The text offered as an id.
         found: String,
@@ -52,12 +50,10 @@ pub enum Error {
     ///
     /// Bytes sealed to another seed, bytes sealed with other associated data, and bytes changed
     /// after sealing are one refusal.
-    #[error(
-        "expected bytes sealed to this seed with this associated data, found bytes that do not open"
-    )]
+    #[error("failed to open sealed bytes")]
     Open,
     /// The bytes are a version of a persisted format other than those this build reads.
-    #[error("expected {format} of version {expected}, found version {found}")]
+    #[error("unsupported version {found} of {format}: expected {expected}")]
     Version {
         /// The format the bytes were read as.
         format: &'static str,
@@ -67,13 +63,13 @@ pub enum Error {
         expected: u32,
     },
     /// The signature fails to verify: another key signed it, or it signs another endpoint's id.
-    #[error("expected the cluster key's signature over the endpoint's id, found another signature")]
+    #[error("invalid signature over the endpoint id")]
     Signature,
     /// The bytes fail to decode as a persisted format.
     ///
     /// postcard reports a field that fails to parse, such as a name or an endpoint id, as a
     /// generic serde error.
-    #[error("expected {format}, found bytes that do not decode")]
+    #[error("failed to decode {format}")]
     Decode {
         /// The format the bytes were read as.
         format: &'static str,

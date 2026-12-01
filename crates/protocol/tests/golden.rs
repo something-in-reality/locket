@@ -114,7 +114,7 @@ fn declaration_naming_another_host_fails_to_decode() {
     .expect_err("a build of a host outside the topology");
     assert_eq!(
         refusal.to_string(),
-        format!("expected the build of a host of the topology, found a build of `{GHOST}`")
+        format!("build of unknown host `{GHOST}`")
     );
     let refusal = Declaration::new(
         topology.clone(),
@@ -123,9 +123,7 @@ fn declaration_naming_another_host_fails_to_decode() {
     .expect_err("a builder outside the roles");
     assert_eq!(
         refusal.to_string(),
-        format!(
-            "expected the build of `server` to name a builder of the topology, found `{GHOST}`"
-        )
+        format!("unknown builder `{GHOST}` for the build of `server`")
     );
 
     let bytes = Declaration::new(topology, BTreeMap::from([(id(SERVER), build(SERVER))]))

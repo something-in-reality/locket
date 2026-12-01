@@ -176,7 +176,7 @@ impl Imports {
                 None if import.positional() => Contents::default(),
                 _ => {
                     return Err(Error::declared(format!(
-                        "expected a directory `{import}`, found none"
+                        "directory `{import}` not found"
                     )));
                 }
             };
@@ -213,7 +213,7 @@ pub(crate) fn layout(
         None => return Ok(()),
         Some(_) => {
             return Err(Error::declared(format!(
-                "expected {root}/ to be a directory, found a file"
+                "`{root}/` is not a directory"
             )));
         }
     };
@@ -229,8 +229,7 @@ pub(crate) fn layout(
                 .find(|class| class.as_str() == named)
                 .ok_or_else(|| {
                     Error::declared(format!(
-                        "expected the directories {root}/default, {root}/darwin and {root}/nixos \
-                         alone below {root}/, found `{root}/{named}`"
+                        "unknown directory `{root}/{named}`: expected `default`, `darwin` or `nixos`"
                     ))
                 })?,
         };
@@ -243,9 +242,8 @@ pub(crate) fn layout(
             let name = name.to_string_lossy();
             if matches!(object, FileSystemObject::Directory(_)) && !declared.contains(&&*name) {
                 return Err(Error::declared(format!(
-                    "expected each directory of {root}/{class}/ to be a {class} host's own, \
-                     found `{root}/{class}/{name}`, and the {class} hosts declared are {}; \
-                     what applies to every {class} host is a file of {root}/{class}/",
+                    "unknown host directory `{root}/{class}/{name}`: declared {class} hosts are {}; \
+                     put what applies to every {class} host in a file of `{root}/{class}/`",
                     listed(&declared),
                     class = class.as_str()
                 )));
@@ -450,7 +448,7 @@ fn walk(object: &FileSystemObject, path: &Path, files: &mut Vec<File>) -> Result
         }),
         FileSystemObject::Symlink { .. } => {
             return Err(Error::declared(format!(
-                "expected a file or a directory, found the symbolic link `{}`",
+                "unsupported symbolic link `{}`",
                 path.display()
             )));
         }
@@ -520,7 +518,7 @@ pub fn directory(path: impl AsRef<Path>) -> Result<FileSystemObject> {
             }
         } else {
             return Err(Error::declared(format!(
-                "expected a file, a link or a directory, found the {} `{}`",
+                "unsupported {} `{}`",
                 kind_of(kind),
                 entry.path().display()
             )));
@@ -731,7 +729,7 @@ mod tests {
         assert!(
             refusal
                 .to_string()
-                .contains("expected a directory `modules/ghost`, found none"),
+                .contains("directory `modules/ghost` not found"),
             "{refusal}"
         );
         let user: UserName = "sam".parse().expect("a user's name");
@@ -766,18 +764,18 @@ mod tests {
             write(infrastructure, "modules/shell/a.nix", "{ }\n");
         };
         for (path, named) in [
-            ("hosts/linux/a.nix", "found `hosts/linux`"),
+            ("hosts/linux/a.nix", "unknown directory `hosts/linux`"),
             (
                 "hosts/darwin/dev/a.nix",
-                "found `hosts/darwin/dev`, and the darwin hosts declared are `laptop`",
+                "unknown host directory `hosts/darwin/dev`: declared darwin hosts are `laptop`",
             ),
             (
                 "hosts/darwin/displays/a.nix",
-                "what applies to every darwin host is a file of hosts/darwin/",
+                "in a file of `hosts/darwin/`",
             ),
             (
                 "hosts/nixos/laptop/a.nix",
-                "found `hosts/nixos/laptop`, and the nixos hosts declared are `dev`",
+                "unknown host directory `hosts/nixos/laptop`: declared nixos hosts are `dev`",
             ),
         ] {
             let infrastructure = tempfile::tempdir().expect("a directory");
@@ -844,7 +842,7 @@ mod tests {
         let dev = module("dev");
         let refusal = walked(infrastructure.path(), &[Import::Module(&dev)]).expect_err("a link");
         assert!(
-            refusal.to_string().contains("found the symbolic link"),
+            refusal.to_string().contains("unsupported symbolic link"),
             "{refusal}"
         );
     }

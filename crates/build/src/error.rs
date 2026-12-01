@@ -14,16 +14,16 @@ pub enum Error {
     #[error(transparent)]
     Io(#[from] std::io::Error),
     /// The text breaks the grammar of an input's name.
-    #[error("expected an input's name: a letter, then letters, digits, `_` and `-`, found `{0}`")]
+    #[error("invalid input name `{0}`: must be a letter, then letters, digits, `_` and `-`")]
     InputName(String),
     /// The input `belmont` named to lock again, which follows the belmont that runs.
-    #[error("the input `belmont` follows the belmont that runs")]
+    #[error("cannot update input `belmont`")]
     Belmont,
     /// The modules state one input name with two references.
     #[error("{0}")]
     Inputs(String),
     /// A module states an input the cluster's flake cannot hold.
-    #[error("`{module}`")]
+    #[error("module `{module}`")]
     Module {
         /// The module.
         module: String,
@@ -31,16 +31,16 @@ pub enum Error {
         source: Box<Error>,
     },
     /// The list of modules fails to render as TOML.
-    #[error("expected the modules to render as TOML")]
+    #[error("failed to render the modules as TOML")]
     Modules(#[source] toml::ser::Error),
     /// nix refused.
     #[error(transparent)]
     Nix(#[from] nix::Error),
     /// `cluster.lock` failed to record the state versions of the hosts new to it.
-    #[error("recording the state versions of the hosts new to cluster.lock")]
+    #[error("failed to record state versions in the lock file")]
     Record(#[source] declaration::Error),
     /// The cluster's `flake.lock` fails to parse as the lock file nix writes.
-    #[error("reading {} as nix's lock file", .path.display())]
+    #[error("failed to parse `{}` as nix's lock file", .path.display())]
     Lock {
         /// The lock file.
         path: PathBuf,
@@ -49,7 +49,7 @@ pub enum Error {
     },
     /// A built image's `repart-output.json` fails to parse as systemd-repart's description of the
     /// disk.
-    #[error("reading {} as systemd-repart's description of the disk", .path.display())]
+    #[error("failed to parse `{}` as systemd-repart output", .path.display())]
     Partitions {
         /// The description.
         path: PathBuf,
@@ -57,7 +57,7 @@ pub enum Error {
         source: serde_json::Error,
     },
     /// A built image's partitions hold no ESP.
-    #[error("expected an `esp` partition in {}, found {found:?}", .path.display())]
+    #[error("missing `esp` partition in `{}`: found {found:?}", .path.display())]
     Esp {
         /// The description.
         path: PathBuf,
@@ -65,7 +65,7 @@ pub enum Error {
         found: Vec<String>,
     },
     /// A disk's ESP failed to read or write as FAT.
-    #[error("writing the credential into the ESP of {}", .path.display())]
+    #[error("failed to write the credential into the ESP of `{}`", .path.display())]
     Fat {
         /// The disk.
         path: PathBuf,

@@ -102,7 +102,7 @@ impl Secret {
         let Some(FileSystemObject::Regular { contents, .. }) = tree::within(infrastructure, path)
         else {
             return Err(Error::declared(format!(
-                "expected the secret {path}, found none; seal it with `belmont secret {path}`",
+                "secret `{path}` not found; seal it with `belmont secret {path}`",
                 path = self.0
             )));
         };

@@ -268,7 +268,8 @@ fn cases() -> Vec<Case> {
                 .expect("the secret");
             }),
             |error| matches!(error, Error::Sealed { .. }),
-            "hosts/nixos/dev-3/home/.config/token.secret: expected sealed bytes",
+            "failed to read sealed file `hosts/nixos/dev-3/home/.config/token.secret`: failed to \
+             decode sealed bytes",
         ),
         edited(
             "a role naming an undeclared host",
@@ -276,7 +277,7 @@ fn cases() -> Vec<Case> {
             OBJECT,
             "object  = [\"dev-3\", \"dev-4\"]",
             declared,
-            "role `object` names host `dev-4`, which [hosts] does not declare",
+            "unknown host `dev-4` in role `object`",
         ),
         edited(
             "a guest on a NixOS host",
@@ -284,8 +285,7 @@ fn cases() -> Vec<Case> {
             "hypervisor = \"laptop\"",
             "hypervisor = \"local-server\"",
             declared,
-            "host `dev-3`: expected its hypervisor to be a darwin host the cluster declares, \
-             found `local-server`",
+            "invalid hypervisor `local-server` of host `dev-3`: not a declared Mac",
         ),
         edited(
             "a module no directory holds",
@@ -293,7 +293,7 @@ fn cases() -> Vec<Case> {
             "modules    = [\"shell\"]",
             "modules    = [\"ghost\"]",
             |error| matches!(error, Error::Host { source, .. } if declared(source)),
-            "host `dev-3`: expected a directory `modules/ghost`, found none",
+            "host `dev-3`: directory `modules/ghost` not found",
         ),
         (
             "a host's directory below another class",
@@ -303,7 +303,7 @@ fn cases() -> Vec<Case> {
                     .expect("a .nix file");
             }),
             declared,
-            "found `hosts/darwin/dev-3`, and the darwin hosts declared are `laptop`",
+            "unknown host directory `hosts/darwin/dev-3`: declared darwin hosts are `laptop`",
         ),
         edited(
             "a darwin host without nix-darwin",
@@ -311,8 +311,7 @@ fn cases() -> Vec<Case> {
             "nix-darwin = \"github:nix-darwin/nix-darwin\"\n",
             "",
             declared,
-            "expected `nix-darwin` in [cluster], the nix-darwin that composes the darwin host \
-             `laptop`, found none",
+            "missing `nix-darwin` in `[cluster]` for Mac `laptop`",
         ),
         edited(
             "a role on a darwin host",
@@ -320,8 +319,7 @@ fn cases() -> Vec<Case> {
             BUILDER,
             "builder = [\"dev-3\", \"local-server\", \"laptop\"]",
             declared,
-            "role `builder`: expected a NixOS host, found `laptop`, a darwin host, which holds no \
-             role",
+            "role `builder` not permitted on Mac `laptop`",
         ),
         edited(
             "two hosts for the log",
@@ -337,8 +335,7 @@ fn cases() -> Vec<Case> {
             "log     = \"dev-3\"",
             "log     = \"local-server\"",
             |error| matches!(error, Error::LogMoved { .. }),
-            "expected [roles] log to name `dev-3`, the log's host cluster.lock pins, found \
-             `local-server`; moving the log to another host is not built",
+            "mismatched log host: `[roles] log` is `local-server`, the lock file pins `dev-3`",
         ),
         (
             "a cluster.lock of another root",
@@ -350,7 +347,7 @@ fn cases() -> Vec<Case> {
                 });
             }),
             |error| matches!(error, Error::Root { .. }),
-            "expected the root seed of cluster id",
+            "mismatched root seed: it derives cluster id",
         ),
     ]
 }
@@ -372,7 +369,7 @@ fn declaration_refuses_each_broken_relation() {
     });
     assert_eq!(
         refusal.to_string(),
-        "expected cluster.lock of version 1, found version 2; use the belmont that wrote it"
+        "unsupported lock file version 2: expected 1; use the belmont that wrote it"
     );
 }
 
@@ -630,7 +627,7 @@ fn darwin_host_refuses_two_sources_for_a_secrets_destination() {
     assert!(matches!(refused, Error::Declared(_)), "{refused:?}");
     assert_eq!(
         refused.to_string(),
-        "host `laptop`: expected one source for `~sam/.hushlogin`, found \
+        "duplicate source for `~sam/.hushlogin` on host `laptop`: \
          `hosts/darwin/laptop/home/.hushlogin` and \
          `hosts/darwin/laptop/home/.hushlogin.secret`"
     );
@@ -806,8 +803,7 @@ fn relay_is_pinned_by_the_first_resolution() {
     assert!(matches!(refusal, Error::RelayMoved { .. }), "{refusal}");
     assert_eq!(
         chain(&refusal),
-        "expected [cluster] relay to be absent, as cluster.lock pins it and each imaged host's \
-         credential holds it, found `https://relay.example.org/`; moving the relay is not built"
+        "mismatched relay: `[cluster] relay` is `https://relay.example.org/`, the lock file pins none"
     );
 
     fs::remove_file(&lock).expect("cluster.lock");
@@ -842,9 +838,8 @@ fn relay_is_pinned_by_the_first_resolution() {
         assert_eq!(
             chain(&refusal),
             format!(
-                "expected [cluster] relay to be `https://relay.example.org/`, as cluster.lock \
-                 pins it and each imaged host's credential holds it, found {found}; moving the \
-                 relay is not built"
+                "mismatched relay: `[cluster] relay` is {found}, the lock file pins \
+                 `https://relay.example.org/`"
             )
         );
         assert_eq!(fs::read_to_string(&lock).expect("cluster.lock"), pinned);
@@ -905,7 +900,7 @@ async fn services_are_read_from_the_declarations_root_without_a_cluster() {
         (
             provider.to_owned(),
             format!(
-                "expected the secret {token}, found none; seal it with `belmont secret {token}`"
+                "secret `{token}` not found; seal it with `belmont secret {token}`"
             ),
         )
     };
@@ -955,7 +950,7 @@ async fn services_are_read_from_the_declarations_root_without_a_cluster() {
         });
         assert!(
             chain(&refusal).contains(
-                "services/<provider>/token.secret and services/<provider>/<account>/default.toml"
+                "`services/<provider>/token.secret` and `services/<provider>/<account>/default.toml`"
             ),
             "{case}: {}",
             chain(&refusal)
@@ -968,7 +963,7 @@ async fn services_are_read_from_the_declarations_root_without_a_cluster() {
     });
     assert_eq!(
         chain(&refusal),
-        "expected each directory of services/ to name a provider belmont reaches, found `aws`"
+        "unknown provider `aws` in `services/`"
     );
 }
 

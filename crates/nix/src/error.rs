@@ -17,7 +17,7 @@ pub type Result<T, E = Error> = std::result::Result<T, E>;
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     /// nix failed to start, or what it read or wrote failed to transfer.
-    #[error("running `{command}`")]
+    #[error("failed to run `{command}`")]
     Io {
         /// The command line.
         command: String,
@@ -25,7 +25,7 @@ pub enum Error {
         source: io::Error,
     },
     /// nix exited unsuccessfully.
-    #[error("expected `{command}` to succeed, found it exiting with {status}: {message}")]
+    #[error("`{command}` failed with {status}: {message}")]
     Exit {
         /// The command line.
         command: String,
@@ -36,7 +36,7 @@ pub enum Error {
         message: String,
     },
     /// nix printed a document that departs from the shape the verb reads.
-    #[error("reading what `{command}` printed, which begins `{document}`")]
+    #[error("invalid output of `{command}`, beginning `{document}`")]
     Json {
         /// The command line.
         command: String,
@@ -55,10 +55,10 @@ pub enum Error {
     },
     /// The connection to the daemon failed to open or to transfer, or a broken operation closed
     /// it.
-    #[error("talking to the nix daemon")]
+    #[error("failed to talk to the nix daemon")]
     Daemon(#[source] io::Error),
     /// The daemon answered outside the worker protocol.
-    #[error("expected the nix daemon to answer {expected}, found {found}")]
+    #[error("unexpected answer from the nix daemon: expected {expected}, found {found}")]
     Protocol {
         /// What the protocol answers at this point.
         expected: &'static str,
@@ -66,13 +66,13 @@ pub enum Error {
         found: String,
     },
     /// The daemon refused an operation, for the reason it gave.
-    #[error("expected the nix daemon to complete the operation, found it refusing: {message}")]
+    #[error("the nix daemon refused the operation: {message}")]
     Refused {
         /// The daemon's reason, stripped of its styling.
         message: String,
     },
     /// nix reports a build failed: the derivations that failed and the lines that carry why.
-    #[error("expected nix to build, found the build failing:\n{message}")]
+    #[error("build failed:\n{message}")]
     Build {
         /// Each failed derivation with its status and nix's reason, the errors nix logged, and
         /// the last lines of the build's log that name an error or a signal, stripped of their
@@ -81,25 +81,19 @@ pub enum Error {
     },
     /// The daemon withholds its trust from this client, which adding a path without a signature
     /// takes.
-    #[error(
-        "expected the nix daemon to trust this client to add {store_path} without a signature, \
-         found it withholding trust; run as root, or as a user in nix's `trusted-users`"
-    )]
+    #[error("unsigned `{store_path}` not permitted: user not in nix's `trusted-users`")]
     Trust {
         /// The path.
         store_path: StorePath,
     },
     /// The daemon withholds its trust from this client, which setting a restricted setting takes.
-    #[error(
-        "expected the nix daemon to trust this client to set `{setting}`, found it withholding \
-         trust; run as root, or as a user in nix's `trusted-users`"
-    )]
+    #[error("setting `{setting}` not permitted: user not in nix's `trusted-users`")]
     Restricted {
         /// The setting.
         setting: String,
     },
     /// A machines file nix's `builders` setting names failed to read.
-    #[error("reading the machines file {}", path.display())]
+    #[error("failed to read machines file `{}`", path.display())]
     Machines {
         /// The file.
         path: PathBuf,
@@ -107,13 +101,13 @@ pub enum Error {
         source: io::Error,
     },
     /// A NAR handed to the daemon failed to read.
-    #[error("reading the NAR handed to the nix daemon")]
+    #[error("failed to read the NAR for the nix daemon")]
     Source(#[source] io::Error),
     /// The sink a NAR from the daemon was written to failed.
-    #[error("writing the NAR the nix daemon sent")]
+    #[error("failed to write the NAR from the nix daemon")]
     Sink(#[source] io::Error),
     /// The NAR the daemon sent hashes to other than what the store records of its path.
-    #[error("expected the NAR of {store_path} to hash to {expected}, found {found}")]
+    #[error("mismatched NAR hash for `{store_path}`: expected {expected}, found {found}")]
     NarHash {
         /// The path.
         store_path: StorePath,
@@ -123,13 +117,13 @@ pub enum Error {
         found: NarHash,
     },
     /// A path the store refers to is absent from it.
-    #[error("expected {store_path} in the store, found it absent")]
+    #[error("store path `{store_path}` not found")]
     Absent {
         /// The path.
         store_path: StorePath,
     },
     /// A link failed to resolve.
-    #[error("resolving the link {}", path.display())]
+    #[error("failed to resolve link `{}`", path.display())]
     Link {
         /// The link.
         path: PathBuf,
@@ -137,7 +131,7 @@ pub enum Error {
         source: io::Error,
     },
     /// The link that keeps a built output from the garbage collector failed to write.
-    #[error("linking {}", path.display())]
+    #[error("failed to write link `{}`", path.display())]
     OutLink {
         /// The link.
         path: PathBuf,

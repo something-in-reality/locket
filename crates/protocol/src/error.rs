@@ -12,7 +12,7 @@ pub type Result<T, E = Error> = std::result::Result<T, E>;
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     /// A role names a host the topology lacks.
-    #[error("expected role `{role}` to name a host of the topology, found `{found}`")]
+    #[error("unknown host `{found}` in role `{role}`")]
     Host {
         /// The role.
         role: Role,
@@ -20,17 +20,15 @@ pub enum Error {
         found: Name,
     },
     /// The text is other than a relative path of plain components.
-    #[error(
-        "expected a relative path whose components are other than `.` and `..`, found `{found}`"
-    )]
+    #[error("invalid path `{found}`: must be relative, without `.` or `..` components")]
     Path {
         /// The text offered as a path.
         found: String,
     },
     /// The text is other than the name of a topic a topology states the writers of.
     #[error(
-        "expected a topic of 1 to {} ASCII letters, digits, `_`, `-`, `.`, `#` and `$` that is none of \
-         belmont's own records', found `{found}`",
+        "invalid topic `{found}`: must be 1 to {} ASCII letters, digits, `_`, `-`, `.`, `#` and \
+         `$`, and not reserved by belmont",
         log::MAX_TOPIC
     )]
     Topic {
@@ -38,7 +36,7 @@ pub enum Error {
         found: String,
     },
     /// A topic's writers name a host the topology lacks.
-    #[error("expected a writer of `{topic}` to be a host of the topology, found `{found}`")]
+    #[error("unknown host `{found}` as writer of `{topic}`")]
     Writer {
         /// The topic.
         topic: Topic,
@@ -46,7 +44,7 @@ pub enum Error {
         found: Name,
     },
     /// A role's list names a host twice.
-    #[error("expected role `{role}` to name each host once, found `{found}` twice")]
+    #[error("duplicate host `{found}` in role `{role}`")]
     Twice {
         /// The role.
         role: Role,
@@ -54,19 +52,19 @@ pub enum Error {
         found: Name,
     },
     /// The text is other than a closure's hash.
-    #[error("expected a closure's hash as 64 hex characters, found `{found}`")]
+    #[error("invalid build hash `{found}`: must be 64 hex characters")]
     Closure {
         /// The text offered as a hash.
         found: String,
     },
     /// A declaration names the build of a host its topology lacks.
-    #[error("expected the build of a host of the topology, found a build of `{found}`")]
+    #[error("build of unknown host `{found}`")]
     Build {
         /// The host the build is for.
         found: Id<Host>,
     },
     /// A declaration's build names a builder its topology's roles lack.
-    #[error("expected the build of `{host}` to name a builder of the topology, found `{found}`")]
+    #[error("unknown builder `{found}` for the build of `{host}`")]
     Builder {
         /// The host the build is for.
         host: Name,
