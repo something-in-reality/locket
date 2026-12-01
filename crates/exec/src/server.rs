@@ -31,9 +31,11 @@ const CONFIG: &str = "sshd_config";
 ///
 /// [`Server::new`] writes what sshd reads into one directory: the host key, the authorized user
 /// key, and `sshd_config`, which names both and nothing under `/etc/ssh`. sshd authenticates the
-/// client by the user key alone, for the host's users and root, and gives each session the
-/// user's login shell through PAM, whose `sshd` service the host's system declares with a logind
-/// session. A connection reaches the handler once the endpoint's hook admits its endpoint.
+/// client by the user key alone. Run as root, as a NixOS host's process runs, it logs in root and
+/// the host's users, each session the user's login shell through PAM, whose `sshd` service the
+/// host's system declares with a logind session. Run as a user, as a Mac's process runs, it logs
+/// in that user alone and without PAM, as OpenSSH serves a user without privileges. A connection
+/// reaches the handler once the endpoint's hook admits its endpoint.
 ///
 /// # Examples
 ///
@@ -57,7 +59,8 @@ pub struct Server {
 
 impl Server {
     /// Writes the host key, the authorized user key and `sshd_config` into `directory`, created
-    /// with mode 0755, and returns the server whose sshd reads them. sshd admits `users` and root.
+    /// with mode 0755, and returns the server whose sshd reads them. sshd admits `users`, and root
+    /// when this process runs as root.
     ///
     /// # Errors
     ///
@@ -78,7 +81,12 @@ impl Server {
             0o644,
         )?;
         let config = directory.join(CONFIG);
-        write(&config, sshd_config(&directory, users).as_bytes(), 0o644)?;
+        let root = rustix::process::geteuid().is_root();
+        write(
+            &config,
+            sshd_config(&directory, users, root).as_bytes(),
+            0o644,
+        )?;
         Ok(Server {
             config: Arc::from(config),
         })
@@ -137,10 +145,16 @@ impl ProtocolHandler for Server {
     }
 }
 
-/// Returns the `sshd_config` of a server whose files are in `directory`, admitting `users` and
-/// root by the authorized user key alone, and accepting the client's `COLORTERM`.
-fn sshd_config(directory: &Path, users: &[UserName]) -> String {
-    let allowed = std::iter::once("root").chain(users.iter().map(UserName::as_str));
+/// Returns the `sshd_config` of a server whose files are in `directory`, admitting `users` by the
+/// authorized user key alone, and accepting the client's `COLORTERM`. With `root`, the sshd of a
+/// process run as root, it admits root as well and opens each session through PAM.
+fn sshd_config(directory: &Path, users: &[UserName], root: bool) -> String {
+    let allowed = root
+        .then_some("root")
+        .into_iter()
+        .chain(users.iter().map(UserName::as_str));
+    let yes = |set: bool| if set { "yes" } else { "no" };
+    let root_login = if root { "prohibit-password" } else { "no" };
     let lines = [
         format!("HostKey {}", directory.join(HOST_KEY).display()),
         format!(
@@ -150,13 +164,13 @@ fn sshd_config(directory: &Path, users: &[UserName]) -> String {
         "AuthenticationMethods publickey".to_owned(),
         "PasswordAuthentication no".to_owned(),
         "KbdInteractiveAuthentication no".to_owned(),
-        "PermitRootLogin prohibit-password".to_owned(),
+        format!("PermitRootLogin {root_login}"),
         format!("AllowUsers {}", allowed.collect::<Vec<_>>().join(" ")),
         format!("ModuliFile {OPENSSH}/etc/ssh/moduli"),
         "Subsystem sftp internal-sftp".to_owned(),
         "AcceptEnv COLORTERM".to_owned(),
         "PrintMotd no".to_owned(),
-        "UsePAM yes".to_owned(),
+        format!("UsePAM {}", yes(root)),
     ];
     lines.iter().map(|line| format!("{line}\n")).collect()
 }
@@ -172,7 +186,7 @@ mod tests {
     #[test]
     fn config_names_its_files_and_users() {
         let users = ["dyl".parse::<UserName>().expect("a user")];
-        let config = sshd_config(Path::new("/var/lib/belmont/ssh"), &users);
+        let config = sshd_config(Path::new("/var/lib/belmont/ssh"), &users, true);
         for expected in [
             "HostKey /var/lib/belmont/ssh/ssh_host_ed25519_key\n",
             "AuthorizedKeysFile /var/lib/belmont/ssh/authorized_keys\n",
@@ -185,6 +199,24 @@ mod tests {
             assert!(config.contains(expected), "{expected}: {config}");
         }
         assert!(!config.contains(" /etc/ssh"), "{config}");
+    }
+
+    // The sshd of a process run as a user, as a Mac's is, admits that user alone, refuses root,
+    // and opens no PAM session.
+    #[test]
+    fn config_of_a_user_admits_that_user_alone() {
+        let users = ["dyl".parse::<UserName>().expect("a user")];
+        let directory = Path::new("/Users/dyl/Library/Application Support/belmont/dev/ssh");
+        let config = sshd_config(directory, &users, false);
+        for expected in [
+            "AllowUsers dyl\n",
+            "PermitRootLogin no\n",
+            "UsePAM no\n",
+            "AuthenticationMethods publickey\n",
+        ] {
+            assert!(config.contains(expected), "{expected}: {config}");
+        }
+        assert!(!config.contains("root "), "{config}");
     }
 
     // The server writes the host key for root alone, and the authorized key and the
