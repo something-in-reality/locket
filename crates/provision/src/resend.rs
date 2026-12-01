@@ -72,7 +72,8 @@ pub enum Kind {
 
 impl kind::Kind for Kind {
     /// Returns what the plan and the pass know of the kind: a domain's region needs a new domain,
-    /// whose DKIM key is new, and its update asks Resend to verify it, which Resend does after the call returns.
+    /// whose DKIM key is new, and its update asks Resend to verify it, which Resend does after
+    /// the call returns.
     fn info(&self) -> &'static Info {
         const DOMAIN: Info = Info {
             replaced_by: &[REGION],
