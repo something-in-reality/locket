@@ -25,7 +25,7 @@ use crate::settings::Settings;
 pub(crate) enum Seeding {
     /// The seed is created, as the run that brings the cluster up does.
     Create,
-    /// The seed is refused, naming `belmont seed new`, as `belmont plan` does.
+    /// The seed is refused, naming `belmont seed`, as `belmont plan` does.
     Refuse,
 }
 
@@ -201,7 +201,7 @@ mod tests {
         assert_eq!(created.id(), read.id());
     }
 
-    // `plan`, which refuses to create the seed, names its path and `belmont seed new`, and
+    // `plan`, which refuses to create the seed, names its path and `belmont seed`, and
     // writes none.
     #[test]
     fn plan_creates_no_seed() {
@@ -212,7 +212,7 @@ mod tests {
         assert_eq!(
             refused.to_string(),
             format!(
-                "no root seed at `{}`; create one with `belmont seed new`",
+                "no root seed at `{}`; create one with `belmont seed`",
                 path.display()
             )
         );

@@ -378,7 +378,7 @@ def boot(machine: QemuMachine, disk: pathlib.Path) -> None:
 
 def build() -> None:
     """Checkpoint 1: the root seed, the secrets and the images, made by the command in a copy of
-    the infrastructure directory that was never applied. `seed new` writes a root seed and refuses to
+    the infrastructure directory that was never applied. `seed` writes a root seed and refuses to
     overwrite it. `secret` seals the user's secret and the secret `b`'s unit `reader` reads, to
     the bytes the repository holds. Each guest's `build` stamps its image, with no network; the
     first writes cluster.lock."""
@@ -387,10 +387,10 @@ def build() -> None:
         "chmod -R u+w /home/tester/infrastructure",
         "chown -R tester /home/tester/infrastructure",
     )
-    status, _, err = run("--seed /home/tester/new.seed seed new")
+    status, _, err = run("--seed /home/tester/new.seed seed")
     assert status == 0 and deployer.succeed("wc -c < /home/tester/new.seed").strip() != "0", err
-    status, _, err = run("--seed /home/tester/new.seed seed new")
-    assert status != 0, "expected `seed new` to refuse to overwrite a root seed"
+    status, _, err = run("--seed /home/tester/new.seed seed")
+    assert status != 0, "expected `seed` to refuse to overwrite a root seed"
     deployer.succeed(f"install -o tester -m 600 {SEED} /home/tester/seed")
     for path, plaintext in [(SECRET, "first\n"), ("users/tester/home/.token.secret", TOKEN)]:
         deployer.succeed(f"rm /home/tester/infrastructure/{path}")

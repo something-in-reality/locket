@@ -1,4 +1,4 @@
-//! `belmont seed new`: the root seed, created at the seed's path.
+//! `belmont seed`: the root seed, created at the seed's path.
 
 use std::path::Path;
 

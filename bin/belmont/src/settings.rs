@@ -24,11 +24,17 @@ pub(crate) struct Settings {
     /// Run as if started in DIR
     #[arg(short = 'C', long, global = true, value_name = "DIR")]
     pub(crate) directory: Option<PathBuf>,
-    /// The cluster, when the directory declares several
+    /// Cluster, when the directory declares several
     #[arg(long, global = true, value_name = "NAME")]
     pub(crate) cluster: Option<Name>,
-    /// The root seed [default: $XDG_CONFIG_HOME/belmont/seed]
-    #[arg(long, global = true, env = "BELMONT_SEED", value_name = "PATH")]
+    /// Root seed [env: BELMONT_SEED] [default: ~/.config/belmont/seed]
+    #[arg(
+        long,
+        global = true,
+        env = "BELMONT_SEED",
+        hide_env = true,
+        value_name = "PATH"
+    )]
     pub(crate) seed: Option<PathBuf>,
 }
 
@@ -176,12 +182,12 @@ impl Settings {
     }
 
     /// Reads the root seed. A seed missing at its path is refused with the command that creates
-    /// one: only `belmont seed new` writes a seed.
+    /// one: only `belmont seed` writes a seed.
     pub(crate) fn root(&self) -> Result<Seed<Root>> {
         let path = self.seed()?;
         Seed::<Root>::read(&path).map_err(|error| match error {
             identity::Error::Io(error) if error.kind() == io::ErrorKind::NotFound => anyhow!(
-                "no root seed at `{}`; create one with `belmont seed new`",
+                "no root seed at `{}`; create one with `belmont seed`",
                 path.display()
             ),
             error => anyhow::Error::from(error).context(format!(
@@ -527,7 +533,7 @@ log = "493b2d3b6138015f623f49d18125ff29d7c4bf9a16ed8ddf1277e75ef7a28716"
         assert_eq!(
             refused.to_string(),
             format!(
-                "no root seed at `{}`; create one with `belmont seed new`",
+                "no root seed at `{}`; create one with `belmont seed`",
                 path.display()
             )
         );

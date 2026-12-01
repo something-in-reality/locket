@@ -88,7 +88,7 @@ Create the root seed first: every key of the cluster derives from it. Then
 [back it up](#back-up-the-root-seed).
 
 ```sh
-belmont seed new
+belmont seed
 belmont plan
 ```
 
@@ -216,36 +216,39 @@ Run your NixOS machines, your Mac and your service accounts from one declared di
 
 Usage: belmont [OPTIONS] <COMMAND>
 
-Commands:
+From the infrastructure directory:
   plan    Show what apply would change
-  apply   Apply the directory to your machines and services
-  update  Update locked inputs
-  status  Show what each host is running
-  exec    Run a command or a shell on a host
-  read    Print records from the log
-  build   Build a host's image
-  secret  Seal a secret
+  apply   Make your machines and services match the directory
+  update  Update the cluster's flake inputs
+  build   Build a host's disk image
+  secret  Seal standard input into a secret
+
+From the directory, or any machine of the cluster:
+  status  Show the system each host runs
+  exec    Run a command or open a shell on a host
+  read    Print the cluster's log
+
+Anywhere:
   seed    Create the root seed
-  help    Print this message or the help of the given subcommand(s)
 
 Options:
   -C, --directory <DIR>  Run as if started in DIR
-      --cluster <NAME>   The cluster, when the directory declares several
-      --seed <PATH>      The root seed [default: $XDG_CONFIG_HOME/belmont/seed] [env: BELMONT_SEED=]
+      --cluster <NAME>   Cluster, when the directory declares several
+      --seed <PATH>      Root seed [env: BELMONT_SEED] [default: ~/.config/belmont/seed]
   -h, --help             Print help
   -V, --version          Print version
 
-plan, apply, update, build and secret declare: they read the infrastructure directory, the nearest
-of the current directory, or -C's, and its parents that holds clusters/ or services/.
-status, exec and read reach: they read the cluster from the infrastructure directory or, outside
-one, from /etc/belmont/cluster.toml, which every machine of a cluster holds.
+The infrastructure directory is the nearest one, from the current directory
+up, that holds clusters/ or services/.
+
+belmont <command> --help says more of each command.
 ```
 
 `belmont <command> --help` says more of each. The infrastructure directory is found as git finds
 its root. With several clusters, belmont asks which at a terminal; `--cluster` names one. Outside
 an infrastructure directory, `status`, `exec` and `read` reach the cluster this machine belongs
 to, and with neither belmont says so: `infrastructure directory not found, and this machine
-belongs to no cluster`. `seed new` writes the root seed wherever it runs.
+belongs to no cluster`. `seed` writes the root seed wherever it runs.
 
 `plan` and `apply` print the machines, then each service account, on standard output: a
 heading, one line per host or resource, and the totals in words. A host's line says what changes

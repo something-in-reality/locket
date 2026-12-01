@@ -28,12 +28,13 @@ mod status;
 mod terminal;
 mod update;
 
+use std::fmt::Write as _;
 use std::io;
 use std::process::ExitCode;
 
 use ::build::InputName;
 use clap::builder::styling::{AnsiColor, Styles};
-use clap::{CommandFactory as _, Parser, Subcommand};
+use clap::{CommandFactory as _, FromArgMatches as _, Parser, Subcommand};
 use clap_complete::CompleteEnv;
 use identity::Name;
 
@@ -61,12 +62,88 @@ impl std::fmt::Display for Error {
     }
 }
 
-/// The verbs of each kind, which the help states after the list of verbs.
-const KINDS: &str = "\
-plan, apply, update, build and secret declare: they read the infrastructure directory, the nearest
-of the current directory, or -C's, and its parents that holds clusters/ or services/.
-status, exec and read reach: they read the cluster from the infrastructure directory or, outside
-one, from /etc/belmont/cluster.toml, which every machine of a cluster holds.";
+/// The verbs the help lists, under where each runs from.
+const GROUPS: [(&str, &[&str]); 3] = [
+    (
+        "From the infrastructure directory",
+        &["plan", "apply", "update", "build", "secret"],
+    ),
+    (
+        "From the directory, or any machine of the cluster",
+        &["status", "exec", "read"],
+    ),
+    ("Anywhere", &["seed"]),
+];
+
+/// How the infrastructure directory is found, which the help states after the options.
+const DIRECTORY: &str = "\
+The infrastructure directory is the nearest one, from the current directory
+up, that holds clusters/ or services/.
+
+belmont <command> --help says more of each command.";
+
+/// Where a verb's help sends its reader for the options every verb takes.
+const OPTIONS: &str = "belmont --help lists the options every command takes.";
+
+/// The marks of a plan.
+const PLAN: &str = "\
+Changes nothing.
+
+Marks:
+  + new   ~ change   - removal   = unchanged   ? asked before apply does it";
+
+/// What `apply` asks and prints.
+const APPLY: &str = "\
+Asks before a change it cannot undo; without a terminal, leaves it undone.
+Follows each host until it runs its new system.
+
+Marks:
+  ✓ done   ✗ failed   · left as it is   … in progress";
+
+/// The examples of `update`.
+const UPDATE: &str = "\
+Writes the lock file only; apply changes the hosts.
+
+Examples:
+  belmont update            every input
+  belmont update nixpkgs    one input";
+
+/// The examples of `exec`.
+const EXEC: &str = "\
+Examples:
+  belmont exec dev                         a login shell
+  belmont exec dev -- systemctl status     one command
+  belmont exec root@dev -- journalctl -f   as another user";
+
+/// The topics and examples of `read`.
+const READ: &str = "\
+Prints one record per line: offset, time, author, payload.
+
+Topics:
+  declaration   what apply declared
+  deploy        the system each host was told to run
+  status        what each host reported
+  diagnostic    the journal of belmont's units on each host
+
+Examples:
+  belmont read status
+  belmont read diagnostic --follow";
+
+/// What `build` writes.
+const BUILD: &str = "\
+Writes HOST.raw in the current directory: the disk a machine boots from, or
+a guest's disk for its hypervisor.";
+
+/// The example of `secret`.
+const SECRET: &str = "\
+apply opens the secret on each host that reads it.
+
+Example:
+  belmont secret modules/backup/password.secret < password.txt";
+
+/// What `seed` writes.
+const SEED: &str = "\
+Every key of a cluster derives from the seed.\nRefuses to replace a seed already there.";
 
 /// Run your NixOS machines, your Mac and your service accounts from one declared directory
 #[derive(Debug, Parser)]
@@ -75,7 +152,8 @@ one, from /etc/belmont/cluster.toml, which every machine of a cluster holds.";
     version,
     styles = STYLES,
     arg_required_else_help = true,
-    after_help = KINDS
+    disable_help_subcommand = true,
+    after_help = DIRECTORY
 )]
 struct Arguments {
     #[command(flatten)]
@@ -88,75 +166,54 @@ struct Arguments {
 #[derive(Debug, Subcommand)]
 enum Command {
     /// Show what apply would change
-    ///
-    /// Plans the machines against the cluster's log and the services against each account, and
-    /// prints both with each question apply would ask. It changes nothing.
-    ///
-    /// Marks: + new, ~ change, - removal, ? undeclared or asked, = unchanged, ✓ done, ✗ failed,
-    /// · left as it is, … in progress.
+    #[command(after_help = PLAN)]
     Plan,
-    /// Apply the directory to your machines and services
-    ///
-    /// Plans as plan does, asks at the terminal before anything it cannot undo, then makes the
-    /// changes and follows each host until it runs its system. Without a terminal, each question's
-    /// item is left as it is.
+    /// Make your machines and services match the directory
+    #[command(after_help = APPLY)]
     Apply,
-    /// Update locked inputs
-    ///
-    /// Locks the named inputs of the cluster's flake again, or every input, and prints each that
-    /// moved. It changes no host.
+    /// Update the cluster's flake inputs
+    #[command(after_help = UPDATE)]
     Update {
-        /// An input of the cluster's flake, as nixpkgs
+        /// Inputs to update [default: all]
         input: Vec<InputName>,
     },
-    /// Show what each host is running
-    ///
-    /// Prints each host's progress toward its declared system, and the system it runs since when.
+    /// Show the system each host runs
     Status,
-    /// Run a command or a shell on a host
-    ///
-    /// Connects with ssh through the cluster's network, as USER or the local user. It runs the
-    /// command after --, or opens a login shell.
+    /// Run a command or open a shell on a host
+    #[command(after_help = EXEC)]
     Exec {
-        /// The host, and the user to log in as
+        /// Host to connect to, as USER [default: the local user]
         #[arg(value_name = "[USER@]HOST")]
         host: Target,
-        /// The command and its arguments
+        /// Command to run [default: a login shell]
         #[arg(last = true)]
         command: Vec<String>,
     },
-    /// Print records from the log
-    ///
-    /// Prints each record of the topic, one per line: its offset, time, author and payload.
+    /// Print the cluster's log
+    #[command(after_help = READ)]
     Read {
-        /// The topic
+        /// Topic to print, listed below
+        #[arg(hide_possible_values = true)]
         topic: read::Topic,
         /// Keep printing records as they arrive
         #[arg(long)]
         follow: bool,
     },
-    /// Build a host's image
-    ///
-    /// Writes HOST.raw, the image a host's own machine boots, or a guest's disk on its hypervisor.
+    /// Build a host's disk image
+    #[command(after_help = BUILD)]
     Build {
-        /// The host
+        /// Host to build
         host: Name,
     },
-    /// Seal a secret
-    ///
-    /// Reads standard input and seals it under the root seed into PATH. apply opens it for each
-    /// host that reads it.
+    /// Seal standard input into a secret
+    #[command(after_help = SECRET)]
     Secret {
-        /// The secret's path in the directory, ending in .secret
+        /// File to write, in the directory, ending in .secret
         path: ::declaration::Secret,
     },
     /// Create the root seed
-    ///
-    /// Writes the seed every cluster key derives from at --seed, and keeps one already there.
-    Seed {
-        #[command(subcommand)]
-        command: Seed,
-    },
+    #[command(after_help = SEED)]
+    Seed,
     /// The ssh ProxyCommand exec configures: standard streams to a host's exec
     #[command(hide = true)]
     Proxy {
@@ -174,19 +231,66 @@ enum Command {
     },
 }
 
-/// What `belmont seed` does.
-#[derive(Debug, Subcommand)]
-enum Seed {
-    /// Create the root seed
-    New,
+/// Returns belmont's command line: its help lists the verbs under [`GROUPS`], and a verb's help
+/// lists the verb's own options, the options of every verb being on belmont's.
+fn command() -> clap::Command {
+    let command = Arguments::command();
+    let (header, literal) = (STYLES.get_header(), STYLES.get_literal());
+    let width = GROUPS
+        .iter()
+        .flat_map(|(_, verbs)| verbs.iter())
+        .map(|verb| verb.len())
+        .max()
+        .unwrap_or_default();
+    let mut verbs = String::new();
+    for (heading, names) in GROUPS {
+        let _ = writeln!(verbs, "{header}{heading}:{header:#}");
+        for name in names {
+            let about = command
+                .find_subcommand(name)
+                .and_then(clap::Command::get_about)
+                .map(ToString::to_string)
+                .unwrap_or_default();
+            let _ = writeln!(verbs, "  {literal}{name:width$}{literal:#}  {about}");
+        }
+        verbs.push('\n');
+    }
+    let globals: Vec<clap::Arg> = command
+        .get_arguments()
+        .filter(|argument| argument.is_global_set())
+        .map(|argument| argument.clone().hide(true))
+        .collect();
+    command
+        .mut_subcommands(|verb| {
+            let after = match verb.get_after_help() {
+                Some(after) => format!("{after}\n\n{OPTIONS}"),
+                None => OPTIONS.to_owned(),
+            };
+            verb.args(&globals).after_help(after)
+        })
+        .help_template(format!(
+            "{{about}}\n\n{{usage-heading}} {{usage}}\n\n{verbs}{header}Options:{header:#}\n\
+             {{options}}{{after-help}}"
+        ))
+}
+
+/// Parses `line` as belmont's command line.
+fn parse<I, T>(line: I) -> Result<Arguments, clap::Error>
+where
+    I: IntoIterator<Item = T>,
+    T: Into<std::ffi::OsString> + Clone,
+{
+    let mut command = command();
+    let matches = command.try_get_matches_from_mut(line)?;
+    Arguments::from_arg_matches(&matches).map_err(|error| error.format(&mut command))
 }
 
 #[tokio::main]
 async fn main() -> ExitCode {
     // `COMPLETE=<shell> belmont` prints the shell's completion script; a shell that sources it
     // runs belmont with `COMPLETE` set to complete a line.
-    CompleteEnv::with_factory(Arguments::command).complete();
-    let arguments = Arguments::parse();
+    CompleteEnv::with_factory(command).complete();
+    let arguments = parse(std::env::args_os()).unwrap_or_else(|error| error.exit());
     // The daemon's events reach the journal through its own subscriber; a verb's reach standard
     // error when `RUST_LOG` turns them on, and its errors the terminal through `run`'s result.
     if !matches!(arguments.command, Command::Daemon(_)) {
@@ -220,7 +324,7 @@ async fn run(arguments: Arguments) -> anyhow::Result<ExitCode> {
         Command::Read { topic, follow } => read::run(settings, topic, follow).await?,
         Command::Build { host } => build::run(settings, &host).await?,
         Command::Secret { path } => secret::run(settings, &path)?,
-        Command::Seed { command: Seed::New } => seed::run(settings)?,
+        Command::Seed => seed::run(settings)?,
         Command::Proxy { host } => exec::proxy(settings, &host).await?,
         Command::Daemon(command) => command.run().await?,
         #[cfg(target_os = "macos")]
@@ -241,16 +345,69 @@ mod tests {
     use super::*;
 
     fn parse(line: &[&str]) -> Result<Arguments, clap::Error> {
-        Arguments::try_parse_from(std::iter::once("belmont").chain(line.iter().copied()))
+        super::parse(std::iter::once("belmont").chain(line.iter().copied()))
     }
 
     fn command(line: &[&str]) -> Command {
         parse(line).expect("the line parses").command
     }
 
+    // Each verb the help can list is in one group, and each grouped verb exists.
+    #[test]
+    fn groups_hold_each_listed_verb_once() {
+        let mut grouped: Vec<&str> = GROUPS
+            .iter()
+            .flat_map(|(_, verbs)| verbs.iter().copied())
+            .collect();
+        grouped.sort_unstable();
+        let command = super::command();
+        let mut listed: Vec<&str> = command
+            .get_subcommands()
+            .filter(|verb| !verb.is_hide_set())
+            .map(clap::Command::get_name)
+            .collect();
+        listed.sort_unstable();
+        assert_eq!(grouped, listed);
+    }
+
+    // A verb takes each option of every verb, before or after its name, and its help lists its own.
+    #[test]
+    fn verb_takes_the_options_of_every_verb() {
+        let before = parse(&[
+            "-C",
+            "/infrastructure",
+            "--cluster",
+            "development",
+            "status",
+        ])
+        .expect("before");
+        let after = parse(&[
+            "status",
+            "-C",
+            "/infrastructure",
+            "--cluster",
+            "development",
+        ])
+        .expect("after");
+        assert_eq!(before.settings, after.settings);
+        assert_eq!(
+            before.settings.directory.as_deref(),
+            Some(std::path::Path::new("/infrastructure"))
+        );
+        let help = super::command()
+            .find_subcommand_mut("read")
+            .expect("read")
+            .render_help()
+            .to_string();
+        assert!(
+            help.contains("--follow") && !help.contains("--seed"),
+            "{help}"
+        );
+    }
+
     #[test]
     fn command_line_is_well_formed() {
-        Arguments::command().debug_assert();
+        super::command().debug_assert();
     }
 
     // No verb prints the help and exits as clap does for a missing command.
@@ -408,11 +565,8 @@ mod tests {
     }
 
     #[test]
-    fn seed_new_takes_nothing() {
-        assert!(matches!(
-            command(&["seed", "new"]),
-            Command::Seed { command: Seed::New }
-        ));
-        assert!(parse(&["seed"]).is_err());
+    fn seed_takes_nothing() {
+        assert!(matches!(command(&["seed"]), Command::Seed));
+        assert!(parse(&["seed", "new"]).is_err());
     }
 }

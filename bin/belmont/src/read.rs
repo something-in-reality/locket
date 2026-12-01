@@ -14,12 +14,16 @@ use crate::settings::Settings;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
 pub(crate) enum Topic {
     /// The `Declaration` records.
+    #[value(help = None::<&str>)]
     Declaration,
     /// The `Deploy` records.
+    #[value(help = None::<&str>)]
     Deploy,
     /// The `Status` records.
+    #[value(help = None::<&str>)]
     Status,
     /// The `Diagnostic` records: the journal entries of belmont's units on each host.
+    #[value(help = None::<&str>)]
     Diagnostic,
 }
 

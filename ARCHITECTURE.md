@@ -125,7 +125,7 @@ users      = ["dyl"]
   none. It prints the whole plan, asks every question, and only then changes the machine, so a
   declined question has changed nothing.
   - The seed: with no seed at its path and no `cluster.lock`, `apply` creates the root seed;
-    `plan` creates none and names `belmont seed new`. With a `cluster.lock` and no seed it
+    `plan` creates none and names `belmont seed`. With a `cluster.lock` and no seed it
     refuses: the cluster is under another seed.
   - The plan: `flake.nix` and `flake.lock` beside `cluster.toml` hold the cluster's inputs as nix
     locks them, and `cluster.lock` the cluster's id, the log's host, the relay and each host's
