@@ -6,10 +6,14 @@ use std::path::Path;
 
 use identity::{Root, Seed};
 use nix::FileSystemObject;
+use nix::Platform;
+use provision::google_cloud::{self, Architecture, Port, Protocol};
 use provision::{Provider, SERVICES};
 use secrecy::SecretString;
 
+use crate::declaration::Declaration;
 use crate::error::{Error, Result};
+use crate::host::Host;
 use crate::secret::{DEFAULT, Secret, TOKEN};
 use crate::tree;
 
@@ -20,15 +24,21 @@ use crate::tree;
 /// declaration without `services/` declares no account. A provider whose token is missing, fails to
 /// open or fails to read as text is held with why.
 ///
+/// The cloud hosts of `cluster` declare their Google Cloud projects' resources, and `images`
+/// gives their boot disks; without a cluster, no project is read.
+///
 /// # Errors
 ///
 /// [`Error::Io`] and [`Error::Ignore`] when the declaration fails to read, [`Error::Declared`]
 /// when `services/` holds what its layout does not name, and [`Error::Provision`] when an
-/// account's files break their provider's grammar.
-pub fn services(
+/// account's files break their provider's grammar or a cloud host names a project it does not
+/// declare.
+pub fn services<'a>(
     infrastructure: impl AsRef<Path>,
     root: &Seed<Root>,
-) -> Result<provision::Accounts> {
+    cluster: Option<&Declaration>,
+    images: &'a dyn provision::Images,
+) -> Result<provision::Accounts<'a>> {
     let directory = tree::directory(infrastructure)?;
     let dir = Path::new(SERVICES);
     let refused = |path: &Path| {
@@ -94,8 +104,31 @@ pub fn services(
             }
         }
     }
-    let declaration = provision::Declaration::new(accounts)?;
-    Ok(declaration.open(|provider| token(&directory, root, provider)))
+    let mut declaration = provision::Declaration::new(accounts)?;
+    if let Some(cluster) = cluster {
+        declaration = declaration.with_hosts(cluster.hosts().filter_map(cloud))?;
+    }
+    Ok(declaration.open(|provider| token(&directory, root, provider), images))
+}
+
+/// Returns `host` as its Google Cloud project's resources derive from it, when it is a cloud
+/// host: its firewall admits its ports and the daemon's.
+fn cloud(host: &Host) -> Option<google_cloud::Host> {
+    let cloud = host.cloud()?;
+    let architecture = match host.platform() {
+        Platform::Aarch64Linux | Platform::Aarch64Darwin => Architecture::Arm64,
+        Platform::X86_64Linux | Platform::X86_64Darwin => Architecture::X86_64,
+    };
+    let daemon = Port::new(Protocol::Udp, protocol::Relay::PORT);
+    Some(google_cloud::Host {
+        name: host.name().to_string(),
+        project: cloud.project().to_owned(),
+        zone: cloud.zone().clone(),
+        machine_type: cloud.machine_type().to_owned(),
+        disk: cloud.disk(),
+        architecture,
+        ports: host.ports().iter().copied().chain([daemon]).collect(),
+    })
 }
 
 /// Opens `provider`'s token within `directory` under `root`.

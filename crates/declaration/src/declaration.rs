@@ -252,6 +252,8 @@ impl Manifest {
                 files,
                 state_version: declared.state_version.clone(),
                 guest: declared.machine.guest().cloned(),
+                cloud: declared.machine.cloud().cloned(),
+                ports: declared.ports.clone(),
             };
             Ok((name.clone(), host))
         });

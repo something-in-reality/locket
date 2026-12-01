@@ -105,7 +105,7 @@ impl Document {
     /// every role and every hypervisor.
     pub(crate) fn platform(&self, name: &Name) -> Platform {
         match &self.hosts[name].machine {
-            Machine::Own { system, .. } => *system,
+            Machine::Own { system, .. } | Machine::Cloud { system, .. } => *system,
             Machine::Guest(guest) => self.platform(&guest.hypervisor).linux(),
         }
     }
@@ -475,6 +475,68 @@ mod tests {
             refusal.contains("duplicate `base` in `modules` of host `b`"),
             "{refusal}"
         );
+    }
+
+    // A cloud host states its project, zone, machine type and disk together, and a Linux system;
+    // any NixOS host states the ports it serves, and a Mac none.
+    #[test]
+    fn cloud_host_states_its_instance_together() {
+        let host = |keys: &str| with_darwin("log = \"a\"") + &format!("[hosts.forge]\n{keys}\n");
+        let instance = "project = \"acme-infra\"\nzone = \"us-central1-a\"\n\
+                        machine-type = \"c4a-standard-4\"\ndisk = \"100GiB\"";
+        let document = parse(&host(&format!(
+            "system = \"aarch64-linux\"\n{instance}\nports = [\"443/tcp\", \"60000-61000/udp\"]"
+        )))
+        .expect("a cloud host");
+        let declared = &document.hosts[&name("forge")];
+        let cloud = declared.machine.cloud().expect("an instance");
+        assert_eq!(cloud.project(), "acme-infra");
+        assert_eq!(cloud.zone().region(), "us-central1");
+        assert_eq!(cloud.machine_type(), "c4a-standard-4");
+        assert_eq!(cloud.disk(), 100);
+        let ports: Vec<String> = declared.ports.iter().map(ToString::to_string).collect();
+        assert_eq!(ports, ["443/tcp", "60000-61000/udp"]);
+        assert_eq!(document.platform(&name("forge")), Platform::Aarch64Linux);
+        let guest = parse(&host(
+            "hypervisor = \"laptop\"\nmemory = \"1GiB\"\ndisk = \"8GiB\"\nports = [\"80/tcp\"]",
+        ))
+        .expect("a guest serving a port");
+        assert!(guest.hosts[&name("forge")].machine.cloud().is_none());
+        let linux = format!("system = \"aarch64-linux\"\n{instance}");
+        for (keys, named) in [
+            (
+                String::from(
+                    "system = \"aarch64-linux\"\nproject = \"acme-infra\"\nzone = \"us-central1-a\"",
+                ),
+                "incomplete cloud host: only `project` and `zone` stated",
+            ),
+            (
+                format!("{instance}\nhypervisor = \"laptop\"\nmemory = \"1GiB\""),
+                "`hypervisor` and `memory` not permitted on a cloud host",
+            ),
+            (instance.to_owned(), "missing `system`"),
+            (
+                linux.replace("aarch64-linux", "aarch64-darwin"),
+                "invalid `system` of a cloud host: `aarch64-darwin` is not Linux",
+            ),
+            (linux.replace("100GiB", "100GB"), "a whole number of GiB"),
+            (
+                linux.replace("us-central1-a", "us-central1"),
+                "invalid zone `us-central1`",
+            ),
+            (linux.replace("c4a-standard-4", "C4A"), "a machine type"),
+            (
+                String::from("system = \"x86_64-linux\"\nports = [\"443\"]"),
+                "invalid port `443`",
+            ),
+            (
+                String::from("system = \"aarch64-darwin\"\nports = [\"443/tcp\"]"),
+                "`ports` not permitted on a Mac",
+            ),
+        ] {
+            let refusal = chain(&parse(&host(&keys)).expect_err(&keys));
+            assert!(refusal.contains(named), "{keys}: {refusal}");
+        }
     }
 
     // A host's name may begin with a digit, as a table's key and as a role's host.

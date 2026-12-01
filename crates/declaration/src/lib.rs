@@ -42,9 +42,10 @@ mod tree;
 
 pub use declaration::Declaration;
 pub use error::{Error, Result};
-pub use host::{Class, Guest, Host, StateVersion};
+pub use host::{Class, Cloud, Guest, Host, StateVersion};
 pub use manifest::{CLUSTERS, lock, manifest};
 pub use membership::{MEMBERSHIP, Membership, Pinned};
+pub use provision::google_cloud::{Port, Protocol, Zone};
 pub use secret::Secret;
 pub use services::services;
 pub use tree::{HOME, directory};

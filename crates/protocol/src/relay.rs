@@ -51,6 +51,9 @@ impl From<Option<RelayUrl>> for Relay {
 }
 
 impl Relay {
+    /// The UDP port a host's endpoint binds, which a cloud host's firewall rule admits.
+    pub const PORT: u16 = PORT;
+
     /// Binds a host's endpoint: this preset's builder as `configure` completes it, on UDP port
     /// 23566, which the host's firewall accepts, so a peer's first packet reaches it. While another
     /// socket holds the port, the endpoint binds a port of the system's choosing and the host

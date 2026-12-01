@@ -781,7 +781,7 @@ fn with_services(dir: &Path) {
 /// Reads the accounts of the declaration `dir` under the known-answer root, and returns what
 /// its plan could not read, with why: each provider whose token failed, here before any call.
 async fn unread(dir: &Path) -> Vec<(String, String)> {
-    let accounts = declaration::services(dir, &known_root()).expect("the accounts");
+    let accounts = declaration::services(dir, &known_root(), None, &()).expect("the accounts");
     accounts
         .plan()
         .await
@@ -796,7 +796,7 @@ fn services_refused(case: &str, edit: impl FnOnce(&Path)) -> Error {
     let dir = tempfile::tempdir().expect("a directory");
     with_services(dir.path());
     edit(dir.path());
-    declaration::services(dir.path(), &known_root()).expect_err(case)
+    declaration::services(dir.path(), &known_root(), None, &()).expect_err(case)
 }
 
 // The accounts are read from `services/` at the declaration's root, which holds no
@@ -905,4 +905,76 @@ fn state_version_is_the_hosts_declared_one() {
     let dev_5 = declaration.host(&name("dev-5")).expect("the host");
     assert_eq!(dev_5.state_version(), None);
     assert_eq!(dev_5.class(), Class::Nixos);
+}
+
+/// Returns what the plan of the accounts of `dir` could not read, as `<subject>: <why>`, its
+/// Google Cloud projects' resources declared by the cloud hosts of `cluster`.
+async fn unread_beside(dir: &Path, cluster: Option<&Declaration>) -> Vec<String> {
+    let accounts = declaration::services(dir, &known_root(), cluster, &()).expect("the accounts");
+    let plan = accounts.plan().await;
+    plan.unread()
+        .iter()
+        .map(|(subject, why)| format!("{subject}: {}", why.message()))
+        .collect()
+}
+
+// A cloud host resolves with its instance and its ports, and declares its project's resources
+// beside the accounts of `services/`: a project its hosts name is read, here unread for its
+// missing token; without the cluster, it is not read; a host naming a project `services/` does
+// not declare is refused.
+#[tokio::test(flavor = "multi_thread")]
+async fn cloud_hosts_declare_their_projects_resources() {
+    let dir = fixture_copy();
+    rewrite(dir.path(), MANIFEST, |text| {
+        text + "\n[hosts.forge]\nsystem = \"aarch64-linux\"\nproject = \"acme-infra\"\n\
+                zone = \"us-central1-a\"\nmachine-type = \"c4a-standard-4\"\ndisk = \"100GiB\"\n\
+                ports = [\"443/tcp\"]\n"
+    });
+    let project = dir.path().join("services/google-cloud/acme-infra");
+    fs::create_dir_all(&project).expect("the project");
+    fs::write(project.join("default.toml"), "").expect("its settings");
+    let declaration = open(dir.path()).expect("the declaration");
+    let forge = declaration.host(&name("forge")).expect("the cloud host");
+    let cloud = forge.cloud().expect("its instance");
+    assert_eq!(
+        (
+            cloud.project(),
+            cloud.zone().to_string(),
+            cloud.machine_type(),
+            cloud.disk()
+        ),
+        (
+            "acme-infra",
+            String::from("us-central1-a"),
+            "c4a-standard-4",
+            100
+        )
+    );
+    assert_eq!(forge.ports()[0].to_string(), "443/tcp");
+    let dev_5 = declaration.host(&name("dev-5")).expect("a host");
+    assert!(dev_5.cloud().is_none() && dev_5.ports().is_empty());
+
+    assert_eq!(
+        unread_beside(dir.path(), Some(&declaration)).await,
+        [
+            "google-cloud: secret `services/google-cloud/token.secret` not found; seal it with \
+             `belmont seal services/google-cloud/token.secret`"
+        ]
+    );
+    assert_eq!(
+        unread_beside(dir.path(), None).await,
+        ["google-cloud: not read: its resources derive from the cluster's hosts"]
+    );
+
+    rewrite(dir.path(), MANIFEST, |text| {
+        text.replace("acme-infra", "other-project")
+    });
+    let declaration = open(dir.path()).expect("the declaration");
+    let refused = declaration::services(dir.path(), &known_root(), Some(&declaration), &())
+        .expect_err("an undeclared project");
+    assert!(
+        chain(&refused).contains("unknown project `other-project` of host `forge`"),
+        "{}",
+        chain(&refused)
+    );
 }

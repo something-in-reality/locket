@@ -5,6 +5,7 @@ use bytesize::ByteSize;
 use identity::{Name, UserName};
 use nix::Platform;
 use protocol::process::File;
+use provision::google_cloud::{Port, Zone};
 use serde::{Deserialize, Serialize};
 
 use crate::error::Error;
@@ -76,6 +77,8 @@ pub(crate) struct Declared {
     pub(crate) state_version: Option<StateVersion>,
     /// The machine that runs it.
     pub(crate) machine: Machine,
+    /// What it serves to the internet.
+    pub(crate) ports: Vec<Port>,
 }
 
 /// The machine that runs a host.
@@ -86,19 +89,29 @@ pub(crate) enum Machine {
     /// A virtual machine on another host the cluster declares, which runs that host's
     /// architecture on Linux.
     Guest(Guest),
+    /// A Compute Engine instance of the platform it states, a Linux one.
+    Cloud { system: Platform, cloud: Cloud },
 }
 
 impl Machine {
     /// Returns the guest, when the machine is one.
     pub(crate) fn guest(&self) -> Option<&Guest> {
         match self {
-            Machine::Own { .. } => None,
+            Machine::Own { .. } | Machine::Cloud { .. } => None,
             Machine::Guest(guest) => Some(guest),
+        }
+    }
+
+    /// Returns the instance, when the machine is one.
+    pub(crate) fn cloud(&self) -> Option<&Cloud> {
+        match self {
+            Machine::Own { .. } | Machine::Guest(_) => None,
+            Machine::Cloud { cloud, .. } => Some(cloud),
         }
     }
 }
 
-/// A host's table as written, before its guest's keys are read together.
+/// A host's table as written, before its guest's or its instance's keys are read together.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
 struct Fields {
@@ -112,62 +125,206 @@ struct Fields {
     memory: Option<ByteSize>,
     disk: Option<ByteSize>,
     shares: Option<Vec<Share>>,
+    project: Option<String>,
+    zone: Option<Zone>,
+    #[serde(rename = "machine-type")]
+    machine_type: Option<MachineType>,
+    ports: Option<Vec<Port>>,
+}
+
+/// Returns each key of `keys` stated, in backticks, joined by `and`.
+fn stated(keys: &[(&str, bool)]) -> String {
+    let stated: Vec<String> = keys
+        .iter()
+        .filter(|(_, stated)| *stated)
+        .map(|(key, _)| format!("`{key}`"))
+        .collect();
+    stated.join(" and ")
+}
+
+impl Fields {
+    /// Reads `project`, `zone`, `machine-type` and `disk` as one instance, which states all four,
+    /// and a Linux `system`, whose disk is whole GiB; a cloud host states no guest's keys.
+    fn cloud(self) -> Result<Machine, Error> {
+        let guest = [
+            ("hypervisor", self.hypervisor.is_some()),
+            ("memory", self.memory.is_some()),
+            ("shares", self.shares.is_some()),
+        ];
+        if guest.iter().any(|(_, stated)| *stated) {
+            return Err(Error::declared(format!(
+                "{} not permitted on a cloud host",
+                stated(&guest)
+            )));
+        }
+        let (Some(project), Some(zone), Some(machine_type), Some(disk)) =
+            (&self.project, &self.zone, &self.machine_type, self.disk)
+        else {
+            return Err(Error::declared(format!(
+                "incomplete cloud host: only {} stated",
+                stated(&[
+                    ("project", self.project.is_some()),
+                    ("zone", self.zone.is_some()),
+                    ("machine-type", self.machine_type.is_some()),
+                    ("disk", self.disk.is_some()),
+                ])
+            )));
+        };
+        let system = self
+            .system
+            .ok_or_else(|| Error::declared("missing `system`"))?;
+        if system.is_darwin() {
+            return Err(Error::declared(format!(
+                "invalid `system` of a cloud host: `{system}` is not Linux"
+            )));
+        }
+        if disk.as_u64() % GIB != 0 {
+            return Err(Error::value(
+                "a disk of a cloud host: a whole number of GiB",
+                disk.to_string(),
+            ));
+        }
+        Ok(Machine::Cloud {
+            system,
+            cloud: Cloud {
+                project: project.clone(),
+                zone: zone.clone(),
+                machine_type: machine_type.clone(),
+                disk,
+            },
+        })
+    }
 }
 
 impl TryFrom<Fields> for Declared {
     type Error = Error;
 
     /// Reads `hypervisor`, `memory` and `disk` as one guest, which states all three or none, with
-    /// its `shares`; a guest states no `system`, and every other host states one.
+    /// its `shares`; or `project`, `zone`, `machine-type` and `disk` as one instance. A guest
+    /// states no `system`, and every other host states one. A Mac serves no `ports`.
     fn try_from(fields: Fields) -> Result<Self, Error> {
-        let guest = match (fields.hypervisor, fields.memory, fields.disk) {
+        let ports = fields.ports.clone().unwrap_or_default();
+        let cloud =
+            fields.project.is_some() || fields.zone.is_some() || fields.machine_type.is_some();
+        let (modules, users) = (fields.modules.clone(), fields.users.clone());
+        let state_version = fields.state_version.clone();
+        let machine = if cloud {
+            fields.cloud()?
+        } else {
+            fields.machine()?
+        };
+        if !ports.is_empty() && matches!(machine, Machine::Own { system } if system.is_darwin()) {
+            return Err(Error::declared("`ports` not permitted on a Mac"));
+        }
+        Ok(Declared {
+            modules,
+            users,
+            state_version,
+            machine,
+            ports,
+        })
+    }
+}
+
+impl Fields {
+    /// Reads `hypervisor`, `memory` and `disk` as one guest, which states all three or none, with
+    /// its `shares`; a guest states no `system`, and every other host states one.
+    fn machine(self) -> Result<Machine, Error> {
+        let guest = match (self.hypervisor, self.memory, self.disk) {
             (Some(hypervisor), Some(memory), Some(disk)) => Some(Guest {
                 hypervisor,
                 memory,
                 disk,
-                shares: fields.shares.unwrap_or_default(),
+                shares: self.shares.unwrap_or_default(),
             }),
-            (None, None, None) if fields.shares.is_some() => {
+            (None, None, None) if self.shares.is_some() => {
                 return Err(Error::declared(
                     "`shares` not permitted without `hypervisor`",
                 ));
             }
             (None, None, None) => None,
             (hypervisor, memory, disk) => {
-                let stated = [
-                    ("hypervisor", hypervisor.is_some()),
-                    ("memory", memory.is_some()),
-                    ("disk", disk.is_some()),
-                ];
-                let stated: Vec<_> = stated
-                    .iter()
-                    .filter(|(_, stated)| *stated)
-                    .map(|(key, _)| format!("`{key}`"))
-                    .collect();
                 return Err(Error::declared(format!(
                     "incomplete guest: only {} stated",
-                    stated.join(" and ")
+                    stated(&[
+                        ("hypervisor", hypervisor.is_some()),
+                        ("memory", memory.is_some()),
+                        ("disk", disk.is_some()),
+                    ])
                 )));
             }
         };
-        let machine = match (guest, fields.system) {
-            (Some(_), Some(system)) => {
-                return Err(Error::declared(format!(
-                    "`system` not permitted on a guest: `{system}`"
-                )));
-            }
-            (Some(guest), None) => Machine::Guest(guest),
-            (None, Some(system)) => Machine::Own { system },
-            (None, None) => {
-                return Err(Error::declared("missing `system`"));
-            }
-        };
-        Ok(Declared {
-            modules: fields.modules,
-            users: fields.users,
-            state_version: fields.state_version,
-            machine,
-        })
+        match (guest, self.system) {
+            (Some(_), Some(system)) => Err(Error::declared(format!(
+                "`system` not permitted on a guest: `{system}`"
+            ))),
+            (Some(guest), None) => Ok(Machine::Guest(guest)),
+            (None, Some(system)) => Ok(Machine::Own { system }),
+            (None, None) => Err(Error::declared("missing `system`")),
+        }
+    }
+}
+
+/// A Compute Engine machine type: lower-case letters, digits and `-`, as `c4a-standard-4`.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(try_from = "String")]
+pub(crate) struct MachineType(String);
+
+impl TryFrom<String> for MachineType {
+    type Error = Error;
+
+    fn try_from(text: String) -> Result<Self, Error> {
+        let valid = !text.is_empty()
+            && text
+                .chars()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-');
+        if valid {
+            Ok(MachineType(text))
+        } else {
+            Err(Error::value(
+                "a machine type: lower-case letters, digits and `-`, as `c4a-standard-4`",
+                text,
+            ))
+        }
+    }
+}
+
+/// A GiB, the unit Compute Engine sizes a disk in.
+const GIB: u64 = 1 << 30;
+
+/// A cloud host's instance: the Google Cloud project and zone it is in, its machine type, and
+/// the size of its boot disk.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Cloud {
+    pub(crate) project: String,
+    pub(crate) zone: Zone,
+    pub(crate) machine_type: MachineType,
+    pub(crate) disk: ByteSize,
+}
+
+impl Cloud {
+    /// Returns the project: an account of `services/google-cloud/`.
+    #[must_use]
+    pub fn project(&self) -> &str {
+        &self.project
+    }
+
+    /// Returns the zone.
+    #[must_use]
+    pub fn zone(&self) -> &Zone {
+        &self.zone
+    }
+
+    /// Returns the machine type, as `c4a-standard-4`.
+    #[must_use]
+    pub fn machine_type(&self) -> &str {
+        &self.machine_type.0
+    }
+
+    /// Returns the size of the boot disk, in GiB.
+    #[must_use]
+    pub fn disk(&self) -> u64 {
+        self.disk.as_u64() / GIB
     }
 }
 
@@ -267,6 +424,8 @@ pub struct Host {
     pub(crate) files: Vec<File>,
     pub(crate) state_version: Option<StateVersion>,
     pub(crate) guest: Option<Guest>,
+    pub(crate) cloud: Option<Cloud>,
+    pub(crate) ports: Vec<Port>,
 }
 
 impl Host {
@@ -319,5 +478,17 @@ impl Host {
     #[must_use]
     pub fn guest(&self) -> Option<&Guest> {
         self.guest.as_ref()
+    }
+
+    /// Returns the instance the host runs as, when it is a cloud host.
+    #[must_use]
+    pub fn cloud(&self) -> Option<&Cloud> {
+        self.cloud.as_ref()
+    }
+
+    /// Returns what the host serves to the internet, which its firewall admits.
+    #[must_use]
+    pub fn ports(&self) -> &[Port] {
+        &self.ports
     }
 }
