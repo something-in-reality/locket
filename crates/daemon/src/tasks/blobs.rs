@@ -8,11 +8,10 @@ use std::time::Duration;
 use anyhow::{Context as _, Result};
 use identity::{EndpointId, Host, Id};
 use object::{Prefix, Store};
-use protocol::Closure;
+use protocol::{Closure, Folds};
 use tokio::time::Instant;
 use tracing::{debug, warn};
 
-use super::Folds;
 use super::backoff::{Backoff, Reconcile, transient};
 use crate::install;
 
@@ -133,21 +132,20 @@ impl Tags {
 impl Reconcile for Tags {
     const TASK: &'static str = "tags";
 
-    /// Tags exactly the closures the folds name for this host ([`protocol::Folds::tags`]) under
-    /// [`PREFIX`], then fetches each the store lacks from the providers and from the author of
-    /// the newest `Declaration`. While a closure waits for its first provider
+    /// Tags exactly the closures the folds name for this host
+    /// ([`protocol::fold::Ref::tags`]) under [`PREFIX`], then fetches each the store lacks from
+    /// the providers and from the author of the newest `Declaration`. While a closure waits for its first provider
     /// ([`Fetched::Waiting`]), it reads the folds, tags and fetches again after a backoff's wait.
     async fn reconcile(&mut self, folds: &mut Folds) -> Result<()> {
         let mut waits = Backoff::default();
         loop {
-            let (closures, providers) = match folds.declaration() {
-                Some(declaration) => {
-                    let providers = install::providers(&declaration).chain([declaration.author]);
-                    let host = self.host;
-                    let closures = folds.read(&declaration, |folds| folds.tags(host));
-                    (closures, providers.collect::<Vec<_>>())
-                }
-                None => (BTreeSet::new(), Vec::new()),
+            let (closures, providers) = {
+                let folds = folds.borrow();
+                let providers = folds.declaration().map_or_else(Vec::new, |declaration| {
+                    let providers = install::providers(declaration).chain([declaration.author]);
+                    providers.collect::<Vec<_>>()
+                });
+                (folds.tags(self.host), providers)
             };
             tokio::time::timeout(
                 TAG,

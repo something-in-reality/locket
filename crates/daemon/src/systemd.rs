@@ -14,7 +14,7 @@ use identity::Credential;
 use jiff::Timestamp;
 use log::Log;
 use nix::{Profile, System};
-use protocol::Declarations;
+use protocol::Folds;
 use tokio::sync::watch;
 use tokio::task::JoinSet;
 use tracing_subscriber::EnvFilter;
@@ -104,16 +104,16 @@ pub(crate) fn ready() -> Result<()> {
 }
 
 /// Spawns into `tasks` the journal's forwarder of belmont's units ([`journal::Journal`]), which
-/// appends to `log` and keeps its cursor in `state`, and returns the journal time of the newest
-/// entry it has forwarded.
+/// appends to `log`, waits on `folds` after a refusal, and keeps its cursor in `state`; and
+/// returns the journal time of the newest entry it has forwarded.
 pub(crate) fn diagnostics(
     tasks: &mut JoinSet<Result<Infallible>>,
     log: &Log,
     state: &Path,
-    declarations: &Declarations,
+    folds: &Folds,
 ) -> watch::Receiver<Timestamp> {
     let units = [UNIT, SWITCH_UNIT].map(|unit| format!("--unit={unit}"));
     let (journal, forwarded) = journal::Journal::new(units, state.join("journal-cursor"), log);
-    tasks.spawn(journal.run(declarations.clone()));
+    tasks.spawn(journal.run(folds.clone()));
     forwarded
 }

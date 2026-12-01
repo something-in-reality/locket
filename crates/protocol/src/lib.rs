@@ -21,13 +21,14 @@
 //!   its endpoint with [`Relay::host`], on the port its firewall accepts.
 //! - The process's configuration: [`process::Process`], what a host's process reads of its closure,
 //!   which `build` writes and the process reads.
-//! - The folds, [`Deploys`] and [`Statuses`], each folded record by record with `insert`, and
-//!   idempotent under redelivery. The newest `Declaration` is the fold
-//!   [`Declarations`], folded with [`Declaration::newest`].
-//! - The decisions: methods of [`Folds`], the view of the folds with the newest `Declaration`,
-//!   and of a `Declaration`, among them what `belmont apply` plans and reports, a host's
-//!   [`Change`] and [`Progress`] and the [`Outcome`] of them all, which read time only from
-//!   records, so a recorded log replays to the same decisions.
+//! - The folds: [`Folds`] folds the `declaration`, `deploy` and `status` topics of a log and keeps
+//!   them current; [`Deploys`] and [`Statuses`] fold record by record with `insert`, idempotent
+//!   under redelivery, and the newest `Declaration` is [`Declarations`], folded with
+//!   [`Declaration::newest`].
+//! - The decisions: methods of [`fold::Ref`], the folds borrowed ([`Folds::borrow`]), and of a
+//!   `Declaration`, among them what `belmont apply` plans and reports, a host's [`Change`] and
+//!   [`Progress`] and the [`Outcome`] of them all, which read time only from records, so a
+//!   recorded log replays to the same decisions.
 //!
 //! # Examples
 //!
@@ -49,7 +50,7 @@ mod declaration;
 mod deploy;
 mod diagnostic;
 mod error;
-mod fold;
+pub mod fold;
 pub mod process;
 mod progress;
 mod relay;

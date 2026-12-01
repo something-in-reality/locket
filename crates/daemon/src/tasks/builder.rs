@@ -3,7 +3,7 @@
 //!
 //! A reconcile keeps the out-link of each host the newest `Declaration` assigns this builder and
 //! removes every other, so the out-links are a function of that record, and then builds what
-//! [`protocol::Folds::unbuilt`] names for this builder. For each host it installs the
+//! [`protocol::fold::Ref::unbuilt`] names for this builder. For each host it installs the
 //! derivation's closure unless the store holds the system already, builds the derivation rooted
 //! at an out-link in the state directory, adds the system's closure to the blob store, and appends
 //! a `Deploy` ([`Installer::build`]). A build nix reports failed, or one that outlasts its bound,
@@ -29,12 +29,13 @@ use jiff::Timestamp;
 use log::{Log, Record, Writer};
 use nix::{Daemon, System};
 use object::Store;
-use protocol::{Closure, Declaration, Deploy, Deploys};
+use protocol::fold::Ref;
+use protocol::{Closure, Declaration, Deploy, Folds};
 use tokio::sync::watch;
 use tracing::{info, warn};
 
 use super::backoff::{Backoff, Reconcile};
-use super::{Folds, daemon, folded};
+use super::{daemon, folded};
 use crate::install::{self, Installer};
 
 /// The longest a built system's closure takes to enter the blob store.
@@ -99,29 +100,34 @@ impl Builder {
         Backoff::default().run(&mut self, &mut folds).await
     }
 
-    /// Builds each host [`protocol::Folds::unbuilt`] names for this builder through `daemon`,
+    /// Builds each host [`protocol::fold::Ref::unbuilt`] names for this builder through `daemon`,
     /// appends its `Deploy`, and returns from each append once the deploy fold holds it. An
     /// installation or a build ends, and the reconcile with it, once the newest `Declaration`
-    /// names its system for no host (`Declaration::names`).
+    /// names its system for no host (`Declaration::names`). A newer `Declaration` folded while
+    /// the pending `Deploy`s are appended ends the reconcile, and the next builds for it.
     ///
     /// # Errors
     ///
     /// The fold failing to hold an appended `Deploy`, and any failure but a build's own.
     async fn reconcile_through(&mut self, folds: &mut Folds, daemon: &mut Daemon) -> Result<()> {
-        let Some(declaration) = folds.declaration() else {
+        let Some(declaration) = folds.borrow().declaration().cloned() else {
             return Ok(());
         };
         self.unlink(&declaration.payload)?;
         self.pending
             .retain(|_, deploy| deploy.declaration == declaration.offset);
-        self.deliver(&declaration, &mut folds.deploys).await?;
+        self.deliver(&declaration, folds).await?;
         let builder = self.host;
-        let unbuilt = folds.read(&declaration, |folds| {
+        let unbuilt = {
+            let folds = folds.borrow();
+            if folds.declaration().map(|newest| newest.offset) != Some(declaration.offset) {
+                return Ok(());
+            }
             let unbuilt = folds.unbuilt(builder).into_iter();
             unbuilt
                 .map(|(host, build)| (host, build.clone()))
                 .collect::<Vec<_>>()
-        });
+        };
         let providers: Vec<EndpointId> = install::providers(&declaration)
             .chain([declaration.author])
             .collect();
@@ -167,7 +173,7 @@ impl Builder {
                 result,
             };
             self.pending.insert(host, deploy);
-            self.deliver(&declaration, &mut folds.deploys).await?;
+            self.deliver(&declaration, folds).await?;
         }
         Ok(())
     }
@@ -181,16 +187,16 @@ impl Builder {
     async fn deliver(
         &mut self,
         declaration: &Record<Declaration>,
-        deploys: &mut watch::Receiver<Deploys>,
+        folds: &mut Folds,
     ) -> Result<()> {
         while let Some((&host, deploy)) = self.pending.first_key_value() {
             let offset = self.writer.append(deploy).await?;
             info!(%host, %offset, result = ?deploy.result, "deployed");
-            let holds = |deploys: &Deploys| {
-                let held = deploys.get(declaration, host);
+            let holds = |folds: &Ref<'_>| {
+                let held = folds.deploys().get(declaration, host);
                 held.is_some_and(|held| held.offset >= offset)
             };
-            folded(deploys, holds).await?;
+            folded(folds, holds).await?;
             self.pending.remove(&host);
         }
         Ok(())
@@ -261,7 +267,7 @@ mod tests {
     use log::server::Server;
     use log::{Log, Offset, Payload as _, Record};
     use nix::{Derivation, StorePath};
-    use protocol::{Build, Roles, Statuses, Topology};
+    use protocol::{Build, Deploys, Roles, Statuses, Topology};
 
     use super::*;
 
@@ -450,13 +456,12 @@ mod tests {
         let installer = Installer::new(builder_endpoint, Some(store.clone()));
         let mut task = Builder::new(builder, state.path(), store, &log, forwarded, installer)
             .expect("a builder");
-        let mut deploys = log.fold(Deploys::insert).await.expect("the fold");
-        let unbuilt = |deploys: &Deploys| {
-            let statuses = Statuses::default();
-            let folds = protocol::Folds::new(&declaration, deploys, &statuses);
-            folds.unbuilt(builder).len()
-        };
-        assert_eq!(unbuilt(&deploys.borrow()), 1);
+        let (_declared, declarations) = watch::channel(Some(declaration.clone()));
+        let (_reported, statuses) = watch::channel(Statuses::default());
+        let deploys = log.fold(Deploys::insert).await.expect("the fold");
+        let mut folds = Folds::new(declarations, deploys, statuses);
+        let unbuilt = |folds: &Folds| folds.borrow().unbuilt(builder).len();
+        assert_eq!(unbuilt(&folds), 1);
 
         let deploy = Deploy {
             host: built,
@@ -464,15 +469,15 @@ mod tests {
             result: Err("exit 1".to_owned()),
         };
         task.pending.insert(built, deploy.clone());
-        let refused = task.deliver(&declaration, &mut deploys).await;
+        let refused = task.deliver(&declaration, &mut folds).await;
         assert!(refused.is_err(), "the log takes no deploy yet");
         assert_eq!(task.pending.get(&built), Some(&deploy));
 
         taken.store(true, Ordering::SeqCst);
-        let delivered = task.deliver(&declaration, &mut deploys).await;
+        let delivered = task.deliver(&declaration, &mut folds).await;
         delivered.expect("the log takes the deploy");
         assert!(task.pending.is_empty());
-        task.deliver(&declaration, &mut deploys)
+        task.deliver(&declaration, &mut folds)
             .await
             .expect("nothing is left to append");
         let records = log.fold(Vec::<Record<Deploy>>::push).await;
@@ -483,7 +488,7 @@ mod tests {
             .map(|record| record.payload.clone())
             .collect();
         assert_eq!(appended, [deploy]);
-        assert_eq!(unbuilt(&deploys.borrow()), 0);
+        assert_eq!(unbuilt(&folds), 0);
     }
 
     // A build that outlasts the test is under way when a newer `Declaration` arrives that names

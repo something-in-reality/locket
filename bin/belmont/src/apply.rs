@@ -59,9 +59,9 @@ use iroh_blobs::api::TempTag;
 use log::{Log, Offset, Record};
 use nix::{Daemon, Derivation, System};
 use object::Store;
+use protocol::fold::Ref;
 use protocol::{
-    Build, Change, Closure, Declaration, Declarations, Deploy, Deploys, Diagnostic, Failure,
-    Outcome, Progress, Statuses,
+    Build, Change, Closure, Declaration, Deploy, Diagnostic, Failure, Folds, Outcome, Progress,
 };
 use tokio::sync::watch;
 use tokio::time::{Instant, sleep_until};
@@ -393,16 +393,6 @@ fn counted(count: usize, noun: &str, state: &str) -> Option<String> {
     (count > 0).then(|| format!("{count} {noun}{plural}{state}"))
 }
 
-/// The folds of the log a plan reads: the newest `Declaration`, and each host's status.
-type Folded = (Declarations, watch::Receiver<Statuses>);
-
-/// Folds the topics of [`Folded`] from `log`.
-async fn fold(log: &Log) -> log::Result<Folded> {
-    let declarations = log.fold(Declaration::newest).await?;
-    let statuses = log.fold(Statuses::insert).await?;
-    Ok((declarations, statuses))
-}
-
 /// What a plan is read against, as its first line says.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Against {
@@ -541,7 +531,7 @@ struct Context<'a> {
     reused: Vec<Derivation<System>>,
     mac: Option<Mac<'a>>,
     log: Log,
-    folded: Option<Folded>,
+    folded: Option<Folds>,
 }
 
 impl<'a> Context<'a> {
@@ -590,7 +580,7 @@ impl<'a> Context<'a> {
             evaluated.try_collect::<Vec<_>>().await
         };
         let folding = async {
-            let folded = fold(&log).await.ok();
+            let folded = Folds::fold(&log).await.ok();
             if folded.is_some() {
                 warn_skipped(&log, &log_host).await?;
             }
@@ -598,7 +588,7 @@ impl<'a> Context<'a> {
         };
         let (evaluated, folded) = tokio::try_join!(evaluating, folding)?;
         let against = match &folded {
-            Some((declarations, ..)) => Against::Newest(declarations.borrow().clone()),
+            Some(folds) => Against::Newest(folds.borrow().declaration().cloned()),
             None => Against::Nothing,
         };
         let newest = against.newest().map(|newest| &newest.payload);
@@ -730,13 +720,13 @@ impl Answers {
         } = plan;
         let newest = against.newest();
         let plan = record.plan(newest.map(|newest| &newest.payload));
-        let ((declarations, statuses), object_hosts) = async {
+        let (folds, object_hosts) = async {
             if let Some(mac) = &mac {
                 let host = mac.host();
                 let id = record.topology().hosts()[host.name()];
                 let reported = folded
                     .as_ref()
-                    .is_some_and(|(_, statuses)| statuses.borrow().get(id).is_some());
+                    .is_some_and(|folds| folds.borrow().statuses().get(id).is_some());
                 if !reported || !guests.is_empty() {
                     let derivation = &record.builds()[&id].derivation;
                     mac.authorize(derivation)?;
@@ -759,7 +749,7 @@ impl Answers {
             let folded = match folded {
                 Some(folded) => folded,
                 None => {
-                    let folded = fold(&log).await.context(reading.clone())?;
+                    let folded = Folds::fold(&log).await.context(reading.clone())?;
                     warn_skipped(&log, &log_host).await?;
                     folded
                 }
@@ -776,7 +766,7 @@ impl Answers {
                 *change != Change::Removed
                     && Some(host) != local
                     && declared.is_ok_and(|host| host.class() == Class::Darwin)
-                    && statuses.borrow().get(*id).is_none()
+                    && folds.borrow().statuses().get(*id).is_none()
             });
         for (host, ..) in &unreported {
             let line = unreported_line(host);
@@ -785,7 +775,10 @@ impl Answers {
         }
         let waiting: Vec<_> = plan
             .iter()
-            .filter(|(_, id, change, system)| statuses.borrow().awaits(*id, *change, system))
+            .filter(|(_, id, change, system)| {
+                let folds = folds.borrow();
+                folds.statuses().awaits(*id, *change, system)
+            })
             .map(|(host, id, _, system)| {
                 let builder = record.heard(*id).nth(1);
                 (host.clone(), *id, builder, system.clone())
@@ -832,7 +825,6 @@ impl Answers {
             .context("failed to deliver the published systems")?;
         tracing::info!(%object_host, closures = closures.len(), "an object host holds the closures");
 
-        let deploys = log.fold(Deploys::insert).await.context(reading.clone())?;
         let insert = move |diagnostics: &mut Diagnostics, record: Record<Diagnostic>| {
             if authors.contains(&record.author) {
                 diagnostics.entry(record.author).or_default().push(record);
@@ -840,13 +832,8 @@ impl Answers {
         };
         let diagnostics = log.after(appended).fold(insert).await.context(reading)?;
         let mut report = Report::new(appended, waiting.into_iter());
-        let folds = Folds {
-            declarations,
-            deploys,
-            statuses: statuses.clone(),
-            diagnostics,
-        };
-        let outcome = follow(&mut report, live, table, folds).await?;
+        let followed = Followed { folds, diagnostics };
+        let outcome = follow(&mut report, live, table, followed).await?;
         drop(held);
         router.shutdown().await.ok();
         let code = match outcome {
@@ -967,22 +954,14 @@ impl Report {
         }
     }
 
-    /// Reads each host's progress from the folds and `declaration`, the newest `Declaration`,
-    /// and returns the line of each host whose progress changed. Progress is read
-    /// once the declaration fold holds the report's declaration. A failed build's detail holds
-    /// the build's log from `diagnostics`.
-    fn update(
-        &mut self,
-        declaration: Option<&Record<Declaration>>,
-        deploys: &Deploys,
-        statuses: &Statuses,
-        diagnostics: &Diagnostics,
-    ) -> Vec<(Name, Line)> {
-        let Some(declaration) = declaration.filter(|newest| newest.offset == self.declaration)
-        else {
+    /// Reads each host's progress from `folds`, and returns the line of each host whose progress
+    /// changed. Progress is read once the folds hold the report's declaration as the newest. A
+    /// failed build's detail holds the build's log from `diagnostics`.
+    fn update(&mut self, folds: &Ref<'_>, diagnostics: &Diagnostics) -> Vec<(Name, Line)> {
+        let newest = folds.declaration().map(|newest| newest.offset);
+        if newest != Some(self.declaration) {
             return Vec::new();
-        };
-        let folds = protocol::Folds::new(declaration, deploys, statuses);
+        }
         let mut changed = Vec::new();
         for (host, waited) in &mut self.hosts {
             if waited.progress.is_final() {
@@ -1088,11 +1067,10 @@ fn build_log<'a>(
         .map(|diagnostic| diagnostic.payload.message.clone())
 }
 
-/// The folds `apply` follows once it has appended.
-struct Folds {
-    declarations: Declarations,
-    deploys: watch::Receiver<Deploys>,
-    statuses: watch::Receiver<Statuses>,
+/// The folds `apply` follows once it has appended: the log's, and the diagnostics of the hosts
+/// it waits for.
+struct Followed {
+    folds: Folds,
     diagnostics: watch::Receiver<Diagnostics>,
 }
 
@@ -1104,14 +1082,12 @@ async fn follow(
     report: &mut Report,
     live: &Live,
     table: Table,
-    folds: Folds,
+    followed: Followed,
 ) -> Result<Option<Outcome>> {
-    let Folds {
-        mut declarations,
-        mut deploys,
-        mut statuses,
+    let Followed {
+        mut folds,
         mut diagnostics,
-    } = folds;
+    } = followed;
     let mut bars: BTreeMap<Name, Bar> = report
         .hosts
         .keys()
@@ -1127,12 +1103,7 @@ async fn follow(
     let mut deadline = Instant::now() + QUIET;
     let mut count = 0;
     loop {
-        let changed = report.update(
-            declarations.borrow_and_update().as_ref(),
-            &deploys.borrow_and_update(),
-            &statuses.borrow_and_update(),
-            &diagnostics.borrow_and_update(),
-        );
+        let changed = report.update(&folds.borrow(), &diagnostics.borrow_and_update());
         if !changed.is_empty() {
             deadline = Instant::now() + QUIET;
         }
@@ -1159,9 +1130,9 @@ async fn follow(
         if outcome != Outcome::Converging {
             return Ok(Some(outcome));
         }
-        let superseded = declarations
-            .borrow_and_update()
-            .as_ref()
+        let superseded = folds
+            .borrow()
+            .declaration()
             .map(|newest| newest.offset)
             .filter(|newest| *newest > report.declaration);
         if let Some(newer) = superseded {
@@ -1172,9 +1143,7 @@ async fn follow(
         }
         let ended = || anyhow!("log connection closed");
         tokio::select! {
-            changed = deploys.changed() => changed.map_err(|_| ended())?,
-            changed = statuses.changed() => changed.map_err(|_| ended())?,
-            changed = declarations.changed() => changed.map_err(|_| ended())?,
+            changed = folds.changed() => changed.map_err(|_| ended())?,
             changed = diagnostics.changed() => {
                 changed.map_err(|_| ended())?;
                 let held = diagnostics.borrow().values().map(Vec::len).sum::<usize>();
@@ -1293,7 +1262,7 @@ mod tests {
     use std::path::PathBuf;
 
     use nix::StorePath;
-    use protocol::Status;
+    use protocol::{Deploys, Status, Statuses};
 
     use super::*;
 
@@ -1710,13 +1679,12 @@ mod tests {
             for status in statuses {
                 self.statuses.insert(status);
             }
-            let declaration = Some(&self.declaration);
-            for line in self.report.update(
-                declaration,
-                &self.deploys,
-                &self.statuses,
-                &self.diagnostics,
-            ) {
+            let folds = Folds::new(
+                watch::channel(Some(self.declaration.clone())).1,
+                watch::channel(self.deploys.clone()).1,
+                watch::channel(self.statuses.clone()).1,
+            );
+            for line in self.report.update(&folds.borrow(), &self.diagnostics) {
                 self.printed.push(plain(&self.table.line(&line.1)));
             }
         }
@@ -2063,10 +2031,8 @@ mod tests {
         let (_deploys, deploys) = watch::channel(Deploys::default());
         let (_statuses, statuses) = watch::channel(recorded.statuses.clone());
         let (logged, diagnostics) = watch::channel(Diagnostics::new());
-        let folds = Folds {
-            declarations,
-            deploys,
-            statuses,
+        let followed = Followed {
+            folds: Folds::new(declarations, deploys, statuses),
             diagnostics,
         };
         let started = Instant::now();
@@ -2090,7 +2056,7 @@ mod tests {
         });
         let mut report = recorded.report;
         let live = Live::new(&Layout::default());
-        let followed = follow(&mut report, &live, recorded.table, folds);
+        let followed = follow(&mut report, &live, recorded.table, followed);
         let outcome = tokio::time::timeout(QUIET * 4, followed).await;
         logging.abort();
         assert_eq!(

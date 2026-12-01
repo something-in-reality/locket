@@ -4,8 +4,9 @@
 //! Vector's journald source does, appends a `Diagnostic` for each entry, the entries the journal
 //! has yielded together in one burst, and saves the cursor of the last entry stored once the log
 //! answers, so a restarted process resumes after the last entry the log holds. An append the log
-//! refuses, as it refuses every host the newest `Declaration` does not name, waits for the next
-//! `Declaration` and is sent again with the entries after it, so the journal waits in its place.
+//! refuses, as it refuses every host the newest `Declaration` does not name, waits for the log's
+//! folds to change, as a new `Declaration` changes them, and is sent again with the entries after
+//! it, so the journal waits in its place.
 //! An append the log fails to answer within its bound is sent again at once, and logs nothing:
 //! the folds log that the log is away, and an entry for each attempt would be forwarded in turn.
 //! The forwarder appends only where a cursor can be saved, as `systemd-journal-upload` checks its
@@ -33,7 +34,7 @@ use backon::{BackoffBuilder as _, ExponentialBuilder};
 use futures_util::StreamExt as _;
 use jiff::Timestamp;
 use log::{Log, Writer};
-use protocol::{Declarations, Diagnostic, Priority};
+use protocol::{Diagnostic, Folds, Priority};
 use serde::Deserialize;
 use serde_json::Value;
 use tokio::io::AsyncRead;
@@ -97,8 +98,8 @@ impl Journal {
     /// # Errors
     ///
     /// `journalctl` failing to start or ending, an entry it writes failing to parse, an append
-    /// failing other than by a refusal or the log's bound, and the declaration fold ending.
-    pub(crate) async fn run(mut self, mut declarations: Declarations) -> Result<Infallible> {
+    /// failing other than by a refusal or the log's bound, and a fold ending.
+    pub(crate) async fn run(mut self, mut folds: Folds) -> Result<Infallible> {
         let mut command = Command::new("journalctl");
         command
             .args(["--output=json", "--all", "--follow", "--lines=all"])
@@ -118,7 +119,7 @@ impl Journal {
             .stdout
             .take()
             .context("journalctl output not found")?;
-        self.forward(stdout, &mut declarations).await?;
+        self.forward(stdout, &mut folds).await?;
         let status = journalctl.wait().await?;
         bail!("journalctl exited with {status}")
     }
@@ -127,14 +128,10 @@ impl Journal {
     /// cursor's directory takes a write: the entries it has yielded together go to the log
     /// together, and the cursor of the last one stored is saved once the log answers, before the
     /// next burst is appended ([`Journal::save`]). An append the log refuses waits for the next
-    /// change of `declarations`, and it and the entries after it are sent again; so is an append
+    /// change of `folds`, and it and the entries after it are sent again; so is an append
     /// the log fails to answer, at once. A line longer than [`ENTRY`] is skipped, and logged in
     /// its place.
-    async fn forward(
-        &mut self,
-        journal: impl AsyncRead + Unpin,
-        declarations: &mut Declarations,
-    ) -> Result<()> {
+    async fn forward(&mut self, journal: impl AsyncRead + Unpin, folds: &mut Folds) -> Result<()> {
         self.save(None).await;
         let mut yielded = FramedRead::new(journal, LinesCodec::new()).ready_chunks(BATCH);
         while let Some(lines) = yielded.next().await {
@@ -166,10 +163,9 @@ impl Journal {
                 match appended.into_iter().nth(stored) {
                     None | Some(Ok(_)) => {}
                     Some(Err(error)) if error.is_timeout() => {}
-                    Some(Err(error)) if error.is_refused() => declarations
-                        .changed()
-                        .await
-                        .context("declaration stream ended")?,
+                    Some(Err(error)) if error.is_refused() => {
+                        folds.changed().await.context("log stream ended")?;
+                    }
                     Some(Err(error)) => return Err(error.into()),
                 }
             }
@@ -304,6 +300,22 @@ mod tests {
 
     use super::*;
 
+    /// The senders of the folds of [`folds`].
+    type Senders = (
+        watch::Sender<Option<Record<protocol::Declaration>>>,
+        watch::Sender<protocol::Deploys>,
+        watch::Sender<protocol::Statuses>,
+    );
+
+    /// Returns the folds of an empty log, and their senders, which keep them open.
+    fn folds() -> (Senders, Folds) {
+        let (declared, declarations) = watch::channel(None);
+        let (deployed, deploys) = watch::channel(protocol::Deploys::default());
+        let (statused, statuses) = watch::channel(protocol::Statuses::default());
+        let folds = Folds::new(declarations, deploys, statuses);
+        ((declared, deployed, statused), folds)
+    }
+
     // An entry of the host process, as `journalctl --output=json` wrote it on a NixOS host, reads
     // as its unit, priority, time and message with the event's fields; systemd's entry about the
     // unit names the unit it is about.
@@ -361,9 +373,9 @@ mod tests {
         let log = server.client(&endpoint().await);
         let cursor = state.path().join("cursor");
         let (mut forwarder, _) = Journal::new(["unused"], cursor.clone(), &log);
-        let (_declared, mut declarations) = watch::channel(None);
+        let (_senders, mut folds) = folds();
         forwarder
-            .forward(journal.as_bytes(), &mut declarations)
+            .forward(journal.as_bytes(), &mut folds)
             .await
             .expect("the journal forwarded to its end");
         let folded = log
@@ -426,8 +438,8 @@ mod tests {
         let (mut forwarder, _) = Journal::new(["unused"], cursor.clone(), &log);
         let (mut journal, yielded) = tokio::io::duplex(1 << 16);
         let forwarding = tokio::spawn(async move {
-            let (_declared, mut declarations) = watch::channel(None);
-            forwarder.forward(yielded, &mut declarations).await
+            let (_senders, mut folds) = folds();
+            forwarder.forward(yielded, &mut folds).await
         });
         let mut folded = log
             .fold(Vec::<Record<Diagnostic>>::push)
@@ -522,8 +534,8 @@ mod tests {
     async fn forward(log: &Log, identifier: &str, cursor: &Path, count: usize) -> Vec<String> {
         let matches = [format!("SYSLOG_IDENTIFIER={identifier}")];
         let (journal, _) = Journal::new(matches, cursor.to_owned(), log);
-        let (_declared, declarations) = watch::channel(None);
-        let forwarding = tokio::spawn(journal.run(declarations));
+        let (_senders, folds) = folds();
+        let forwarding = tokio::spawn(journal.run(folds));
         let mut folded = log
             .fold(Vec::<Record<Diagnostic>>::push)
             .await
@@ -582,8 +594,8 @@ mod tests {
 
         let matches = [format!("SYSLOG_IDENTIFIER={identifier}")];
         let (journal, _) = Journal::new(matches, state.path().join("cursor"), &log);
-        let (declared, declarations) = watch::channel(None);
-        let forwarding = tokio::spawn(journal.run(declarations));
+        let ((declared, _deployed, _statused), folds) = folds();
+        let forwarding = tokio::spawn(journal.run(folds));
         let mut folded = log
             .fold(Vec::<Record<Diagnostic>>::push)
             .await

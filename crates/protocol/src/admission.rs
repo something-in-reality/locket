@@ -19,10 +19,9 @@ use iroh::endpoint::{
 };
 use iroh::protocol::{AcceptError, ProtocolHandler};
 use iroh::{Endpoint, EndpointAddr, SecretKey};
-use tokio::sync::watch;
 use tracing::debug;
 
-use crate::declaration::Declarations;
+use crate::fold::{Folds, Ref};
 use crate::topology::{Topology, Writers};
 
 /// The ALPN of the admission protocol.
@@ -58,9 +57,9 @@ const UNSIGNED: usize = 256;
 /// Open admission connections, counted by their endpoint.
 type Connections = Arc<Mutex<BTreeMap<EndpointId, usize>>>;
 
-/// A host's admission: the cluster's id, the newest `Declaration` once the fold of its topic is
-/// set, the endpoints whose signature the host holds, each with its count of open admission
-/// connections, and the admission connections that have presented no signature.
+/// A host's admission: the cluster's id, the log's folds once they are set, the endpoints whose
+/// signature the host holds, each with its count of open admission connections, and the
+/// admission connections that have presented no signature.
 ///
 /// It answers every question of who may do what on the host: the endpoint's hook admits an
 /// endpoint (`Admission::admits`), the log's server asks whether an author writes a topic
@@ -68,7 +67,7 @@ type Connections = Arc<Mutex<BTreeMap<EndpointId, usize>>>;
 /// ([`Admission::is_signed`]). It is the endpoint's [`EndpointHooks`] and the
 /// [`ProtocolHandler`] of [`ALPN`]. Clones share one state.
 ///
-/// Before the declaration fold is set, and while it holds no `Declaration`, the host admits
+/// Before the folds are set, and while they hold no `Declaration`, the host admits
 /// signed processes alone, which write every topic beyond the hosts' own records.
 ///
 /// Any endpoint opens an admission connection, so the host bounds the ones that have presented
@@ -102,35 +101,32 @@ pub struct Admission(Arc<State>);
 #[derive(Debug)]
 struct State {
     cluster: Id<Cluster>,
-    declarations: OnceLock<Declarations>,
+    folds: OnceLock<Folds>,
     signed: Connections,
     unsigned: Connections,
 }
 
 impl Admission {
     /// Returns the admission of a host in the cluster `cluster`, which admits signed processes
-    /// alone until its declaration fold is set, as on a Mac, which sets none.
+    /// alone until its folds are set.
     #[must_use]
     pub fn new(cluster: Id<Cluster>) -> Self {
         Admission(Arc::new(State {
             cluster,
-            declarations: OnceLock::new(),
+            folds: OnceLock::new(),
             signed: Connections::default(),
             unsigned: Connections::default(),
         }))
     }
 
-    /// Sets the fold of the `declaration` topic to its newest record, whose topology then decides
-    /// which hosts are admitted and who writes each topic.
+    /// Sets the log's folds, whose newest `Declaration`'s topology then decides which hosts are
+    /// admitted and who writes each topic.
     ///
     /// # Panics
     ///
-    /// Panics when the fold is already set.
-    pub fn set_declarations(&self, declarations: Declarations) {
-        assert!(
-            self.0.declarations.set(declarations).is_ok(),
-            "the declaration fold is set once"
-        );
+    /// Panics when the folds are already set.
+    pub fn set_folds(&self, folds: Folds) {
+        assert!(self.0.folds.set(folds).is_ok(), "the folds are set once");
     }
 
     /// Returns whether the host admits `endpoint`: a host of the newest `Declaration`'s topology,
@@ -168,8 +164,8 @@ impl Admission {
     /// Returns `f` of the newest `Declaration`'s topology, or of `None` before the host has read
     /// one.
     fn topology(&self, f: impl FnOnce(Option<&Topology>) -> bool) -> bool {
-        let newest = self.0.declarations.get().map(watch::Receiver::borrow);
-        let declaration = newest.as_deref().and_then(Option::as_ref);
+        let folds = self.0.folds.get().map(Folds::borrow);
+        let declaration = folds.as_ref().and_then(Ref::declaration);
         f(declaration.map(|declaration| declaration.payload.topology()))
     }
 }

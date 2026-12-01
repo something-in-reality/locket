@@ -14,7 +14,10 @@ use iroh::{Endpoint, RelayMode};
 use log::server::Server;
 use log::{Log, Offset, Payload, Record};
 use protocol::admission::{self, Admission, Client};
-use protocol::{Declaration, Deploy, Diagnostic, Roles, Status, Topology};
+use protocol::{
+    Declaration, Declarations, Deploy, Deploys, Diagnostic, Folds, Roles, Status, Statuses,
+    Topology,
+};
 use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
 
@@ -40,6 +43,12 @@ impl ProtocolHandler for Echo {
 
 /// The loopback address an endpoint binds a free port of.
 const LOOPBACK: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0);
+
+/// Returns the folds of a log whose declaration fold is `declarations`.
+fn folds(declarations: Declarations) -> Folds {
+    let deploys = watch::channel(Deploys::default()).1;
+    Folds::new(declarations, deploys, watch::channel(Statuses::default()).1)
+}
 
 /// Returns a builder of an endpoint bound at `bind` alone, a loopback address, with relays
 /// disabled, finding others through `lookup`.
@@ -211,7 +220,7 @@ fn no_declaration_names_a_writer_of_declaration() {
     let admission = Admission::new(cluster.id());
     let declared = declaration(server, dev, &[("model", &["dev"])]);
     let (_fold, declarations) = watch::channel(Some(declared));
-    admission.set_declarations(declarations);
+    admission.set_folds(folds(declarations));
     assert!(admission.writes(&EndpointId::from(dev), "model"));
     assert!(!admission.writes(&EndpointId::from(server), "model"));
 }
@@ -261,7 +270,7 @@ async fn hosts_are_admitted_by_the_declaration_and_processes_by_signature() {
     }
 
     let (fold, declarations) = watch::channel(None);
-    admission.set_declarations(declarations);
+    admission.set_folds(folds(declarations));
     for topic in signed {
         assert!(
             admission.writes(&process, topic),
@@ -484,7 +493,7 @@ async fn topic_the_declaration_states_is_written_through_a_hosts_log() {
     let (server, dev) = (host_id(&server_key), host_id(&dev_key));
     let admission = Admission::new(cluster.id());
     let (declared, declarations) = watch::channel(Some(declaration(server, dev, &[])));
-    admission.set_declarations(declarations);
+    admission.set_folds(folds(declarations));
 
     let state = tempfile::tempdir().expect("a directory");
     let writes = admission.clone();

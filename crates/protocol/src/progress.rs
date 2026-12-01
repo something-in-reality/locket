@@ -3,7 +3,7 @@
 //! [`Declaration::plan`] is how each host's system changes, a [`Change`], from the newest
 //! `Declaration` to the one `apply` appends; [`Statuses::awaits`] the hosts it then waits for,
 //! and [`Declaration::heard`] the hosts whose diagnostics it hears. [`Progress`] is how far one
-//! host has come toward the system a `Declaration` names for it, which [`Folds::progress`]
+//! host has come toward the system a `Declaration` names for it, which [`Ref::progress`]
 //! reads from the folds of the `deploy` and `status` topics: `apply` reports each change of it,
 //! and `belmont` shows it for each host. An [`Outcome`] is how the hosts `apply` waits for stand
 //! together.
@@ -14,7 +14,7 @@ use identity::{Host, Id, Name};
 use nix::System;
 
 use crate::declaration::{Build, Declaration};
-use crate::fold::{Folds, Statuses};
+use crate::fold::{Ref, Statuses};
 
 /// How a host's system changes from the newest `Declaration` the log holds to the one
 /// `belmont apply` appends.
@@ -122,28 +122,27 @@ impl Statuses {
     }
 }
 
-impl Folds<'_> {
+impl Ref<'_> {
     /// Returns whether `host` builds its own system, as a Mac does, and its process has appended
     /// no `Status`: nothing builds or switches the host until its process runs, and the process
     /// reports once it has.
     #[must_use]
     pub fn unreported(&self, host: Id<Host>) -> bool {
-        let builds_itself = self
-            .declaration
-            .payload
-            .build(host)
-            .is_some_and(|build| build.builder.is_none());
-        builds_itself && self.statuses.get(host).is_none()
+        let build = self
+            .declaration()
+            .and_then(|newest| newest.payload.build(host));
+        let builds_itself = build.is_some_and(|build| build.builder.is_none());
+        builds_itself && self.statuses().get(host).is_none()
     }
 
     /// Returns how far `host` has come toward the system the newest `Declaration` names for it,
     /// or none when it names none: running it, as its newest successful `Status` reports; failed
     /// to switch to it, as a `Status` newer than the declaration reports; or built or failed to
-    /// build, as its `Deploy` ([`Folds::deploy`]) reports. A host that builds its own system has
+    /// build, as its `Deploy` ([`Ref::deploy`]) reports. A host that builds its own system has
     /// no `Deploy`, and is pending until its `Status`.
     #[must_use]
     pub fn progress(&self, host: Id<Host>) -> Option<Progress> {
-        let declaration = self.declaration;
+        let declaration = self.declaration()?;
         let system = declaration.payload.build(host)?.system();
         if self
             .running(host)
@@ -152,7 +151,7 @@ impl Folds<'_> {
             return Some(Progress::Running);
         }
         let switched = self
-            .statuses
+            .statuses()
             .get(host)
             .filter(|status| status.offset > declaration.offset && status.payload.system == system);
         if let Some(Err(error)) = switched.map(|status| &status.payload.result) {

@@ -10,7 +10,7 @@
 //! log is missing and removes the trial it settled, confirms an unconfirmed trial of the system it
 //! runs once a new fold of the log resolves, and appends the `Status` of the system the host runs
 //! once that system is committed. While a switch runs it waits for it. It then reads the host's
-//! target from the system it has committed ([`protocol::Folds::target`]): when there is one, it
+//! target from the system it has committed ([`protocol::fold::Ref::target`]): when there is one, it
 //! installs the system's closure, starts `belmont switch` as a transient unit ([`Launcher`]), and
 //! records the trial the switch waits for.
 
@@ -21,12 +21,12 @@ use anyhow::Result;
 use identity::{Format as _, Host, Id};
 use log::{Log, Record, Writer};
 use nix::System;
-use protocol::{Closure, Declaration, Status};
+use protocol::{Closure, Folds, Status};
 use tokio::signal::unix::Signal;
 use tracing::{info, warn};
 
 use super::backoff::{Backoff, Reconcile};
-use super::{Folds, daemon, report};
+use super::{daemon, report};
 use crate::install::{self, Installer};
 use crate::systemd::Paths;
 use crate::systemd::switch::Launcher;
@@ -156,16 +156,9 @@ impl Converge {
     }
 
     /// Returns the system this host switches to, and its closure: its target
-    /// ([`protocol::Folds::target`]) from the system it has committed, `declaration` being the
-    /// newest `Declaration`.
-    fn target(
-        &self,
-        declaration: &Record<Declaration>,
-        folds: &Folds,
-    ) -> Option<(System, Closure)> {
-        folds.read(declaration, |folds| {
-            folds.target(self.host, &self.committed)
-        })
+    /// ([`protocol::fold::Ref::target`]) from the system it has committed.
+    fn target(&self, folds: &Folds) -> Option<(System, Closure)> {
+        folds.borrow().target(self.host, &self.committed)
     }
 
     /// Returns whether a switch runs ([`Launcher::running`]).
@@ -185,9 +178,9 @@ impl Converge {
     /// log, and while the host still runs the system the trial is recorded as confirmed, which
     /// the switch commits on. It appends the `Status` of the system the host runs once the host
     /// has committed it.
-    async fn report(&mut self, declaration: &Record<Declaration>, folds: &mut Folds) -> Result<()> {
+    async fn report(&mut self, folds: &mut Folds) -> Result<()> {
         for status in self.failures.clone() {
-            self.append(declaration, folds, &status).await?;
+            self.append(folds, &status).await?;
         }
         self.failures.clear();
         if self.settled.is_some() && trial::read(&self.state)? == self.settled {
@@ -208,29 +201,19 @@ impl Converge {
             return Ok(());
         }
         let runs = Status::new(self.running.clone(), Ok(()));
-        self.append(declaration, folds, &runs).await
+        self.append(folds, &runs).await
     }
 
-    /// Appends `status` when the log is missing it, `declaration` being the newest `Declaration`,
-    /// and returns once the status fold holds it ([`report`]).
-    async fn append(
-        &mut self,
-        declaration: &Record<Declaration>,
-        folds: &mut Folds,
-        status: &Status,
-    ) -> Result<()> {
-        report(self.host, &mut self.writer, declaration, folds, status).await
+    /// Appends `status` when the log is missing it, and returns once the status fold holds it
+    /// ([`report`]).
+    async fn append(&mut self, folds: &mut Folds, status: &Status) -> Result<()> {
+        report(self.host, &mut self.writer, folds, status).await
     }
 
     /// Starts the switch to `system` ([`Launcher::start`]), then records the trial the switch waits
     /// for. A trial that fails to record is that switch's failure: the switch activates nothing,
     /// and the failed `Status` is appended, so the switch waits for the next `Deploy`.
-    async fn switch(
-        &mut self,
-        system: &System,
-        declaration: &Record<Declaration>,
-        folds: &mut Folds,
-    ) -> Result<()> {
+    async fn switch(&mut self, system: &System, folds: &mut Folds) -> Result<()> {
         self.switch.start(system).await?;
         let Err(error) = trial::record(&self.state, &Trial::new(system.clone())) else {
             return Ok(());
@@ -238,7 +221,7 @@ impl Converge {
         warn!(%system, error = %format_args!("{error:#}"), "failed to record the trial");
         let unrecorded = format!("failed to record the trial of the switch: {error:#}");
         let failure = Status::new(system.clone(), Err(unrecorded));
-        self.append(declaration, folds, &failure).await
+        self.append(folds, &failure).await
     }
 }
 
@@ -257,14 +240,14 @@ impl Reconcile for Converge {
     /// An installation ends once the newest `Declaration` names its system for no host
     /// (`Declaration::names`).
     async fn reconcile(&mut self, folds: &mut Folds) -> Result<()> {
-        let Some(declaration) = folds.declaration() else {
+        let Some(declaration) = folds.borrow().declaration().cloned() else {
             return Ok(());
         };
         if declaration.payload.topology().name(self.host).is_none() {
             return Ok(());
         }
         loop {
-            self.report(&declaration, folds).await?;
+            self.report(folds).await?;
             if self.switching().await? {
                 while self.switching().await? {
                     tokio::time::sleep(POLL).await;
@@ -273,7 +256,7 @@ impl Reconcile for Converge {
                 info!(running = %self.running, "the switch ended; observed the host again");
                 continue;
             }
-            let Some((system, closure)) = self.target(&declaration, folds) else {
+            let Some((system, closure)) = self.target(folds) else {
                 return Ok(());
             };
             let providers = install::providers(&declaration).collect();
@@ -288,7 +271,7 @@ impl Reconcile for Converge {
                     return Ok(());
                 }
             }
-            self.switch(&system, &declaration, folds).await?;
+            self.switch(&system, folds).await?;
         }
     }
 }
@@ -379,7 +362,7 @@ mod tests {
     use iroh::{Endpoint, RelayMode};
     use log::server::Server;
     use nix::StorePath;
-    use protocol::{Build, Deploy, Deploys, Roles, Statuses, Topology};
+    use protocol::{Build, Declaration, Deploy, Roles, Topology};
 
     use super::*;
 
@@ -631,12 +614,7 @@ mod tests {
 
         /// Returns the folds of the log's `declaration`, `deploy` and `status` topics.
         async fn folds(&self) -> Folds {
-            let log = self.log();
-            Folds::new(
-                log.fold(Declaration::newest).await.expect("the fold"),
-                log.fold(Deploys::insert).await.expect("the fold"),
-                log.fold(Statuses::insert).await.expect("the fold"),
-            )
+            Folds::fold(&self.log()).await.expect("the folds")
         }
 
         /// Returns each `Status` the log holds.
@@ -677,7 +655,7 @@ mod tests {
         let declaration = host.declaration(&running).await;
         let mut folds = host.folds().await;
 
-        let reported = converge.report(&declaration, &mut folds);
+        let reported = converge.report(&mut folds);
         reported.await.expect("the report");
         let confirmed = unconfirmed.with(Phase::Confirmed);
         assert_eq!(
@@ -687,19 +665,19 @@ mod tests {
         );
         assert!(!converge.switching().await.expect("systemctl answers"));
         converge.observe().await.expect("the host observed");
-        let reported = converge.report(&declaration, &mut folds);
+        let reported = converge.report(&mut folds);
         reported.await.expect("the report");
         assert_eq!(host.statuses().await, []);
-        let target = converge.target(&declaration, &folds);
+        let target = converge.target(&folds);
         assert_eq!(target.map(|(system, _)| system), Some(running.clone()));
 
         let failed = Status::new(running.clone(), Err("exit 1".to_owned()));
-        let appended = converge.append(&declaration, &mut folds, &failed);
+        let appended = converge.append(&mut folds, &failed);
         appended.await.expect("the failure");
-        assert_eq!(converge.target(&declaration, &folds), None);
+        assert_eq!(converge.target(&folds), None);
         host.deploy(&declaration).await;
-        folds.deploys.changed().await.expect("the fold");
-        let target = converge.target(&declaration, &folds);
+        folds.changed().await.expect("the fold");
+        let target = converge.target(&folds);
         assert_eq!(target.map(|(system, _)| system), Some(running));
     }
 
@@ -715,14 +693,14 @@ mod tests {
         trial::record(&host.state(), &confirmed).expect("a trial");
         host.link("profile", &new);
         let mut converge = host.converge().await;
-        let declaration = host.declaration(&running).await;
+        host.declaration(&running).await;
         let mut folds = host.folds().await;
 
-        let reported = converge.report(&declaration, &mut folds);
+        let reported = converge.report(&mut folds);
         reported.await.expect("the report");
         assert_eq!(trial::read(&host.state()).expect("no trial"), None);
         assert_eq!(host.statuses().await, [Status::new(running, Ok(()))]);
-        assert_eq!(converge.target(&declaration, &folds), None);
+        assert_eq!(converge.target(&folds), None);
     }
 
     // A trial that fails to decode is a failed `Status` of the system the host runs and is
@@ -734,10 +712,10 @@ mod tests {
         let running = System::from_link(&old).expect("a system");
         fs_err::write(host.state().join("trial"), [0xff; 8]).expect("a file");
         let mut converge = host.converge().await;
-        let declaration = host.declaration(&running).await;
+        host.declaration(&running).await;
         let mut folds = host.folds().await;
 
-        let reported = converge.report(&declaration, &mut folds);
+        let reported = converge.report(&mut folds);
         reported.await.expect("the report");
         assert_eq!(trial::read(&host.state()).expect("no trial"), None);
         let appended = host.statuses().await;
@@ -758,14 +736,14 @@ mod tests {
         let host = Fixture::new(&old, &old).await;
         let target = System::from_link(&new).expect("a system");
         let mut converge = host.converge().await;
-        let declaration = host.declaration(&target).await;
+        host.declaration(&target).await;
         let mut folds = host.folds().await;
         let mode = std::fs::Permissions::from_mode(0o555);
         fs_err::set_permissions(host.state(), mode).expect("a directory nothing is written in");
-        let due = converge.target(&declaration, &folds);
+        let due = converge.target(&folds);
         assert_eq!(due.map(|(system, _)| system), Some(target.clone()));
 
-        let switched = converge.switch(&target, &declaration, &mut folds);
+        let switched = converge.switch(&target, &mut folds);
         switched.await.expect("the switch's failure is appended");
         let calls = fs_err::read_to_string(host.dir.path().join("systemd-run.calls"));
         assert_eq!(calls.expect("the unit was started").lines().count(), 1);
@@ -774,6 +752,6 @@ mod tests {
         assert_eq!(appended[0].system, target);
         let failure = appended[0].result.as_ref().expect_err("a failed switch");
         assert!(failure.contains("failed to record the trial"), "{failure}");
-        assert_eq!(converge.target(&declaration, &folds), None);
+        assert_eq!(converge.target(&folds), None);
     }
 }

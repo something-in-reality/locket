@@ -32,8 +32,8 @@ strum.workspace = true
 thiserror.workspace = true
 # The process's configuration, as TOML.
 toml.workspace = true
-# The declaration fold an admission reads.
-tokio = { workspace = true, features = ["sync", "time"] }
+# The folds, their waits, and the declaration an admission reads.
+tokio = { workspace = true, features = ["macros", "sync", "time"] }
 tracing.workspace = true
 # A rekeyed secret's plaintext.
 zeroize.workspace = true

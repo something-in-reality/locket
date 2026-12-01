@@ -1,16 +1,17 @@
-//! The folds of the `deploy` and `status` topics, [`Deploys`] and [`Statuses`], and [`Folds`],
-//! the view of them with the newest `Declaration` that the decisions read. Each fold's `insert` is
-//! idempotent: a record delivered twice folds as once. Each decision is a method of [`Folds`],
-//! reads the view and nothing else, and reads time only from records.
+//! [`Folds`]: the folds of the `declaration`, `deploy` and `status` topics, the newest
+//! `Declaration`, [`Deploys`] and [`Statuses`]; and [`Ref`], the folds borrowed, whose methods are
+//! the decisions. Each fold's `insert` is idempotent: a record delivered twice folds as once.
+//! Each decision reads the folds and nothing else, and reads time only from records.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use identity::{EndpointId, Host, Id};
-use log::{Offset, Record};
+use log::{Log, Offset, Record};
 use nix::System;
+use tokio::sync::watch;
 
 use crate::closure::Closure;
-use crate::declaration::{Build, Declaration};
+use crate::declaration::{Build, Declaration, Declarations};
 use crate::deploy::Deploy;
 use crate::status::Status;
 use crate::topology::Role;
@@ -135,80 +136,185 @@ impl Statuses {
     }
 }
 
-/// The folds of the `deploy` and `status` topics with the newest `Declaration`: what every
-/// decision over the log reads.
-#[derive(Debug, Clone, Copy)]
-pub struct Folds<'a> {
-    pub(crate) declaration: &'a Record<Declaration>,
-    pub(crate) deploys: &'a Deploys,
-    pub(crate) statuses: &'a Statuses,
+/// The folds of the `declaration`, `deploy` and `status` topics, each kept current by the log's
+/// client: what every decision over the log reads, through [`Folds::borrow`]. Clones share the
+/// folds.
+///
+/// # Examples
+///
+/// ```no_run
+/// use identity::{Host, Id};
+/// use log::Log;
+/// use protocol::Folds;
+///
+/// # async fn read(log: Log, host: Id<Host>) -> log::Result<()> {
+/// let mut folds = Folds::fold(&log).await?;
+/// folds.wait_for(|folds| folds.running(host).is_some()).await.ok();
+/// let progress = folds.borrow().progress(host);
+/// # Ok(())
+/// # }
+/// ```
+#[derive(Debug, Clone)]
+pub struct Folds {
+    declarations: Declarations,
+    deploys: watch::Receiver<Deploys>,
+    statuses: watch::Receiver<Statuses>,
 }
 
-impl<'a> Folds<'a> {
-    /// Returns the view of `deploys` and `statuses` with `declaration` as the newest
-    /// `Declaration`.
+impl Folds {
+    /// Returns the folds `declarations`, `deploys` and `statuses`, as [`Log::fold`] returns each.
     #[must_use]
     pub fn new(
-        declaration: &'a Record<Declaration>,
-        deploys: &'a Deploys,
-        statuses: &'a Statuses,
+        declarations: Declarations,
+        deploys: watch::Receiver<Deploys>,
+        statuses: watch::Receiver<Statuses>,
     ) -> Self {
         Folds {
-            declaration,
+            declarations,
             deploys,
             statuses,
         }
     }
 
+    /// Folds the `declaration`, `deploy` and `status` topics of `log` ([`Log::fold`]).
+    ///
+    /// # Errors
+    ///
+    /// What [`Log::fold`] returns for any of the topics.
+    pub async fn fold(log: &Log) -> log::Result<Self> {
+        let declarations = log.fold(Declaration::newest).await?;
+        let deploys = log.fold(Deploys::insert).await?;
+        let statuses = log.fold(Statuses::insert).await?;
+        Ok(Folds::new(declarations, deploys, statuses))
+    }
+
+    /// Returns the folds as they stand, as [`watch::Receiver::borrow`] does: each fold stays
+    /// locked while the returned value lives, so it is dropped before any wait.
+    #[must_use]
+    pub fn borrow(&self) -> Ref<'_> {
+        Ref {
+            declaration: self.declarations.borrow(),
+            deploys: self.deploys.borrow(),
+            statuses: self.statuses.borrow(),
+        }
+    }
+
+    /// Returns once a fold changes, or has changed since this value last returned.
+    ///
+    /// # Errors
+    ///
+    /// A fold ending.
+    pub async fn changed(&mut self) -> Result<(), watch::error::RecvError> {
+        tokio::select! {
+            changed = self.declarations.changed() => changed,
+            changed = self.deploys.changed() => changed,
+            changed = self.statuses.changed() => changed,
+        }
+    }
+
+    /// Returns once `f` of the folds holds, as [`watch::Receiver::wait_for`] does.
+    ///
+    /// # Errors
+    ///
+    /// A fold ending before `f` holds.
+    pub async fn wait_for(
+        &mut self,
+        mut f: impl FnMut(&Ref<'_>) -> bool,
+    ) -> Result<(), watch::error::RecvError> {
+        loop {
+            if f(&self.borrow()) {
+                return Ok(());
+            }
+            self.changed().await?;
+        }
+    }
+
+    /// Returns once the newest `Declaration` names `system` for no host
+    /// ([`Declaration::names`]), or the declaration fold ends: an installation or a build of
+    /// `system` is then work no host waits for.
+    pub async fn undeclared(&self, system: &System) {
+        let mut newest = self.declarations.clone();
+        let undeclared = newest.wait_for(|newest| {
+            let named = newest.as_ref().map(|newest| newest.payload.names(system));
+            named != Some(true)
+        });
+        let _ = undeclared.await;
+    }
+}
+
+/// The [`Folds`] borrowed: the newest `Declaration`, [`Deploys`] and [`Statuses`] as they stand.
+/// Its methods are the decisions over the log. Each reads the newest `Declaration`, and without
+/// one answers that nothing is due.
+#[derive(Debug)]
+pub struct Ref<'a> {
+    declaration: watch::Ref<'a, Option<Record<Declaration>>>,
+    deploys: watch::Ref<'a, Deploys>,
+    statuses: watch::Ref<'a, Statuses>,
+}
+
+impl Ref<'_> {
     /// Returns the newest `Declaration`.
     #[must_use]
-    pub fn declaration(&self) -> &'a Record<Declaration> {
-        self.declaration
+    pub fn declaration(&self) -> Option<&Record<Declaration>> {
+        self.declaration.as_ref()
+    }
+
+    /// Returns the `deploy` topic's fold.
+    #[must_use]
+    pub fn deploys(&self) -> &Deploys {
+        &self.deploys
+    }
+
+    /// Returns the `status` topic's fold.
+    #[must_use]
+    pub fn statuses(&self) -> &Statuses {
+        &self.statuses
     }
 
     /// Returns `host`'s `Deploy` for the newest `Declaration`: the newest one naming it from the
     /// builder the declaration assigns `host`.
     #[must_use]
-    pub fn deploy(&self, host: Id<Host>) -> Option<&'a Record<Deploy>> {
-        self.deploys.get(self.declaration, host)
+    pub fn deploy(&self, host: Id<Host>) -> Option<&Record<Deploy>> {
+        self.deploys.get(self.declaration()?, host)
     }
 
     /// Returns `host`'s newest successful `Status`: the system it runs.
     #[must_use]
-    pub fn running(&self, host: Id<Host>) -> Option<&'a Record<Status>> {
+    pub fn running(&self, host: Id<Host>) -> Option<&Record<Status>> {
         self.statuses.running(host)
     }
 
     /// Returns the offset of the record `host`'s switch to its target is tried from: its `Deploy`
-    /// ([`Folds::deploy`]) when the newest `Declaration` assigns its build a builder, and the
+    /// ([`Ref::deploy`]) when the newest `Declaration` assigns its build a builder, and the
     /// newest `Declaration` when the host builds its own system.
     fn tried(&self, host: Id<Host>) -> Option<Offset> {
-        match self.declaration.payload.build(host)?.builder {
+        let declaration = self.declaration()?;
+        match declaration.payload.build(host)?.builder {
             Some(_) => self.deploy(host).map(|deploy| deploy.offset),
-            None => Some(self.declaration.offset),
+            None => Some(declaration.offset),
         }
     }
 
     /// Returns `host`'s failed switch to its target, the system the newest `Declaration` names
     /// for it: its newest failed `Status` naming the target, when that is newer than the record
-    /// the switch is tried from, which is its `Deploy` ([`Folds::deploy`]), or the newest
+    /// the switch is tried from, which is its `Deploy` ([`Ref::deploy`]), or the newest
     /// `Declaration` for a host that builds its own system. A host without that record has no
     /// such failure.
     #[must_use]
-    pub fn failure(&self, host: Id<Host>) -> Option<&'a Record<Status>> {
-        let system = self.declaration.payload.build(host)?.system();
+    pub fn failure(&self, host: Id<Host>) -> Option<&Record<Status>> {
+        let system = self.declaration()?.payload.build(host)?.system();
         self.statuses.failure(host, &system, self.tried(host)?)
     }
 
     /// Returns the system `host` switches to from `committed`, the system it has committed, and
     /// its closure: the system the newest `Declaration` names for `host`, when that is another
-    /// system, its `Deploy` ([`Folds::deploy`]) succeeded, and the switch to it has not failed
-    /// since ([`Folds::failure`]). A newer `Deploy` therefore tries a failed system again, and a
+    /// system, its `Deploy` ([`Ref::deploy`]) succeeded, and the switch to it has not failed
+    /// since ([`Ref::failure`]). A newer `Deploy` therefore tries a failed system again, and a
     /// host that runs its target without having committed it, as one whose switch was cut short,
     /// switches to it again.
     #[must_use]
     pub fn target(&self, host: Id<Host>, committed: &System) -> Option<(System, Closure)> {
-        let system = self.declaration.payload.build(host)?.system();
+        let system = self.declaration()?.payload.build(host)?.system();
         let deploy = self.deploy(host)?;
         let closure = *deploy.payload.result.as_ref().ok()?;
         (system != *committed && self.failure(host).is_none()).then_some((system, closure))
@@ -217,11 +323,11 @@ impl<'a> Folds<'a> {
     /// Returns the build `host` builds and switches to itself from `running`, the system it runs:
     /// the build the newest `Declaration` names for `host`, when it assigns the build no builder,
     /// its system is another than `running`, and the switch to it has not failed since that
-    /// declaration ([`Folds::failure`]). A newer `Declaration` therefore tries a failed system
+    /// declaration ([`Ref::failure`]). A newer `Declaration` therefore tries a failed system
     /// again.
     #[must_use]
-    pub fn build(&self, host: Id<Host>, running: &System) -> Option<&'a Build> {
-        let build = self.declaration.payload.build(host)?;
+    pub fn build(&self, host: Id<Host>, running: &System) -> Option<&Build> {
+        let build = self.declaration()?.payload.build(host)?;
         let due = build.builder.is_none() && build.system() != *running;
         (due && self.failure(host).is_none()).then_some(build)
     }
@@ -229,7 +335,7 @@ impl<'a> Folds<'a> {
     /// Returns whether the log is missing `status` from `host`: for a successful switch, its
     /// newest successful `Status` names another system; for a failed one, the log holds no failed
     /// switch of `host` to that system newer than the record the switch was tried from, which is
-    /// the host's `Deploy` ([`Folds::deploy`]), or the newest `Declaration` for a host that
+    /// the host's `Deploy` ([`Ref::deploy`]), or the newest `Declaration` for a host that
     /// builds its own system, when the newest `Declaration` names the system for the host, and
     /// the log's first offset otherwise. A failure reported once therefore holds until the next
     /// `Deploy` of its system, or the next `Declaration`.
@@ -240,7 +346,9 @@ impl<'a> Folds<'a> {
                 .running(host)
                 .is_none_or(|held| held.payload.system != status.system),
             Err(_) => {
-                let build = self.declaration.payload.build(host);
+                let build = self
+                    .declaration()
+                    .and_then(|newest| newest.payload.build(host));
                 let named = build.is_some_and(|build| build.system() == status.system);
                 let since = self.tried(host).filter(|_| named).unwrap_or_default();
                 let failure = self.statuses.failure(host, &status.system, since);
@@ -253,8 +361,10 @@ impl<'a> Folds<'a> {
     /// that has no `Deploy` for that declaration, successful or failed, with the host's build, in
     /// the order of the hosts' ids.
     #[must_use]
-    pub fn unbuilt(&self, builder: Id<Host>) -> Vec<(Id<Host>, &'a Build)> {
-        let declaration = self.declaration;
+    pub fn unbuilt(&self, builder: Id<Host>) -> Vec<(Id<Host>, &Build)> {
+        let Some(declaration) = self.declaration() else {
+            return Vec::new();
+        };
         declaration
             .payload
             .assigned(builder)
@@ -265,12 +375,15 @@ impl<'a> Folds<'a> {
     /// Returns the closures `host` tags in its blob store.
     ///
     /// An object host tags the closure of every build of the newest `Declaration`, and for each
-    /// host the closure of its successful `Deploy` ([`Folds::deploy`]). A builder tags the
+    /// host the closure of its successful `Deploy` ([`Ref::deploy`]). A builder tags the
     /// closure of each build assigned to it, and the closure of each such `Deploy` it authored.
     /// Any other host tags nothing.
     #[must_use]
     pub fn tags(&self, host: Id<Host>) -> BTreeSet<Closure> {
-        let declaration = &self.declaration.payload;
+        let Some(declaration) = self.declaration() else {
+            return BTreeSet::new();
+        };
+        let declaration = &declaration.payload;
         let object = declaration.topology().holds(host, Role::Object);
         let builds = declaration.builds().iter();
         let kept = builds.filter(|(_, build)| object || build.builder == Some(host));
@@ -348,6 +461,15 @@ mod tests {
         }
     }
 
+    /// Returns the folds holding `declaration`, `deploys` and `statuses`.
+    fn folds(declaration: &Record<Declaration>, deploys: &Deploys, statuses: &Statuses) -> Folds {
+        Folds::new(
+            watch::channel(Some(declaration.clone())).1,
+            watch::channel(deploys.clone()).1,
+            watch::channel(statuses.clone()).1,
+        )
+    }
+
     // A host whose build no builder is assigned builds and switches to its target itself, from the
     // declaration alone, and is pending until its `Status` names the target.
     #[test]
@@ -355,17 +477,18 @@ mod tests {
         let declaration = declaration(4, 2);
         let (deploys, mut statuses) = (Deploys::default(), Statuses::default());
         statuses.insert(status(1, 1, None));
-        let folds = Folds::new(&declaration, &deploys, &statuses);
-        let build = folds.build(laptop(), &toplevel(1)).expect("a build");
+        let held = folds(&declaration, &deploys, &statuses);
+        let folded = held.borrow();
+        let build = folded.build(laptop(), &toplevel(1)).expect("a build");
         assert_eq!(build.system(), toplevel(2));
-        assert_eq!(folds.build(laptop(), &toplevel(2)), None);
-        assert_eq!(folds.target(laptop(), &toplevel(1)), None);
-        assert_eq!(folds.progress(laptop()), Some(Progress::Pending));
-        assert_eq!(folds.build(host(1), &toplevel(1)), None);
+        assert_eq!(folded.build(laptop(), &toplevel(2)), None);
+        assert_eq!(folded.target(laptop(), &toplevel(1)), None);
+        assert_eq!(folded.progress(laptop()), Some(Progress::Pending));
+        assert_eq!(folded.build(host(1), &toplevel(1)), None);
 
         statuses.insert(status(5, 2, None));
-        let folds = Folds::new(&declaration, &deploys, &statuses);
-        assert_eq!(folds.progress(laptop()), Some(Progress::Running));
+        let held = folds(&declaration, &deploys, &statuses);
+        assert_eq!(held.borrow().progress(laptop()), Some(Progress::Running));
     }
 
     // A switch that failed after the declaration holds until the next declaration, which tries
@@ -376,19 +499,60 @@ mod tests {
         let (deploys, mut statuses) = (Deploys::default(), Statuses::default());
         statuses.insert(status(1, 1, None));
         let failed = Status::new(toplevel(2), Err("failed to activate".to_owned()));
-        assert!(Folds::new(&first, &deploys, &statuses).missing(laptop(), &failed));
+        let held = folds(&first, &deploys, &statuses);
+        assert!(held.borrow().missing(laptop(), &failed));
 
         statuses.insert(status(5, 2, Some("failed to activate")));
-        let folds = Folds::new(&first, &deploys, &statuses);
-        assert_eq!(folds.build(laptop(), &toplevel(1)), None);
-        assert!(!folds.missing(laptop(), &failed));
+        let held = folds(&first, &deploys, &statuses);
+        let folded = held.borrow();
+        assert_eq!(folded.build(laptop(), &toplevel(1)), None);
+        assert!(!folded.missing(laptop(), &failed));
         let failure = Failure::Switch("failed to activate".to_owned());
-        assert_eq!(folds.progress(laptop()), Some(Progress::Failed(failure)));
+        assert_eq!(folded.progress(laptop()), Some(Progress::Failed(failure)));
 
         let second = declaration(6, 2);
-        let folds = Folds::new(&second, &deploys, &statuses);
-        assert!(folds.build(laptop(), &toplevel(1)).is_some());
-        assert!(folds.missing(laptop(), &failed));
-        assert_eq!(folds.progress(laptop()), Some(Progress::Pending));
+        let held = folds(&second, &deploys, &statuses);
+        let folded = held.borrow();
+        assert!(folded.build(laptop(), &toplevel(1)).is_some());
+        assert!(folded.missing(laptop(), &failed));
+        assert_eq!(folded.progress(laptop()), Some(Progress::Pending));
+    }
+
+    // Without a declaration, nothing is due: no target, no build, nothing unbuilt or tagged, no
+    // progress, and a successful status the log lacks is missing.
+    #[test]
+    fn folds_without_a_declaration_decide_nothing_is_due() {
+        let (_declared, declarations) = watch::channel(None);
+        let (_deployed, deploys) = watch::channel(Deploys::default());
+        let (_statused, statuses) = watch::channel(Statuses::default());
+        let held = Folds::new(declarations, deploys, statuses);
+        let folded = held.borrow();
+        assert_eq!(folded.target(laptop(), &toplevel(1)), None);
+        assert_eq!(folded.build(laptop(), &toplevel(1)), None);
+        assert!(folded.unbuilt(host(1)).is_empty());
+        assert!(folded.tags(host(1)).is_empty());
+        assert_eq!(folded.progress(laptop()), None);
+        assert!(folded.missing(laptop(), &Status::new(toplevel(1), Ok(()))));
+    }
+
+    // The folds' waits return once the folds hold what is asked, and end with the folds.
+    #[tokio::test]
+    async fn folds_wait_for_a_record_and_end_with_their_folds() {
+        let (declared, declarations) = watch::channel(None);
+        let (deployed, deploys) = watch::channel(Deploys::default());
+        let (statused, statuses) = watch::channel(Statuses::default());
+        let mut held = Folds::new(declarations, deploys, statuses);
+        let reported = tokio::spawn(async move {
+            let mut more = Statuses::default();
+            more.insert(status(1, 1, None));
+            statused.send_replace(more);
+            (declared, deployed)
+        });
+        held.wait_for(|folds| folds.running(laptop()).is_some())
+            .await
+            .expect("the status");
+        let (declared, deployed) = reported.await.expect("the sender");
+        drop((declared, deployed));
+        assert!(held.changed().await.is_err());
     }
 }

@@ -35,16 +35,16 @@ use anyhow::{Context as _, Result};
 use identity::{Credential, Name};
 use iroh::protocol::Router;
 use log::Log;
+use protocol::Relay;
 use protocol::admission::{self, Admission};
 use protocol::process::Process;
-use protocol::{Declaration, Deploys, Relay, Statuses};
 use tokio::signal::unix::{SignalKind, signal};
 use tracing::{error, info};
 use uzers::os::unix::UserExt as _;
 
 pub use self::switch::{authorize, switch};
 use crate::install::Installer;
-use crate::tasks::{Folds, fold};
+use crate::tasks::fold;
 
 /// The user's state directory of belmont, below the home, as macOS places an application's data.
 const STATE: &str = "Library/Application Support/belmont";
@@ -76,7 +76,7 @@ pub fn cache(cluster: &Name) -> Result<PathBuf> {
 /// serves on one router admission and ssh,
 /// whose sshd reads the files it writes below `ssh` in the cluster's directory of belmont's
 /// state. It then writes the host's secrets, a failure of which it logs, folds the
-/// `declaration`, `deploy` and `status` topics, hands the declaration fold to its admission, and
+/// `declaration`, `deploy` and `status` topics, hands the folds to its admission, and
 /// converges.
 ///
 /// # Errors
@@ -122,11 +122,8 @@ pub async fn serve(credential: &Credential, config: &Path) -> Result<()> {
             error!(error = %format_args!("{error:#}"), "failed to write the host's secrets");
         }
         let log = Log::new(endpoint.clone(), credential.log());
-        let declarations = fold(&log, Declaration::newest).await?;
-        admission.set_declarations(declarations.clone());
-        let deploys = fold(&log, Deploys::insert).await?;
-        let statuses = fold(&log, Statuses::insert).await?;
-        let folds = Folds::new(declarations, deploys, statuses);
+        let folds = fold(&log).await?;
+        admission.set_folds(folds.clone());
         let installer = Installer::new(endpoint.clone(), None);
         let converge = converge::Converge::new(host, cluster.clone(), &log, installer);
         converge.run(folds).await

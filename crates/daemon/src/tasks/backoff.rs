@@ -6,11 +6,11 @@
 use std::convert::Infallible;
 use std::time::Duration;
 
-use anyhow::Result;
+use anyhow::{Context as _, Result};
 use backon::{BackoffBuilder as _, ExponentialBackoff, ExponentialBuilder};
 use tracing::{debug, warn};
 
-use super::Folds;
+use protocol::Folds;
 
 /// A task's reconcile on the folds, which [`Backoff::run`] drives. The returned future is `Send`,
 /// so a task driven by [`Backoff::run`] is spawned on the runtime.
@@ -67,7 +67,7 @@ impl Backoff {
             match task.reconcile(folds).await {
                 Ok(()) => {
                     *self = Backoff::default();
-                    folds.changed().await?;
+                    folds.changed().await.context("log stream ended")?;
                 }
                 Err(error) => {
                     let wait = self.0.next().expect("the backoff has no limit");

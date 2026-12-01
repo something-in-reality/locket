@@ -9,7 +9,7 @@ use log::{Offset, Record};
 use nix::StorePath;
 use protocol::admission::Admission;
 use protocol::{
-    Change, Closure, Declaration, Deploy, Deploys, Outcome, Progress, Status, Statuses,
+    Change, Closure, Declaration, Deploy, Deploys, Folds, Outcome, Progress, Status, Statuses,
 };
 use serde::Deserialize;
 use tokio::sync::watch;
@@ -210,18 +210,21 @@ fn result<T>(error: Option<&String>, ok: impl FnOnce() -> T) -> Result<T, String
     error.cloned().map_or_else(|| Ok(ok()), Err)
 }
 
-/// The folds of the recorded log.
-struct Folds {
+/// The recorded log, folded.
+struct Folded {
     declaration: Option<Record<Declaration>>,
     deploys: Deploys,
     statuses: Statuses,
 }
 
-impl Folds {
-    /// Returns the view the decisions read, with the newest declaration.
-    fn view(&self) -> protocol::Folds<'_> {
-        let declaration = self.declaration.as_ref().expect("a declaration");
-        protocol::Folds::new(declaration, &self.deploys, &self.statuses)
+impl Folded {
+    /// Returns the folds the decisions read, holding these.
+    fn folds(&self) -> Folds {
+        Folds::new(
+            watch::channel(self.declaration.clone()).1,
+            watch::channel(self.deploys.clone()).1,
+            watch::channel(self.statuses.clone()).1,
+        )
     }
 }
 
@@ -232,7 +235,7 @@ impl Replay {
 
     /// Returns each topic folded up to the record at `at`, every record delivered twice: once in
     /// the log's order, then again, as a reconnecting subscription redelivers it.
-    fn folds(&self, at: u64) -> Folds {
+    fn folds(&self, at: u64) -> Folded {
         let declarations = self
             .declaration
             .iter()
@@ -254,7 +257,7 @@ impl Replay {
                 )
             })
         });
-        Folds {
+        Folded {
             declaration: twice(declarations, at, |newest, record| *newest = Some(record)),
             deploys: twice(deploys, at, Deploys::insert),
             statuses: twice(statuses, at, Statuses::insert),
@@ -279,8 +282,9 @@ fn twice<T: Clone, S: Default>(
 }
 
 /// Holds converge's decisions over `folds` to `switch` and `missing`.
-fn converge(folds: &Folds, switch: &[Switch], missing: &[Missing]) {
-    let folds = folds.view();
+fn converge(folded: &Folded, switch: &[Switch], missing: &[Missing]) {
+    let held = folded.folds();
+    let folds = held.borrow();
     for case in switch {
         let running = nix::test_utils::system(case.running.clone());
         let switched = folds
@@ -329,7 +333,8 @@ fn builder_replays_to_the_known_answer() {
     for case in &replay.unbuilt {
         let folds = replay.folds(case.at);
         let unbuilt: Vec<Id<Host>> = folds
-            .view()
+            .folds()
+            .borrow()
             .unbuilt(case.builder)
             .into_iter()
             .map(|(host, _)| host)
@@ -356,8 +361,8 @@ fn named_systems_replay_to_the_known_answer() {
 #[test]
 fn tags_replay_to_the_known_answer() {
     let replay = Replay::read();
-    let folds = replay.folds(replay.decisions.at);
-    let folds = folds.view();
+    let held = replay.folds(replay.decisions.at).folds();
+    let folds = held.borrow();
     for case in &replay.decisions.tags {
         let tags = folds.tags(case.host);
         assert_eq!(tags, case.closures, "{case:?}");
@@ -370,11 +375,12 @@ fn tags_replay_to_the_known_answer() {
 #[test]
 fn hosts_replay_to_the_known_answer() {
     let replay = Replay::read();
-    let folds = replay.folds(replay.decisions.at);
-    let folds = folds.view();
+    let held = replay.folds(replay.decisions.at).folds();
+    let folds = held.borrow();
     let offset = |record: Option<&Record<_>>| record.map(|record| u64::from(record.offset));
     let hosts: Vec<_> = folds
         .declaration()
+        .expect("a declaration")
         .payload
         .topology()
         .hosts()
@@ -469,13 +475,14 @@ fn outcome_replays_to_the_known_answer() {
     let replay = Replay::read();
     assert!(!replay.outcome.is_empty());
     for case in &replay.outcome {
-        let folds = replay.folds(case.at);
-        let folds = folds.view();
+        let held = replay.folds(case.at).folds();
+        let folds = held.borrow();
         let progress: Vec<Progress> = case
             .hosts
             .iter()
             .map(|name| {
-                let host = folds.declaration().payload.topology().hosts()[name];
+                let declaration = folds.declaration().expect("a declaration");
+                let host = declaration.payload.topology().hosts()[name];
                 folds.progress(host).expect("a build")
             })
             .collect();
@@ -494,7 +501,7 @@ fn writers_replay_to_the_known_answer() {
     let cluster: Id<Cluster> = CLUSTER.parse().expect("an id");
     for case in &replay.writes {
         let admission = Admission::new(cluster);
-        admission.set_declarations(watch::channel(replay.folds(case.at).declaration).1);
+        admission.set_folds(replay.folds(case.at).folds());
         let writes = admission.writes(&case.endpoint, &case.topic);
         assert_eq!(writes, case.writes, "{case:?}");
     }

@@ -4,8 +4,8 @@
 //! Each reconcile runs once the newest `Declaration` names this host, whose log then takes its
 //! `Status`. It reads the system the Mac runs once no switch runs ([`running`]), so a
 //! switch a process before this one started, which outlives it, is waited for, and appends the
-//! `Status` of that system. It then reads the host's build ([`protocol::Folds::build`]): when
-//! there is one, it installs the derivation's closure, builds the system through the Mac's nix
+//! `Status` of that system. It then reads the host's build
+//! ([`protocol::fold::Ref::build`]): when there is one, it installs the derivation's closure, builds the system through the Mac's nix
 //! daemon, and switches to it ([`switch`]). A build or a switch that fails appends a
 //! failed `Status` holding the error, which stands until the next `Declaration`. The process's
 //! own job is among what an activation reloads: launchd then stops this process, the activation
@@ -17,13 +17,13 @@ use anyhow::Result;
 use identity::{EndpointId, Host, Id, Name};
 use log::{Log, Writer};
 use nix::System;
-use protocol::Status;
+use protocol::{Folds, Status};
 use tracing::{info, warn};
 
 use super::switch::{running, switch};
 use crate::install::{self, Installer};
 use crate::tasks::backoff::{Backoff, Reconcile};
-use crate::tasks::{Folds, daemon, report};
+use crate::tasks::{daemon, report};
 
 /// A Mac's converge task: this host, its cluster's name, which names the output of its switches,
 /// its writer of `Status`, and how it installs and builds its system.
@@ -61,13 +61,13 @@ impl Reconcile for Converge {
     const TASK: &'static str = "converge";
 
     /// Once the newest `Declaration` names this host: reports the system the Mac runs; then
-    /// builds the host's build ([`protocol::Folds::build`]), if any, and switches to it; and so
-    /// on until none is due. A failed build or switch is reported, and no build is then due.
+    /// builds the host's build ([`protocol::fold::Ref::build`]), if any, and switches to it; and
+    /// so on until none is due. A failed build or switch is reported, and no build is then due.
     ///
     /// A build ends, and the reconcile with it, once the newest `Declaration` names its system
     /// for no host (`Declaration::names`); a switch runs to its end.
     async fn reconcile(&mut self, folds: &mut Folds) -> Result<()> {
-        let Some(declaration) = folds.declaration() else {
+        let Some(declaration) = folds.borrow().declaration().cloned() else {
             return Ok(());
         };
         let host = self.host;
@@ -80,8 +80,8 @@ impl Reconcile for Converge {
         loop {
             let running = running(&self.cluster).await?;
             let runs = Status::new(running.clone(), Ok(()));
-            report(host, &mut self.writer, &declaration, folds, &runs).await?;
-            let build = folds.read(&declaration, |folds| folds.build(host, &running).cloned());
+            report(host, &mut self.writer, folds, &runs).await?;
+            let build = folds.borrow().build(host, &running).cloned();
             let Some(build) = build else {
                 return Ok(());
             };
@@ -110,7 +110,7 @@ impl Reconcile for Converge {
             if let Err(error) = switched {
                 warn!(%system, %error, "failed to switch");
                 let failed = Status::new(system, Err(error));
-                report(host, &mut self.writer, &declaration, folds, &failed).await?;
+                report(host, &mut self.writer, folds, &failed).await?;
             }
         }
     }

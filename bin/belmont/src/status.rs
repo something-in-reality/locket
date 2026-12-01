@@ -5,7 +5,8 @@ use std::io::Write as _;
 
 use anyhow::{Context as _, Result};
 use identity::{Host, Id, Name};
-use protocol::{Declaration, Deploys, Folds, Progress, Statuses};
+use protocol::fold::Ref;
+use protocol::{Folds, Progress};
 
 use crate::apply::{progressed, unreported_line, version};
 use crate::cluster::{Reach, warn_skipped};
@@ -21,21 +22,18 @@ pub(crate) async fn run(settings: &Settings) -> Result<()> {
         .close_after(async {
             let (log, id) = cluster.log();
             let host = format!("failed to read the log of host `{id}`");
-            let declarations = log.fold(Declaration::newest).await.context(host.clone())?;
-            let deploys = log.fold(Deploys::insert).await.context(host.clone())?;
-            let statuses = log.fold(Statuses::insert).await.context(host.clone())?;
+            let folds = Folds::fold(&log).await.context(host)?;
             warn_skipped(&log, id).await?;
-            let declaration = declarations.borrow();
-            let (deploys, statuses) = (deploys.borrow(), statuses.borrow());
-            let lines = declaration.iter().flat_map(|newest| {
-                let folds = Folds::new(newest, &deploys, &statuses);
+            let folded = folds.borrow();
+            let (folded, layout) = (&folded, &layout);
+            let lines = folded.declaration().into_iter().flat_map(move |newest| {
                 let hosts = newest.payload.topology().hosts().iter();
-                hosts.map(move |(name, &host)| line(name, host, folds, &layout))
+                hosts.map(move |(name, &host)| line(name, host, folded, layout))
             });
             let cluster = cluster.name();
             anstream::stdout()
                 .lock()
-                .write_all(render(cluster, lines, &layout).as_bytes())?;
+                .write_all(render(cluster, lines, layout).as_bytes())?;
             Ok(())
         })
         .await
@@ -52,7 +50,7 @@ fn render(cluster: &Name, lines: impl Iterator<Item = Line>, layout: &Layout) ->
 /// Returns `host`'s line, named `name`: its progress toward the system the newest declaration of
 /// `folds` names for it, a failure by the first line of its error; then the system its newest
 /// successful `Status` runs, since that record's time as `layout` shows it.
-fn line(name: &Name, host: Id<Host>, folds: Folds<'_>, layout: &Layout) -> Line {
+fn line(name: &Name, host: Id<Host>, folds: &Ref<'_>, layout: &Layout) -> Line {
     if folds.unreported(host) {
         return unreported_line(name);
     }
@@ -84,7 +82,10 @@ mod tests {
     use identity::EndpointId;
     use log::{Offset, Record};
     use nix::System;
-    use protocol::{Build, Closure, Deploy, Roles, Status, Topology};
+    use protocol::{
+        Build, Closure, Declaration, Deploy, Deploys, Roles, Status, Statuses, Topology,
+    };
+    use tokio::sync::watch;
 
     use super::*;
     use crate::layout::Terminal;
@@ -109,6 +110,15 @@ mod tests {
             author: author.parse::<EndpointId>().expect("an endpoint id"),
             payload,
         }
+    }
+
+    /// Returns the folds holding `declaration`, `deploys` and `statuses`.
+    fn folds(declaration: &Record<Declaration>, deploys: &Deploys, statuses: &Statuses) -> Folds {
+        Folds::new(
+            watch::channel(Some(declaration.clone())).1,
+            watch::channel(deploys.clone()).1,
+            watch::channel(statuses.clone()).1,
+        )
     }
 
     fn id(text: &str) -> Id<Host> {
@@ -195,8 +205,8 @@ mod tests {
         let deploys = Deploys::default();
         let layout = Layout::default();
         let shown = |statuses: &Statuses| {
-            let folds = Folds::new(&declaration, &deploys, statuses);
-            let lines = std::iter::once(line(&name("laptop"), id(LAPTOP), folds, &layout));
+            let held = folds(&declaration, &deploys, statuses);
+            let lines = std::iter::once(line(&name("laptop"), id(LAPTOP), &held.borrow(), &layout));
             anstream::adapter::strip_str(&render(&name("dev"), lines, &layout)).to_string()
         };
 
@@ -261,10 +271,11 @@ mod tests {
         }
 
         let declaration = declaration();
-        let folds = Folds::new(&declaration, &deploys, &statuses);
+        let held = folds(&declaration, &deploys, &statuses);
+        let folded = held.borrow();
         let printed = |layout: Layout| {
             let hosts = declaration.payload.topology().hosts().iter();
-            let lines = hosts.map(|(host, &id)| line(host, id, folds, &layout));
+            let lines = hosts.map(|(host, &id)| line(host, id, &folded, &layout));
             anstream::adapter::strip_str(&render(&name("dev"), lines, &layout)).to_string()
         };
         let expected = |since: [&str; 3]| {

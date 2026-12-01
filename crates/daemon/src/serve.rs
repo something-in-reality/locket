@@ -12,7 +12,7 @@ use log::server::Server;
 use object::Store;
 use protocol::admission::{self, Admission};
 use protocol::process::Process;
-use protocol::{Declaration, Deploys, Relay, Role, Statuses};
+use protocol::{Relay, Role};
 use tokio::signal::unix::{SignalKind, signal};
 use tokio::task::JoinSet;
 use tracing::info;
@@ -20,7 +20,7 @@ use tracing::info;
 use crate::install::Installer;
 use crate::secrets;
 use crate::systemd::{self, Paths};
-use crate::tasks::{Folds, blobs, builder, converge, fold};
+use crate::tasks::{blobs, builder, converge, fold};
 
 /// The directory of ssh's server in the state directory.
 const SSH: &str = "ssh";
@@ -34,8 +34,7 @@ const SSH: &str = "ssh";
 /// serves on one router admission, ssh, whose sshd reads the files it writes below `ssh` in the
 /// state directory, and the log and the blob store when its roles name them, opens its secrets
 /// below the link `secrets`, and tells its service manager it is ready. It then folds the
-/// `declaration`, `deploy` and `status` topics ([`fold`]), hands the declaration fold to its
-/// admission, and runs the journal's forwarder and converge, on a host with a blob store the task
+/// `declaration`, `deploy` and `status` topics ([`fold`]), hands the folds to its admission, and runs the journal's forwarder and converge, on a host with a blob store the task
 /// that keeps its tags, and on a builder the builder, each a task of one set.
 pub(crate) async fn serve(config: &Path, secrets: &Path) -> Result<()> {
     let process: Process = fs_err::read_to_string(config)?.parse().with_context(|| {
@@ -95,15 +94,12 @@ pub(crate) async fn serve(config: &Path, secrets: &Path) -> Result<()> {
         let hangups = signal(SignalKind::hangup()).context("failed to handle SIGHUP")?;
         systemd::ready()?;
 
-        let declarations = fold(&log, Declaration::newest).await?;
-        admission.set_declarations(declarations.clone());
-        let deploys = fold(&log, Deploys::insert).await?;
-        let statuses = fold(&log, Statuses::insert).await?;
-        let folds = Folds::new(declarations.clone(), deploys, statuses);
+        let folds = fold(&log).await?;
+        admission.set_folds(folds.clone());
         let installer = Installer::new(endpoint.clone(), store.clone());
 
         let mut tasks: JoinSet<Result<Infallible>> = JoinSet::new();
-        let forwarded = systemd::diagnostics(&mut tasks, &log, &state, &declarations);
+        let forwarded = systemd::diagnostics(&mut tasks, &log, &state, &folds);
         if let Some(server) = server {
             tasks.spawn(async move {
                 server.closed().await;
