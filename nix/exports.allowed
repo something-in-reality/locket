@@ -40,18 +40,17 @@ protocol::Roles::new
 protocol::admission::Admission::is_signed
 
 # The plan as provision's integration test and its doc example drive it, from what is declared
-# and what each account holds: a resource, its kind of each provider, and what an account lists.
-# `apply` reaches the plan through `Accounts::plan` and prints a resource through its `Display`.
+# and what each account holds: a resource's kind of each provider, what an account lists, and
+# each entry's line as one word and its detail. `apply` reaches the plan through `Accounts::plan`
+# and lays out each entry from its change.
 provision::Declaration::resources
 provision::Held
 provision::Plan::new
 provision::Listed.id
 provision::Listed.kind
 provision::Listed.fields
-provision::Resource.account
-provision::Resource.kind
-provision::Kind
-provision::Kind::provider
+provision::Entry::word
+provision::Entry::detail
 provision::cloudflare::Kind
 provision::github::Kind
 provision::resend::Kind
