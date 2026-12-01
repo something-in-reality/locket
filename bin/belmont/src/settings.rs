@@ -375,8 +375,7 @@ mod tests {
         assert_eq!(
             refused.to_string(),
             format!(
-                "not in an infrastructure directory: no clusters/ or services/ in {} or any \
-                 parent directory",
+                "infrastructure directory not found: no clusters/ or services/ in `{}` or a parent",
                 outside.path().display()
             )
         );

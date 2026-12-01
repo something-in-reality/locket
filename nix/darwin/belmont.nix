@@ -19,7 +19,7 @@ in
       assertions = [
         {
           assertion = user != null;
-          message = "a darwin host serves exec and runs its guests as its primary user; set `system.primaryUser`";
+          message = "missing `system.primaryUser`; set it";
         }
       ];
 
@@ -27,7 +27,7 @@ in
       # of /etc/sudoers.d fails to parse.
       system.checks.text = lib.mkIf (sudoers != null) ''
         if ! /usr/sbin/visudo -c -f - < ${pkgs.writeText "sudoers" sudoers} > /dev/null; then
-          printf >&2 'error: security.sudo.extraConfig fails to parse as sudoers, aborting activation\n'
+          printf >&2 'error: invalid `security.sudo.extraConfig`: rejected by visudo\n'
           exit 2
         fi
       '';
