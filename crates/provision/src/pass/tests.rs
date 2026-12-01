@@ -234,9 +234,7 @@ async fn a_zone_is_brought_to_its_declaration() {
             .await;
         Mock::given(method("PUT"))
             .and(path("/cloudflare/zones/zone-1/bot_management"))
-            .and(body_json(
-                json!({ "fight_mode": false, "enable_js": false }),
-            ))
+            .and(body_json(json!({ "fight_mode": false })))
             .respond_with(answer(json!({ "fight_mode": false })))
             .expect(1)
             .mount(&server)
@@ -1098,14 +1096,9 @@ async fn a_change_the_provider_accepts_and_does_not_make_fails() {
         .expect(1)
         .mount(&server)
         .await;
-    let mut sent = per_category();
-    sent["ai_bots_protection"] = json!("block");
-    sent.as_object_mut()
-        .expect("an object")
-        .remove("using_latest_model");
     Mock::given(method("PUT"))
         .and(path("/cloudflare/zones/zone-1/bot_management"))
-        .and(body_json(sent))
+        .and(body_json(json!({ "ai_bots_protection": "block" })))
         .respond_with(answer(per_category()))
         .expect(1)
         .mount(&server)
