@@ -8,9 +8,8 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context as _, Result, bail};
 use declaration::Class;
 use identity::{Credential, Name};
-use nix::{Daemon, Derivation, FlakeRef, StorePath};
+use nix::{Daemon, Derivation, StorePath};
 
-use crate::locked;
 use crate::settings::Settings;
 
 /// Builds the image the declaration gives the NixOS host `host` through the local nix daemon and
@@ -19,7 +18,6 @@ use crate::settings::Settings;
 pub(crate) async fn run(settings: &Settings, host: &Name) -> Result<()> {
     let root = settings.root()?;
     let (infrastructure, declaration) = settings.declaration(&root)?;
-    let belmont = locked::belmont(declaration.belmont())?;
     let declared = declaration.host(host)?;
     let path = match (declared.class(), declared.guest()) {
         (Class::Darwin, _) => {
@@ -40,7 +38,7 @@ pub(crate) async fn run(settings: &Settings, host: &Name) -> Result<()> {
             guest.hypervisor()
         );
     }
-    let (mut daemon, flake) = flake(&infrastructure, &declaration, &belmont).await?;
+    let (mut daemon, flake) = flake(&infrastructure, &declaration).await?;
     let boot_image = boot_image(&flake, declared).await?;
     let credential = declaration.credential(&root, declared)?;
     let out_link = tempfile::tempdir()?;
@@ -66,17 +64,16 @@ pub(crate) async fn run(settings: &Settings, host: &Name) -> Result<()> {
 }
 
 /// Connects to the local nix daemon, locks the cluster's flake of `declaration` in the
-/// infrastructure directory `infrastructure` with `belmont` its belmont, and adds it and the
+/// infrastructure directory `infrastructure`, and adds it and the
 /// infrastructure directory to the daemon's store.
 async fn flake<'a>(
     infrastructure: &Path,
     declaration: &'a declaration::Declaration,
-    belmont: &FlakeRef,
 ) -> Result<(Daemon, build::Flake<'a>)> {
     let mut daemon = Daemon::connect()
         .await
         .context("failed to connect to the nix daemon")?;
-    let flake = build::Flake::new(&mut daemon, declaration, infrastructure, belmont)
+    let flake = build::Flake::new(&mut daemon, declaration, infrastructure)
         .await
         .context("failed to lock the cluster flake")?;
     Ok((daemon, flake))

@@ -27,9 +27,13 @@ lists; each `.nix` file is `{ inputs?; nixos?; darwin?; }`, and a `home/` direct
 placed in each user's home, a `.secret` file sealed. `cluster.lock` pins the cluster's id, the
 log's host, the relay and each host's state version. `declaration` is the one reader; `build`
 writes the cluster's flake and evaluates each host through its outputs, each `lib.compose` of the
-host's configuration, which nix's evaluation cache answers once evaluated. Each system installs
-the cluster's membership at `/etc/belmont/cluster.toml`, which `exec`, `status` and `read` use
-outside the directory.
+host's configuration, which nix's evaluation cache answers once evaluated. `belmont` is an input of the
+flake like `nixpkgs`: `flake.lock` locks it, `belmont update belmont` moves it, and `plan` and
+`apply` leave the lock alone. The flake's outputs refuse a locked belmont whose `lib.schema`
+(`nix/schema.nix`) differs from the applying belmont's; the number changes with any change to the
+configurations, the log's records or the hosts' processes that an older belmont cannot read. Each
+system installs the cluster's membership at `/etc/belmont/cluster.toml`, which `exec`, `status` and
+`read` use outside the directory.
 
 **Hosts.** A NixOS host has a credential, holds roles and runs `belmont daemon`. A darwin host
 is a Mac: `belmont apply` on it activates its nix-darwin system, and its launchd daemon serves

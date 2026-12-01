@@ -7,7 +7,6 @@ use anyhow::{Context as _, Result};
 use build::{InputName, Moved, Update};
 
 use crate::layout::{Detail, Layout, Line, Mark};
-use crate::locked;
 use crate::settings::Settings;
 
 /// Locks again the inputs `inputs` names, every input when it is empty, and prints a line for
@@ -17,11 +16,10 @@ use crate::settings::Settings;
 ///
 /// `inputs` naming `belmont`, the declaration failing to open, and nix failing to lock.
 pub(crate) async fn run(settings: &Settings, inputs: Vec<InputName>) -> Result<()> {
-    let update = Update::try_from(inputs)?;
+    let update = Update::from(inputs);
     let root = settings.root()?;
     let (infrastructure, declaration) = settings.declaration(&root)?;
-    let belmont = locked::belmont(declaration.belmont())?;
-    let moved = build::update(&declaration, &infrastructure, &belmont, &update)
+    let moved = build::update(&declaration, &infrastructure, &update)
         .await
         .context("failed to lock the cluster's flake")?;
     let lines: Vec<Line> = moved

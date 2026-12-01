@@ -38,6 +38,9 @@
       ];
       imports = [ ./nix/workspace.nix ];
       flake.lib.compose = import ./nix/compose.nix { inherit self; };
+      # The number of the form the configurations, the log's records and the hosts' processes take:
+      # `belmont` refuses a cluster that locks a belmont of another schema.
+      flake.lib.schema = import ./nix/schema.nix;
       # belmont's packages in a host's package set, as this flake builds them for its platform.
       flake.overlays.default = final: _: {
         inherit (self.packages.${final.stdenv.hostPlatform.system}) belmont;

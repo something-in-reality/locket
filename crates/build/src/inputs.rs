@@ -28,14 +28,31 @@ const HEADER: &str = "# Written by `belmont` from cluster.toml and the inputs it
 /// The entries of a directory in the store, by name.
 pub(crate) type Directory = BTreeMap<OsString, FileSystemObject>;
 
-/// The `outputs` of the cluster's flake: the system of each file of `hosts/` and of `bases/`,
-/// which the flake's tree in the store holds beside `infrastructure`, the reference to the
-/// infrastructure tree. Each file is a configuration as TOML; belmont's `lib.compose` composes
-/// it over the infrastructure tree and the flake's inputs. Evaluating an attribute of a tree
+/// The schema this belmont speaks with the belmont a cluster locks, which `nix/schema.nix` states
+/// and belmont's flake exposes as `lib.schema`: the number of the form the configurations, the
+/// log's records and the processes of the hosts take. It changes with any change to that form
+/// that a belmont of the other schema cannot read.
+///
+/// # Panics
+///
+/// Never: `nix/schema.nix` holds a number.
+pub(crate) fn schema() -> u32 {
+    include_str!("../../../nix/schema.nix")
+        .trim()
+        .parse()
+        .expect("nix/schema.nix holds a number")
+}
+
+/// The `outputs` of the cluster's flake, which hold the system of each file of `hosts/` and of
+/// `bases/` in the flake's tree in the store, beside `infrastructure`, the reference to the
+/// infrastructure tree. Each file is a configuration as TOML; belmont's `lib.compose` composes it
+/// over the infrastructure tree and the flake's inputs. The outputs refuse a belmont of another
+/// schema than this one's, `@schema@`, which [`outputs`] writes. Evaluating an attribute of a tree
 /// pinned by its NAR hash is answered by nix's evaluation cache once nix has evaluated it.
 const OUTPUTS: &str = r#"  outputs =
     inputs:
     let
+      schema = inputs.belmont.lib.schema or 0;
       cluster = builtins.removeAttrs inputs [ "self" ];
       infrastructure = builtins.fetchTree (builtins.readFile ./infrastructure);
       systems =
@@ -45,11 +62,18 @@ const OUTPUTS: &str = r#"  outputs =
           inputs.belmont.lib.compose (builtins.fromTOML (builtins.readFile (directory + "/${name}"))) infrastructure cluster
         ) (builtins.readDir directory);
     in
+    assert schema == @schema@
+      || throw "the cluster's belmont speaks schema ${toString schema} and this belmont speaks schema @schema@; run a belmont of schema ${toString schema}, or `belmont update belmont`";
     {
       hosts = systems ./hosts;
       bases = systems ./bases;
     };
 "#;
+
+/// Returns [`OUTPUTS`] for this belmont's [`schema`].
+fn outputs() -> String {
+    OUTPUTS.replace("@schema@", &schema().to_string())
+}
 
 /// The expression whose attribute `inputs` reads each module's inputs: `inputs` of each module of
 /// `modules`, a TOML list below the infrastructure directory `infrastructure`, by the module's
@@ -118,11 +142,9 @@ impl fmt::Display for InputName {
 }
 
 /// The inputs [`update`] has nix lock again, as `nix flake update` takes them: every input, or
-/// the inputs named. [`lock`] locks again the input `belmont` alone, beside the inputs
-/// `flake.lock` lacks or holds of another reference.
+/// the inputs named. [`lock`] locks the inputs `flake.lock` lacks or holds of another reference.
 ///
-/// `TryFrom<Vec<InputName>>` reads the names a command line gives: none is every input, and
-/// `belmont` is refused, since it follows the belmont that runs.
+/// `From<Vec<InputName>>` reads the names a command line gives: none is every input.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Update {
     /// Every input.
@@ -132,29 +154,20 @@ pub enum Update {
 }
 
 impl Default for Update {
-    /// Returns the update that locks again no input `flake.lock` holds but `belmont`.
+    /// Returns the update that locks again no input `flake.lock` holds.
     fn default() -> Self {
         Update::Named(BTreeSet::new())
     }
 }
 
-impl TryFrom<Vec<InputName>> for Update {
-    type Error = Error;
-
+impl From<Vec<InputName>> for Update {
     /// Returns the update of `names`: every input when it is empty.
-    ///
-    /// # Errors
-    ///
-    /// [`Error::Belmont`] when `names` holds `belmont`.
-    fn try_from(names: Vec<InputName>) -> Result<Self> {
-        if names.iter().any(|name| name.as_str() == InputName::BELMONT) {
-            return Err(Error::Belmont);
-        }
-        Ok(if names.is_empty() {
+    fn from(names: Vec<InputName>) -> Self {
+        if names.is_empty() {
             Update::Every
         } else {
             Update::Named(names.into_iter().collect())
-        })
+        }
     }
 }
 
@@ -256,7 +269,7 @@ impl fmt::Display for Inputs {
             writeln!(f, "    }};")?;
         }
         writeln!(f, "  }};")?;
-        f.write_str(OUTPUTS)?;
+        f.write_str(&outputs())?;
         writeln!(f, "}}")
     }
 }
@@ -299,15 +312,14 @@ struct Modules<'a> {
     modules: BTreeSet<&'a str>,
 }
 
-/// Derives the flake of the cluster `declaration` declares with `belmont` as its belmont, writes it
+/// Derives the flake of the cluster `declaration` declares, writes it
 /// beside `cluster.toml` in the infrastructure directory `infrastructure` when it changed, and has
-/// nix lock it into `flake.lock`, locking again `belmont` and the inputs `update` names; returns
+/// nix lock it into `flake.lock`, locking again the inputs `update` names; returns
 /// both files by name, the cluster's flake.
 ///
 /// The inputs are `[cluster]`'s and those the modules the hosts import state, which one
 /// evaluation of nix over the infrastructure directory on disk reads. An input no module states any
-/// longer leaves `flake.nix`, and nix drops it from `flake.lock`. `belmont` is locked again on
-/// every call, so `flake.lock` holds the belmont that runs. An input follows a cluster
+/// longer leaves `flake.nix`, and nix drops it from `flake.lock`. An input follows a cluster
 /// input only where `flake.lock` shows it declares one; when the lock nix writes shows other
 /// follows than the flake it locked, as for an input new to it, the flake is written and locked
 /// again with them.
@@ -321,7 +333,6 @@ struct Modules<'a> {
 async fn lock(
     declaration: &Declaration,
     infrastructure: &Path,
-    belmont: &FlakeRef,
     update: &Update,
 ) -> Result<Directory> {
     let infrastructure = fs_err::canonicalize(infrastructure)?;
@@ -347,7 +358,7 @@ async fn lock(
             .chain([declaration
                 .nix_darwin()
                 .map(|reference| named(InputName::NIX_DARWIN, reference))])
-            .chain([Some(named(InputName::BELMONT, belmont))])
+            .chain([Some(named(InputName::BELMONT, declaration.belmont()))])
             .flatten()
             .collect();
     let manifest = format!("{CLUSTERS}/{}/{MANIFEST}", declaration.name());
@@ -393,9 +404,11 @@ async fn lock(
     let reference = path_reference(&dir);
     match update {
         Update::Every => reference.update(std::iter::empty::<&str>()).await?,
+        Update::Named(names) if names.is_empty() => reference.lock().await?,
         Update::Named(names) => {
-            let names = names.iter().map(InputName::as_str);
-            reference.update(names.chain([InputName::BELMONT])).await?;
+            reference
+                .update(names.iter().map(InputName::as_str))
+                .await?;
         }
     }
     let locked = flake(read_lock(&lock_path)?.as_ref());
@@ -426,7 +439,6 @@ async fn lock(
 pub async fn update(
     declaration: &Declaration,
     infrastructure: &Path,
-    belmont: &FlakeRef,
     update: &Update,
 ) -> Result<Vec<Moved>> {
     let lock_path = infrastructure
@@ -434,7 +446,7 @@ pub async fn update(
         .join(declaration.name().as_str())
         .join(FLAKE_LOCK);
     let before = read_lock(&lock_path)?;
-    lock(declaration, infrastructure, belmont, update).await?;
+    lock(declaration, infrastructure, update).await?;
     let after = read_lock(&lock_path)?;
     let revisions = |lock: &Option<LockFile>| {
         lock.as_ref().map_or_else(BTreeMap::new, |lock| {
@@ -457,17 +469,13 @@ pub async fn update(
         .collect())
 }
 
-/// Locks the cluster's flake as [`lock`] does, locking again `belmont` alone.
+/// Locks the cluster's flake as [`lock`] does, locking again no input.
 ///
 /// # Errors
 ///
 /// Each error of [`lock`].
-pub(crate) async fn locked(
-    declaration: &Declaration,
-    infrastructure: &Path,
-    belmont: &FlakeRef,
-) -> Result<Directory> {
-    lock(declaration, infrastructure, belmont, &Update::default()).await
+pub(crate) async fn locked(declaration: &Declaration, infrastructure: &Path) -> Result<Directory> {
+    lock(declaration, infrastructure, &Update::default()).await
 }
 
 #[cfg(test)]
@@ -484,21 +492,14 @@ mod tests {
     #[tokio::test]
     #[ignore = "needs nix to read the modules and lock the flake"]
     async fn flake_holds_the_inputs_the_modules_state() {
-        let belmont = FlakeRef::from(String::from("github:something-in-reality/belmont"));
         let infrastructure = tempfile::tempdir().expect("a directory");
         copy(&fixture(), infrastructure.path());
         let cluster = infrastructure.path().join("clusters/dev");
         let open = || Declaration::open(&cluster, &known_root()).expect("the fixture");
         let declaration = open();
-        assert_eq!(declaration.belmont(), &belmont);
-        let locked = lock(
-            &declaration,
-            infrastructure.path(),
-            &belmont,
-            &Update::default(),
-        )
-        .await
-        .expect("the flake");
+        let locked = lock(&declaration, infrastructure.path(), &Update::default())
+            .await
+            .expect("the flake");
         let flake = fs::read_to_string(cluster.join(FLAKE)).expect("flake.nix");
         assert!(
             flake.contains("url = \"github:something-in-reality/alt\";"),
@@ -519,7 +520,7 @@ mod tests {
             1,
         );
         fs::write(&manifest, text).expect("cluster.toml");
-        lock(&open(), infrastructure.path(), &belmont, &Update::default())
+        lock(&open(), infrastructure.path(), &Update::default())
             .await
             .expect("the flake");
         let flake = fs::read_to_string(cluster.join(FLAKE)).expect("flake.nix");
@@ -535,14 +536,9 @@ mod tests {
         let declaration =
             Declaration::open(infrastructure.path().join("clusters/dev"), &known_root())
                 .expect("the fixture");
-        let refusal = lock(
-            &declaration,
-            infrastructure.path(),
-            &belmont,
-            &Update::default(),
-        )
-        .await
-        .expect_err("one input of two references");
+        let refusal = lock(&declaration, infrastructure.path(), &Update::default())
+            .await
+            .expect_err("one input of two references");
         assert_eq!(
             refusal.to_string(),
             "mismatched references for input `alt`: `github:something-in-reality/alt` in \
@@ -611,7 +607,7 @@ mod tests {
   };
 "#
             .to_owned()
-                + OUTPUTS
+                + &outputs()
                 + "}\n"
         );
     }
@@ -629,22 +625,17 @@ mod tests {
         );
     }
 
-    // No name is every input, names are those inputs, and `belmont` is refused.
+    // No name is every input, and names are those inputs, `belmont` among them.
     #[test]
     fn update_reads_the_names_a_command_line_gives() {
         let names = |names: &[&str]| -> Vec<InputName> {
             names.iter().map(|name| name.parse().expect(name)).collect()
         };
+        assert_eq!(Update::from(Vec::new()), Update::Every);
         assert_eq!(
-            Update::try_from(Vec::new()).expect("every input"),
-            Update::Every
+            Update::from(names(&["nixpkgs", "belmont"])),
+            Update::Named(names(&["belmont", "nixpkgs"]).into_iter().collect())
         );
-        assert_eq!(
-            Update::try_from(names(&["nixpkgs", "alt"])).expect("two inputs"),
-            Update::Named(names(&["alt", "nixpkgs"]).into_iter().collect())
-        );
-        let refused = Update::try_from(names(&["nixpkgs", "belmont"])).expect_err("belmont");
-        assert_eq!(refused.to_string(), "cannot update input `belmont`");
     }
 
     #[test]

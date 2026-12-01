@@ -18,7 +18,6 @@ mod darwin;
 mod exec;
 mod layout;
 mod live;
-mod locked;
 mod read;
 mod secret;
 mod seed;
@@ -105,7 +104,8 @@ Writes the lock file only; apply changes the hosts.
 
 Examples:
   belmont update            every input
-  belmont update nixpkgs    one input";
+  belmont update nixpkgs    one input
+  belmont update belmont    the belmont the hosts run";
 
 /// The examples of `exec`.
 const EXEC: &str = "\

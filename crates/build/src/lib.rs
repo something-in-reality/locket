@@ -4,7 +4,7 @@
 //! or [`Image`], each value made only by the step before it. A host's system is a [`nix::System`]
 //! for either class, NixOS or darwin. [`Flake::new`] derives the cluster's `flake.nix` from the
 //! inputs `[cluster]` and the modules its hosts import state, has nix lock it into `flake.lock`
-//! beside `cluster.toml`, `belmont` locked again to the belmont that runs, and adds the
+//! beside `cluster.toml`, and adds the
 //! infrastructure directory the declaration was read with and the flake to the store, each a
 //! [`nix::Tree`]. [`update`] locks again the inputs an [`Update`] names and returns each input that
 //! [`Moved`].

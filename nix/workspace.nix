@@ -30,6 +30,7 @@
           (craneLib.fileset.commonCargoSources ../.)
           (lib.fileset.fileFilter (file: file.hasExt "stderr") ../crates)
           ./exports.py
+          ./schema.nix
           ./exports.allowed
           ../crates/nix/tests
           ../crates/build/tests
@@ -83,20 +84,12 @@
           }
         );
 
-      # belmont's own pin without a revision: its source's store path and NAR hash.
-      source = {
-        BELMONT_SOURCE = self.outPath;
-        BELMONT_NAR_HASH = self.narHash;
-      };
-
       # The package's NixOS tests, in `passthru.tests` as nixpkgs holds a package's: outside the
-      # checks, each built by name. The cluster test's `belmont` pins its source's store path,
-      # which nix reads with no network, where the package built from a clean tree pins its
-      # revision: the test's `belmont` is this source, and its pin is the other kind.
+      # checks, each built by name.
       tests = lib.optionalAttrs (hostPlatform.isLinux && hostPlatform.isx86_64) {
         cluster = import ./tests/cluster.nix {
           inherit self inputs pkgs;
-          belmont = binary "belmont" source { };
+          belmont = binary "belmont" { } { };
         };
       };
 
@@ -111,11 +104,8 @@
     {
       packages = {
         default = config.packages.belmont;
-        # The `belmont` command, carrying its own pin: the source's store path and NAR hash, and
-        # the revision when the tree is clean.
-        belmont = binary "belmont" (
-          source // lib.optionalAttrs (self ? rev) { BELMONT_REVISION = self.rev; }
-        ) { inherit tests; };
+        # The `belmont` command.
+        belmont = binary "belmont" { } { inherit tests; };
       };
 
       # The toolchain, cargo-nextest, and the inputs of the checks that run the workspace's tests

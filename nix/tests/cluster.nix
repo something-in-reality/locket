@@ -20,8 +20,8 @@
 # - TLS to the relay. The relay serves plain HTTP at an address, where a cluster's relay is an
 #   `https` URL of a name, under a certificate of a public authority.
 # - n0's relays and lookup, which a cluster that declares no relay uses, and the public cache.
-# - `belmont build` building an image, and a `belmont` pinned by its revision: the test's pins
-#   its source's store path.
+# - `belmont build` building an image, and a belmont fetched by its revision: the test's cluster
+#   names belmont's source by its store path.
 {
   self,
   inputs,
@@ -36,13 +36,14 @@ let
   # sealed.
   seed = pkgs.writeText "seed" "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f";
 
-  # The test's infrastructure directory: the committed one, naming nixpkgs by the store path of belmont's
-  # own nixpkgs input, which `belmont` resolves and nix reads with no network.
+  # The test's infrastructure directory: the committed one, naming nixpkgs and belmont by the store
+  # paths of belmont's own nixpkgs input and source, which nix reads with no network.
   infrastructure = pkgs.runCommand "infrastructure" { } ''
     cp -r ${directory + "/infrastructure"} $out
     chmod -R u+w $out
     substituteInPlace $out/clusters/test/cluster.toml \
-      --replace-fail 'github:NixOS/nixpkgs/nixos-unstable' 'path:${inputs.nixpkgs.outPath}'
+      --replace-fail 'github:NixOS/nixpkgs/nixos-unstable' 'path:${inputs.nixpkgs.outPath}' \
+      --replace-fail 'github:something-in-reality/belmont' 'path:${self.outPath}'
   '';
 
   # What `name`'s committed configuration composes over the committed infrastructure directory, with

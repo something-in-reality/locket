@@ -11,8 +11,7 @@
 //! unasked plan cannot be written.
 //!
 //! - [`Context::new`] → [`Plan`] and [`Context`]: what was decided, and what acting on it
-//!   takes; nothing changed. It opens the declaration, with the cluster's flake locked and its
-//!   `belmont` locked to this belmont; evaluates the system of every NixOS host to its
+//!   takes; nothing changed. It opens the declaration, with the cluster's flake locked; evaluates the system of every NixOS host to its
 //!   derivation and adds the closure of each derivation the newest `Declaration` does not name to
 //!   a store in memory, and on a Mac the system of the darwin host the Mac is ([`Mac::find`]). The
 //!   plan prints one line per host against the
@@ -55,7 +54,7 @@ use identity::{EndpointId, Host, Id, Name, Root, Seed};
 use iroh::protocol::Router;
 use iroh_blobs::api::TempTag;
 use log::{Log, Offset, Record};
-use nix::{Daemon, Derivation, FlakeRef, System};
+use nix::{Daemon, Derivation, System};
 use object::Store;
 use protocol::{
     Build, Change, Closure, Declaration, Declarations, Deploy, Deploys, Diagnostic, Failure,
@@ -71,7 +70,6 @@ use crate::cluster::{Cluster, warn_skipped};
 use crate::darwin::{self, Mac};
 use crate::layout::{self, Count, Detail, Heading, Layout, Line, Mark, Table};
 use crate::live::{Bar, Live};
-use crate::locked;
 use crate::settings::{self, Settings};
 
 mod answers;
@@ -157,7 +155,7 @@ pub(crate) async fn run(settings: &Settings, verb: Verb) -> Result<ExitCode> {
         .map(|(_, dir)| (dir.clone(), written(dir)));
     let root = bootstrap::root(settings, declared.as_ref(), verb.into())?;
     let services = || Services::plan(&infrastructure, &root);
-    let (cluster, belmont, mut daemon) = match open(declared.as_ref(), &root).await {
+    let (cluster, mut daemon) = match open(declared.as_ref(), &root).await {
         Ok(Some(opened)) => opened,
         Ok(None) => return Ok(sections(Ok(None), services().await, &written, verb, layout).await),
         Err(error) => {
@@ -165,7 +163,7 @@ pub(crate) async fn run(settings: &Settings, verb: Verb) -> Result<ExitCode> {
         }
     };
     let applied = cluster.close_after(async {
-        let flake = build::Flake::new(&mut daemon, &cluster.declaration, &infrastructure, &belmont)
+        let flake = build::Flake::new(&mut daemon, &cluster.declaration, &infrastructure)
             .await
             .context("failed to lock the cluster's flake and add it to the store");
         let flake = match flake {
@@ -189,17 +187,16 @@ pub(crate) async fn run(settings: &Settings, verb: Verb) -> Result<ExitCode> {
 async fn open(
     declared: Option<&(Name, PathBuf)>,
     root: &Seed<Root>,
-) -> Result<Option<(Cluster, FlakeRef, Daemon)>> {
+) -> Result<Option<(Cluster, Daemon)>> {
     let Some((_, dir)) = declared else {
         return Ok(None);
     };
     let declaration = settings::open(dir, root)?;
-    let belmont = locked::belmont(declaration.belmont())?;
     let daemon = Daemon::connect()
         .await
         .context("failed to connect to the local nix daemon")?;
     let cluster = Cluster::new(declaration, root).await?;
-    Ok(Some((cluster, belmont, daemon)))
+    Ok(Some((cluster, daemon)))
 }
 
 /// Returns `result`'s value, or reports its error as `section`'s and adds `section` to `failed`.
@@ -1283,7 +1280,7 @@ async fn reachable(cluster: &Cluster) -> Result<Vec<(Name, EndpointId)>> {
 
 #[cfg(test)]
 mod tests {
-    use std::path::{Path, PathBuf};
+    use std::path::PathBuf;
 
     use nix::StorePath;
     use protocol::Status;
@@ -2058,20 +2055,6 @@ mod tests {
         assert_eq!(started.elapsed(), QUIET / 2 + QUIET);
     }
 
-    /// Copies the directory `from` into `to`.
-    fn copy(from: &Path, to: &Path) {
-        for entry in fs_err::read_dir(from).expect("a directory") {
-            let entry = entry.expect("an entry");
-            let target = to.join(entry.file_name());
-            if entry.file_type().expect("a type").is_dir() {
-                fs_err::create_dir_all(&target).expect("a directory");
-                copy(&entry.path(), &target);
-            } else {
-                fs_err::copy(entry.path(), &target).expect("a copy");
-            }
-        }
-    }
-
     // An infrastructure directory that declares no cluster has an empty machines section: `plan`
     // and `apply` plan the services alone and succeed; a provider they cannot read fails the
     // run.
@@ -2096,45 +2079,5 @@ mod tests {
         fs_err::write(zone.join("default.toml"), "").expect("its settings");
         let code = run(&settings, Verb::Apply).await.expect("a run");
         assert_eq!(code, ExitCode::FAILURE);
-    }
-
-    // A belmont built outside the flake has no locked reference for the cluster's flake: the
-    // machines section refuses before anything is evaluated and writes neither flake.nix nor
-    // cluster.lock, the services section runs, and the run fails.
-    #[tokio::test]
-    async fn a_belmont_without_a_locked_reference_refuses_and_writes_nothing() {
-        let infrastructure = tempfile::tempdir().expect("a directory");
-        let dir = infrastructure.path().join("clusters/dev");
-        let fixture =
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../crates/declaration/tests/fixture");
-        copy(&fixture, infrastructure.path());
-        let locked = fs_err::read_to_string(dir.join("cluster.lock")).expect("the fixture's lock");
-        let seed = infrastructure.path().join("seed");
-        let hex: String = (0u8..32).map(|byte| format!("{byte:02x}")).collect();
-        fs_err::write(&seed, hex).expect("the known-answer seed");
-        let settings = Settings {
-            directory: Some(infrastructure.path().to_owned()),
-            cluster: None,
-            seed: Some(seed),
-        };
-        let root = settings.root().expect("the seed");
-        let declared = settings
-            .declared(infrastructure.path())
-            .expect("one cluster");
-        let opened = open(declared.as_ref(), &root).await;
-        let Err(refused) = opened.map(|opened| opened.is_some()) else {
-            panic!("no locked reference");
-        };
-        assert!(
-            format!("{refused:#}").contains("no locked reference"),
-            "{refused:#}"
-        );
-        let code = run(&settings, Verb::Plan).await.expect("a run");
-        assert_eq!(code, ExitCode::FAILURE);
-        assert!(!dir.join("flake.nix").exists());
-        assert_eq!(
-            fs_err::read_to_string(dir.join("cluster.lock")).expect("the lock"),
-            locked
-        );
     }
 }

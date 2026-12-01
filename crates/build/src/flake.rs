@@ -66,12 +66,12 @@ const IMAGE: &str = "config.system.build.image";
 /// use std::path::Path;
 ///
 /// use build::Flake;
-/// use nix::{Daemon, FlakeRef};
+/// use nix::Daemon;
 ///
-/// # async fn evaluate(declaration: declaration::Declaration, belmont: FlakeRef) -> build::Result<()> {
+/// # async fn evaluate(declaration: declaration::Declaration) -> build::Result<()> {
 /// let mut daemon = Daemon::connect().await?;
 /// let infrastructure = Path::new("infrastructure");
-/// let flake = Flake::new(&mut daemon, &declaration, infrastructure, &belmont).await?;
+/// let flake = Flake::new(&mut daemon, &declaration, infrastructure).await?;
 /// for host in declaration.hosts() {
 ///     let derivation = flake.system(host).await?;
 ///     println!("{} {}", host.name(), derivation.drv_path());
@@ -89,9 +89,8 @@ pub struct Flake<'a> {
 
 impl<'a> Flake<'a> {
     /// Derives and locks the cluster's flake in the infrastructure directory `infrastructure`,
-    /// which `declaration` was read from, with `belmont` as its belmont and locked again to it,
-    /// adds the infrastructure directory `declaration` was read with and the flake to the store
-    /// through `daemon`, and records in `cluster.lock` the state version of each host new to it:
+    /// which `declaration` was read from, adds the infrastructure directory `declaration` was read
+    /// with and the flake to the store through `daemon`, and records in `cluster.lock` the state version of each host new to it:
     /// the newest its class's module system states in the flake.
     ///
     /// # Errors
@@ -105,9 +104,8 @@ impl<'a> Flake<'a> {
         daemon: &mut Daemon,
         declaration: &'a Declaration,
         infrastructure: &Path,
-        belmont: &FlakeRef,
     ) -> Result<Self> {
-        let locked = inputs::locked(declaration, infrastructure, belmont).await?;
+        let locked = inputs::locked(declaration, infrastructure).await?;
         let flake = Tree::add(daemon, &FileSystemObject::Directory(locked.clone())).await?;
         let state_versions =
             state_versions(declaration, infrastructure, &FlakeRef::from(&flake)).await?;
