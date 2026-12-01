@@ -75,6 +75,29 @@ let
       ];
     };
 
+  # The configuration the system was composed from, linked from its toplevel as
+  # `configuration.json`: `host`; each input of the cluster's flake by its short revision, belmont
+  # by the version of the package the host carries; and the store path of each module and managed
+  # file `host` names, by its path in infrastructure.
+  linked =
+    { config, ... }:
+    let
+      revision = _: input: input.shortRev or input.narHash or "";
+      paths = host.modules ++ map (file: file.source) (lib.filter (file: file ? source) host.files);
+      configuration = builtins.toFile "configuration.json" (
+        builtins.toJSON {
+          configuration = host;
+          inputs = lib.mapAttrs revision inputs // {
+            belmont = config.services.belmont.package.version;
+          };
+          sources = lib.genAttrs paths (path: "${source path}");
+        }
+      );
+    in
+    {
+      system.systemBuilderCommands = "ln -s ${configuration} $out/configuration.json";
+    };
+
   classes = {
     nixos = lib.nixosSystem {
       specialArgs = { inherit inputs; };
@@ -87,6 +110,7 @@ let
         (import ./configuration.nix { inherit self; })
         { belmont = host; }
         (hjemFiles (config: config.belmont.files ++ config.belmont.process.files))
+        linked
         ./nixos/configuration.nix
       ]
       ++ map module host.modules;
@@ -101,6 +125,7 @@ let
         (import ./configuration.nix { inherit self; })
         { belmont = host; }
         (hjemFiles (config: config.belmont.files))
+        linked
         ./darwin/configuration.nix
       ]
       ++ map module host.modules;

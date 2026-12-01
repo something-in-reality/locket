@@ -18,9 +18,10 @@
 //! the image of the system that composes no host, and [`Flake::boot_image`] the one a new machine
 //! for a host boots, which [`boots_own_image`] decides. [`Flake::new`] records in `cluster.lock`
 //! the state version of each host new to it, which it evaluates from the locked flake, and every
-//! configuration carries its host's. [`builder`] is the builder of a NixOS host's system. [`disk`]
-//! is where a guest's disk sits on its hypervisor. Building an image reads where its ESP sits, and
-//! [`Image::stamp`] copies it with a host's credential.
+//! configuration carries its host's. Each system's toplevel links what it was composed from,
+//! which [`SystemConfiguration`] reads and compares. [`builder`] is the builder of a NixOS host's
+//! system. [`disk`] is where a guest's disk sits on its hypervisor. Building an image reads where
+//! its ESP sits, and [`Image::stamp`] copies it with a host's credential.
 //!
 //! `belmont apply` and `belmont build` evaluate through one [`Flake`], so a system's derivation
 //! is the same whichever of them evaluates it.
@@ -58,6 +59,7 @@ mod error;
 mod flake;
 mod image;
 mod inputs;
+mod system_configuration;
 
 pub use builder::{boots_own_image, builder};
 pub use configuration::disk;
@@ -65,3 +67,4 @@ pub use error::{Error, Result};
 pub use flake::Flake;
 pub use image::Image;
 pub use inputs::{FLAKE, FLAKE_LOCK, InputName, Moved, Update, update};
+pub use system_configuration::SystemConfiguration;

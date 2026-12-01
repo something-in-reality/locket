@@ -62,6 +62,8 @@ use protocol::{
 use tokio::sync::watch;
 use tokio::time::{Instant, sleep_until};
 
+use build::SystemConfiguration;
+
 use crate::bootstrap::{self, Seeding};
 use crate::cluster::{Cluster, warn_skipped};
 use crate::darwin::{self, Mac};
@@ -420,6 +422,9 @@ struct Plan {
     unnamed: Option<String>,
     /// The guests of this Mac whose disk is absent, which it creates.
     guests: BTreeSet<Name>,
+    /// What changes on each host whose system changes, where both systems' configurations read:
+    /// [`SystemConfiguration::changes`].
+    changes: BTreeMap<Name, Vec<String>>,
 }
 
 impl Plan {
@@ -432,19 +437,43 @@ impl Plan {
             .plan(newest)
             .into_iter()
             .map(|(host, _, change, system)| {
-                let system = version(&host, &system);
-                if self.guests.contains(&host) {
-                    let detail = Detail::Text(format!("{system}, new guest"));
-                    Line::new(Mark::New, host.as_str().into()).with(detail)
+                let mark = if self.guests.contains(&host) {
+                    Mark::New
                 } else {
-                    Line::new(change.into(), host.as_str().into()).with(Detail::Text(system))
-                }
+                    change.into()
+                };
+                let detail = self.detail(&host, mark, &system);
+                Line::new(mark, host.as_str().into()).with(detail)
             });
         let mac = self.mac.iter().map(|(host, change, system)| {
-            Line::new((*change).into(), host.as_str().into())
-                .with(Detail::Text(version(host, system)))
+            let mark = (*change).into();
+            Line::new(mark, host.as_str().into()).with(self.detail(host, mark, system))
         });
         hosts.chain(mac).collect()
+    }
+
+    /// Returns what `host`'s line, of `mark`, says of its system `system`: `new`, or `new guest`
+    /// for a guest this Mac creates, and the system's short hash for a new host; what changes and the short hash for a host whose
+    /// changes read; and otherwise the system's version and short hash.
+    fn detail(&self, host: &Name, mark: Mark, system: &System) -> Detail {
+        let hash = system.store_path().short().to_string();
+        let hash = hash
+            .rsplit_once(' ')
+            .map_or(hash.as_str(), |(_, hash)| hash);
+        match (mark, self.changes.get(host)) {
+            (Mark::New, _) if self.guests.contains(host) => {
+                Detail::Text(format!("new guest {hash}"))
+            }
+            (Mark::New, _) => Detail::Text(format!("new {hash}")),
+            (Mark::Change, Some(changes)) if !changes.is_empty() => {
+                let mut items = changes.clone();
+                if let Some(last) = items.last_mut() {
+                    last.push_str(&format!(" {hash}"));
+                }
+                Detail::Items(items)
+            }
+            _ => Detail::Text(version(host, system)),
+        }
     }
 
     /// Returns the table of the section's lines, laid out for `layout`.
@@ -561,6 +590,28 @@ impl<'a> Context<'a> {
             Some((declarations, ..)) => Against::Newest(declarations.borrow().clone()),
             None => Against::Nothing,
         };
+        let newest = against.newest().map(|newest| &newest.payload);
+        let mut changes = BTreeMap::new();
+        for (host, id, change, _) in record.plan(newest) {
+            let held = newest.and_then(|newest| newest.builds().get(&id));
+            let build = record.builds().get(&id);
+            let (Change::Changes, Some(held), Some(build)) = (change, held, build) else {
+                continue;
+            };
+            let held = SystemConfiguration::of_derivation(held.derivation.drv_path(), daemon);
+            let Some(held) = held.await else { continue };
+            let declared = SystemConfiguration::of_derivation(build.derivation.drv_path(), daemon);
+            if let Some(declared) = declared.await {
+                changes.insert(host, held.changes(&declared));
+            }
+        }
+        if let Some((mac, derivation)) = &mac {
+            let running = SystemConfiguration::of_toplevel(Path::new(System::CURRENT));
+            let declared = SystemConfiguration::of_derivation(derivation.drv_path(), daemon);
+            if let (Some(running), Some(declared)) = (running, declared.await) {
+                changes.insert(mac.host().name().clone(), running.changes(&declared));
+            }
+        }
         let plan = Plan {
             cluster: declaration.name().clone(),
             log: log_host,
@@ -575,6 +626,7 @@ impl<'a> Context<'a> {
                 .filter(|(mac, _)| !mac.named(&nodename))
                 .map(|_| nodename.clone()),
             guests,
+            changes,
         };
         let context = Context {
             cluster,
@@ -1239,6 +1291,7 @@ mod tests {
             mac: None,
             unnamed: None,
             guests: BTreeSet::new(),
+            changes: BTreeMap::new(),
         }
     }
 
@@ -1275,7 +1328,7 @@ mod tests {
                 String::from("machines  dev · 2026-11-18T09:00:00Z"),
                 format!("  = a       {}", shown("a", 1)),
                 format!("  ~ b       {}", shown("b", 2)),
-                format!("  + client  {}", shown("client", 1)),
+                String::from("  + client  new (11111111)"),
                 format!("  - old     {}", shown("old", 1)),
             ]
         );
@@ -1283,10 +1336,47 @@ mod tests {
             printed(&plan(&declared[..1], Against::Newest(None))),
             [
                 String::from("machines  dev"),
-                format!("  + a  {}", shown("a", 1)),
+                String::from("  + a  new (11111111)"),
             ]
         );
         assert_eq!(shown("a", 1), format!("26.11 ({})", "1".repeat(8)));
+    }
+
+    // A host whose two systems' configurations read says what changes, the store hash after;
+    // the changes wrap at the terminal's width between changes.
+    #[test]
+    fn a_changed_host_says_what_changes() {
+        let newest = record(9, PROCESS, declaration(&[("a", 1), ("b", 1)]));
+        let changed = Plan {
+            changes: BTreeMap::from([(
+                name("b"),
+                vec![
+                    String::from("belmont 0.63.0 → 0.64.0"),
+                    String::from("nixpkgs e713fda → 0c1d2e3"),
+                    String::from("module modules/zsh changed"),
+                    String::from("4 files added"),
+                ],
+            )]),
+            ..plan(&[("a", 1), ("b", 2)], Against::Newest(Some(newest)))
+        };
+        assert_eq!(
+            printed(&changed)[1..],
+            [
+                String::from("  = a  26.11 (11111111)"),
+                String::from(
+                    "  ~ b  belmont 0.63.0 → 0.64.0 · nixpkgs e713fda → 0c1d2e3 · module \
+                     modules/zsh changed · 4 files added (22222222)"
+                ),
+            ]
+        );
+        let at_80 = plain(&changed.render(&terminal(80)));
+        assert_eq!(
+            at_80.lines().skip(2).collect::<Vec<_>>(),
+            [
+                "  ~ b  belmont 0.63.0 → 0.64.0 · nixpkgs e713fda → 0c1d2e3",
+                "       module modules/zsh changed · 4 files added (22222222)",
+            ]
+        );
     }
 
     // A first run on a Mac whose host name names no host: the log, in a guest yet to exist, does
@@ -1308,8 +1398,8 @@ mod tests {
                     "machines  dev · log host `a` did not answer within 30s, so every host is \
                      new"
                 ),
-                format!("  + a       {}, new guest", shown("a", 1)),
-                format!("  + laptop  {}", shown("laptop", 1)),
+                String::from("  + a       new guest (11111111)"),
+                String::from("  + laptop  new (11111111)"),
             ]
         );
         assert_eq!(first.confirms(), Some(("studio.local", &laptop)));
@@ -1329,7 +1419,7 @@ mod tests {
         assert_eq!(
             printed(&named)[1..3],
             [
-                format!("  + a       {}", shown("a", 1)),
+                String::from("  + a       new (11111111)"),
                 format!("  = laptop  {}", shown("laptop", 1)),
             ]
         );

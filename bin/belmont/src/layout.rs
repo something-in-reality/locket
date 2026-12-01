@@ -207,6 +207,8 @@ impl From<&str> for Name {
 pub(crate) enum Detail {
     /// Text, its words wrapped at the width; each of its lines starts a line.
     Text(String),
+    /// Items joined by ` · `, wrapped between items, each cut at its end to the width.
+    Items(Vec<String>),
     /// Fields and their values, `field value` joined by ` · `, wrapped between fields.
     Fields(Vec<(String, String)>),
     /// Fields with the value held and the value declared, `field  held → declared`, one per
@@ -230,6 +232,10 @@ impl Detail {
                     pack(words, " ", width)
                 })
                 .collect(),
+            Detail::Items(items) => {
+                let items = items.iter().map(|item| atom(cut(item, width)));
+                pack(items, " · ", width)
+            }
             Detail::Fields(fields) => {
                 let fields = fields.iter().map(|(field, value)| {
                     let room = width.map(|width| width.saturating_sub(columns(field) + 1));
