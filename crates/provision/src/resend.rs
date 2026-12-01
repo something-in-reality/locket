@@ -268,7 +268,7 @@ fn failure(error: Error) -> Failure {
         } => declined(status, "no message"),
         limit @ Error::RateLimit { .. } => Failure::Limited {
             after: limit.after(),
-            message: String::from("429: the rate limit holds"),
+            message: String::from("429: too many requests"),
         },
         other => Failure::Unknown(other.to_string()),
     }
@@ -339,7 +339,7 @@ impl Client {
         })
         .await?;
         http::parse(answer)
-            .map_err(|error| Failure::Unknown(format!("reading the list of domains: {error}")))
+            .map_err(|error| Failure::Unknown(format!("failed to read domains: {error}")))
     }
 
     /// Returns every domain of the team: a page of [`PAGE`] after the last of the page before,
@@ -365,8 +365,7 @@ impl Client {
                 Some(last) if after.as_ref() != Some(&last) => after = Some(last),
                 _ => {
                     return Err(Failure::Unknown(String::from(
-                        "reading the list of domains: Resend says more remain, and names none \
-                         past the last read",
+                        "failed to read domains: Resend names no page after the last",
                     )));
                 }
             }
@@ -382,7 +381,7 @@ impl Client {
         })
         .await?;
         http::parse(answer).map_err(|error| {
-            Failure::Unknown(format!("reading the domain {}: {error}", self.domain))
+            Failure::Unknown(format!("failed to read domain `{}`: {error}", self.domain))
         })
     }
 }
@@ -422,7 +421,7 @@ impl Provider for Client {
         let Kind::Domain = kind;
         let name = &self.domain;
         let region: Wire = serde_json::from_value(fields.get(REGION).cloned().unwrap_or_default())
-            .map_err(|_| Failure::Refused(format!("{name}: the region is not Resend's")))?;
+            .map_err(|_| Failure::Refused(format!("invalid `region` of domain `{name}`: unsupported by Resend")))?;
         let created = sent(&Method::POST, || {
             self.sdk
                 .domains
@@ -451,7 +450,7 @@ impl Provider for Client {
     async fn update(&self, _: &Kind, held: &Listed, fields: &Fields<Json>) -> Call<Listed> {
         if fields.keys().any(|field| field != STATUS) {
             return Err(Failure::Refused(String::from(
-                "Resend changes no field of a domain but its verification",
+                "unsupported update: only `status` of a domain changes",
             )));
         }
         sent(&Method::POST, || {
@@ -821,7 +820,7 @@ mod tests {
             .await;
         assert!(matches!(
             client(&empty).read(&[]).await,
-            Err(Failure::Unknown(message)) if message.contains("more remain")
+            Err(Failure::Unknown(message)) if message.contains("names no page after the last")
         ));
 
         let repeated = MockServer::start().await;
@@ -836,7 +835,7 @@ mod tests {
             .await;
         assert!(matches!(
             client(&repeated).read(&[]).await,
-            Err(Failure::Unknown(message)) if message.contains("more remain")
+            Err(Failure::Unknown(message)) if message.contains("names no page after the last")
         ));
     }
 
