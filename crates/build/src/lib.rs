@@ -4,9 +4,10 @@
 //! [`Image`], each value made only by the step before it. A host's system is a [`nix::System`] for
 //! either class, NixOS or darwin. [`Flake::new`] derives the cluster's `flake.nix` from the
 //! inputs `[cluster]` and the modules its hosts import state, has nix lock it into `flake.lock`
-//! beside `cluster.toml`, the [`Update`] it is given naming the inputs nix locks again, and adds
+//! beside `cluster.toml`, `belmont` locked again to the belmont that runs, and adds
 //! the infra directory the declaration was read with and the flake to the store, each a
-//! [`nix::Tree`].
+//! [`nix::Tree`]. [`update`] locks again the inputs an [`Update`] names and returns each input
+//! that [`Moved`].
 //!
 //! nix reads the infra tree, the cluster's flake, and the host's configuration, which Rust
 //! resolves and passes as TOML on standard input. One constant expression applies the flake's
@@ -63,4 +64,4 @@ pub use configuration::disk;
 pub use error::{Error, Result};
 pub use flake::Flake;
 pub use image::Image;
-pub use inputs::{FLAKE, FLAKE_LOCK, InputName, Update};
+pub use inputs::{FLAKE, FLAKE_LOCK, InputName, Moved, Update, update};

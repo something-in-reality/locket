@@ -91,8 +91,12 @@ impl fmt::Display for InputName {
     }
 }
 
-/// The inputs [`Flake::new`](crate::Flake::new) has nix lock again beside those `flake.lock` lacks, as
-/// `nix flake update` takes them: every input, or the inputs it names.
+/// The inputs [`update`] has nix lock again, as `nix flake update` takes them: every input, or
+/// the inputs named. [`lock`] locks again the input `belmont` alone, beside the inputs
+/// `flake.lock` lacks or holds of another reference.
+///
+/// `TryFrom<Vec<InputName>>` reads the names a command line gives: none is every input, and
+/// `belmont` is refused, since it follows the belmont that runs.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Update {
     /// Every input.
@@ -102,10 +106,42 @@ pub enum Update {
 }
 
 impl Default for Update {
-    /// Returns the update that locks again no input `flake.lock` holds.
+    /// Returns the update that locks again no input `flake.lock` holds but `belmont`.
     fn default() -> Self {
         Update::Named(BTreeSet::new())
     }
+}
+
+impl TryFrom<Vec<InputName>> for Update {
+    type Error = Error;
+
+    /// Returns the update of `names`: every input when it is empty.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Belmont`] when `names` holds `belmont`.
+    fn try_from(names: Vec<InputName>) -> Result<Self> {
+        if names.iter().any(|name| name.as_str() == InputName::BELMONT) {
+            return Err(Error::Belmont);
+        }
+        Ok(if names.is_empty() {
+            Update::Every
+        } else {
+            Update::Named(names.into_iter().collect())
+        })
+    }
+}
+
+/// An input whose locked revision [`update`] changed: its name, and its revision before and
+/// after, `None` where `flake.lock` lacked it or dropped it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Moved {
+    /// The input's name.
+    pub input: String,
+    /// The revision `flake.lock` held.
+    pub before: Option<String>,
+    /// The revision `flake.lock` holds.
+    pub after: Option<String>,
 }
 
 /// One input of the derived flake: its reference, and the cluster's inputs its own inputs of the
@@ -239,12 +275,13 @@ struct Modules<'a> {
 
 /// Derives the flake of the cluster `declaration` declares with `belmont` as its belmont, writes
 /// it beside `cluster.toml` in the infra directory `infra` when it changed, and has nix lock it
-/// into `flake.lock`, locking again the inputs `update` names; returns the directory of both
-/// files, which the store holds as the cluster's flake.
+/// into `flake.lock`, locking again `belmont` and the inputs `update` names; returns the
+/// directory of both files, which the store holds as the cluster's flake.
 ///
 /// The inputs are `[cluster]`'s and those the modules the hosts import state, which one
 /// evaluation of nix over the infra directory on disk reads. An input no module states any
-/// longer leaves `flake.nix`, and nix drops it from `flake.lock`. An input follows a cluster
+/// longer leaves `flake.nix`, and nix drops it from `flake.lock`. `belmont` is locked again on
+/// every call, so `flake.lock` holds the belmont that runs. An input follows a cluster
 /// input only where `flake.lock` shows it declares one; when the lock nix writes shows other
 /// follows than the flake it locked, as for an input new to it, the flake is written and locked
 /// again with them.
@@ -255,7 +292,7 @@ struct Modules<'a> {
 /// stated with two references, [`Error::Nix`] when a module fails to evaluate or nix fails to lock the flake,
 /// as it does for a name `update` holds that is no input, [`Error::Lock`] when `flake.lock`
 /// fails to parse, and [`Error::Io`] when a file fails to read or write.
-pub(crate) async fn lock(
+async fn lock(
     declaration: &Declaration,
     infra: &Path,
     belmont: &FlakeRef,
@@ -328,8 +365,12 @@ pub(crate) async fn lock(
     let reference = path_reference(&dir);
     match update {
         Update::Every => reference.update(std::iter::empty::<&str>()).await?,
-        Update::Named(names) if names.is_empty() => reference.lock().await?,
-        Update::Named(names) => reference.update(names).await?,
+        Update::Named(names) => {
+            let names = names.iter().map(InputName::as_str);
+            reference
+                .update(names.chain([InputName::BELMONT]))
+                .await?;
+        }
     }
     let locked = flake(read_lock(&lock_path)?.as_ref());
     if locked != text {
@@ -348,6 +389,59 @@ pub(crate) async fn lock(
             regular(fs_err::read(dir.join(FLAKE_LOCK))?),
         ),
     ])))
+}
+
+/// Locks the cluster's flake as [`lock`] does, locking again the inputs `update` names, and
+/// returns each input whose locked revision changed, in the order of their names.
+///
+/// # Errors
+///
+/// Each error of [`lock`].
+pub async fn update(
+    declaration: &Declaration,
+    infra: &Path,
+    belmont: &FlakeRef,
+    update: &Update,
+) -> Result<Vec<Moved>> {
+    let lock_path = infra
+        .join(CLUSTERS)
+        .join(declaration.name().as_str())
+        .join(FLAKE_LOCK);
+    let before = read_lock(&lock_path)?;
+    lock(declaration, infra, belmont, update).await?;
+    let after = read_lock(&lock_path)?;
+    let revisions = |lock: &Option<LockFile>| {
+        lock.as_ref().map_or_else(BTreeMap::new, |lock| {
+            lock.revisions()
+                .into_iter()
+                .map(|(input, revision)| (input.to_owned(), revision.to_owned()))
+                .collect::<BTreeMap<_, _>>()
+        })
+    };
+    let (before, after) = (revisions(&before), revisions(&after));
+    let inputs: BTreeSet<&String> = before.keys().chain(after.keys()).collect();
+    Ok(inputs
+        .into_iter()
+        .filter(|input| before.get(*input) != after.get(*input))
+        .map(|input| Moved {
+            input: input.clone(),
+            before: before.get(input).cloned(),
+            after: after.get(input).cloned(),
+        })
+        .collect())
+}
+
+/// Locks the cluster's flake as [`lock`] does, locking again `belmont` alone.
+///
+/// # Errors
+///
+/// Each error of [`lock`].
+pub(crate) async fn locked(
+    declaration: &Declaration,
+    infra: &Path,
+    belmont: &FlakeRef,
+) -> Result<FileSystemObject> {
+    lock(declaration, infra, belmont, &Update::default()).await
 }
 
 #[cfg(test)]
@@ -497,6 +591,24 @@ mod tests {
         assert_eq!(
             path_reference(Path::new("/Users/someone/my infra/clusters/dev")).to_string(),
             "path:/Users/someone/my%20infra/clusters/dev"
+        );
+    }
+
+    // No name is every input, names are those inputs, and `belmont` is refused.
+    #[test]
+    fn update_reads_the_names_a_command_line_gives() {
+        let names = |names: &[&str]| -> Vec<InputName> {
+            names.iter().map(|name| name.parse().expect(name)).collect()
+        };
+        assert_eq!(Update::try_from(Vec::new()).expect("every input"), Update::Every);
+        assert_eq!(
+            Update::try_from(names(&["nixpkgs", "alt"])).expect("two inputs"),
+            Update::Named(names(&["alt", "nixpkgs"]).into_iter().collect())
+        );
+        let refused = Update::try_from(names(&["nixpkgs", "belmont"])).expect_err("belmont");
+        assert_eq!(
+            refused.to_string(),
+            "the input `belmont` follows the belmont that runs"
         );
     }
 

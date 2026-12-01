@@ -16,6 +16,9 @@ pub enum Error {
     /// The text breaks the grammar of an input's name.
     #[error("expected an input's name: a letter, then letters, digits, `_` and `-`, found `{0}`")]
     InputName(String),
+    /// The input `belmont` named to lock again, which follows the belmont that runs.
+    #[error("the input `belmont` follows the belmont that runs")]
+    Belmont,
     /// The modules state one input name with two references.
     #[error("{0}")]
     Inputs(String),

@@ -13,7 +13,7 @@ use nix::{Daemon, Derivation, Expression, FlakeRef, Output, Platform, System, Tr
 use crate::configuration::Configuration;
 use crate::error::{Error, Result};
 use crate::image::Image;
-use crate::inputs::{self, Update};
+use crate::inputs;
 
 /// The expression every evaluation runs: the cluster's flake gives its locked inputs, and its
 /// belmont composes the host's configuration over infra's tree with them into a system of the
@@ -59,13 +59,13 @@ const IMAGE: &str = "config.system.build.image";
 /// ```no_run
 /// use std::path::Path;
 ///
-/// use build::{Flake, Update};
+/// use build::Flake;
 /// use nix::{Daemon, FlakeRef};
 ///
 /// # async fn evaluate(declaration: declaration::Declaration, belmont: FlakeRef) -> build::Result<()> {
 /// let mut daemon = Daemon::connect().await?;
 /// let infra = Path::new("infra");
-/// let flake = Flake::new(&mut daemon, &declaration, infra, &belmont, &Update::default()).await?;
+/// let flake = Flake::new(&mut daemon, &declaration, infra, &belmont).await?;
 /// for host in declaration.hosts() {
 ///     let derivation = flake.system(host).await?;
 ///     println!("{} {}", host.name(), derivation.drv_path());
@@ -83,7 +83,7 @@ pub struct Flake<'a> {
 
 impl<'a> Flake<'a> {
     /// Derives and locks the cluster's flake in the infra directory `infra`, which `declaration`
-    /// was read from, with `belmont` as its belmont and the inputs `update` names locked again,
+    /// was read from, with `belmont` as its belmont and locked again to it,
     /// adds the infra directory `declaration` was read with and the flake to the store through
     /// `daemon`, and records in `cluster.lock` the state version of each host new to it: the
     /// newest its class's module system states in the flake.
@@ -100,13 +100,8 @@ impl<'a> Flake<'a> {
         declaration: &'a Declaration,
         infra: &Path,
         belmont: &FlakeRef,
-        update: &Update,
     ) -> Result<Self> {
-        let flake = Tree::add(
-            daemon,
-            &inputs::lock(declaration, infra, belmont, update).await?,
-        )
-        .await?;
+        let flake = Tree::add(daemon, &inputs::locked(declaration, infra, belmont).await?).await?;
         let state_versions = state_versions(declaration, infra, &FlakeRef::from(&flake)).await?;
         Ok(Flake {
             declaration,
