@@ -20,7 +20,7 @@ over [iroh](https://iroh.computer). The design is
 - **Deploy by pull**: a builder builds what changed; a host switches, or switches back and
   records why.
 - **Observe** a change as `belmont apply` reports it, each host's declared and running system
-  with `belmont`, and the log with `belmont read`.
+  with `belmont status`, and the log with `belmont read`.
 - **Reach any NixOS host** by name with `belmont exec`: OpenSSH over iroh, as a user or as root, with
   no sshd listening on any port. Plain `ssh` reaches the same hosts with
   `Include ~/.ssh/belmont/*/config` in `~/.ssh/config`.
@@ -36,20 +36,21 @@ NixOS hosts):
 
 ```sh
 nix shell path:<belmont checkout>   # belmont, which the cluster's flake names as its belmont
+belmont plan                        # what apply would change
 belmont apply                       # from nothing to the cluster running
-belmont                             # each host: declared, progress, running
+belmont status                      # each host: declared, progress, running
 belmont exec dev                    # a shell on the guest, over iroh
 ```
 
 The first `apply` takes each step whose result is absent, and a later one takes none. It prints
 the whole plan first, then asks every question, and only then changes the machine, so a declined
-question or `--dry-run` has changed no host or account; a dry run's last line names the files it
-wrote beside `cluster.toml` (`flake.nix`, `flake.lock`, `cluster.lock`), as `nix build` writes a
-lock:
+question has changed nothing. `plan` prints the same plan and each question `apply` would ask,
+changes no host or account, and names the files it wrote beside `cluster.toml` (`flake.nix`,
+`flake.lock`, `cluster.lock`), as `nix build` writes a lock:
 
-- **The seed.** With no seed at its path and no `cluster.lock`, it creates the root seed there
-  and says so; a dry run creates none and names `belmont seed new`. With a `cluster.lock` and no
-  seed it refuses: the cluster is under another seed.
+- **The seed.** With no seed at its path and no `cluster.lock`, `apply` creates the root seed
+  there and says so; `plan` creates none and names `belmont seed new`. With a `cluster.lock` and
+  no seed it refuses: the cluster is under another seed.
 - **The plan.** It writes `flake.nix` and `flake.lock` beside `cluster.toml`, the cluster's
   inputs as nix locks them, and `cluster.lock`: the cluster's id, the log's host, the relay, and
   each host's state version.
@@ -57,8 +58,9 @@ lock:
   `new`, a guest this Mac creates, and the Mac's own line; dev holds the log and does not exist
   yet, so the plan says the log did not answer. The services are planned beside the machines.
 - **The questions.** When the Mac's name names no host and one darwin host is declared, `apply`
-  asks whether this Mac is that host, naming both, and goes on only on yes; without a terminal
-  it refuses and says it asks at a terminal. A Mac whose name names its host is never asked.
+  asks whether to take this Mac for that host, naming both, and goes on only on yes; without a
+  terminal the machines are left as they are, and the Mac's line says `left`. A Mac whose name
+  names its host is never asked.
 - **The Mac.** sudo asks for your password to set the system profile and run the system's
   `activate`, as `darwin-rebuild switch` does. The system sets the Mac's host name, creates each
   guest's directory, yours as the Mac's primary user (`system.primaryUser`, which a Mac with
@@ -79,8 +81,8 @@ A NixOS host on a machine of its own is enrolled with its image: `belmont build 
 `dd if=server.raw of=/dev/sdX bs=4M conv=fsync`. The log's host, an object host and a builder of
 its own system boot their own image, which carries their system; `belmont build` says which image
 it wrote. Every further host boots the base image of its platform with its credential, and fetches
-its system from the cluster once `belmont apply` declares it. Every later change is an edit and
-`belmont apply`, or `belmont apply --dry-run` to see the plan alone.
+its system from the cluster once `belmont apply` declares it. Every later change is an edit,
+`belmont plan` to see it, and `belmont apply`.
 
 ```sh
 belmont exec server                              # a login shell
@@ -88,50 +90,73 @@ scp notes.txt server:                            # plain ssh tools, once ~/.ssh/
 belmont exec root@server -- journalctl -u belmont
 belmont read diagnostic --follow                 # belmont's journal on every host
 belmont secret users/alice/home/.netrc.secret < netrc   # the next apply delivers it
-belmont apply --update nixpkgs                   # nix flake update nixpkgs, then apply
+belmont update nixpkgs                           # nix flake update nixpkgs; apply then uses it
 ```
 
 ## The verbs
 
 ```
-belmont                    each host: declared, progress, running
-belmont apply [--update [<name>...]] [--dry-run] [--yes <name>...]
-                           bring up what is absent, plan and publish the machines and the
-                           services, switch this Mac, and report each build and switch
-belmont build <host>       enrol a NixOS host: a new machine's image, or a guest's disk
-                           on its hypervisor
-belmont exec [<user>@]<host> [-- <command>]
-                           ssh to a host, through iroh
-belmont read <topic> [--follow]
-belmont secret <path>      seal a secret from standard input
-belmont seed new           create the root seed
-belmont daemon --config <path> --secrets <path>
-                           a NixOS host's process, which systemd runs
+Usage: belmont [OPTIONS] <COMMAND>
+
+Commands:
+  plan    Show what apply would change
+  apply   Make the machines and services what the infrastructure directory declares
+  update  Lock the cluster's inputs again
+  status  Show each host: declared, progress, running
+  exec    Open a shell or run a command on a host
+  read    Print a topic's records
+  build   Build a new host's image, or a guest's disk
+  secret  Seal a secret from standard input
+  seed    Create the root seed
+  help    Print this message or the help of the given subcommand(s)
+
+Options:
+  -C, --directory <DIR>  Run as if started in DIR
+      --cluster <NAME>   The cluster, when the infrastructure directory declares several
+      --seed <PATH>      The root seed's file [default: $XDG_CONFIG_HOME/belmont/seed, else
+                         ~/.config/belmont/seed] [env: BELMONT_SEED=]
+  -h, --help             Print help
+  -V, --version          Print version
 ```
 
-`--infra <path>` (`BELMONT_INFRA`, else the current directory) names the infra directory,
-`--seed <path>` (`BELMONT_SEED`, else `belmont/seed` below `$XDG_CONFIG_HOME` or `~/.config`,
-on Linux and macOS alike) the root seed, and `--cluster <name>`
-(`BELMONT_CLUSTER`) the cluster when the directory declares several.
+belmont works on the infra directory: the nearest of the current directory, or `-C`'s, and
+its parents that holds `clusters/` or `services/`, as git finds its root. One declared cluster
+needs no `--cluster`; with several, belmont lists them at a terminal and reads a choice, and
+without one it refuses and names them. The root seed is `--seed` (`BELMONT_SEED`, else
+`belmont/seed` below `$XDG_CONFIG_HOME` or `~/.config`, on Linux and macOS alike). `belmont
+daemon` and `belmont proxy`, which systemd and ssh run, are left out of the help.
 
-`belmont apply` prints one line per host on standard output, `<host> <word> <detail>`, and what
-it does between them on standard error. The plan's words are `unchanged`, `changes`, `new` and
-`removed`, each with the host's system, and on a Mac its host's line against the system the Mac
+`belmont update [<INPUT>...]` locks the named inputs of the cluster's flake again, every input
+when none is named, and prints each input whose revision moved; it changes no host. The input
+`belmont` follows the belmont that runs: every `plan` and `apply` locks it to that belmont, and
+`update` refuses to name it.
+
+`plan` and `apply` print a `machines` section and a `services` section on standard output, each
+a heading, one line per host or resource, `<subject> <word> <detail>` in columns, and a closing
+count; what `apply` does between them goes to standard error. The machines' words are
+`unchanged`, `changes`, `new` and `removed`, each with the host's system by its name and the
+first eight characters of its hash, and on a Mac its host's line against the system the Mac
 runs; then the Mac's `running` or `failed`; then, for each host whose system changes, `built`,
 `running`, or `failed` with the build's or the switch's error, a failed build's last lines of
-output beneath it, and `pending` for a host not heard from within ten minutes. It exits non-zero
-when a build or a switch failed. An interrupt leaves the cluster converging.
+output beneath it, and `pending` for a host not heard from within ten minutes. A question
+without a terminal to answer it leaves its item as it is, and its line says `left`. Words are
+coloured and headings bold at a terminal, and plain when piped or under `NO_COLOR`. `apply`
+exits non-zero when a build or a switch failed. An interrupt leaves the cluster converging.
 
 ```
-cluster `home`, 3 hosts, against declaration 41 of 2026-11-18T09:30:00Z
-dev     changes    /nix/store/4r28…-nixos-system-dev-26.11
-server  unchanged  /nix/store/zcc3…-nixos-system-server-26.11
-laptop  changes    /nix/store/9f1a…-darwin-system-26.11
-laptop  running    /nix/store/9f1a…-darwin-system-26.11
+machines  cluster home, against declaration 41 of 2026-11-18T09:30:00Z
+dev       changes     nixos-system-dev-26.11.20261129.e713fda (4r28akpk)
+server    unchanged   nixos-system-server-26.11.20261129.e713fda (zcc3z2y8)
+laptop    changes     darwin-system-26.11.e713fda (9f1a0c2d)
+0 new, 2 change, 0 removed, 1 unchanged
+services
+github/012-dev/repository/notes  new         description: Notes, visibility: private
+1 new, 0 change, 0 undeclared, 4 unchanged, 0 failed
+laptop    running     darwin-system-26.11.e713fda (9f1a0c2d)
 appended declaration 57
-object host `server` holds the 2 derivation closures
-dev     built      /nix/store/4r28…-nixos-system-dev-26.11
-dev     running    /nix/store/4r28…-nixos-system-dev-26.11
+object host `server` holds the 2 closures
+dev       built       nixos-system-dev-26.11.20261129.e713fda (4r28akpk)
+dev       running     nixos-system-dev-26.11.20261129.e713fda (4r28akpk)
 every host that changes runs its system
 ```
 
@@ -196,8 +221,8 @@ users/<name>/          a user, on each host that carries them
 `belmont` reads the directory as it stands, less what its ignore files exclude. `apply` and
 `build` write `flake.nix` beside `cluster.toml`, holding the cluster's inputs alone, `nixpkgs`,
 `nix-darwin`, `belmont` and each input a module the hosts import states, each following the
-cluster's inputs of the same names that it declares, and nix locks it into `flake.lock`; `belmont apply --update`
-is `nix flake update`, and its `belmont` is always the belmont that runs. `cluster.lock` holds the
+cluster's inputs of the same names that it declares, and nix locks it into `flake.lock`; `belmont
+update` is `nix flake update`, and its `belmont` is always the belmont that runs. `cluster.lock` holds the
 cluster's id, the log's host and the relay, and the log stays on the host the first one names. It
 also records each host's `system.stateVersion` the first time the host is built: the release of
 the pinned nixpkgs for a NixOS host, nix-darwin's newest state version for a Mac. The value stays
@@ -230,8 +255,8 @@ reads what each account holds and prints, per account, what is new, what changes
 that differ, and what is undeclared with what it holds, then one closing line. It creates and
 changes what is declared. It asks by name, at a terminal, before it removes an undeclared
 resource, replaces one, or makes a change that destroys or discloses something, as a
-repository's visibility; `--yes <name>`, the resource as the plan prints it, answers yes without
-a terminal, and what is not agreed to is left as it is. A Workspace user's alias or a group's member
+repository's visibility; `plan` prints each such question. What is not agreed to is left as it
+is, and without a terminal its line says `left`. A Workspace user's alias or a group's member
 that is not declared is undeclared like any other resource. A repository is archived, never
 deleted; deleting a Workspace user deletes its mailbox, and the question says so. The services and the machines are two sections of one `apply`: the services
 need only the root seed and `services/`, so they are planned with no cluster declared (the

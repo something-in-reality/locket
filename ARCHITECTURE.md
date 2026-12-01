@@ -94,8 +94,8 @@ users      = ["dyl"]
   settings, home files, a launchd daemon per guest) and activates it on the Mac, as
   `darwin-rebuild switch` does. It has no id, credential, role or process, and is in no
   topology. The Mac is the darwin host its host name names, and `belmont apply` alone makes it
-  that host: on a Mac whose name names no host it asks, at a terminal, whether the Mac is the one
-  darwin host declared.
+  that host: on a Mac whose name names no host it asks, at a terminal, whether to take the Mac
+  for the one darwin host declared; without a terminal the machines are left as they are.
 - A host that states `hypervisor`, `memory` and `disk` is a **guest**: a NixOS virtual machine
   on that Mac, which runs it as a launchd daemon running vfkit as the Mac's primary user, booting
   the guest's disk once it exists; the guest's directory, `/var/lib/belmont/guests/<name>`, and
@@ -162,7 +162,8 @@ as Kubernetes' `resourceVersion` does. Appends are at least once, so every fold 
 
 1. `belmont apply`'s machines section is three typed steps. The **plan** reads and decides
    everything and changes nothing: it evaluates each host's system to its derivation and prints
-   one line per host against the newest `Declaration`. The **answers** ask every question once.
+   one line per host against the newest `Declaration`; `belmont plan` ends there. The
+   **answers** ask every question once, at a terminal.
    **Publish** then switches the Mac, brings up absent guests, appends the `Declaration`
    conditional on the one the plan read, serves each derivation's closure until an object host
    holds it, and reports each host's build and switch as the records arrive.
@@ -212,7 +213,8 @@ resource identified by its kind and name: declared and agreeing, nothing; differ
 each field shown as held and declared; declared and not held, a creation; held and not
 declared, listed as undeclared. A removal, a replacement (a field only a new object takes) and a
 change that destroys or discloses something (a repository's visibility) are asked by name, at
-the terminal or with `--yes <name>`, and otherwise left as held. An element of a set, a
+the terminal, printed by `belmont plan`, and otherwise left as held; without a terminal the
+resource's line says `left`. An element of a set, a
 Workspace alias or group member, is a resource of its own, so one held and not declared is
 undeclared like any other. A name two held objects share is failed and both are left alone. A
 repository is archived, never deleted. The changes run account by account, in one order,
@@ -239,7 +241,9 @@ crates/closure/      a nix closure as a hash sequence: added from nix's store, i
 crates/declaration/  the declaration: cluster.toml, the tree walk, cluster.lock, secrets, services/
 crates/build/        the cluster's flake, evaluation, each host's configuration, images and disks
 crates/daemon/       `belmont daemon` and `belmont switch`: a NixOS host's process (Linux)
-bin/belmont/         the one program: the verbs, `apply`, the Mac (`darwin`, `bootstrap`,
+bin/belmont/         the one program: the verbs (`plan` and `apply`, `update`, `status`, ...), the
+                     settings that find the infra directory and the cluster, the terminal's
+                     questions, the styled columns, the Mac (`darwin`, `bootstrap`,
                      `linux_builder`), and the dispatch to `daemon`
 nix/                 lib.compose, options.belmont, the NixOS and darwin modules, the cluster test
 tests/cluster/       the cluster test's infra directory
