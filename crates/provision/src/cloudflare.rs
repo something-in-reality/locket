@@ -36,8 +36,8 @@
 //! overwriting it whole, so its comment and tags are kept; a proxied record's TTL is 1. A
 //! setting is patched with its typed value and never deleted, and read by its id where the
 //! zone's list leaves it out. Bot management takes the fields Cloudflare's reference names
-//! writable, each with the values it lists ([`BotManagement`]), and is put with the declared
-//! fields alone, `ai_agents` with its held agents under the declared ones. A zone on
+//! writable, each with the values it lists ([`BotManagement`]), and is put with the fields that
+//! change alone, `ai_agents` with its held agents under the declared ones. A zone on
 //! Cloudflare's per-category AI controls accepts `ai_bots_protection` and keeps its held value,
 //! which the pass reports as a failure of the change. A client looks its zone up once. A
 //! request is sent again as [`http::retry`] says.
@@ -458,7 +458,9 @@ impl Record {
             ));
         }
         if let Some(priority) = priority.filter(|priority| !PRIORITY.contains(priority)) {
-            return Err(format!("`priority` 0 to 65535, found {priority} of `{name}`"));
+            return Err(format!(
+                "`priority` 0 to 65535, found {priority} of `{name}`"
+            ));
         }
         Ok(())
     }
@@ -807,9 +809,9 @@ fn overwrite(current: Json, fields: &Fields<Json>) -> Call<Json> {
     Ok(body)
 }
 
-/// Returns the body of bot management's put: the declared `fields` alone, as the reference's
-/// examples put the fields they change, an object field with the members `held` holds of it
-/// under the declared ones.
+/// Returns the body of bot management's put: `fields`, those that change, alone, as the
+/// reference's examples put the fields they change, an object field with the members `held`
+/// holds of it under the declared ones.
 fn bot_body(held: &Fields<Json>, fields: &Fields<Json>) -> Json {
     let body: Map<String, Json> = fields
         .iter()
@@ -1025,7 +1027,10 @@ impl Client {
                 .collect(),
             unseen,
         };
-        for setting in declared.iter().filter(|setting| !listed.contains(**setting)) {
+        for setting in declared
+            .iter()
+            .filter(|setting| !listed.contains(**setting))
+        {
             let path = format!("{path}/{setting}");
             match self.fetch(Method::GET, &path, &[], None).await {
                 Ok((found, _, unseen)) => listing.extend([Listing {
@@ -1417,7 +1422,10 @@ mod tests {
         read(&client, "").await.expect("read");
         client.create(&a, &Fields::new()).await.expect("created");
         let update = fields(json!({ "ttl": 300 }));
-        client.update(&a, &listed("r1"), &update).await.expect("updated");
+        client
+            .update(&a, &listed("r1"), &update)
+            .await
+            .expect("updated");
         client.delete(&a, "r1").await.expect("deleted");
     }
 
@@ -1527,9 +1535,18 @@ mod tests {
     fn a_host_name_agrees_up_to_case_and_a_trailing_dot_for_each_type_that_holds_one() {
         for held_type in ["CNAME", "MX", "NS", "PTR"] {
             let agree = |held: &str, declared: &str| same_content(held_type, held, declared);
-            assert!(agree("Aspmx.L.Google.COM.", "aspmx.l.google.com"), "{held_type}");
-            assert!(agree("aspmx.l.google.com", "aspmx.l.google.com."), "{held_type}");
-            assert!(!agree("aspmx.l.google.com", "alt1.aspmx.l.google.com"), "{held_type}");
+            assert!(
+                agree("Aspmx.L.Google.COM.", "aspmx.l.google.com"),
+                "{held_type}"
+            );
+            assert!(
+                agree("aspmx.l.google.com", "aspmx.l.google.com."),
+                "{held_type}"
+            );
+            assert!(
+                !agree("aspmx.l.google.com", "alt1.aspmx.l.google.com"),
+                "{held_type}"
+            );
             assert!(agree(".", "."), "{held_type}");
             assert!(!agree(".", "google.com"), "{held_type}");
         }
@@ -1600,9 +1617,8 @@ mod tests {
             ]
         );
         for name in ["München.012.dev", "münchen.012.dev.", "münchen.example.org"] {
-            let group = format!(
-                "[[records]]\ntype = \"A\"\nname = \"{name}\"\ncontent = \"192.0.2.1\""
-            );
+            let group =
+                format!("[[records]]\ntype = \"A\"\nname = \"{name}\"\ncontent = \"192.0.2.1\"");
             assert!(
                 declared("", &[&group]).validate("", "012.dev").is_err(),
                 "{name}"
@@ -1635,7 +1651,10 @@ mod tests {
             .collect();
         let declared = kind("A", "xn--mnchen-3ya.012.dev", Some("192.0.2.1"));
         assert!(declared.names(kinds[0]));
-        assert_eq!(kinds[1].to_string(), "dns_record/A/xn--br-via.012.dev 192.0.2.2");
+        assert_eq!(
+            kinds[1].to_string(),
+            "dns_record/A/xn--br-via.012.dev 192.0.2.2"
+        );
     }
 
     // The plan's create of a record carries its kind's defaults: an automatic TTL, unproxied.
@@ -2064,9 +2083,13 @@ mod tests {
     // a single read fails the read, naming the setting.
     #[tokio::test]
     async fn a_setting_the_list_leaves_out_is_read_by_its_id() {
-        let default = r#"settings = {
-            ssl = "strict", min_tls_version = "1.2", no_such_setting = "on", odd = "on"
-        }"#;
+        let default = r#"
+            [settings]
+            ssl = "strict"
+            min_tls_version = "1.2"
+            no_such_setting = "on"
+            odd = "on"
+        "#;
         let server = MockServer::start().await;
         zone(&server).await;
         Mock::given(method("GET"))
@@ -2098,8 +2121,14 @@ mod tests {
             .await;
         let client = client(&server);
         let held = read(&client, default).await.expect("read");
-        let by_id = |id: &str| held.iter().find(|listed| listed.id == format!("012.dev/{id}"));
-        assert_eq!(by_id("min_tls_version").expect("read alone").fields["value"], "1.2");
+        let by_id = |id: &str| {
+            held.iter()
+                .find(|listed| listed.id == format!("012.dev/{id}"))
+        };
+        assert_eq!(
+            by_id("min_tls_version").expect("read alone").fields["value"],
+            "1.2"
+        );
         assert_eq!(by_id("ssl").expect("listed").fields["value"], "full");
         assert!(by_id("odd").expect("listed bare").fields.is_empty());
         assert!(by_id("no_such_setting").is_none());
@@ -2118,10 +2147,10 @@ mod tests {
         );
     }
 
-    // Bot management is put with the declared fields alone; a field the zone's plan does not hold
-    // is no drift.
+    // Bot management is put with the fields it is given alone; a field the zone's plan does not
+    // hold is no drift.
     #[tokio::test]
-    async fn bot_management_puts_the_declared_fields_and_a_plan_limited_field_is_no_drift() {
+    async fn bot_management_puts_the_given_fields_and_a_plan_limited_field_is_no_drift() {
         let server = MockServer::start().await;
         zone(&server).await;
         Mock::given(method("GET"))
@@ -2400,12 +2429,24 @@ mod tests {
             declared("", &[&group]).validate("", "012.dev")
         };
         for (fields, expected) in [
-            ("type = \"MX\"\nproxied = true", "an A, AAAA or CNAME record, found a MX record"),
-            ("type = \"TXT\"\nproxied = true", "an A, AAAA or CNAME record, found a TXT record"),
-            ("type = \"A\"\nttl = 0", "`ttl` 1 (automatic) or 60 to 86400 seconds"),
+            (
+                "type = \"MX\"\nproxied = true",
+                "an A, AAAA or CNAME record, found a MX record",
+            ),
+            (
+                "type = \"TXT\"\nproxied = true",
+                "an A, AAAA or CNAME record, found a TXT record",
+            ),
+            (
+                "type = \"A\"\nttl = 0",
+                "`ttl` 1 (automatic) or 60 to 86400 seconds",
+            ),
             ("type = \"A\"\nttl = 20", "found 20 of `mail.012.dev`"),
             ("type = \"A\"\nttl = 86401", "found 86401"),
-            ("type = \"MX\"\npriority = 65536", "`priority` 0 to 65535, found 65536"),
+            (
+                "type = \"MX\"\npriority = 65536",
+                "`priority` 0 to 65535, found 65536",
+            ),
             ("type = \"MX\"\npriority = -1", "found -1"),
         ] {
             let refused = record(fields).expect_err(fields).to_string();
