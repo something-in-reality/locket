@@ -65,8 +65,8 @@ enum Command {
     /// Plans the machines against the cluster's log and the services against each account, and
     /// prints both with each question apply would ask. It changes nothing.
     ///
-    /// + new, ~ change, - removal, ? undeclared or asked, = unchanged, ✓ done, ✗ failed, · left
-    /// as it is, … in progress.
+    /// Marks: + new, ~ change, - removal, ? undeclared or asked, = unchanged, ✓ done, ✗ failed,
+    /// · left as it is, … in progress.
     Plan,
     /// Apply the directory to your machines and services
     ///
