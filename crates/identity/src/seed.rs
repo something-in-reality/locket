@@ -236,10 +236,6 @@ const SSH_HOST_KEY: &str = "belmont 2026-11-30 ssh host key";
 
 /// The BLAKE3 `derive_key` context of the SSH user key a host authorizes.
 const SSH_USER_KEY: &str = "belmont 2026-11-30 ssh user key";
-
-/// The BLAKE3 `derive_key` context of the SSH key nix builds on a Mac's Linux builder with.
-const SSH_BUILDER_KEY: &str = "belmont 2026-12-01 ssh builder key";
-
 impl Seed<Host> {
     /// Returns this host's ed25519 SSH host key, which its sshd presents. Whoever derives the
     /// host's seed derives the key, and so recognises the host.
@@ -267,24 +263,6 @@ impl Seed<Host> {
 }
 
 impl Seed<Root> {
-    /// Returns the ed25519 SSH key the Linux builder a Mac runs for its guests' builds authorizes,
-    /// and nix on the Mac builds there with. The builder is the user's, so the key derives from
-    /// the root seed, whichever cluster's guests it builds.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use identity::{Root, Seed};
-    ///
-    /// let root = Seed::<Root>::generate();
-    /// assert_eq!(root.ssh_builder_key().public(), root.ssh_builder_key().public());
-    /// assert_ne!(root.ssh_builder_key().public(), root.endpoint_key().public());
-    /// ```
-    #[must_use]
-    pub fn ssh_builder_key(&self) -> SecretKey {
-        SecretKey::from_bytes(&derive(SSH_BUILDER_KEY, &[self.bytes.as_slice()]))
-    }
-
     /// Returns a root seed of 32 bytes from the operating system's random source.
     ///
     /// The seed exists only in the returned value. [`Seed::create_new`] writes a new root seed

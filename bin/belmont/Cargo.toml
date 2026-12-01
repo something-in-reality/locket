@@ -46,15 +46,12 @@ object.workspace = true
 protocol.workspace = true
 # The services `apply` plans and changes.
 provision.workspace = true
-# The host name of the Mac `apply` runs on, which names its darwin host, and the signal that
-# stops the Linux builder.
-rustix = { workspace = true, features = ["process", "system"] }
+# The host name of the Mac `apply` runs on, which names its darwin host.
+rustix = { workspace = true, features = ["system"] }
 # The fields and values of a planned resource.
 serde_json.workspace = true
 # ssh's command line and `ProxyCommand`, their words quoted for the shell.
 shlex.workspace = true
-# The Linux builder's key, in OpenSSH's format.
-ssh-key.workspace = true
 # The out-link that roots an image or a darwin system while `build` and `apply` use it, and the
 # stamped images `apply` creates machines from.
 tempfile.workspace = true

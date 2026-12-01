@@ -86,12 +86,6 @@ pub enum Error {
         /// The path.
         store_path: StorePath,
     },
-    /// The daemon withholds its trust from this client, which setting a restricted setting takes.
-    #[error("setting `{setting}` not permitted: user not in nix's `trusted-users`")]
-    Restricted {
-        /// The setting.
-        setting: String,
-    },
     /// A machines file nix's `builders` setting names failed to read.
     #[error("failed to read machines file `{}`", path.display())]
     Machines {

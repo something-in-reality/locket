@@ -19,7 +19,6 @@ pub(crate) const FRAME: usize = 64 * 1024;
 pub(crate) enum Op {
     AddToStore = 7,
     AddTempRoot = 11,
-    SetOptions = 19,
     AddIndirectRoot = 12,
     QueryPathInfo = 26,
     NarFromPath = 38,

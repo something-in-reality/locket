@@ -26,9 +26,8 @@
 //!   [`Profile::set_command`] returns that command for a caller that runs it with another user's
 //!   privileges. [`Profile::SYSTEM`], [`System::CURRENT`] and [`System::BOOTED`] are the system's
 //!   profile and links.
-//! - [`Daemon::set_options`] sets the settings of a connection's operations, as `--builders`
-//!   names the machines a build may run on, and [`Config::show`] reads the platforms nix on this
-//!   machine builds for.
+//! - [`Config::show`] reads the platforms nix on this machine builds for, itself and on the
+//!   machines its `builders` setting names.
 //!
 //! # Examples
 //!

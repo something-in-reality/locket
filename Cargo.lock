@@ -450,7 +450,6 @@ dependencies = [
  "rustix",
  "serde_json",
  "shlex",
- "ssh-key",
  "tempfile",
  "terminal_size",
  "tokio",
