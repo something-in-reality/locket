@@ -23,6 +23,10 @@ in
   };
 
   config = {
+    # The UDP port a host's endpoint binds, `PORT` in crates/protocol/src/relay.rs: a peer's first
+    # packet reaches the host with no relay.
+    networking.firewall.allowedUDPPorts = [ 23566 ];
+
     systemd.services.belmont = {
       description = "belmont";
       wantedBy = [ "multi-user.target" ];

@@ -248,7 +248,8 @@ impl<'a> Mac<'a> {
 /// stops the process. Finds the cluster as each reaching verb does
 /// ([`Settings::source`](crate::settings::Settings::source)), holds
 /// its identity to the root seed, and binds the host's endpoint, under the key the host's seed
-/// derives, on the relay the identity pins. The endpoint admits the processes the cluster's key
+/// derives, on the relay the identity pins and on the hosts' port
+/// ([`Relay::host`](protocol::Relay::host)). The endpoint admits the processes the cluster's key
 /// signs, and serves admission and exec, whose sshd, run as this process's user, logs in that
 /// user alone; its files are below `ssh` in the cluster's directory of belmont's state.
 ///
@@ -258,7 +259,6 @@ impl<'a> Mac<'a> {
 /// the endpoint failing to bind, and exec's files failing to write.
 #[cfg(target_os = "macos")]
 pub(crate) async fn serve(settings: &crate::settings::Settings, host: &Name) -> Result<()> {
-    use iroh::Endpoint;
     use iroh::protocol::Router;
     use protocol::Relay;
     use protocol::admission::{self, Admission};
@@ -279,10 +279,12 @@ pub(crate) async fn serve(settings: &crate::settings::Settings, host: &Name) -> 
     let ssh = exec::Server::new(state.join("ssh"), &exec::Keys::from(&seed), &[name])
         .context("failed to write the sshd files")?;
     let admission = Admission::new(cluster.id());
-    let endpoint = Endpoint::builder(Relay::from(membership.cluster().relay().cloned()))
-        .secret_key(seed.endpoint_key())
-        .hooks(admission.clone())
-        .bind()
+    let endpoint = Relay::from(membership.cluster().relay().cloned())
+        .host(|builder| {
+            builder
+                .secret_key(seed.endpoint_key())
+                .hooks(admission.clone())
+        })
         .await
         .context("failed to bind the host endpoint")?;
     let router = Router::builder(endpoint.clone())

@@ -4,7 +4,6 @@ use std::convert::Infallible;
 use std::path::Path;
 
 use anyhow::{Context as _, Result, bail};
-use iroh::Endpoint;
 use iroh::protocol::Router;
 use log::server::Server;
 use log::{Log, Payload, Record};
@@ -26,7 +25,8 @@ use crate::tasks::{Folds, blobs, builder, converge};
 /// shuts the router down, which closes the blob store.
 ///
 /// The process reads its credential and its state directory from systemd, binds the host's
-/// endpoint on the relay its credential holds, or n0's, with its [`Admission`] as the hook,
+/// endpoint on the relay its credential holds, or n0's, and on the hosts' port
+/// ([`Relay::host`]), with its [`Admission`] as the hook,
 /// serves on one router admission, exec, whose sshd reads the files it writes below `ssh` in the
 /// state directory, and the log and the blob store when its roles name them, opens its secrets
 /// below the link `secrets`, and tells its service manager it is ready. It then folds the
@@ -45,10 +45,12 @@ pub(crate) async fn serve(config: &Path, secrets: &Path) -> Result<()> {
     let host = credential.seed().id();
     let admission = Admission::new(credential.cluster());
 
-    let endpoint = Endpoint::builder(Relay::from(credential.relay().cloned()))
-        .secret_key(credential.seed().endpoint_key())
-        .hooks(admission.clone())
-        .bind()
+    let endpoint = Relay::from(credential.relay().cloned())
+        .host(|builder| {
+            builder
+                .secret_key(credential.seed().endpoint_key())
+                .hooks(admission.clone())
+        })
         .await
         .context("failed to bind the host endpoint")?;
     let mut router = Router::builder(endpoint.clone()).accept(admission::ALPN, admission.clone());
@@ -169,9 +171,9 @@ mod tests {
     use std::time::Duration;
 
     use identity::{EndpointId, Format, SecretKey};
-    use iroh::RelayMode;
     use iroh::address_lookup::memory::MemoryLookup;
     use iroh::endpoint::presets;
+    use iroh::{Endpoint, RelayMode};
     use serde::{Deserialize, Serialize};
     use tracing_subscriber::prelude::*;
 
