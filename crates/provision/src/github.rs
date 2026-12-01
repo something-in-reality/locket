@@ -911,8 +911,9 @@ impl Client {
             if text.trim().is_empty() {
                 return Ok(Json::Null);
             }
-            serde_json::from_str(&text)
-                .map_err(|error| Rejected::unanswered(format!("failed to read the answer: {error}")))
+            serde_json::from_str(&text).map_err(|error| {
+                Rejected::unanswered(format!("failed to read the answer: {error}"))
+            })
         })
         .await
     }
@@ -1124,9 +1125,7 @@ impl Client {
             Err(rejected) if rejected.is(Refusal::Archived) => {
                 let route = format!("repos/{}/{name}", self.login);
                 self.archive(&route, false).await.map_err(|rejected| {
-                    rejected.map(|message| {
-                        format!("failed to unarchive the repository: {message}")
-                    })
+                    rejected.map(|message| format!("failed to unarchive the repository: {message}"))
                 })?;
                 let done = call().await;
                 match (done, self.archive(&route, true).await) {
@@ -1235,9 +1234,7 @@ impl Client {
                     .await?;
                 self.repository(name).await
             }
-            Kind::DeployKey { .. } => {
-                Err(Rejected::refused("cannot update a deploy key"))
-            }
+            Kind::DeployKey { .. } => Err(Rejected::refused("cannot update a deploy key")),
         }
     }
 

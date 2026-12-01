@@ -204,9 +204,11 @@ impl Accounts {
                 .filter(|entry| matches!(entry.change, Change::Failed(_)))
                 .map(|entry| entry.resource.kind.step())
                 .collect();
-            stopped.extend(blocked.iter().map(|step| {
-                format!("{provider}/{account} at {step}: plan failed")
-            }));
+            stopped.extend(
+                blocked
+                    .iter()
+                    .map(|step| format!("{provider}/{account} at {step}: plan failed")),
+            );
             'phases: for (phase, entries) in phases {
                 for entry in entries {
                     let agreed = agreed.contains(&entry.resource);

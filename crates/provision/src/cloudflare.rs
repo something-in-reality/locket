@@ -798,7 +798,9 @@ const ASSIGNED: [&str; 9] = [
 /// kept, then `fields`.
 fn overwrite(current: Json, fields: &Fields<Json>) -> Call<Json> {
     let Json::Object(mut held) = current else {
-        return Err(Failure::Unknown(String::from("record read is not an object")));
+        return Err(Failure::Unknown(String::from(
+            "record read is not an object",
+        )));
     };
     held.retain(|field, value| !value.is_null() && !ASSIGNED.contains(&field.as_str()));
     held.extend(fields.clone());
@@ -1364,7 +1366,10 @@ mod tests {
 
     #[tokio::test]
     async fn a_zone_is_found_by_name_and_exactly_one_matches() {
-        for (found, expected) in [(0, "zone `012.dev` not found"), (2, "duplicate zone `012.dev`")] {
+        for (found, expected) in [
+            (0, "zone `012.dev` not found"),
+            (2, "duplicate zone `012.dev`"),
+        ] {
             let server = MockServer::start().await;
             let zones: Vec<Json> = (0..found)
                 .map(|n| json!({ "id": format!("z{n}"), "name": "012.dev" }))
@@ -2467,7 +2472,10 @@ mod tests {
                 "type = \"A\"\nttl = 0",
                 "invalid `ttl` `0` of record `mail.012.dev`: must be 1 or 60 to 86400",
             ),
-            ("type = \"A\"\nttl = 20", "invalid `ttl` `20` of record `mail.012.dev`"),
+            (
+                "type = \"A\"\nttl = 20",
+                "invalid `ttl` `20` of record `mail.012.dev`",
+            ),
             ("type = \"A\"\nttl = 86401", "invalid `ttl` `86401`"),
             (
                 "type = \"MX\"\npriority = 65536",
