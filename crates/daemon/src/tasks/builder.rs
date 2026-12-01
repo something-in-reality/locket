@@ -20,7 +20,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use anyhow::{Context as _, Result};
-use identity::{EndpointId, Host, Id};
+use identity::{Host, Id};
 use iroh_blobs::api::TempTag;
 use log::{Log, Record, Writer};
 use nix::{Daemon, System};
@@ -114,9 +114,7 @@ impl Builder {
                 .map(|(host, build)| (host, build.clone()))
                 .collect::<Vec<_>>()
         };
-        let providers: Vec<EndpointId> = install::providers(&declaration)
-            .chain([declaration.author])
-            .collect();
+        let providers = install::providers(&declaration);
         for (host, build) in unbuilt {
             let out_link = self.dir.join("systems").join(host.to_string());
             let built = self.installer.build(&build, &providers, daemon, &out_link);
@@ -240,7 +238,7 @@ mod tests {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
 
-    use identity::{Name, SecretKey};
+    use identity::{EndpointId, Name, SecretKey};
     use iroh::address_lookup::memory::MemoryLookup;
     use iroh::endpoint::presets;
     use iroh::protocol::Router;

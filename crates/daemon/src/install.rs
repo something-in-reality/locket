@@ -116,11 +116,13 @@ impl Installer {
     }
 }
 
-/// Returns the endpoints of the providers of blobs `declaration`'s topology names. A closure's
-/// providers are these, then the author of the record that names it when that is another.
-pub(crate) fn providers(declaration: &Record<Declaration>) -> impl Iterator<Item = EndpointId> {
+/// Returns the providers of the closures `declaration` names: the endpoints of the providers of
+/// blobs its topology names, then its author, which serves each closure it names while it
+/// publishes.
+pub(crate) fn providers(declaration: &Record<Declaration>) -> Vec<EndpointId> {
     let providers = declaration.payload.topology().providers();
-    providers.into_iter().map(EndpointId::from)
+    let providers = providers.into_iter().map(EndpointId::from);
+    providers.chain([declaration.author]).collect()
 }
 
 /// Returns whether an installation that failed with `error` is tried again as it is: a

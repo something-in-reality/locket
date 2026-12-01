@@ -12,7 +12,7 @@ use log::server::Server;
 use object::Store;
 use protocol::admission::{self, Admission};
 use protocol::process::Process;
-use protocol::{Relay, Role};
+use protocol::{Folds, Relay, Role};
 use tokio::signal::unix::{SignalKind, signal};
 use tokio::task::JoinSet;
 use tracing::info;
@@ -20,7 +20,7 @@ use tracing::info;
 use crate::install::Installer;
 use crate::secrets;
 use crate::systemd::{self, Paths};
-use crate::tasks::{blobs, builder, converge, fold};
+use crate::tasks::{blobs, builder, converge};
 
 /// The directory of ssh's server in the state directory.
 const SSH: &str = "ssh";
@@ -34,7 +34,7 @@ const SSH: &str = "ssh";
 /// serves on one router admission, ssh, whose sshd reads the files it writes below `ssh` in the
 /// state directory, and the log and the blob store when its roles name them, opens its secrets
 /// below the link `secrets`, and tells its service manager it is ready. It then folds the
-/// `declaration`, `deploy` and `status` topics ([`fold`]), hands the folds to its admission, and
+/// `declaration`, `deploy` and `status` topics, waiting for the log without bound, hands the folds to its admission, and
 /// runs the journal's forwarder and converge, on a host with a blob store the task that keeps
 /// its tags, and on a builder the builder, each a task of one set.
 pub(crate) async fn serve(config: &Path, secrets: &Path) -> Result<()> {
@@ -95,7 +95,7 @@ pub(crate) async fn serve(config: &Path, secrets: &Path) -> Result<()> {
         let hangups = signal(SignalKind::hangup()).context("failed to handle SIGHUP")?;
         systemd::ready()?;
 
-        let folds = fold(&log).await?;
+        let folds = Folds::fold(&log.timeout(None)).await?;
         admission.set_folds(folds.clone());
         let installer = Installer::new(endpoint.clone(), store.clone());
 

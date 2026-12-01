@@ -19,7 +19,7 @@ use std::convert::Infallible;
 use std::path::PathBuf;
 
 use anyhow::Result;
-use identity::{Format as _, Host, Id};
+use identity::{EndpointId, Format as _, Host, Id};
 use log::{Log, Record, Writer};
 use nix::System;
 use protocol::{Closure, Folds, Source, Status};
@@ -28,7 +28,7 @@ use tracing::{info, warn};
 
 use super::backoff::{Backoff, Reconcile};
 use super::{daemon, report};
-use crate::install::{self, Installer};
+use crate::install::Installer;
 use crate::systemd::Paths;
 use crate::systemd::switch::Launcher;
 use crate::trial::{self, POLL, Phase, Trial};
@@ -264,7 +264,8 @@ impl Reconcile for Converge {
             let Some((system, closure)) = self.target(folds) else {
                 return Ok(());
             };
-            let providers = install::providers(&declaration).collect();
+            let providers = declaration.payload.topology().providers();
+            let providers = providers.into_iter().map(EndpointId::from).collect();
             let mut daemon = daemon().await?;
             let install =
                 self.installer

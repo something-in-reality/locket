@@ -15,7 +15,7 @@
 use std::convert::Infallible;
 
 use anyhow::Result;
-use identity::{EndpointId, Host, Id, Name};
+use identity::{Host, Id, Name};
 use log::{Log, Writer};
 use nix::System;
 use protocol::{Folds, Source, Status};
@@ -75,9 +75,7 @@ impl Reconcile for Converge {
         if declaration.payload.topology().name(host).is_none() {
             return Ok(());
         }
-        let providers: Vec<EndpointId> = install::providers(&declaration)
-            .chain([declaration.author])
-            .collect();
+        let providers = install::providers(&declaration);
         loop {
             let running = running(&self.cluster).await?;
             let runs = Status::new(running.clone(), Ok(()));

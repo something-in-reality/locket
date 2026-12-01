@@ -35,16 +35,15 @@ use anyhow::{Context as _, Result};
 use identity::{Credential, Name};
 use iroh::protocol::Router;
 use log::Log;
-use protocol::Relay;
 use protocol::admission::{self, Admission};
 use protocol::process::Process;
+use protocol::{Folds, Relay};
 use tokio::signal::unix::{SignalKind, signal};
 use tracing::{error, info};
 use uzers::os::unix::UserExt as _;
 
 pub use self::switch::{authorize, switch};
 use crate::install::Installer;
-use crate::tasks::fold;
 
 /// The user's state directory of belmont, below the home, as macOS places an application's data.
 const STATE: &str = "Library/Application Support/belmont";
@@ -122,7 +121,7 @@ pub async fn serve(credential: &Credential, config: &Path) -> Result<()> {
             error!(error = %format_args!("{error:#}"), "failed to write the host's secrets");
         }
         let log = Log::new(endpoint.clone(), credential.log());
-        let folds = fold(&log).await?;
+        let folds = Folds::fold(&log.timeout(None)).await?;
         admission.set_folds(folds.clone());
         let installer = Installer::new(endpoint.clone(), None);
         let converge = converge::Converge::new(host, cluster.clone(), &log, installer);
