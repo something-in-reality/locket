@@ -3,7 +3,9 @@
 //! An account is a sending domain, `services/resend/<domain>/`, whose `default.toml` holds the
 //! domain's fields. The provider's token, `services/resend/token.secret`, is an API key with
 //! full access. A domain's region is fixed at its creation, so a change of it replaces the domain. A
-//! domain is held to `verified`: verification runs asynchronously at Resend, so a create asks
+//! domain is held to `verified`, which `partially_verified` and `partially_failed` also meet:
+//! Resend holds a domain it sends from in either while one of its sending records, or one of its
+//! features, is not verified. Verification runs asynchronously at Resend, so a create asks
 //! for it once and returns, and an update of `status` asks again; neither waits for the result.
 //!
 //! Every call goes through the `resend-rs` client, which retries a rate-limited call as the SDK
@@ -45,6 +47,11 @@ const STATUS: &str = "status";
 /// The status of a verified domain.
 const VERIFIED: &str = "verified";
 
+/// The statuses Resend holds a verified domain in: `verified`, and `partially_verified` and
+/// `partially_failed`, in which one of two sending records, or one of sending and receiving, is
+/// not verified.
+const SETTLED: [&str; 3] = [VERIFIED, "partially_verified", "partially_failed"];
+
 /// A Resend resource of the account's domain.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, strum::IntoStaticStr)]
 #[strum(serialize_all = "snake_case")]
@@ -68,6 +75,17 @@ impl kind::Kind for Kind {
         };
         match self {
             Kind::Domain => &DOMAIN,
+        }
+    }
+
+    /// Returns whether `held`, the value of `field` Resend holds, agrees with `declared`: a
+    /// declared `verified` status by any status of [`SETTLED`], and any other value by equality.
+    fn agrees(&self, field: &str, held: Option<&Json>, declared: &Json) -> bool {
+        match (field, declared.as_str()) {
+            (STATUS, Some(VERIFIED)) => held
+                .and_then(Json::as_str)
+                .is_some_and(|status| SETTLED.contains(&status)),
+            _ => held == Some(declared),
         }
     }
 }
@@ -309,6 +327,8 @@ impl Provider for Client {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
+
     use crate::kind::Kind as _;
     use secrecy::SecretString;
     use serde_json::{Value as Json, json};
@@ -317,8 +337,9 @@ mod tests {
 
     use super::{Client, Domain, Kind};
     use crate::http::Failure;
-    use crate::plan::{Fields, Listed};
+    use crate::plan::{Fields, Held, Listed, Listing, Plan};
     use crate::provider::Provider as _;
+    use crate::resource::{Provider, Resource};
 
     const TOKEN: &str = "re_test";
 
@@ -345,6 +366,27 @@ mod tests {
         })
     }
 
+    /// Returns the word of the plan of the declared domain `012.dev` in `eu-west-1`, against
+    /// Resend holding it in `eu-west-1` with `status`.
+    fn word(status: &str) -> &'static str {
+        let domain: Domain = toml::from_str("region = \"eu-west-1\"").expect("a domain");
+        let resource = Resource {
+            account: String::from("012.dev"),
+            kind: crate::Kind::Resend(Kind::Domain),
+        };
+        let declared = BTreeMap::from([(resource, domain.resources().remove(0).1)]);
+        let listed = Listed {
+            fields: Fields::from([
+                (String::from("region"), json!("eu-west-1")),
+                (String::from("status"), json!(status)),
+            ]),
+            ..at("d-1")
+        };
+        let account = BTreeMap::from([(String::from("012.dev"), Ok(Listing::from(vec![listed])))]);
+        let held = Held::from([(Provider::Resend, Ok(account))]);
+        Plan::new(&declared, &held).entries()[0].word()
+    }
+
     #[test]
     fn a_domain_is_held_to_its_region_and_verified() {
         let domain: Domain = toml::from_str("region = \"ap-northeast-1\"").expect("a domain");
@@ -367,6 +409,37 @@ mod tests {
     fn only_the_region_replaces_a_domain() {
         assert!(Kind::Domain.info().replaces("region"));
         assert!(!Kind::Domain.info().replaces("status"));
+    }
+
+    // Each status Resend holds a verified domain in agrees with the declared `verified`; a status
+    // still to settle, a failed one and one Resend does not name differ, as stated.
+    #[test]
+    fn a_verified_domain_agrees_in_every_status_resend_holds_it_verified_in() {
+        let verified = json!("verified");
+        let agrees =
+            |status: &str| Kind::Domain.agrees("status", Some(&json!(status)), &verified);
+        for status in ["verified", "partially_verified", "partially_failed"] {
+            assert!(agrees(status), "{status}");
+        }
+        for status in ["not_started", "pending", "failed", "temporary_failure", "unheard_of"] {
+            assert!(!agrees(status), "{status}");
+        }
+        assert!(!Kind::Domain.agrees("status", None, &verified));
+        let region = json!("eu-west-1");
+        assert!(Kind::Domain.agrees("region", Some(&region), &region));
+        assert!(!Kind::Domain.agrees("region", Some(&json!("us-east-1")), &region));
+    }
+
+    // A domain held `partially_verified` or `partially_failed` is planned unchanged; one still to
+    // settle or failed is asked to verify, and a status Resend does not name is shown as held.
+    #[test]
+    fn a_domain_in_a_settled_status_is_unchanged_in_the_plan() {
+        for status in ["verified", "partially_verified", "partially_failed"] {
+            assert_eq!(word(status), "unchanged", "{status}");
+        }
+        for status in ["not_started", "pending", "failed", "temporary_failure", "unheard_of"] {
+            assert_eq!(word(status), "changes", "{status}");
+        }
     }
 
     // One list of the domains holds the account's region and status as Resend states them,
