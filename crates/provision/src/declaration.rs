@@ -129,11 +129,7 @@ impl File {
     /// Returns the resources the files declare, each with its declared fields.
     fn resources(&self) -> Vec<(Kind, Fields<Json>)> {
         match self {
-            File::Cloudflare(file) => file
-                .resources()
-                .into_iter()
-                .map(|(kind, fields)| (Kind::Cloudflare(kind), fields))
-                .collect(),
+            File::Cloudflare(file) => file.resources(),
             File::Github(file) => file
                 .resources()
                 .into_iter()

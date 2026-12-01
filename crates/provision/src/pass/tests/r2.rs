@@ -24,7 +24,7 @@ const JURISDICTION: &str = "cf-r2-jurisdiction";
 fn bucket(name: &str) -> Resource {
     Resource {
         account: String::from(ID),
-        kind: Kind::Cloudflare(cloudflare::Kind::R2Bucket { name: name.into() }),
+        kind: Kind::R2(cloudflare::r2::Kind::Bucket { name: name.into() }),
     }
 }
 

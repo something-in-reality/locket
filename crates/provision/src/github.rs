@@ -1188,7 +1188,11 @@ impl Client {
                 self.edit(name, fields).await?;
                 self.repository(name).await
             }
-            Kind::DeployKey { .. } => Err(Rejected::refused("cannot update a deploy key")),
+            Kind::DeployKey { .. } => {
+                unreachable!(
+                    "every field of a deploy key only a new one takes (`Info::replaced_by`)"
+                )
+            }
         }
     }
 
@@ -1196,10 +1200,14 @@ impl Client {
     async fn remove(&self, kind: &Kind, id: &str) -> Reply<()> {
         let login = self.login.as_str();
         match kind {
-            Kind::Organization | Kind::Repository { .. } => Err(Rejected::refused(format!(
-                "cannot delete a {}",
-                <&str>::from(kind)
-            ))),
+            Kind::Organization => {
+                unreachable!("an organization exists with its owner (`Exists::WithParent`)")
+            }
+            Kind::Repository { .. } => {
+                unreachable!(
+                    "a repository is archived where it would be deleted (`Removal::Archive`)"
+                )
+            }
             Kind::Membership { user } => {
                 let route = format!("orgs/{login}/memberships/{user}");
                 self.request(&Method::DELETE, &route, None).await.map(drop)
@@ -1236,14 +1244,11 @@ impl Provider for Client {
     }
 
     /// Creates `kind` with `fields`, and returns it as GitHub holds it. A repository is created
-    /// private, then given its declared fields, and read again until GitHub finds it; an
-    /// organization exists with its owner and is not created.
+    /// private, then given its declared fields, and read again until GitHub finds it.
     async fn create(&self, kind: &Kind, fields: &Fields<Json>) -> Call<Listed> {
         Ok(match kind {
             Kind::Organization => {
-                return Err(Failure::Refused(String::from(
-                    "cannot create an organization",
-                )));
+                unreachable!("an organization exists with its owner (`Exists::WithParent`)")
             }
             Kind::Membership { .. } => self.change(kind, "", fields).await?,
             Kind::Repository { name } => {
@@ -1262,8 +1267,7 @@ impl Provider for Client {
     }
 
     /// Deletes `kind`, held as `id`: a membership, which cancels an invitation not yet accepted,
-    /// or a deploy key. GitHub holding none is [`Failure::Absent`]. belmont deletes no organization,
-    /// and archives a repository where it would delete one.
+    /// or a deploy key. GitHub holding none is [`Failure::Absent`].
     async fn delete(&self, kind: &Kind, id: &str) -> Call<()> {
         self.remove(kind, id).await?;
         Ok(())
@@ -1739,22 +1743,10 @@ mod tests {
         );
     }
 
-    // belmont deletes neither a repository nor an organization.
+    // A deploy key is created with its title and deleted by its id; a delete GitHub refuses, as
+    // of an archived repository, fails.
     #[tokio::test(flavor = "multi_thread")]
-    async fn no_repository_or_organization_is_deleted() {
-        let server = MockServer::start().await;
-        let github = client(&account("o", "", &[]), &server);
-        for kind in [repository("r"), Kind::Organization] {
-            let outcome = github.delete(&kind, "1").await;
-            assert!(matches!(outcome, Err(Failure::Refused(_))), "{outcome:?}");
-        }
-        assert!(calls(&server).await.is_empty());
-    }
-
-    // A deploy key is created with its title and deleted by its id; a field of it is never
-    // updated; a delete GitHub refuses, as of an archived repository, fails.
-    #[tokio::test(flavor = "multi_thread")]
-    async fn a_deploy_key_is_created_deleted_and_never_updated() {
+    async fn a_deploy_key_is_created_and_deleted() {
         let server = MockServer::start().await;
         serve(
             &server,
@@ -1808,10 +1800,6 @@ mod tests {
                 json!({ "title": "deploy", "key": "ssh-ed25519 AAAA me@host", "read_only": true })
             )]
         );
-        assert!(matches!(
-            github.update(&key("open"), &at("42"), &fields).await,
-            Err(Failure::Refused(_))
-        ));
         assert_eq!(github.delete(&key("r"), "41").await, Ok(()));
         assert!(matches!(
             github.delete(&key("archived"), "41").await,
@@ -1907,7 +1895,7 @@ mod tests {
         assert!(!key.agrees("key", Some(&held), &json!("ssh-ed25519 BBBB")));
     }
 
-    // Zero values and cleared strings are sent; an organization is never created or deleted.
+    // Zero values and cleared strings are sent.
     #[tokio::test(flavor = "multi_thread")]
     async fn an_organizations_zero_values_are_sent() {
         let server = MockServer::start().await;
@@ -1928,15 +1916,6 @@ mod tests {
                 json!({ "description": "", "blog": "", "has_repository_projects": false })
             )]
         );
-
-        assert!(matches!(
-            github.create(&organization, &Fields::new()).await,
-            Err(Failure::Refused(_))
-        ));
-        assert!(matches!(
-            github.delete(&organization, "7").await,
-            Err(Failure::Refused(_))
-        ));
     }
 
     // GitHub's `null` is `""` and `false`; the enterprise-only flag is not held off an

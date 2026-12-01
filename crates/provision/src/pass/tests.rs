@@ -644,29 +644,6 @@ async fn an_undeclared_repository_is_archived_when_agreed_and_never_deleted() {
     assert_eq!(plan.questions().count(), 0);
 }
 
-// GitHub's client refuses to delete a repository whatever asks it.
-#[tokio::test(flavor = "multi_thread")]
-async fn githubs_client_deletes_no_repository() {
-    let declaration = declaration(&[("github", "012-dev", "", &[])]);
-    let server = MockServer::start().await;
-    undeclared_repository(&server, false, 0).await;
-    let accounts = accounts(&declaration, &server);
-    let repository = Resource {
-        account: String::from("012-dev"),
-        kind: Kind::Github(github::Kind::Repository { name: "old".into() }),
-    };
-    let refused = accounts
-        .client(&repository)
-        .expect("a GitHub client")
-        .delete(&repository.kind, "23")
-        .await
-        .expect_err("refused");
-    assert!(
-        refused.message().contains("cannot delete a repository"),
-        "{refused:?}"
-    );
-}
-
 // An account reads its own domain from one list and one single read: held as declared, it is
 // unchanged, and another domain the token reaches is not read or planned.
 #[tokio::test(flavor = "multi_thread")]

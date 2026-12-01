@@ -22,11 +22,14 @@ pub struct Resource {
     pub kind: Kind,
 }
 
-/// A kind of each provider, with the resource's name.
+/// A kind of each provider's API, with the resource's name: Cloudflare's zones and its R2 are
+/// two.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Kind {
-    /// A Cloudflare resource.
+    /// A Cloudflare resource of a zone.
     Cloudflare(cloudflare::Kind),
+    /// A Cloudflare resource of R2.
+    R2(cloudflare::r2::Kind),
     /// A GitHub resource.
     Github(github::Kind),
     /// A Resend resource.
@@ -62,7 +65,7 @@ impl Kind {
     #[must_use]
     pub(crate) fn provider(&self) -> Provider {
         match self {
-            Kind::Cloudflare(_) => Provider::Cloudflare,
+            Kind::Cloudflare(_) | Kind::R2(_) => Provider::Cloudflare,
             Kind::Github(_) => Provider::Github,
             Kind::Resend(_) => Provider::Resend,
             Kind::GoogleWorkspace(_) => Provider::GoogleWorkspace,
@@ -74,6 +77,7 @@ impl Kind {
     pub(crate) fn name(&self) -> &'static str {
         match self {
             Kind::Cloudflare(kind) => kind.into(),
+            Kind::R2(kind) => kind.into(),
             Kind::Github(kind) => kind.into(),
             Kind::Resend(kind) => kind.into(),
             Kind::GoogleWorkspace(kind) => kind.into(),
@@ -85,6 +89,7 @@ impl Kind {
     pub(crate) fn info(&self) -> &'static Info {
         match self {
             Kind::Cloudflare(kind) => kind.info(),
+            Kind::R2(kind) => kind.info(),
             Kind::Github(kind) => kind.info(),
             Kind::Resend(kind) => kind.info(),
             Kind::GoogleWorkspace(kind) => kind.info(),
@@ -97,6 +102,7 @@ impl Kind {
     pub(crate) fn names(&self, listed: &Kind) -> bool {
         match (self, listed) {
             (Kind::Cloudflare(kind), Kind::Cloudflare(listed)) => kind.names(listed),
+            (Kind::R2(kind), Kind::R2(listed)) => kind.names(listed),
             (Kind::Github(kind), Kind::Github(listed)) => kind.names(listed),
             (Kind::Resend(kind), Kind::Resend(listed)) => kind.names(listed),
             (Kind::GoogleWorkspace(kind), Kind::GoogleWorkspace(listed)) => kind.names(listed),
@@ -112,6 +118,9 @@ impl Kind {
             Kind::Cloudflare(kind) => kind
                 .discriminator()
                 .map(|(kind, field, value)| (Kind::Cloudflare(kind), field, value)),
+            Kind::R2(kind) => kind
+                .discriminator()
+                .map(|(kind, field, value)| (Kind::R2(kind), field, value)),
             Kind::Github(kind) => kind
                 .discriminator()
                 .map(|(kind, field, value)| (Kind::Github(kind), field, value)),
@@ -132,6 +141,7 @@ impl Kind {
     pub(crate) fn agrees(&self, field: &str, held: Option<&Json>, declared: &Json) -> bool {
         match self {
             Kind::Cloudflare(kind) => kind.agrees(field, held, declared),
+            Kind::R2(kind) => kind.agrees(field, held, declared),
             Kind::Github(kind) => kind.agrees(field, held, declared),
             Kind::Resend(kind) => kind.agrees(field, held, declared),
             Kind::GoogleWorkspace(kind) => kind.agrees(field, held, declared),
@@ -143,6 +153,7 @@ impl Kind {
     pub(crate) fn replaces(&self, difference: &Difference) -> bool {
         match self {
             Kind::Cloudflare(kind) => kind.replaces(difference),
+            Kind::R2(kind) => kind.replaces(difference),
             Kind::Github(kind) => kind.replaces(difference),
             Kind::Resend(kind) => kind.replaces(difference),
             Kind::GoogleWorkspace(kind) => kind.replaces(difference),
@@ -154,6 +165,7 @@ impl Kind {
     pub(crate) fn compared(&self, held: &Fields<Json>, declared: &Fields<Json>) -> Fields<Json> {
         match self {
             Kind::Cloudflare(kind) => kind.compared(held, declared),
+            Kind::R2(kind) => kind.compared(held, declared),
             Kind::Github(kind) => kind.compared(held, declared),
             Kind::Resend(kind) => kind.compared(held, declared),
             Kind::GoogleWorkspace(kind) => kind.compared(held, declared),
@@ -166,6 +178,7 @@ impl Kind {
     pub(crate) fn defaults(&self) -> Fields<Json> {
         match self {
             Kind::Cloudflare(kind) => kind.defaults(),
+            Kind::R2(kind) => kind.defaults(),
             Kind::Github(kind) => kind.defaults(),
             Kind::Resend(kind) => kind.defaults(),
             Kind::GoogleWorkspace(kind) => kind.defaults(),
@@ -223,6 +236,7 @@ impl fmt::Display for Resource {
         let account = &self.account;
         match &self.kind {
             Kind::Cloudflare(kind) => write!(f, "{provider}/{account}/{kind}"),
+            Kind::R2(kind) => write!(f, "{provider}/{account}/{kind}"),
             Kind::Github(kind) => write!(f, "{provider}/{account}/{kind}"),
             Kind::Resend(kind) => write!(f, "{provider}/{account}/{kind}"),
             Kind::GoogleWorkspace(kind) => write!(f, "{provider}/{account}/{kind}"),

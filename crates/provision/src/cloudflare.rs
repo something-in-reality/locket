@@ -67,7 +67,7 @@ use crate::plan::{Fields, Listed, Listing, fields};
 use crate::provider::{DynProvider, Provider};
 use crate::resource::Kind as ResourceKind;
 
-mod r2;
+pub mod r2;
 
 pub(crate) use r2::{Account, Bucket};
 
@@ -96,7 +96,7 @@ const TTL: RangeInclusive<i64> = 30..=86_400;
 /// The priorities a record takes.
 const PRIORITY: RangeInclusive<i64> = 0..=65_535;
 
-/// A Cloudflare resource, with the name the zone tells it from its siblings by.
+/// A Cloudflare resource of a zone, with the name the zone tells it from its siblings by.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, strum::IntoStaticStr)]
 #[strum(serialize_all = "snake_case")]
 pub enum Kind {
@@ -116,17 +116,12 @@ pub enum Kind {
     },
     /// The bot management of the zone.
     BotManagement,
-    /// An R2 bucket of the account, by its name.
-    R2Bucket {
-        /// The bucket's name.
-        name: String,
-    },
 }
 
 impl kind::Kind for Kind {
     /// Returns what the plan and the pass know of the kind. A setting and bot management exist
     /// with their zone; a record's proxying is asked, as unproxying it discloses its origin's
-    /// address. A bucket is [`r2::BUCKET`].
+    /// address.
     fn info(&self) -> &'static Info {
         const DNS_RECORD: Info = Info {
             asked: &[Asked::Any(PROXIED)],
@@ -144,20 +139,18 @@ impl kind::Kind for Kind {
             Kind::DnsRecord { .. } => &DNS_RECORD,
             Kind::Setting { .. } => &SETTING,
             Kind::BotManagement => &BOT_MANAGEMENT,
-            Kind::R2Bucket { .. } => &r2::BUCKET,
         }
     }
 
     /// Returns what a record declares where its declaration leaves it out: an automatic TTL,
-    /// unproxied, as Cloudflare creates a record, and a bucket's [`r2::defaults`]. A record
-    /// proxied, or given a TTL, outside belmont is then a change.
+    /// unproxied, as Cloudflare creates a record. A record proxied, or given a TTL, outside
+    /// belmont is then a change.
     fn defaults(&self) -> Fields<Json> {
         match self {
             Kind::DnsRecord { .. } => Fields::from([
                 (String::from("ttl"), Json::from(1)),
                 (String::from(PROXIED), Json::from(false)),
             ]),
-            Kind::R2Bucket { .. } => r2::defaults(),
             Kind::Setting { .. } | Kind::BotManagement => Fields::new(),
         }
     }
@@ -206,8 +199,8 @@ impl kind::Kind for Kind {
     }
 
     /// Returns whether `held`, the value of `field` the zone holds, agrees with `declared`: a
-    /// record's content as [`same_content`] compares it, a bucket's field as [`r2::agrees`]
-    /// compares it, and any other value as [`agrees`] compares it.
+    /// record's content as [`same_content`] compares it, and any other value as [`agrees`]
+    /// compares it.
     fn agrees(&self, field: &str, held: Option<&Json>, declared: &Json) -> bool {
         match (self, held) {
             (Kind::DnsRecord { r#type, .. }, Some(Json::String(held))) if field == CONTENT => {
@@ -215,7 +208,6 @@ impl kind::Kind for Kind {
                     .as_str()
                     .is_some_and(|declared| same_content(r#type, held, declared))
             }
-            (Kind::R2Bucket { .. }, held) => r2::agrees(field, held, declared),
             (_, Some(held)) => agrees(held, declared),
             (_, None) => false,
         }
@@ -224,7 +216,7 @@ impl kind::Kind for Kind {
 
 impl fmt::Display for Kind {
     /// Writes `dns_record/<type>/<name>`, then ` <content>` when the key holds it,
-    /// `setting/<id>`, `bot_management` or `r2_bucket/<name>`.
+    /// `setting/<id>` or `bot_management`.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Kind::DnsRecord {
@@ -240,7 +232,6 @@ impl fmt::Display for Kind {
             }
             Kind::Setting { id } => write!(f, "setting/{id}"),
             Kind::BotManagement => f.write_str("bot_management"),
-            Kind::R2Bucket { name } => write!(f, "r2_bucket/{name}"),
         }
     }
 }
@@ -256,10 +247,18 @@ pub(crate) enum Directory {
 
 impl Directory {
     /// Returns the resources the directory declares, each with its declared fields.
-    pub(crate) fn resources(&self) -> Vec<(Kind, Fields<Json>)> {
+    pub(crate) fn resources(&self) -> Vec<(ResourceKind, Fields<Json>)> {
         match self {
-            Directory::Zone(zone) => zone.resources(),
-            Directory::Account(account) => account.resources(),
+            Directory::Zone(zone) => zone
+                .resources()
+                .into_iter()
+                .map(|(kind, fields)| (ResourceKind::Cloudflare(kind), fields))
+                .collect(),
+            Directory::Account(account) => account
+                .resources()
+                .into_iter()
+                .map(|(kind, fields)| (ResourceKind::R2(kind), fields))
+                .collect(),
         }
     }
 
@@ -1195,10 +1194,9 @@ impl Provider for Client {
             content,
         } = kind
         else {
-            return Err(Failure::Refused(format!(
-                "cannot create {}",
-                <&str>::from(kind)
-            )));
+            unreachable!(
+                "a setting and bot management exist with their zone (`Exists::WithParent`)"
+            );
         };
         let id = self.zone_id().await?;
         let mut body = json!({
@@ -1247,17 +1245,15 @@ impl Provider for Client {
                 let (updated, _) = self.call(Method::PUT, &path, &[], Some(&body)).await?;
                 Ok(held_bot_management(id, updated))
             }
-            Kind::R2Bucket { .. } => Err(r2::of_account(kind)),
         }
     }
 
-    /// Deletes the record `kind`, held as `id`. A setting and bot management exist with their
-    /// zone and are not deleted: no call is made, and the resource keeps its last value.
+    /// Deletes the record `kind`, held as `id`.
     async fn delete(&self, kind: &Kind, id: &str) -> Call<()> {
-        match kind {
-            Kind::DnsRecord { .. } => {}
-            Kind::Setting { .. } | Kind::BotManagement => return Ok(()),
-            Kind::R2Bucket { .. } => return Err(r2::of_account(kind)),
+        if let Kind::Setting { .. } | Kind::BotManagement = kind {
+            unreachable!(
+                "a setting and bot management exist with their zone (`Exists::WithParent`)"
+            );
         }
         let zone = self.zone_id().await?;
         let path = format!("zones/{zone}/dns_records/{id}");
@@ -2064,23 +2060,6 @@ mod tests {
             Err(Failure::Refused(String::from(
                 "403: 1015: You do not have permission to change this setting"
             )))
-        );
-    }
-
-    #[tokio::test]
-    async fn a_setting_and_bot_management_are_never_deleted() {
-        let server = MockServer::start().await;
-        let client = client(&server);
-        let setting = Kind::Setting { id: "ssl".into() };
-        let bot = Kind::BotManagement;
-        assert_eq!(client.delete(&setting, "012.dev/ssl").await, Ok(()));
-        assert_eq!(client.delete(&bot, "z1").await, Ok(()));
-        assert!(
-            server
-                .received_requests()
-                .await
-                .expect("requests")
-                .is_empty()
         );
     }
 

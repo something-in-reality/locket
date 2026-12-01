@@ -452,14 +452,10 @@ impl Provider for Client {
         })
     }
 
-    /// Asks Resend to verify the domain held as `held`, the one field an update sets, and returns
-    /// it as held: Resend verifies after the call returns.
-    async fn update(&self, _: &Kind, held: &Listed, fields: &Fields<Json>) -> Call<Listed> {
-        if fields.keys().any(|field| field != STATUS) {
-            return Err(Failure::Refused(String::from(
-                "unsupported update: only `status` of a domain changes",
-            )));
-        }
+    /// Asks Resend to verify the domain held as `held`, and returns it as held: Resend verifies
+    /// after the call returns. `status` is the one field an update sets, as `region` is one only
+    /// a new domain takes.
+    async fn update(&self, _: &Kind, held: &Listed, _: &Fields<Json>) -> Call<Listed> {
         sent(&Method::POST, || {
             self.sdk
                 .domains
@@ -988,24 +984,6 @@ mod tests {
                 after: None,
                 message: String::from("429: You have reached your monthly quota."),
             })
-        );
-    }
-
-    // An update sets nothing but the verification.
-    #[tokio::test(flavor = "multi_thread")]
-    async fn an_update_of_another_field_is_refused_unsent() {
-        let server = MockServer::start().await;
-        let fields = Fields::from([(String::from("region"), json!("us-east-1"))]);
-        let refused = client(&server)
-            .update(&Kind::Domain, &at("d-1"), &fields)
-            .await;
-        assert!(matches!(refused, Err(Failure::Refused(_))));
-        assert!(
-            server
-                .received_requests()
-                .await
-                .expect("requests")
-                .is_empty()
         );
     }
 

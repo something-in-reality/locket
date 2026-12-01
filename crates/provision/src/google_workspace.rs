@@ -1373,12 +1373,11 @@ impl Provider for Client {
     }
 
     /// Deletes `kind`, held as `id`: an alias, a send-as address, a group, or a member of a group.
-    /// belmont deletes no user, and suspends one where it would delete one.
     async fn delete(&self, kind: &Kind, id: &str) -> Call<()> {
         let directory = &self.route.directory;
         let (authorization, url) = match kind {
             Kind::User { .. } => {
-                return Err(Failure::Refused(String::from("cannot delete a user")));
+                unreachable!("a user is suspended where it would be deleted (`Removal::Archive`)")
             }
             Kind::Alias { user, .. } => (
                 self.admin().await?,
@@ -2243,21 +2242,6 @@ mod tests {
             .await
             .expect("suspended");
         assert_eq!(updated.fields["suspended"], json!(true));
-    }
-
-    // The Workspace client refuses to delete a user whatever asks it, and calls nothing.
-    #[tokio::test(flavor = "multi_thread")]
-    async fn workspaces_client_deletes_no_user() {
-        let server = MockServer::start().await;
-        tokens(&server).await;
-        let kind = Kind::User {
-            name: String::from("someone"),
-        };
-        assert_eq!(
-            client(&server).delete(&kind, "1").await,
-            Err(Failure::Refused(String::from("cannot delete a user")))
-        );
-        assert!(requests(&server).await.is_empty());
     }
 
     // A user whose send-as addresses Google refuses to list, as it has no mailbox, fails each

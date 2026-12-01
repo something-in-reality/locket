@@ -33,9 +33,9 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value as Json, json};
 
-use super::{Answer, Kind, bearer, message};
+use super::{Answer, bearer, message};
 use crate::http::{self, Call, Failure, Unseen};
-use crate::kind::{Effects, Info, Step};
+use crate::kind::{self, Effects, Info, Step};
 use crate::plan::{Fields, Listed, Listing, fields};
 use crate::provider::Provider;
 use crate::resource::Kind as ResourceKind;
@@ -64,41 +64,63 @@ const PER_PAGE: u32 = 1000;
 /// Cloudflare's error code of a deletion of a bucket that holds objects.
 const NOT_EMPTY: &str = "10008:";
 
-/// What the plan and the pass know of a bucket: created and deleted on request, its removal
-/// deleting every object in it.
-pub(super) const BUCKET: Info = Info {
-    effects: Effects {
-        remove: "deletes the bucket and every object in it",
-        ..Effects::PLAIN
+/// An R2 resource of the Cloudflare account.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, strum::IntoStaticStr)]
+pub enum Kind {
+    /// A bucket, by its name.
+    #[strum(serialize = "r2_bucket")]
+    Bucket {
+        /// The bucket's name.
+        name: String,
     },
-    ..Info::new(Step::R2Bucket)
-};
-
-/// Returns what a bucket declares where its file leaves it out, as Cloudflare creates one: the
-/// `default` jurisdiction and the `Standard` storage class.
-pub(super) fn defaults() -> Fields<Json> {
-    fields(&Bucket {
-        jurisdiction: Some(Jurisdiction::Default),
-        location: None,
-        storage_class: Some(StorageClass::Standard),
-    })
 }
 
-/// Returns whether `held`, the value of a bucket's `field`, agrees with `declared`: a location up
-/// to case, as Cloudflare's REST reference writes it in lower case and its S3 API in upper case,
-/// and any other field by equality.
-pub(super) fn agrees(field: &str, held: Option<&Json>, declared: &Json) -> bool {
-    match (held, declared) {
-        (Some(Json::String(held)), Json::String(declared)) if field == LOCATION => {
-            held.eq_ignore_ascii_case(declared)
+impl kind::Kind for Kind {
+    /// Returns what the plan and the pass know of a bucket: created and deleted on request, its
+    /// removal deleting every object in it.
+    fn info(&self) -> &'static Info {
+        const BUCKET: Info = Info {
+            effects: Effects {
+                remove: "deletes the bucket and every object in it",
+                ..Effects::PLAIN
+            },
+            ..Info::new(Step::R2Bucket)
+        };
+        match self {
+            Kind::Bucket { .. } => &BUCKET,
         }
-        _ => held == Some(declared),
+    }
+
+    /// Returns what a bucket declares where its file leaves it out, as Cloudflare creates one:
+    /// the `default` jurisdiction and the `Standard` storage class.
+    fn defaults(&self) -> Fields<Json> {
+        fields(&Bucket {
+            jurisdiction: Some(Jurisdiction::Default),
+            location: None,
+            storage_class: Some(StorageClass::Standard),
+        })
+    }
+
+    /// Returns whether `held`, the value of a bucket's `field`, agrees with `declared`: a location
+    /// up to case, as Cloudflare's REST reference writes it in lower case and its S3 API in upper
+    /// case, and any other field by equality.
+    fn agrees(&self, field: &str, held: Option<&Json>, declared: &Json) -> bool {
+        match (held, declared) {
+            (Some(Json::String(held)), Json::String(declared)) if field == LOCATION => {
+                held.eq_ignore_ascii_case(declared)
+            }
+            _ => held == Some(declared),
+        }
     }
 }
 
-/// Returns the refusal of a bucket's call made of a zone's client.
-pub(super) fn of_account(kind: &Kind) -> Failure {
-    Failure::Refused(format!("unsupported resource `{kind}` in a zone"))
+impl fmt::Display for Kind {
+    /// Writes `r2_bucket/<name>`.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Kind::Bucket { name } => write!(f, "r2_bucket/{name}"),
+        }
+    }
 }
 
 /// A jurisdiction: where a bucket's objects are stored, as Cloudflare names it.
@@ -220,7 +242,7 @@ impl Account {
     pub(crate) fn resources(&self) -> Vec<(Kind, Fields<Json>)> {
         self.buckets
             .iter()
-            .map(|(name, bucket)| (Kind::R2Bucket { name: name.clone() }, fields(bucket)))
+            .map(|(name, bucket)| (Kind::Bucket { name: name.clone() }, fields(bucket)))
             .collect()
     }
 
@@ -324,21 +346,11 @@ fn listed(jurisdiction: Jurisdiction, bucket: R2Bucket) -> Listed {
             name: bucket.name.clone(),
         }
         .to_string(),
-        kind: ResourceKind::Cloudflare(Kind::R2Bucket { name: bucket.name }),
+        kind: ResourceKind::R2(Kind::Bucket { name: bucket.name }),
         fields: held
             .into_iter()
             .filter_map(|(field, value)| Some((String::from(field), Json::from(value?))))
             .collect(),
-    }
-}
-
-/// Returns the name of the bucket `kind`, or the refusal of another kind.
-fn name(kind: &Kind) -> Call<&str> {
-    match kind {
-        Kind::R2Bucket { name } => Ok(name),
-        other => Err(Failure::Refused(format!(
-            "unsupported resource `{other}` in a Cloudflare account"
-        ))),
     }
 }
 
@@ -439,7 +451,7 @@ impl Provider for Client {
 
     fn kind(kind: &ResourceKind) -> Option<&Kind> {
         match kind {
-            ResourceKind::Cloudflare(kind) => Some(kind),
+            ResourceKind::R2(kind) => Some(kind),
             _ => None,
         }
     }
@@ -456,7 +468,7 @@ impl Provider for Client {
     /// Creates the bucket `kind` in the jurisdiction `fields` name, with their location as its
     /// location hint and their storage class, and returns it as Cloudflare answers it.
     async fn create(&self, kind: &Kind, fields: &Fields<Json>) -> Call<Listed> {
-        let name = name(kind)?;
+        let Kind::Bucket { name } = kind;
         let jurisdiction = match fields.get(JURISDICTION) {
             Some(value) => Jurisdiction::deserialize(value).map_err(|_| {
                 Failure::Refused(format!(
@@ -480,7 +492,7 @@ impl Provider for Client {
     /// Sets the storage class of the bucket `kind`, held as `held`, and returns it as Cloudflare
     /// answers it. A jurisdiction or a location is refused: a bucket takes them when created.
     async fn update(&self, kind: &Kind, held: &Listed, fields: &Fields<Json>) -> Call<Listed> {
-        let name = name(kind)?;
+        let Kind::Bucket { name } = kind;
         if let Some(field) = FIXED.iter().find(|field| fields.contains_key(**field)) {
             return Err(Failure::Refused(format!(
                 "cannot change `{field}` of existing bucket `{name}`"
@@ -503,7 +515,7 @@ impl Provider for Client {
     /// Deletes the bucket `kind`, held as `id`. Cloudflare refuses a bucket that holds objects,
     /// and the failure says so.
     async fn delete(&self, kind: &Kind, id: &str) -> Call<()> {
-        let name = name(kind)?;
+        let Kind::Bucket { name } = kind;
         let id: Id = id.parse()?;
         let request = self.request(&Method::DELETE, &format!("/{}", id.name), id.jurisdiction)?;
         match Client::send::<Answer<Json>>(&Method::DELETE, request).await {
@@ -518,9 +530,10 @@ impl Provider for Client {
 
 #[cfg(test)]
 mod tests {
-    use serde_json::json;
+    use serde_json::{Value as Json, json};
 
-    use super::{Account, Bucket, Id, Jurisdiction, agrees};
+    use super::{Account, Bucket, Id, Jurisdiction, Kind};
+    use crate::kind::Kind as _;
 
     #[test]
     fn an_account_directory_is_named_by_its_id() {
@@ -562,6 +575,10 @@ mod tests {
 
     #[test]
     fn a_location_agrees_up_to_case() {
+        fn agrees(field: &str, held: Option<&Json>, declared: &Json) -> bool {
+            let name = String::from("backups");
+            Kind::Bucket { name }.agrees(field, held, declared)
+        }
         assert!(agrees("location", Some(&json!("WEUR")), &json!("weur")));
         assert!(!agrees("location", Some(&json!("ENAM")), &json!("weur")));
         assert!(!agrees(

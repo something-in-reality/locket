@@ -1098,9 +1098,9 @@ impl Provider for Client<'_> {
                 self.firewall(name).await
             }
             Kind::Instance { name } => self.create_instance(name, fields).await,
-            Kind::Staging { name } => Err(Failure::Refused(format!(
-                "unsupported creation: staging `{name}` is made only with its instance"
-            ))),
+            Kind::Staging { .. } => {
+                unreachable!("staging is listed and never declared: the plan creates none")
+            }
         }
     }
 
@@ -1119,9 +1119,12 @@ impl Provider for Client<'_> {
                 self.firewall(name).await
             }
             Kind::Instance { .. } => self.update_instance(held, fields).await,
-            Kind::Network | Kind::Address { .. } | Kind::Staging { .. } => Err(Failure::Refused(
-                format!("unsupported update: `{kind}` changes only by a new one"),
-            )),
+            Kind::Network | Kind::Address { .. } => {
+                unreachable!("every field of `{kind}` only a new one takes (`Info::replaced_by`)")
+            }
+            Kind::Staging { .. } => {
+                unreachable!("staging is listed and never declared: the plan updates none")
+            }
         }
     }
 

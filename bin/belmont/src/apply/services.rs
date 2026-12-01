@@ -783,7 +783,7 @@ pub(super) mod tests {
         .expect("the declaration");
         let bucket = |name: &str| Resource {
             account: String::from(ID),
-            kind: Kind::Cloudflare(cloudflare::Kind::R2Bucket { name: name.into() }),
+            kind: Kind::R2(cloudflare::r2::Kind::Bucket { name: name.into() }),
         };
         let held = |name: &str, location: &str| Listed {
             kind: bucket(name).kind,
