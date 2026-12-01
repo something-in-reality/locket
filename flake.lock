@@ -68,11 +68,11 @@
         ]
       },
       "locked": {
-        "lastModified": 1796127209,
-        "narHash": "sha256-hiaBaOi2FZfA2GSe9llOuYP25M+NJet4MH9+4ywpvd0=",
+        "lastModified": 1796129497,
+        "narHash": "sha256-UCO0v9kedjoZCZk3rOlkEoiY27T7h1jiBRI061OuDkk=",
         "ref": "refs/heads/main",
-        "rev": "1ac171cfdd467bc47ebb653414be06434d352de3",
-        "revCount": 21,
+        "rev": "da5cb7749796d46e17b80499ddd232da412501f4",
+        "revCount": 28,
         "type": "git",
         "url": "file:///home/dyl/code/hypervisor"
       },
