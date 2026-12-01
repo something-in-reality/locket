@@ -627,8 +627,8 @@ impl<'a> Client<'a> {
     }
 
     /// Returns the client of `project` with `credentials`, against Compute at `compute` and Cloud
-    /// Storage at `storage`, whose hosts' disks `images` gives, when given. The SDK's HTTP client takes
-    /// rustls's default provider, which this installs as ring.
+    /// Storage at `storage`, whose hosts' disks `images` gives, when given. The SDK's HTTP client
+    /// takes rustls's default provider, which this installs as ring.
     pub(crate) fn at(
         project: &str,
         credentials: Credentials,

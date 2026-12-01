@@ -4,8 +4,8 @@
 //! as [`again`] says; the pace of one token's writes ([`Pace`]); the wait on an object just made,
 //! or on what is written under it, while its provider answers it absent or not yet shown
 //! ([`found`], [`settled`], [`Api::unsettled`]); and how an answer becomes a [`Failure`]
-//! ([`call`], [`Api`], [`Failure::answered`]) and its body a value with the paths it holds that
-//! the value's type does not read ([`parse`]).
+//! ([`call`], [`Api`], [`Failed::answered`]) and its body a value with the paths it holds that
+//! the value's type neither reads nor ignores ([`Answer`], [`read`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Once};

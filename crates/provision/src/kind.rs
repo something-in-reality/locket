@@ -68,7 +68,7 @@ pub(crate) enum Step {
     /// Google Cloud's instances.
     #[strum(to_string = "google-cloud instance")]
     Instance,
-    /// Google Cloud's image and upload an interrupted creation of an instance left.
+    /// Google Cloud's image, upload and bucket an interrupted creation of an instance left.
     #[strum(to_string = "google-cloud staging")]
     Staging,
 }

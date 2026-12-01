@@ -2,11 +2,11 @@
 //! calls over [`resource::Kind`], which [`Accounts`](crate::Accounts) holds one of per account.
 //!
 //! A provider module implements [`Provider`] on its `Client`, with the provider's wire behind it:
-//! its requests, its answers read into [`Listed`] through [`http::parse`](crate::http::parse),
-//! its paging, and its errors read into a [`Failure`](crate::Failure): an object the provider
-//! answers does not exist as [`Failure::Absent`](crate::Failure::Absent), a rate limit as
-//! [`Failure::Limited`](crate::Failure::Limited). The plan and the pass reach a provider through
-//! nothing else.
+//! its requests, its answers read into [`Listed`] as [`http::Answer`](crate::http::Answer)s or
+//! as its SDK's types, its paging, and its errors read into a [`Failure`](crate::Failure): an
+//! object the provider answers does not exist as [`Failure::Absent`](crate::Failure::Absent), a
+//! rate limit as [`Failure::Limited`](crate::Failure::Limited). The plan and the pass reach a
+//! provider through nothing else.
 
 use std::fmt;
 

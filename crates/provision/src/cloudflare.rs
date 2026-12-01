@@ -37,10 +37,10 @@
 //! and splitting into 255-byte strings, an AAAA up to address notation, a setting's value as
 //! JSON, and a bot management field the zone's plan does not hold as agreeing. A declared record
 //! is refused where Cloudflare's API refuses it whatever the zone's plan: `proxied = true` of a
-//! type it does not proxy or with a TTL other than 1, and a TTL or a priority outside its range. A record is changed by
-//! overwriting it whole, so its comment and tags are kept; a proxied record's TTL is 1. A
-//! setting is patched with its typed value and never deleted, and read by its id where the
-//! zone's list leaves it out. Bot management takes the fields Cloudflare's reference names
+//! type it does not proxy or with a TTL other than 1, and a TTL or a priority outside its range.
+//! A record is changed by overwriting it whole, so its comment and tags are kept; a proxied
+//! record's TTL is 1. A setting is patched with its typed value and never deleted, and read by
+//! its id where the zone's list leaves it out. Bot management takes the fields Cloudflare's reference names
 //! writable, each with the values it lists ([`BotManagement`]), and is put with the fields that
 //! change alone, `ai_agents` with its held agents under the declared ones. A zone on
 //! Cloudflare's per-category AI controls accepts `ai_bots_protection` and keeps its held value,
@@ -519,7 +519,8 @@ impl Record {
         }
         if let (Some(true), Some(ttl)) = (proxied, ttl.filter(|ttl| *ttl != 1)) {
             return Err(format!(
-                "invalid `ttl` `{ttl}` of proxied record `{name}`: must be 1, Cloudflare's automatic"
+                "invalid `ttl` `{ttl}` of proxied record `{name}`: must be 1, Cloudflare's \
+                 automatic"
             ));
         }
         if let Some(ttl) = ttl.filter(|ttl| *ttl != 1 && !TTL.contains(ttl)) {
