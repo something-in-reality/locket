@@ -9,28 +9,10 @@ use wiremock::matchers::{body_partial_json, method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 use super::{Accounts, Clients, pass, words};
+use crate::Declaration;
+use crate::fixtures::{PROJECT, compute, declared, done};
 use crate::google_cloud::{self, Architecture, Client, Host};
 use crate::resource::Provider;
-use crate::{Declaration, Source};
-
-const PROJECT: &str = "acme-infra";
-
-/// Returns `path` of Compute's API in the project.
-fn compute(path: &str) -> String {
-    format!("/compute/v1/projects/{PROJECT}/{path}")
-}
-
-/// The project's declaration, its resources declared by `hosts`.
-fn declaration(hosts: Vec<Host>) -> Declaration {
-    Declaration::new([Source {
-        provider: "google-cloud",
-        account: PROJECT,
-        default: "",
-        files: BTreeMap::new(),
-    }])
-    .and_then(|declaration| declaration.with_hosts(hosts))
-    .expect("the declaration")
-}
 
 /// The project's account of `declaration`, against Compute and Cloud Storage at `server`.
 fn accounts(declaration: &Declaration, server: &MockServer) -> Accounts<'static> {
@@ -49,11 +31,6 @@ fn accounts(declaration: &Declaration, server: &MockServer) -> Accounts<'static>
         clients: BTreeMap::from([(Provider::GoogleCloud, clients)]),
         declaration: declaration.clone(),
     }
-}
-
-/// An operation Compute answers done.
-fn done() -> ResponseTemplate {
-    ResponseTemplate::new(200).set_body_json(json!({ "name": "operation-1", "status": "DONE" }))
 }
 
 /// Mounts what the project holds, read `reads` times: the network, and of the host `forge` the
@@ -164,7 +141,7 @@ async fn a_hosts_address_and_firewall_rule_are_created_in_order() {
         .expect(1)
         .mount(&server)
         .await;
-    let declaration = declaration(vec![forge()]);
+    let declaration = declared(vec![forge()]);
     let accounts = accounts(&declaration, &server);
     let plan = accounts.plan().await;
     assert_eq!(
@@ -209,7 +186,7 @@ async fn a_removed_hosts_objects_are_deleted_in_reverse_order() {
             .mount(&server)
             .await;
     }
-    let declaration = declaration(Vec::new());
+    let declaration = declared(Vec::new());
     let accounts = accounts(&declaration, &server);
     let plan = accounts.plan().await;
     let questions: Vec<String> = plan

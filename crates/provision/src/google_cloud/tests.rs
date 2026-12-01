@@ -12,12 +12,11 @@ use wiremock::matchers::{body_partial_json, header, method, path, query_param};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 use super::*;
+use crate::fixtures::{PROJECT, compute, declared, done};
 use crate::kind::Kind as _;
 use crate::plan::{Change, Held, Plan};
 use crate::resource::{Provider as ResourceProvider, Resource};
 use crate::{Declaration, Source, Subject};
-
-const PROJECT: &str = "acme-infra";
 
 /// The boot disk of every host: its bytes, written to a new temporary file on each call.
 struct Disk(&'static [u8]);
@@ -62,33 +61,6 @@ fn forge() -> Host {
             "443/udp".parse().expect("a port"),
         ],
     }
-}
-
-/// The declaration of the project, with `hosts`.
-fn declared(hosts: Vec<Host>) -> Declaration {
-    let project = Source {
-        provider: "google-cloud",
-        account: PROJECT,
-        default: "",
-        files: BTreeMap::new(),
-    };
-    Declaration::new([project])
-        .expect("the project")
-        .with_hosts(hosts)
-        .expect("its hosts")
-}
-
-/// Returns `path` of Compute's API in the project.
-fn compute(path: &str) -> String {
-    format!("/compute/v1/projects/{PROJECT}/{path}")
-}
-
-/// An operation Compute answers done.
-fn done() -> ResponseTemplate {
-    ResponseTemplate::new(200).set_body_json(json!({
-        "kind": "compute#operation", "id": "1", "name": "operation-1", "status": "DONE",
-        "progress": 100,
-    }))
 }
 
 /// An error answer of Compute or Cloud Storage, of `status` with `message`.

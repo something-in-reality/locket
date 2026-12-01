@@ -71,6 +71,8 @@
 pub mod cloudflare;
 mod declaration;
 mod error;
+#[cfg(test)]
+mod fixtures;
 pub mod github;
 mod google;
 pub mod google_cloud;

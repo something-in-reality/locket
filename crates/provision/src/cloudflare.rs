@@ -1218,6 +1218,7 @@ mod tests {
         CONTENT, Call, Client, Failure, Fields, Group, Kind, Listed, Provider as _, ResourceKind,
         ResultInfo, Zone, agrees, same_content, text,
     };
+    use crate::fixtures::{answer, given};
     use crate::plan::differences;
 
     const TOKEN: &str = "cloudflare-test-token";
@@ -1292,12 +1293,6 @@ mod tests {
         )
     }
 
-    fn answer(result: Json) -> ResponseTemplate {
-        ResponseTemplate::new(200).set_body_json(json!({
-            "success": true, "errors": [], "messages": [], "result": result,
-        }))
-    }
-
     /// Returns a list's one page, as Cloudflare answers it: the result and its paging.
     fn page(result: Json) -> ResponseTemplate {
         let count = result.as_array().map_or(0, Vec::len);
@@ -1331,10 +1326,6 @@ mod tests {
             name: name.into(),
             content: content.map(str::to_owned),
         }
-    }
-
-    fn fields(value: Json) -> Fields<Json> {
-        serde_json::from_value(value).expect("fields")
     }
 
     #[test]
@@ -1447,7 +1438,7 @@ mod tests {
         assert!(matches!(refused, Err(Failure::Refused(message)) if message.contains("not found")));
         read(&client, "").await.expect("read");
         client.create(&a, &Fields::new()).await.expect("created");
-        let update = fields(json!({ "ttl": 300 }));
+        let update = given(json!({ "ttl": 300 }));
         client
             .update(&a, &listed("r1"), &update)
             .await
@@ -1702,7 +1693,7 @@ mod tests {
             .await;
         let record = kind("MX", "012.dev", Some("aspmx.l.google.com"));
         let mut sent = crate::kind::Kind::defaults(&record);
-        sent.extend(fields(json!({ "priority": 0 })));
+        sent.extend(given(json!({ "priority": 0 })));
         client(&server)
             .create(&record, &sent)
             .await
@@ -1728,7 +1719,7 @@ mod tests {
         let client = client(&server);
         let record = kind("A", "www.012.dev", Some("192.0.2.1"));
         client
-            .create(&record, &fields(json!({ "proxied": true })))
+            .create(&record, &given(json!({ "proxied": true })))
             .await
             .expect("created");
     }
@@ -1766,7 +1757,7 @@ mod tests {
             .update(
                 &kind("A", "cloud.012.dev", Some("192.0.2.1")),
                 &listed("r1"),
-                &fields(json!({ "ttl": 3600 })),
+                &given(json!({ "ttl": 3600 })),
             )
             .await
             .expect("updated");
@@ -1800,7 +1791,7 @@ mod tests {
             .update(
                 &kind("CNAME", "send.012.dev", None),
                 &listed("r2"),
-                &fields(json!({ "ttl": 300 })),
+                &given(json!({ "ttl": 300 })),
             )
             .await
             .expect("updated");
@@ -1833,7 +1824,7 @@ mod tests {
             .update(
                 &kind("A", "www.012.dev", Some("192.0.2.1")),
                 &listed("r3"),
-                &fields(json!({ "proxied": true })),
+                &given(json!({ "proxied": true })),
             )
             .await
             .expect("updated");
@@ -1955,7 +1946,7 @@ mod tests {
                 .update(
                     &kind,
                     &listed(format!("012.dev/{id}")),
-                    &fields(json!({ "value": value })),
+                    &given(json!({ "value": value })),
                 )
                 .await
                 .expect("patched");
@@ -1983,7 +1974,7 @@ mod tests {
             .update(
                 &kind,
                 &listed("012.dev/prefetch_preload"),
-                &fields(json!({ "value": "on" })),
+                &given(json!({ "value": "on" })),
             )
             .await;
         assert_eq!(
@@ -2208,7 +2199,7 @@ mod tests {
         assert!(agrees("ai_agents", json!({ "openai_agent": "block" })));
         assert!(!agrees("fight_mode", json!(true)));
         client
-            .update(&kind, bot, &fields(json!({ "fight_mode": true })))
+            .update(&kind, bot, &given(json!({ "fight_mode": true })))
             .await
             .expect("put");
     }
@@ -2251,7 +2242,7 @@ mod tests {
             id: String::from("z1"),
             fields: held.into_iter().collect(),
         };
-        let declared = fields(json!({
+        let declared = given(json!({
             "fight_mode": true, "ai_agents": { "openai_agent": "block" },
         }));
         let updated = client(&server)

@@ -1252,6 +1252,7 @@ mod tests {
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
     use super::{Client, Domain, Kind, Resource, ResourceKind, Route};
+    use crate::fixtures::given;
     use crate::http::{Api as _, Failure};
     use crate::kind::{Asked, Exists, Kind as _, Removal};
     use crate::plan::{Fields, Listed};
@@ -1278,10 +1279,6 @@ mod tests {
             (Signer::from(Unsigned), String::from("1234567890")),
             Route::local(&server.uri()),
         )
-    }
-
-    fn given(value: Json) -> Fields<Json> {
-        serde_json::from_value(value).expect("fields")
     }
 
     async fn tokens(server: &MockServer) {

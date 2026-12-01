@@ -5,9 +5,10 @@ use serde_json::{Value as Json, json};
 use wiremock::matchers::{body_json, header, method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
-use super::{accounts, answer, declaration, pass, words};
+use super::{accounts, declaration, pass, words};
 use crate::Kind;
 use crate::cloudflare;
+use crate::fixtures::answer;
 use crate::plan::Change;
 use crate::resource::Resource;
 

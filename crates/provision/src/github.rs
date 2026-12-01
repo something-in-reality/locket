@@ -1275,6 +1275,7 @@ mod tests {
         Client, Kind, Owner, RepositoryAnswer, RepositoryTable, UserAnswer, WRITE_GAP, key_tokens,
         limit,
     };
+    use crate::fixtures::{given, ok};
     use crate::http::{Call, Failure, Pace};
     use crate::plan::{Fields, Listed};
     use crate::provider::Provider as _;
@@ -1314,16 +1315,6 @@ mod tests {
             .read(&kinds.iter().collect::<Vec<_>>())
             .await
             .map(|listing| listing.listed)
-    }
-
-    /// The fields `value` states.
-    fn given(value: Json) -> Fields<Json> {
-        serde_json::from_value(value).expect("fields")
-    }
-
-    /// An answer of 200 with `body`.
-    fn ok(body: Json) -> ResponseTemplate {
-        ResponseTemplate::new(200).set_body_json(body)
     }
 
     /// An answer of `status` with GitHub's `message`.
