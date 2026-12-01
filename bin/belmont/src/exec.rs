@@ -163,8 +163,36 @@ fn directory(name: &Name) -> Result<PathBuf> {
 /// Returns the `ProxyCommand` of the cluster `name`: this `belmont`, with the root seed `seed` by
 /// absolute path, and the declaration `infrastructure` by absolute path with the
 /// cluster's name when exec found the cluster there, running `proxy` for the host ssh names as
-/// `%n`. Without a directory, `proxy` finds the cluster by this machine's membership.
+/// `%n`. Without a directory, `proxy` finds the cluster by this machine's membership. On a Mac,
+/// a guest of the Mac is reached through its hypervisor first ([`direct`]).
 fn proxy_command(infrastructure: Option<&Path>, seed: &Path, name: &Name) -> Result<String> {
+    let proxy = proxy_words(infrastructure, seed, name)?;
+    if !cfg!(target_os = "macos") {
+        return Ok(proxy);
+    }
+    let home = std::env::home_dir().context("home directory not found")?;
+    direct(&home.join(HYPERVISOR), &proxy)
+}
+
+/// The hypervisor's program below the home of the user it runs its guests as, where the Mac's
+/// system installs it.
+const HYPERVISOR: &str = "Applications/Hypervisor.app/Contents/MacOS/hypervisor";
+
+/// Returns the `ProxyCommand` that reaches a guest of this Mac through `hypervisor`, the
+/// hypervisor's program, and any other host through `proxy`: where this machine holds the
+/// configuration of the guest ssh names as `%n`, `hypervisor connect` joins the connection to
+/// the guest's sshd over the hypervisor's own channel, and when it fails, which it does only
+/// before its first byte, as for a guest without the hypervisor's module, `proxy` carries the
+/// connection.
+fn direct(hypervisor: &Path, proxy: &str) -> Result<String> {
+    let hypervisor = shlex::try_quote(text(hypervisor)?)?;
+    let guest = format!("{}/%n.toml", build::GUESTS);
+    let script = format!("[ -e {guest} ] && {hypervisor} connect {guest} || exec {proxy}");
+    Ok(shlex::try_join(["/bin/sh", "-c", &script])?)
+}
+
+/// Returns `belmont proxy %n` as [`proxy_command`] states it.
+fn proxy_words(infrastructure: Option<&Path>, seed: &Path, name: &Name) -> Result<String> {
     let program = std::env::current_exe().context("failed to find the path of this belmont")?;
     let seed = fs_err::canonicalize(seed)?;
     let mut words = vec![text(&program)?.to_owned()];
@@ -290,7 +318,7 @@ mod tests {
         let seed_path = fs_err::canonicalize(&seed).expect("the seed");
         let seed_path = seed_path.to_str().expect("UTF-8");
         let words = |directory: Option<&Path>| {
-            let command = proxy_command(directory, &seed, &name).expect("a command");
+            let command = proxy_words(directory, &seed, &name).expect("a command");
             shlex::split(&command).expect("shell words")
         };
         assert_eq!(
@@ -307,5 +335,23 @@ mod tests {
             ]
         );
         assert_eq!(words(None)[1..], ["--seed", seed_path, "proxy", "%n"]);
+    }
+
+    // On a Mac the command is one shell script: the hypervisor's `connect` for a guest whose
+    // configuration this machine holds, and otherwise, or when that fails, the proxy.
+    #[test]
+    fn a_guest_of_this_mac_is_reached_through_its_hypervisor_first() {
+        let command = direct(
+            Path::new("/Users/dyl/My Apps/hypervisor"),
+            "belmont proxy %n",
+        )
+        .expect("a command");
+        let words = shlex::split(&command).expect("shell words");
+        assert_eq!(words[..2], ["/bin/sh", "-c"]);
+        assert_eq!(
+            words[2],
+            "[ -e /var/lib/belmont/guests/%n.toml ] && '/Users/dyl/My Apps/hypervisor' connect \
+             /var/lib/belmont/guests/%n.toml || exec belmont proxy %n"
+        );
     }
 }

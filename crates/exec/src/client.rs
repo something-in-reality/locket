@@ -30,6 +30,11 @@ const KEY: &str = "key";
 /// How long a connection stays open after its last session ends, as `ControlPersist` reads it.
 const PERSIST: &str = "10m";
 
+/// The seconds of silence after which the client asks the host whether it is there, as
+/// `ServerAliveInterval` reads them: a connection to a guest that was reset closes by nothing
+/// else.
+const ALIVE: u32 = 15;
+
 /// OpenSSH's client configuration for one cluster's hosts, in a directory of its own: `config`,
 /// which includes each host's; and `hosts/<host>/`, a directory per host: `config`, the host's
 /// `Host` block; `known_hosts`, its host key under its name; and `key`, the user key it
@@ -137,7 +142,8 @@ fn quoted(path: &Path) -> String {
 }
 
 /// Returns the `config` of the host `name` of a client whose files are in `directory`: its `Host`
-/// block, which sends the terminal's `COLORTERM` and shares one connection per user.
+/// block, which sends the terminal's `COLORTERM`, asks a silent host whether it is there, and
+/// shares one connection per user.
 fn host_config(directory: &Path, proxy: &str, name: &Name) -> String {
     let host = directory.join(HOSTS).join(name.as_str());
     [
@@ -151,6 +157,7 @@ fn host_config(directory: &Path, proxy: &str, name: &Name) -> String {
         "\tUpdateHostKeys no".to_owned(),
         "\tCheckHostIP no".to_owned(),
         "\tSendEnv COLORTERM".to_owned(),
+        format!("\tServerAliveInterval {ALIVE}"),
         "\tControlMaster auto".to_owned(),
         format!("\tControlPath {}", quoted(&directory.join("%r@%n"))),
         format!("\tControlPersist {PERSIST}"),
@@ -223,6 +230,7 @@ mod tests {
              \tUpdateHostKeys no\n\
              \tCheckHostIP no\n\
              \tSendEnv COLORTERM\n\
+             \tServerAliveInterval 15\n\
              \tControlMaster auto\n\
              \tControlPath \"/home/dyl/.ssh/belmont/dev/%r@%n\"\n\
              \tControlPersist 10m\n";
