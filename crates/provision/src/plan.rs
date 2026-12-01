@@ -2,7 +2,7 @@
 //! holds, of each resource's [`Change`], and the [`Question`]s it asks.
 
 use std::cmp::Reverse;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::slice;
 
@@ -10,7 +10,7 @@ use serde::Serialize;
 use serde_json::Value as Json;
 
 use crate::http::Failure;
-use crate::kind::{ARCHIVED, Phase};
+use crate::kind::{ARCHIVED, Phase, Removal};
 use crate::resource::{Kind, Provider, Resource};
 
 /// A resource's fields by name: belmont's spelling for a field it defines, and the provider's
@@ -36,9 +36,58 @@ pub struct Listed {
     pub fields: BTreeMap<String, Json>,
 }
 
-/// What each provider's accounts hold, by provider: why its token failed, or by account every
-/// resource of the kinds belmont lists, or why the account could not be read.
-pub type Held = BTreeMap<Provider, Result<BTreeMap<String, Result<Vec<Listed>, Failure>>, Failure>>;
+/// What one read of an account lists: each resource of the kinds belmont lists; each resource
+/// whose own read failed, with why, while the rest of the account was read; what the provider
+/// says of the account or of a resource of it; and the path of each member of the provider's
+/// answers that belmont's types do not read, as `result[].comment`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Listing {
+    /// Each resource the account holds.
+    pub listed: Vec<Listed>,
+    /// Each resource whose read failed, by its kind, with why: the plan fails it.
+    pub failed: Vec<(Kind, Failure)>,
+    /// What the provider says of the account or of a resource of it.
+    pub notes: BTreeSet<Note>,
+    /// The paths of the members belmont does not read.
+    pub unseen: BTreeSet<String>,
+}
+
+/// What a provider says of an account it read, or of one resource of it, which the plan prints
+/// and which changes nothing.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Note {
+    /// The resource's kind; `None` for the account.
+    pub kind: Option<Kind>,
+    /// What the provider says.
+    pub text: String,
+}
+
+impl From<Vec<Listed>> for Listing {
+    /// Returns the listing of `listed`, read whole, whose answers hold nothing belmont does not
+    /// read.
+    fn from(listed: Vec<Listed>) -> Listing {
+        Listing {
+            listed,
+            ..Listing::default()
+        }
+    }
+}
+
+impl Extend<Listing> for Listing {
+    /// Adds each listing's resources, failures, notes and unread paths.
+    fn extend<I: IntoIterator<Item = Listing>>(&mut self, listings: I) {
+        for listing in listings {
+            self.listed.extend(listing.listed);
+            self.failed.extend(listing.failed);
+            self.notes.extend(listing.notes);
+            self.unseen.extend(listing.unseen);
+        }
+    }
+}
+
+/// What each provider's accounts hold, by provider: why its token failed, or by account its
+/// listing, or why the account could not be read.
+pub type Held = BTreeMap<Provider, Result<BTreeMap<String, Result<Listing, Failure>>, Failure>>;
 
 /// Returns `value` as a line shows it: a string as itself, null as `none`, any other value as
 /// JSON.
@@ -90,10 +139,11 @@ pub enum Change {
     /// Declared and held, and every declared field agrees.
     Unchanged,
     /// Declared, and not held: it is created with these fields, its kind's defaults with the
-    /// declared fields over them, as the create sends them.
+    /// declared fields over them.
     Create(Fields<Json>),
-    /// Declared and held as `held`, with declared fields that differ: they are set, a field whose
-    /// change destroys or discloses something only once agreed to.
+    /// Declared and held as `held`, with fields that differ of those declared and its kind's
+    /// defaults: they are set, a field whose change destroys or discloses something only once
+    /// agreed to.
     Update {
         /// What the account holds.
         held: Listed,
@@ -110,11 +160,12 @@ pub enum Change {
         /// The declared fields whose held values differ.
         differences: Vec<Difference>,
     },
-    /// Held, not declared, and of a kind the provider creates on request: left alone, or deleted
-    /// (archived for a repository) once agreed to.
+    /// Held, not declared, and of a kind the provider creates on request: left alone, or removed
+    /// as its kind removes it (deleted, archived, suspended) once agreed to.
     Undeclared(Listed),
     /// Known to fail as planned: a declared kind that exists only with its parent and is not held,
-    /// or a name two held objects share, each then left alone. Its account makes no change.
+    /// a resource whose read failed, or a name two held objects share, each then left alone. Its
+    /// account makes no change of its kind.
     Failed(Failure),
 }
 
@@ -233,8 +284,8 @@ impl Entry {
 }
 
 /// A question the plan asks before its pass, of one resource, named by it. Its `Display` is the
-/// question: `delete <resource>`, `archive <resource>`, `change <resource>` or `replace
-/// <resource>`.
+/// question: its kind's removal (`delete <resource>`, `archive <resource>`, `suspend
+/// <resource>`), `change <resource>` or `replace <resource>`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Question<'a> {
     /// Whether to remove the entry's undeclared resource, as its kind removes it.
@@ -270,12 +321,17 @@ impl Question<'_> {
 }
 
 impl Question<'_> {
-    /// Returns the question's verb: `archive`, `delete`, `change` or `replace`.
+    /// Returns the question's verb: the removal's verb of the resource's kind (`delete`,
+    /// `archive`, `suspend`), `change` or `replace`.
     #[must_use]
     pub fn verb(&self) -> &'static str {
         match self {
-            Question::Remove(entry) if entry.resource.kind.archives() => "archive",
-            Question::Remove(_) => "delete",
+            Question::Remove(entry) => entry
+                .resource
+                .kind
+                .removal()
+                .unwrap_or(Removal::Delete)
+                .verb(),
             Question::Update(_) => "change",
             Question::Replace(_) => "replace",
         }
@@ -288,31 +344,33 @@ impl fmt::Display for Question<'_> {
     }
 }
 
-/// The plan: each resource declared, and each held of a kind the provider creates on request,
-/// with its change, in the pass's order, removals last in reverse; and what could not be read.
+/// The plan: each resource declared, each held of a kind the provider creates on request, and
+/// each whose read failed, with its change, in the pass's order, removals last in reverse; what
+/// could not be read; and its notes.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Plan {
     entries: Vec<Entry>,
     unread: Vec<(String, Failure)>,
+    notes: Vec<(String, String)>,
 }
 
 impl Plan {
     /// Returns the plan of `declared` against `held`. A declared resource is matched to what its
-    /// account holds at its name; a name two held objects share is failed, each object left
-    /// alone. A provider whose token failed is unread as one, and an account that could not be
-    /// read as itself; neither plans a resource.
+    /// account holds at its name; a resource whose read failed is failed; a name two held objects
+    /// share is failed, each object left alone. A provider whose token failed is unread as one,
+    /// and an account that could not be read as itself; neither plans a resource.
     #[must_use]
     pub fn new(declared: &BTreeMap<Resource, BTreeMap<String, Json>>, held: &Held) -> Plan {
         let mut unread = Vec::new();
-        let mut read: BTreeMap<(Provider, &str), &[Listed]> = BTreeMap::new();
+        let mut read: BTreeMap<(Provider, &str), &Listing> = BTreeMap::new();
         for (provider, accounts) in held {
             match accounts {
                 Err(failure) => unread.push((provider.to_string(), failure.clone())),
                 Ok(accounts) => {
-                    for (account, listed) in accounts {
-                        match listed {
-                            Ok(listed) => {
-                                read.insert((*provider, account.as_str()), listed);
+                    for (account, listing) in accounts {
+                        match listing {
+                            Ok(listing) => {
+                                read.insert((*provider, account.as_str()), listing);
                             }
                             Err(failure) => {
                                 unread.push((format!("{provider}/{account}"), failure.clone()));
@@ -325,29 +383,60 @@ impl Plan {
         let mut entries: Vec<Entry> = declared
             .iter()
             .filter_map(|(resource, fields)| {
-                let key = (resource.kind.provider(), resource.account.as_str());
-                let held: Vec<&Listed> = read
-                    .get(&key)?
+                let listing = read.get(&(resource.kind.provider(), resource.account.as_str()))?;
+                let failed = listing
+                    .failed
                     .iter()
-                    .filter(|listed| resource.kind.names(&listed.kind))
-                    .collect();
+                    .find(|(kind, _)| resource.kind.names(kind));
+                let change = match failed {
+                    Some((_, failure)) => Change::Failed(failure.clone()),
+                    None => {
+                        let held: Vec<&Listed> = listing
+                            .listed
+                            .iter()
+                            .filter(|listed| resource.kind.names(&listed.kind))
+                            .collect();
+                        change(resource, fields, &held)
+                    }
+                };
                 Some(Entry {
                     resource: resource.clone(),
-                    change: change(resource, fields, &held),
+                    change,
                 })
             })
             .collect();
-        for ((provider, account), listed) in &read {
-            let mut undeclared: BTreeMap<&Kind, Vec<&Listed>> = BTreeMap::new();
-            for listed in listed.iter().filter(|listed| listed.kind.creates()) {
-                let named = declared.keys().any(|resource| {
+        for ((provider, account), listing) in &read {
+            let resource = |kind: &Kind| Resource {
+                account: (*account).to_owned(),
+                kind: kind.clone(),
+            };
+            let declares = |kind: &Kind| {
+                declared.keys().any(|resource| {
                     resource.kind.provider() == *provider
                         && resource.account == *account
-                        && resource.kind.names(&listed.kind)
-                });
-                if !named {
-                    undeclared.entry(&listed.kind).or_default().push(listed);
-                }
+                        && resource.kind.names(kind)
+                })
+            };
+            entries.extend(
+                listing
+                    .failed
+                    .iter()
+                    .filter(|(kind, _)| !declares(kind))
+                    .map(|(kind, failure)| Entry {
+                        resource: resource(kind),
+                        change: Change::Failed(failure.clone()),
+                    }),
+            );
+            let mut undeclared: BTreeMap<&Kind, Vec<&Listed>> = BTreeMap::new();
+            for listed in listing.listed.iter().filter(|listed| {
+                listed.kind.creates()
+                    && !declares(&listed.kind)
+                    && !listing
+                        .failed
+                        .iter()
+                        .any(|(kind, _)| kind.names(&listed.kind))
+            }) {
+                undeclared.entry(&listed.kind).or_default().push(listed);
             }
             entries.extend(undeclared.into_iter().map(|(kind, held)| {
                 let change = match held.as_slice() {
@@ -355,16 +444,23 @@ impl Plan {
                     held => Change::Failed(shared(held)),
                 };
                 Entry {
-                    resource: Resource {
-                        account: (*account).to_owned(),
-                        kind: kind.clone(),
-                    },
+                    resource: resource(kind),
                     change,
                 }
             }));
         }
         entries.sort_by_key(Entry::phase);
-        Plan { entries, unread }
+        let mut notes: Vec<(String, String)> = read
+            .iter()
+            .flat_map(|((provider, account), listing)| notes(*provider, account, listing))
+            .chain(renames(&entries))
+            .collect();
+        notes.sort();
+        Plan {
+            entries,
+            unread,
+            notes,
+        }
     }
 
     /// Returns each resource with its change, in the pass's order.
@@ -380,10 +476,104 @@ impl Plan {
         &self.unread
     }
 
+    /// Returns the plan's notes, each of an account, as `<provider>/<account>`, or of a resource,
+    /// with its text, in the order of their subjects: what a provider says of it; the members
+    /// its provider's answers hold that belmont does not read, a change of the provider's API
+    /// seen before it fails a read; and a creation that may be a rename of an undeclared
+    /// resource.
+    #[must_use]
+    pub fn notes(&self) -> &[(String, String)] {
+        &self.notes
+    }
+
     /// Returns each question the plan asks, in the pass's order.
     pub fn questions(&self) -> impl Iterator<Item = Question<'_>> {
         self.entries.iter().filter_map(Entry::question)
     }
+
+    /// Returns the entry of `resource`, when the plan holds one.
+    pub(crate) fn entry(&self, resource: &Resource) -> Option<&Entry> {
+        self.entries
+            .iter()
+            .find(|entry| entry.resource == *resource)
+    }
+
+    /// Returns whether the plan read `resource`'s account: its provider's token opened, and the
+    /// account's read did not fail.
+    pub(crate) fn reads(&self, resource: &Resource) -> bool {
+        let provider = resource.kind.provider().to_string();
+        let account = format!("{provider}/{}", resource.account);
+        !self
+            .unread
+            .iter()
+            .any(|(subject, _)| *subject == provider || *subject == account)
+    }
+}
+
+/// Returns the notes of `account` of `provider`, read as `listing`: what the provider says of the
+/// account or of a resource of it, and the members its answers hold that belmont does not read.
+fn notes(provider: Provider, account: &str, listing: &Listing) -> Vec<(String, String)> {
+    let subject = |kind: &Option<Kind>| match kind {
+        Some(kind) => Resource {
+            account: account.to_owned(),
+            kind: kind.clone(),
+        }
+        .to_string(),
+        None => format!("{provider}/{account}"),
+    };
+    let unseen = (!listing.unseen.is_empty()).then(|| {
+        let paths: Vec<&str> = listing.unseen.iter().map(String::as_str).collect();
+        (
+            subject(&None),
+            format!(
+                "the provider's answers hold what belmont does not read: {}",
+                paths.join(", ")
+            ),
+        )
+    });
+    listing
+        .notes
+        .iter()
+        .map(|note| (subject(&note.kind), note.text.clone()))
+        .chain(unseen)
+        .collect()
+}
+
+/// Returns the note of each resource of `entries` created that may be a rename of an undeclared
+/// one: the first undeclared resource of its account and kind that holds each field the create
+/// declares beyond its kind's defaults, when it declares one.
+fn renames(entries: &[Entry]) -> impl Iterator<Item = (String, String)> {
+    entries.iter().filter_map(|entry| {
+        let Change::Create(fields) = &entry.change else {
+            return None;
+        };
+        let kind = &entry.resource.kind;
+        let defaults = kind.defaults();
+        let declared: Fields<Json> = fields
+            .iter()
+            .filter(|(field, _)| !defaults.contains_key(*field))
+            .map(|(field, value)| (field.clone(), value.clone()))
+            .collect();
+        if declared.is_empty() {
+            return None;
+        }
+        entries.iter().find_map(|other| match &other.change {
+            Change::Undeclared(held)
+                if other.resource.account == entry.resource.account
+                    && other.resource.kind.step() == kind.step()
+                    && differences(kind, &held.fields, &declared).is_empty() =>
+            {
+                Some((
+                    entry.resource.to_string(),
+                    format!(
+                        "may be a rename of {}, which holds its fields",
+                        other.resource
+                    ),
+                ))
+            }
+            _ => None,
+        })
+    })
 }
 
 impl<'a> IntoIterator for &'a Plan {
@@ -423,16 +613,14 @@ pub(crate) fn differences(
         .collect()
 }
 
-/// Returns the change of the declared `resource` with `fields`, held as `held`: what its account
-/// lists at its name.
-fn change(resource: &Resource, fields: &Fields<Json>, held: &[&Listed]) -> Change {
+/// Returns the change of the declared `resource` with `declared`, held as `held`: what its
+/// account lists at its name. Its kind's defaults are declared where `declared` leaves them out.
+fn change(resource: &Resource, declared: &Fields<Json>, held: &[&Listed]) -> Change {
     let kind = &resource.kind;
+    let mut fields = kind.defaults();
+    fields.extend(declared.clone());
     let held = match held {
-        [] if kind.creates() => {
-            let mut created = kind.defaults();
-            created.extend(fields.clone());
-            return Change::Create(created);
-        }
+        [] if kind.creates() => return Change::Create(fields),
         [] => {
             return Change::Failed(Failure::Refused(format!(
                 "the provider holds no {}, and creates none on request",
@@ -442,7 +630,7 @@ fn change(resource: &Resource, fields: &Fields<Json>, held: &[&Listed]) -> Chang
         [held] => *held,
         held => return Change::Failed(shared(held)),
     };
-    let differences = differences(kind, &held.fields, fields);
+    let differences = differences(kind, &held.fields, &fields);
     let held = held.clone();
     if differences.is_empty() {
         Change::Unchanged
@@ -452,7 +640,7 @@ fn change(resource: &Resource, fields: &Fields<Json>, held: &[&Listed]) -> Chang
     {
         Change::Replace {
             held,
-            fields: fields.clone(),
+            fields,
             differences,
         }
     } else {

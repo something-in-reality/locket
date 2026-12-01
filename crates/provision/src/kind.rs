@@ -88,8 +88,38 @@ pub(crate) enum Exists {
 pub(crate) enum Removal {
     /// Deleted.
     Delete,
-    /// Archived: its field [`ARCHIVED`] set to true.
-    Archive,
+    /// Archived: its field [`ARCHIVED`] set to true, which the provider names `verb`, done
+    /// `past`: a repository is archived, a Workspace user suspended.
+    Archive {
+        /// The provider's verb of it, as a question asks it.
+        verb: &'static str,
+        /// Its past participle, as the pass reports it.
+        past: &'static str,
+    },
+}
+
+impl Removal {
+    /// A repository's archiving.
+    pub(crate) const ARCHIVE: Removal = Removal::Archive {
+        verb: "archive",
+        past: "archived",
+    };
+
+    /// Returns the removal's verb: `delete`, or the provider's verb of its archiving.
+    pub(crate) fn verb(self) -> &'static str {
+        match self {
+            Removal::Delete => "delete",
+            Removal::Archive { verb, .. } => verb,
+        }
+    }
+
+    /// Returns the removal's past participle: `deleted`, or the provider's of its archiving.
+    pub(crate) fn past(self) -> &'static str {
+        match self {
+            Removal::Delete => "deleted",
+            Removal::Archive { past, .. } => past,
+        }
+    }
 }
 
 /// The field an archived object holds true.
@@ -168,8 +198,9 @@ pub(crate) trait Kind: PartialEq {
     /// Returns what the plan and the pass know of the kind.
     fn info(&self) -> &'static Info;
 
-    /// Returns the fields a create sends that the declaration leaves out, with the values the
-    /// provider module sends for them: none.
+    /// Returns the fields the kind declares where the declaration leaves them out, each a value
+    /// the provider itself takes when a create omits it: the plan compares them as declared, and
+    /// a create sends them. None.
     fn defaults(&self) -> Fields<Json> {
         Fields::new()
     }

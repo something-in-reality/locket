@@ -50,6 +50,14 @@ provision::Listed.id
 provision::Listed.kind
 provision::Entry::word
 provision::Entry::detail
+provision::Listing
+provision::Listing.listed
+provision::Listing.failed
+provision::Listing.notes
+provision::Listing.unseen
+provision::Note
+provision::Note.kind
+provision::Note.text
 provision::cloudflare::Kind
 provision::github::Kind
 provision::resend::Kind

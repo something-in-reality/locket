@@ -91,7 +91,8 @@ impl Secret {
     }
 
     /// Opens the secret's file within `infrastructure`, the infrastructure directory, under `root`,
-    /// with its path as associated data.
+    /// with its path as associated data. A file `root` fails to open was sealed under another
+    /// root seed, which the refusal says, naming `root`'s file.
     pub(crate) fn open(
         &self,
         root: &Seed<Root>,
@@ -110,9 +111,13 @@ impl Secret {
             source,
         })?;
         root.open(&[self.0.as_bytes()], &sealed).map_err(|_| {
+            let seed = match root.path() {
+                Some(seed) => format!("the root seed at {}", seed.display()),
+                None => String::from("this root seed"),
+            };
             Error::declared(format!(
-                "expected {} sealed under this root for its path, found bytes that fail to open; \
-                 seal it again with `belmont secret`",
+                "expected {} sealed under {seed}, found one that seed fails to open: it was sealed \
+                 under another root seed; name that seed with --seed or BELMONT_SEED",
                 path.display()
             ))
         })
@@ -187,6 +192,35 @@ impl fmt::Display for Secret {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // A secret sealed under another root seed is refused naming the seed it was opened under,
+    // and the refusal asks for the seed it was sealed under, never for sealing it again.
+    #[test]
+    fn a_secret_of_another_seed_names_the_seed_it_fails_under() {
+        let directory = tempfile::tempdir().expect("a directory");
+        let seed = directory.path().join("seed");
+        fs_err::write(&seed, "07".repeat(32)).expect("the seed");
+        let root = Seed::<Root>::read(&seed).expect("the root seed");
+        let secret = Secret::token("cloudflare");
+        let infrastructure = directory.path().join("infrastructure");
+        secret
+            .write(&Seed::<Root>::generate(), &infrastructure, b"token")
+            .expect("sealed under another seed");
+        let tree = tree::directory(&infrastructure).expect("the tree");
+        let refusal = secret
+            .open(&root, &tree)
+            .expect_err("another seed")
+            .to_string();
+        assert!(
+            refusal.contains(&format!("the root seed at {}", seed.display())),
+            "{refusal}"
+        );
+        assert!(
+            refusal.contains("sealed under another root seed"),
+            "{refusal}"
+        );
+        assert!(!refusal.contains("belmont secret"), "{refusal}");
+    }
 
     #[test]
     fn source_is_a_sealed_file_inside_an_imports_tree() {

@@ -3,8 +3,8 @@
 use std::collections::BTreeMap;
 
 use provision::{
-    Change, Declaration, Failure, Held, Kind, Listed, Plan, Provider, Resource, Source, github,
-    google_workspace, resend,
+    Change, Declaration, Failure, Held, Kind, Listed, Listing, Note, Plan, Provider, Resource,
+    Source, cloudflare, github, google_workspace, resend,
 };
 use serde_json::{Value as Json, json};
 
@@ -60,30 +60,44 @@ fn alias(address: &str) -> Resource {
     }
 }
 
+/// Returns the Workspace user `name` of `012.dev`, held as `id`, suspended or not.
+fn held_user(id: &str, name: &str, suspended: bool) -> Listed {
+    Listed {
+        kind: user(name).kind,
+        id: id.to_owned(),
+        fields: fields(json!({
+            "givenName": "Some", "familyName": "One", "orgUnitPath": "/",
+            "suspended": suspended, "archived": suspended,
+        })),
+    }
+}
+
 /// Returns what `012.dev` holds: each of `users`, held as declared, and the aliases `aliases`
 /// of `someone`.
 fn users(users: &[&str], aliases: &[&str]) -> Held {
-    let users = users.iter().enumerate().map(|(index, name)| Listed {
-        kind: user(name).kind,
-        id: index.to_string(),
-        fields: fields(json!({ "givenName": "Some", "familyName": "One", "orgUnitPath": "/" })),
-    });
+    let users = users
+        .iter()
+        .enumerate()
+        .map(|(index, name)| held_user(&index.to_string(), name, false));
     let aliases = aliases.iter().map(|address| Listed {
         kind: alias(address).kind,
         id: (*address).to_owned(),
         fields: BTreeMap::new(),
     });
-    let accounts = BTreeMap::from([(String::from("012.dev"), Ok(users.chain(aliases).collect()))]);
+    let accounts = BTreeMap::from([(
+        String::from("012.dev"),
+        Ok(users.chain(aliases).collect::<Vec<_>>().into()),
+    )]);
     Held::from([(Provider::GoogleWorkspace, Ok(accounts))])
 }
 
 // A declared user Google holds is compared with its declaration and never created over; each of
 // its aliases is a resource, matched in any case: a declared alias held is unchanged, one not
 // held is new and asks nothing, and one held and not declared is undeclared, asked by name. An
-// undeclared user is listed with what it holds and asked of by name, the question saying its
-// mailbox is deleted with it.
+// undeclared user is listed with what it holds and asked of by name, the question saying it is
+// suspended and its mailbox kept.
 #[test]
-fn a_workspace_user_and_its_aliases_are_compared_and_deleted_only_when_asked_by_name() {
+fn a_workspace_user_and_its_aliases_are_compared_and_removed_only_when_asked_by_name() {
     let held = users(&["someone", "other"], &["hello@012.dev", "old@012.dev"]);
     let declaration = workspace(&[(
         "someone",
@@ -98,7 +112,8 @@ fn a_workspace_user_and_its_aliases_are_compared_and_deleted_only_when_asked_by_
             format!("{} new ", alias("hi@012.dev")),
             format!("{} undeclared ", alias("old@012.dev")),
             format!(
-                "{} undeclared familyName: One, givenName: Some, orgUnitPath: /",
+                "{} undeclared archived: false, familyName: One, givenName: Some, \
+                 orgUnitPath: /, suspended: false",
                 user("other")
             ),
         ]
@@ -115,11 +130,8 @@ fn a_workspace_user_and_its_aliases_are_compared_and_deleted_only_when_asked_by_
                 String::from("deletes the alias; mail to it is refused")
             ),
             (
-                format!("delete {}", user("other")),
-                String::from(
-                    "deletes the user with its mailbox and files; the admin console restores it \
-                     within 20 days"
-                )
+                format!("suspend {}", user("other")),
+                String::from("suspends the user; its mailbox and files are kept")
             ),
         ]
     );
@@ -136,14 +148,126 @@ fn a_workspace_user_and_its_aliases_are_compared_and_deleted_only_when_asked_by_
     let plan = Plan::new(new.resources(), &users(&[], &[]));
     assert_eq!(
         lines(&plan),
-        [format!("{} new givenName: Fresh", user("fresh"))]
+        [format!(
+            "{} new givenName: Fresh, suspended: false",
+            user("fresh")
+        )]
     );
     assert!(questions(&plan).is_empty());
 }
 
+// A user is not suspended unless declared: one suspended and declared is a change asked by name,
+// and one suspended and not declared is not asked of again.
+#[test]
+fn a_suspended_workspace_user_is_asked_only_when_declared() {
+    let listing = Listing::from(vec![
+        held_user("0", "someone", false),
+        held_user("1", "other", false),
+        held_user("2", "gone", true),
+        held_user("3", "away", true),
+    ]);
+    let accounts = BTreeMap::from([(String::from("012.dev"), Ok(listing))]);
+    let held = Held::from([(Provider::GoogleWorkspace, Ok(accounts))]);
+    let declaration = workspace(&[("someone", "[user]"), ("away", "[user]")]);
+    let plan = Plan::new(declaration.resources(), &held);
+    let asked: Vec<(String, String)> = plan
+        .questions()
+        .map(|question| (question.to_string(), question.detail()))
+        .collect();
+    assert_eq!(
+        asked,
+        [
+            (
+                format!("change {}", user("away")),
+                String::from("suspended: true -> false")
+            ),
+            (
+                format!("suspend {}", user("other")),
+                String::from("suspends the user; its mailbox and files are kept")
+            ),
+        ]
+    );
+}
+
+/// Returns the Workspace group `team` of `012.dev`.
+fn team() -> Resource {
+    Resource {
+        account: String::from("012.dev"),
+        kind: Kind::GoogleWorkspace(google_workspace::Kind::Group {
+            name: String::from("team"),
+        }),
+    }
+}
+
+/// Returns the member `address` of the group `team` of `012.dev`.
+fn member(address: &str) -> Resource {
+    Resource {
+        account: String::from("012.dev"),
+        kind: Kind::GoogleWorkspace(google_workspace::Kind::Member {
+            group: String::from("team"),
+            address: address.to_owned(),
+        }),
+    }
+}
+
+// A member's role is the list of the declaration that names it, and is compared: a role changed
+// outside belmont is an ordinary change, and a member held and not declared is undeclared.
+#[test]
+fn a_workspace_members_role_is_compared() {
+    let declaration = workspace(&[(
+        "team",
+        "[group]\nowners = [\"a@012.dev\"]\nmembers = [\"b@012.dev\"]",
+    )]);
+    let listed = |kind: Resource, id: &str, fields: Json| Listed {
+        kind: kind.kind,
+        id: id.to_owned(),
+        fields: self::fields(fields),
+    };
+    let held = Listing::from(vec![
+        listed(team(), "g1", json!({ "name": "", "description": "" })),
+        listed(
+            member("a@012.dev"),
+            "a@012.dev",
+            json!({ "role": "MEMBER" }),
+        ),
+        listed(
+            member("b@012.dev"),
+            "b@012.dev",
+            json!({ "role": "MEMBER" }),
+        ),
+        listed(member("c@012.dev"), "c@012.dev", json!({ "role": "OWNER" })),
+    ]);
+    let accounts = BTreeMap::from([(String::from("012.dev"), Ok(held))]);
+    let plan = Plan::new(
+        declaration.resources(),
+        &Held::from([(Provider::GoogleWorkspace, Ok(accounts))]),
+    );
+    assert_eq!(
+        lines(&plan),
+        [
+            format!("{} unchanged ", team()),
+            format!("{} changes role: MEMBER -> OWNER", member("a@012.dev")),
+            format!("{} unchanged ", member("b@012.dev")),
+            format!("{} undeclared role: OWNER", member("c@012.dev")),
+        ]
+    );
+    let refused = Declaration::new([Source {
+        provider: "google-workspace",
+        account: "012.dev",
+        default: "admin = \"someone@012.dev\"",
+        files: BTreeMap::from([(
+            "team",
+            "[group.settings]\narchiveOnly = \"true\"\nwhoCanPostMessage = \"ALL_MEMBERS_CAN_POST\"",
+        )]),
+    }])
+    .expect_err("settings Google never accepts together");
+    let grammar = std::error::Error::source(&refused).expect("the grammar's error");
+    assert!(grammar.to_string().contains("NONE_CAN_POST"), "{grammar}");
+}
+
 /// Returns what the GitHub owner `012-dev` holds: `listed`.
 fn owner(listed: Vec<Listed>) -> Held {
-    let accounts = BTreeMap::from([(String::from("012-dev"), Ok(listed))]);
+    let accounts = BTreeMap::from([(String::from("012-dev"), Ok(listed.into()))]);
     Held::from([(Provider::Github, Ok(accounts))])
 }
 
@@ -277,7 +401,7 @@ fn a_field_only_a_new_object_takes_asks_to_replace() {
             id: String::from("d-1"),
             fields: fields(json!({ "region": region, "status": "pending" })),
         };
-        let accounts = BTreeMap::from([(String::from("012.dev"), Ok(vec![listed]))]);
+        let accounts = BTreeMap::from([(String::from("012.dev"), Ok(vec![listed].into()))]);
         Held::from([(Provider::Resend, Ok(accounts))])
     };
     let moved = Plan::new(declaration.resources(), &held("us-east-1"));
@@ -332,7 +456,7 @@ fn an_unread_provider_or_account_is_named_once_and_plans_nothing() {
     let refused = Failure::Refused(String::from("404: Not Found"));
     let github = BTreeMap::from([
         (String::from("012-dev"), Err(refused.clone())),
-        (String::from("someone"), Ok(Vec::new())),
+        (String::from("someone"), Ok(Listing::default())),
     ]);
     let held = Held::from([
         (Provider::Cloudflare, Err(missing.clone())),
@@ -346,10 +470,7 @@ fn an_unread_provider_or_account_is_named_once_and_plans_nothing() {
             (String::from("github/012-dev"), refused),
         ]
     );
-    assert_eq!(
-        lines(&plan),
-        ["github/someone/repository/notes new visibility: private"]
-    );
+    assert_eq!(lines(&plan), ["github/someone/repository/notes new "]);
 }
 
 // Creations and changes run in the kinds' order, and removals after them in reverse.
@@ -384,7 +505,8 @@ fn removals_follow_every_creation_in_reverse() {
                 },
                 "012-dev/someone",
             ),
-        ]),
+        ]
+        .into()),
     )]);
     let plan = Plan::new(
         declaration.resources(),
@@ -459,4 +581,191 @@ fn a_declaration_refuses_what_its_grammar_forbids() {
         let refused = Declaration::new([source]).expect_err(expected);
         assert!(refused.to_string().contains(expected), "{refused}");
     }
+}
+
+/// Returns what the zone `012.dev` holds: `listed`, its answers holding `unseen` unread.
+fn zone(listed: Vec<Listed>, unseen: &[&str]) -> Held {
+    let listing = Listing {
+        listed,
+        unseen: unseen.iter().map(|path| (*path).to_owned()).collect(),
+        ..Listing::default()
+    };
+    let accounts = BTreeMap::from([(String::from("012.dev"), Ok(listing))]);
+    Held::from([(Provider::Cloudflare, Ok(accounts))])
+}
+
+/// Returns a record of `012.dev` held as `id`, of `type`, `name` and `content`, with `fields`.
+fn record(id: &str, r#type: &str, name: &str, content: &str, fields: Json) -> Listed {
+    let mut held = self::fields(fields);
+    held.insert(String::from("content"), json!(content));
+    Listed {
+        kind: Kind::Cloudflare(cloudflare::Kind::DnsRecord {
+            r#type: r#type.into(),
+            name: name.into(),
+            content: (r#type != "CNAME").then(|| content.to_owned()),
+        }),
+        id: id.to_owned(),
+        fields: held,
+    }
+}
+
+// A record's defaults are declared where its file leaves them out: one proxied outside belmont
+// is a change, asked as it discloses the origin; one held at the defaults is unchanged.
+#[test]
+fn a_kinds_defaults_are_compared_as_declared() {
+    let declaration = Declaration::new([Source {
+        provider: "cloudflare",
+        account: "012.dev",
+        default: "",
+        files: BTreeMap::from([(
+            "web",
+            "[[records]]\ntype = \"A\"\nname = \"012.dev\"\ncontent = \"192.0.2.1\"\n\
+             [[records]]\ntype = \"A\"\nname = \"www.012.dev\"\ncontent = \"192.0.2.1\"",
+        )]),
+    }])
+    .expect("the declaration");
+    let held = zone(
+        vec![
+            record(
+                "1",
+                "A",
+                "012.dev",
+                "192.0.2.1",
+                json!({ "ttl": 1, "proxied": true }),
+            ),
+            record(
+                "2",
+                "A",
+                "www.012.dev",
+                "192.0.2.1",
+                json!({ "ttl": 1, "proxied": false }),
+            ),
+        ],
+        &[],
+    );
+    let plan = Plan::new(declaration.resources(), &held);
+    assert_eq!(
+        lines(&plan),
+        [
+            "cloudflare/012.dev/dns_record/A/012.dev 192.0.2.1 changes proxied: true -> false",
+            "cloudflare/012.dev/dns_record/A/www.012.dev 192.0.2.1 unchanged ",
+        ]
+    );
+    assert_eq!(
+        questions(&plan),
+        ["change cloudflare/012.dev/dns_record/A/012.dev 192.0.2.1"]
+    );
+}
+
+// A creation whose declared fields an undeclared resource of its kind holds may be a rename,
+// and is named so; one that declares nothing beyond its kind's defaults is no rename. What the
+// zone's answers hold that belmont does not read is named once for the account.
+#[test]
+fn a_possible_rename_and_unread_members_are_noted() {
+    let declaration = Declaration::new([Source {
+        provider: "cloudflare",
+        account: "012.dev",
+        default: "",
+        files: BTreeMap::from([(
+            "mail",
+            "[[records]]\ntype = \"MX\"\nname = \"012.dev\"\ncontent = \"new.example\"\n\
+             priority = 5\n\
+             [[records]]\ntype = \"TXT\"\nname = \"012.dev\"\ncontent = \"new\"",
+        )]),
+    }])
+    .expect("the declaration");
+    let held = zone(
+        vec![
+            record(
+                "1",
+                "MX",
+                "012.dev",
+                "old.example",
+                json!({ "ttl": 1, "proxied": false, "priority": 5 }),
+            ),
+            record(
+                "2",
+                "TXT",
+                "012.dev",
+                "old",
+                json!({ "ttl": 1, "proxied": false }),
+            ),
+        ],
+        &["result[].comment", "result[].tags"],
+    );
+    let plan = Plan::new(declaration.resources(), &held);
+    let notes: Vec<String> = plan
+        .notes()
+        .iter()
+        .map(|(subject, text)| format!("{subject} {text}"))
+        .collect();
+    assert_eq!(
+        notes,
+        [
+            "cloudflare/012.dev the provider's answers hold what belmont does not read: \
+             result[].comment, result[].tags",
+            "cloudflare/012.dev/dns_record/MX/012.dev new.example may be a rename of \
+             cloudflare/012.dev/dns_record/MX/012.dev old.example, which holds its fields",
+        ]
+    );
+}
+
+// A resource whose own read failed is failed with why, and the rest of its account is planned;
+// what the provider says of the account or of one resource is a note of it.
+#[test]
+fn a_failed_read_of_one_resource_fails_it_alone_and_a_providers_notes_are_shown() {
+    let declaration = Declaration::new([Source {
+        provider: "cloudflare",
+        account: "012.dev",
+        default: "[settings]\nssl = \"strict\"\nwaf = \"on\"",
+        files: BTreeMap::new(),
+    }])
+    .expect("the declaration");
+    let setting = |id: &str| Kind::Cloudflare(cloudflare::Kind::Setting { id: id.into() });
+    let listing = Listing {
+        listed: vec![Listed {
+            kind: setting("ssl"),
+            id: String::from("012.dev/ssl"),
+            fields: fields(json!({ "value": "full" })),
+        }],
+        failed: vec![(
+            setting("waf"),
+            Failure::Refused(String::from("403: 9109: no access")),
+        )],
+        notes: [
+            Note {
+                kind: None,
+                text: String::from("the zone is paused"),
+            },
+            Note {
+                kind: Some(setting("ssl")),
+                text: String::from("its certificate is pending"),
+            },
+        ]
+        .into(),
+        ..Listing::default()
+    };
+    let accounts = BTreeMap::from([(String::from("012.dev"), Ok(listing))]);
+    let held = Held::from([(Provider::Cloudflare, Ok(accounts))]);
+    let plan = Plan::new(declaration.resources(), &held);
+    assert_eq!(
+        lines(&plan),
+        [
+            "cloudflare/012.dev/setting/ssl changes value: full -> strict",
+            "cloudflare/012.dev/setting/waf failed 403: 9109: no access",
+        ]
+    );
+    assert_eq!(
+        plan.notes(),
+        [
+            (
+                String::from("cloudflare/012.dev"),
+                String::from("the zone is paused")
+            ),
+            (
+                String::from("cloudflare/012.dev/setting/ssl"),
+                String::from("its certificate is pending")
+            ),
+        ]
+    );
 }

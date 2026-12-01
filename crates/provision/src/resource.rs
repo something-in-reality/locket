@@ -2,11 +2,13 @@
 //! names its [`Provider`].
 
 use std::fmt;
+use std::time::Duration;
 
 use serde_json::Value as Json;
 
 use crate::kind::{Exists, Info, Kind as _, Removal, Step};
 use crate::plan::Fields;
+use crate::provider::Provider as _;
 use crate::{cloudflare, github, google_workspace, resend};
 
 /// A resource: the account that holds it, and its kind with the name the provider tells it from
@@ -103,7 +105,7 @@ impl Kind {
         }
     }
 
-    /// Returns the fields a create of the kind sends that a declaration leaves out, with their
+    /// Returns the fields the kind declares where a declaration leaves them out, with their
     /// values.
     pub(crate) fn defaults(&self) -> Fields<Json> {
         match self {
@@ -114,19 +116,41 @@ impl Kind {
         }
     }
 
+    /// Returns how belmont removes an object of this kind, when the provider creates one on
+    /// request.
+    pub(crate) fn removal(&self) -> Option<Removal> {
+        match self.info().exists {
+            Exists::OnRequest(removal) => Some(removal),
+            Exists::WithParent => None,
+        }
+    }
+
     /// Returns whether the provider creates an object of this kind on request.
     pub(crate) fn creates(&self) -> bool {
-        matches!(self.info().exists, Exists::OnRequest(_))
+        self.removal().is_some()
     }
 
     /// Returns whether belmont archives an object of this kind where it would delete one.
     pub(crate) fn archives(&self) -> bool {
-        self.info().exists == Exists::OnRequest(Removal::Archive)
+        matches!(self.removal(), Some(Removal::Archive { .. }))
     }
 
     /// Returns the kind's step.
     pub(crate) fn step(&self) -> Step {
         self.info().step
+    }
+}
+
+impl Provider {
+    /// Returns the least time between two writes of the provider's token, as the provider
+    /// states it.
+    pub(crate) fn write_gap(self) -> Duration {
+        match self {
+            Provider::Cloudflare => cloudflare::Client::WRITE_GAP,
+            Provider::Github => github::Client::WRITE_GAP,
+            Provider::Resend => resend::Client::WRITE_GAP,
+            Provider::GoogleWorkspace => google_workspace::Client::WRITE_GAP,
+        }
     }
 }
 

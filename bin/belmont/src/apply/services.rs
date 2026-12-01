@@ -1,9 +1,9 @@
 //! [`Services`]: the services section of `apply`, which needs the root seed and `services/`
 //! alone. It reads what each account holds, prints under each account's heading what is new,
-//! what changes and what is undeclared, asks at the terminal of each undeclared resource, each
-//! replacement and each change that destroys or discloses something, and makes the changes. A
-//! resource is named below its account: its path with `/` as a space and its kind's `_` as a
-//! space, as `dns record TXT example.org`.
+//! what changes and what is undeclared, with each note of the plan, asks at the terminal of each
+//! undeclared resource, each replacement and each change that destroys or discloses something,
+//! and makes the changes still as shown. A resource is named below its account: its path with
+//! `/` as a space and its kind's `_` as a space, as `dns record TXT example.org`.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -48,19 +48,34 @@ impl Services {
     }
 
     /// Returns the lines of each account, by its heading, `<provider> · <account>`: each
-    /// resource that is new, changes, is undeclared or failed, ordered by mark and name, and why
-    /// a provider or an account could not be read. An account whose resources are all unchanged
-    /// has no lines.
+    /// resource that is new, changes, is undeclared or failed, with its notes, ordered by mark
+    /// and name; why a provider or an account could not be read; and each note of an account, or
+    /// of a resource otherwise unchanged. An account whose resources are all unchanged and that
+    /// holds no note has no lines.
     fn accounts(&self) -> BTreeMap<String, Vec<Line>> {
+        let mut notes: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+        for (subject, text) in self.plan.notes() {
+            notes.entry(subject).or_default().push(text);
+        }
         let mut accounts: BTreeMap<String, Vec<Line>> = BTreeMap::new();
         let entries = self.plan.entries().iter();
         for entry in entries.filter(|entry| entry.change != Change::Unchanged) {
-            let lines = accounts.entry(heading(&entry.resource)).or_default();
-            lines.push(planned(entry));
+            let path = entry.resource.to_string();
+            let (heading, _) = place(&path);
+            let noted = notes.remove(path.as_str());
+            let line = noted.into_iter().flatten().fold(planned(entry), |line, text| {
+                line.with(Detail::text(text))
+            });
+            accounts.entry(heading).or_default().push(line);
         }
-        for (subject, why) in self.plan.unread() {
-            let line = Line::new(Mark::Failed, Name::default()).with(Detail::text(why.message()));
-            let heading = subject.replace('/', " · ");
+        let unread = self.plan.unread().iter();
+        let unread = unread.map(|(subject, why)| (subject.as_str(), Mark::Failed, why.message()));
+        let notes = notes.into_iter().flat_map(|(subject, texts)| {
+            texts.into_iter().map(move |text| (subject, Mark::Left, text))
+        });
+        for (subject, mark, text) in unread.chain(notes) {
+            let (heading, name) = place(subject);
+            let line = Line::new(mark, name).with(Detail::text(text));
             accounts.entry(heading).or_default().push(line);
         }
         for lines in accounts.values_mut() {
@@ -143,13 +158,15 @@ impl Services {
 }
 
 impl Agreed {
-    /// Makes the plan's changes, each removal and replacement as agreed, printing a line of each
-    /// change made, laid out for `layout`. Returns the count of the questions left and of each
-    /// change's outcome.
+    /// Plans again and makes the plan's changes still as shown, each removal and replacement as
+    /// agreed, printing a line of each change made and of each resource changed since the plan,
+    /// laid out for `layout`. Returns the count of the questions left and of each change's
+    /// outcome.
     ///
     /// # Errors
     ///
-    /// A change failing: the pass stops at its step.
+    /// A change failing, which stops its account at its step; a kind whose plan holds a failure;
+    /// an account unread; a resource changed since the plan.
     pub(super) async fn publish(self, layout: &Layout) -> Result<Count> {
         let Agreed {
             services,
@@ -182,24 +199,40 @@ impl From<&Change> for Mark {
     }
 }
 
-/// Returns `resource`'s account heading: `<provider> · <account>`.
-fn heading(resource: &Resource) -> String {
-    format!("{} · {}", resource.kind.provider(), resource.account)
+/// Returns the heading and the name of the plan's subject `subject`, a provider, an account as
+/// `<provider>/<account>`, or a resource's path: the heading `<provider>`, or
+/// `<provider> · <account>`; the name below it, empty for a provider or an account, and for a
+/// resource its path's part after the account, the kind with `_` as a space, and the rest with
+/// `/` as a space.
+fn place(subject: &str) -> (String, Name) {
+    let mut parts = subject.splitn(3, '/');
+    let provider = parts.next().unwrap_or_default();
+    let Some(account) = parts.next() else {
+        return (provider.to_owned(), Name::default());
+    };
+    let heading = format!("{provider} · {account}");
+    let Some(below) = parts.next() else {
+        return (heading, Name::default());
+    };
+    let (kind, rest) = below.split_once('/').unwrap_or((below, ""));
+    let name = Name::new(kind.replace('_', " "), rest.replace('/', " "));
+    (heading, name)
 }
 
-/// Returns `resource`'s name below its account: its path's first part, the kind, with `_` as a
-/// space, and the rest with `/` as a space.
+/// Returns `resource`'s account heading: `<provider> · <account>`.
+fn heading(resource: &Resource) -> String {
+    place(&resource.to_string()).0
+}
+
+/// Returns `resource`'s name below its account, as [`place`] names it.
 fn name(resource: &Resource) -> Name {
-    let path = resource.to_string();
-    let account = format!("{}/{}/", resource.kind.provider(), resource.account);
-    let below = path.strip_prefix(&account).unwrap_or(&path);
-    let (kind, rest) = below.split_once('/').unwrap_or((below, ""));
-    Name::new(kind.replace('_', " "), rest.replace('/', " "))
+    place(&resource.to_string()).1
 }
 
 /// Returns the line `plan` prints of `entry`: the fields a new resource is created with, each
-/// field that changes as held and declared with what the change does, what an undeclared
-/// resource holds, or why it fails.
+/// field that changes as held and declared with what the change does, the field's name left out
+/// of a resource that holds that field alone, what an undeclared resource holds, or why it
+/// fails.
 fn planned(entry: &Entry) -> Line {
     let line = Line::new(Mark::from(&entry.change), name(&entry.resource));
     let fields = |fields: &BTreeMap<String, serde_json::Value>| {
@@ -211,11 +244,16 @@ fn planned(entry: &Entry) -> Line {
     match &entry.change {
         Change::Unchanged => line,
         Change::Create(created) => line.with(fields(created)),
-        Change::Update { differences, .. } | Change::Replace { differences, .. } => {
+        Change::Update { held, differences } | Change::Replace { held, differences, .. } => {
+            let single = match differences.as_slice() {
+                [difference] => held.fields.keys().all(|field| *field == difference.field),
+                _ => false,
+            };
             let changes = differences.iter().map(|difference| {
+                let field = if single { "" } else { &difference.field };
                 let held = provision::text(&difference.held);
                 let declared = provision::text(&difference.declared);
-                (difference.field.clone(), held, declared)
+                (field.to_owned(), held, declared)
             });
             let effect = Detail::text(entry.effect().unwrap_or_default());
             line.with(Detail::Changes(changes.collect())).with(effect)
@@ -238,16 +276,17 @@ fn asked(question: &Question<'_>) -> String {
     )
 }
 
-/// Returns the line of a change the pass reports with `word` and `detail`: done when created,
-/// updated, deleted or archived; failed with why; left with why; and any other word left, the
-/// word before its detail.
+/// Returns the line of a change the pass reports with `word` and `detail`: failed with why;
+/// left with why; absent, its removal found made, left with `absent` before its detail; and
+/// done for each word of a change made: created, updated, deleted, and its kind's removal, as
+/// archived or suspended.
 pub(super) fn outcome(resource: &Resource, word: &str, detail: String) -> Line {
     let name = name(resource);
     match word {
-        "created" | "updated" | "deleted" | "archived" => Line::new(Mark::Done, name),
         "failed" => Line::new(Mark::Failed, name).with(Detail::Text(detail)),
         "left" => Line::new(Mark::Left, name).with(Detail::Text(detail)),
-        word => Line::new(Mark::Left, name).with(Detail::Text(format!("{word} {detail}"))),
+        "absent" => Line::new(Mark::Left, name).with(Detail::Text(format!("absent {detail}"))),
+        _ => Line::new(Mark::Done, name),
     }
 }
 
@@ -257,7 +296,7 @@ pub(super) mod tests {
     use std::io;
 
     use provision::{
-        Declaration, Failure, Held, Kind, Listed, Provider, Source, cloudflare, github,
+        Declaration, Failure, Held, Kind, Listed, Listing, Provider, Source, cloudflare, github,
     };
     use serde_json::{Value as Json, json};
 
@@ -346,7 +385,7 @@ pub(super) mod tests {
             listed(&setting("brotli"), json!({ "value": "on" })),
             listed(&record, json!({ "ttl": 1, "proxied": false })),
         ];
-        let accounts = BTreeMap::from([(String::from(ZONE), Ok(held))]);
+        let accounts = BTreeMap::from([(String::from(ZONE), Ok(held.into()))]);
         let held = Held::from([(Provider::Cloudflare, Ok(accounts))]);
         let declaration = Declaration::new([]).expect("no account");
         Services {
@@ -433,7 +472,10 @@ pub(super) mod tests {
             ),
             (
                 Provider::Github,
-                Ok(BTreeMap::from([(String::from("012-dev"), Ok(owner))])),
+                Ok(BTreeMap::from([(
+                    String::from("012-dev"),
+                    Ok(owner.into()),
+                )])),
             ),
         ]);
         let services = Services {
@@ -459,6 +501,46 @@ pub(super) mod tests {
                 "archive repository old in github · 012-dev (archives the repository; GitHub keeps \
               it)"
             ]
+        );
+    }
+
+    // A new repository whose fields an undeclared one holds is noted as a possible rename, and
+    // what the owner's answers hold that belmont does not read is noted once for the account.
+    #[test]
+    fn a_possible_rename_and_unread_members_are_noted() {
+        let declaration = Declaration::new([Source {
+            provider: "github",
+            account: "012-dev",
+            default: "",
+            files: BTreeMap::from([("site", "description = \"012.dev\"")]),
+        }])
+        .expect("the declaration");
+        let website = Listed {
+            kind: Kind::Github(github::Kind::Repository {
+                name: "website".into(),
+            }),
+            id: "21".into(),
+            fields: BTreeMap::from([
+                (String::from("description"), json!("012.dev")),
+                (String::from("archived"), json!(false)),
+            ]),
+        };
+        let listing = Listing {
+            listed: vec![website],
+            unseen: ["[].topics", "[].watchers"].map(String::from).into(),
+            ..Listing::default()
+        };
+        let held = Held::from([(
+            Provider::Github,
+            Ok(BTreeMap::from([(String::from("012-dev"), Ok(listing))])),
+        )]);
+        let services = Services {
+            accounts: declaration.open(|_| Err(io::Error::other("unread"))),
+            plan: provision::Plan::new(declaration.resources(), &held),
+        };
+        assert_eq!(
+            plain(&services.render(&Layout::default())),
+            "TODO"
         );
     }
 }
