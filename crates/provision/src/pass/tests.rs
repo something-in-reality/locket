@@ -542,7 +542,7 @@ async fn a_user_other_than_the_tokens_fails_the_read() {
     };
     assert_eq!(subject, "github/someone-else");
     assert!(
-        failure.message().contains("the token is `someone`'s"),
+        failure.message().contains("the token of `someone`"),
         "{failure:?}"
     );
 }
@@ -878,8 +878,8 @@ async fn a_failure_stops_its_own_account_alone() {
     let (passed, lines) = pass(&accounts, &plan, true).await;
     assert_eq!(
         passed.expect_err("stopped").to_string(),
-        "stopped: cloudflare/012.dev at cloudflare setting, as its plan holds a failure; \
-         resend/012.dev at resend domain"
+        "stopped: cloudflare/012.dev at cloudflare setting: plan failed; \
+         resend/012.dev failed at resend domain"
     );
     assert_eq!(
         lines,
@@ -988,7 +988,7 @@ fn one_object_declared_twice_is_refused() {
         }])
         .expect_err("one record twice");
         assert!(
-            refused.to_string().contains("names the object"),
+            refused.to_string().contains("name one object"),
             "{refused}"
         );
     }
@@ -1135,7 +1135,7 @@ async fn a_change_the_provider_accepts_and_does_not_make_fails() {
     let (passed, lines) = pass(&accounts, &plan, false).await;
     assert_eq!(
         passed.expect_err("stopped").to_string(),
-        "stopped: cloudflare/012.dev at cloudflare bot_management"
+        "stopped: cloudflare/012.dev failed at cloudflare bot_management"
     );
     assert_eq!(
         lines,
@@ -1195,7 +1195,7 @@ async fn a_github_change_accepted_and_not_made_fails() {
     let (passed, lines) = pass(&accounts, &plan, false).await;
     assert_eq!(
         passed.expect_err("stopped").to_string(),
-        "stopped: github/012-dev at github organization"
+        "stopped: github/012-dev failed at github organization"
     );
     assert_eq!(
         lines,
@@ -1405,7 +1405,7 @@ async fn two_objects_of_one_name_block_their_kind_alone() {
     let (passed, lines) = pass(&accounts, &plan, true).await;
     assert_eq!(
         passed.expect_err("blocked").to_string(),
-        "stopped: cloudflare/012.dev at cloudflare dns_record, as its plan holds a failure"
+        "stopped: cloudflare/012.dev at cloudflare dns_record: plan failed"
     );
     assert_eq!(
         lines,
@@ -1437,8 +1437,7 @@ async fn an_object_created_under_another_name_fails() {
         lines,
         [
             "cloudflare/012.dev/dns_record/CNAME/send.012.dev failed cloudflare holds it as \
-          cloudflare/012.dev/dns_record/CNAME/mail.012.dev, which its declared name does not \
-          find; the next plan would create it again"
+          cloudflare/012.dev/dns_record/CNAME/mail.012.dev, not under its declared name"
         ]
     );
 }
@@ -1450,7 +1449,7 @@ async fn a_call_past_its_time_limit_is_unknown() {
     assert_eq!(
         outcome,
         Err(Failure::Unknown(String::from(
-            "did not finish within 5m; plan again to read what the provider holds"
+            "timed out after 5m; plan again to read what the provider holds"
         )))
     );
 }

@@ -346,8 +346,7 @@ fn two_objects_of_one_name_are_a_failure_and_ask_nothing() {
     assert_eq!(
         lines(&plan),
         [
-            "github/012-dev/deploy_key/belmont/deploy failed 2 objects share this name, held as 41, \
-          42; each is left alone"
+            "github/012-dev/deploy_key/belmont/deploy failed duplicate name: held as 41, 42"
         ]
     );
     assert!(questions(&plan).is_empty());
@@ -375,8 +374,7 @@ fn two_objects_of_one_name_are_a_failure_and_ask_nothing() {
     let plan = Plan::new(declared.resources(), &held);
     assert!(
         lines(&plan).contains(&String::from(
-            "github/012-dev/deploy_key/belmont/deploy failed 2 objects share this name, held as \
-             41, 42; each is left alone"
+            "github/012-dev/deploy_key/belmont/deploy failed duplicate name: held as 41, 42"
         )),
         "{:?}",
         lines(&plan)
@@ -451,7 +449,7 @@ fn an_unread_provider_or_account_is_named_once_and_plans_nothing() {
     ])
     .expect("the declaration");
     let missing = Failure::Refused(String::from(
-        "expected the secret services/cloudflare/token.secret, found none",
+        "secret `services/cloudflare/token.secret` not found",
     ));
     let refused = Failure::Refused(String::from("404: Not Found"));
     let github = BTreeMap::from([
@@ -552,29 +550,29 @@ fn a_declaration_refuses_what_its_grammar_forbids() {
                 provider: "google",
                 ..resend.clone()
             },
-            "expected a provider of `cloudflare`, `github`, `resend` or `google-workspace` under \
-             services/, found `google`",
+            "unknown provider `google` under `services/`: expected `cloudflare`, `github`, \
+             `resend` or `google-workspace`",
         ),
         (
             Source {
                 default: "regions = \"x\"",
                 ..resend.clone()
             },
-            "parsing services/resend/012.dev/default.toml",
+            "failed to parse `services/resend/012.dev/default.toml`",
         ),
         (
             Source {
                 files: BTreeMap::from([("other", "region = \"x\"")]),
                 ..resend.clone()
             },
-            "expected default.toml alone",
+            "unsupported file `services/resend/012.dev/other.toml`",
         ),
         (
             Source {
                 account: "Belmont_012",
                 ..resend
             },
-            "expected an account's name",
+            "invalid account `Belmont_012` of resend",
         ),
     ];
     for (source, expected) in cases {

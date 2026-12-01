@@ -78,8 +78,8 @@ impl File {
         let default = format!("{dir}/default.toml");
         let alone = || match source.files.keys().next() {
             Some(name) => Err(Error::declared(format!(
-                "{dir}/: expected default.toml alone, as a {provider} account declares nothing \
-                 else, found {name}.toml"
+                "unsupported file `{dir}/{name}.toml`: a {provider} account takes `default.toml` \
+                 only"
             ))),
             None => Ok(()),
         };
@@ -163,15 +163,17 @@ impl Declaration {
         for source in accounts {
             let provider = source.provider.parse::<Provider>().map_err(|_| {
                 Error::declared(format!(
-                    "expected a provider of `cloudflare`, `github`, `resend` or \
-                     `google-workspace` under {SERVICES}/, found `{}`",
+                    "unknown provider `{}` under `{SERVICES}/`: expected `cloudflare`, `github`, \
+                     `resend` or `google-workspace`",
                     source.provider
                 ))
             })?;
             let dir = format!("{SERVICES}/{provider}/{}", source.account);
             if !labels(source.account) {
                 return Err(Error::declared(format!(
-                    "{dir}/: expected an account's name as lower-case DNS labels joined by dots"
+                    "invalid account `{}` of {provider}: must be lower-case DNS labels joined by \
+                     dots",
+                    source.account
                 )));
             }
             let file = File::new(provider, &dir, &source)?;
@@ -201,7 +203,7 @@ impl Declaration {
         });
         if let Some(named) = named {
             return Err(Error::declared(format!(
-                "{resource} names the object {named} names"
+                "duplicate object: `{resource}` and `{named}` name one object"
             )));
         }
         self.resources.insert(resource, fields);

@@ -36,7 +36,7 @@ pub enum Error {
 pub type Result<T, E = Error> = std::result::Result<T, E>;
 
 impl Error {
-    /// Returns a refusal of the declaration, with `message` naming what was found and expected.
+    /// Returns a refusal of the declaration, with `message`.
     pub(crate) fn declared(message: impl Into<String>) -> Error {
         Error::Declared(message.into())
     }
