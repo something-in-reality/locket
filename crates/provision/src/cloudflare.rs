@@ -34,7 +34,7 @@
 //! with the values it lists ([`BotManagement`]), and is put whole, the held configuration with
 //! the declared fields laid over it, `ai_agents` by agent. A zone on Cloudflare's per-category
 //! AI controls accepts `ai_bots_protection` and keeps its held value, which the pass reports as
-//! a failure of the change. A request is sent again as [`http::again`] says.
+//! a failure of the change. A request is sent again as [`http::retry`] says.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -47,9 +47,9 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value as Json, json};
 
-use crate::http::{self, Call, Failure};
+use crate::http::{self, Call, Failure, Unseen};
 use crate::kind::{self, Exists, Info, Step};
-use crate::plan::{Fields, Listed, fields};
+use crate::plan::{Fields, Listed, Listing, fields};
 use crate::provider::Provider;
 use crate::resource::Kind as ResourceKind;
 
@@ -114,8 +114,9 @@ impl kind::Kind for Kind {
         }
     }
 
-    /// Returns what a record's create sends that the declaration leaves out: an automatic TTL,
-    /// unproxied.
+    /// Returns what a record declares where its declaration leaves it out: an automatic TTL,
+    /// unproxied, as Cloudflare creates a record. A record proxied, or given a TTL, outside
+    /// belmont is then a change.
     fn defaults(&self) -> Fields<Json> {
         match self {
             Kind::DnsRecord { .. } => Fields::from([
@@ -468,16 +469,26 @@ impl Zone {
     }
 }
 
-/// A Cloudflare answer: its result, and a list's paging.
+/// A Cloudflare answer: its result, and a list's paging, beside its success and messages.
 #[derive(Debug, Deserialize)]
 struct Answer<T> {
     result: T,
     result_info: Option<ResultInfo>,
+    #[serde(rename = "success", default)]
+    _success: Json,
+    #[serde(rename = "errors", default)]
+    _errors: Json,
+    #[serde(rename = "messages", default)]
+    _messages: Json,
 }
 
 /// A list's paging.
 #[derive(Debug, Default, Deserialize)]
 struct ResultInfo {
+    #[serde(rename = "page", default)]
+    _page: Json,
+    #[serde(rename = "count", default)]
+    _count: Json,
     per_page: Option<u32>,
     total_count: Option<u32>,
     total_pages: Option<u32>,
@@ -756,8 +767,26 @@ impl Client {
         })
     }
 
-    /// Sends `method` to `path` with `body`, again as [`http::again`] says, and reads the
-    /// answer's result as `T`, with the answer's paging.
+    /// Sends `method` to `path` with `body`, again as [`http::retry`] says, and reads the
+    /// answer's result as `T`, with the answer's paging and the paths of its members belmont
+    /// does not read.
+    async fn fetch<T: DeserializeOwned>(
+        &self,
+        method: Method,
+        path: &str,
+        query: &[(&str, String)],
+        body: Option<&Json>,
+    ) -> Call<(T, ResultInfo, Unseen)> {
+        let request = self.request(&method, path, query, body)?;
+        let (answer, unseen): (Answer<T>, _) = http::call::<Client, _>(&method, request).await?;
+        Ok((
+            answer.result,
+            answer.result_info.unwrap_or_default(),
+            unseen,
+        ))
+    }
+
+    /// [`Client::fetch`] of a change, whose answer's unread members the next read reports.
     async fn call<T: DeserializeOwned>(
         &self,
         method: Method,
@@ -765,29 +794,30 @@ impl Client {
         query: &[(&str, String)],
         body: Option<&Json>,
     ) -> Call<(T, ResultInfo)> {
-        let request = self.request(&method, path, query, body)?;
-        let sent = http::send(&method, request).await;
-        let answer: Answer<T> = http::read(sent, message).await?;
-        Ok((answer.result, answer.result_info.unwrap_or_default()))
+        let (result, info, _) = self.fetch(method, path, query, body).await?;
+        Ok((result, info))
     }
 
     /// Returns every object of the list at `path`, page by page, until a page is empty or the
-    /// answer names it the last.
-    async fn list<T: DeserializeOwned>(&self, path: &str) -> Call<Vec<T>> {
+    /// answer names it the last, with the paths of the pages' members belmont does not read.
+    async fn list<T: DeserializeOwned>(&self, path: &str) -> Call<(Vec<T>, Unseen)> {
         let mut items = Vec::new();
+        let mut unseen = Unseen::new();
         for page in 1.. {
             let query = [
                 ("per_page", PER_PAGE.to_string()),
                 ("page", page.to_string()),
             ];
-            let (found, info): (Vec<T>, _) = self.call(Method::GET, path, &query, None).await?;
+            let (found, info, unread): (Vec<T>, _, _) =
+                self.fetch(Method::GET, path, &query, None).await?;
+            unseen.extend(unread);
             let empty = found.is_empty();
             items.extend(found);
             if empty || info.is_last(page) {
                 break;
             }
         }
-        Ok(items)
+        Ok((items, unseen))
     }
 
     /// Returns the id of the zone named `zone`: `None` when no zone has that name, and a refusal
@@ -858,30 +888,36 @@ impl Client {
     }
 
     /// Returns the records of the zone, held as `id`, as listed.
-    async fn records(&self, id: &str) -> Call<Vec<Listed>> {
-        let records: Vec<CloudflareRecord> = self.list(&format!("zones/{id}/dns_records")).await?;
-        Ok(records
+    async fn records(&self, id: &str) -> Call<Listing> {
+        let (records, unseen): (Vec<CloudflareRecord>, _) =
+            self.list(&format!("zones/{id}/dns_records")).await?;
+        let listed = records
             .into_iter()
             .map(|record| self.record(record))
-            .collect())
+            .collect();
+        Ok(Listing { listed, unseen })
     }
 
     /// Returns the settings of the zone, held as `id`, as listed.
-    async fn settings(&self, id: &str) -> Call<Vec<Listed>> {
+    async fn settings(&self, id: &str) -> Call<Listing> {
         let path = format!("zones/{id}/settings");
-        let (settings, _): (Vec<CloudflareSetting>, _) =
-            self.call(Method::GET, &path, &[], None).await?;
-        Ok(settings
+        let (settings, _, unseen): (Vec<CloudflareSetting>, _, _) =
+            self.fetch(Method::GET, &path, &[], None).await?;
+        let listed = settings
             .into_iter()
             .map(|setting| self.setting(setting))
-            .collect())
+            .collect();
+        Ok(Listing { listed, unseen })
     }
 
     /// Returns the bot management of the zone, held as `id`, as listed.
-    async fn bot_management(&self, id: &str) -> Call<Listed> {
+    async fn bot_management(&self, id: &str) -> Call<Listing> {
         let path = format!("zones/{id}/bot_management");
-        let (held, _) = self.call(Method::GET, &path, &[], None).await?;
-        Ok(held_bot_management(id, held))
+        let (held, _, unseen) = self.fetch(Method::GET, &path, &[], None).await?;
+        Ok(Listing {
+            listed: vec![held_bot_management(id, held)],
+            unseen,
+        })
     }
 }
 
@@ -898,6 +934,12 @@ fn held_bot_management(id: &str, held: BTreeMap<String, Json>) -> Listed {
     }
 }
 
+impl http::Api for Client {
+    fn message(body: &[u8]) -> Option<String> {
+        message(body)
+    }
+}
+
 impl Provider for Client {
     type Kind = Kind;
 
@@ -910,24 +952,23 @@ impl Provider for Client {
 
     /// Lists the zone's records, and its settings and bot management when `scope` names a kind
     /// of them. A zone the token does not reach fails the read.
-    async fn read(&self, scope: &[&Kind]) -> Call<Vec<Listed>> {
+    async fn read(&self, scope: &[&Kind]) -> Call<Listing> {
         let id = self.zone_id().await?;
-        let mut listed = self.records(&id).await?;
+        let mut listing = self.records(&id).await?;
         if scope
             .iter()
             .any(|kind| matches!(kind, Kind::Setting { .. }))
         {
-            listed.extend(self.settings(&id).await?);
+            listing.extend([self.settings(&id).await?]);
         }
         if scope.iter().any(|kind| matches!(kind, Kind::BotManagement)) {
-            listed.push(self.bot_management(&id).await?);
+            listing.extend([self.bot_management(&id).await?]);
         }
-        Ok(listed)
+        Ok(listing)
     }
 
-    /// Creates the record `kind` with `fields`, and returns the record Cloudflare answers. A
-    /// record's TTL is automatic and it is unproxied unless declared; a proxied record's TTL is
-    /// automatic.
+    /// Creates the record `kind` with `fields`, which hold the kind's defaults, and returns the
+    /// record Cloudflare answers. A proxied record's TTL is automatic.
     async fn create(&self, kind: &Kind, fields: &Fields<Json>) -> Call<Listed> {
         let Kind::DnsRecord {
             r#type,
@@ -944,8 +985,6 @@ impl Provider for Client {
         let mut body = json!({
             "type": r#type,
             "name": name,
-            "ttl": 1,
-            "proxied": false,
         });
         if let Some(content) = content {
             body[CONTENT] = Json::from(content.clone());
@@ -1070,7 +1109,10 @@ mod tests {
             .into_iter()
             .map(|(kind, _)| kind)
             .collect();
-        client.read(&kinds.iter().collect::<Vec<_>>()).await
+        client
+            .read(&kinds.iter().collect::<Vec<_>>())
+            .await
+            .map(|listing| listing.listed)
     }
 
     /// Returns a held object of the zone at `id`, as an update takes it.
@@ -1298,8 +1340,9 @@ mod tests {
         assert_eq!(by_id("4").fields["ttl"], 1);
     }
 
+    // The plan's create of a record carries its kind's defaults: an automatic TTL, unproxied.
     #[tokio::test]
-    async fn a_record_is_created_with_an_automatic_ttl_unproxied() {
+    async fn a_record_is_created_with_its_kinds_defaults() {
         let server = MockServer::start().await;
         zone(&server).await;
         Mock::given(method("POST"))
@@ -1314,11 +1357,11 @@ mod tests {
             .expect(1)
             .mount(&server)
             .await;
+        let record = kind("MX", "012.dev", Some("aspmx.l.google.com"));
+        let mut sent = crate::kind::Kind::defaults(&record);
+        sent.extend(fields(json!({ "priority": 0 })));
         client(&server)
-            .create(
-                &kind("MX", "012.dev", Some("aspmx.l.google.com")),
-                &fields(json!({ "priority": 0 })),
-            )
+            .create(&record, &sent)
             .await
             .expect("created");
     }

@@ -18,6 +18,7 @@
 //! ```
 
 use std::fmt;
+use std::time::Duration;
 
 use resend_rs::rate_limit::{RetryOptions, send_with_retry_opts};
 use resend_rs::types::{CreateDomainOptions, Region as Wire, VerifyDomainOptions};
@@ -28,7 +29,7 @@ use serde_json::Value as Json;
 
 use crate::http::{self, Call, Failure};
 use crate::kind::{self, Effects, Info, Step};
-use crate::plan::{Fields, Listed};
+use crate::plan::{Fields, Listed, Listing};
 use crate::provider::Provider;
 use crate::resource::Kind as ResourceKind;
 
@@ -123,7 +124,7 @@ impl Domain {
 
 /// The list of domains, as Resend answers it.
 #[derive(Debug, Deserialize)]
-struct Listing {
+struct Domains {
     data: Vec<Summary>,
 }
 
@@ -165,15 +166,10 @@ impl fmt::Debug for Client {
     }
 }
 
-/// Returns the failure of a non-success `status` with `message`: a refusal for a client error,
-/// unknown for a server error.
+/// Returns the failure of a non-success `status` with `message`, as [`Failure::answered`] reads
+/// a status.
 fn declined(status: u16, message: &str) -> Failure {
-    let text = format!("{status}: {message}");
-    if status >= 500 {
-        Failure::Unknown(text)
-    } else {
-        Failure::Refused(text)
-    }
+    Failure::answered(status, format!("{status}: {message}"))
 }
 
 /// Returns the failure an SDK error stands for.
@@ -185,7 +181,12 @@ fn failure(error: Error) -> Failure {
             status: Some(status),
             ..
         } => declined(status, "no message"),
-        Error::RateLimit { .. } => declined(429, "the rate limit holds"),
+        Error::RateLimit {
+            ratelimit_reset, ..
+        } => Failure::Limited {
+            after: ratelimit_reset.map(Duration::from_secs),
+            message: String::from("429: the rate limit holds"),
+        },
         other => Failure::Unknown(other.to_string()),
     }
 }
@@ -232,7 +233,7 @@ impl Provider for Client {
     }
 
     /// Lists the account's domain. Resend answers a list without `limit` whole.
-    async fn read(&self, _: &[&Kind]) -> Call<Vec<Listed>> {
+    async fn read(&self, _: &[&Kind]) -> Call<Listing> {
         let listing = retried(|| {
             self.sdk.send_raw(
                 reqwest::Method::GET,
@@ -243,13 +244,14 @@ impl Provider for Client {
             )
         })
         .await?;
-        let Listing { data } = serde_json::from_value(listing)
+        let (Domains { data }, unseen) = http::parse(listing)
             .map_err(|error| Failure::Unknown(format!("reading the list of domains: {error}")))?;
-        Ok(data
+        let listed = data
             .into_iter()
             .filter(|summary| summary.name == self.domain)
             .map(Summary::listed)
-            .collect())
+            .collect();
+        Ok(Listing { listed, unseen })
     }
 
     /// Creates the domain `kind` in its declared region, asks Resend to verify it, and returns
@@ -390,7 +392,7 @@ mod tests {
             .mount(&server)
             .await;
 
-        let listed = client(&server).read(&[]).await.expect("a read");
+        let listed = client(&server).read(&[]).await.expect("a read").listed;
         assert_eq!(listed.len(), 1);
         assert_eq!(listed[0].id, "d-1");
         assert_eq!(listed[0].kind, crate::Kind::Resend(Kind::Domain));

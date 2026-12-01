@@ -34,7 +34,6 @@ use std::fmt;
 use std::time::Duration;
 
 use ::http::header::{ACCEPT, USER_AGENT};
-use backon::Retryable as _;
 use octocrab::models::repos::DeployKey as GithubDeployKey;
 use octocrab::service::middleware::retry::RetryConfig;
 use octocrab::{Octocrab, Page};
@@ -44,9 +43,9 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value as Json, json};
 
-use crate::http::{self, AGENT, CONNECT, Call, Failure, REQUEST};
+use crate::http::{self, AGENT, CONNECT, Call, Failure, Pace, REQUEST};
 use crate::kind::{self, Effects, Exists, Info, Removal, Step};
-use crate::plan::{Fields, Listed, fields};
+use crate::plan::{Fields, Listed, Listing, fields};
 use crate::provider::Provider;
 use crate::resource::Kind as ResourceKind;
 
@@ -114,17 +113,6 @@ pub enum Kind {
 }
 
 impl kind::Kind for Kind {
-    /// Returns what a repository's create sends that the declaration leaves out: it is created
-    /// private.
-    fn defaults(&self) -> Fields<Json> {
-        match self {
-            Kind::Repository { .. } => {
-                Fields::from([(String::from(VISIBILITY), Json::from("private"))])
-            }
-            Kind::Organization | Kind::Membership { .. } | Kind::DeployKey { .. } => Fields::new(),
-        }
-    }
-
     /// Returns whether `self` names `listed`: a repository's name and a member's login agree in
     /// any case, as GitHub's do, and a deploy key's title exactly.
     fn names(&self, listed: &Kind) -> bool {
@@ -436,11 +424,6 @@ impl Rejected {
         matches!(self, Rejected::Declined { status: Some(held), .. } if *held == status)
     }
 
-    /// Returns whether the request of `method` is sent again, as [`http::again`] says.
-    fn again(&self, method: &Method) -> bool {
-        matches!(self, Rejected::Unanswered { status, .. } if http::again(method, *status))
-    }
-
     /// Returns whether GitHub answered `status` with a message that holds `text`, in any case.
     fn says(&self, status: u16, text: &str) -> bool {
         self.is(status)
@@ -449,13 +432,53 @@ impl Rejected {
     }
 }
 
+impl http::Attempt for Rejected {
+    fn status(&self) -> Option<u16> {
+        match self {
+            Rejected::Declined { status, .. } | Rejected::Unanswered { status, .. } => *status,
+        }
+    }
+
+    /// Returns whether GitHub answered a rate limit: a 429, or a 403 whose message names one.
+    fn is_limited(&self) -> bool {
+        match self {
+            Rejected::Declined {
+                status: Some(403),
+                message,
+            }
+            | Rejected::Unanswered {
+                status: Some(403),
+                message,
+            } => message.to_lowercase().contains("rate limit"),
+            rejected => rejected.status() == Some(429),
+        }
+    }
+
+    /// Returns none: octocrab's error holds no header of GitHub's answer.
+    fn after(&self) -> Option<Duration> {
+        None
+    }
+}
+
 impl From<Rejected> for Failure {
     fn from(rejected: Rejected) -> Failure {
+        use http::Attempt as _;
+        if rejected.is_limited() {
+            let message = match rejected {
+                Rejected::Declined { message, .. } | Rejected::Unanswered { message, .. } => {
+                    message
+                }
+            };
+            return Failure::Limited {
+                after: None,
+                message,
+            };
+        }
         match rejected {
             Rejected::Declined {
                 status: Some(status),
                 message,
-            } => Failure::Refused(format!("{status}: {message}")),
+            } => Failure::answered(status, format!("{status}: {message}")),
             Rejected::Declined {
                 status: None,
                 message,
@@ -495,21 +518,13 @@ impl From<octocrab::Error> for Rejected {
 /// A request's result.
 type Reply<T> = Result<T, Rejected>;
 
-/// Makes `call`, a request of `method`, and again as [`http::again`] says of what GitHub answered.
-async fn again<T, F: Future<Output = Reply<T>>>(
-    method: &Method,
-    call: impl FnMut() -> F,
-) -> Reply<T> {
-    call.retry(http::RETRY)
-        .when(|rejected: &Rejected| rejected.again(method))
-        .await
-}
-
-/// One account's client: octocrab, authenticated as the provider's token, and its owner.
+/// One account's client: octocrab, authenticated as the provider's token, its owner, and the
+/// token's pace.
 #[derive(Clone)]
 pub(crate) struct Client {
     crab: Octocrab,
     login: String,
+    pace: Pace,
 }
 
 impl fmt::Debug for Client {
@@ -622,14 +637,17 @@ fn membership_listed(login: &str, user: &str, role: &Json) -> Listed {
 }
 
 impl Client {
-    /// Returns the client of the owner `login` with `token`.
-    pub(crate) fn new(login: &str, token: SecretString) -> Client {
-        Client::at(login, token, API)
+    /// Returns the client of the owner `login` with `token`, its writes kept to `pace`.
+    pub(crate) fn new(login: &str, token: SecretString, pace: Pace) -> Client {
+        Client {
+            pace,
+            ..Client::at(login, token, API)
+        }
     }
 
     /// Returns the client of the owner `login` against the API at `api`, bounded and naming
-    /// belmont as [`crate::http::client`] does. octocrab sends each request once; [`again`]
-    /// sends one again as [`http::again`] says.
+    /// belmont as [`crate::http::client`] does, its writes unpaced. octocrab sends each request
+    /// once; [`Client::again`] sends one again as [`http::retry`] says.
     pub(crate) fn at(login: &str, token: SecretString, api: &str) -> Client {
         let crab = Octocrab::builder()
             .base_uri(api)
@@ -646,13 +664,24 @@ impl Client {
         Client {
             crab,
             login: login.to_owned(),
+            pace: Pace::default(),
         }
+    }
+
+    /// Makes `call`, a request of `method`, as [`http::retry`] says of what GitHub answered,
+    /// each write kept to the token's pace.
+    async fn again<T, F: Future<Output = Reply<T>>>(
+        &self,
+        method: &Method,
+        call: impl Fn() -> F,
+    ) -> Reply<T> {
+        http::retry(method, &self.pace, call).await
     }
 
     /// Returns the object at `route`.
     async fn get(&self, route: &str) -> Reply<Json> {
         let route = format!("/{route}");
-        again(&Method::GET, || async {
+        self.again(&Method::GET, || async {
             Ok(self.crab.get(route.as_str(), None::<&()>).await?)
         })
         .await
@@ -661,7 +690,7 @@ impl Client {
     /// Returns the object at `route`, or `None` when GitHub holds none.
     async fn find<T: DeserializeOwned>(&self, route: &str) -> Reply<Option<T>> {
         let route = format!("/{route}");
-        let found = again(&Method::GET, || async {
+        let found = self.again(&Method::GET, || async {
             Ok(self.crab.get(route.as_str(), None::<&()>).await?)
         });
         match found.await {
@@ -674,7 +703,7 @@ impl Client {
     /// Sets `body` on the object at `route`, and returns GitHub's answer.
     async fn patch(&self, route: &str, body: &Json) -> Reply<Json> {
         let route = format!("/{route}");
-        again(&Method::PATCH, || async {
+        self.again(&Method::PATCH, || async {
             Ok(self.crab.patch(route.as_str(), Some(body)).await?)
         })
         .await
@@ -684,7 +713,7 @@ impl Client {
     async fn list(&self, route: &str) -> Reply<Vec<Json>> {
         let joint = if route.contains('?') { '&' } else { '?' };
         let route = format!("/{route}{joint}per_page=100");
-        again(&Method::GET, || async {
+        self.again(&Method::GET, || async {
             let first: Page<Json> = self.crab.get(route.as_str(), None::<&()>).await?;
             Ok(self.crab.all_pages(first).await?)
         })
@@ -744,7 +773,7 @@ impl Client {
 
     /// Returns the deploy keys of the owner's repository `name`.
     async fn keys(&self, name: &str) -> Reply<Vec<Listed>> {
-        let keys = again(&Method::GET, || async {
+        let keys = self.again(&Method::GET, || async {
             let repository = self.crab.repos(self.login.as_str(), name);
             let first = repository.keys().list().per_page(100u8).send().await?;
             Ok(self.crab.all_pages(first).await?)
@@ -882,26 +911,30 @@ impl Client {
     }
 
     /// Creates the owner's repository `name`, private, in the organization or as the token's
-    /// user, then sets `fields` as an edit does, and returns it read again.
-    async fn create_repository(&self, name: &str, fields: &Fields<Json>) -> Reply<Listed> {
+    /// user, then sets `fields` as an edit does.
+    async fn create_repository(&self, name: &str, fields: &Fields<Json>) -> Reply<()> {
         let login = self.login.as_str();
-        if self.is_organization(login).await? {
-            self.crab
-                .orgs(login)
-                .create_repo(name)
-                .private(true)
-                .send()
-                .await?;
-        } else {
-            self.crab
-                .current()
-                .create_repo(name)
-                .private(true)
-                .send()
-                .await?;
-        }
-        self.edit(name, fields).await?;
-        self.repository(name).await
+        let organization = self.is_organization(login).await?;
+        self.again(&Method::POST, || async {
+            if organization {
+                self.crab
+                    .orgs(login)
+                    .create_repo(name)
+                    .private(true)
+                    .send()
+                    .await?;
+            } else {
+                self.crab
+                    .current()
+                    .create_repo(name)
+                    .private(true)
+                    .send()
+                    .await?;
+            }
+            Ok(())
+        })
+        .await?;
+        self.edit(name, fields).await
     }
 
     /// Creates the deploy key `title` of the owner's repository `repository` from `fields`, and
@@ -921,13 +954,16 @@ impl Client {
             .and_then(Json::as_bool)
             .unwrap_or_default();
         let created = self.writable(repository, async || -> Reply<_> {
-            let keys = self.crab.repos(self.login.as_str(), repository);
-            Ok(keys
-                .keys()
-                .create(title, key)
-                .read_only(read_only)
-                .send()
-                .await?)
+            self.again(&Method::POST, || async {
+                let keys = self.crab.repos(self.login.as_str(), repository);
+                Ok(keys
+                    .keys()
+                    .create(title, key)
+                    .read_only(read_only)
+                    .send()
+                    .await?)
+            })
+            .await
         });
         Ok(key_listed(repository, created.await?))
     }
@@ -961,7 +997,7 @@ impl Client {
             Kind::Membership { user } => {
                 let body = Json::Object(fields.clone().into_iter().collect());
                 let route = format!("/orgs/{login}/memberships/{user}");
-                let membership: Json = again(&Method::PUT, || async {
+                let membership: Json = self.again(&Method::PUT, || async {
                     Ok(self.crab.put(route.as_str(), Some(&body)).await?)
                 })
                 .await?;
@@ -987,7 +1023,7 @@ impl Client {
                 <&str>::from(kind)
             ))),
             Kind::Membership { user } => {
-                let removed = again(&Method::DELETE, || async {
+                let removed = self.again(&Method::DELETE, || async {
                     Ok(self.crab.orgs(login).remove_membership(user).await?)
                 });
                 match removed.await {
@@ -1000,7 +1036,7 @@ impl Client {
                     .parse()
                     .map_err(|_| Rejected::refused(format!("`{id}` is no deploy key's id")))?;
                 self.writable(repository, async || -> Reply<_> {
-                    again(&Method::DELETE, || async {
+                    self.again(&Method::DELETE, || async {
                         let keys = self.crab.repos(login, repository.as_str());
                         Ok(keys.keys().delete(key).await?)
                     })
@@ -1015,6 +1051,9 @@ impl Client {
 impl Provider for Client {
     type Kind = Kind;
 
+    /// One second, as GitHub asks of an integration's writes.
+    const WRITE_GAP: Duration = Duration::from_secs(1);
+
     fn kind(kind: &ResourceKind) -> Option<&Kind> {
         match kind {
             ResourceKind::Github(kind) => Some(kind),
@@ -1025,13 +1064,13 @@ impl Provider for Client {
     /// Lists an organization's settings and members, the owner's repositories, and the deploy
     /// keys of each repository `scope` names a key of. An owner GitHub does not hold fails the
     /// read.
-    async fn read(&self, scope: &[&Kind]) -> Call<Vec<Listed>> {
-        Ok(self.listing(scope).await?)
+    async fn read(&self, scope: &[&Kind]) -> Call<Listing> {
+        Ok(self.listing(scope).await?.into())
     }
 
     /// Creates `kind` with `fields`, and returns it as GitHub holds it. A repository is created
-    /// private, then given its declared fields; an organization exists with its owner and is not
-    /// created.
+    /// private, then given its declared fields, and read again until GitHub finds it; an
+    /// organization exists with its owner and is not created.
     async fn create(&self, kind: &Kind, fields: &Fields<Json>) -> Call<Listed> {
         Ok(match kind {
             Kind::Organization => {
@@ -1040,7 +1079,10 @@ impl Provider for Client {
                 )));
             }
             Kind::Membership { .. } => self.change(kind, "", fields).await?,
-            Kind::Repository { name } => self.create_repository(name, fields).await?,
+            Kind::Repository { name } => {
+                self.create_repository(name, fields).await?;
+                http::found(|| async { Ok(self.repository(name).await?) }).await?
+            }
             Kind::DeployKey { repository, title } => {
                 self.create_key(repository, title, fields).await?
             }
@@ -1108,7 +1150,10 @@ mod tests {
             .into_iter()
             .map(|(kind, _)| kind)
             .collect();
-        github.read(&kinds.iter().collect::<Vec<_>>()).await
+        github
+            .read(&kinds.iter().collect::<Vec<_>>())
+            .await
+            .map(|listing| listing.listed)
     }
 
     /// The fields `value` states.
@@ -1268,13 +1313,14 @@ mod tests {
         assert_eq!(updated.fields["has_wiki"], json!(true));
     }
 
-    // 4xx are refusals, and a server error and a rate limit are no answer.
+    // A 404 is absent, a 403 a refusal, and a server error no answer; a rate limit is waited
+    // out ([`crate::http`]'s tests).
     #[tokio::test(flavor = "multi_thread")]
-    async fn a_client_error_is_a_refusal_and_a_server_error_or_rate_limit_no_answer() {
+    async fn a_missing_object_is_absent_a_forbidden_change_refused_and_a_server_error_unknown() {
         let server = MockServer::start().await;
         serve(&server, "PATCH", "repos/o/a", refused(404, "Not Found")).await;
         serve(&server, "PATCH", "repos/o/b", refused(502, "Bad Gateway")).await;
-        serve(&server, "PATCH", "repos/o/c", refused(429, "slow down")).await;
+        serve(&server, "PATCH", "repos/o/c", refused(403, "Must have admin rights")).await;
         let github = client(&account("o", "", &[]), &server);
         let fields = given(json!({ "has_wiki": true }));
         let outcome = |name: &'static str| {
@@ -1284,7 +1330,7 @@ mod tests {
         };
         assert_eq!(
             outcome("a").await,
-            Err(Failure::Refused(String::from("404: Not Found")))
+            Err(Failure::Absent(String::from("404: Not Found")))
         );
         assert_eq!(
             outcome("b").await,
@@ -1292,7 +1338,7 @@ mod tests {
         );
         assert_eq!(
             outcome("c").await,
-            Err(Failure::Unknown(String::from("429: slow down")))
+            Err(Failure::Refused(String::from("403: Must have admin rights")))
         );
     }
 

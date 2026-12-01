@@ -24,8 +24,10 @@ pub enum Error {
         /// What the provider's credential refused, with nothing of the token.
         source: Box<dyn std::error::Error + Send + Sync>,
     },
-    /// The changes of each account named stopped: before any change, as its plan holds a
-    /// failure, or at the step of a change that failed. Every other account's changes were made.
+    /// What the pass did not make: each account unread when it planned again; each kind of an
+    /// account whose plan holds a failure; each account stopped at the step of a change that
+    /// failed; and each resource that changed since the plan the owner was shown. Every other
+    /// change was made.
     #[error("stopped: {}", .0.join("; "))]
     Stopped(Vec<String>),
 }

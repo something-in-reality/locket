@@ -16,11 +16,14 @@
 //! resource's [`Change`]: declared and agreeing, nothing; differing, an update or, for a field
 //! only a new object takes, a replacement; declared and not held, a creation; held, not declared
 //! and of a kind the provider creates on request, undeclared and left alone; a name two held
-//! objects share, failed. A resource is identified by its kind and name, so planning again after
-//! a failed or interrupted pass finds what the pass made. The plan's [`Question`]s, each of one
-//! resource, ask before a removal, a replacement and a change that destroys or discloses
-//! something; [`Accounts::pass`] then makes each account's changes as steps in one order, an
-//! account stopping at its first change that fails.
+//! objects share, failed. A field a kind defaults is declared where the declaration leaves it
+//! out. A resource is identified by its kind and name, so planning again after a failed or
+//! interrupted pass finds what the pass made. The plan's [`Question`]s, each of one resource, ask
+//! before a removal, a replacement and a change that destroys or discloses something; its notes
+//! name what the providers' answers hold that belmont does not read, and a creation that may be
+//! a rename of an undeclared resource. [`Accounts::pass`] plans again, then makes each account's
+//! changes that are still the ones shown, as steps in one order, an account stopping at its first
+//! change that fails.
 //!
 //! # Examples
 //!
@@ -42,7 +45,7 @@
 //!     id: "7".into(),
 //!     fields: BTreeMap::new(),
 //! };
-//! let accounts = BTreeMap::from([(String::from("012-dev"), Ok(vec![old]))]);
+//! let accounts = BTreeMap::from([(String::from("012-dev"), Ok(vec![old].into()))]);
 //! let held = Held::from([(Provider::Github, Ok(accounts))]);
 //! let plan = Plan::new(declaration.resources(), &held);
 //! let lines: Vec<String> = plan
@@ -77,5 +80,5 @@ pub use declaration::{Declaration, SERVICES, Source};
 pub use error::{Error, Result};
 pub use http::Failure;
 pub use pass::Accounts;
-pub use plan::{Change, Difference, Entry, Held, Listed, Plan, Question};
+pub use plan::{Change, Difference, Entry, Held, Listed, Listing, Plan, Question};
 pub use resource::{Kind, Provider, Resource};

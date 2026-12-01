@@ -177,7 +177,9 @@ has_wiki    = false
 ```
 
 `plan` and `apply` read what the account holds and print, under `services`, what is new, what
-changes with the fields that differ, and what the account holds that is not declared.
+changes with the fields that differ, and what the account holds that is not declared. `apply`
+reads each account again before it changes anything, and leaves a resource that changed since
+the plan, saying so.
 
 ## Back up the root seed
 

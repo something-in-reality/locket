@@ -52,16 +52,16 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use data_encoding::BASE64URL_NOPAD;
 use google_cloud_auth::credentials::service_account;
 use google_cloud_auth::signer::Signer;
-use reqwest::Method;
+use reqwest::{Method, StatusCode};
 use reqwest::header::{AUTHORIZATION, HeaderValue};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value as Json, json};
 use tokio::sync::Mutex;
 
-use crate::http::{self, Call, Failure};
+use crate::http::{self, Call, Failure, Unseen};
 use crate::kind::{self, Effects, Info, Kind as _, Step};
-use crate::plan::{Fields, Listed, fields};
+use crate::plan::{Fields, Listed, Listing, fields};
 use crate::provider::Provider;
 use crate::resource::Kind as ResourceKind;
 
@@ -743,27 +743,27 @@ impl Client {
             .await
             .map_err(|error| refused("signing the assertion", &error))?;
         let assertion = format!("{signed}.{}", BASE64URL_NOPAD.encode(&signature));
-        let sent = self
+        let request = self
             .http
             .post(&self.route.token)
-            .form(&[("grant_type", GRANT), ("assertion", assertion.as_str())])
-            .send()
-            .await;
-        let granted: Granted = http::read(sent, message).await.map_err(|failure| {
-            let mut text = format!("a token acting as {subject}: {}", failure.message());
-            if text.contains("unauthorized_client") {
-                text.push_str(&format!(
-                    "; in the admin console, Security > Access and data control > API controls > \
-                     Manage domain-wide delegation, add client id {} with the scopes {}",
-                    self.client_id,
-                    delegated()
-                ));
-            }
-            match failure {
-                Failure::Unknown(_) => Failure::Unknown(text),
-                Failure::Refused(_) | Failure::Kept(_) => Failure::Refused(text),
-            }
-        })?;
+            .form(&[("grant_type", GRANT), ("assertion", assertion.as_str())]);
+        let (granted, _): (Granted, _) = http::call::<Client, _>(&Method::POST, request)
+            .await
+            .map_err(|failure| {
+                failure.map(|message| {
+                    let mut text = format!("a token acting as {subject}: {message}");
+                    if text.contains("unauthorized_client") {
+                        text.push_str(&format!(
+                            "; in the admin console, Security > Access and data control > API \
+                             controls > Manage domain-wide delegation, add client id {} with \
+                             the scopes {}",
+                            self.client_id,
+                            delegated()
+                        ));
+                    }
+                    text
+                })
+            })?;
         let mut authorization = HeaderValue::try_from(format!("Bearer {}", granted.access_token))
             .map_err(|_| {
             Failure::Refused(String::from("the access token is no header value"))
@@ -777,15 +777,16 @@ impl Client {
     }
 
     /// Sends `method` to `url` with `query` and `body` under `authorization`, again as
-    /// [`http::again`] says, and reads the answer as `T`.
-    async fn call<T: DeserializeOwned>(
+    /// [`http::retry`] says, and reads the answer as `T`, with the paths of its members belmont
+    /// does not read.
+    async fn fetch<T: DeserializeOwned>(
         &self,
         method: &Method,
         url: &str,
         query: &[(&str, &str)],
         body: Option<&Json>,
         authorization: &HeaderValue,
-    ) -> Call<T> {
+    ) -> Call<(T, Unseen)> {
         let request = self
             .http
             .request(method.clone(), url)
@@ -795,31 +796,47 @@ impl Client {
             Some(body) => request.json(body),
             None => request,
         };
-        http::read(http::send(method, request).await, message).await
+        http::call::<Client, T>(method, request).await
     }
 
-    /// Returns every item of the list at `url` with `query`, page by page.
+    /// [`Client::fetch`] of a change, whose answer's unread members the next read reports.
+    async fn call<T: DeserializeOwned>(
+        &self,
+        method: &Method,
+        url: &str,
+        query: &[(&str, &str)],
+        body: Option<&Json>,
+        authorization: &HeaderValue,
+    ) -> Call<T> {
+        let (answer, _) = self.fetch(method, url, query, body, authorization).await?;
+        Ok(answer)
+    }
+
+    /// Returns every item of the list at `url` with `query`, page by page, with the paths of the
+    /// pages' members belmont does not read.
     async fn list<T: DeserializeOwned>(
         &self,
         url: &str,
         query: &[(&str, &str)],
         authorization: &HeaderValue,
-    ) -> Call<Vec<T>> {
+    ) -> Call<(Vec<T>, Unseen)> {
         let mut items = Vec::new();
+        let mut unseen = Unseen::new();
         let mut next: Option<String> = None;
         loop {
-            let page: Page<T> = {
+            let (page, unread): (Page<T>, _) = {
                 let mut paged = query.to_vec();
                 if let Some(token) = &next {
                     paged.push(("pageToken", token.as_str()));
                 }
-                self.call(&Method::GET, url, &paged, None, authorization)
+                self.fetch(&Method::GET, url, &paged, None, authorization)
                     .await?
             };
+            unseen.extend(unread);
             items.extend(page.items);
             next = page.next_page_token.filter(|token| !token.is_empty());
             if next.is_none() {
-                return Ok(items);
+                return Ok((items, unseen));
             }
         }
     }
@@ -848,17 +865,18 @@ impl Client {
     }
 
     /// Lists the send-as addresses of the user `user` but its primary one, acting as the user.
-    async fn send_as(&self, user: &str) -> Call<Vec<Listed>> {
+    async fn send_as(&self, user: &str) -> Call<Listing> {
         let authorization = self.token(&self.address(user), GMAIL_SCOPES).await?;
-        let page: Page<GoogleSendAs> = self
-            .call(&Method::GET, &self.route.send_as, &[], None, &authorization)
+        let (page, unseen): (Page<GoogleSendAs>, _) = self
+            .fetch(&Method::GET, &self.route.send_as, &[], None, &authorization)
             .await?;
-        Ok(page
+        let listed = page
             .items
             .into_iter()
             .filter(|send_as| !send_as.is_primary)
             .map(|send_as| send_as.listed(user))
-            .collect())
+            .collect();
+        Ok(Listing { listed, unseen })
     }
 
     /// Lists the group `name`, held as `group`: its name and description, and with `whole` its
@@ -869,14 +887,16 @@ impl Client {
         name: String,
         group: GoogleGroup,
         whole: bool,
-    ) -> Call<Vec<Listed>> {
+    ) -> Call<Listing> {
         let mut held = Vec::new();
+        let mut unseen = Unseen::new();
         let mut settings: Option<Json> = None;
         if whole {
             let url = format!("{}groups/{}/members", self.route.directory, group.id);
-            let members: Vec<GoogleMember> = self
+            let (members, unread): (Vec<GoogleMember>, _) = self
                 .list(&url, &[("maxResults", GROUPS_PAGE)], admin)
                 .await?;
+            unseen.extend(unread);
             held.extend(members.into_iter().filter_map(|member| {
                 let address = member.email?.to_lowercase();
                 let kind = Kind::Member {
@@ -892,7 +912,33 @@ impl Client {
             );
         }
         held.push(group.listed(&name, settings));
-        Ok(held)
+        Ok(Listing {
+            listed: held,
+            unseen,
+        })
+    }
+}
+
+impl http::Api for Client {
+    fn message(body: &[u8]) -> Option<String> {
+        message(body)
+    }
+
+    /// Returns whether Google answered a rate limit: a 429, or a 403 whose reason is
+    /// `rateLimitExceeded`, `userRateLimitExceeded` or `quotaExceeded`.
+    fn limited(status: StatusCode, body: &[u8]) -> bool {
+        status == StatusCode::TOO_MANY_REQUESTS
+            || status == StatusCode::FORBIDDEN
+                && serde_json::from_slice::<Json>(body).is_ok_and(|body| {
+                    body["error"]["errors"].as_array().is_some_and(|errors| {
+                        errors.iter().any(|error| {
+                            matches!(
+                                error["reason"].as_str(),
+                                Some("rateLimitExceeded" | "userRateLimitExceeded" | "quotaExceeded")
+                            )
+                        })
+                    })
+                })
     }
 }
 
@@ -908,25 +954,26 @@ impl Provider for Client {
 
     /// Lists the domain's users and groups; the aliases and the send-as addresses of each user
     /// `scope` names, and the settings and members of each group `scope` names.
-    async fn read(&self, scope: &[&Kind]) -> Call<Vec<Listed>> {
+    async fn read(&self, scope: &[&Kind]) -> Call<Listing> {
         let admin = self.admin().await?;
         let domain = self.domain.as_str();
         let named = |kind: &Kind| scope.iter().any(|declared| declared.names(kind));
-        let mut held = Vec::new();
+        let mut held = Listing::default();
         let url = format!("{}users", self.route.directory);
         let query = [
             ("domain", domain),
             ("maxResults", USERS_PAGE),
             ("projection", "basic"),
         ];
-        let users: Vec<GoogleUser> = self.list(&url, &query, &admin).await?;
+        let (users, unseen): (Vec<GoogleUser>, _) = self.list(&url, &query, &admin).await?;
+        held.unseen.extend(unseen);
         for user in users {
             let Some(name) = self.local(&user.primary_email) else {
                 continue;
             };
             let kind = Kind::User { name: name.clone() };
             if named(&kind) {
-                held.extend(user.aliases.iter().map(|alias| {
+                held.listed.extend(user.aliases.iter().map(|alias| {
                     let address = alias.to_lowercase();
                     let kind = Kind::Alias {
                         user: name.clone(),
@@ -939,19 +986,20 @@ impl Provider for Client {
                 |kind| matches!(kind, Kind::SendAs { user: owner, .. } if owner.eq_ignore_ascii_case(&name)),
             );
             if sends {
-                held.extend(self.send_as(&name).await?);
+                held.extend([self.send_as(&name).await?]);
             }
-            held.push(listed(kind, user.id.clone(), user.fields()));
+            held.listed.push(listed(kind, user.id.clone(), user.fields()));
         }
         let url = format!("{}groups", self.route.directory);
         let query = [("domain", domain), ("maxResults", GROUPS_PAGE)];
-        let groups: Vec<GoogleGroup> = self.list(&url, &query, &admin).await?;
+        let (groups, unseen): (Vec<GoogleGroup>, _) = self.list(&url, &query, &admin).await?;
+        held.unseen.extend(unseen);
         for group in groups {
             let Some(name) = self.local(&group.email) else {
                 continue;
             };
             let whole = named(&Kind::Group { name: name.clone() });
-            held.extend(self.group(&admin, name, group, whole).await?);
+            held.extend([self.group(&admin, name, group, whole).await?]);
         }
         Ok(held)
     }
@@ -1336,7 +1384,8 @@ mod tests {
         let listed = client(&server)
             .read(&[&someone, &send_as, &team])
             .await
-            .expect("a read");
+            .expect("a read")
+            .listed;
         let held: BTreeMap<String, Json> = listed
             .iter()
             .map(

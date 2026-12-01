@@ -168,8 +168,9 @@ pub(crate) trait Kind: PartialEq {
     /// Returns what the plan and the pass know of the kind.
     fn info(&self) -> &'static Info;
 
-    /// Returns the fields a create sends that the declaration leaves out, with the values the
-    /// provider module sends for them: none.
+    /// Returns the fields the kind declares where the declaration leaves them out, each a value
+    /// the provider itself takes when a create omits it: the plan compares them as declared, and
+    /// a create sends them. None.
     fn defaults(&self) -> Fields<Json> {
         Fields::new()
     }

@@ -3,8 +3,8 @@
 use std::collections::BTreeMap;
 
 use provision::{
-    Change, Declaration, Failure, Held, Kind, Listed, Plan, Provider, Resource, Source, github,
-    google_workspace, resend,
+    Change, Declaration, Failure, Held, Kind, Listed, Listing, Plan, Provider, Resource, Source,
+    cloudflare, github, google_workspace, resend,
 };
 use serde_json::{Value as Json, json};
 
@@ -73,7 +73,7 @@ fn users(users: &[&str], aliases: &[&str]) -> Held {
         id: (*address).to_owned(),
         fields: BTreeMap::new(),
     });
-    let accounts = BTreeMap::from([(String::from("012.dev"), Ok(users.chain(aliases).collect()))]);
+    let accounts = BTreeMap::from([(String::from("012.dev"), Ok(users.chain(aliases).collect::<Vec<_>>().into()))]);
     Held::from([(Provider::GoogleWorkspace, Ok(accounts))])
 }
 
@@ -143,7 +143,7 @@ fn a_workspace_user_and_its_aliases_are_compared_and_deleted_only_when_asked_by_
 
 /// Returns what the GitHub owner `012-dev` holds: `listed`.
 fn owner(listed: Vec<Listed>) -> Held {
-    let accounts = BTreeMap::from([(String::from("012-dev"), Ok(listed))]);
+    let accounts = BTreeMap::from([(String::from("012-dev"), Ok(listed.into()))]);
     Held::from([(Provider::Github, Ok(accounts))])
 }
 
@@ -277,7 +277,7 @@ fn a_field_only_a_new_object_takes_asks_to_replace() {
             id: String::from("d-1"),
             fields: fields(json!({ "region": region, "status": "pending" })),
         };
-        let accounts = BTreeMap::from([(String::from("012.dev"), Ok(vec![listed]))]);
+        let accounts = BTreeMap::from([(String::from("012.dev"), Ok(vec![listed].into()))]);
         Held::from([(Provider::Resend, Ok(accounts))])
     };
     let moved = Plan::new(declaration.resources(), &held("us-east-1"));
@@ -332,7 +332,7 @@ fn an_unread_provider_or_account_is_named_once_and_plans_nothing() {
     let refused = Failure::Refused(String::from("404: Not Found"));
     let github = BTreeMap::from([
         (String::from("012-dev"), Err(refused.clone())),
-        (String::from("someone"), Ok(Vec::new())),
+        (String::from("someone"), Ok(Listing::default())),
     ]);
     let held = Held::from([
         (Provider::Cloudflare, Err(missing.clone())),
@@ -348,7 +348,7 @@ fn an_unread_provider_or_account_is_named_once_and_plans_nothing() {
     );
     assert_eq!(
         lines(&plan),
-        ["github/someone/repository/notes new visibility: private"]
+        ["github/someone/repository/notes new "]
     );
 }
 
@@ -384,7 +384,8 @@ fn removals_follow_every_creation_in_reverse() {
                 },
                 "012-dev/someone",
             ),
-        ]),
+        ]
+        .into()),
     )]);
     let plan = Plan::new(
         declaration.resources(),
@@ -459,4 +460,117 @@ fn a_declaration_refuses_what_its_grammar_forbids() {
         let refused = Declaration::new([source]).expect_err(expected);
         assert!(refused.to_string().contains(expected), "{refused}");
     }
+}
+
+/// Returns what the zone `012.dev` holds: `listed`, its answers holding `unseen` unread.
+fn zone(listed: Vec<Listed>, unseen: &[&str]) -> Held {
+    let listing = Listing {
+        listed,
+        unseen: unseen.iter().map(|path| (*path).to_owned()).collect(),
+    };
+    let accounts = BTreeMap::from([(String::from("012.dev"), Ok(listing))]);
+    Held::from([(Provider::Cloudflare, Ok(accounts))])
+}
+
+/// Returns a record of `012.dev` held as `id`, of `type`, `name` and `content`, with `fields`.
+fn record(id: &str, r#type: &str, name: &str, content: &str, fields: Json) -> Listed {
+    let mut held = self::fields(fields);
+    held.insert(String::from("content"), json!(content));
+    Listed {
+        kind: Kind::Cloudflare(cloudflare::Kind::DnsRecord {
+            r#type: r#type.into(),
+            name: name.into(),
+            content: (r#type != "CNAME").then(|| content.to_owned()),
+        }),
+        id: id.to_owned(),
+        fields: held,
+    }
+}
+
+// A record's defaults are declared where its file leaves them out: one proxied outside belmont
+// is a change, asked as it discloses the origin; one held at the defaults is unchanged.
+#[test]
+fn a_kinds_defaults_are_compared_as_declared() {
+    let declaration = Declaration::new([Source {
+        provider: "cloudflare",
+        account: "012.dev",
+        default: "",
+        files: BTreeMap::from([(
+            "web",
+            "[[records]]\ntype = \"A\"\nname = \"012.dev\"\ncontent = \"192.0.2.1\"\n\
+             [[records]]\ntype = \"A\"\nname = \"www.012.dev\"\ncontent = \"192.0.2.1\"",
+        )]),
+    }])
+    .expect("the declaration");
+    let held = zone(
+        vec![
+            record("1", "A", "012.dev", "192.0.2.1", json!({ "ttl": 1, "proxied": true })),
+            record("2", "A", "www.012.dev", "192.0.2.1", json!({ "ttl": 1, "proxied": false })),
+        ],
+        &[],
+    );
+    let plan = Plan::new(declaration.resources(), &held);
+    assert_eq!(
+        lines(&plan),
+        [
+            "cloudflare/012.dev/dns_record/A/012.dev 192.0.2.1 changes proxied: true -> false",
+            "cloudflare/012.dev/dns_record/A/www.012.dev 192.0.2.1 unchanged ",
+        ]
+    );
+    assert_eq!(
+        questions(&plan),
+        ["change cloudflare/012.dev/dns_record/A/012.dev 192.0.2.1"]
+    );
+}
+
+// A creation whose declared fields an undeclared resource of its kind holds may be a rename,
+// and is named so; one that declares nothing beyond its kind's defaults is no rename. What the
+// zone's answers hold that belmont does not read is named once for the account.
+#[test]
+fn a_possible_rename_and_unread_members_are_noted() {
+    let declaration = Declaration::new([Source {
+        provider: "cloudflare",
+        account: "012.dev",
+        default: "",
+        files: BTreeMap::from([(
+            "mail",
+            "[[records]]\ntype = \"MX\"\nname = \"012.dev\"\ncontent = \"new.example\"\n\
+             priority = 5\n\
+             [[records]]\ntype = \"TXT\"\nname = \"012.dev\"\ncontent = \"new\"",
+        )]),
+    }])
+    .expect("the declaration");
+    let held = zone(
+        vec![
+            record(
+                "1",
+                "MX",
+                "012.dev",
+                "old.example",
+                json!({ "ttl": 1, "proxied": false, "priority": 5 }),
+            ),
+            record("2", "TXT", "012.dev", "old", json!({ "ttl": 1, "proxied": false })),
+        ],
+        &["result[].comment", "result[].tags"],
+    );
+    let plan = Plan::new(declaration.resources(), &held);
+    let renames: Vec<String> = plan
+        .renames()
+        .map(|(created, undeclared)| format!("{created} {undeclared}"))
+        .collect();
+    assert_eq!(
+        renames,
+        ["cloudflare/012.dev/dns_record/MX/012.dev new.example \
+          cloudflare/012.dev/dns_record/MX/012.dev old.example"]
+    );
+    assert_eq!(
+        plan.unseen(),
+        [(
+            String::from("cloudflare/012.dev"),
+            ["result[].comment", "result[].tags"]
+                .into_iter()
+                .map(String::from)
+                .collect()
+        )]
+    );
 }

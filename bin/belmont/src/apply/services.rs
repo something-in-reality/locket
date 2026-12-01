@@ -1,7 +1,9 @@
 //! [`Services`]: the services section of `apply`, which needs the root seed and `services/`
 //! alone. It reads what each account holds, prints per account what is new, what changes and
-//! what is undeclared, asks at the terminal of each undeclared resource, each replacement and
-//! each change that destroys or discloses something, and makes the changes.
+//! what is undeclared, with a note of a creation that may be a rename and of what the provider's
+//! answers hold that belmont does not read; asks at the terminal of each undeclared resource,
+//! each replacement and each change that destroys or discloses something; and makes the changes
+//! still as shown.
 
 use std::collections::BTreeSet;
 use std::fmt;
@@ -50,8 +52,10 @@ impl Services {
     }
 
     /// Returns each line: `<subject> <word> <detail>`, a resource that changes, is new, undeclared
-    /// or failed, and a provider or an account that could not be read, failed, in the order of
-    /// their subjects, so each account's lines stand together.
+    /// or failed; a provider or an account that could not be read, failed; a note of a new
+    /// resource that may be a rename of an undeclared one; and a note of an account whose
+    /// provider's answers hold members belmont does not read, in the order of their subjects, so
+    /// each account's lines stand together.
     fn lines(&self) -> Vec<(String, &'static str, String)> {
         let entries = self
             .plan
@@ -64,7 +68,19 @@ impl Services {
             .unread()
             .iter()
             .map(|(subject, why)| (subject.clone(), "failed", why.message().to_owned()));
-        let mut lines: Vec<_> = entries.chain(unread).collect();
+        let renames = self.plan.renames().map(|(created, undeclared)| {
+            let detail = format!("may be a rename of {undeclared}, which holds its fields");
+            (created.to_string(), "note", detail)
+        });
+        let unseen = self.plan.unseen().iter().map(|(subject, paths)| {
+            let paths: Vec<&str> = paths.iter().map(String::as_str).collect();
+            let detail = format!(
+                "the provider's answers hold what belmont does not read: {}",
+                paths.join(", ")
+            );
+            (subject.clone(), "note", detail)
+        });
+        let mut lines: Vec<_> = entries.chain(unread).chain(renames).chain(unseen).collect();
         lines.sort();
         lines
     }
@@ -152,12 +168,13 @@ impl fmt::Display for Services {
 }
 
 impl Agreed {
-    /// Makes the plan's changes, each removal and replacement as agreed, printing a line of each
-    /// change made.
+    /// Plans again and makes the plan's changes still as shown, each removal and replacement as
+    /// agreed, printing a line of each change made and of each resource changed since the plan.
     ///
     /// # Errors
     ///
-    /// A change failing: the pass stops at its step.
+    /// A change failing, which stops its account at its step; a kind whose plan holds a failure;
+    /// an account unread; a resource changed since the plan.
     pub(super) async fn publish(self) -> Result<()> {
         let Agreed { services, agreed } = self;
         let columns = services.columns();
@@ -177,7 +194,7 @@ mod tests {
     use std::collections::BTreeMap;
     use std::io;
 
-    use provision::{Declaration, Failure, Held, Kind, Listed, Provider, Source, github};
+    use provision::{Declaration, Failure, Held, Kind, Listed, Listing, Provider, Source, github};
     use serde_json::json;
 
     use super::*;
@@ -244,7 +261,7 @@ mod tests {
             ),
             (
                 Provider::Github,
-                Ok(BTreeMap::from([(String::from("012-dev"), Ok(owner))])),
+                Ok(BTreeMap::from([(String::from("012-dev"), Ok(owner.into()))])),
             ),
         ]);
         let services = Services {
@@ -256,8 +273,7 @@ mod tests {
             "services\n\
              cloudflare                         failed      expected the secret \
              services/cloudflare/token.secret, found none\n\
-             github/012-dev/repository/notes    new         description: Notes, visibility: \
-             private\n\
+             github/012-dev/repository/notes    new         description: Notes\n\
              github/012-dev/repository/old      undeclared  archived: false, description: retired\n\
              github/012-dev/repository/website  changes     description: old -> 012.dev\n\
              1 new, 1 change, 1 undeclared, 0 unchanged, 1 failed\n"
@@ -268,6 +284,52 @@ mod tests {
                 .iter()
                 .any(|question| question.starts_with("archive github/012-dev/repository/old (")),
             "{questions:?}"
+        );
+    }
+
+    // A new repository whose fields an undeclared one holds is noted as a possible rename, and
+    // what the owner's answers hold that belmont does not read is noted once for the account.
+    #[test]
+    fn a_possible_rename_and_unread_members_are_noted() {
+        let declaration = Declaration::new([Source {
+            provider: "github",
+            account: "012-dev",
+            default: "",
+            files: BTreeMap::from([("site", "description = \"012.dev\"")]),
+        }])
+        .expect("the declaration");
+        let website = Listed {
+            kind: Kind::Github(github::Kind::Repository {
+                name: "website".into(),
+            }),
+            id: "21".into(),
+            fields: BTreeMap::from([
+                (String::from("description"), json!("012.dev")),
+                (String::from("archived"), json!(false)),
+            ]),
+        };
+        let listing = Listing {
+            listed: vec![website],
+            unseen: ["[].topics", "[].watchers"].map(String::from).into(),
+        };
+        let held = Held::from([(
+            Provider::Github,
+            Ok(BTreeMap::from([(String::from("012-dev"), Ok(listing))])),
+        )]);
+        let services = Services {
+            accounts: declaration.open(|_| Err(io::Error::other("unread"))),
+            plan: provision::Plan::new(declaration.resources(), &held),
+        };
+        assert_eq!(
+            plain(&services.to_string()),
+            "services\n\
+             github/012-dev                     note        the provider's answers hold what \
+             belmont does not read: [].topics, [].watchers\n\
+             github/012-dev/repository/site     new         description: 012.dev\n\
+             github/012-dev/repository/site     note        may be a rename of \
+             github/012-dev/repository/website, which holds its fields\n\
+             github/012-dev/repository/website  undeclared  archived: false, description: 012.dev\n\
+             1 new, 0 changes, 1 undeclared, 0 unchanged, 0 failed\n"
         );
     }
 }

@@ -1,6 +1,7 @@
 //! The kinds an account's files declare, read and changed against Cloudflare, GitHub and Resend
 //! served on loopback, each exchange as the provider's REST reference states it: a request the
-//! pass repeats, skips or changes fails its mock's expectation.
+//! pass repeats, skips or changes fails its mock's expectation. The pass reads each account
+//! again before its changes, so a listing is read twice.
 
 use std::collections::BTreeMap;
 use std::io;
@@ -11,7 +12,7 @@ use wiremock::matchers::{body_json, body_partial_json, header, method, path, que
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 use super::*;
-use crate::plan::Listed;
+use crate::plan::{Listed, Listing};
 use crate::{Kind, Source};
 
 const TOKEN: &str = "provider-test-token";
@@ -175,7 +176,7 @@ async fn a_zone_is_brought_to_its_declaration() {
                 ],
                 "result_info": { "page": 1, "per_page": 100, "count": 3, "total_count": 3 },
             })))
-            .expect(1)
+            .expect(2)
             .mount(&server)
             .await;
         Mock::given(method("GET"))
@@ -184,13 +185,13 @@ async fn a_zone_is_brought_to_its_declaration() {
                 { "id": "ssl", "value": "full", "editable": true },
                 { "id": "tls_1_3", "value": "on", "editable": true },
             ])))
-            .expect(1)
+            .expect(2)
             .mount(&server)
             .await;
         Mock::given(method("GET"))
             .and(path("/cloudflare/zones/zone-1/bot_management"))
             .respond_with(answer(json!({ "fight_mode": true, "enable_js": false })))
-            .expect(1)
+            .expect(2)
             .mount(&server)
             .await;
         Mock::given(method("GET"))
@@ -288,7 +289,7 @@ fn a_setting_the_zone_lacks_fails() {
         "settings = { no_such_setting = \"on\" }",
         &[],
     )]);
-    let accounts = BTreeMap::from([(String::from("012.dev"), Ok(Vec::new()))]);
+    let accounts = BTreeMap::from([(String::from("012.dev"), Ok(Listing::default()))]);
     let held = Held::from([(Provider::Cloudflare, Ok(accounts))]);
     let plan = Plan::new(declaration.resources(), &held);
     let entries = plan.entries();
@@ -353,7 +354,7 @@ async fn owners_are_brought_to_their_declaration() {
     Mock::given(method("GET"))
         .and(path("/github/user"))
         .respond_with(ok(json!({ "login": "someone", "id": 5, "type": "User" })))
-        .expect(1)
+        .expect(2)
         .mount(&server)
         .await;
     Mock::given(method("GET"))
@@ -362,7 +363,7 @@ async fn owners_are_brought_to_their_declaration() {
             "login": "012-dev", "id": 7, "name": "012", "blog": "old.example",
             "billing_email": "billing@example.org",
         })))
-        .expect(1)
+        .expect(2)
         .mount(&server)
         .await;
     for (role, members) in [
@@ -373,7 +374,7 @@ async fn owners_are_brought_to_their_declaration() {
             .and(path("/github/orgs/012-dev/members"))
             .and(query_param("role", role))
             .respond_with(ok(members))
-            .expect(1)
+            .expect(2)
             .mount(&server)
             .await;
     }
@@ -385,7 +386,7 @@ async fn owners_are_brought_to_their_declaration() {
             "description": "012.dev", "visibility": "private", "has_issues": true,
             "archived": false,
         }])))
-        .expect(1)
+        .expect(2)
         .mount(&server)
         .await;
     Mock::given(method("GET"))
@@ -397,7 +398,7 @@ async fn owners_are_brought_to_their_declaration() {
             { "id": 32, "name": "other", "owner": { "login": "someone" },
               "description": null, "visibility": "public" },
         ])))
-        .expect(1)
+        .expect(2)
         .mount(&server)
         .await;
     Mock::given(method("GET"))
@@ -407,7 +408,7 @@ async fn owners_are_brought_to_their_declaration() {
             "verified": true, "url": "https://api.github.com/repos/someone/notes/keys/41",
             "created_at": "2026-01-01T00:00:00Z",
         }])))
-        .expect(1)
+        .expect(2)
         .mount(&server)
         .await;
     Mock::given(method("PATCH"))
@@ -804,8 +805,9 @@ async fn a_domain_in_another_region_is_replaced_only_when_agreed() {
     );
 }
 
-// Each account's changes are its own: a change that fails stops its account at its step, and an
-// account whose plan holds a failure makes no change; the other accounts' changes are made.
+// Each account's changes are its own: a change that fails stops its account at its step, and a
+// kind whose plan holds a failure makes no change in its account; the other accounts' changes
+// are made.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_failure_stops_its_own_account_alone() {
     let declaration = declaration(&[
@@ -853,7 +855,7 @@ async fn a_failure_stops_its_own_account_alone() {
     let (passed, lines) = pass(&accounts, &plan, true).await;
     assert_eq!(
         passed.expect_err("stopped").to_string(),
-        "stopped: cloudflare/012.dev before any change, as its plan holds a failure; \
+        "stopped: cloudflare/012.dev at cloudflare setting, as its plan holds a failure; \
          resend/012.dev at resend domain"
     );
     assert_eq!(
@@ -1181,5 +1183,195 @@ async fn a_github_change_accepted_and_not_made_fails() {
         [
             "github/012-dev/organization failed github accepted the change and kept blog: old.example"
         ]
+    );
+}
+
+/// A Cloudflare refusal of `status`, with the error `code` and `message`.
+fn refusal(status: u16, code: u32, message: &str) -> ResponseTemplate {
+    ResponseTemplate::new(status).set_body_json(json!({
+        "success": false, "errors": [{ "code": code, "message": message }], "messages": [],
+        "result": null,
+    }))
+}
+
+/// Mounts on `server` the zone `012.dev` as `zone-1`, holding `records` and the setting `ssl`
+/// as `full`.
+async fn zone_holding(server: &MockServer, records: serde_json::Value) {
+    Mock::given(method("GET"))
+        .and(path("/cloudflare/zones"))
+        .respond_with(answer(json!([{ "id": "zone-1", "name": "012.dev" }])))
+        .mount(server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/cloudflare/zones/zone-1/dns_records"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "success": true, "errors": [], "messages": [], "result": records,
+            "result_info": { "page": 1, "total_pages": 1 },
+        })))
+        .mount(server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/cloudflare/zones/zone-1/settings"))
+        .respond_with(answer(json!([{ "id": "ssl", "value": "full" }])))
+        .mount(server)
+        .await;
+}
+
+// A resource whose entry changed between the plan and the pass is left alone and named with its
+// new entry; the pass reads the account again first, and the verification shown is not asked.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_resource_changed_since_the_plan_is_left_alone() {
+    let declaration = declaration(&[DOMAINS[1]]);
+    let server = MockServer::start().await;
+    let held = |status: &str| {
+        ResponseTemplate::new(200).set_body_json(json!({
+            "object": "list",
+            "data": [{
+                "id": "d-3", "name": "mail.012.dev", "status": status, "region": "us-east-1",
+                "created_at": "2026-01-01T00:00:00.000Z",
+            }],
+        }))
+    };
+    Mock::given(method("GET"))
+        .and(path("/resend/domains"))
+        .respond_with(held("pending"))
+        .up_to_n_times(1)
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/resend/domains"))
+        .respond_with(held("failed"))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/resend/domains/d-3/verify"))
+        .respond_with(ok(json!({ "object": "domain", "id": "d-3" })))
+        .expect(0)
+        .mount(&server)
+        .await;
+    let accounts = accounts(&declaration, &server);
+    let plan = accounts.plan().await;
+    assert_eq!(words(&plan), ["resend/mail.012.dev/domain changes"]);
+    let (passed, lines) = pass(&accounts, &plan, true).await;
+    assert_eq!(
+        passed.expect_err("left").to_string(),
+        "stopped: resend/mail.012.dev/domain changed since the plan"
+    );
+    assert_eq!(
+        lines,
+        ["resend/mail.012.dev/domain left changed since the plan, now changes status: failed \
+          -> verified; asks Resend to verify it"]
+    );
+}
+
+// A removal the provider answers absent is done, and said to be absent already.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_removal_of_an_absent_object_is_done() {
+    let declaration = declaration(&[("cloudflare", "012.dev", "", &[])]);
+    let server = MockServer::start().await;
+    zone_holding(
+        &server,
+        json!([{ "id": "old-1", "type": "TXT", "name": "old.012.dev", "content": "\"stale\"",
+                 "ttl": 1, "proxied": false }]),
+    )
+    .await;
+    Mock::given(method("DELETE"))
+        .and(path("/cloudflare/zones/zone-1/dns_records/old-1"))
+        .respond_with(refusal(404, 81044, "Record does not exist."))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let accounts = accounts(&declaration, &server);
+    let plan = accounts.plan().await;
+    let (passed, lines) = pass(&accounts, &plan, true).await;
+    passed.expect("the pass");
+    assert_eq!(
+        lines,
+        ["cloudflare/012.dev/dns_record/TXT/old.012.dev \"stale\" absent already; 404: 81044: \
+          Record does not exist."]
+    );
+}
+
+// Two held records of one name fail their kind alone: the zone's setting is still set.
+#[tokio::test(flavor = "multi_thread")]
+async fn two_objects_of_one_name_block_their_kind_alone() {
+    let declaration = declaration(&[(
+        "cloudflare",
+        "012.dev",
+        "settings = { ssl = \"strict\" }",
+        &[("send", SEND)],
+    )]);
+    let server = MockServer::start().await;
+    zone_holding(
+        &server,
+        json!([
+            { "id": "c-1", "type": "CNAME", "name": "send.012.dev", "content": "a.example.net",
+              "ttl": 1, "proxied": false },
+            { "id": "c-2", "type": "CNAME", "name": "send.012.dev", "content": "b.example.net",
+              "ttl": 1, "proxied": false },
+        ]),
+    )
+    .await;
+    Mock::given(method("PATCH"))
+        .and(path("/cloudflare/zones/zone-1/settings/ssl"))
+        .and(body_json(json!({ "value": "strict" })))
+        .respond_with(answer(json!({ "id": "ssl", "value": "strict" })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("PUT"))
+        .respond_with(ResponseTemplate::new(500))
+        .expect(0)
+        .mount(&server)
+        .await;
+    let accounts = accounts(&declaration, &server);
+    let plan = accounts.plan().await;
+    let (passed, lines) = pass(&accounts, &plan, true).await;
+    assert_eq!(
+        passed.expect_err("blocked").to_string(),
+        "stopped: cloudflare/012.dev at cloudflare dns_record, as its plan holds a failure"
+    );
+    assert_eq!(lines, ["cloudflare/012.dev/setting/ssl updated value: strict"]);
+}
+
+// An object the provider creates under a name its declaration does not find fails its create,
+// as the next plan would create it again.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_object_created_under_another_name_fails() {
+    let declaration = declaration(&[("cloudflare", "012.dev", "", &[("send", SEND)])]);
+    let server = MockServer::start().await;
+    zone_holding(&server, json!([])).await;
+    Mock::given(method("POST"))
+        .and(path("/cloudflare/zones/zone-1/dns_records"))
+        .respond_with(answer(json!({
+            "id": "c-1", "type": "CNAME", "name": "mail.012.dev", "content": "send.example.net",
+            "ttl": 1, "proxied": false,
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let accounts = accounts(&declaration, &server);
+    let plan = accounts.plan().await;
+    let (passed, lines) = pass(&accounts, &plan, true).await;
+    assert!(passed.is_err());
+    assert_eq!(
+        lines,
+        ["cloudflare/012.dev/dns_record/CNAME/send.012.dev failed cloudflare holds it as \
+          cloudflare/012.dev/dns_record/CNAME/mail.012.dev, which its declared name does not \
+          find; the next plan would create it again"]
+    );
+}
+
+// A call that outlasts its time limit fails with its outcome unknown.
+#[tokio::test(start_paused = true)]
+async fn a_call_past_its_time_limit_is_unknown() {
+    let outcome: Call<()> = bounded(std::future::pending()).await;
+    assert_eq!(
+        outcome,
+        Err(Failure::Unknown(String::from(
+            "did not finish within 5m; plan again to read what the provider holds"
+        )))
     );
 }

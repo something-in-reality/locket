@@ -241,18 +241,26 @@ belmont keeps no record of them. `apply`'s services section, which needs the roo
 `services/` alone, reads what each account holds and compares it with what is declared, each
 resource identified by its kind and name: declared and agreeing, nothing; differing, an update,
 each field shown as held and declared; declared and not held, a creation; held and not
-declared, listed as undeclared. A removal, a replacement (a field only a new object takes) and a
+declared, listed as undeclared. A field a kind defaults (a DNS record's automatic TTL,
+unproxied) is declared where the file leaves it out. A removal, a replacement (a field only a new object takes) and a
 change that destroys or discloses something (a repository's visibility) are asked by name, at
 the terminal, printed by `belmont plan`, and otherwise left as held; without a terminal the
 resource's line says `left`. An element of a set, a
 Workspace alias or group member, is a resource of its own, so one held and not declared is
-undeclared like any other. A name two held objects share is failed and both are left alone. A
-repository is archived, never deleted. The changes run account by account, in one order,
-through one trait, `Provider` (`read`, `create`, `update`, `delete`); `create` and `update`
-return the object as the provider then holds it, and a field sent that it does not hold, as the
-kind compares them, fails the change. Each kind states its rules once, as a `kind::Info`. A
-failure stops its own account; a failed or interrupted run is
-recovered by planning again. The machines and services sections of `apply` are
+undeclared like any other. A name two held objects share is failed, both are left alone, and
+that kind makes no change in its account. A new resource whose fields an undeclared one of its
+kind holds is noted as a possible rename, and what a provider's answers hold that belmont's
+types do not read (`serde_ignored`) is noted once per account. A repository is archived, never
+deleted. The pass plans again first and makes only a change still as shown; one that differs
+is left and named. The changes run account by account, in one order, through one trait,
+`Provider` (`read`, `create`, `update`, `delete`), each within one time limit past which its
+outcome is unknown; `create` and `update` return the object as the provider then holds it, and
+an object under a name its declaration does not find, or a field sent that it does not hold, as
+the kind compares them, fails the change. A removal the provider answers absent is done. Every
+request goes through `http::retry`: a rate limit is waited out as the provider asks, within a
+budget, and reported as rate limited past it; a token's writes keep the gap its provider states
+(GitHub's second). Each kind states its rules once, as a `kind::Info`. A failure stops its own
+account; a failed or interrupted run is recovered by planning again. The machines and services sections of `apply` are
 independent: either may fail and the other runs. Google Workspace's calls act as a user by
 domain-wide delegation: each token is a JWT bearer grant whose subject is the administrator or,
 for a user's send-as addresses, the user.

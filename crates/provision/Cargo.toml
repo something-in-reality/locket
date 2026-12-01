@@ -14,6 +14,8 @@ workspace = true
 identity.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+# The fields of a provider's answer that belmont's types do not read.
+serde_ignored.workspace = true
 thiserror.workspace = true
 toml.workspace = true
 # The one form a duration prints in, jiff's friendly format.
@@ -64,4 +66,4 @@ strum.workspace = true
 wiremock = "0.6.5"
 # The signature a test's signer of a Google Workspace assertion returns.
 bytes = "1"
-tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "test-util"] }
