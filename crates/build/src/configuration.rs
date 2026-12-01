@@ -6,7 +6,7 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-use declaration::{Declaration, Host, Membership, StateVersion};
+use declaration::{Declaration, Host, Membership, Port, StateVersion};
 use identity::{Name, UserName};
 use nix::Platform;
 use protocol::process::{Content, File, Process};
@@ -70,10 +70,15 @@ pub(crate) struct Configuration {
     rename_all_fields = "kebab-case"
 )]
 enum Class {
-    /// A NixOS host: the platforms it builds for under emulation, the hypervisor it runs on when
-    /// it is a guest, and [`Process`], what its process reads.
+    /// A NixOS host: the platforms it builds for under emulation, whether it is a Compute Engine
+    /// instance, the ports it serves to the internet, the hypervisor it runs on when it is a
+    /// guest, and [`Process`], what its process reads.
     Nixos {
         emulated_systems: BTreeSet<Platform>,
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        google_cloud: bool,
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        ports: Vec<Ports>,
         #[serde(skip_serializing_if = "Option::is_none")]
         hypervisor: Option<Hypervisor>,
         process: Process,
@@ -99,6 +104,25 @@ struct Guest {
     image: PathBuf,
     users: Vec<UserName>,
     shares: Vec<String>,
+}
+
+/// Ports a NixOS host serves to the internet, as its firewall's `allowed<Protocol>PortRanges`
+/// takes them: the protocol, and the first and last port.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+struct Ports {
+    protocol: String,
+    from: u16,
+    to: u16,
+}
+
+impl From<&Port> for Ports {
+    fn from(port: &Port) -> Self {
+        Ports {
+            protocol: port.protocol().to_string(),
+            from: *port.ports().start(),
+            to: *port.ports().end(),
+        }
+    }
 }
 
 /// A guest's hypervisor as the guest's configuration holds it: the users both hosts carry, and
@@ -143,6 +167,8 @@ impl Configuration {
         let class = match host.class() {
             declaration::Class::Nixos => Class::Nixos {
                 emulated_systems: builder::emulated_systems(declaration, host),
+                google_cloud: host.cloud().is_some(),
+                ports: host.ports().iter().map(Ports::from).collect(),
                 hypervisor: declaration.hypervisor(host).zip(host.guest()).map(
                     |(hypervisor, guest)| Hypervisor {
                         users: shared(host, hypervisor),
@@ -196,6 +222,8 @@ impl Configuration {
             files: Vec::new(),
             class: Class::Nixos {
                 emulated_systems: BTreeSet::new(),
+                google_cloud: false,
+                ports: Vec::new(),
                 hypervisor: None,
                 process: Process::default(),
             },
@@ -220,7 +248,7 @@ mod tests {
     use declaration::Secret;
 
     use super::*;
-    use crate::flake::tests::{copy, fixture_declaration, known_root};
+    use crate::flake::tests::{copy, fixture, fixture_declaration, known_root};
 
     /// The renderings of declaration's fixture cluster.
     fn renderings() -> PathBuf {
@@ -329,6 +357,33 @@ mod tests {
             &renderings,
             "base",
             &Configuration::base(Platform::X86_64Linux, release),
+        );
+    }
+
+    // A cloud host renders that it is a Compute Engine instance, and each port it serves as a
+    // range of its protocol; a host that is neither and serves none renders neither, as the
+    // fixture's renderings hold.
+    #[test]
+    fn a_cloud_hosts_configuration_names_its_instance_and_ports() {
+        let infrastructure = tempfile::tempdir().expect("a directory");
+        copy(&fixture(), infrastructure.path());
+        let dir = infrastructure.path().join("clusters/dev");
+        let manifest = fs::read_to_string(dir.join("cluster.toml")).expect("cluster.toml");
+        let cloud = "[hosts.dev-5]\nsystem = \"aarch64-linux\"\nproject = \"acme-infra\"\n\
+                     zone = \"us-central1-a\"\nmachine-type = \"c4a-standard-4\"\n\
+                     disk = \"64GiB\"\nports = [\"443/tcp\", \"60000-61000/udp\"]";
+        let manifest = manifest.replacen("[hosts.dev-5]\nsystem = \"aarch64-linux\"", cloud, 1);
+        fs::write(dir.join("cluster.toml"), manifest).expect("cluster.toml");
+        let declaration = Declaration::open(&dir, &known_root()).expect("the edited fixture");
+        let host = declaration
+            .host(&"dev-5".parse().expect("a name"))
+            .expect("the host");
+        let rendered = Configuration::host(&declaration, host, recorded(&declaration, host));
+        let rendered: toml::Table = rendered.to_string().parse().expect("a document");
+        assert_eq!(rendered["google-cloud"], toml::Value::Boolean(true));
+        assert_eq!(
+            rendered["ports"].to_string(),
+            r#"[{ from = 443, protocol = "tcp", to = 443 }, { from = 60000, protocol = "udp", to = 61000 }]"#
         );
     }
 }

@@ -88,6 +88,55 @@
           assert lib.elem 445 guest.networking.firewall.allowedTCPPorts;
           assert !base.config.services.samba.enable;
           pkgs.emptyFile;
+        # A cloud host, declaration's fixture host `dev-5` as a Compute Engine instance serving
+        # ports: its firewall admits each range of its protocol, and on Arm its serial port, PL011
+        # `ttyAMA0`, is a console; the base system and a host on a machine of its own admit none and
+        # keep their consoles.
+        cloud =
+          let
+            compose =
+              extra:
+              (self.lib.compose (
+                lib.importTOML ../crates/build/tests/configuration/dev-5.toml
+                // {
+                  platform = system;
+                }
+                // extra
+              ) ../crates/declaration/tests/fixture { inherit (inputs) nixpkgs; }).config;
+            host = compose {
+              google-cloud = true;
+              ports = [
+                {
+                  protocol = "tcp";
+                  from = 443;
+                  to = 443;
+                }
+                {
+                  protocol = "udp";
+                  from = 60000;
+                  to = 61000;
+                }
+              ];
+            };
+            own = compose { };
+            serial = "console=ttyAMA0,115200";
+          in
+          assert
+            host.networking.firewall.allowedTCPPortRanges == [
+              {
+                from = 443;
+                to = 443;
+              }
+            ];
+          assert lib.elem {
+            from = 60000;
+            to = 61000;
+          } host.networking.firewall.allowedUDPPortRanges;
+          assert lib.elem serial host.boot.kernelParams == hostPlatform.isAarch64;
+          assert !lib.elem serial own.boot.kernelParams;
+          assert !lib.elem serial base.config.boot.kernelParams;
+          assert own.networking.firewall.allowedTCPPortRanges == [ ];
+          pkgs.emptyFile;
         # A NixOS host's system installs its membership, which this check builds, at
         # /etc/belmont/cluster.toml; the base system belongs to no cluster and installs none.
         membership =

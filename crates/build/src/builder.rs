@@ -42,12 +42,15 @@ pub(crate) fn emulated_systems(declaration: &Declaration, builder: &Host) -> BTr
 }
 
 /// Returns whether a new machine for `host` boots its own image, which carries its closure:
-/// whether no running host could build or serve its first closure. That is so when it holds the
-/// log, is an object host, or builds its own system, or when no builder can build it.
+/// whether no running host could build or serve its first closure, or the machine is a Compute
+/// Engine instance, whose first boot then carries what Compute needs of its system. That is so
+/// when it holds the log, is an object host, or builds its own system, when no builder can build
+/// it, and when it is a cloud host.
 #[must_use]
 pub fn boots_own_image(declaration: &Declaration, host: &Host) -> bool {
     let mut held = declaration.topology().roles().held(host.name());
-    held.any(|role| matches!(role, Role::Log | Role::Object))
+    host.cloud().is_some()
+        || held.any(|role| matches!(role, Role::Log | Role::Object))
         || builder(declaration, host).is_none_or(|builder| builder.name() == host.name())
 }
 
@@ -177,7 +180,12 @@ mod tests {
         let log = (r#"log     = "dev-3""#, r#"log     = "dev-5""#);
         let object = (OBJECT, r#"object  = ["dev-3", "local-server", "dev-5"]"#);
         let builder = (BUILDER, r#"builder = ["dev-5", "dev-3", "local-server"]"#);
-        for (from, to) in [log, object, builder] {
+        let cloud = (
+            "[hosts.dev-5]\nsystem = \"aarch64-linux\"",
+            "[hosts.dev-5]\nsystem = \"aarch64-linux\"\nproject = \"acme-infra\"\n\
+             zone = \"us-central1-a\"\nmachine-type = \"c4a-standard-4\"\ndisk = \"64GiB\"",
+        );
+        for (from, to) in [log, object, builder, cloud] {
             assert!(own_image("dev-5", from, to), "{to}");
         }
     }

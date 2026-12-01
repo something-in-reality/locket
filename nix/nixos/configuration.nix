@@ -26,6 +26,36 @@ in
           type = types.listOf types.str;
           description = "The platforms the host builds for under emulation.";
         };
+        google-cloud = mkOption {
+          type = types.bool;
+          default = false;
+          description = "Whether the host is a Compute Engine instance.";
+        };
+        ports = mkOption {
+          type = types.listOf (
+            types.submodule {
+              options = {
+                protocol = mkOption {
+                  type = types.enum [
+                    "tcp"
+                    "udp"
+                  ];
+                  description = "The ports' protocol.";
+                };
+                from = mkOption {
+                  type = types.port;
+                  description = "The first port.";
+                };
+                to = mkOption {
+                  type = types.port;
+                  description = "The last port.";
+                };
+              };
+            }
+          );
+          default = [ ];
+          description = "The ports the host serves to the internet, each range of its protocol.";
+        };
         hypervisor = mkOption {
           type = types.nullOr (
             types.submodule {
@@ -89,5 +119,21 @@ in
       isNormalUser = lib.mkDefault true;
     });
     boot.binfmt.emulatedSystems = cfg.emulated-systems;
+
+    # The firewall admits each range of ports the host serves.
+    networking.firewall.allowedTCPPortRanges = map (port: { inherit (port) from to; }) (
+      lib.filter (port: port.protocol == "tcp") cfg.ports
+    );
+    networking.firewall.allowedUDPPortRanges = map (port: { inherit (port) from to; }) (
+      lib.filter (port: port.protocol == "udp") cfg.ports
+    );
+
+    # A Compute Engine instance's serial port is a console, which Compute's serial port output
+    # reads: on Arm a PL011, `ttyAMA0`; on x86 `ttyS0`, a console of every host already.
+    boot.kernelParams =
+      lib.mkIf (cfg.google-cloud && lib.hasPrefix "aarch64-" config.belmont.platform)
+        [
+          "console=ttyAMA0,115200"
+        ];
   };
 }
