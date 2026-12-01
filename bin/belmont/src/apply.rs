@@ -369,11 +369,7 @@ impl Plan {
             Against::Newest(None) => String::new(),
             Against::Newest(Some(newest)) => format!(", last applied {:.0}", newest.time),
         };
-        format!(
-            "{}  cluster {}{against}",
-            Heading("machines"),
-            self.cluster
-        )
+        format!("{}  cluster {}{against}", Heading("machines"), self.cluster)
     }
 
     /// Returns the section's closing line: how many hosts are new, change, are removed and are
