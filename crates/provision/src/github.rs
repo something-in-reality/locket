@@ -379,7 +379,7 @@ trait Answer: DeserializeOwned {
     fn read(mut value: Json) -> Reply<(Self, Unseen)> {
         ignore(&mut value, Self::IGNORED);
         http::parse(value)
-            .map_err(|error| Rejected::unanswered(format!("reading the answer: {error}")))
+            .map_err(|error| Rejected::unanswered(format!("failed to read the answer: {error}")))
     }
 }
 
@@ -912,7 +912,7 @@ impl Client {
                 return Ok(Json::Null);
             }
             serde_json::from_str(&text)
-                .map_err(|error| Rejected::unanswered(format!("reading the answer: {error}")))
+                .map_err(|error| Rejected::unanswered(format!("failed to read the answer: {error}")))
         })
         .await
     }
@@ -961,7 +961,7 @@ impl Client {
         let owner = self
             .owner(login)
             .await?
-            .ok_or_else(|| Rejected::refused(format!("GitHub holds no owner `{login}`")))?;
+            .ok_or_else(|| Rejected::refused(format!("owner `{login}` not found")))?;
         Ok(owner.is_organization())
     }
 
@@ -1028,7 +1028,7 @@ impl Client {
         let owner = self
             .owner(login)
             .await?
-            .ok_or_else(|| Rejected::refused(format!("GitHub holds no owner `{login}`")))?;
+            .ok_or_else(|| Rejected::refused(format!("owner `{login}` not found")))?;
         let (repositories, unseen): (Vec<RepositoryAnswer>, _) = if owner.is_organization() {
             let (organization, unseen): (OrganizationAnswer, _) =
                 self.fetch(&format!("orgs/{login}")).await?;
@@ -1043,13 +1043,13 @@ impl Client {
                 .any(|kind| matches!(kind, Kind::Organization | Kind::Membership { .. }));
             if organization {
                 return Err(Rejected::refused(format!(
-                    "`{login}` is a user, and settings and members are an organization's"
+                    "`{login}` is a user: `settings` and `members` need an organization"
                 )));
             }
             let (token, _): (UserAnswer, _) = self.fetch("user").await?;
             if token.login != owner.login {
                 return Err(Rejected::refused(format!(
-                    "the token is `{}`'s, and lists no repositories of the user `{login}`",
+                    "the token of `{}` cannot list repositories of user `{login}`",
                     token.login
                 )));
             }
@@ -1125,7 +1125,7 @@ impl Client {
                 let route = format!("repos/{}/{name}", self.login);
                 self.archive(&route, false).await.map_err(|rejected| {
                     rejected.map(|message| {
-                        format!("the repository is archived, and unarchiving it failed: {message}")
+                        format!("failed to unarchive the repository: {message}")
                     })
                 })?;
                 let done = call().await;
@@ -1133,14 +1133,14 @@ impl Client {
                     (done, Ok(())) => done,
                     (Ok(_), Err(left)) => Err(left.map(|message| {
                         format!(
-                            "the change was made, and the repository was left unarchived, as \
-                             archiving it again failed: {message}"
+                            "change made; failed to archive the repository again, leaving it \
+                             unarchived: {message}"
                         )
                     })),
                     (Err(done), Err(left)) => Err(done.map(|message| {
                         format!(
-                            "{message}; the repository was left unarchived, as archiving it \
-                             again failed: {}",
+                            "{message}; failed to archive the repository again, leaving it \
+                             unarchived: {}",
                             left.failure.message()
                         )
                     })),
@@ -1182,7 +1182,7 @@ impl Client {
         let key = fields
             .get("key")
             .and_then(Json::as_str)
-            .ok_or_else(|| Rejected::refused("a deploy key is created from its key"))?;
+            .ok_or_else(|| Rejected::refused("missing `key` of deploy key"))?;
         let read_only = fields
             .get("read_only")
             .and_then(Json::as_bool)
@@ -1236,7 +1236,7 @@ impl Client {
                 self.repository(name).await
             }
             Kind::DeployKey { .. } => {
-                Err(Rejected::refused("GitHub changes no field of a deploy key"))
+                Err(Rejected::refused("cannot update a deploy key"))
             }
         }
     }
@@ -1246,7 +1246,7 @@ impl Client {
         let login = self.login.as_str();
         match kind {
             Kind::Organization | Kind::Repository { .. } => Err(Rejected::refused(format!(
-                "belmont deletes no {}",
+                "cannot delete a {}",
                 <&str>::from(kind)
             ))),
             Kind::Membership { user } => {
@@ -1256,7 +1256,7 @@ impl Client {
             Kind::DeployKey { repository, .. } => {
                 let key: u64 = id
                     .parse()
-                    .map_err(|_| Rejected::refused(format!("`{id}` is no deploy key's id")))?;
+                    .map_err(|_| Rejected::refused(format!("invalid deploy key id `{id}`")))?;
                 let route = format!("repos/{login}/{repository}/keys/{key}");
                 self.writable(repository, async || -> Reply<_> {
                     self.request(&Method::DELETE, &route, None).await.map(drop)
@@ -1294,7 +1294,7 @@ impl Provider for Client {
         Ok(match kind {
             Kind::Organization => {
                 return Err(Failure::Refused(String::from(
-                    "GitHub creates no organization on request",
+                    "cannot create an organization",
                 )));
             }
             Kind::Membership { .. } => self.change(kind, "", fields).await?,
@@ -2535,8 +2535,8 @@ mod tests {
         assert_eq!(
             github.update(&repository("r"), &at("1"), &fields).await,
             Err(Failure::Refused(String::from(
-                "the change was made, and the repository was left unarchived, as archiving it \
-                 again failed: 403: Must have admin rights"
+                "change made; failed to archive the repository again, leaving it unarchived: \
+                 403: Must have admin rights"
             )))
         );
 
@@ -2558,8 +2558,8 @@ mod tests {
         assert_eq!(
             github.update(&repository("r"), &at("1"), &fields).await,
             Err(Failure::Refused(String::from(
-                "422: Validation Failed; the repository was left unarchived, as archiving it \
-                 again failed: 403: Must have admin rights"
+                "422: Validation Failed; failed to archive the repository again, leaving it \
+                 unarchived: 403: Must have admin rights"
             )))
         );
 
@@ -2572,8 +2572,7 @@ mod tests {
         assert_eq!(
             github.update(&repository("r"), &at("1"), &fields).await,
             Err(Failure::Refused(String::from(
-                "the repository is archived, and unarchiving it failed: 403: Must have admin \
-                 rights"
+                "failed to unarchive the repository: 403: Must have admin rights"
             )))
         );
     }
