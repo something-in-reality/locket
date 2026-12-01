@@ -17,7 +17,7 @@
 
       # The release version. Cargo's is `0.0.0`, so a release leaves the lock and the manifests, and
       # with them the dependency build, as they were.
-      version = "0.66.0";
+      version = "0.66.1";
 
       # The workspace's Cargo sources, the fixtures its tests read, and the compiler messages its
       # compile-fail tests expect.
