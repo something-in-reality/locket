@@ -5,8 +5,7 @@ use std::fmt;
 
 use serde_json::Value as Json;
 
-use crate::kind::{Exists, Info, Kind as _, Removal, Step};
-use crate::plan::{Difference, Fields};
+use crate::kind::{self, Exists, Info, Kind as _, Removal, Step};
 use crate::{cloudflare, github, google_cloud, google_workspace, resend};
 
 /// A resource: the account that holds it, and its kind with the name the provider tells it from
@@ -89,28 +88,28 @@ impl Kind {
     /// `bot_management`.
     #[must_use]
     pub fn key(&self) -> String {
-        let written = match self {
-            Kind::Cloudflare(kind) => kind.to_string(),
-            Kind::R2(kind) => kind.to_string(),
-            Kind::Github(kind) => kind.to_string(),
-            Kind::Resend(kind) => kind.to_string(),
-            Kind::GoogleWorkspace(kind) => kind.to_string(),
-            Kind::GoogleCloud(kind) => kind.to_string(),
-        };
+        let written = self.own().to_string();
         let key = written.strip_prefix(self.name()).unwrap_or(&written);
         key.strip_prefix('/').unwrap_or(key).to_owned()
     }
 
+    /// Returns the kind as its provider states it, which the plan and the pass ask what they know
+    /// of it ([`kind::Kind`]): its [`Info`], its defaults, the fields it compares, how a held value
+    /// agrees with a declared one, and what needs a new object.
+    pub(crate) fn own(&self) -> &dyn kind::Kind {
+        match self {
+            Kind::Cloudflare(kind) => kind,
+            Kind::R2(kind) => kind,
+            Kind::Github(kind) => kind,
+            Kind::Resend(kind) => kind,
+            Kind::GoogleWorkspace(kind) => kind,
+            Kind::GoogleCloud(kind) => kind,
+        }
+    }
+
     /// Returns what the plan and the pass know of the kind, as its provider states it.
     pub(crate) fn info(&self) -> &'static Info {
-        match self {
-            Kind::Cloudflare(kind) => kind.info(),
-            Kind::R2(kind) => kind.info(),
-            Kind::Github(kind) => kind.info(),
-            Kind::Resend(kind) => kind.info(),
-            Kind::GoogleWorkspace(kind) => kind.info(),
-            Kind::GoogleCloud(kind) => kind.info(),
-        }
+        self.own().info()
     }
 
     /// Returns whether `self`, a declared kind, names `listed`, a kind a provider's listing
@@ -152,56 +151,6 @@ impl Kind {
         }
     }
 
-    /// Returns whether `held`, the value of `field` the provider holds, agrees with `declared`,
-    /// as the kind compares them.
-    pub(crate) fn agrees(&self, field: &str, held: Option<&Json>, declared: &Json) -> bool {
-        match self {
-            Kind::Cloudflare(kind) => kind.agrees(field, held, declared),
-            Kind::R2(kind) => kind.agrees(field, held, declared),
-            Kind::Github(kind) => kind.agrees(field, held, declared),
-            Kind::Resend(kind) => kind.agrees(field, held, declared),
-            Kind::GoogleWorkspace(kind) => kind.agrees(field, held, declared),
-            Kind::GoogleCloud(kind) => kind.agrees(field, held, declared),
-        }
-    }
-
-    /// Returns whether setting `difference` needs a new object, as the kind states.
-    pub(crate) fn replaces(&self, difference: &Difference) -> bool {
-        match self {
-            Kind::Cloudflare(kind) => kind.replaces(difference),
-            Kind::R2(kind) => kind.replaces(difference),
-            Kind::Github(kind) => kind.replaces(difference),
-            Kind::Resend(kind) => kind.replaces(difference),
-            Kind::GoogleWorkspace(kind) => kind.replaces(difference),
-            Kind::GoogleCloud(kind) => kind.replaces(difference),
-        }
-    }
-
-    /// Returns the fields of `declared` the plan compares with `held`, as the kind states.
-    pub(crate) fn compared(&self, held: &Fields<Json>, declared: &Fields<Json>) -> Fields<Json> {
-        match self {
-            Kind::Cloudflare(kind) => kind.compared(held, declared),
-            Kind::R2(kind) => kind.compared(held, declared),
-            Kind::Github(kind) => kind.compared(held, declared),
-            Kind::Resend(kind) => kind.compared(held, declared),
-            Kind::GoogleWorkspace(kind) => kind.compared(held, declared),
-            Kind::GoogleCloud(kind) => kind.compared(held, declared),
-        }
-    }
-
-    /// Returns the fields the kind declares where a declaration leaves them out, with their
-    /// values.
-    pub(crate) fn defaults(&self) -> Fields<Json> {
-        match self {
-            Kind::Cloudflare(kind) => kind.defaults(),
-            Kind::R2(kind) => kind.defaults(),
-            Kind::Github(kind) => kind.defaults(),
-            Kind::Resend(kind) => kind.defaults(),
-            Kind::GoogleWorkspace(kind) => kind.defaults(),
-            Kind::GoogleCloud(kind) => kind.defaults(),
-        }
-    }
-
     /// Returns how belmont removes an object of this kind, when the provider creates one on
     /// request.
     pub(crate) fn removal(&self) -> Option<Removal> {
@@ -235,14 +184,6 @@ impl fmt::Display for Resource {
     /// Writes `<provider>/<account>/<kind>`.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let provider = self.kind.provider();
-        let account = &self.account;
-        match &self.kind {
-            Kind::Cloudflare(kind) => write!(f, "{provider}/{account}/{kind}"),
-            Kind::R2(kind) => write!(f, "{provider}/{account}/{kind}"),
-            Kind::Github(kind) => write!(f, "{provider}/{account}/{kind}"),
-            Kind::Resend(kind) => write!(f, "{provider}/{account}/{kind}"),
-            Kind::GoogleWorkspace(kind) => write!(f, "{provider}/{account}/{kind}"),
-            Kind::GoogleCloud(kind) => write!(f, "{provider}/{account}/{kind}"),
-        }
+        write!(f, "{provider}/{}/{}", self.account, self.kind.own())
     }
 }

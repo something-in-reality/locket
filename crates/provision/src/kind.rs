@@ -258,8 +258,9 @@ impl Info {
     }
 }
 
-/// A provider's kind of resource.
-pub(crate) trait Kind: PartialEq {
+/// A provider's kind of resource, written as `<name>/<key>`, or `<name>` for the one object of a
+/// kind.
+pub(crate) trait Kind: fmt::Display {
     /// Returns what the plan and the pass know of the kind.
     fn info(&self) -> &'static Info;
 
@@ -278,7 +279,10 @@ pub(crate) trait Kind: PartialEq {
 
     /// Returns whether `self`, a declared kind, names `listed`, a kind the provider lists: they
     /// are equal.
-    fn names(&self, listed: &Self) -> bool {
+    fn names(&self, listed: &Self) -> bool
+    where
+        Self: Sized + PartialEq,
+    {
         self == listed
     }
 

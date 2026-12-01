@@ -674,7 +674,7 @@ fn renames(entries: &[Entry]) -> impl Iterator<Item = (Subject, String)> {
             return None;
         };
         let kind = &entry.resource.kind;
-        let defaults = kind.defaults();
+        let defaults = kind.own().defaults();
         let declared: Fields<Json> = fields
             .iter()
             .filter(|(field, _)| !defaults.contains_key(*field))
@@ -726,7 +726,7 @@ pub(crate) fn differences(
 ) -> Vec<Difference> {
     declared
         .iter()
-        .filter(|(field, value)| !kind.agrees(field, held.get(*field), value))
+        .filter(|(field, value)| !kind.own().agrees(field, held.get(*field), value))
         .map(|(field, value)| Difference {
             field: field.clone(),
             held: held.get(field).cloned().unwrap_or_default(),
@@ -741,7 +741,7 @@ pub(crate) fn differences(
 /// provider's answer holds; it returns the others, which are neither compared nor sent.
 fn change(resource: &Resource, declared: &Fields<Json>, held: &[&Listed]) -> (Change, Vec<String>) {
     let kind = &resource.kind;
-    let mut fields = kind.defaults();
+    let mut fields = kind.own().defaults();
     fields.extend(declared.clone());
     let held = match held {
         [] if kind.creates() => return (Change::Create(fields), Vec::new()),
@@ -753,6 +753,7 @@ fn change(resource: &Resource, declared: &Fields<Json>, held: &[&Listed]) -> (Ch
         held => return (Change::Failed(shared(held)), Vec::new()),
     };
     let (answered, unanswered): (Fields<Json>, Fields<Json>) = kind
+        .own()
         .compared(&held.fields, &fields)
         .into_iter()
         .partition(|(field, _)| held.fields.contains_key(field));
@@ -763,7 +764,7 @@ fn change(resource: &Resource, declared: &Fields<Json>, held: &[&Listed]) -> (Ch
         Change::Unchanged
     } else if differences
         .iter()
-        .any(|difference| kind.replaces(difference))
+        .any(|difference| kind.own().replaces(difference))
     {
         Change::Replace {
             held,
