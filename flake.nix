@@ -40,7 +40,12 @@
         "x86_64-linux"
         "aarch64-darwin"
       ];
-      imports = [ ./nix/workspace.nix ];
+      imports = [
+        ./nix/workspace.nix
+        ./nix/checks.nix
+        ./nix/dev.nix
+        ./nix/darwin/launcher.nix
+      ];
       flake.lib.compose = import ./nix/compose.nix { inherit self; };
       # The number of the form the configurations, the log's records and the hosts' processes take:
       # `belmont` refuses a cluster that locks a belmont of another schema.
