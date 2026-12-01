@@ -53,7 +53,7 @@ impl Reach {
         let builder = Endpoint::builder(Relay::from(pinned.relay().cloned()));
         let client = Client::bind(builder, &cluster, hosts.into_iter().map(EndpointId::from))
             .await
-            .context("binding this process's endpoint")?;
+            .context("failed to bind the endpoint")?;
         Ok(Reach {
             cluster,
             client,
@@ -137,11 +137,10 @@ fn skipped(skipped: &mut Skipped, record: Record<Undecoded<Declaration>>) {
 /// belmont skips, with its offset and the reason: the hosts that read it act on it, and this
 /// process acts on the newest it reads. `host` names the log's host.
 pub(crate) async fn warn_skipped(log: &Log, host: impl Display) -> Result<()> {
-    let folded = log.fold(skipped).await.with_context(|| host.to_string())?;
+    let folded = log.fold(skipped).await.with_context(|| format!("failed to read the log of host `{host}`"))?;
     if let Some((offset, reason)) = &*folded.borrow() {
         eprintln!(
-            "declaration {offset} is unreadable by this belmont ({reason}); hosts that can read \
-             it run it; update belmont"
+            "declaration {offset} unreadable: {reason}; update belmont"
         );
     }
     Ok(())

@@ -73,14 +73,13 @@ impl Settings {
             return Err(outside(&start));
         }
         let membership = Membership::read(membership)?.context(
-            "not in an infrastructure directory, and this machine belongs to no cluster",
+            "infrastructure directory not found, and this machine belongs to no cluster",
         )?;
         if let Some(cluster) = &self.cluster
             && cluster != membership.name()
         {
             bail!(
-                "this machine belongs to the cluster `{}`; reach `{cluster}` from its \
-                 infrastructure directory",
+                "unknown cluster `{cluster}`: this machine belongs to `{}`",
                 membership.name()
             );
         }
@@ -91,7 +90,7 @@ impl Settings {
     /// `current`.
     fn start(&self, current: &Path) -> Result<PathBuf> {
         let directory = self.directory.as_deref().unwrap_or(current);
-        std::path::absolute(directory).with_context(|| format!("reading {}", directory.display()))
+        std::path::absolute(directory).with_context(|| format!("failed to resolve `{}`", directory.display()))
     }
 
     /// Returns the cluster's name and directory, `<infrastructure>/clusters/<name>`: the one
@@ -107,13 +106,13 @@ impl Settings {
         if let Some(cluster) = &self.cluster {
             let dir = clusters.join(cluster.as_str());
             if !dir.is_dir() {
-                bail!("no cluster `{cluster}` in {}", clusters.display());
+                bail!("unknown cluster `{cluster}`: `{}` is not a directory", dir.display());
             }
             return Ok(Some((cluster.clone(), dir)));
         }
         let entries = match fs_err::read_dir(&clusters) {
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-            entries => entries.with_context(|| format!("reading {}", clusters.display()))?,
+            entries => entries.with_context(|| format!("failed to read `{}`", clusters.display()))?,
         };
         let mut declared = Vec::new();
         for entry in entries {
@@ -122,7 +121,7 @@ impl Settings {
                 let name = entry.file_name().to_string_lossy().into_owned();
                 let name: Name = name.parse().with_context(|| {
                     format!(
-                        "reading the name of the cluster at {}",
+                        "failed to read the cluster name at `{}`",
                         entry.path().display()
                     )
                 })?;
@@ -147,7 +146,7 @@ impl Settings {
     pub(crate) fn cluster(&self, infrastructure: &Path) -> Result<(Name, PathBuf)> {
         self.declared(infrastructure)?.ok_or_else(|| {
             anyhow!(
-                "{} declares no cluster; add one as {CLUSTERS}/<NAME>/cluster.toml",
+                "no cluster declared in `{}`; add `{CLUSTERS}/<NAME>/cluster.toml`",
                 infrastructure.display()
             )
         })
@@ -164,8 +163,8 @@ impl Settings {
             })
             .ok_or_else(|| {
                 anyhow!(
-                    "expected the root seed's path, found no home directory to hold {SEED}; name \
-                     it with --seed or BELMONT_SEED"
+                    "root seed path not found: no home directory; pass `--seed` or set \
+                     `BELMONT_SEED`"
                 )
             })
     }
@@ -176,11 +175,11 @@ impl Settings {
         let path = self.seed()?;
         Seed::<Root>::read(&path).map_err(|error| match error {
             identity::Error::Io(error) if error.kind() == io::ErrorKind::NotFound => anyhow!(
-                "no root seed at {}; create one with `belmont seed new`",
+                "no root seed at `{}`; create one with `belmont seed new`",
                 path.display()
             ),
             error => anyhow::Error::from(error)
-                .context(format!("reading the root seed at {}", path.display())),
+                .context(format!("failed to read the root seed at `{}`", path.display())),
         })
     }
 
@@ -218,7 +217,7 @@ impl Source {
             Source::Directory { name, dir, .. } => {
                 let lock = Lock::read(dir)?.with_context(|| {
                     format!(
-                        "expected {}, found none; `belmont plan` writes it",
+                        "lock file `{}` not found; write it with `belmont plan`",
                         dir.join(LOCK).display()
                     )
                 })?;
@@ -240,8 +239,7 @@ fn nearest(start: &Path) -> Option<PathBuf> {
 /// Returns the refusal of `start`, which no infrastructure directory holds.
 fn outside(start: &Path) -> anyhow::Error {
     anyhow!(
-        "not in an infrastructure directory: no {CLUSTERS}/ or {SERVICES}/ in {} or any parent \
-         directory",
+        "infrastructure directory not found: no {CLUSTERS}/ or {SERVICES}/ in `{}` or a parent",
         start.display()
     )
 }
@@ -249,7 +247,7 @@ fn outside(start: &Path) -> anyhow::Error {
 /// Opens the declaration of the cluster at `dir` under `root`, writing `cluster.lock` when it
 /// changed.
 pub(crate) fn open(dir: &Path, root: &Seed<Root>) -> Result<Declaration> {
-    Declaration::open(dir, root).with_context(|| format!("reading {}", dir.display()))
+    Declaration::open(dir, root).with_context(|| format!("failed to read the declaration in `{}`", dir.display()))
 }
 
 /// Returns the cluster chosen at a terminal among `several`, listed by number.
@@ -258,10 +256,10 @@ pub(crate) fn open(dir: &Path, root: &Seed<Root>) -> Result<Declaration> {
 ///
 /// No terminal to choose at, and an answer that is neither a listed number nor a listed name.
 fn choose(several: &[Name]) -> Result<Name> {
-    let listed: Vec<String> = several.iter().map(ToString::to_string).collect();
+    let listed: Vec<String> = several.iter().map(|name| format!("`{name}`")).collect();
     let refused = || {
         anyhow!(
-            "the infrastructure directory declares the clusters {}; name one with --cluster",
+            "several clusters declared ({}); choose one with `--cluster`",
             listed.join(", ")
         )
     };
@@ -279,7 +277,7 @@ fn choose(several: &[Name]) -> Result<Name> {
         .or_else(|| several.iter().find(|cluster| cluster.as_str() == answer));
     chosen.cloned().with_context(|| {
         format!(
-            "expected a number from 1 to {} or a cluster's name, found `{answer}`",
+            "invalid answer `{answer}`: expected a number from 1 to {} or a cluster name",
             several.len()
         )
     })
@@ -349,8 +347,7 @@ mod tests {
             let refused = settings(None).cluster(dir).expect_err("two clusters");
             assert_eq!(
                 refused.to_string(),
-                "the infrastructure directory declares the clusters dev, prod; name one with \
-                 --cluster"
+                "several clusters declared (`dev`, `prod`); choose one with `--cluster`"
             );
         }
         let (name, found) = settings(Some("prod"))
@@ -423,7 +420,7 @@ log = "493b2d3b6138015f623f49d18125ff29d7c4bf9a16ed8ddf1277e75ef7a28716"
         );
         let refused = found.membership().expect_err("no cluster.lock");
         assert!(
-            refused.to_string().contains("`belmont plan` writes it"),
+            refused.to_string().contains("write it with `belmont plan`"),
             "{refused}"
         );
 
@@ -445,8 +442,7 @@ log = "493b2d3b6138015f623f49d18125ff29d7c4bf9a16ed8ddf1277e75ef7a28716"
             .expect_err("another cluster");
         assert_eq!(
             refused.to_string(),
-            "this machine belongs to the cluster `dev`; reach `prod` from its infrastructure \
-             directory"
+            "unknown cluster `prod`: this machine belongs to `dev`"
         );
 
         let refused = settings(None)
@@ -454,7 +450,7 @@ log = "493b2d3b6138015f623f49d18125ff29d7c4bf9a16ed8ddf1277e75ef7a28716"
             .expect_err("neither");
         assert_eq!(
             refused.to_string(),
-            "not in an infrastructure directory, and this machine belongs to no cluster"
+            "infrastructure directory not found, and this machine belongs to no cluster"
         );
         let named = Settings {
             directory: Some(outside.path().to_owned()),
@@ -464,7 +460,7 @@ log = "493b2d3b6138015f623f49d18125ff29d7c4bf9a16ed8ddf1277e75ef7a28716"
         assert!(
             refused
                 .to_string()
-                .starts_with("not in an infrastructure directory: ")
+                .starts_with("infrastructure directory not found: ")
         );
     }
 
@@ -523,7 +519,7 @@ log = "493b2d3b6138015f623f49d18125ff29d7c4bf9a16ed8ddf1277e75ef7a28716"
         assert_eq!(
             refused.to_string(),
             format!(
-                "no root seed at {}; create one with `belmont seed new`",
+                "no root seed at `{}`; create one with `belmont seed new`",
                 path.display()
             )
         );
