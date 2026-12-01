@@ -23,19 +23,19 @@ pub(crate) async fn run(settings: &Settings, host: &Name) -> Result<()> {
     let declared = declaration.host(host)?;
     let path = match (declared.class(), declared.guest()) {
         (Class::Darwin, _) => {
-            bail!("host `{host}` is a darwin host; `belmont apply` on that Mac configures it")
+            bail!("cannot build an image of Mac `{host}`; run `belmont apply` on it")
         }
         (Class::Nixos, Some(_)) => build::disk(host),
         (Class::Nixos, None) => PathBuf::from(format!("{host}.raw")),
     };
     if path.exists() {
-        bail!("{} exists; move it away to build another", path.display());
+        bail!("`{}` already exists; move it away", path.display());
     }
     if let Some(guest) = declared.guest()
         && path.parent().is_some_and(|directory| !directory.is_dir())
     {
         bail!(
-            "{} is missing; run `belmont build {host}` on `{}`, the guest's Mac",
+            "directory `{}` not found; run `belmont build {host}` on `{}`",
             path.parent().unwrap_or(&path).display(),
             guest.hypervisor()
         );
@@ -64,12 +64,10 @@ async fn flake<'a>(
 ) -> Result<(Daemon, build::Flake<'a>)> {
     let mut daemon = Daemon::connect()
         .await
-        .context("connecting to the local nix daemon")?;
+        .context("failed to connect to the nix daemon")?;
     let flake = build::Flake::new(&mut daemon, declaration, infrastructure, belmont)
         .await
-    .context(
-        "locking the cluster's flake and adding it and the infrastructure directory to the store",
-    )?;
+    .context("failed to lock the cluster flake")?;
     Ok((daemon, flake))
 }
 
@@ -87,16 +85,16 @@ pub(crate) async fn image(
     let image = flake
         .boot_image(declared)
         .await
-        .with_context(|| format!("evaluating the image of host `{host}`"))?;
+        .with_context(|| format!("failed to evaluate the image of host `{host}`"))?;
     let out_link = tempfile::tempdir()?;
     let image = image
         .build(daemon, &out_link.path().join("image"))
         .await
-        .with_context(|| format!("building the image of host `{host}`"))?;
+        .with_context(|| format!("failed to build the image of host `{host}`"))?;
     let built = image.store_path().clone();
     let stamped = path.clone();
     tokio::task::spawn_blocking(move || image.stamp(&credential, stamped))
         .await?
-        .with_context(|| format!("writing {}", path.display()))?;
+        .with_context(|| format!("failed to write `{}`", path.display()))?;
     Ok(built)
 }

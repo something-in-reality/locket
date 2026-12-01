@@ -32,7 +32,7 @@ pub(crate) async fn run(settings: &Settings, topic: Topic, follow: bool) -> Resu
     cluster
         .close_after(async {
             let (log, id) = cluster.log();
-            let host = format!("log host {id}");
+            let host = format!("failed to read the log of host `{id}`");
             let declarations = log.fold(Declaration::newest).await.context(host.clone())?;
             match topic {
                 Topic::Declaration => print::<Declaration>(&log, &host, declarations, follow).await,
@@ -80,7 +80,7 @@ async fn print<T: Payload + Display>(
         if !follow {
             return Ok(());
         }
-        printed.changed().await.context("the log ended the fold")?;
+        printed.changed().await.context("log closed before the output ended")?;
     }
 }
 

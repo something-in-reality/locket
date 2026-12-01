@@ -198,7 +198,7 @@ async fn main() -> ExitCode {
         Ok(code) => code,
         Err(error) if is_broken_pipe(&error) => ExitCode::SUCCESS,
         Err(error) => {
-            eprintln!("belmont: {error:#}");
+            eprintln!("error: {error:?}");
             ExitCode::FAILURE
         }
     }

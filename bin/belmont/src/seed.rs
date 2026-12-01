@@ -27,9 +27,6 @@ pub(crate) fn create(path: &Path) -> Result<Seed<Root>> {
         fs_err::create_dir_all(parent)?;
     }
     Seed::<Root>::create_new(path).with_context(|| {
-        format!(
-            "creating the root seed at {}; a seed already there is kept",
-            path.display()
-        )
+        format!("failed to create the root seed at `{}`", path.display())
     })
 }
