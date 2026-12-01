@@ -594,7 +594,7 @@ def secret() -> None:
     """Checkpoint 7: a change of the secret `b`'s unit `reader` reads, alone: `apply` reports `b`
     running its new system, and once `reader` has read the new secret, it has read the secret at
     every moment from the first time it read it."""
-    status, out, err = run(f"secret {SECRET}", stdin="second\n")
+    status, out, err = run(f"seal {SECRET}", stdin="second\n")
     assert status == 0, f"{out}{err}"
     report = belmont("apply", CONVERGE)
     assert lines(report, "= a", "~ b", "✓ b"), report

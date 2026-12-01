@@ -16,7 +16,10 @@
       inherit (workspace) craneLib commonArgs args;
 
       # The programs the tests run.
-      tools = [ pkgs.nix ];
+      tools = [
+        pkgs.nix
+        pkgs.procps
+      ];
 
       # The base system of this platform, as the checks compose it.
       base = self.lib.compose (
