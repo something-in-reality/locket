@@ -24,6 +24,8 @@ tokio = { workspace = true, features = ["sync", "time"] }
 futures-util.workspace = true
 # Cloudflare's retry: exponential backoff with jitter, adjusted to `Retry-After`.
 backon.workspace = true
+# A DNS name's A-labels (Punycode), the form Cloudflare holds a name in.
+idna = "1"
 # The providers' REST APIs. TLS is rustls on ring, the provider the rest of the tree uses, with
 # the Mozilla roots.
 reqwest = { version = "0.13", default-features = false, features = [

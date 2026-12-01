@@ -5,7 +5,8 @@
 //! name is for people and is no part of a record's identity. The provider's token,
 //! `services/cloudflare/token.secret`, is an API token with Zone Read and DNS Write on every
 //! zone, and Zone Settings Write and Bot Management Write on a zone that declares either. A zone
-//! is found by its name; belmont creates and deletes no zone.
+//! is found by its name, in Punycode where it has Unicode labels; belmont creates and deletes no
+//! zone.
 //!
 //! ```toml
 //! # services/cloudflare/012.dev/default.toml
@@ -24,21 +25,28 @@
 //! A record is identified by its type, name and content, and a CNAME, the one record at its
 //! name, by its type and name.
 //!
-//! A held record's name is read in full, lower case, without a trailing dot, and its content as
-//! the zone holds it. [`Kind::agrees`] compares a held value with a declared one: a CNAME target
-//! up to case and one trailing dot, a TXT up to quoting and splitting into 255-byte strings, an
-//! AAAA up to address notation, a setting's value as JSON, and a bot management field the zone's
-//! plan does not hold as agreeing. A record is changed by overwriting it whole, so its comment
-//! and tags are kept; a proxied record's TTL is 1. A setting is patched with its typed value and
-//! never deleted; bot management takes the fields Cloudflare's reference names writable, each
-//! with the values it lists ([`BotManagement`]), and is put whole, the held configuration with
-//! the declared fields laid over it, `ai_agents` by agent. A zone on Cloudflare's per-category
-//! AI controls accepts `ai_bots_protection` and keeps its held value, which the pass reports as
-//! a failure of the change. A request is sent again as [`http::retry`] says.
+//! A held record's name is read in full, lower case, without a trailing dot, its Unicode labels
+//! in Punycode as Cloudflare holds them, and its content as the zone holds it. A declared name
+//! may write its labels in Unicode. [`Kind::agrees`] compares a held value with a declared one:
+//! the host name of a CNAME, MX, NS or PTR up to case and one trailing dot, a TXT up to quoting
+//! and splitting into 255-byte strings, an AAAA up to address notation, a setting's value as
+//! JSON, and a bot management field the zone's plan does not hold as agreeing. A declared record
+//! is refused where Cloudflare's API refuses it whatever the zone's plan: `proxied = true` of a
+//! type it does not proxy, and a TTL or a priority outside its range. A record is changed by
+//! overwriting it whole, so its comment and tags are kept; a proxied record's TTL is 1. A
+//! setting is patched with its typed value and never deleted, and read by its id where the
+//! zone's list leaves it out. Bot management takes the fields Cloudflare's reference names
+//! writable, each with the values it lists ([`BotManagement`]), and is put with the fields that
+//! change alone, `ai_agents` with its held agents under the declared ones. A zone on
+//! Cloudflare's per-category AI controls accepts `ai_bots_protection` and keeps its held value,
+//! which the pass reports as a failure of the change. A client looks its zone up once. A
+//! request is sent again as [`http::retry`] says.
 
-use std::collections::BTreeMap;
+use std::borrow::Cow;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::net::Ipv6Addr;
+use std::ops::RangeInclusive;
 
 use reqwest::Method;
 use reqwest::header::AUTHORIZATION;
@@ -46,6 +54,7 @@ use secrecy::{ExposeSecret as _, SecretString};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value as Json, json};
+use tokio::sync::OnceCell;
 
 use crate::http::{self, Call, Failure, Unseen};
 use crate::kind::{self, Exists, Info, Step};
@@ -68,6 +77,16 @@ const VALUE: &str = "value";
 /// How many objects one page of a list holds.
 const PER_PAGE: u32 = 100;
 
+/// The record types Cloudflare proxies.
+const PROXIABLE: [Type; 3] = [Type::A, Type::Aaaa, Type::Cname];
+
+/// The widest range of TTLs in seconds a record takes besides 1, Cloudflare's automatic: 30 to
+/// 86400 on an Enterprise zone, from 60 on any other, whose plan belmont does not read.
+const TTL: RangeInclusive<i64> = 30..=86_400;
+
+/// The priorities a record takes.
+const PRIORITY: RangeInclusive<i64> = 0..=65_535;
+
 /// A Cloudflare resource, with the name the zone tells it from its siblings by.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, strum::IntoStaticStr)]
 #[strum(serialize_all = "snake_case")]
@@ -76,7 +95,7 @@ pub enum Kind {
     DnsRecord {
         /// The record's type, as `A`.
         r#type: String,
-        /// The record's name, lower case, without a trailing dot.
+        /// The record's name, lower case, without a trailing dot, in Punycode.
         name: String,
         /// The record's content; `None` names the one record of its type at its name: a CNAME.
         content: Option<String>,
@@ -391,16 +410,60 @@ pub(crate) enum Type {
 pub(crate) struct Record {
     /// The type.
     r#type: Type,
-    /// The name, in full, lower case, without a trailing dot.
+    /// The name, in full, lower case, without a trailing dot; its labels may be Unicode.
     name: String,
     /// The content.
     content: String,
-    /// The time to live in seconds; 1 is Cloudflare's automatic.
-    ttl: Option<u32>,
+    /// The time to live in seconds, as written; 1 is Cloudflare's automatic.
+    ttl: Option<i64>,
     /// Whether Cloudflare proxies the name.
     proxied: Option<bool>,
-    /// A mail exchanger's priority.
-    priority: Option<u16>,
+    /// A mail exchanger's priority, as written.
+    priority: Option<i64>,
+}
+
+impl Record {
+    /// Returns what the record, declared in the zone `zone`, is expected to be where it is not:
+    /// its name lower case without a trailing dot and in the zone, `proxied = true` only of a
+    /// type Cloudflare proxies, and a TTL and a priority in the ranges Cloudflare takes.
+    fn validate(&self, zone: &str) -> Result<(), String> {
+        let Record {
+            r#type,
+            name,
+            ttl,
+            proxied,
+            priority,
+            ..
+        } = self;
+        if *name != name.trim_end_matches('.').to_lowercase() {
+            return Err(format!(
+                "a record's name lower case without a trailing dot, found `{name}`"
+            ));
+        }
+        let held = punycode(name)
+            .map_err(|_| format!("a record's name of valid DNS labels, found `{name}`"))?;
+        if held != zone && !held.ends_with(&format!(".{zone}")) {
+            return Err(format!("a record's name in the zone, found `{name}`"));
+        }
+        if *proxied == Some(true) && !PROXIABLE.contains(r#type) {
+            return Err(format!(
+                "`proxied = true` on an A, AAAA or CNAME record, found a {} record `{name}`",
+                r#type
+            ));
+        }
+        if let Some(ttl) = ttl.filter(|ttl| *ttl != 1 && !TTL.contains(ttl)) {
+            return Err(format!(
+                "`ttl` 1 (automatic) or 60 to 86400 seconds, 30 to 86400 on an Enterprise zone, \
+                 found {ttl} of `{name}`"
+            ));
+        }
+        if let Some(priority) = priority.filter(|priority| !PRIORITY.contains(priority)) {
+            return Err(format!(
+                "`priority` 0 to 65535, found {priority} of `{name}`"
+            ));
+        }
+        Ok(())
+    }
 }
 
 impl Zone {
@@ -411,34 +474,29 @@ impl Zone {
         self
     }
 
-    /// Returns the refusal of the zone `zone`, declared in `dir`, when a record's name is not
-    /// lower case, ends in a dot, or lies outside the zone.
+    /// Returns the refusal of the zone `zone`, declared in `dir`, when a record declares what
+    /// [`Record::validate`] refuses.
     pub(crate) fn validate(&self, dir: &str, zone: &str) -> crate::Result<()> {
-        for record in &self.records {
-            let name = &record.name;
-            if *name != normal(name) {
-                return Err(crate::Error::declared(format!(
-                    "{dir}/: zone `{zone}`: expected a record's name lower case without a \
-                     trailing dot, found `{name}`"
-                )));
-            }
-            if name != zone && !name.ends_with(&format!(".{zone}")) {
-                return Err(crate::Error::declared(format!(
-                    "{dir}/: zone `{zone}`: expected a record's name in the zone, found `{name}`"
-                )));
-            }
-        }
-        Ok(())
+        self.records.iter().try_for_each(|record| {
+            record.validate(zone).map_err(|expected| {
+                crate::Error::declared(format!("{dir}/: zone `{zone}`: expected {expected}"))
+            })
+        })
     }
 
     /// Returns the resources the zone declares, each with its declared fields.
     pub(crate) fn resources(&self) -> Vec<(Kind, Fields<Json>)> {
         let records = self.records.iter().map(|record| {
             let r#type = record.r#type.to_string();
-            let content = keyed(&r#type, &record.content);
+            let written = if hostname(&r#type) {
+                host(&record.content)
+            } else {
+                record.content.clone()
+            };
+            let content = keyed(&r#type, &written);
             let mut fields = Fields::new();
             if content.is_none() {
-                fields.insert(String::from(CONTENT), Json::from(record.content.clone()));
+                fields.insert(String::from(CONTENT), Json::from(written));
             }
             let optional = [
                 ("ttl", record.ttl.map(Json::from)),
@@ -452,7 +510,7 @@ impl Zone {
             );
             let kind = Kind::DnsRecord {
                 r#type,
-                name: record.name.clone(),
+                name: normal(&record.name),
                 content,
             };
             (kind, fields)
@@ -513,7 +571,9 @@ struct CloudflareZone {
     name: Option<String>,
 }
 
-/// A DNS record, as Cloudflare holds it.
+/// A DNS record, as Cloudflare holds it: the members belmont reads, then those it knows and
+/// does not, which the note of unread members leaves out. A record's `data`, which holds the
+/// value of a CAA, SRV or HTTPS record, is unknown and named.
 #[derive(Debug, Deserialize)]
 struct CloudflareRecord {
     id: String,
@@ -523,21 +583,53 @@ struct CloudflareRecord {
     ttl: Option<u32>,
     proxied: Option<bool>,
     priority: Option<u16>,
+    #[serde(rename = "comment", default)]
+    _comment: Json,
+    #[serde(rename = "tags", default)]
+    _tags: Json,
+    #[serde(rename = "meta", default)]
+    _meta: Json,
+    #[serde(rename = "settings", default)]
+    _settings: Json,
+    #[serde(rename = "private_routing", default)]
+    _private_routing: Json,
+    #[serde(rename = "proxiable", default)]
+    _proxiable: Json,
+    #[serde(rename = "created_on", default)]
+    _created_on: Json,
+    #[serde(rename = "modified_on", default)]
+    _modified_on: Json,
+    #[serde(rename = "comment_modified_on", default)]
+    _comment_modified_on: Json,
+    #[serde(rename = "tags_modified_on", default)]
+    _tags_modified_on: Json,
+    #[serde(rename = "zone_id", default)]
+    _zone_id: Json,
+    #[serde(rename = "zone_name", default)]
+    _zone_name: Json,
 }
 
-/// A zone's setting, as Cloudflare holds it.
+/// A zone's setting, as Cloudflare holds it: the members belmont reads, then those it knows and
+/// does not.
 #[derive(Debug, Deserialize)]
 struct CloudflareSetting {
     id: String,
-    value: Json,
+    /// The value; a setting that holds none is listed without one.
+    value: Option<Json>,
+    #[serde(rename = "editable", default)]
+    _editable: Json,
+    #[serde(rename = "modified_on", default)]
+    _modified_on: Json,
+    #[serde(rename = "time_remaining", default)]
+    _time_remaining: Json,
 }
 
-/// One account's client: its token and its zone.
-#[derive(Clone)]
+/// One account's client: its token and its zone, whose id it looks up once.
 pub(crate) struct Client {
     http: reqwest::Client,
     token: SecretString,
     zone: String,
+    id: OnceCell<String>,
     api: String,
 }
 
@@ -549,9 +641,16 @@ impl fmt::Debug for Client {
     }
 }
 
-/// Returns a name as records are compared: lower case, without a trailing dot.
+/// Returns `name` in Punycode, the form Cloudflare holds a name in, lower case; an error when a
+/// label is no valid DNS label.
+fn punycode(name: &str) -> Result<String, idna::Errors> {
+    idna::domain_to_ascii_cow(name.as_bytes(), idna::AsciiDenyList::EMPTY).map(Cow::into_owned)
+}
+
+/// Returns a name as records are compared: in Punycode, lower case, without a trailing dot.
 fn normal(name: &str) -> String {
-    name.trim_end_matches('.').to_lowercase()
+    let name = name.trim_end_matches('.');
+    punycode(name).unwrap_or_else(|_| name.to_lowercase())
 }
 
 /// Returns `name` as a full name of `zone`: the zone's name for `@`, and a name outside the zone
@@ -567,13 +666,22 @@ fn qualified(zone: &str, name: &str) -> String {
     }
 }
 
-/// Returns a CNAME's target as it is compared: lower case, without one trailing dot; the root
-/// `.` stays.
-fn target(content: &str) -> String {
-    let lower = content.to_lowercase();
-    match lower.strip_suffix('.') {
-        Some(stripped) if !stripped.is_empty() => stripped.to_owned(),
-        _ => lower,
+/// The types whose content is a host name: Cloudflare's reference describes a CNAME's as a valid
+/// hostname, an MX's as a mail server hostname, an NS's as a name server host name and a PTR's
+/// as the domain name pointing to the address.
+const HOSTNAME: [&str; 4] = ["CNAME", "MX", "NS", "PTR"];
+
+/// Returns whether a record of `type` holds a host name as its content.
+fn hostname(r#type: &str) -> bool {
+    HOSTNAME.contains(&r#type)
+}
+
+/// Returns a host name as it is compared: as [`normal`] writes a name, the root `.` as itself.
+fn host(content: &str) -> String {
+    if content == "." {
+        String::from(content)
+    } else {
+        normal(content)
     }
 }
 
@@ -607,12 +715,12 @@ fn text(content: &str) -> String {
     unquoted(content).unwrap_or_else(|| content.to_owned())
 }
 
-/// Returns whether `held` and `declared` are the same content of a record of `type`: CNAME
-/// targets ignore case and one trailing dot, TXT contents compare as text whatever their quoting
-/// and splitting, AAAA addresses compare as addresses, and any other content compares as written.
+/// Returns whether `held` and `declared` are the same content of a record of `type`: host names
+/// ignore case and one trailing dot, TXT contents compare as text whatever their quoting and
+/// splitting, AAAA addresses compare as addresses, and any other content compares as written.
 fn same_content(r#type: &str, held: &str, declared: &str) -> bool {
     match r#type {
-        "CNAME" => target(held) == target(declared),
+        r#type if hostname(r#type) => host(held) == host(declared),
         "TXT" => text(held) == text(declared),
         "AAAA" => match (held.parse::<Ipv6Addr>(), declared.parse::<Ipv6Addr>()) {
             (Ok(held), Ok(declared)) => held == declared,
@@ -701,28 +809,25 @@ fn overwrite(current: Json, fields: &Fields<Json>) -> Call<Json> {
     Ok(body)
 }
 
-/// The fields of bot management's answer that Cloudflare's reference names read-only, which a
-/// write does not take.
-const BOT_ASSIGNED: [&str; 2] = ["using_latest_model", "stale_zone_configuration"];
-
-/// Returns the body of bot management's put: `held`, the configuration held, with `fields` laid
-/// over it, an object field by its members, less the read-only fields.
+/// Returns the body of bot management's put: `fields`, those that change, alone, as the
+/// reference's examples put the fields they change, an object field with the members `held`
+/// holds of it under the declared ones.
 fn bot_body(held: &Fields<Json>, fields: &Fields<Json>) -> Json {
-    let mut body: Map<String, Json> = held
+    let body: Map<String, Json> = fields
         .iter()
-        .filter(|(field, _)| !BOT_ASSIGNED.contains(&field.as_str()))
-        .map(|(field, value)| (field.clone(), value.clone()))
+        .map(|(field, value)| {
+            let value = match (held.get(field), value) {
+                (Some(Json::Object(held)), Json::Object(declared)) => {
+                    let mut members = held.clone();
+                    members.retain(|_, member| !member.is_null());
+                    members.extend(declared.clone());
+                    Json::Object(members)
+                }
+                _ => value.clone(),
+            };
+            (field.clone(), value)
+        })
         .collect();
-    for (field, value) in fields {
-        match (body.get_mut(field), value) {
-            (Some(Json::Object(held)), Json::Object(declared)) => {
-                held.extend(declared.clone());
-            }
-            _ => {
-                body.insert(field.clone(), value.clone());
-            }
-        }
-    }
     Json::Object(body)
 }
 
@@ -738,6 +843,7 @@ impl Client {
             http: http::client(),
             token,
             zone: zone.to_owned(),
+            id: OnceCell::new(),
             api: api.to_owned(),
         }
     }
@@ -820,36 +926,40 @@ impl Client {
         Ok((items, unseen))
     }
 
-    /// Returns the id of the zone named `zone`: `None` when no zone has that name, and a refusal
-    /// when more than one does.
-    async fn lookup(&self, zone: &str) -> Call<Option<String>> {
+    /// Returns the id of the zone named as the client's: a refusal when the token reaches no zone
+    /// of that name or more than one.
+    async fn lookup(&self) -> Call<String> {
+        let zone = &self.zone;
         let (zones, _): (Vec<CloudflareZone>, _) = self
-            .call(Method::GET, "zones", &[("name", zone.to_owned())], None)
+            .call(Method::GET, "zones", &[("name", zone.clone())], None)
             .await?;
-        let mut named: Vec<CloudflareZone> = zones
+        let named: Vec<CloudflareZone> = zones
             .into_iter()
             .filter(|found| {
                 found
                     .name
                     .as_deref()
-                    .is_none_or(|name| normal(name) == zone)
+                    .is_none_or(|name| normal(name) == *zone)
             })
             .collect();
-        match named.len() {
-            0 => Ok(None),
-            1 => Ok(named.pop().map(|found| found.id)),
+        match named.as_slice() {
+            [] => Err(Failure::Refused(format!(
+                "the token reaches no zone `{zone}`"
+            ))),
+            [found] => Ok(found.id.clone()),
             found => Err(Failure::Refused(format!(
-                "expected exactly one zone `{zone}`, found {found}"
+                "expected exactly one zone `{zone}`, found {}",
+                found.len()
             ))),
         }
     }
 
-    /// Returns the id of the client's zone.
-    async fn zone_id(&self) -> Call<String> {
-        let zone = &self.zone;
-        self.lookup(zone)
-            .await?
-            .ok_or_else(|| Failure::Refused(format!("the token reaches no zone `{zone}`")))
+    /// Returns the id of the client's zone, looked up by the first call that needs it.
+    async fn zone_id(&self) -> Call<&str> {
+        self.id
+            .get_or_try_init(|| self.lookup())
+            .await
+            .map(String::as_str)
     }
 
     /// Returns `record` as listed: its name in full, and its content, TTL, proxying and priority.
@@ -878,12 +988,16 @@ impl Client {
         }
     }
 
-    /// Returns `setting` as listed: its value.
+    /// Returns `setting` as listed: its value, when it holds one.
     fn setting(&self, setting: CloudflareSetting) -> Listed {
         Listed {
             id: format!("{}/{}", self.zone, setting.id),
             kind: ResourceKind::Cloudflare(Kind::Setting { id: setting.id }),
-            fields: Fields::from([(String::from(VALUE), setting.value)]),
+            fields: setting
+                .value
+                .map(|value| (String::from(VALUE), value))
+                .into_iter()
+                .collect(),
         }
     }
 
@@ -898,16 +1012,36 @@ impl Client {
         Ok(Listing { listed, unseen })
     }
 
-    /// Returns the settings of the zone, held as `id`, as listed.
-    async fn settings(&self, id: &str) -> Call<Listing> {
+    /// Returns the settings of the zone, held as `id`, as listed: its list of them, and each of
+    /// `declared` the list leaves out, read by its id; a setting Cloudflare answers absent is not
+    /// listed.
+    async fn settings(&self, id: &str, declared: &[&str]) -> Call<Listing> {
         let path = format!("zones/{id}/settings");
         let (settings, _, unseen): (Vec<CloudflareSetting>, _, _) =
             self.fetch(Method::GET, &path, &[], None).await?;
-        let listed = settings
-            .into_iter()
-            .map(|setting| self.setting(setting))
-            .collect();
-        Ok(Listing { listed, unseen })
+        let listed: BTreeSet<String> = settings.iter().map(|setting| setting.id.clone()).collect();
+        let mut listing = Listing {
+            listed: settings
+                .into_iter()
+                .map(|setting| self.setting(setting))
+                .collect(),
+            unseen,
+        };
+        for setting in declared
+            .iter()
+            .filter(|setting| !listed.contains(**setting))
+        {
+            let path = format!("{path}/{setting}");
+            match self.fetch(Method::GET, &path, &[], None).await {
+                Ok((found, _, unseen)) => listing.extend([Listing {
+                    listed: vec![self.setting(found)],
+                    unseen,
+                }]),
+                Err(Failure::Absent(_)) => {}
+                Err(failure) => return Err(failure.context(&format!("setting `{setting}`"))),
+            }
+        }
+        Ok(listing)
     }
 
     /// Returns the bot management of the zone, held as `id`, as listed.
@@ -954,15 +1088,19 @@ impl Provider for Client {
     /// of them. A zone the token does not reach fails the read.
     async fn read(&self, scope: &[&Kind]) -> Call<Listing> {
         let id = self.zone_id().await?;
-        let mut listing = self.records(&id).await?;
-        if scope
+        let mut listing = self.records(id).await?;
+        let declared: Vec<&str> = scope
             .iter()
-            .any(|kind| matches!(kind, Kind::Setting { .. }))
-        {
-            listing.extend([self.settings(&id).await?]);
+            .filter_map(|kind| match kind {
+                Kind::Setting { id } => Some(id.as_str()),
+                _ => None,
+            })
+            .collect();
+        if !declared.is_empty() {
+            listing.extend([self.settings(id, &declared).await?]);
         }
         if scope.iter().any(|kind| matches!(kind, Kind::BotManagement)) {
-            listing.extend([self.bot_management(&id).await?]);
+            listing.extend([self.bot_management(id).await?]);
         }
         Ok(listing)
     }
@@ -1000,9 +1138,7 @@ impl Provider for Client {
 
     /// Sets `fields` of `kind`, held as `held`, and returns it as Cloudflare answers it. A record
     /// is overwritten whole: read, `fields` laid over it, written back. A setting is patched with
-    /// its value. Bot management is put whole, as its reference leaves open whether a field the
-    /// body omits keeps its value: the configuration held, `fields` laid over it, less the
-    /// read-only fields.
+    /// its value. Bot management is put with `fields` alone, as [`bot_body`] builds it.
     async fn update(&self, kind: &Kind, held: &Listed, fields: &Fields<Json>) -> Call<Listed> {
         let zone = self.zone_id().await?;
         let id = &held.id;
@@ -1050,13 +1186,14 @@ impl Provider for Client {
 mod tests {
     use crate::kind::Kind as _;
     use secrecy::SecretString;
-    use serde_json::{Value as Json, json};
+    use serde_json::{Map, Value as Json, json};
+    use std::sync::Mutex;
     use wiremock::matchers::{body_json, header, method, path, query_param};
-    use wiremock::{Mock, MockServer, ResponseTemplate};
+    use wiremock::{Mock, MockServer, Request, Respond, ResponseTemplate};
 
     use super::{
         CONTENT, Call, Client, Failure, Fields, Group, Kind, Listed, Provider as _, ResourceKind,
-        ResultInfo, Zone, agrees, text,
+        ResultInfo, Zone, agrees, same_content, text,
     };
     use crate::plan::differences;
 
@@ -1238,6 +1375,60 @@ mod tests {
         }
     }
 
+    // The zone's id is looked up by the client's first call and kept for every call after it.
+    #[tokio::test]
+    async fn a_client_looks_its_zone_up_once_and_a_failed_lookup_again() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/zones"))
+            .respond_with(answer(json!([])))
+            .up_to_n_times(1)
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/zones"))
+            .respond_with(answer(json!([{ "id": "z1", "name": "012.dev" }])))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let record = json!({
+            "id": "r1", "type": "A", "name": "a.012.dev", "content": "192.0.2.1", "ttl": 1,
+            "proxied": false,
+        });
+        for (verb, route) in [
+            ("GET", "/zones/z1/dns_records"),
+            ("POST", "/zones/z1/dns_records"),
+            ("GET", "/zones/z1/dns_records/r1"),
+            ("PUT", "/zones/z1/dns_records/r1"),
+            ("DELETE", "/zones/z1/dns_records/r1"),
+        ] {
+            let result = if route.ends_with("dns_records") && verb == "GET" {
+                json!([])
+            } else {
+                record.clone()
+            };
+            Mock::given(method(verb))
+                .and(path(route))
+                .respond_with(answer(result))
+                .expect(1)
+                .mount(&server)
+                .await;
+        }
+        let client = client(&server);
+        let a = kind("A", "a.012.dev", Some("192.0.2.1"));
+        let refused = read(&client, "").await;
+        assert!(matches!(refused, Err(Failure::Refused(message)) if message.contains("no zone")));
+        read(&client, "").await.expect("read");
+        client.create(&a, &Fields::new()).await.expect("created");
+        let update = fields(json!({ "ttl": 300 }));
+        client
+            .update(&a, &listed("r1"), &update)
+            .await
+            .expect("updated");
+        client.delete(&a, "r1").await.expect("deleted");
+    }
+
     #[tokio::test]
     async fn a_listing_pages_until_an_empty_page() {
         let server = MockServer::start().await;
@@ -1338,6 +1529,132 @@ mod tests {
         assert!(declared.names(listed));
         assert_eq!(by_id("4").fields["priority"], 0);
         assert_eq!(by_id("4").fields["ttl"], 1);
+    }
+
+    #[test]
+    fn a_host_name_agrees_up_to_case_and_a_trailing_dot_for_each_type_that_holds_one() {
+        for held_type in ["CNAME", "MX", "NS", "PTR"] {
+            let agree = |held: &str, declared: &str| same_content(held_type, held, declared);
+            assert!(
+                agree("Aspmx.L.Google.COM.", "aspmx.l.google.com"),
+                "{held_type}"
+            );
+            assert!(
+                agree("aspmx.l.google.com", "aspmx.l.google.com."),
+                "{held_type}"
+            );
+            assert!(
+                !agree("aspmx.l.google.com", "alt1.aspmx.l.google.com"),
+                "{held_type}"
+            );
+            assert!(agree(".", "."), "{held_type}");
+            assert!(!agree(".", "google.com"), "{held_type}");
+        }
+        assert!(!same_content("TXT", "ABC", "abc"));
+        assert!(!same_content("A", "192.0.2.1.", "192.0.2.1"));
+    }
+
+    #[test]
+    fn a_host_name_is_declared_as_it_is_written_to_cloudflare() {
+        let group = r#"
+            [[records]]
+            type = "MX"
+            name = "012.dev"
+            content = "ASPMX.L.GOOGLE.COM."
+            priority = 1
+
+            [[records]]
+            type = "CNAME"
+            name = "send.012.dev"
+            content = "Target.Example.NET."
+        "#;
+        let lines: Vec<String> = declared("", &[group])
+            .resources()
+            .iter()
+            .map(|(kind, fields)| {
+                format!("{kind} {}", serde_json::to_string(fields).expect("json"))
+            })
+            .collect();
+        assert_eq!(
+            lines,
+            [
+                r#"dns_record/MX/012.dev aspmx.l.google.com {"priority":1}"#,
+                r#"dns_record/CNAME/send.012.dev {"content":"target.example.net"}"#,
+            ]
+        );
+    }
+
+    // A name with Unicode labels is declared as written, and keyed in Punycode, the form
+    // Cloudflare holds it in, as is a host name of a record's content.
+    #[test]
+    fn a_unicode_name_is_declared_as_written_and_keyed_in_punycode() {
+        let group = r#"
+            [[records]]
+            type = "A"
+            name = "münchen.012.dev"
+            content = "192.0.2.1"
+
+            [[records]]
+            type = "MX"
+            name = "012.dev"
+            content = "mail.münchen.example."
+            priority = 1
+        "#;
+        let zone = declared("", &[group]);
+        zone.validate("", "012.dev").expect("valid");
+        let lines: Vec<String> = zone
+            .resources()
+            .iter()
+            .map(|(kind, fields)| {
+                format!("{kind} {}", serde_json::to_string(fields).expect("json"))
+            })
+            .collect();
+        assert_eq!(
+            lines,
+            [
+                "dns_record/A/xn--mnchen-3ya.012.dev 192.0.2.1 {}",
+                r#"dns_record/MX/012.dev mail.xn--mnchen-3ya.example {"priority":1}"#,
+            ]
+        );
+        for name in ["München.012.dev", "münchen.012.dev.", "münchen.example.org"] {
+            let group =
+                format!("[[records]]\ntype = \"A\"\nname = \"{name}\"\ncontent = \"192.0.2.1\"");
+            assert!(
+                declared("", &[&group]).validate("", "012.dev").is_err(),
+                "{name}"
+            );
+        }
+    }
+
+    // A held name is listed in Punycode, whichever form Cloudflare answers it in, and agrees with
+    // its Unicode declaration.
+    #[tokio::test]
+    async fn a_held_unicode_name_is_listed_in_punycode_and_named_by_its_declaration() {
+        let server = MockServer::start().await;
+        zone(&server).await;
+        Mock::given(method("GET"))
+            .and(path("/zones/z1/dns_records"))
+            .respond_with(page(json!([
+                { "id": "1", "type": "A", "name": "xn--mnchen-3ya.012.dev",
+                  "content": "192.0.2.1" },
+                { "id": "2", "type": "A", "name": "Bär.012.dev.", "content": "192.0.2.2" },
+            ])))
+            .mount(&server)
+            .await;
+        let held = read(&client(&server), "").await.expect("read");
+        let kinds: Vec<&Kind> = held
+            .iter()
+            .filter_map(|listed| match &listed.kind {
+                ResourceKind::Cloudflare(kind) => Some(kind),
+                _ => None,
+            })
+            .collect();
+        let declared = kind("A", "xn--mnchen-3ya.012.dev", Some("192.0.2.1"));
+        assert!(declared.names(kinds[0]));
+        assert_eq!(
+            kinds[1].to_string(),
+            "dns_record/A/xn--br-via.012.dev 192.0.2.2"
+        );
     }
 
     // The plan's create of a record carries its kind's defaults: an automatic TTL, unproxied.
@@ -1721,10 +2038,119 @@ mod tests {
         assert!(!agrees("ssl", json!("strict")));
     }
 
-    // Bot management is put whole: the held configuration, which keeps every field the
-    // declaration leaves out, with the declared fields over it, less the read-only fields.
+    // The members of a record and a setting that belmont knows and does not read are no surprise;
+    // `data`, which holds the value of a CAA record, is named.
     #[tokio::test]
-    async fn bot_management_is_put_whole_and_a_plan_limited_field_is_no_drift() {
+    async fn only_the_members_belmont_does_not_know_are_unseen() {
+        let server = MockServer::start().await;
+        zone(&server).await;
+        Mock::given(method("GET"))
+            .and(path("/zones/z1/dns_records"))
+            .respond_with(page(json!([{
+                "id": "1", "type": "CAA", "name": "012.dev",
+                "content": "0 issue \"letsencrypt.org\"", "ttl": 1, "proxied": false,
+                "proxiable": false, "comment": null, "tags": [], "meta": { "auto_added": false },
+                "settings": {}, "private_routing": false, "zone_id": "z1", "zone_name": "012.dev",
+                "created_on": "2026-01-01T00:00:00Z", "modified_on": "2026-01-02T00:00:00Z",
+                "comment_modified_on": null, "tags_modified_on": null,
+                "data": { "flags": 0, "tag": "issue", "value": "letsencrypt.org" },
+            }])))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/zones/z1/settings"))
+            .respond_with(answer(json!([{
+                "id": "ssl", "value": "full", "editable": true,
+                "modified_on": "2026-01-02T00:00:00Z", "time_remaining": 0,
+            }])))
+            .mount(&server)
+            .await;
+        let kinds: Vec<Kind> = declared("settings = { ssl = \"strict\" }", &[])
+            .resources()
+            .into_iter()
+            .map(|(kind, _)| kind)
+            .collect();
+        let listing = client(&server)
+            .read(&kinds.iter().collect::<Vec<_>>())
+            .await
+            .expect("read");
+        let unseen: Vec<&str> = listing.unseen.iter().map(String::as_str).collect();
+        assert_eq!(unseen, ["result[].data"]);
+    }
+
+    // A declared setting the zone's list leaves out is read by its id; one Cloudflare answers
+    // absent is not listed, and one that holds no value is listed without it. Another failure of
+    // a single read fails the read, naming the setting.
+    #[tokio::test]
+    async fn a_setting_the_list_leaves_out_is_read_by_its_id() {
+        let default = r#"
+            [settings]
+            ssl = "strict"
+            min_tls_version = "1.2"
+            no_such_setting = "on"
+            odd = "on"
+        "#;
+        let server = MockServer::start().await;
+        zone(&server).await;
+        Mock::given(method("GET"))
+            .and(path("/zones/z1/dns_records"))
+            .respond_with(answer(json!([])))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/zones/z1/settings"))
+            .respond_with(answer(json!([
+                { "id": "ssl", "value": "full", "editable": true },
+                { "id": "odd", "editable": true },
+            ])))
+            .expect(2)
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/zones/z1/settings/min_tls_version"))
+            .respond_with(answer(json!({ "id": "min_tls_version", "value": "1.2" })))
+            .expect(2)
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/zones/z1/settings/no_such_setting"))
+            .respond_with(failure(404, 1007, "no such setting"))
+            .up_to_n_times(1)
+            .expect(1)
+            .mount(&server)
+            .await;
+        let client = client(&server);
+        let held = read(&client, default).await.expect("read");
+        let by_id = |id: &str| {
+            held.iter()
+                .find(|listed| listed.id == format!("012.dev/{id}"))
+        };
+        assert_eq!(
+            by_id("min_tls_version").expect("read alone").fields["value"],
+            "1.2"
+        );
+        assert_eq!(by_id("ssl").expect("listed").fields["value"], "full");
+        assert!(by_id("odd").expect("listed bare").fields.is_empty());
+        assert!(by_id("no_such_setting").is_none());
+
+        Mock::given(method("GET"))
+            .and(path("/zones/z1/settings/no_such_setting"))
+            .respond_with(failure(403, 9109, "no access"))
+            .expect(1)
+            .mount(&server)
+            .await;
+        assert_eq!(
+            read(&client, default).await,
+            Err(Failure::Refused(String::from(
+                "setting `no_such_setting`: 403: 9109: no access"
+            )))
+        );
+    }
+
+    // Bot management is put with the fields it is given alone; a field the zone's plan does not
+    // hold is no drift.
+    #[tokio::test]
+    async fn bot_management_puts_the_given_fields_and_a_plan_limited_field_is_no_drift() {
         let server = MockServer::start().await;
         zone(&server).await;
         Mock::given(method("GET"))
@@ -1749,10 +2175,7 @@ mod tests {
             .await;
         Mock::given(method("PUT"))
             .and(path("/zones/z1/bot_management"))
-            .and(body_json(json!({
-                "fight_mode": true, "enable_js": true,
-                "ai_agents": { "openai_agent": "block", "muse": "disabled" },
-            })))
+            .and(body_json(json!({ "fight_mode": true })))
             .respond_with(answer(json!({ "fight_mode": true })))
             .expect(1)
             .mount(&server)
@@ -1777,11 +2200,79 @@ mod tests {
             .expect("put");
     }
 
-    // The per-category AI controls are declared, read, compared and put whole: the held
-    // configuration with the declared fields over it, `ai_agents` by agent, less the read-only
-    // fields; the answer holds what was put.
+    /// Bot management as a zone holds it: a put sets each field it carries, an object field to the
+    /// object it carries, and is answered with the whole configuration.
+    struct Bot(Mutex<Map<String, Json>>);
+
+    impl Respond for Bot {
+        fn respond(&self, request: &Request) -> ResponseTemplate {
+            let Ok(Json::Object(put)) = request.body_json::<Json>() else {
+                return failure(400, 1, "a put carries an object");
+            };
+            let mut held = self.0.lock().expect("the configuration");
+            held.extend(put);
+            answer(Json::Object(held.clone()))
+        }
+    }
+
+    // A field the declaration leaves out keeps its value across an update, and so do the members
+    // of an object field it declares in part.
     #[tokio::test]
-    async fn bot_managements_ai_controls_are_read_compared_and_put_whole() {
+    async fn a_bot_management_setting_left_undeclared_survives_an_update() {
+        let held = json!({
+            "fight_mode": false, "enable_js": true, "suppress_session_score": true,
+            "ai_agents": { "openai_agent": "disabled", "muse": "block" },
+            "using_latest_model": true,
+        });
+        let held: Map<String, Json> = serde_json::from_value(held).expect("a configuration");
+        let server = MockServer::start().await;
+        zone(&server).await;
+        Mock::given(method("PUT"))
+            .and(path("/zones/z1/bot_management"))
+            .respond_with(Bot(Mutex::new(held.clone())))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let before = Listed {
+            kind: ResourceKind::Cloudflare(Kind::BotManagement),
+            id: String::from("z1"),
+            fields: held.into_iter().collect(),
+        };
+        let declared = fields(json!({
+            "fight_mode": true, "ai_agents": { "openai_agent": "block" },
+        }));
+        let updated = client(&server)
+            .update(&Kind::BotManagement, &before, &declared)
+            .await
+            .expect("put");
+        let puts: Vec<Json> = server
+            .received_requests()
+            .await
+            .expect("requests")
+            .iter()
+            .filter(|request| request.method.as_str() == "PUT")
+            .map(|request| request.body_json().expect("a JSON body"))
+            .collect();
+        assert_eq!(
+            puts,
+            [json!({
+                "fight_mode": true, "ai_agents": { "openai_agent": "block", "muse": "block" },
+            })]
+        );
+        assert_eq!(updated.fields["fight_mode"], true);
+        assert_eq!(updated.fields["enable_js"], true);
+        assert_eq!(updated.fields["suppress_session_score"], true);
+        assert_eq!(
+            updated.fields["ai_agents"],
+            json!({ "openai_agent": "block", "muse": "block" })
+        );
+    }
+
+    // The per-category AI controls are declared, read, compared and put: the declared fields
+    // alone, `ai_agents` with its held agents under the declared one; the answer holds the
+    // configuration after the put.
+    #[tokio::test]
+    async fn bot_managements_ai_controls_are_read_compared_and_put() {
         let default = r#"
             [bot-management]
             ai_training = "block"
@@ -1802,12 +2293,18 @@ mod tests {
             "stale_zone_configuration": { "sbfm_likely_automated": "allow" },
         });
         let put = json!({
+            "content_bots_protection": "block", "crawler_protection": "enabled",
+            "ai_training": "block", "ai_search": "block", "ai_user": "disabled",
+            "ai_agents": { "anthropic_agent": "disabled", "openai_agent": "block" },
+            "is_robots_txt_managed": true,
+        });
+        let after = json!({
             "enable_js": false, "fight_mode": false, "ai_bots_protection": "disabled",
             "content_bots_protection": "block", "crawler_protection": "enabled",
             "ai_training": "block", "ai_search": "block", "ai_user": "disabled",
             "ai_agents": { "anthropic_agent": "disabled", "openai_agent": "block" },
             "is_robots_txt_managed": true, "cf_robots_variant": "policy_only",
-            "ai_bots_migration_opt_out": false,
+            "ai_bots_migration_opt_out": false, "using_latest_model": true,
         });
         let server = MockServer::start().await;
         zone(&server).await;
@@ -1823,8 +2320,8 @@ mod tests {
             .await;
         Mock::given(method("PUT"))
             .and(path("/zones/z1/bot_management"))
-            .and(body_json(put.clone()))
-            .respond_with(answer(put))
+            .and(body_json(put))
+            .respond_with(answer(after))
             .expect(1)
             .mount(&server)
             .await;
@@ -1919,6 +2416,55 @@ mod tests {
                 r#"bot_management {"ai_agents":{"openai_agent":"block"},"fight_mode":true,"sbfm_likely_automated":"allow"}"#,
             ]
         );
+    }
+
+    // A record declares what Cloudflare's API accepts: `proxied` of an A, AAAA or CNAME, a TTL of
+    // 1 or 30 to 86400, a priority of 0 to 65535; each refusal names the values it takes.
+    #[test]
+    fn a_record_the_api_always_refuses_is_refused_naming_what_it_takes() {
+        let record = |fields: &str| {
+            let group = format!(
+                "[[records]]\nname = \"mail.012.dev\"\ncontent = \"203.0.113.7\"\n{fields}"
+            );
+            declared("", &[&group]).validate("", "012.dev")
+        };
+        for (fields, expected) in [
+            (
+                "type = \"MX\"\nproxied = true",
+                "an A, AAAA or CNAME record, found a MX record",
+            ),
+            (
+                "type = \"TXT\"\nproxied = true",
+                "an A, AAAA or CNAME record, found a TXT record",
+            ),
+            (
+                "type = \"A\"\nttl = 0",
+                "`ttl` 1 (automatic) or 60 to 86400 seconds",
+            ),
+            ("type = \"A\"\nttl = 20", "found 20 of `mail.012.dev`"),
+            ("type = \"A\"\nttl = 86401", "found 86401"),
+            (
+                "type = \"MX\"\npriority = 65536",
+                "`priority` 0 to 65535, found 65536",
+            ),
+            ("type = \"MX\"\npriority = -1", "found -1"),
+        ] {
+            let refused = record(fields).expect_err(fields).to_string();
+            assert!(refused.contains(expected), "{refused}");
+        }
+        for fields in [
+            "type = \"A\"\nproxied = true",
+            "type = \"AAAA\"\nproxied = true",
+            "type = \"CNAME\"\nproxied = true",
+            "type = \"MX\"\nproxied = false",
+            "type = \"A\"\nttl = 1",
+            "type = \"A\"\nttl = 30",
+            "type = \"A\"\nttl = 86400",
+            "type = \"MX\"\npriority = 0",
+            "type = \"MX\"\npriority = 65535",
+        ] {
+            record(fields).expect(fields);
+        }
     }
 
     #[test]
