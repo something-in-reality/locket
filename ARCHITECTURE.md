@@ -1,7 +1,8 @@
 # Architecture
 
 belmont composes each host's system from one directory. `belmont apply` publishes the systems to
-a log, builders build what it names, and each host pulls its system and switches itself.
+a log, builders build what it names for the NixOS hosts, a Mac builds its own, and each host
+switches itself.
 `belmont exec` is `ssh` to any host, over iroh. How each part behaves is its crate's rustdoc
 (`cargo doc --no-deps --workspace`); a fact a test pins is stated by that test.
 
@@ -35,9 +36,12 @@ configurations, the log's records or the hosts' processes that an older belmont 
 system installs the cluster's membership at `/etc/belmont/cluster.toml`, which `exec`, `status` and
 `read` use outside the directory.
 
-**Hosts.** A NixOS host has a credential, holds roles and runs `belmont daemon`. A darwin host
-is a Mac: `belmont apply` on it activates its nix-darwin system, and its launchd daemon serves
-exec as the primary user. A guest is a NixOS virtual machine on a Mac, with `memory`, `disk` and
+**Hosts.** The topology names every host, and each runs `belmont daemon`, which follows the
+log, switches the host and reports the system it runs. A NixOS host has a credential and holds
+roles. A darwin host is a Mac, with neither: its seed derives from the root seed the Mac holds,
+and its launchd daemon, run as the primary user, serves exec, writes the user's secrets, and
+builds and activates the Mac's nix-darwin system. `belmont apply` on a Mac switches it only to
+bring it up: while the log holds no `Status` of it, and when it creates a guest. A guest is a NixOS virtual machine on a Mac, with `memory`, `disk` and
 `shares`, run by a launchd daemon. A new host boots the base image of its platform, carrying its
 credential, and converges.
 
@@ -56,7 +60,7 @@ to write, `Writer::append`, conditional on the topic's newest record when asked;
 | `Declaration` | a `belmont` the cluster's key signed | the topology, and each host's derivation, closure and builder |
 | `Deploy` | the builders | one build's result: the system's closure, or the error |
 | `Status` | every host | the system it runs or failed to switch to, and the belmont it runs |
-| `Diagnostic` | every host | one journal entry of belmont's units |
+| `Diagnostic` | every NixOS host | one journal entry of belmont's units |
 
 Every decision over the log is a method of `protocol::Folds` and reads time only from records, so
 a recorded log replays to the same decisions. Every persisted value is an `identity::Format`: a
@@ -66,14 +70,27 @@ version, then postcard.
 `Declaration`), asks every question once, then publishes: it appends the `Declaration` and
 serves each derivation's closure until an object host holds it. A builder installs the
 derivation closure, builds, and appends a `Deploy`. A host installs the system's closure,
-switches, and appends a `Status`. A closure is one iroh-blobs hash sequence, pulled and verified
-by BLAKE3.
+switches, and appends a `Status`. A Mac is assigned no builder: it installs the derivation's
+closure, builds its own system, switches, and appends a `Status`, a failed build or switch a
+failed one, which stands until the next `Declaration`. A closure is one iroh-blobs hash sequence,
+pulled and verified by BLAKE3.
 
 **The switch.** It tries, then commits: a transient systemd unit activates the target as
 `switch-to-configuration test` does; once the process has folded the log while running the
 target, the unit commits the profile and the boot entry, and otherwise activates the system that
 ran before and the host appends a failed `Status`. systemd-boot's boot counting covers a system
 that fails at boot.
+
+A Mac's switch is `darwin-rebuild switch`'s, through a sudoers rule for its two commands, with
+no trial. An activation reloads the Mac's own daemon when its definition changed, so the
+switch's commands run in a process group of their own, which launchd leaves, and hold the lock
+of the output they write (`~/Library/Caches/belmont/<cluster>/switch.log`); a process reads the
+system the Mac runs only under that lock, so the one launchd starts next waits for the
+activation and reports what it left. nix-darwin's activation needs Full Disk Access outside a
+graphical session, which macOS grants to the program launchd starts, named by its path and the
+hash of its code. launchd therefore starts `belmont-launcher`, which runs the process as its
+child and is built by a nixpkgs pinned for it alone (`launcher-nixpkgs`): its store path and
+bytes change with neither belmont nor the cluster's inputs, so the permission is granted once.
 
 **Exec.** OpenSSH's `ssh` with `belmont proxy` as its `ProxyCommand`; each stream on a host is
 one `sshd -i`, from the OpenSSH in belmont's closure. A host's SSH keys derive from its seed, so
@@ -103,7 +120,7 @@ crates/provision/    services/: the accounts, the plan and its questions, the pa
 crates/closure/      a nix closure as a hash sequence: added from nix's store, installed into it
 crates/declaration/  cluster.toml, the tree walk, cluster.lock, secrets, services/
 crates/build/        the cluster's flake, evaluation, each host's configuration, images and disks
-crates/daemon/       `belmont daemon` and `belmont switch`: a NixOS host's process
+crates/daemon/       `belmont daemon`, a host's process on NixOS and on a Mac, and each one's switch
 bin/belmont/         the verbs, the settings, the questions, the layout and live lines, the Mac
 nix/                 lib.compose, options.belmont, the NixOS and darwin modules, the cluster test
 ```

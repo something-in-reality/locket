@@ -121,7 +121,7 @@ let
       specialArgs = { inherit inputs; };
       modules = [
         ./darwin/guests.nix
-        ./darwin/belmont.nix
+        (import ./darwin/belmont.nix { inherit self; })
         self.inputs.hjem.darwinModules.default
         (import ./configuration.nix { inherit self; })
         { belmont = host; }

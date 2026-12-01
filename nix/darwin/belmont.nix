@@ -1,7 +1,16 @@
 # services.belmont on a darwin host: the Mac's belmont process, the launchd daemon `belmont`, which
-# runs as the host's primary user, `system.primaryUser`, and serves exec, logging in that user
-# alone; and the sudoers rule that lets that user run, without a password, the commands that switch
-# the Mac's system, which belmont.switch-commands states as `belmont apply` runs them.
+# runs as the host's primary user, `system.primaryUser`, serves exec, logging in that user alone,
+# writes the host's secrets, and switches the Mac to the system the cluster's log names for it;
+# and the sudoers rule that lets that user run, without a password, the commands that switch the
+# Mac's system, which belmont.switch-commands states as the process runs them.
+#
+# launchd runs services.belmont.launcher, which runs the process as its child. The launcher is
+# then the responsible process of everything the process starts, an activation among them, so
+# macOS's privacy permissions (TCC) are granted to the launcher: Full Disk Access, which
+# nix-darwin's activation needs to update /Applications/Nix Apps outside a graphical session. A
+# permission names its program by path and by the hash of its code, and the launcher's change
+# with neither belmont nor the cluster's nixpkgs, so the permission is granted once.
+{ self }:
 {
   config,
   lib,
@@ -12,8 +21,19 @@ let
   cfg = config.belmont;
   user = config.system.primaryUser;
   sudoers = config.security.sudo.extraConfig;
+  toml = pkgs.formats.toml { };
+  others = lib.unique (
+    map (file: file.owner) (lib.filter (file: file.owner != user) cfg.process.files)
+  );
 in
 {
+  options.services.belmont.launcher = lib.mkOption {
+    type = lib.types.package;
+    default = self.packages.${pkgs.stdenv.hostPlatform.system}.launcher;
+    defaultText = lib.literalExpression "belmont.packages.\${pkgs.stdenv.hostPlatform.system}.launcher";
+    description = "The launcher launchd runs as the daemon `belmont`, which runs the host's process as its child: the program macOS's privacy permissions name.";
+  };
+
   config = lib.mkMerge [
     {
       assertions = [
@@ -33,13 +53,27 @@ in
       '';
     }
     (lib.mkIf (user != null) {
-      # launchd starts the process at boot, once the store is mounted, and again whenever it
-      # exits; its standard error, with sshd's log, is the user's `~/Library/Logs/belmont.log`.
+      # The process runs as the primary user, and writes that user's secrets alone.
+      assertions = [
+        {
+          assertion = others == [ ];
+          message = "secrets declared for users ${lib.concatStringsSep ", " others} not permitted: the host's process writes those of `system.primaryUser`, `${user}`, alone";
+        }
+      ];
+
+      # launchd starts the launcher at boot, once the store is mounted, and again whenever it
+      # exits; the process's standard error, with sshd's log, is the user's
+      # `~/Library/Logs/belmont.log`. `--config` is belmont.process as TOML: the managed files
+      # whose rekeyed secrets the process writes. An activation that changes the process's program
+      # or configuration reloads the daemon, which launchd stops and starts.
       launchd.daemons.belmont = {
         command = lib.escapeShellArgs [
+          (lib.getExe config.services.belmont.launcher)
           (lib.getExe config.services.belmont.package)
           "daemon"
           cfg.name
+          "--config"
+          (toml.generate "belmont.toml" cfg.process)
         ];
         serviceConfig = {
           UserName = user;

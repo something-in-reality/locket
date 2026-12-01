@@ -22,6 +22,10 @@
       inputs.nixpkgs.follows = "nixpkgs";
     };
     crane.url = "github:ipetkov/crane";
+    # The nixpkgs that builds a Mac's launcher, at one revision and followed by none: macOS names
+    # a privacy permission's program by its path and by the hash of its code, and the launcher's
+    # change only with this revision or its source.
+    launcher-nixpkgs.url = "github:nixos/nixpkgs/f9a75f41be3a74eab55d3a7679d34ad6cc0da977";
     treefmt-nix = {
       url = "github:numtide/treefmt-nix";
       inputs.nixpkgs.follows = "nixpkgs";

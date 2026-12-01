@@ -1,7 +1,7 @@
 # options.belmont on a darwin host, added to configuration.nix's submodule: the nix-darwin state
 # version the host was first installed with, its system.stateVersion, which cluster.lock records;
 # the guests it runs, which guests.nix runs under launchd; and the commands that switch its system,
-# which belmont.nix lets its primary user run as root. Its users are accounts of the Mac
+# which belmont.nix lets its primary user, and so its process, run as root. Its users are accounts of the Mac
 # with their homes below /Users.
 { config, lib, ... }:
 let

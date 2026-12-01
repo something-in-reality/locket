@@ -102,11 +102,24 @@
       ) ../tests/cluster/infrastructure { inherit (inputs) nixpkgs; };
     in
     {
-      packages = {
-        default = config.packages.belmont;
-        # The `belmont` command.
-        belmont = binary "belmont" { } { inherit tests; };
-      };
+      packages =
+        lib.optionalAttrs hostPlatform.isDarwin {
+          # The launcher launchd runs as a Mac's daemon `belmont`, built by `launcher-nixpkgs` alone,
+          # so neither its store path nor its bytes change with the cluster's nixpkgs or with
+          # belmont.
+          launcher =
+            inputs.launcher-nixpkgs.legacyPackages.${system}.runCommandCC "belmont-launcher"
+              { meta.mainProgram = "belmont-launcher"; }
+              ''
+                mkdir -p $out/bin
+                $CC -O2 -Wall -Werror -o $out/bin/belmont-launcher ${./darwin/launcher.c}
+              '';
+        }
+        // {
+          default = config.packages.belmont;
+          # The `belmont` command.
+          belmont = binary "belmont" { } { inherit tests; };
+        };
 
       # The toolchain, cargo-nextest, and the inputs of the checks that run the workspace's tests
       # and its export walk.
@@ -259,8 +272,9 @@
         # The darwin host of declaration's fixture cluster on this platform, composed from the
         # configuration build renders of it, with this flake's nixpkgs and nix-darwin as the
         # cluster's; its system installs its membership at /etc/belmont/cluster.toml, runs its
-        # process as its primary user, `belmont daemon laptop`, logging to that user's
-        # ~/Library/Logs, and lets that user run the switch's commands as root without a password.
+        # process as its primary user, the launcher's child `belmont daemon laptop --config`,
+        # logging to that user's ~/Library/Logs, and lets that user run the switch's commands as
+        # root without a password.
         darwin =
           let
             host =
@@ -268,12 +282,14 @@
                 lib.importTOML ../crates/build/tests/configuration/laptop.toml // { platform = system; }
               ) ../crates/declaration/tests/fixture { inherit (inputs) nixpkgs nix-darwin; }).config;
             daemon = host.launchd.daemons.belmont.serviceConfig;
+            command = lib.last daemon.ProgramArguments;
             rule = ''dyl ALL = (root) NOPASSWD: /nix/store/*/sw/bin/nix-env --profile /nix/var/nix/profiles/system --set /nix/store/*, /nix/store/*/activate ""'';
           in
           assert host.environment.etc."belmont/cluster.toml".enable;
           assert daemon.Label == "org.nixos.belmont";
           assert daemon.UserName == "dyl";
-          assert lib.hasSuffix "/bin/belmont daemon laptop" (lib.last daemon.ProgramArguments);
+          assert lib.hasInfix "-belmont-launcher/bin/belmont-launcher /nix/store/" command;
+          assert lib.hasInfix "/bin/belmont daemon laptop --config /nix/store/" command;
           assert daemon.StandardErrorPath == "/Users/dyl/Library/Logs/belmont.log";
           assert lib.elem rule (lib.splitString "\n" host.security.sudo.extraConfig);
           assert lib.hasInfix "/usr/sbin/visudo -c" host.system.checks.text;
