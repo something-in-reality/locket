@@ -206,6 +206,7 @@ async fn a_zone_is_brought_to_its_declaration() {
             .and(body_partial_json(json!({ "ttl": 3600, "priority": 1 })))
             .respond_with(answer(json!({
                 "id": "mx-1", "type": "MX", "name": "012.dev", "content": "aspmx.l.google.com",
+                "priority": 1, "ttl": 3600, "proxied": false,
             })))
             .expect(1)
             .mount(&server)
@@ -218,6 +219,7 @@ async fn a_zone_is_brought_to_its_declaration() {
             })))
             .respond_with(answer(json!({
                 "id": "txt-1", "type": "TXT", "name": "012.dev", "content": "\"v=spf1 -all\"",
+                "ttl": 1, "proxied": false,
             })))
             .expect(1)
             .mount(&server)
@@ -411,7 +413,9 @@ async fn owners_are_brought_to_their_declaration() {
     Mock::given(method("PATCH"))
         .and(path("/github/orgs/012-dev"))
         .and(body_json(json!({ "blog": "012.dev" })))
-        .respond_with(ok(json!({ "login": "012-dev", "id": 7 })))
+        .respond_with(ok(
+            json!({ "login": "012-dev", "id": 7, "blog": "012.dev" }),
+        ))
         .expect(1)
         .mount(&server)
         .await;
@@ -435,6 +439,14 @@ async fn owners_are_brought_to_their_declaration() {
         .and(path("/github/repos/012-dev/fresh"))
         .and(body_json(json!({ "visibility": "private" })))
         .respond_with(ok(json!({ "id": 22, "name": "fresh" })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/github/repos/012-dev/fresh"))
+        .respond_with(ok(json!({
+            "id": 22, "name": "fresh", "visibility": "private", "archived": false,
+        })))
         .expect(1)
         .mount(&server)
         .await;
@@ -566,6 +578,12 @@ async fn undeclared_repository(server: &MockServer, archived: bool, archives: u6
     Mock::given(method("PATCH"))
         .and(path("/github/repos/012-dev/old"))
         .and(body_json(json!({ "archived": true })))
+        .respond_with(ok(json!({ "id": 23, "name": "old", "archived": true })))
+        .expect(archives)
+        .mount(server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/github/repos/012-dev/old"))
         .respond_with(ok(json!({ "id": 23, "name": "old", "archived": true })))
         .expect(archives)
         .mount(server)
@@ -897,6 +915,15 @@ async fn an_asked_field_is_set_only_when_agreed() {
                 .mount(&server)
                 .await;
         }
+        Mock::given(method("GET"))
+            .and(path("/github/repos/012-dev/website"))
+            .respond_with(ok(json!({
+                "id": 21, "name": "website", "description": "012.dev", "visibility": "private",
+                "archived": false,
+            })))
+            .expect(u64::from(agree))
+            .mount(&server)
+            .await;
         let accounts = accounts(&declaration, &server);
         let plan = accounts.plan().await;
         let questions: Vec<String> = plan
@@ -1009,4 +1036,150 @@ fn only_a_kind_created_on_request_is_undeclared() {
         .map(|question| question.to_string())
         .collect();
     assert_eq!(questions, ["delete github/012-dev/membership/someone"]);
+}
+
+/// Bot management as a zone on Cloudflare's per-category AI controls holds it.
+fn per_category() -> serde_json::Value {
+    json!({
+        "enable_js": false, "fight_mode": false, "ai_bots_protection": "disabled",
+        "content_bots_protection": "disabled", "crawler_protection": "disabled",
+        "ai_training": "disallow", "ai_search": "disabled", "ai_user": "only_on_ad_pages",
+        "ai_agents": {
+            "anthropic_agent": "disabled", "google_agent": "disabled", "instinct": "disabled",
+            "muse": "disabled", "openai_agent": "disabled",
+        },
+        "is_robots_txt_managed": false, "bot_preference_sync_enabled": false,
+        "cf_robots_variant": "policy_only", "ai_bots_migration_opt_out": false,
+        "using_latest_model": true,
+    })
+}
+
+// A change the provider accepts and does not make fails its resource, naming each field sent
+// with the value the provider kept, and stops its account; the changes before it stand. Here a
+// zone on per-category AI controls accepts `ai_bots_protection` and keeps it disabled.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_change_the_provider_accepts_and_does_not_make_fails() {
+    let declaration = declaration(&[(
+        "cloudflare",
+        "012.dev",
+        r#"
+        settings = { ssl = "strict" }
+        bot-management = { fight_mode = false, enable_js = false, ai_bots_protection = "block" }
+        "#,
+        &[],
+    )]);
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/cloudflare/zones"))
+        .respond_with(answer(json!([{ "id": "zone-1", "name": "012.dev" }])))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/cloudflare/zones/zone-1/dns_records"))
+        .respond_with(answer(json!([])))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/cloudflare/zones/zone-1/settings"))
+        .respond_with(answer(json!([{ "id": "ssl", "value": "full" }])))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/cloudflare/zones/zone-1/bot_management"))
+        .respond_with(answer(per_category()))
+        .mount(&server)
+        .await;
+    Mock::given(method("PATCH"))
+        .and(path("/cloudflare/zones/zone-1/settings/ssl"))
+        .respond_with(answer(json!({ "id": "ssl", "value": "strict" })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let mut sent = per_category();
+    sent["ai_bots_protection"] = json!("block");
+    sent.as_object_mut()
+        .expect("an object")
+        .remove("using_latest_model");
+    Mock::given(method("PUT"))
+        .and(path("/cloudflare/zones/zone-1/bot_management"))
+        .and(body_json(sent))
+        .respond_with(answer(per_category()))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let accounts = accounts(&declaration, &server);
+    let plan = accounts.plan().await;
+    let bot = plan.entries().last().expect("bot management");
+    assert_eq!(bot.detail(), "ai_bots_protection: disabled -> block");
+    let (passed, lines) = pass(&accounts, &plan, false).await;
+    assert_eq!(
+        passed.expect_err("stopped").to_string(),
+        "stopped: cloudflare/012.dev at cloudflare bot_management"
+    );
+    assert_eq!(
+        lines,
+        [
+            "cloudflare/012.dev/setting/ssl updated value: strict",
+            "cloudflare/012.dev/bot_management failed cloudflare accepted the change and kept \
+             ai_bots_protection: disabled",
+        ]
+    );
+}
+
+// GitHub accepting an organization's change and keeping its field fails the change likewise.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_github_change_accepted_and_not_made_fails() {
+    let declaration = declaration(&[(
+        "github",
+        "012-dev",
+        "[organization]\nblog = \"012.dev\"",
+        &[],
+    )]);
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/github/users/012-dev"))
+        .respond_with(ok(
+            json!({ "login": "012-dev", "id": 7, "type": "Organization" }),
+        ))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/github/orgs/012-dev"))
+        .respond_with(ok(
+            json!({ "login": "012-dev", "id": 7, "blog": "old.example" }),
+        ))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/github/orgs/012-dev/members"))
+        .respond_with(ok(json!([])))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/github/orgs/012-dev/repos"))
+        .respond_with(ok(json!([])))
+        .mount(&server)
+        .await;
+    Mock::given(method("PATCH"))
+        .and(path("/github/orgs/012-dev"))
+        .and(body_json(json!({ "blog": "012.dev" })))
+        .respond_with(ok(
+            json!({ "login": "012-dev", "id": 7, "blog": "old.example" }),
+        ))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let accounts = accounts(&declaration, &server);
+    let plan = accounts.plan().await;
+    let (passed, lines) = pass(&accounts, &plan, false).await;
+    assert_eq!(
+        passed.expect_err("stopped").to_string(),
+        "stopped: github/012-dev at github organization"
+    );
+    assert_eq!(
+        lines,
+        [
+            "github/012-dev/organization failed github accepted the change and kept blog: old.example"
+        ]
+    );
 }

@@ -248,8 +248,10 @@ resource's line says `left`. An element of a set, a
 Workspace alias or group member, is a resource of its own, so one held and not declared is
 undeclared like any other. A name two held objects share is failed and both are left alone. A
 repository is archived, never deleted. The changes run account by account, in one order,
-through one trait, `Provider` (`read`, `create`, `update`, `delete`); each kind states its rules
-once, as a `kind::Info`. A failure stops its own account; a failed or interrupted run is
+through one trait, `Provider` (`read`, `create`, `update`, `delete`); `create` and `update`
+return the object as the provider then holds it, and a field sent that it does not hold, as the
+kind compares them, fails the change. Each kind states its rules once, as a `kind::Info`. A
+failure stops its own account; a failed or interrupted run is
 recovered by planning again. The machines and services sections of `apply` are
 independent: either may fail and the other runs. Google Workspace's calls act as a user by
 domain-wide delegation: each token is a JWT bearer grant whose subject is the administrator or,

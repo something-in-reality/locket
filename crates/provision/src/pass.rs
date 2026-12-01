@@ -4,9 +4,11 @@
 //! The pass makes each account's changes on their own: one step for each kind in the order of
 //! [`Step`](crate::kind::Step), creating, updating and replacing, then one for each kind in
 //! reverse, deleting and archiving, each replacement, asked update and removal only once agreed
-//! to; a resource whose question is not agreed to is left as held. Each change is one or two calls through the account's [`DynProvider`]. A change that
-//! fails stops its account, and an account whose plan holds a failure makes no change; the
-//! other accounts go on, and the next plan reads what the accounts then hold.
+//! to; a resource whose question is not agreed to is left as held. Each change is one or two calls
+//! through the account's [`DynProvider`], whose answer is compared with what was sent: a field the
+//! provider accepted and did not set fails the change. A change that fails stops its account, and
+//! an account whose plan holds a failure makes no change; the other accounts go on, and the next
+//! plan reads what the accounts then hold.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Bound::{Excluded, Unbounded};
@@ -20,9 +22,9 @@ use crate::declaration::{Declaration, File};
 use crate::error::{Error, Result};
 use crate::http::{Call, Failure};
 use crate::kind::{ARCHIVED, Phase};
-use crate::plan::{Change, Entry, Fields, Held, Plan, joined, shown};
+use crate::plan::{Change, Entry, Fields, Held, Listed, Plan, differences, joined, shown};
 use crate::provider::DynProvider;
-use crate::resource::{Provider, Resource};
+use crate::resource::{Kind, Provider, Resource};
 use crate::{cloudflare, github, google_workspace, resend};
 
 /// How long an account has to answer its listing.
@@ -219,7 +221,8 @@ impl Accounts {
         match &entry.change {
             Change::Failed(failure) => Err(failure.clone()),
             Change::Create(fields) => {
-                self.client(resource)?.create(kind, fields).await?;
+                let created = self.client(resource)?.create(kind, fields).await?;
+                applied(kind, fields, &created)?;
                 report(resource, "created", shown(fields));
                 Ok(())
             }
@@ -238,7 +241,8 @@ impl Accounts {
                     .iter()
                     .map(|difference| (difference.field.clone(), difference.declared.clone()))
                     .collect();
-                self.client(resource)?.update(kind, held, &fields).await?;
+                let updated = self.client(resource)?.update(kind, held, &fields).await?;
+                applied(kind, &fields, &updated)?;
                 report(resource, "updated", shown(&fields));
                 Ok(())
             }
@@ -246,13 +250,15 @@ impl Accounts {
                 let client = self.client(resource)?;
                 client.delete(kind, &held.id).await?;
                 report(resource, "deleted", held.id.clone());
-                client.create(kind, fields).await?;
+                let created = client.create(kind, fields).await?;
+                applied(kind, fields, &created)?;
                 report(resource, "created", shown(fields));
                 Ok(())
             }
             Change::Undeclared(held) if agreed && kind.archives() => {
                 let archived = Fields::from([(String::from(ARCHIVED), Json::Bool(true))]);
-                self.client(resource)?.update(kind, held, &archived).await?;
+                let updated = self.client(resource)?.update(kind, held, &archived).await?;
+                applied(kind, &archived, &updated)?;
                 report(resource, "archived", held.id.clone());
                 Ok(())
             }
@@ -277,6 +283,30 @@ impl Accounts {
             .map(AsRef::as_ref)
             .ok_or_else(|| Failure::Refused(String::from("its account is not declared")))
     }
+}
+
+/// Returns the failure of a change of `kind` whose provider accepted `sent` and holds `held`, when
+/// a field of `sent` the provider sets before its call returns does not agree with what `held`
+/// holds, as `kind` compares them.
+fn applied(kind: &Kind, sent: &Fields<Json>, held: &Listed) -> Call<()> {
+    let info = kind.info();
+    let settled: Fields<Json> = sent
+        .iter()
+        .filter(|(field, _)| !info.is_asynchronous(field))
+        .map(|(field, value)| (field.clone(), value.clone()))
+        .collect();
+    let kept = differences(kind, &held.fields, &settled);
+    if kept.is_empty() {
+        return Ok(());
+    }
+    Err(Failure::Kept(format!(
+        "{} accepted the change and kept {}",
+        kind.provider(),
+        shown(
+            kept.iter()
+                .map(|difference| (&difference.field, &difference.held))
+        )
+    )))
 }
 
 #[cfg(test)]

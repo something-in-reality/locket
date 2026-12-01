@@ -54,10 +54,11 @@ pub enum Kind {
 
 impl kind::Kind for Kind {
     /// Returns what the plan and the pass know of the kind: a domain's region needs a new domain,
-    /// and its update asks Resend to verify it.
+    /// and its update asks Resend to verify it, which Resend does after the call returns.
     fn info(&self) -> &'static Info {
         const DOMAIN: Info = Info {
             replaced_by: &[REGION],
+            asynchronous: &[STATUS],
             effects: Effects {
                 update: Some("asks Resend to verify it"),
                 ..Effects::PLAIN
@@ -251,9 +252,11 @@ impl Provider for Client {
             .collect())
     }
 
-    /// Creates the domain `kind` in its declared region, and asks Resend to verify it. Resend verifies after the domain's records stand: a verification the request
-    /// does not reach is asked again by the update the plan then holds.
-    async fn create(&self, kind: &Kind, fields: &Fields<Json>) -> Call<()> {
+    /// Creates the domain `kind` in its declared region, asks Resend to verify it, and returns
+    /// the domain Resend answers the create with. Resend verifies after the domain's records
+    /// stand: a verification the request does not reach is asked again by the update the plan
+    /// then holds.
+    async fn create(&self, kind: &Kind, fields: &Fields<Json>) -> Call<Listed> {
         let Kind::Domain = kind;
         let name = &self.domain;
         let region: Wire = serde_json::from_value(fields.get(REGION).cloned().unwrap_or_default())
@@ -267,11 +270,21 @@ impl Provider for Client {
         let id: &str = created.id.as_ref();
         let _verification =
             retried(|| self.sdk.domains.verify(id, VerifyDomainOptions::new())).await;
-        Ok(())
+        let region = serde_json::to_value(&created.region).unwrap_or_default();
+        let status = serde_json::to_value(created.status).unwrap_or_default();
+        Ok(Listed {
+            kind: ResourceKind::Resend(Kind::Domain),
+            id: id.to_owned(),
+            fields: Fields::from([
+                (String::from(REGION), region),
+                (String::from(STATUS), status),
+            ]),
+        })
     }
 
-    /// Asks Resend to verify the domain held as `held`, the one field an update sets.
-    async fn update(&self, _: &Kind, held: &Listed, fields: &Fields<Json>) -> Call<()> {
+    /// Asks Resend to verify the domain held as `held`, the one field an update sets, and returns
+    /// it as held: Resend verifies after the call returns.
+    async fn update(&self, _: &Kind, held: &Listed, fields: &Fields<Json>) -> Call<Listed> {
         if fields.keys().any(|field| field != STATUS) {
             return Err(Failure::Refused(String::from(
                 "Resend changes no field of a domain but its verification",
@@ -282,8 +295,8 @@ impl Provider for Client {
                 .domains
                 .verify(&held.id, VerifyDomainOptions::new())
         })
-        .await
-        .map(drop)
+        .await?;
+        Ok(held.clone())
     }
 
     /// Deletes the domain held as `id`.
@@ -410,7 +423,15 @@ mod tests {
             .mount(&server)
             .await;
         let fields = Fields::from([(String::from("region"), json!("ap-northeast-1"))]);
-        assert_eq!(client(&server).create(&Kind::Domain, &fields).await, Ok(()));
+        let created = client(&server)
+            .create(&Kind::Domain, &fields)
+            .await
+            .expect("created");
+        assert_eq!(created.id, "d-1");
+        assert_eq!(
+            serde_json::to_value(&created.fields).expect("json"),
+            json!({ "region": "ap-northeast-1", "status": "not_started" })
+        );
     }
 
     // A verification Resend declines leaves the create done: the plan then holds an update.
@@ -431,7 +452,15 @@ mod tests {
             .mount(&server)
             .await;
         let fields = Fields::from([(String::from("region"), json!("ap-northeast-1"))]);
-        assert_eq!(client(&server).create(&Kind::Domain, &fields).await, Ok(()));
+        let created = client(&server)
+            .create(&Kind::Domain, &fields)
+            .await
+            .expect("created");
+        assert_eq!(created.id, "d-1");
+        assert_eq!(
+            serde_json::to_value(&created.fields).expect("json"),
+            json!({ "region": "ap-northeast-1", "status": "not_started" })
+        );
     }
 
     // A rate-limited verification is repeated after the wait Resend names.
@@ -463,7 +492,7 @@ mod tests {
             client(&server)
                 .update(&Kind::Domain, &at("d-1"), &fields)
                 .await,
-            Ok(())
+            Ok(at("d-1"))
         );
     }
 

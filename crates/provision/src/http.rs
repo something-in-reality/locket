@@ -136,6 +136,10 @@ pub enum Failure {
     /// No answer was read, or the provider failed to answer.
     #[error("unknown: {0}")]
     Unknown(String),
+    /// The provider accepted the change and holds another value of a field it was sent: the
+    /// message names the provider and each such field with the value it holds.
+    #[error("{0}")]
+    Kept(String),
 }
 
 impl Failure {
@@ -143,7 +147,9 @@ impl Failure {
     #[must_use]
     pub fn message(&self) -> &str {
         match self {
-            Failure::Refused(message) | Failure::Unknown(message) => message,
+            Failure::Refused(message) | Failure::Unknown(message) | Failure::Kept(message) => {
+                message
+            }
         }
     }
 
@@ -152,6 +158,7 @@ impl Failure {
         match self {
             Failure::Refused(message) => Failure::Refused(format!("{what}: {message}")),
             Failure::Unknown(message) => Failure::Unknown(format!("{what}: {message}")),
+            Failure::Kept(message) => Failure::Kept(format!("{what}: {message}")),
         }
     }
 

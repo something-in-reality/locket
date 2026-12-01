@@ -126,6 +126,9 @@ pub(crate) struct Info {
     pub(crate) replaced_by: &'static [&'static str],
     /// The fields whose change destroys or discloses something, set only once agreed to by name.
     pub(crate) asked: &'static [&'static str],
+    /// The fields the provider sets after its call returns: a change requests them, and the next
+    /// plan reads them.
+    pub(crate) asynchronous: &'static [&'static str],
     /// What a change does, as the plan prints it.
     pub(crate) effects: Effects,
 }
@@ -139,6 +142,7 @@ impl Info {
             exists: Exists::OnRequest(Removal::Delete),
             replaced_by: &[],
             asked: &[],
+            asynchronous: &[],
             effects: Effects::PLAIN,
         }
     }
@@ -151,6 +155,11 @@ impl Info {
     /// Returns whether a change of `field` destroys or discloses something.
     pub(crate) fn asks(&self, field: &str) -> bool {
         self.asked.contains(&field)
+    }
+
+    /// Returns whether the provider sets `field` after its call returns.
+    pub(crate) fn is_asynchronous(&self, field: &str) -> bool {
+        self.asynchronous.contains(&field)
     }
 }
 
