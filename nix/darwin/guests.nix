@@ -101,7 +101,9 @@ let
             ''}
             truncate --size='>${toString guest.disk}' ${lib.escapeShellArg disk}
             rm -f ${lib.escapeShellArg socket}
-            vfkit --cpus "$(/usr/sbin/sysctl -n hw.ncpu)" ${
+            # Every core but two, which stay with the Mac's own programs.
+            cores=$(/usr/sbin/sysctl -n hw.ncpu)
+            vfkit --cpus "$((cores > 4 ? cores - 2 : cores))" ${
               lib.escapeShellArgs (
                 [
                   "--nested"

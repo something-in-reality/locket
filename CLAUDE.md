@@ -19,8 +19,8 @@ A declarative, minimal-state build and app infrastructure.
   `-p log@0.0.0`.
 - macOS-only code compiles on the Mac: `belmont exec laptop -- sh -c 'cd <path> && cargo check'`.
 - On dev, run one build at a time.
-- Never run a locally built `belmont plan` or `apply` in `~/code/infrastructure`; measure in a
-  scratch `git clone` of it.
+- Never run a locally built `belmont apply` in `~/code/infrastructure`; measure in a scratch
+  `git clone` of it.
 - Never read or print a seed, token, key or `*.secret` file.
 
 ## Conventions
@@ -35,4 +35,4 @@ A declarative, minimal-state build and app infrastructure.
 2. Bump `version` in `nix/workspace.nix`, commit `chore: release <version>`, push, tag
    `green-<sha>`.
 3. In `~/code/infrastructure`: `belmont update belmont`, `belmont plan`, `belmont apply`, and
-   commit `clusters/<name>/flake.lock`.
+   commit `clusters/<name>.lock`.
