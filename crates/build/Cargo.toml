@@ -25,8 +25,9 @@ thiserror.workspace = true
 # The host's configuration nix reads with `builtins.fromTOML`, and the modules whose inputs the
 # cluster's flake holds.
 toml.workspace = true
+# The scratch directory the cluster's flake is locked in.
+tempfile.workspace = true
 
 [dev-dependencies]
-tempfile.workspace = true
 # The examples run stamping on the blocking pool; the flake's test locks one.
 tokio = { workspace = true, features = ["macros", "rt"] }

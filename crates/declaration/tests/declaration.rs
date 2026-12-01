@@ -1,13 +1,13 @@
-//! The crate against a real tree, through its public surface. `tests/fixture/` is an infrastructure
-//! directory whose secrets and `cluster.lock` are what authoring writes under the known-answer
-//! root. `BLESS=1` re-authors them.
+//! The crate against a real tree, through its public surface. `tests/fixture/` is a declaration
+//! whose secrets are what authoring writes under the known-answer root. `BLESS=1` re-authors
+//! them.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::fs;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 
-use declaration::{Class, Declaration, Error, Secret, StateVersion};
+use declaration::{Class, Declaration, Error, Membership, Secret, StateVersion};
 use identity::{Name, Root, Seed, UserName};
 use nix::FileSystemObject;
 use protocol::Role;
@@ -19,7 +19,7 @@ const ROOT: &str = "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d
 /// The fixture's secrets and their plaintexts.
 const SECRETS: [(&str, &[u8]); 2] = [
     (
-        "hosts/nixos/dev-3/home/.config/token.secret",
+        "modules/dev-3/home/.config/token.secret",
         b"a token of dev-3\n",
     ),
     (
@@ -55,7 +55,7 @@ fn chain(error: &dyn std::error::Error) -> String {
         .join(": ")
 }
 
-/// Copies every file below `from` into `to` that `keep` accepts, by infrastructure-relative path.
+/// Copies every file below `from` into `to` that `keep` accepts, by declaration-relative path.
 fn copy(from: &Path, to: &Path, keep: impl Fn(&Path) -> bool) {
     for entry in files(from) {
         let relative = entry.strip_prefix(from).expect("below the root");
@@ -85,7 +85,7 @@ fn files(root: &Path) -> Vec<PathBuf> {
     files
 }
 
-/// Returns each file below `root` that authoring writes, by infrastructure-relative path, with its
+/// Returns each file below `root` that authoring writes, by declaration-relative path, with its
 /// bytes.
 fn authored_files(root: &Path) -> Vec<(PathBuf, Vec<u8>)> {
     files(root)
@@ -97,10 +97,9 @@ fn authored_files(root: &Path) -> Vec<(PathBuf, Vec<u8>)> {
         .collect()
 }
 
-/// Whether an infrastructure-relative path is something authoring writes.
+/// Whether a declaration-relative path is something authoring writes.
 fn authored(relative: &Path) -> bool {
-    let text = relative.to_string_lossy();
-    text.ends_with(".secret") || text == LOCKFILE
+    relative.to_string_lossy().ends_with(".secret")
 }
 
 /// A copy of the whole fixture.
@@ -110,22 +109,13 @@ fn fixture_copy() -> tempfile::TempDir {
     dir
 }
 
-/// Opens the cluster of the infrastructure directory `dir` under the known-answer root.
+/// Opens the cluster of the declaration `dir` under the known-answer root.
 fn open(dir: &Path) -> declaration::Result<Declaration> {
-    Declaration::open(dir.join("clusters/dev"), &known_root())
+    Declaration::open(dir.join(MANIFEST), &known_root())
 }
 
-/// The state versions the fixture's hosts were first installed with: NixOS 26.11 and nix-darwin's
-/// 6, as build evaluates them from the cluster's pinned inputs.
-fn first(class: Class) -> StateVersion {
-    match class {
-        Class::Nixos => StateVersion::Release("26.11".to_owned()),
-        Class::Darwin => StateVersion::Number(6),
-    }
-}
-
-// The committed secrets and lock are what authoring writes from the tree under the known-answer
-// root, byte for byte.
+// The committed secrets are what authoring writes from the tree under the known-answer root, byte
+// for byte.
 #[test]
 fn committed_fixture_is_what_authoring_writes() {
     let dir = tempfile::tempdir().expect("a directory");
@@ -138,10 +128,6 @@ fn committed_fixture_is_what_authoring_writes() {
             .write(&root, dir.path(), plaintext)
             .expect("a secret");
     }
-    open(dir.path())
-        .expect("the lock")
-        .record(dir.path().join("clusters/dev"), first)
-        .expect("the state versions");
     if std::env::var_os("BLESS").is_some() {
         for (relative, _) in authored_files(&fixture()) {
             fs::remove_file(fixture().join(relative)).expect("a stale authored file");
@@ -171,15 +157,15 @@ fn committed_fixture_is_what_authoring_writes() {
     }
 }
 
-// A second lock of an unchanged cluster writes the same bytes and resolves to the same
-// declaration: every host's configuration, its rekeyed secrets included, is equal.
+// A second reading of an unchanged cluster writes nothing and resolves to the same declaration:
+// every host's configuration, its rekeyed secrets included, is equal.
 #[test]
-fn locking_again_writes_nothing_new() {
+fn reading_again_writes_nothing_new() {
     let dir = fixture_copy();
-    let before = authored_files(dir.path());
-    let declaration = open(dir.path()).expect("the lock");
-    assert_eq!(authored_files(dir.path()), before);
-    let again = open(dir.path()).expect("the lock");
+    let before = files(dir.path());
+    let declaration = open(dir.path()).expect("the declaration");
+    assert_eq!(files(dir.path()), before);
+    let again = open(dir.path()).expect("the declaration");
     assert_eq!(declaration, again);
     assert!(!rekeyed(&declaration).is_empty());
 }
@@ -196,8 +182,7 @@ fn declaration_holds_no_path_of_the_reader() {
     assert_eq!(one, two);
 }
 
-const LOCKFILE: &str = "clusters/dev/cluster.lock";
-const MANIFEST: &str = "clusters/dev/cluster.toml";
+const MANIFEST: &str = "clusters/dev.toml";
 const OBJECT: &str = r#"object  = ["dev-3", "local-server"]"#;
 const BUILDER: &str = r#"builder = ["dev-3", "local-server"]"#;
 
@@ -262,13 +247,13 @@ fn cases() -> Vec<Case> {
             Box::new(|dir| {
                 // Version 1, then a length past the bytes that follow it.
                 fs::write(
-                    dir.join("hosts/nixos/dev-3/home/.config/token.secret"),
+                    dir.join("modules/dev-3/home/.config/token.secret"),
                     b"\x00plaintext",
                 )
                 .expect("the secret");
             }),
             |error| matches!(error, Error::Sealed { .. }),
-            "failed to read sealed file `hosts/nixos/dev-3/home/.config/token.secret`: failed to \
+            "failed to read sealed file `modules/dev-3/home/.config/token.secret`: failed to \
              decode sealed bytes",
         ),
         edited(
@@ -282,28 +267,26 @@ fn cases() -> Vec<Case> {
         edited(
             "a guest on a NixOS host",
             MANIFEST,
-            "hypervisor = \"laptop\"",
-            "hypervisor = \"local-server\"",
+            "hypervisor    = \"laptop\"",
+            "hypervisor    = \"local-server\"",
             declared,
             "invalid hypervisor `local-server` of host `dev-3`: not a declared Mac",
         ),
         edited(
             "a module no directory holds",
             MANIFEST,
-            "modules    = [\"shell\"]",
-            "modules    = [\"ghost\"]",
+            "modules       = [\"nixos\", \"dev-3\", \"shell\"]",
+            "modules       = [\"nixos\", \"dev-3\", \"ghost\"]",
             |error| matches!(error, Error::Host { source, .. } if declared(source)),
             "host `dev-3`: directory `modules/ghost` not found",
         ),
-        (
-            "a host's directory below another class",
-            Box::new(|dir| {
-                fs::create_dir_all(dir.join("hosts/darwin/dev-3")).expect("a directory");
-                fs::write(dir.join("hosts/darwin/dev-3/console.nix"), "{ }\n")
-                    .expect("a .nix file");
-            }),
+        edited(
+            "a module listed by a host and by `[defaults]`",
+            MANIFEST,
+            "modules       = [\"nixos\", \"dev-3\", \"shell\"]",
+            "modules       = [\"default\", \"dev-3\"]",
             declared,
-            "unknown host directory `hosts/darwin/dev-3`: declared darwin hosts are `laptop`",
+            "duplicate `default` in `modules` of host `dev-3`",
         ),
         edited(
             "a darwin host without nix-darwin",
@@ -329,31 +312,10 @@ fn cases() -> Vec<Case> {
             toml,
             "invalid type: sequence, expected a string",
         ),
-        edited(
-            "the log on another host",
-            MANIFEST,
-            "log     = \"dev-3\"",
-            "log     = \"local-server\"",
-            |error| matches!(error, Error::LogMoved { .. }),
-            "mismatched log host: `[roles] log` is `local-server`, the lock file pins `dev-3`",
-        ),
-        (
-            "a cluster.lock of another root",
-            Box::new(|dir| {
-                rewrite(dir, LOCKFILE, |text| {
-                    let start = text.find("id = \"").expect("the cluster's id") + 6;
-                    let other = "1".repeat(64);
-                    format!("{}{other}{}", &text[..start], &text[start + 64..])
-                });
-            }),
-            |error| matches!(error, Error::Root { .. }),
-            "mismatched root seed: it derives cluster id",
-        ),
     ]
 }
 
-// Each relation the declaration holds and each resolution cluster.lock pins is refused by name
-// when it fails, and the refusal leaves cluster.lock as it was.
+// Each relation the declaration holds is refused by name when it fails.
 #[test]
 fn declaration_refuses_each_broken_relation() {
     for (case, edit, refuses, named) in cases() {
@@ -362,15 +324,6 @@ fn declaration_refuses_each_broken_relation() {
         assert!(refuses(&refusal), "{case}: {said}");
         assert!(said.contains(named), "{case}: {said}");
     }
-    let refusal = refused("version 2", |dir| {
-        rewrite(dir, LOCKFILE, |text| {
-            text.replace("version = 1", "version = 2")
-        });
-    });
-    assert_eq!(
-        refusal.to_string(),
-        "unsupported lock file version 2: expected 1; use the belmont that wrote it"
-    );
 }
 
 /// Every rekeyed secret the fixture's hosts read, with the host and the plaintext it seals.
@@ -481,7 +434,7 @@ fn hosts_resolve_their_roles_users_and_files() {
     );
     assert_eq!(
         content(server, "~dyl/.ssh/config"),
-        Content::Source("hosts/default/ssh/home/.ssh/config".into())
+        Content::Source("modules/default/ssh/home/.ssh/config".into())
     );
     assert!(matches!(
         content(dev, "~dyl/.config/token"),
@@ -493,10 +446,9 @@ fn hosts_resolve_their_roles_users_and_files() {
     ));
 }
 
-// A darwin host is a host of the topology and holds no
-// credential. It holds what its imports compose: `hosts/default`, `hosts/darwin`'s files,
-// `hosts/darwin/laptop`, its modules, a module as a NixOS host listing it holds, and its users,
-// each file owned by the user that carries it.
+// A darwin host is a host of the topology and holds no credential. It holds what its imports
+// compose: the modules of `[defaults]` and those it lists, and its users, each file owned by the
+// user that carries it.
 #[test]
 fn darwin_host_is_a_host_of_the_topology_without_a_credential() {
     let declaration = open(&fixture()).expect("the fixture");
@@ -513,9 +465,9 @@ fn darwin_host_is_a_host_of_the_topology_without_a_credential() {
     assert_eq!(
         laptop.modules(),
         [
-            "hosts/default/time.nix",
-            "hosts/darwin/dock.nix",
-            "hosts/darwin/laptop",
+            "modules/default/time.nix",
+            "modules/darwin/dock.nix",
+            "modules/laptop",
             "modules/apps/alt",
             "modules/shell/tmux.nix",
             "modules/shell/zsh",
@@ -526,11 +478,11 @@ fn darwin_host_is_a_host_of_the_topology_without_a_credential() {
     assert_eq!(
         dev.modules(),
         [
-            "hosts/default/time.nix",
-            "hosts/nixos/firewall.nix",
-            "hosts/nixos/openssh.nix",
-            "hosts/nixos/tuning.nix",
-            "hosts/nixos/dev-3/console.nix",
+            "modules/default/time.nix",
+            "modules/nixos/firewall.nix",
+            "modules/nixos/openssh.nix",
+            "modules/nixos/tuning.nix",
+            "modules/dev-3/console.nix",
             "modules/shell/tmux.nix",
             "modules/shell/zsh",
             "users/dyl"
@@ -554,19 +506,19 @@ fn darwin_host_is_a_host_of_the_topology_without_a_credential() {
         [
             (
                 "~sam/.ssh/config".to_owned(),
-                "hosts/default/ssh/home/.ssh/config"
+                "modules/default/ssh/home/.ssh/config"
             ),
             (
                 "~dyl/.ssh/config".to_owned(),
-                "hosts/default/ssh/home/.ssh/config"
+                "modules/default/ssh/home/.ssh/config"
             ),
             (
                 "~sam/.hushlogin".to_owned(),
-                "hosts/darwin/laptop/home/.hushlogin"
+                "modules/laptop/home/.hushlogin"
             ),
             (
                 "~dyl/.hushlogin".to_owned(),
-                "hosts/darwin/laptop/home/.hushlogin"
+                "modules/laptop/home/.hushlogin"
             ),
             ("~sam/.zshrc".to_owned(), "modules/shell/zsh/home/.zshrc"),
             ("~dyl/.zshrc".to_owned(), "modules/shell/zsh/home/.zshrc"),
@@ -618,10 +570,8 @@ fn darwin_host_holds_its_secrets_rekeyed() {
 fn darwin_host_refuses_two_sources_for_a_secrets_destination() {
     let dir = fixture_copy();
     fs::copy(
-        dir.path()
-            .join("hosts/nixos/dev-3/home/.config/token.secret"),
-        dir.path()
-            .join("hosts/darwin/laptop/home/.hushlogin.secret"),
+        dir.path().join("modules/dev-3/home/.config/token.secret"),
+        dir.path().join("modules/laptop/home/.hushlogin.secret"),
     )
     .expect("a secret beside the plain file");
     let refused = open(dir.path()).expect_err("two sources");
@@ -629,8 +579,8 @@ fn darwin_host_refuses_two_sources_for_a_secrets_destination() {
     assert_eq!(
         refused.to_string(),
         "duplicate source for `~sam/.hushlogin` on host `laptop`: \
-         `hosts/darwin/laptop/home/.hushlogin` and \
-         `hosts/darwin/laptop/home/.hushlogin.secret`"
+         `modules/laptop/home/.hushlogin` and \
+         `modules/laptop/home/.hushlogin.secret`"
     );
 }
 
@@ -771,11 +721,10 @@ fn credential_is_minted_under_the_lock_root() {
     assert!(matches!(refusal, Error::UnknownHost { .. }), "{refusal}");
 }
 
-// The first lock pins the cluster's relay in cluster.lock, and every credential carries
-// it. From then on a declaration that names another relay, or none, is refused, as one that names
-// a relay is by a cluster.lock that pins none: each imaged host's credential holds the pinned one.
+// The cluster's relay is the one its file declares: every credential and the membership carry it,
+// and a membership read from the cluster's file alone is the declaration's.
 #[test]
-fn relay_is_pinned_by_the_first_resolution() {
+fn relay_is_the_one_the_declaration_names() {
     let declaration = open(&fixture()).expect("the fixture");
     let host = declaration.host(&name("dev-3")).expect("the host");
     let credential = declaration
@@ -790,31 +739,16 @@ fn relay_is_pinned_by_the_first_resolution() {
     );
 
     let dir = fixture_copy();
-    let manifest = fs::read_to_string(dir.path().join(MANIFEST)).expect("cluster.toml");
-    let declare = |relay: Option<&str>| {
-        let stated = relay.map_or_else(String::new, |relay| format!("\nrelay = \"{relay}\""));
+    rewrite(dir.path(), MANIFEST, |text| {
         let belmont = "belmont    = \"github:something-in-reality/belmont\"";
-        assert!(manifest.contains(belmont));
-        let text = manifest.replacen(belmont, &format!("{belmont}{stated}"), 1);
-        fs::write(dir.path().join(MANIFEST), text).expect("cluster.toml");
-    };
-    let lock = dir.path().join("clusters/dev/cluster.lock");
-
-    declare(Some("https://relay.example.org"));
-    let refusal = open(dir.path()).expect_err("a relay added");
-    assert!(matches!(refusal, Error::RelayMoved { .. }), "{refusal}");
-    assert_eq!(
-        chain(&refusal),
-        "mismatched relay: `[cluster] relay` is `https://relay.example.org/`, the lock file pins none"
-    );
-
-    fs::remove_file(&lock).expect("cluster.lock");
-    let declaration = open(dir.path()).expect("the first lock");
-    let pinned = fs::read_to_string(&lock).expect("cluster.lock");
-    assert!(
-        pinned.contains("relay = \"https://relay.example.org/\""),
-        "{pinned}"
-    );
+        assert!(text.contains(belmont));
+        text.replacen(
+            belmont,
+            &format!("{belmont}\nrelay      = \"https://relay.example.org\""),
+            1,
+        )
+    });
+    let declaration = open(dir.path()).expect("a declaration with a relay");
     let host = declaration.host(&name("dev-3")).expect("the host");
     let credential = declaration
         .credential(&known_root(), host)
@@ -825,27 +759,9 @@ fn relay_is_pinned_by_the_first_resolution() {
         declaration.membership().cluster().relay(),
         credential.relay()
     );
-    open(dir.path()).expect("the pinned relay");
-    assert_eq!(fs::read_to_string(&lock).expect("cluster.lock"), pinned);
-
-    for (relay, found) in [
-        (
-            Some("https://other.example.org"),
-            "`https://other.example.org/`",
-        ),
-        (None, "none"),
-    ] {
-        declare(relay);
-        let refusal = open(dir.path()).expect_err("a relay moved");
-        assert_eq!(
-            chain(&refusal),
-            format!(
-                "mismatched relay: `[cluster] relay` is {found}, the lock file pins \
-                 `https://relay.example.org/`"
-            )
-        );
-        assert_eq!(fs::read_to_string(&lock).expect("cluster.lock"), pinned);
-    }
+    let membership =
+        Membership::open(dir.path().join(MANIFEST), &known_root()).expect("the membership");
+    assert_eq!(membership, declaration.membership());
 }
 
 /// Writes the accounts `services/` declares in `dir`: the Cloudflare zones `012.dev` and
@@ -883,7 +799,7 @@ fn services_refused(case: &str, edit: impl FnOnce(&Path)) -> Error {
     declaration::services(dir.path(), &known_root()).expect_err(case)
 }
 
-// The accounts are read from `services/` at the infrastructure directory's root, which holds no
+// The accounts are read from `services/` at the declaration's root, which holds no
 // cluster: a provider whose token is missing is unread once, whatever its count of accounts, naming
 // the token to seal; a Workspace token that is no service account's key is refused by the
 // provider's reader; a declaration without `services/` declares nothing. A file under a provider
@@ -898,7 +814,7 @@ async fn services_are_read_from_the_declarations_root_without_a_cluster() {
         let token = format!("services/{provider}/token.secret");
         (
             provider.to_owned(),
-            format!("secret `{token}` not found; seal it with `belmont secret {token}`"),
+            format!("secret `{token}` not found; seal it with `belmont seal {token}`"),
         )
     };
     assert_eq!(
@@ -961,67 +877,32 @@ async fn services_are_read_from_the_declarations_root_without_a_cluster() {
     assert_eq!(chain(&refusal), "unknown provider `aws` in `services/`");
 }
 
-// A host's state version is recorded the first time it is locked and kept: recording again with
-// newer releases changes nothing. A host removed from the declaration leaves cluster.lock, and
-// declared again it is a new host, recorded with the release of then.
+// A host's state version is the one its table states: a release for NixOS, a number for
+// nix-darwin, and none for a host that states none.
 #[test]
-fn state_version_is_recorded_once_per_host() {
+fn state_version_is_the_hosts_declared_one() {
     let dir = fixture_copy();
-    let cluster = dir.path().join("clusters/dev");
-    let lock = dir.path().join(LOCKFILE);
-    let committed = fs::read_to_string(&lock).expect("cluster.lock");
-    let newer = |class| match class {
-        Class::Nixos => StateVersion::Release("27.05".to_owned()),
-        Class::Darwin => StateVersion::Number(7),
-    };
     let declaration = open(dir.path()).expect("the fixture");
-    let dev_5 = declaration.host(&name("dev-5")).expect("the host");
-    assert_eq!(declaration.state_version(dev_5), Some(&first(Class::Nixos)));
-    let recorded = declaration
-        .record(&cluster, newer)
-        .expect("the state versions");
-    let laptop = declaration.host(&name("laptop")).expect("the host");
-    assert_eq!(recorded[laptop.name()], StateVersion::Number(6));
-    assert_eq!(fs::read_to_string(&lock).expect("cluster.lock"), committed);
-
-    let host = "\n[hosts.dev-5]\nsystem = \"aarch64-linux\"\n";
-    rewrite(dir.path(), MANIFEST, |text| {
-        assert!(text.contains(host));
-        text.replacen(host, "\n", 1)
-    });
-    let declaration = open(dir.path()).expect("dev-5 removed");
-    let removed = fs::read_to_string(&lock).expect("cluster.lock");
-    assert!(!removed.contains("[hosts.dev-5]"), "{removed}");
-    assert_eq!(
+    let version = |host: &str| {
         declaration
-            .record(&cluster, newer)
-            .expect("the state versions")
-            .len(),
-        3
+            .host(&name(host))
+            .expect("the host")
+            .state_version()
+            .cloned()
+    };
+    assert_eq!(
+        version("dev-5"),
+        Some(StateVersion::Release("26.11".into()))
     );
+    assert_eq!(version("laptop"), Some(StateVersion::Number(6)));
 
-    rewrite(dir.path(), MANIFEST, |text| format!("{text}{host}"));
-    let declaration = open(dir.path()).expect("dev-5 declared again");
+    rewrite(dir.path(), MANIFEST, |text| {
+        let stated = "state-version = \"26.11\"\nmodules       = [\"nixos\"]\n";
+        assert!(text.contains(stated));
+        text.replacen(stated, "modules       = [\"nixos\"]\n", 1)
+    });
+    let declaration = open(dir.path()).expect("a host without a state version");
     let dev_5 = declaration.host(&name("dev-5")).expect("the host");
-    assert_eq!(declaration.state_version(dev_5), None);
-    let recorded = declaration
-        .record(&cluster, newer)
-        .expect("the state versions");
-    let expected: BTreeMap<Name, StateVersion> = [
-        ("dev-3", first(Class::Nixos)),
-        ("dev-5", newer(Class::Nixos)),
-        ("laptop", first(Class::Darwin)),
-        ("local-server", first(Class::Nixos)),
-    ]
-    .into_iter()
-    .map(|(host, version)| (name(host), version))
-    .collect();
-    assert_eq!(recorded, expected);
-    let written = fs::read_to_string(&lock).expect("cluster.lock");
-    assert!(
-        written.contains("[hosts.dev-5]\nstate-version = \"27.05\"\n"),
-        "{written}"
-    );
-    let again = open(dir.path()).expect("the recorded lock");
-    assert_eq!(again.state_version(dev_5), Some(&newer(Class::Nixos)));
+    assert_eq!(dev_5.state_version(), None);
+    assert_eq!(dev_5.class(), Class::Nixos);
 }

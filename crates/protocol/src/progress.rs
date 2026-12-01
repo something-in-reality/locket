@@ -123,6 +123,19 @@ impl Statuses {
 }
 
 impl Folds<'_> {
+    /// Returns whether `host` builds its own system, as a Mac does, and its process has appended
+    /// no `Status`: nothing builds or switches the host until its process runs, and the process
+    /// reports once it has.
+    #[must_use]
+    pub fn unreported(&self, host: Id<Host>) -> bool {
+        let builds_itself = self
+            .declaration
+            .payload
+            .build(host)
+            .is_some_and(|build| build.builder.is_none());
+        builds_itself && self.statuses.get(host).is_none()
+    }
+
     /// Returns how far `host` has come toward the system the newest `Declaration` names for it,
     /// or none when it names none: running it, as its newest successful `Status` reports; failed
     /// to switch to it, as a `Status` newer than the declaration reports; or built or failed to

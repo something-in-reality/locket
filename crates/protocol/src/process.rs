@@ -138,7 +138,7 @@ impl fmt::Display for RelativePath {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Content {
-    /// A file of the infrastructure directory, by its infrastructure-relative path, linked to its
+    /// A file of the declaration, by its declaration-relative path, linked to its
     /// store copy.
     Source(String),
     /// A secret rekeyed for the host, which the host's process opens.

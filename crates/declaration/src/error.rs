@@ -1,9 +1,9 @@
-//! The crate's error: a declaration that breaks its grammar or its relations, a `cluster.lock`
-//! that refuses it, and the failures of the tools underneath.
+//! The crate's error: a declaration that breaks its grammar or its relations, and the failures of
+//! the tools underneath.
 
 use std::path::PathBuf;
 
-use identity::{Cluster, Id, Name, RelayUrl};
+use identity::{Cluster, Id, Name};
 
 /// The result of a `declaration` operation.
 pub type Result<T, E = Error> = std::result::Result<T, E>;
@@ -14,7 +14,7 @@ pub enum Error {
     /// A file failed to read or write.
     #[error(transparent)]
     Io(#[from] std::io::Error),
-    /// The walk of the infrastructure directory failed, or an ignore file failed to parse.
+    /// The walk of the declaration failed, or an ignore file failed to parse.
     #[error(transparent)]
     Ignore(#[from] ignore::Error),
     /// A document breaks TOML or its grammar.
@@ -56,16 +56,6 @@ pub enum Error {
         /// The host asked for.
         host: Name,
     },
-    /// `cluster.lock` declares a version other than the one this crate reads.
-    #[error(
-        "unsupported lock file version {found}: expected {expected}; use the belmont that wrote it"
-    )]
-    Version {
-        /// The version the lock declares.
-        found: u32,
-        /// The version this crate reads.
-        expected: u32,
-    },
     /// A sealed file fails to decode.
     #[error("failed to read sealed file `{}`", path.display())]
     Sealed {
@@ -74,34 +64,13 @@ pub enum Error {
         /// What the decoding refused.
         source: identity::Error,
     },
-    /// `[roles] log` names another host than the one `cluster.lock` pins for the log.
-    #[error("mismatched log host: `[roles] log` is `{declared}`, the lock file pins {pinned}")]
-    LogMoved {
-        /// The host `cluster.lock` pins, by name, or by id when the declaration names it no more.
-        pinned: String,
-        /// The host `[roles] log` names.
-        declared: Name,
-    },
-    /// `[cluster] relay` names another relay than the one `cluster.lock` pins, or one where it
-    /// pins none, or none where it pins one.
+    /// The root given derives another cluster id than a host's membership names: the cluster was
+    /// created under another root.
     #[error(
-        "mismatched relay: `[cluster] relay` is {}, the lock file pins {}",
-        stated(.declared, "none"),
-        stated(.pinned, "none")
-    )]
-    RelayMoved {
-        /// The relay `cluster.lock` pins.
-        pinned: Option<RelayUrl>,
-        /// The relay `[cluster] relay` names.
-        declared: Option<RelayUrl>,
-    },
-    /// The root given derives another cluster id than `cluster.lock` or a host's membership pins:
-    /// the identity was pinned under another root.
-    #[error(
-        "mismatched root seed: it derives cluster id {derived}, the lock file pins {locked}; pass the seed the cluster was created with by `--seed`"
+        "mismatched root seed: it derives cluster id {derived}, the cluster's is {locked}; pass the seed the cluster was created with by `--seed`"
     )]
     Root {
-        /// The cluster id pinned.
+        /// The cluster id the membership names.
         locked: Id<Cluster>,
         /// The cluster id the root given derives.
         derived: Id<Cluster>,
@@ -112,13 +81,6 @@ pub enum Error {
     /// `protocol` refused the hosts the roles name, or a managed file's path.
     #[error(transparent)]
     Topology(#[from] protocol::Error),
-}
-
-/// Returns `relay` as a refusal states it: the URL, or `absent` when there is none.
-fn stated(relay: &Option<RelayUrl>, absent: &str) -> String {
-    relay
-        .as_ref()
-        .map_or_else(|| absent.to_owned(), |relay| format!("`{relay}`"))
 }
 
 impl Error {

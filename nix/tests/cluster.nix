@@ -37,16 +37,17 @@ let
   # sealed.
   seed = pkgs.writeText "seed" "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f";
 
-  # The test's infrastructure directory: the committed one, with the hosts of the test's system, and
-  # nixpkgs and belmont named by the store paths of belmont's own nixpkgs input and source, which
-  # nix reads with no network.
+  # The test's declaration: the committed one, with the hosts of the test's system, and nixpkgs
+  # and belmont named by the store paths of belmont's own nixpkgs input and source, which nix reads
+  # with no network, and each state version nixpkgs' release.
   infrastructure = pkgs.runCommand "infrastructure" { } ''
     cp -r ${directory + "/infrastructure"} $out
     chmod -R u+w $out
-    substituteInPlace $out/clusters/test/cluster.toml \
+    substituteInPlace $out/clusters/test.toml \
       --replace-fail 'system = "x86_64-linux"' 'system = "${system}"' \
       --replace-fail 'github:NixOS/nixpkgs/nixos-unstable' 'path:${inputs.nixpkgs.outPath}' \
-      --replace-fail 'github:something-in-reality/belmont' 'path:${self.outPath}'
+      --replace-fail 'github:something-in-reality/belmont' 'path:${self.outPath}' \
+      --replace-fail 'state-version = "26.11"' 'state-version = "${inputs.nixpkgs.lib.trivial.release}"'
   '';
 
   # The cluster's flake inputs as belmont reads them: belmont's own source and its nixpkgs, each
@@ -62,9 +63,9 @@ let
         belmont = self;
       };
 
-  # What `name`'s committed configuration composes over the committed infrastructure directory, on
-  # the test's system, with belmont's nixpkgs input as the cluster's and its release as the state version, which the
-  # test's `belmont` records for each host new to cluster.lock: the system `belmont` evaluates in
+  # What `name`'s committed configuration composes over the committed declaration, on the test's
+  # system, with belmont's nixpkgs input as the cluster's and its release as the state version,
+  # which the test's `belmont` states for each host: the system `belmont` evaluates in
   # the test.
   build =
     name:
@@ -199,8 +200,8 @@ pkgs.testers.runNixOSTest {
   testScript =
     { nodes, ... }:
     let
-      declared = lib.importTOML (directory + "/infrastructure/clusters/test/cluster.toml");
-      substituter = builtins.readFile (directory + "/infrastructure/hosts/nixos/a/substituter.nix");
+      declared = lib.importTOML (directory + "/infrastructure/clusters/test.toml");
+      substituter = builtins.readFile (directory + "/infrastructure/modules/a/substituter.nix");
     in
     assert declared.cluster.relay == "http://${nodes.relay.networking.primaryIPAddress}:3340";
     assert lib.hasInfix "http://${nodes.cache.networking.primaryIPAddress}:5000" substituter;

@@ -5,6 +5,7 @@
 
 use std::fmt::Display;
 use std::future::Future;
+use std::time::Duration;
 
 use anyhow::{Context as _, Result};
 use declaration::Membership;
@@ -15,6 +16,12 @@ use protocol::admission::Client;
 use protocol::{Declaration, Relay};
 
 use crate::settings::Settings;
+
+/// How long a closing endpoint waits for its connections to drain. A connection's close frame
+/// leaves as the endpoint closes and its peer answers none; iroh then holds the endpoint through
+/// the connection's draining period, whole seconds that delay the verb's exit, which this
+/// bounds.
+const DRAIN: Duration = Duration::from_millis(100);
 
 /// The cluster as a reaching verb reaches it: the cluster's name and seed, this process's
 /// admission client, which holds its endpoint, and the id of the log's host.
@@ -30,8 +37,8 @@ impl Reach {
     /// Finds the cluster as [`Settings::source`] does, then reads the root seed and binds as
     /// [`Reach::new`] binds, admitting no host.
     pub(crate) async fn open(settings: &Settings) -> Result<Reach> {
-        let membership = settings.source()?.membership()?;
         let root = settings.root()?;
+        let membership = settings.source()?.membership(&root)?;
         Reach::new(&membership, &root, []).await
     }
 
@@ -74,11 +81,12 @@ impl Reach {
     }
 
     /// Awaits `verb`, then closes this process's endpoint whatever `verb` returned, so each host
-    /// sees its connections close as the process ends. A host holds a connection its peer left
-    /// open until it times out, and takes it for a failed one.
+    /// sees its connections close as the process ends, and waits [`DRAIN`] at most for the
+    /// endpoint to finish closing. A host holds a connection its peer left open until it times
+    /// out, and takes it for a failed one.
     pub(crate) async fn close_after<T>(&self, verb: impl Future<Output = T>) -> T {
         let output = verb.await;
-        self.endpoint().close().await;
+        let _ = tokio::time::timeout(DRAIN, self.endpoint().close()).await;
         output
     }
 

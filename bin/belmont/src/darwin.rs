@@ -139,7 +139,7 @@ pub(crate) async fn serve(
     use identity::{Credential, Names};
 
     let root = settings.root()?;
-    let membership = settings.source()?.membership()?;
+    let membership = settings.source()?.membership(&root)?;
     let pinned = membership.cluster();
     pinned.verify(&root.child(membership.name()))?;
     let names = Names {

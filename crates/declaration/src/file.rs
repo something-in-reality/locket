@@ -9,14 +9,14 @@ use identity::Name;
 use protocol::process::{Content, File, RekeyedSecret, RelativePath};
 
 use crate::error::{Error, Result};
-use crate::host::{Class, Declared};
+use crate::host::Declared;
 use crate::tree::Imports;
 
 /// Rekeys a secret for a host, given the source and the associated data it is sealed with: the
 /// source, then the path below the home as the tree states it.
 pub(crate) type Rekey<'a> = &'a mut dyn FnMut(&str, [&str; 2]) -> Result<RekeyedSecret>;
 
-/// Returns every file `declared` manages on `host`, a host of `class`, from its imports, in import
+/// Returns every file `declared` manages on `host`, from its imports, in import
 /// order: a `home/` file once per carrying user, and one source per user's path.
 ///
 /// A secret holds what `rekey` returns for it, asked once a path is claimed for it.
@@ -27,14 +27,13 @@ pub(crate) type Rekey<'a> = &'a mut dyn FnMut(&str, [&str; 2]) -> Result<Rekeyed
 /// other than plain components, and whatever `rekey` refuses.
 pub(crate) fn files(
     host: &Name,
-    class: Class,
     declared: &Declared,
     imports: &Imports,
     rekey: Rekey<'_>,
 ) -> Result<Vec<File>> {
     let mut files = Vec::new();
     let mut sources = BTreeMap::new();
-    for import in declared.imports(host, class) {
+    for import in declared.imports() {
         let contents = &imports[import];
         let users = import.users(&declared.users);
         for managed in &contents.files {

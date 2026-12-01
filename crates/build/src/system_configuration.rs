@@ -17,7 +17,7 @@ const GIB: u64 = 1 << 30;
 
 /// What a system was composed from: the host's configuration as `lib.compose` read it, each
 /// input of the cluster's flake by its short revision, belmont by its version, and the store
-/// path of each module and managed file by its path in the infrastructure directory.
+/// path of each module and managed file by its path in the declaration.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 pub struct SystemConfiguration {
     configuration: Host,

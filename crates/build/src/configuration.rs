@@ -229,7 +229,7 @@ mod tests {
             .collect()
     }
 
-    /// The cluster test's directory: its infrastructure directory, and the renderings of its
+    /// The cluster test's directory: its declaration, and the renderings of its
     /// cluster.
     fn cluster_test() -> PathBuf {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/cluster")
@@ -268,24 +268,22 @@ mod tests {
         );
     }
 
-    /// Returns `host`'s state version, which `cluster.lock` records.
-    fn recorded(declaration: &Declaration, host: &Host) -> StateVersion {
-        declaration
-            .state_version(host)
+    /// Returns `host`'s state version, which the declaration states.
+    fn stated(host: &Host) -> StateVersion {
+        host.state_version()
             .cloned()
-            .expect("cluster.lock records the host's state version")
+            .expect("the declaration states the host's state version")
     }
 
     // Each host of declaration's fixture cluster, of both classes, renders its committed
-    // configuration with the state version cluster.lock records, and so does the base system.
+    // configuration with the state version the declaration states, and so does the base system.
     // Each host's `membership` table reads back as the cluster's membership, which its system
     // installs as declaration::MEMBERSHIP.
     #[test]
     fn configuration_is_the_known_answer() {
         let declaration = fixture_declaration();
         for host in declaration.hosts() {
-            let configuration =
-                Configuration::host(&declaration, host, recorded(&declaration, host));
+            let configuration = Configuration::host(&declaration, host, stated(host));
             known(&renderings(), host.name().as_str(), &configuration);
             let rendered: toml::Table = configuration.to_string().parse().expect("a document");
             let membership = rendered["membership"].clone().try_into::<Membership>();
@@ -301,10 +299,10 @@ mod tests {
 
     // Each host of the cluster test's cluster renders its committed configuration under the
     // known-answer root, and so does the base system: nix/tests/cluster.nix composes from these
-    // the images `belmont build` stamps in the test, so the test's `belmont` finds them built. Its
-    // cluster.lock records no host, so the test's `belmont` records nixpkgs' release, which
-    // cluster.nix composes these with in place of the state version they hold.
-    // The committed secrets are what `belmont secret` seals of the test's plaintexts under that
+    // the images `belmont build` stamps in the test, so the test's `belmont` finds them built. The
+    // test's cluster file states a release, which cluster.nix replaces with nixpkgs' and composes
+    // these with in place of the state version they hold.
+    // The committed secrets are what `belmont seal` seals of the test's plaintexts under that
     // root; `BLESS=1` seals them again.
     #[test]
     fn cluster_tests_configuration_is_the_known_answer() {
@@ -319,7 +317,7 @@ mod tests {
         }
         let dir = tempfile::tempdir().expect("a directory");
         copy(&infrastructure, dir.path());
-        let declaration = Declaration::open(dir.path().join("clusters/test"), &known_root())
+        let declaration = Declaration::open(dir.path().join("clusters/test.toml"), &known_root())
             .expect("the cluster test's declaration");
         let renderings = cluster_test().join("configuration");
         let release = StateVersion::Release("26.11".to_owned());

@@ -1,4 +1,4 @@
-//! [`Flake`]: an opened declaration's infrastructure directory and its locked flake in the store,
+//! [`Flake`]: an opened declaration's declaration and its locked flake in the store,
 //! with each host's state version, ready to evaluate each host's system and image with the inputs
 //! the flake locks.
 
@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::path::Path;
 
-use declaration::{CLUSTERS, Class, Declaration, Host, StateVersion};
+use declaration::{Class, Declaration, Host, StateVersion};
 use identity::Name;
 use nix::{Daemon, Derivation, Expression, FileSystemObject, FlakeRef, Output, System, Tree};
 
@@ -36,7 +36,7 @@ const HOSTS: &str = "hosts";
 /// directory of the tree it reads the configuration from.
 const BASES: &str = "bases";
 
-/// The file of the cluster's tree that holds the reference to the infrastructure tree.
+/// The file of the cluster's tree that holds the reference to the declaration tree.
 const INFRASTRUCTURE: &str = "infrastructure";
 
 /// The attribute of a composed system its toplevel is.
@@ -48,8 +48,8 @@ const IMAGE: &str = "config.system.build.image";
 /// A cluster's flake ready to evaluate: the [`Declaration`] it borrows, the infrastructure
 /// directory it was read from as a tree in the store, the cluster's `flake.nix` and `flake.lock` as
 /// a tree of their own, and that tree with each host's configuration and the reference to the
-/// infrastructure tree, each pinned by its NAR hash, and each host's state version as
-/// `cluster.lock` records it.
+/// declaration tree, each pinned by its NAR hash, and each host's state version as
+/// `[hosts.<name>] state-version` states it.
 ///
 /// Every output is the cluster's belmont's `lib.compose` over a host's configuration,
 /// infrastructure's tree and the cluster's locked inputs, which the flake's outputs state.
@@ -88,10 +88,10 @@ pub struct Flake<'a> {
 }
 
 impl<'a> Flake<'a> {
-    /// Derives and locks the cluster's flake in the infrastructure directory `infrastructure`,
-    /// which `declaration` was read from, adds the infrastructure directory `declaration` was read
-    /// with and the flake to the store through `daemon`, and records in `cluster.lock` the state version of each host new to it:
-    /// the newest its class's module system states in the flake.
+    /// Derives and locks the cluster's flake in the declaration `infrastructure`,
+    /// which `declaration` was read from, adds the declaration `declaration` was read
+    /// with and the flake to the store through `daemon`, and takes each host's state version from
+    /// the declaration.
     ///
     /// # Errors
     ///
@@ -99,7 +99,7 @@ impl<'a> Flake<'a> {
     /// [`Error::Inputs`] when the modules state one name with two references, [`Error::Io`] when
     /// a file of the flake fails to read or write, [`Error::Nix`] when nix fails to read the
     /// modules, lock the flake or evaluate a state version, or the daemon refuses a tree, and
-    /// [`Error::Record`] when `cluster.lock` fails to write.
+    /// [`Error::StateVersion`] when a host states no `state-version`.
     pub async fn new(
         daemon: &mut Daemon,
         declaration: &'a Declaration,
@@ -107,8 +107,7 @@ impl<'a> Flake<'a> {
     ) -> Result<Self> {
         let locked = inputs::locked(declaration, infrastructure).await?;
         let flake = Tree::add(daemon, &FileSystemObject::Directory(locked.clone())).await?;
-        let state_versions =
-            state_versions(declaration, infrastructure, &FlakeRef::from(&flake)).await?;
+        let state_versions = state_versions(declaration, &FlakeRef::from(&flake)).await?;
         let infrastructure = Tree::add(daemon, declaration.directory()).await?;
         let systems = systems(locked, &infrastructure, declaration, &state_versions);
         Ok(Flake {
@@ -185,12 +184,12 @@ impl<'a> Flake<'a> {
         format!("base-{}-{state_version}", host.platform())
     }
 
-    /// Returns `host`'s state version, as `cluster.lock` records it.
+    /// Returns `host`'s state version, as the declaration states it.
     ///
     /// # Panics
     ///
     /// Panics when `host` is no host of the declaration, every one of which
-    /// [`Flake::new`] records.
+    /// [`Flake::new`] holds a state version of.
     fn state_version(&self, host: &Host) -> &StateVersion {
         &self.state_versions[host.name()]
     }
@@ -216,7 +215,7 @@ impl<'a> Flake<'a> {
 }
 
 /// Returns the cluster's flake `locked` with what its outputs read, as a tree to add to the store:
-/// the reference to the infrastructure tree `infrastructure` as `infrastructure`, and for each
+/// the reference to the declaration tree `infrastructure` as `infrastructure`, and for each
 /// host of `declaration`, the host's configuration, with its state version from
 /// `state_versions`, as `hosts/<name>`, and the configuration of the base system on the host's
 /// platform as `bases/<name>`.
@@ -250,20 +249,27 @@ fn systems(
     FileSystemObject::Directory(entries)
 }
 
-/// Returns each host of `declaration`, read from the infrastructure directory `infrastructure`, by
-/// its name with its state version: the one `cluster.lock` records, or for a host new to it, the
-/// newest its class's module system states in the cluster's flake `flake`, which `cluster.lock`
-/// records from then on.
+/// Returns each host of `declaration` by its name with its state version, the one its
+/// `[hosts.<name>] state-version` states. A host that states none is refused with the newest its
+/// class's module system states in the cluster's flake `flake`, the release a host new to the
+/// cluster takes; the declaration's owner states it, as the release of a host already installed
+/// is the one it was first installed with.
 async fn state_versions(
     declaration: &Declaration,
-    infrastructure: &Path,
     flake: &FlakeRef,
 ) -> Result<BTreeMap<Name, StateVersion>> {
-    let classes: BTreeSet<Class> = declaration
+    let stated: BTreeMap<Name, StateVersion> = declaration
         .hosts()
-        .filter(|host| declaration.state_version(host).is_none())
-        .map(Host::class)
+        .filter_map(|host| Some((host.name().clone(), host.state_version()?.clone())))
         .collect();
+    let missing: Vec<&Host> = declaration
+        .hosts()
+        .filter(|host| !stated.contains_key(host.name()))
+        .collect();
+    if missing.is_empty() {
+        return Ok(stated);
+    }
+    let classes: BTreeSet<Class> = missing.iter().map(|host| host.class()).collect();
     let mut newest = BTreeMap::new();
     for class in classes {
         let version: StateVersion = Expression::new(STATE_VERSION)
@@ -272,12 +278,13 @@ async fn state_versions(
             .await?;
         newest.insert(class, version);
     }
-    let dir = infrastructure
-        .join(CLUSTERS)
-        .join(declaration.name().as_str());
-    declaration
-        .record(dir, |class| newest[&class].clone())
-        .map_err(Error::Record)
+    Err(Error::StateVersion {
+        cluster: declaration.name().clone(),
+        hosts: missing
+            .into_iter()
+            .map(|host| (host.name().clone(), newest[&host.class()].clone()))
+            .collect(),
+    })
 }
 
 #[cfg(test)]
@@ -319,6 +326,6 @@ pub(crate) mod tests {
 
     /// Opens declaration's fixture under the known-answer root.
     pub(crate) fn fixture_declaration() -> Declaration {
-        Declaration::open(fixture().join("clusters/dev"), &known_root()).expect("the fixture")
+        Declaration::open(fixture().join("clusters/dev.toml"), &known_root()).expect("the fixture")
     }
 }

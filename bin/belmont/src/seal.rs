@@ -1,4 +1,4 @@
-//! `belmont secret <PATH>`: a secret from standard input, sealed under the root seed at its path.
+//! `belmont seal <PATH>`: a secret from standard input, sealed under the root seed at its path.
 
 use std::io::Read as _;
 
@@ -9,7 +9,7 @@ use zeroize::Zeroizing;
 use crate::settings::Settings;
 
 /// Reads standard input to its end and seals it under the root seed into `secret`'s file in the
-/// infrastructure directory.
+/// declaration.
 pub(crate) fn run(settings: &Settings, secret: &Secret) -> Result<()> {
     let root = settings.root()?;
     let infrastructure = settings.infrastructure()?;

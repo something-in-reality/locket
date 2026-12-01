@@ -1,21 +1,77 @@
 //! [`Membership`]: the cluster a machine belongs to, which its system installs at [`MEMBERSHIP`]:
 //! the cluster's name and its [`Pinned`] identity, all public. TOML: `name`, and the `[cluster]`
-//! table `cluster.lock` holds.
+//! table of the [`Pinned`] identity.
 
 use std::io;
 use std::path::Path;
 use std::str::FromStr;
 
-use identity::Name;
+use identity::{Cluster, Host, Id, Name, RelayUrl, Root, Seed};
 use serde::{Deserialize, Serialize};
 
 use crate::error::{Error, Result};
-use crate::lock::Pinned;
+use crate::manifest::Manifest;
 
 /// The path each host's system installs its membership at, on both classes.
 pub const MEMBERSHIP: &str = "/etc/belmont/cluster.toml";
 
-/// The cluster a machine belongs to: its name, and its identity as `cluster.lock` pins it.
+/// A cluster's identity: its id, the id of the log's host, and its relay when it declares one.
+/// The `[cluster]` table of a host's [`Membership`]. Each derives from the cluster's seed and the
+/// declaration, so a verb reaches a host by its name with it alone: the host's id derives from the
+/// cluster's seed, which [`Pinned::verify`] holds to the id, and its endpoint binds on
+/// [`Pinned::relay`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Pinned {
+    pub(crate) id: Id<Cluster>,
+    pub(crate) log: Id<Host>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) relay: Option<RelayUrl>,
+}
+
+impl Pinned {
+    /// Returns the identity of the cluster whose seed is `cluster`, whose log is the host `log`
+    /// and whose relay is `relay`.
+    pub(crate) fn derive(cluster: &Seed<Cluster>, log: &Name, relay: Option<RelayUrl>) -> Self {
+        Pinned {
+            id: cluster.id(),
+            log: cluster.child(log).id(),
+            relay,
+        }
+    }
+
+    /// Holds the identity to `cluster`, the seed of the cluster it names.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Root`] when `cluster` derives another id than the identity names: the root seed
+    /// is other than the one the cluster was created under.
+    pub fn verify(&self, cluster: &Seed<Cluster>) -> Result<()> {
+        let derived = cluster.id();
+        if derived == self.id {
+            Ok(())
+        } else {
+            Err(Error::Root {
+                locked: self.id,
+                derived,
+            })
+        }
+    }
+
+    /// Returns the id of the log's host.
+    #[must_use]
+    pub fn log(&self) -> Id<Host> {
+        self.log
+    }
+
+    /// Returns the relay the cluster's endpoints use, or `None` for n0's.
+    #[must_use]
+    pub fn relay(&self) -> Option<&RelayUrl> {
+        self.relay.as_ref()
+    }
+}
+
+/// The cluster a machine belongs to: its name, and its identity.
 /// [`Declaration::membership`](crate::Declaration::membership) returns each host's, which its
 /// system installs at [`MEMBERSHIP`]; [`Membership::read`] reads it back.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -30,6 +86,20 @@ impl Membership {
     #[must_use]
     pub fn new(name: Name, cluster: Pinned) -> Self {
         Membership { name, cluster }
+    }
+
+    /// Returns the membership of the cluster declared at `manifest`, `clusters/<name>.toml`, under
+    /// `root`. Reads the one file and walks nothing.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Io`], [`Error::Toml`] and [`Error::Declared`] as [`Declaration::open`](crate::Declaration::open)
+    /// reads the file.
+    pub fn open(manifest: impl AsRef<Path>, root: &Seed<Root>) -> Result<Self> {
+        let (name, document) = Manifest::read(manifest.as_ref())?;
+        let cluster = root.child(&name);
+        let pinned = Pinned::derive(&cluster, document.roles.log(), document.cluster.relay);
+        Ok(Membership::new(name, pinned))
     }
 
     /// Reads the membership at `path`, or `None` when the machine has none.
@@ -92,7 +162,7 @@ log = "493b2d3b6138015f623f49d18125ff29d7c4bf9a16ed8ddf1277e75ef7a28716"
 relay = "https://relay.example.org/"
 "#;
 
-    // The membership reads its name and the `[cluster]` table `cluster.lock` holds, and refuses
+    // The membership reads its name and the `[cluster]` table of its identity, and refuses
     // a key its grammar does not name.
     #[test]
     fn membership_reads_the_name_and_the_pinned_identity() {

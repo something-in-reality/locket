@@ -4,7 +4,7 @@
 //!
 //! `exec` finds the cluster as each reaching verb does ([`Settings::source`]) and writes the
 //! client's configuration to `~/.ssh/belmont/<cluster>/` for the target, for the NixOS hosts the
-//! infrastructure directory declares when it runs in one, and for each host the configuration
+//! declaration declares when it runs in one, and for each host the configuration
 //! holds already. Each host's keys derive from the root seed by the cluster's name and the
 //! host's, so `exec` reaches nothing but the target. It then replaces itself with the `ssh` of
 //! belmont's closure reading the configuration, whose sessions to one host share one connection:
@@ -13,7 +13,7 @@
 //! reads the cluster's name and pinned identity alone: the host's id derives from the root seed
 //! by the cluster's name and the host's, and the endpoint binds on the relay the identity pins.
 //!
-//! In an infrastructure directory `exec` refuses a host the cluster does not declare, and root on
+//! In a declaration `exec` refuses a host the cluster does not declare, and root on
 //! a Mac. From a machine's membership the connection answers both: a name that is no host's
 //! fails to connect, and a Mac's sshd refuses root.
 
@@ -68,10 +68,10 @@ pub(crate) fn run(settings: &Settings, target: Target, command: &[String]) -> Re
     let (membership, hosts, infrastructure) = match source {
         Source::Directory {
             infrastructure,
-            dir,
+            file,
             ..
         } => {
-            let declaration = settings::open(&dir, &root)?;
+            let declaration = settings::open(&file, &root)?;
             declaration.host(&target.host)?;
             let nixos = declaration
                 .hosts()
@@ -105,7 +105,7 @@ pub(crate) fn run(settings: &Settings, target: Target, command: &[String]) -> Re
     Err(error).context("failed to run ssh")
 }
 
-/// Returns the hosts the client's configuration names in an infrastructure directory: `nixos`,
+/// Returns the hosts the client's configuration names in a declaration: `nixos`,
 /// the NixOS hosts it declares, and the target's host. A host outside `nixos` is a Mac, whose
 /// exec logs in its primary user alone.
 ///
@@ -161,7 +161,7 @@ fn directory(name: &Name) -> Result<PathBuf> {
 }
 
 /// Returns the `ProxyCommand` of the cluster `name`: this `belmont`, with the root seed `seed` by
-/// absolute path, and the infrastructure directory `infrastructure` by absolute path with the
+/// absolute path, and the declaration `infrastructure` by absolute path with the
 /// cluster's name when exec found the cluster there, running `proxy` for the host ssh names as
 /// `%n`. Without a directory, `proxy` finds the cluster by this machine's membership.
 fn proxy_command(infrastructure: Option<&Path>, seed: &Path, name: &Name) -> Result<String> {
@@ -277,7 +277,7 @@ mod tests {
     }
 
     // The proxy names this belmont, the seed by absolute path, and ssh's `%n`; with the
-    // infrastructure directory exec found the cluster in, that directory by absolute path and the
+    // declaration exec found the cluster in, that directory by absolute path and the
     // cluster; without one, nothing more, and proxy finds the cluster by the machine's membership.
     #[test]
     fn proxy_command_carries_the_settings() {

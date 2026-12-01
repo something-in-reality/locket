@@ -1,18 +1,18 @@
-//! [`Settings`]: what every verb reads its cluster from: the infrastructure directory, found from
+//! [`Settings`]: what every verb reads its cluster from: the declaration, found from
 //! `-C` or the current directory as git finds its root; the cluster, `--cluster` or the one
 //! declared or chosen at a terminal; and the root seed, `--seed` or its environment variable, by
 //! default `belmont/seed` below the user's configuration directory.
 //!
-//! A declaring verb reads the infrastructure directory ([`Settings::declaration`]). A reaching
+//! A declaring verb reads the declaration ([`Settings::declaration`]). A reaching
 //! verb reads the cluster's name and pinned identity alone ([`Settings::source`]): from the
-//! infrastructure directory it runs in, else from this machine's membership, which each host's
+//! declaration it runs in, else from this machine's membership, which each host's
 //! system installs at [`MEMBERSHIP`].
 
 use std::io;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result, anyhow, bail};
-use declaration::{CLUSTERS, Declaration, LOCK, Lock, MEMBERSHIP, Membership};
+use declaration::{CLUSTERS, Declaration, MEMBERSHIP, Membership};
 use identity::{Name, Root, Seed};
 use provision::SERVICES;
 
@@ -24,7 +24,7 @@ pub(crate) struct Settings {
     /// Run as if started in DIR
     #[arg(short = 'C', long, global = true, value_name = "DIR")]
     pub(crate) directory: Option<PathBuf>,
-    /// Cluster, when the directory declares several
+    /// Cluster to use when clusters/ holds several: the NAME of clusters/NAME.toml
     #[arg(long, global = true, value_name = "NAME")]
     pub(crate) cluster: Option<Name>,
     /// Root seed [env: BELMONT_SEED] [default: ~/.config/belmont/seed]
@@ -39,7 +39,7 @@ pub(crate) struct Settings {
 }
 
 impl Settings {
-    /// Returns the infrastructure directory: the nearest of `-C`'s directory, else the current
+    /// Returns the declaration: the nearest of `-C`'s directory, else the current
     /// directory, and its ancestors that holds `clusters/` or `services/`.
     ///
     /// # Errors
@@ -50,13 +50,13 @@ impl Settings {
         nearest(&start).ok_or_else(|| outside(&start))
     }
 
-    /// Returns where a reaching verb finds its cluster: the infrastructure directory and the
+    /// Returns where a reaching verb finds its cluster: the declaration and the
     /// cluster [`Settings::cluster`] finds in it, when the verb runs in one or `-C` names one;
     /// else this machine's membership at [`MEMBERSHIP`], which `--cluster` may only name.
     ///
     /// # Errors
     ///
-    /// `-C` naming no infrastructure directory, neither an infrastructure directory nor a
+    /// `-C` naming no declaration, neither an declaration nor a
     /// membership, `--cluster` naming another cluster than this machine's, and each error of
     /// [`Settings::cluster`] and [`Membership::read`].
     pub(crate) fn source(&self) -> Result<Source> {
@@ -68,19 +68,18 @@ impl Settings {
     fn source_from(&self, current: &Path, membership: &Path) -> Result<Source> {
         let start = self.start(current)?;
         if let Some(infrastructure) = nearest(&start) {
-            let (name, dir) = self.cluster(&infrastructure)?;
+            let (name, file) = self.cluster(&infrastructure)?;
             return Ok(Source::Directory {
                 infrastructure,
                 name,
-                dir,
+                file,
             });
         }
         if self.directory.is_some() {
             return Err(outside(&start));
         }
-        let membership = Membership::read(membership)?.context(
-            "infrastructure directory not found, and this machine belongs to no cluster",
-        )?;
+        let membership = Membership::read(membership)?
+            .context("declaration not found, and this machine belongs to no cluster")?;
         if let Some(cluster) = &self.cluster
             && cluster != membership.name()
         {
@@ -92,7 +91,7 @@ impl Settings {
         Ok(Source::Membership(membership))
     }
 
-    /// Returns the absolute directory the infrastructure directory is found from: `-C`'s, else
+    /// Returns the absolute directory the declaration is found from: `-C`'s, else
     /// `current`.
     fn start(&self, current: &Path) -> Result<PathBuf> {
         let directory = self.directory.as_deref().unwrap_or(current);
@@ -100,25 +99,25 @@ impl Settings {
             .with_context(|| format!("failed to resolve `{}`", directory.display()))
     }
 
-    /// Returns the cluster's name and directory, `<infrastructure>/clusters/<name>`: the one
-    /// `--cluster` names, the one declared, or the one chosen at a terminal among several;
-    /// `None` when `clusters/` is absent or holds no cluster.
+    /// Returns the cluster's name and file, `<declaration>/clusters/<name>.toml`: the one
+    /// `--cluster` names, the one declared, or the one chosen at a terminal among several; `None`
+    /// when `clusters/` is absent or holds no cluster.
     ///
     /// # Errors
     ///
-    /// `--cluster` naming no directory, `clusters/` failing to read, a cluster's name breaking the
+    /// `--cluster` naming no file, `clusters/` failing to read, a cluster's name breaking the
     /// grammar of a name, and several clusters with none named or chosen.
     pub(crate) fn declared(&self, infrastructure: &Path) -> Result<Option<(Name, PathBuf)>> {
         let clusters = infrastructure.join(CLUSTERS);
         if let Some(cluster) = &self.cluster {
-            let dir = clusters.join(cluster.as_str());
-            if !dir.is_dir() {
+            let file = declaration::manifest(infrastructure, cluster);
+            if !file.is_file() {
                 bail!(
-                    "unknown cluster `{cluster}`: `{}` is not a directory",
-                    dir.display()
+                    "unknown cluster `{cluster}`: `{}` is not a file",
+                    file.display()
                 );
             }
-            return Ok(Some((cluster.clone(), dir)));
+            return Ok(Some((cluster.clone(), file)));
         }
         let entries = match fs_err::read_dir(&clusters) {
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
@@ -129,13 +128,11 @@ impl Settings {
         let mut declared = Vec::new();
         for entry in entries {
             let entry = entry?;
-            if entry.file_type()?.is_dir() {
-                let name = entry.file_name().to_string_lossy().into_owned();
-                let name: Name = name.parse().with_context(|| {
-                    format!(
-                        "failed to read the cluster name at `{}`",
-                        entry.path().display()
-                    )
+            let path = entry.path();
+            if entry.file_type()?.is_file() && path.extension().is_some_and(|e| e == "toml") {
+                let stem = path.file_stem().unwrap_or_default().to_string_lossy();
+                let name: Name = stem.parse().with_context(|| {
+                    format!("failed to read the cluster name at `{}`", path.display())
                 })?;
                 declared.push(name);
             }
@@ -146,11 +143,11 @@ impl Settings {
             [cluster] => cluster.clone(),
             several => choose(several)?,
         };
-        let dir = clusters.join(chosen.as_str());
-        Ok(Some((chosen, dir)))
+        let file = declaration::manifest(infrastructure, &chosen);
+        Ok(Some((chosen, file)))
     }
 
-    /// Returns the cluster's name and directory, as [`Settings::declared`] finds them.
+    /// Returns the cluster's name and file, as [`Settings::declared`] finds them.
     ///
     /// # Errors
     ///
@@ -158,7 +155,7 @@ impl Settings {
     pub(crate) fn cluster(&self, infrastructure: &Path) -> Result<(Name, PathBuf)> {
         self.declared(infrastructure)?.ok_or_else(|| {
             anyhow!(
-                "no cluster declared in `{}`; add `{CLUSTERS}/<NAME>/cluster.toml`",
+                "no cluster declared in `{}`; add `{CLUSTERS}/<NAME>.toml`",
                 infrastructure.display()
             )
         })
@@ -197,46 +194,38 @@ impl Settings {
         })
     }
 
-    /// Returns the infrastructure directory and the cluster's declaration under `root`, writing
-    /// `cluster.lock` when it changed.
+    /// Returns the declaration's directory and the cluster's declaration under `root`.
     pub(crate) fn declaration(&self, root: &Seed<Root>) -> Result<(PathBuf, Declaration)> {
         let infrastructure = self.infrastructure()?;
-        let (_, dir) = self.cluster(&infrastructure)?;
-        Ok((infrastructure, open(&dir, root)?))
+        let (_, file) = self.cluster(&infrastructure)?;
+        Ok((infrastructure, open(&file, root)?))
     }
 }
 
 /// Where a reaching verb finds its cluster, as [`Settings::source`] returns it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Source {
-    /// The infrastructure directory, and the name and directory of the cluster it declares.
+    /// The declaration's directory, and the name and file of the cluster it declares.
     Directory {
         infrastructure: PathBuf,
         name: Name,
-        dir: PathBuf,
+        file: PathBuf,
     },
     /// This machine's membership.
     Membership(Membership),
 }
 
 impl Source {
-    /// Returns the cluster's name and pinned identity: the cluster directory's name and its
-    /// `cluster.lock`, or this machine's membership.
+    /// Returns the cluster's name and identity: derived under `root` from the cluster's file, or
+    /// this machine's membership.
     ///
     /// # Errors
     ///
-    /// The cluster directory holding no `cluster.lock`, and the lock failing to read.
-    pub(crate) fn membership(&self) -> Result<Membership> {
+    /// The cluster's file failing to read or to parse.
+    pub(crate) fn membership(&self, root: &Seed<Root>) -> Result<Membership> {
         match self {
-            Source::Directory { name, dir, .. } => {
-                let lock = Lock::read(dir)?.with_context(|| {
-                    format!(
-                        "lock file `{}` not found; write it with `belmont plan`",
-                        dir.join(LOCK).display()
-                    )
-                })?;
-                Ok(Membership::new(name.clone(), lock.cluster().clone()))
-            }
+            Source::Directory { file, .. } => Membership::open(file, root)
+                .with_context(|| format!("failed to read `{}`", file.display())),
             Source::Membership(membership) => Ok(membership.clone()),
         }
     }
@@ -250,19 +239,18 @@ fn nearest(start: &Path) -> Option<PathBuf> {
         .map(Path::to_owned)
 }
 
-/// Returns the refusal of `start`, which no infrastructure directory holds.
+/// Returns the refusal of `start`, which no declaration holds.
 fn outside(start: &Path) -> anyhow::Error {
     anyhow!(
-        "infrastructure directory not found: no {CLUSTERS}/ or {SERVICES}/ in `{}` or a parent",
+        "declaration not found: no {CLUSTERS}/ or {SERVICES}/ in `{}` or a parent",
         start.display()
     )
 }
 
-/// Opens the declaration of the cluster at `dir` under `root`, writing `cluster.lock` when it
-/// changed.
-pub(crate) fn open(dir: &Path, root: &Seed<Root>) -> Result<Declaration> {
-    Declaration::open(dir, root)
-        .with_context(|| format!("failed to read the declaration in `{}`", dir.display()))
+/// Opens the declaration of the cluster in `file` under `root`.
+pub(crate) fn open(file: &Path, root: &Seed<Root>) -> Result<Declaration> {
+    Declaration::open(file, root)
+        .with_context(|| format!("failed to read the declaration in `{}`", file.display()))
 }
 
 /// Returns the cluster chosen at a terminal among `several`, listed by number.
@@ -353,11 +341,12 @@ mod tests {
         fs_err::create_dir_all(&clusters).expect("clusters/");
         assert!(settings(None).declared(dir).expect("no cluster").is_none());
         assert!(settings(None).cluster(dir).is_err());
-        fs_err::create_dir_all(clusters.join("dev")).expect("a cluster");
+        fs_err::write(clusters.join("dev.toml"), "").expect("a cluster");
+        fs_err::write(clusters.join("dev.lock"), "{}").expect("a lock");
         let (name, found) = settings(None).cluster(dir).expect("one cluster");
-        assert_eq!((name.as_str(), found), ("dev", clusters.join("dev")));
+        assert_eq!((name.as_str(), found), ("dev", clusters.join("dev.toml")));
 
-        fs_err::create_dir_all(clusters.join("prod")).expect("a cluster");
+        fs_err::write(clusters.join("prod.toml"), "").expect("a cluster");
         if !terminal::is_terminal() {
             let refused = settings(None).cluster(dir).expect_err("two clusters");
             assert_eq!(
@@ -368,11 +357,11 @@ mod tests {
         let (name, found) = settings(Some("prod"))
             .cluster(dir)
             .expect("a named cluster");
-        assert_eq!((name.as_str(), found), ("prod", clusters.join("prod")));
+        assert_eq!((name.as_str(), found), ("prod", clusters.join("prod.toml")));
         assert!(settings(Some("test")).cluster(dir).is_err());
     }
 
-    // The infrastructure directory is the nearest of `-C`'s directory and its ancestors that
+    // The declaration is the nearest of `-C`'s directory and its ancestors that
     // holds `clusters/` or `services/`; outside one, the refusal names the directory.
     #[test]
     fn infrastructure_directory_is_found_upward() {
@@ -390,7 +379,7 @@ mod tests {
         assert_eq!(
             refused.to_string(),
             format!(
-                "infrastructure directory not found: no clusters/ or services/ in `{}` or a parent",
+                "declaration not found: no clusters/ or services/ in `{}` or a parent",
                 outside.path().display()
             )
         );
@@ -404,16 +393,23 @@ id = "208de09e6948c8f7d7bfe39eec074c41ccb4e248aead2e7b68c5a4923bb4d80b"
 log = "493b2d3b6138015f623f49d18125ff29d7c4bf9a16ed8ddf1277e75ef7a28716"
 "#;
 
-    // A reaching verb finds its cluster in the infrastructure directory it runs in, even on a
+    // A reaching verb finds its cluster in the declaration it runs in, even on a
     // machine that belongs to a cluster; outside one, by the machine's membership, which
     // `--cluster` may only name; with neither, the refusal says both. `-C` names an
-    // infrastructure directory.
+    // declaration.
     #[test]
     fn reaching_verbs_find_the_directory_then_the_membership() {
         let infrastructure = tempfile::tempdir().expect("a directory");
         let dir = infrastructure.path();
-        let cluster = dir.join("clusters/dev");
-        fs_err::create_dir_all(cluster.join("hosts")).expect("a cluster");
+        let cluster = dir.join("clusters/dev.toml");
+        fs_err::create_dir_all(dir.join("clusters/hosts")).expect("a directory");
+        fs_err::write(
+            &cluster,
+            "[cluster]\nnixpkgs = \"github:NixOS/nixpkgs/nixos-unstable\"\n\
+             belmont = \"github:something-in-reality/belmont\"\n\
+             [roles]\nlog = \"a\"\n[hosts.a]\nsystem = \"x86_64-linux\"\n",
+        )
+        .expect("a cluster");
         let machine = tempfile::tempdir().expect("a directory");
         let membership = machine.path().join("cluster.toml");
         fs_err::write(&membership, MEMBERSHIP_OF_DEV).expect("a membership");
@@ -421,7 +417,7 @@ log = "493b2d3b6138015f623f49d18125ff29d7c4bf9a16ed8ddf1277e75ef7a28716"
         let outside = tempfile::tempdir().expect("a directory");
 
         let found = settings(None)
-            .source_from(&cluster.join("hosts"), &membership)
+            .source_from(&dir.join("clusters/hosts"), &membership)
             .expect("the directory");
         let name: Name = "dev".parse().expect("a name");
         assert_eq!(
@@ -429,13 +425,15 @@ log = "493b2d3b6138015f623f49d18125ff29d7c4bf9a16ed8ddf1277e75ef7a28716"
             Source::Directory {
                 infrastructure: dir.to_owned(),
                 name: name.clone(),
-                dir: cluster.clone(),
+                file: cluster.clone(),
             }
         );
-        let refused = found.membership().expect_err("no cluster.lock");
-        assert!(
-            refused.to_string().contains("write it with `belmont plan`"),
-            "{refused}"
+        let root = Seed::<Root>::generate();
+        let derived = found.membership(&root).expect("the derived membership");
+        assert_eq!(derived.name(), &name);
+        assert_eq!(
+            derived.cluster().log(),
+            root.child(&name).child(&"a".parse().expect("a name")).id()
         );
 
         let found = settings(None)
@@ -444,7 +442,7 @@ log = "493b2d3b6138015f623f49d18125ff29d7c4bf9a16ed8ddf1277e75ef7a28716"
         let read = Membership::read(&membership).expect("a membership");
         assert_eq!(found, Source::Membership(read.clone().expect("a file")));
         assert_eq!(
-            found.membership().expect("the membership"),
+            found.membership(&root).expect("the membership"),
             read.expect("a file")
         );
         assert!(matches!(
@@ -464,18 +462,14 @@ log = "493b2d3b6138015f623f49d18125ff29d7c4bf9a16ed8ddf1277e75ef7a28716"
             .expect_err("neither");
         assert_eq!(
             refused.to_string(),
-            "infrastructure directory not found, and this machine belongs to no cluster"
+            "declaration not found, and this machine belongs to no cluster"
         );
         let named = Settings {
             directory: Some(outside.path().to_owned()),
             ..settings(None)
         };
         let refused = named.source_from(dir, &membership).expect_err("-C outside");
-        assert!(
-            refused
-                .to_string()
-                .starts_with("infrastructure directory not found: ")
-        );
+        assert!(refused.to_string().starts_with("declaration not found: "));
     }
 
     // The seed is named by `--seed` or by its variable, the option first. The test reads the

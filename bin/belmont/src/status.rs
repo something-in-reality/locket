@@ -7,7 +7,7 @@ use anyhow::{Context as _, Result};
 use identity::{Host, Id, Name};
 use protocol::{Declaration, Deploys, Folds, Progress, Statuses};
 
-use crate::apply::{progressed, version};
+use crate::apply::{progressed, unreported_line, version};
 use crate::cluster::{Reach, warn_skipped};
 use crate::layout::{Detail, Heading, Layout, Line, Mark};
 use crate::settings::Settings;
@@ -53,6 +53,9 @@ fn render(cluster: &Name, lines: impl Iterator<Item = Line>, layout: &Layout) ->
 /// `folds` names for it, a failure by the first line of its error; then the system its newest
 /// successful `Status` runs, since that record's time as `layout` shows it.
 fn line(name: &Name, host: Id<Host>, folds: Folds<'_>, layout: &Layout) -> Line {
+    if folds.unreported(host) {
+        return unreported_line(name);
+    }
     let line = match folds.progress(host) {
         Some(Progress::Failed(failure)) => {
             let failure = failure.to_string();
@@ -196,6 +199,14 @@ mod tests {
             let lines = std::iter::once(line(&name("laptop"), id(LAPTOP), folds, &layout));
             anstream::adapter::strip_str(&render(&name("dev"), lines, &layout)).to_string()
         };
+
+        // A Mac whose process has never reported is not building: nothing builds it, and the line
+        // says what `apply` says.
+        let silent = shown(&Statuses::default());
+        assert!(
+            silent.contains("· laptop  no status from its process; run `belmont apply` on the Mac"),
+            "{silent}"
+        );
 
         let mut statuses = Statuses::default();
         statuses.insert(record(2, 2, LAPTOP, status(OLD, Ok(()))));

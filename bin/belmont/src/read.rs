@@ -1,4 +1,4 @@
-//! `belmont read <TOPIC> [--follow]`: a topic's records, one per line, each as a fold prints it.
+//! `belmont log <TOPIC> [--follow]`: a topic's records, one per line, each as a fold prints it.
 
 use std::fmt::Display;
 use std::io::{self, Write as _};
@@ -10,7 +10,7 @@ use protocol::{Declaration, Declarations, Deploy, Diagnostic, Status, Topology};
 use crate::cluster::Reach;
 use crate::settings::Settings;
 
-/// A topic `belmont read` prints: the topic of one of the records.
+/// A topic `belmont log` prints: the topic of one of the records.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
 pub(crate) enum Topic {
     /// The `Declaration` records.

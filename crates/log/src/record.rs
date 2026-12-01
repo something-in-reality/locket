@@ -43,7 +43,7 @@ pub trait Payload: Format + Send + 'static {
 ///
 /// A fold of `T` skips each record `T` fails to read. A fold of `Undecoded<T>` holds every record
 /// of the topic, and its reader decodes each itself, so it shows a record it cannot read with the
-/// reason, as `belmont read` does.
+/// reason, as `belmont log` does.
 ///
 /// # Examples
 ///

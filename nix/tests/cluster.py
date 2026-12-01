@@ -1,5 +1,5 @@
-# The cluster test's script, after the prelude cluster.nix writes: INFRASTRUCTURE, the test's infrastructure
-# directory; COMMITTED, the infrastructure directory as the repository holds it; SEED, the root seed's
+# The cluster test's script, after the prelude cluster.nix writes: INFRASTRUCTURE, the test's declaration
+# directory; COMMITTED, the declaration as the repository holds it; SEED, the root seed's
 # file; QEMU_IMG, qemu-img.
 #
 # `belmont` runs on `deployer` as the ordinary user who holds the seed, started through the
@@ -38,7 +38,7 @@ USER = "tester"
 # The plaintext of the secret sealed for the user.
 TOKEN = "a token for tester"
 
-# The secret `b`'s unit `reader` reads, in the infrastructure directory.
+# The secret `b`'s unit `reader` reads, in the declaration.
 SECRET = "modules/reader/home/greeting.secret"
 
 # The least a direct path carries when `b` installs its first closure from `a`: more than the
@@ -60,7 +60,7 @@ away: list[tuple[int, int]] = []
 tried: list[str] = []
 
 
-# `belmont` run in the deployer's infrastructure directory.
+# `belmont` run in the deployer's declaration.
 BELMONT = "belmont -C /home/tester/infrastructure"
 
 
@@ -200,9 +200,9 @@ def evaluated_nothing(name: str) -> None:
 
 
 def declare(host: str, key: str, value: list[str]) -> None:
-    """Sets `key` in `host`'s line of cluster.toml to the list `value`."""
+    """Sets `key` in `host`'s line of the cluster's file to the list `value`."""
     stated = f"{key} = [" + ", ".join(f'"{item}"' for item in value) + "]"
-    path = "/home/tester/infrastructure/clusters/test/cluster.toml"
+    path = "/home/tester/infrastructure/clusters/test.toml"
     deployer.succeed(
         f"sed -i -E '/^{host} = /s|{key} = \\[[^]]*\\]|{stated}|' {path}",
         f"grep -q -F '{stated}' {path}",
@@ -264,8 +264,8 @@ def converged(host: str) -> None:
 
 
 def records(topic: str, host: str) -> list[str]:
-    """Returns `topic`'s records authored by `host`, as `belmont read` prints them."""
-    printed = belmont(f"read {topic}").splitlines()
+    """Returns `topic`'s records authored by `host`, as `belmont log` prints them."""
+    printed = belmont(f"log {topic}").splitlines()
     return [line for line in printed if line.split(" ")[2:3] == [host]]
 
 
@@ -333,7 +333,7 @@ def runs(host: str, system: str) -> None:
 
 def newest_diagnostic() -> int:
     """Returns the offset of the newest diagnostic the log holds."""
-    return int(belmont("read diagnostic").splitlines()[-1].split(" ")[0])
+    return int(belmont("log diagnostic").splitlines()[-1].split(" ")[0])
 
 
 def diagnosed(since: int, *words: str) -> None:
@@ -341,7 +341,7 @@ def diagnosed(since: int, *words: str) -> None:
     each guest, and one of `b`'s that holds each of `words`."""
 
     def forwarded() -> bool:
-        diagnostics = [line.split(" ") for line in belmont("read diagnostic").splitlines()]
+        diagnostics = [line.split(" ") for line in belmont("log diagnostic").splitlines()]
         own = [entry for entry in diagnostics if int(entry[0]) > since]
         return all(any(entry[2:3] == [guest] for entry in own) for guest in ["a", "b"]) and any(
             entry[2:3] == ["b"] and all(word in " ".join(entry) for word in words) for entry in own
@@ -382,10 +382,10 @@ def boot(machine: QemuMachine, disk: pathlib.Path) -> None:
 
 def build() -> None:
     """Checkpoint 1: the root seed, the secrets and the images, made by the command in a copy of
-    the infrastructure directory that was never applied. `seed` writes a root seed and refuses to
-    overwrite it. `secret` seals the user's secret and the secret `b`'s unit `reader` reads, to
+    the declaration that was never applied. `seed` writes a root seed and refuses to
+    overwrite it. `seal` seals the user's secret and the secret `b`'s unit `reader` reads, to
     the bytes the repository holds. Each guest's `build` stamps its image, with no network; the
-    first writes cluster.lock."""
+    first writes the cluster's lock."""
     deployer.succeed(
         f"cp -r {INFRASTRUCTURE} /home/tester/infrastructure",
         "chmod -R u+w /home/tester/infrastructure",
@@ -398,7 +398,7 @@ def build() -> None:
     deployer.succeed(f"install -o tester -m 600 {SEED} /home/tester/seed")
     for path, plaintext in [(SECRET, "first\n"), ("users/tester/home/.token.secret", TOKEN)]:
         deployer.succeed(f"rm /home/tester/infrastructure/{path}")
-        status, out, err = run(f"secret {path}", stdin=plaintext)
+        status, out, err = run(f"seal {path}", stdin=plaintext)
         assert status == 0, f"{out}{err}"
         deployer.succeed(f"cmp /home/tester/infrastructure/{path} {COMMITTED}/{path}")
     for guest, kind in [("a", "own image"), ("b", "the base")]:
@@ -407,7 +407,7 @@ def build() -> None:
             f"expected `build {guest}` to write the {kind} image, found {status}: {out}{err}"
         )
         deployer.succeed(
-            "test -e /home/tester/infrastructure/clusters/test/cluster.lock",
+            "test -e /home/tester/infrastructure/clusters/test.lock",
             f"mv /home/tester/{guest}.raw /tmp/shared/{guest}.raw",
         )
 
@@ -423,7 +423,7 @@ def first_host() -> None:
         BOOT,
     )
     remote("root@a", "systemctl is-active multi-user.target")
-    status = belmont("read status")
+    status = belmont("log status")
     assert status == "", f"expected no `Status` before a declaration names a, found {status}"
 
 
@@ -464,7 +464,7 @@ def publish() -> None:
     reports `a` running its system and `b`'s build, which `a` builds from what the cache serves
     while it evaluates nothing; an interrupt then ends it, exiting 130 and saying the hosts
     continue. `a` reads the secret sealed for it. An unchanged `plan` plans both hosts
-    unchanged and appends nothing. `read` prints each topic's records, `a` named as
+    unchanged and appends nothing. `log` prints each topic's records, `a` named as
     the author of its `Status`."""
     observe_fetches()
     sampler = sample("a")
@@ -493,15 +493,15 @@ def publish() -> None:
     print("a's fetches during the first publish:\n" + fetches())
     token = remote(f"{USER}@a", "cat .token")
     assert token == TOKEN, f"expected a to read its secret, found {token}"
-    declared = belmont("read declaration")
+    declared = belmont("log declaration")
     plan = belmont("plan")
     assert len(host_lines(plan)) == 2 and unchanged(plan), (
         f"expected an unchanged directory to plan both hosts unchanged, found {plan}"
     )
     assert "\n  =2\n" in plan, plan
-    assert belmont("read declaration") == declared, "expected `plan` to append nothing"
+    assert belmont("log declaration") == declared, "expected `plan` to append nothing"
     for topic in ["declaration", "deploy", "status"]:
-        assert belmont(f"read {topic}") != "", f"expected records in `{topic}`, found none"
+        assert belmont(f"log {topic}") != "", f"expected records in `{topic}`, found none"
     statuses = records("status", "a")
     assert any(" running " in status for status in statuses), (
         f"expected a's `Status` of the system it runs, found {statuses}"
@@ -571,12 +571,12 @@ def change() -> None:
         " > /home/tester/infrastructure/modules/hello/default.nix",
     )
     declare("b", "modules", MODULES + ["hello"])
-    declared = belmont("read declaration")
+    declared = belmont("log declaration")
     plan = belmont("plan")
     assert lines(plan, "= a", "~ b"), (
         f"expected the plan to keep a and change b, found {plan}"
     )
-    assert belmont("read declaration") == declared, "expected `plan` to append nothing"
+    assert belmont("log declaration") == declared, "expected `plan` to append nothing"
     sampler = sample("a")
     report = belmont("apply", CONVERGE)
     assert lines(report, "= a", "~ b", "… b switching", "✓ b"), report
@@ -633,11 +633,11 @@ def reboot() -> None:
     """Checkpoint 9: `a`'s process stops for longer than the log's bound, and `b` says in its
     journal that its log has not answered, and that it answers again once `a` serves. Then each
     guest reboots into the system it ran while the other stays up, and `a`'s log still holds every
-    record. A `belmont read --follow` that runs across the reboots is admitted again by `a`'s new
+    record. A `belmont log --follow` that runs across the reboots is admitted again by `a`'s new
     process and prints the declaration an `apply` appends after them, which plans and finds every
     host unchanged and running."""
     topics = ["declaration", "deploy", "status"]
-    before = {topic: belmont(f"read {topic}") for topic in topics}
+    before = {topic: belmont(f"log {topic}") for topic in topics}
 
     def said(words: str) -> int:
         return remote("root@b", "journalctl -u belmont.service -o cat").count(words)
@@ -656,14 +656,14 @@ def reboot() -> None:
         BOOT,
     )
     eventually("b saying its log answers again", lambda: said("answers again") > answers, BOOT)
-    spawn("follow", f"{BELMONT} read declaration --follow")
+    spawn("follow", f"{BELMONT} log declaration --follow")
     for guest in ["a", "b"]:
         booted, system = boot_id(guest), hosts()[guest][1]
         remote(f"root@{guest}", "systemd-run --on-active=1 systemctl reboot")
         eventually(f"{guest} rebooted and serving", lambda: boot_id(guest) != booted, BOOT)
         runs(guest, system)
     for topic in topics:
-        assert belmont(f"read {topic}").startswith(before[topic]), (
+        assert belmont(f"log {topic}").startswith(before[topic]), (
             f"expected the log to hold every `{topic}` record it held before the reboots"
         )
     status, out, err = run("apply")
@@ -692,7 +692,7 @@ def links() -> list[str]:
 
 
 def entry(line: str) -> str:
-    """Returns what a line of `belmont read diagnostic` holds of its journal entry: the entry's
+    """Returns what a line of `belmont log diagnostic` holds of its journal entry: the entry's
     time, unit, priority and message, past the record's offset, time and author."""
     return line.split(" ", 3)[-1]
 
@@ -751,7 +751,7 @@ def wipe() -> None:
     next `apply`, whose `Declaration` the builder builds each system for again, linking it. The
     log holds every record it held."""
     topics = ["declaration", "deploy", "status", "diagnostic"]
-    before = {topic: belmont(f"read {topic}") for topic in topics}
+    before = {topic: belmont(f"log {topic}") for topic in topics}
     statuses, read = records("status", "b"), read_secret("second")
     held = state("a")
     assert all(path in held for path in ["blobs", "builder", "journal-cursor", "log"]), (
@@ -777,16 +777,16 @@ def wipe() -> None:
         f"expected an unchanged apply, found {status}: {out}{err}"
     )
     forwards_again("a", forwarded)
-    declared = belmont("read declaration").splitlines()[-1].split(" ")[0]
+    declared = belmont("log declaration").splitlines()[-1].split(" ")[0]
 
     def built() -> bool:
-        deploys = belmont("read deploy").splitlines()
+        deploys = belmont("log deploy").splitlines()
         again = [line for line in deploys if f" from declaration {declared}: " in line]
         return len(again) == 2 and len(links()) == 2
 
     eventually("a building and linking each system again", built, CONVERGE)
     for topic in topics:
-        assert belmont(f"read {topic}").startswith(before[topic]), (
+        assert belmont(f"log {topic}").startswith(before[topic]), (
             f"expected the log to hold every `{topic}` record it held before the state "
             "directories were emptied"
         )
@@ -845,7 +845,7 @@ def quiet() -> None:
         return any(since < offset <= until for since, until in spans)
 
     loud, outage = [], []
-    for line in belmont("read diagnostic").splitlines():
+    for line in belmont("log diagnostic").splitlines():
         entry = line.split(" ")
         if not entry[0].isdigit() or len(entry) < 5:
             continue
@@ -921,6 +921,6 @@ try:
 except Exception:
     deployer.execute(
         f"cd /home/tester && ({operator(USER)} timeout 60 belmont; "
-        f"{operator(USER)} timeout 60 belmont read diagnostic | tail -n 200) >&2 < /dev/null"
+        f"{operator(USER)} timeout 60 belmont log diagnostic | tail -n 200) >&2 < /dev/null"
     )
     raise

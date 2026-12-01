@@ -2,7 +2,7 @@
 //! result is absent, so a cluster that runs takes none of them.
 //!
 //! - [`root`]: the root seed, created, as [`Seeding::Create`] allows, when neither it nor the
-//!   cluster's `cluster.lock` exists.
+//!   cluster's lock exists.
 //! - The Mac's own switch ([`Mac::switch`](crate::darwin::Mac::switch)), while the log holds no
 //!   `Status` of the Mac, whose process then switches it, and when a guest is absent.
 //! - [`guests`]: once the Mac runs its system, which creates the guests' directories and their
@@ -36,13 +36,13 @@ pub(crate) enum Seeding {
 }
 
 /// Reads the root seed, or, as `seeding` says, creates it at the seed's path when no seed is
-/// there, `declared` names the cluster and its directory, and the cluster has no `cluster.lock`,
-/// which records the cluster under the seed it was written with.
+/// there, `declared` names the cluster and its file, and the cluster has no lock of its flake
+/// inputs, `clusters/<name>.lock`, which a cluster that has run holds.
 ///
 /// # Errors
 ///
 /// The seed's path unnamed, a seed missing where no cluster is declared, beside a
-/// `cluster.lock` or under [`Seeding::Refuse`], and the seed failing to read or to write.
+/// lock or under [`Seeding::Refuse`], and the seed failing to read or to write.
 pub(crate) fn root(
     settings: &Settings,
     declared: Option<&(Name, PathBuf)>,
@@ -55,10 +55,10 @@ pub(crate) fn root(
     {
         return settings.root();
     }
-    let Some((name, dir)) = declared else {
+    let Some((name, file)) = declared else {
         return settings.root();
     };
-    let lock = dir.join(declaration::LOCK);
+    let lock = file.with_extension("lock");
     if lock
         .try_exists()
         .with_context(|| format!("failed to read `{}`", lock.display()))?
@@ -214,14 +214,16 @@ mod tests {
         }
     }
 
-    /// The cluster `dev` in the infrastructure directory `infrastructure`, created.
+    /// The cluster `dev` in the declaration `infrastructure`, created.
     fn dev(infrastructure: &Path) -> (Name, PathBuf) {
-        let dir = infrastructure.join(declaration::CLUSTERS).join("dev");
-        fs_err::create_dir_all(&dir).expect("a cluster");
-        ("dev".parse().expect("a name"), dir)
+        let dir = infrastructure.join(declaration::CLUSTERS);
+        fs_err::create_dir_all(&dir).expect("the clusters' directory");
+        let file = dir.join("dev.toml");
+        fs_err::write(&file, "").expect("a cluster");
+        ("dev".parse().expect("a name"), file)
     }
 
-    // With neither a seed nor a cluster.lock, the seed is created; a second read finds it.
+    // With neither a seed nor a lock of the cluster's flake, the seed is created; a second read finds it.
     #[test]
     fn first_apply_creates_the_seed() {
         let infrastructure = tempfile::tempdir().expect("a directory");
@@ -251,12 +253,12 @@ mod tests {
         assert!(!path.exists());
     }
 
-    // A cluster.lock without its seed is refused, and no seed is written.
+    // A lock without its seed is refused, and no seed is written.
     #[test]
     fn locked_cluster_without_its_seed_is_refused() {
         let infrastructure = tempfile::tempdir().expect("a directory");
         let dev = dev(infrastructure.path());
-        fs_err::write(dev.1.join(declaration::LOCK), "").expect("a cluster.lock");
+        fs_err::write(dev.1.with_extension("lock"), "").expect("a lock");
         let path = infrastructure.path().join("root.seed");
         let refused = root(&settings(&path), Some(&dev), Seeding::Create).expect_err("no seed");
         assert!(refused.to_string().contains("--seed"), "{refused}");

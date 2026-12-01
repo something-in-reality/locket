@@ -118,44 +118,41 @@ impl From<Verb> for Seeding {
     }
 }
 
-/// The files a run writes beside `cluster.toml` when they change: the cluster's flake, its lock,
-/// and `cluster.lock`.
-const WRITTEN: [&str; 3] = [build::FLAKE, build::FLAKE_LOCK, declaration::LOCK];
+/// The file a run writes when it changes: the cluster's lock of its flake inputs,
+/// `clusters/<name>.lock`.
+type Written = Option<(PathBuf, Option<Vec<u8>>)>;
 
-/// Returns the bytes of each of [`WRITTEN`] in `dir`, `None` for one that is absent.
-fn written(dir: &Path) -> [Option<Vec<u8>>; 3] {
-    WRITTEN.map(|name| fs_err::read(dir.join(name)).ok())
+/// Returns the bytes of the file at `lock`, `None` when it is absent.
+fn written(lock: &Path) -> Option<Vec<u8>> {
+    fs_err::read(lock).ok()
 }
 
-/// Returns `plan`'s closing line: each of [`WRITTEN`] whose bytes differ between `before` and
+/// Returns `plan`'s closing line: the lock at `lock` when its bytes differ between `before` and
 /// `after`, or `None` when it wrote none.
-fn wrote(before: &[Option<Vec<u8>>; 3], after: &[Option<Vec<u8>>; 3]) -> Option<String> {
-    let changed: Vec<&str> = WRITTEN
-        .iter()
-        .zip(before.iter().zip(after))
-        .filter(|(_, (before, after))| before != after)
-        .map(|(name, _)| *name)
-        .collect();
-    (!changed.is_empty()).then(|| format!("wrote {}", changed.join(", ")))
+fn wrote(lock: &Path, before: &Option<Vec<u8>>, after: &Option<Vec<u8>>) -> Option<String> {
+    let name = lock.file_name()?.to_string_lossy();
+    (before != after).then(|| format!("wrote {CLUSTERS}/{name}"))
 }
 
 /// Runs `verb` over the declaration `settings` names: reads the root seed, or under
 /// [`Verb::Apply`] creates it for a cluster yet to be locked ([`bootstrap::root`]); plans both
 /// sections at once, prints them, and under [`Verb::Apply`] asks and publishes each. An
-/// infrastructure directory that declares no cluster has an empty machines section. Returns the
+/// declaration that declares no cluster has an empty machines section. Returns the
 /// run's exit code: a failure unless both sections succeed.
 ///
 /// # Errors
 ///
-/// The infrastructure directory or the cluster failing to be found, and the root seed failing
+/// The declaration or the cluster failing to be found, and the root seed failing
 /// to read or create, which both sections need.
 pub(crate) async fn run(settings: &Settings, verb: Verb) -> Result<ExitCode> {
     let infrastructure = settings.infrastructure()?;
     let layout = Layout::stdout();
     let declared = settings.declared(&infrastructure)?;
-    let written = declared
-        .as_ref()
-        .map(|(_, dir)| (dir.clone(), written(dir)));
+    let written = declared.as_ref().map(|(name, _)| {
+        let lock = declaration::lock(&infrastructure, name);
+        let before = written(&lock);
+        (lock, before)
+    });
     let root = bootstrap::root(settings, declared.as_ref(), verb.into())?;
     let live = Live::new(&layout);
     let services = || Services::plan(&infrastructure, &root, &layout, &live);
@@ -189,7 +186,7 @@ pub(crate) async fn run(settings: &Settings, verb: Verb) -> Result<ExitCode> {
 
 /// Opens the cluster `declared` names, its name and directory, under `root`: its declaration,
 /// the belmont its flake locks, the local nix daemon, and the cluster's endpoint; `None` when
-/// the infrastructure directory declares no cluster.
+/// the declaration declares no cluster.
 async fn open(
     declared: Option<&(Name, PathBuf)>,
     root: &Seed<Root>,
@@ -230,7 +227,7 @@ fn reported<T>(
 async fn sections(
     machines: Result<Option<(Plan, Context<'_>)>>,
     services: Result<Services>,
-    written: &Option<(PathBuf, [Option<Vec<u8>>; 3])>,
+    written: &Written,
     verb: Verb,
     layout: Layout,
     live: &Live,
@@ -262,7 +259,7 @@ async fn sections(
         }
         if let Some(line) = written
             .as_ref()
-            .and_then(|(dir, before)| wrote(before, &self::written(dir)))
+            .and_then(|(lock, before)| wrote(lock, before, &self::written(lock)))
         {
             eprintln!("{line}");
         }
@@ -771,8 +768,7 @@ impl Answers {
                     && statuses.borrow().get(*id).is_none()
             });
         for (host, ..) in &unreported {
-            let detail = "no status from its process; run `belmont apply` on the Mac";
-            let line = Line::new(Mark::Left, host.as_str().into()).with(Detail::text(detail));
+            let line = unreported_line(host);
             live.bar(table, &host.as_str().into(), "switching")
                 .finish(&line);
         }
@@ -814,7 +810,7 @@ impl Answers {
             }
             error if error.is_timeout() => anyhow::Error::from(error).context(format!(
                 "timed out waiting for log host `{log_host}` to confirm the declaration; check \
-                 with `belmont read declaration`"
+                 with `belmont log declaration`"
             )),
             error => anyhow::Error::from(error),
         })?;
@@ -878,6 +874,13 @@ pub(crate) fn version(host: &Name, system: &System) -> String {
         .find_map(|prefix| short.strip_prefix(prefix))
         .unwrap_or(&short)
         .to_owned()
+}
+
+/// Returns the line of the Mac `host`, whose process has never reported: nothing builds its system
+/// until `belmont apply` runs on the Mac.
+pub(crate) fn unreported_line(host: &Name) -> Line {
+    let detail = "no status from its process; run `belmont apply` on the Mac";
+    Line::new(Mark::Left, host.as_str().into()).with(Detail::text(detail))
 }
 
 /// Returns `host`'s line at `progress`: building and switching in progress, running done, and a
@@ -1283,17 +1286,17 @@ mod tests {
 
     use super::*;
 
-    // `plan`'s closing line names each file it wrote, and is absent when it wrote none.
+    // `plan`'s closing line names the lock it wrote, and is absent when it wrote none.
     #[test]
-    fn plan_names_the_files_it_wrote() {
+    fn plan_names_the_lock_it_wrote() {
         let dir = tempfile::tempdir().expect("a directory");
-        let before = written(dir.path());
-        assert_eq!(wrote(&before, &written(dir.path())), None);
-        fs_err::write(dir.path().join(build::FLAKE_LOCK), "{}").expect("a flake.lock");
-        fs_err::write(dir.path().join(declaration::LOCK), "version = 1\n").expect("a cluster.lock");
+        let lock = dir.path().join("dev.lock");
+        let before = written(&lock);
+        assert_eq!(wrote(&lock, &before, &written(&lock)), None);
+        fs_err::write(&lock, "{}").expect("a lock");
         assert_eq!(
-            wrote(&before, &written(dir.path())).as_deref(),
-            Some("wrote flake.lock, cluster.lock")
+            wrote(&lock, &before, &written(&lock)).as_deref(),
+            Some("wrote clusters/dev.lock")
         );
     }
 
@@ -2086,7 +2089,7 @@ mod tests {
         assert_eq!(started.elapsed(), QUIET / 2 + QUIET);
     }
 
-    // An infrastructure directory that declares no cluster has an empty machines section: `plan`
+    // A declaration that declares no cluster has an empty machines section: `plan`
     // and `apply` plan the services alone and succeed; a provider they cannot read fails the
     // run.
     #[tokio::test]

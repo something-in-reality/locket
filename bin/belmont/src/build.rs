@@ -64,8 +64,8 @@ pub(crate) async fn run(settings: &Settings, host: &Name) -> Result<()> {
 }
 
 /// Connects to the local nix daemon, locks the cluster's flake of `declaration` in the
-/// infrastructure directory `infrastructure`, and adds it and the
-/// infrastructure directory to the daemon's store.
+/// declaration `infrastructure`, and adds it and the
+/// declaration to the daemon's store.
 async fn flake<'a>(
     infrastructure: &Path,
     declaration: &'a declaration::Declaration,

@@ -1,5 +1,5 @@
 # options.belmont on NixOS, added to configuration.nix's submodule: the NixOS release the host was
-# first installed with, its system.stateVersion, which cluster.lock records; the platforms it
+# first installed with, its system.stateVersion, which `state-version` states; the platforms it
 # builds for under binfmt; and the hypervisor it runs on as a guest, whose shares it mounts. Its
 # users are normal users with homes. The options' types read no `pkgs`, which
 # nixpkgs.hostPlatform derives from them.
@@ -20,7 +20,7 @@ in
       options = {
         state-version = mkOption {
           type = types.str;
-          description = "The NixOS release the host was first installed with, as cluster.lock records it.";
+          description = "The NixOS release the host was first installed with, as `state-version` states it.";
         };
         emulated-systems = mkOption {
           type = types.listOf types.str;

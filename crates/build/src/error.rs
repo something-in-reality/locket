@@ -33,9 +33,14 @@ pub enum Error {
     /// nix refused.
     #[error(transparent)]
     Nix(#[from] nix::Error),
-    /// `cluster.lock` failed to record the state versions of the hosts new to it.
-    #[error("failed to record state versions in the lock file")]
-    Record(#[source] declaration::Error),
+    /// Hosts of the declaration state no `state-version`.
+    #[error("{}", missing(.cluster, .hosts))]
+    StateVersion {
+        /// The cluster.
+        cluster: identity::Name,
+        /// Each host without one, with the newest its class's module system states.
+        hosts: Vec<(identity::Name, declaration::StateVersion)>,
+    },
     /// The cluster's `flake.lock` fails to parse as the lock file nix writes.
     #[error("failed to parse `{}` as nix's lock file", .path.display())]
     Lock {
@@ -69,4 +74,20 @@ pub enum Error {
         /// What the FAT filesystem refused.
         source: std::io::Error,
     },
+}
+
+/// Returns the refusal for `hosts`, each without a `state-version` in `cluster`'s file: what to
+/// add for each.
+fn missing(
+    cluster: &identity::Name,
+    hosts: &[(identity::Name, declaration::StateVersion)],
+) -> String {
+    let mut text = format!(
+        "missing `state-version` in `clusters/{cluster}.toml`: a host's is the release it was \
+         first installed with, and a host new to the cluster takes the newest; add"
+    );
+    for (host, version) in hosts {
+        text.push_str(&format!("\n  [hosts.{host}] state-version = {version}"));
+    }
+    text
 }

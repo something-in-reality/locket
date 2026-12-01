@@ -1,5 +1,5 @@
 # options.belmont on a darwin host, added to configuration.nix's submodule: the nix-darwin state
-# version the host was first installed with, its system.stateVersion, which cluster.lock records;
+# version the host was first installed with, its system.stateVersion, which `state-version` states;
 # the guests it runs, which guests.nix runs under launchd; and the commands that switch its system,
 # which belmont.nix lets its primary user, and so its process, run as root. Its users are accounts of the Mac
 # with their homes below /Users.
@@ -15,7 +15,7 @@ in
       options = {
         state-version = mkOption {
           type = types.ints.positive;
-          description = "The nix-darwin state version the host was first installed with, as cluster.lock records it.";
+          description = "The nix-darwin state version the host was first installed with, as `state-version` states it.";
         };
         guests = mkOption {
           type = types.listOf (

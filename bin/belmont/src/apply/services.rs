@@ -34,7 +34,7 @@ pub(super) struct Agreed {
 }
 
 impl Services {
-    /// Reads the accounts `services/` declares in the infrastructure directory `infrastructure`,
+    /// Reads the accounts `services/` declares in the declaration `infrastructure`,
     /// each provider's token opened under `root`, and plans them against what each account holds.
     ///
     /// # Errors
@@ -527,7 +527,7 @@ pub(super) mod tests {
             plain(&unread.render(&Layout::default())),
             "cloudflare\n  \
              ✗ secret `services/cloudflare/token.secret` not found; seal it with \
-             `belmont secret services/cloudflare/token.secret`\n"
+             `belmont seal services/cloudflare/token.secret`\n"
         );
 
         let declaration = Declaration::new([Source {

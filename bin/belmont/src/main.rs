@@ -1,9 +1,9 @@
 //! belmont: the command that declares, publishes and reaches a cluster, and each host's process.
 //!
 //! `main` parses the command line and dispatches to one verb, each a module with one `run`. A verb
-//! declares or reaches, as [`KINDS`] states: a declaring verb reads the infrastructure directory,
-//! and a reaching verb the cluster's name and pinned identity alone, from the infrastructure
-//! directory or this machine's membership. The verbs share what they reach the cluster with: the
+//! declares or reaches, as [`GROUPS`] states: a declaring verb reads the declaration, and a
+//! reaching verb the cluster's name and identity alone, from the declaration or this machine's
+//! membership. The verbs share what they reach the cluster with: the
 //! [`Settings`] the command line names, through which every verb finds its cluster and the root
 //! seed, and `cluster::Reach`: this process's endpoint, which the cluster's key admits to each
 //! host, and through it the cluster's log. `belmont daemon` is a host's process: on Linux, the
@@ -19,7 +19,7 @@ mod exec;
 mod layout;
 mod live;
 mod read;
-mod secret;
+mod seal;
 mod seed;
 mod settings;
 mod status;
@@ -63,29 +63,33 @@ impl std::fmt::Display for Error {
 /// The verbs the help lists, under where each runs from.
 const GROUPS: [(&str, &[&str]); 3] = [
     (
-        "From the infrastructure directory",
-        &["plan", "apply", "update", "build", "secret"],
+        "On the declaration",
+        &["plan", "apply", "update", "build", "seal"],
     ),
     (
-        "From the directory, or any machine of the cluster",
-        &["status", "exec", "read"],
+        "On the cluster, from the declaration or any machine of it",
+        &["status", "exec", "log"],
     ),
     ("Anywhere", &["seed"]),
 ];
 
-/// How the infrastructure directory is found, which the help states after the options.
+/// How the declaration is found, which the help states after the options.
 const DIRECTORY: &str = "\
-The infrastructure directory is the nearest one, from the current directory
-up, that holds clusters/ or services/.
+The declaration is the nearest directory, from the current one up, that holds
+clusters/ or services/. A cluster is the file clusters/<NAME>.toml.
 
 belmont <command> --help says more of each command.";
 
 /// Where a verb's help sends its reader for the options every verb takes.
 const OPTIONS: &str = "belmont --help lists the options every command takes.";
 
-/// The marks of a plan.
+/// The marks and examples of a plan.
 const PLAN: &str = "\
 Changes nothing.
+
+Examples:
+  belmont plan
+  belmont --cluster prod plan   one of several clusters
 
 Marks:
   + new   ~ change   - removal   = unchanged   ? asked before apply does it";
@@ -95,8 +99,20 @@ const APPLY: &str = "\
 Asks before a change it cannot undo; without a terminal, leaves it undone.
 Follows each host until it runs its new system.
 
+Examples:
+  belmont apply
+  belmont -C ~/declaration apply   from another directory
+
 Marks:
   ✓ done   ✗ failed   · left as it is   … in progress";
+
+/// The examples of `status`.
+const STATUS: &str = "\
+Prints one line per host: the mark, the host, and the system it runs.
+
+Examples:
+  belmont status
+  belmont --cluster prod status";
 
 /// The examples of `update`.
 const UPDATE: &str = "\
@@ -114,8 +130,8 @@ Examples:
   belmont exec dev -- systemctl status     one command
   belmont exec root@dev -- journalctl -f   as another user";
 
-/// The topics and examples of `read`.
-const READ: &str = "\
+/// The topics and examples of `log`.
+const LOG: &str = "\
 Prints one record per line: offset, time, author, payload.
 
 Topics:
@@ -125,24 +141,30 @@ Topics:
   diagnostic    the journal of belmont's units on each host
 
 Examples:
-  belmont read status
-  belmont read diagnostic --follow";
+  belmont log status
+  belmont log diagnostic --follow";
 
 /// What `build` writes.
 const BUILD: &str = "\
 Writes HOST.raw in the current directory: the disk a machine boots from, or
 a guest's disk for its hypervisor.";
 
-/// The example of `secret`.
-const SECRET: &str = "\
-apply opens the secret on each host that reads it.
+/// The example of `seal`.
+const SEAL: &str = "\
+Reads the secret from standard input and writes it, sealed, at PATH in the
+declaration. apply opens it on each host that reads it.
 
 Example:
-  belmont secret modules/backup/password.secret < password.txt";
+  belmont seal modules/backup/home/password.secret < password.txt";
 
 /// What `seed` writes.
 const SEED: &str = "\
-Every key of a cluster derives from the seed.\nRefuses to replace a seed already there.";
+Writes ~/.config/belmont/seed, or the file --seed or BELMONT_SEED names.
+Every key of a cluster derives from the seed. Refuses to replace a seed already
+there.
+
+Example:
+  belmont seed";
 
 /// Run your NixOS machines, your Mac and your service accounts from one declared directory
 #[derive(Debug, Parser)]
@@ -167,7 +189,7 @@ enum Command {
     /// Show what apply would change
     #[command(after_help = PLAN)]
     Plan,
-    /// Make your machines and services match the directory
+    /// Make your machines and services match the declaration
     #[command(after_help = APPLY)]
     Apply,
     /// Update the cluster's flake inputs
@@ -177,20 +199,21 @@ enum Command {
         input: Vec<InputName>,
     },
     /// Show the system each host runs
+    #[command(after_help = STATUS)]
     Status,
     /// Run a command or open a shell on a host
     #[command(after_help = EXEC)]
     Exec {
-        /// Host to connect to, as USER [default: the local user]
-        #[arg(value_name = "[USER@]HOST")]
+        /// Host to connect to; USER@HOST logs in as USER, HOST as you
+        #[arg(value_name = "HOST")]
         host: Target,
         /// Command to run [default: a login shell]
         #[arg(last = true)]
         command: Vec<String>,
     },
     /// Print the cluster's log
-    #[command(after_help = READ)]
-    Read {
+    #[command(after_help = LOG)]
+    Log {
         /// Topic to print, listed below
         #[arg(hide_possible_values = true)]
         topic: read::Topic,
@@ -204,10 +227,10 @@ enum Command {
         /// Host to build
         host: Name,
     },
-    /// Seal standard input into a secret
-    #[command(after_help = SECRET)]
-    Secret {
-        /// File to write, in the directory, ending in .secret
+    /// Seal standard input into a secret of the declaration
+    #[command(after_help = SEAL)]
+    Seal {
+        /// Path of the secret in the declaration, ending in .secret
         path: ::declaration::Secret,
     },
     /// Create the root seed
@@ -323,9 +346,9 @@ async fn run(arguments: Arguments) -> anyhow::Result<ExitCode> {
         Command::Update { input } => update::run(settings, input).await?,
         Command::Status => status::run(settings).await?,
         Command::Exec { host, command } => match exec::run(settings, host, &command)? {},
-        Command::Read { topic, follow } => read::run(settings, topic, follow).await?,
+        Command::Log { topic, follow } => read::run(settings, topic, follow).await?,
         Command::Build { host } => build::run(settings, &host).await?,
-        Command::Secret { path } => secret::run(settings, &path)?,
+        Command::Seal { path } => seal::run(settings, &path)?,
         Command::Seed => seed::run(settings)?,
         Command::Proxy { host } => exec::proxy(settings, &host).await?,
         Command::Daemon(command) => command.run().await?,
@@ -335,7 +358,7 @@ async fn run(arguments: Arguments) -> anyhow::Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
-/// Returns whether `error` is standard output's reader leaving, as `belmont read | head` does.
+/// Returns whether `error` is standard output's reader leaving, as `belmont log | head` does.
 fn is_broken_pipe(error: &anyhow::Error) -> bool {
     error
         .downcast_ref::<io::Error>()
@@ -397,8 +420,8 @@ mod tests {
             Some(std::path::Path::new("/infrastructure"))
         );
         let help = super::command()
-            .find_subcommand_mut("read")
-            .expect("read")
+            .find_subcommand_mut("log")
+            .expect("log")
             .render_help()
             .to_string();
         assert!(
@@ -525,25 +548,25 @@ mod tests {
 
     #[test]
     fn read_takes_a_record_topic_and_follow() {
-        let Command::Read { topic, follow } = command(&["read", "status"]) else {
+        let Command::Log { topic, follow } = command(&["log", "status"]) else {
             panic!("expected read");
         };
         assert_eq!((topic, follow), (read::Topic::Status, false));
-        let Command::Read { topic, follow } = command(&["read", "deploy", "--follow"]) else {
+        let Command::Log { topic, follow } = command(&["log", "deploy", "--follow"]) else {
             panic!("expected read");
         };
         assert_eq!((topic, follow), (read::Topic::Deploy, true));
-        assert!(parse(&["read"]).is_err());
-        assert!(parse(&["read", "events"]).is_err());
+        assert!(parse(&["log"]).is_err());
+        assert!(parse(&["log", "events"]).is_err());
     }
 
     #[test]
     fn secret_takes_a_path() {
-        let Command::Secret { path } = command(&["secret", "users/dyl/home/.netrc.secret"]) else {
+        let Command::Seal { path } = command(&["seal", "users/dyl/home/.netrc.secret"]) else {
             panic!("expected secret");
         };
         assert_eq!(path.to_string(), "users/dyl/home/.netrc.secret");
-        assert!(parse(&["secret", "users/dyl/.netrc"]).is_err());
+        assert!(parse(&["seal", "users/dyl/.netrc"]).is_err());
     }
 
     #[test]

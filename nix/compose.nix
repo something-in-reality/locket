@@ -19,8 +19,8 @@ let
       filter = below: type: !(type == "directory" && baseNameOf below == host.files-directory);
     };
 
-  # The module at `path` of infrastructure, one of the configuration's `modules`, which `declaration`
-  # lists: hosts/default, hosts/<class>, hosts/<class>/<name>, the host's modules, and its users. A
+  # The module at `path` of the declaration, one of the configuration's `modules`, which `declaration`
+  # lists: the modules and users a host takes. A
   # `.nix` file is `{ inputs?; nixos?; darwin?; }`: the module for NixOS hosts, the module for
   # darwin hosts, and its `inputs`, which belmont writes into the cluster's flake and each module
   # receives as `inputs`. The host's class imports its own; any other key is refused by name.

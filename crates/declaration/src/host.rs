@@ -1,14 +1,36 @@
-//! A host: what `cluster.toml` declares of it (its platform, the modules it lists, its
+//! A host: what the cluster's file declares of it (its platform, the modules it lists, its
 //! users, the machine that runs it), its [`Class`], and [`Host`], what it resolves to.
 
 use bytesize::ByteSize;
 use identity::{Name, UserName};
 use nix::Platform;
 use protocol::process::File;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use crate::error::Error;
 use crate::tree::{Import, ModuleName};
+
+/// A host's `system.stateVersion`: the release of its class's module system it was first
+/// installed with, as that module system types it. A NixOS host's is nixpkgs' release, `"26.11"`;
+/// a darwin host's is nix-darwin's state version, `6`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum StateVersion {
+    /// A release, as NixOS states it.
+    Release(String),
+    /// A number, as nix-darwin states it.
+    Number(u32),
+}
+
+impl std::fmt::Display for StateVersion {
+    /// Writes the version as TOML spells it: a release quoted, a number bare.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            StateVersion::Release(release) => write!(f, "\"{release}\""),
+            StateVersion::Number(number) => write!(f, "{number}"),
+        }
+    }
+}
 
 /// The class of a host, as the module system names the modules its system evaluates, which the
 /// kernel of its platform decides. The class decides how its system is composed and activated.
@@ -32,7 +54,7 @@ impl From<Platform> for Class {
 }
 
 impl Class {
-    /// Returns the class's name, as the module system and `hosts/<class>` spell it.
+    /// Returns the class's name, as the module system spells it.
     #[must_use]
     pub fn as_str(self) -> &'static str {
         match self {
@@ -46,9 +68,12 @@ impl Class {
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(try_from = "Fields")]
 pub(crate) struct Declared {
-    /// The modules of `modules/` it lists.
+    /// The modules of `modules/` it lists, those every host takes first.
     pub(crate) modules: Vec<ModuleName>,
+    /// The users it carries, those every host carries first.
     pub(crate) users: Vec<UserName>,
+    /// The release of its module system it was first installed with, when stated.
+    pub(crate) state_version: Option<StateVersion>,
     /// The machine that runs it.
     pub(crate) machine: Machine,
 }
@@ -75,9 +100,10 @@ impl Machine {
 
 /// A host's table as written, before its guest's keys are read together.
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
 struct Fields {
     system: Option<Platform>,
+    state_version: Option<StateVersion>,
     #[serde(default)]
     modules: Vec<ModuleName>,
     #[serde(default)]
@@ -139,6 +165,7 @@ impl TryFrom<Fields> for Declared {
         Ok(Declared {
             modules: fields.modules,
             users: fields.users,
+            state_version: fields.state_version,
             machine,
         })
     }
@@ -214,22 +241,13 @@ impl Guest {
 }
 
 impl Declared {
-    /// Returns every directory the host `name`, of `class`, imports, in the order its files
-    /// apply: `hosts/default`, `hosts/<class>`, `hosts/<class>/<name>`, the modules it lists,
-    /// then its users.
-    pub(crate) fn imports<'a>(
-        &'a self,
-        name: &'a Name,
-        class: Class,
-    ) -> impl Iterator<Item = Import<'a>> {
-        [
-            Import::Default,
-            Import::Class(class),
-            Import::Host(class, name),
-        ]
-        .into_iter()
-        .chain(self.modules.iter().map(Import::Module))
-        .chain(self.users.iter().map(Import::User))
+    /// Returns every directory the host imports, in the order its files apply: the modules it
+    /// lists, then its users.
+    pub(crate) fn imports(&self) -> impl Iterator<Item = Import<'_>> {
+        self.modules
+            .iter()
+            .map(Import::Module)
+            .chain(self.users.iter().map(Import::User))
     }
 }
 
@@ -247,6 +265,7 @@ pub struct Host {
     pub(crate) modules: Vec<String>,
     pub(crate) users: Vec<UserName>,
     pub(crate) files: Vec<File>,
+    pub(crate) state_version: Option<StateVersion>,
     pub(crate) guest: Option<Guest>,
 }
 
@@ -270,7 +289,7 @@ impl Host {
         Class::from(self.platform)
     }
 
-    /// Returns the `.nix` files its imports hold, infrastructure-relative, in import order.
+    /// Returns the `.nix` files its imports hold, declaration-relative, in import order.
     #[must_use]
     pub fn modules(&self) -> &[String] {
         &self.modules
@@ -280,6 +299,13 @@ impl Host {
     #[must_use]
     pub fn users(&self) -> &[UserName] {
         &self.users
+    }
+
+    /// Returns the release of its module system the host was first installed with, which
+    /// `[hosts.<name>] state-version` states, or `None` when the declaration states none.
+    #[must_use]
+    pub fn state_version(&self) -> Option<&StateVersion> {
+        self.state_version.as_ref()
     }
 
     /// Returns the managed files its imports hold, in import order, each secret rekeyed under

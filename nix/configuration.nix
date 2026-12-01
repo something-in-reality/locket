@@ -44,7 +44,7 @@ in
         };
         modules = mkOption {
           type = types.listOf types.str;
-          description = "The infrastructure-relative paths of the modules the host's imports hold, in import order.";
+          description = "The declaration-relative paths of the modules the host's imports hold, in import order.";
         };
         users = mkOption {
           type = types.listOf types.str;
@@ -64,7 +64,7 @@ in
                 };
                 source = mkOption {
                   type = types.str;
-                  description = "The infrastructure-relative path of the file's source.";
+                  description = "The declaration-relative path of the file's source.";
                 };
               };
             }
@@ -98,7 +98,7 @@ in
         membership = mkOption {
           type = types.nullOr (types.attrsOf types.anything);
           default = null;
-          description = "The cluster the host belongs to, its name and the identity cluster.lock pins, as declaration::Membership reads it; null on the base system.";
+          description = "The cluster the host belongs to, its name and its identity, as declaration::Membership reads it; null on the base system.";
         };
       };
     };

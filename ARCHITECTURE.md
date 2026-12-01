@@ -1,6 +1,6 @@
 # Architecture
 
-belmont composes each host's system from one directory. `belmont apply` publishes the systems to
+belmont composes each host's system from one declaration. `belmont apply` publishes the systems to
 a log, builders build what it names for the NixOS hosts, a Mac builds its own, and each host
 switches itself.
 `belmont exec` is `ssh` to any host, over iroh. How each part behaves is its crate's rustdoc
@@ -21,20 +21,23 @@ the log's folds.
 
 ## The model
 
-**The declaration.** `clusters/<name>/cluster.toml` names the inputs, the roles (`log` one host,
-`object` a set, `builder` a list) and the hosts, each with its `modules` and `users`. A host
-imports `hosts/default`, `hosts/<class>/`, `hosts/<class>/<name>/`, and the modules and users it
-lists; each `.nix` file is `{ inputs?; nixos?; darwin?; }`, and a `home/` directory holds files
-placed in each user's home, a `.secret` file sealed. `cluster.lock` pins the cluster's id, the
-log's host, the relay and each host's state version. `declaration` is the one reader; `build`
-writes the cluster's flake and evaluates each host through its outputs, each `lib.compose` of the
+**The declaration.** `clusters/<name>.toml` names the inputs, the roles (`log` one host,
+`object` a set, `builder` a list), the `[defaults]` every host takes, and the hosts, each with its
+`modules`, `users` and `state-version`. A host is what the file says: the modules and users of
+`[defaults]`, then its own, from `modules/` and `users/`, which the clusters of a declaration
+share; no directory applies by position or by name. Each `.nix` file is
+`{ inputs?; nixos?; darwin?; }`, and a `home/` directory holds files placed in each user's home, a
+`.secret` file sealed. Every id derives from the root seed and the file: the cluster's, each
+host's, the log's. `clusters/<name>.lock` is nix's lock of the cluster's flake, which `build`
+derives, in a scratch directory, from the file and the inputs the modules state. `declaration` is
+the one reader; `build` evaluates each host through the flake's outputs, each `lib.compose` of the
 host's configuration, which nix's evaluation cache answers once evaluated. `belmont` is an input of the
-flake like `nixpkgs`: `flake.lock` locks it, `belmont update belmont` moves it, and `plan` and
+flake like `nixpkgs`: the lock locks it, `belmont update belmont` moves it, and `plan` and
 `apply` leave the lock alone. The flake's outputs refuse a locked belmont whose `lib.schema`
 (`nix/schema.nix`) differs from the applying belmont's; the number changes with any change to the
 configurations, the log's records or the hosts' processes that an older belmont cannot read. Each
 system installs the cluster's membership at `/etc/belmont/cluster.toml`, which `exec`, `status` and
-`read` use outside the directory.
+`log` use outside the declaration.
 
 **Hosts.** The topology names every host, and each runs `belmont daemon`, which follows the
 log, switches the host and reports the system it runs. A NixOS host has a credential and holds
@@ -48,7 +51,7 @@ credential, and converges.
 **Identity.** `Seed<Root>` → `Seed<Cluster>` → `Seed<Host>`, each a BLAKE3 derivation by name; a
 seed's id is the public half of its endpoint key, and a host's seed derives its sealing and SSH
 keys. A host admits the hosts the newest `Declaration` names and any `belmont` the cluster's key
-signed. `belmont secret` seals a file under the root seed, and `declaration` rekeys it for each
+signed. `belmont seal` seals a file under the root seed, and `declaration` rekeys it for each
 host that reads it.
 
 **The log.** One totally ordered store of records on the log's host, each under a topic. One way
@@ -118,7 +121,7 @@ crates/object/       the blob store over iroh-blobs: fetch, per-consumer tags, p
 crates/protocol/     the records, the topology, admission, the relay preset, the folds and decisions
 crates/provision/    services/: the accounts, the plan and its questions, the pass, each provider
 crates/closure/      a nix closure as a hash sequence: added from nix's store, installed into it
-crates/declaration/  cluster.toml, the tree walk, cluster.lock, secrets, services/
+crates/declaration/  the cluster file, the tree walk, secrets, services/
 crates/build/        the cluster's flake, evaluation, each host's configuration, images and disks
 crates/daemon/       `belmont daemon`, a host's process on NixOS and on a Mac, and each one's switch
 bin/belmont/         the verbs, the settings, the questions, the layout and live lines, the Mac

@@ -1,5 +1,5 @@
-//! [`Manifest`]: `clusters/<name>/cluster.toml`, the declaration its owner writes, parsed and held
-//! to the relations its grammar cannot state alone, with the infrastructure directory it sits in.
+//! [`Manifest`]: `clusters/<name>.toml`, the cluster its owner writes, parsed and held to the
+//! relations its grammar cannot state alone, with the declaration's directory it sits in.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -11,42 +11,74 @@ use serde::Deserialize;
 
 use crate::error::{Error, Result};
 use crate::host::{Class, Declared, Machine};
-use crate::tree::{self, Imports};
+use crate::tree::{self, Imports, ModuleName};
+use identity::UserName;
 
-/// The file a cluster's declaration is written in.
-pub const MANIFEST: &str = "cluster.toml";
-
-/// The directory an infrastructure directory holds its clusters in: a cluster is
-/// `<infrastructure>/clusters/<name>`.
+/// The directory a declaration holds its clusters in: a cluster is `<declaration>/clusters/<name>.toml`.
 pub const CLUSTERS: &str = "clusters";
 
-/// A cluster's declaration: `clusters/<name>/cluster.toml`, parsed, with the infrastructure
-/// directory it sits in as [`directory`](crate::directory) reads it.
+/// The extension of a cluster's file, which its owner writes.
+const MANIFEST: &str = "toml";
+
+/// The extension of the file that locks a cluster's flake inputs, which belmont writes.
+const LOCK: &str = "lock";
+
+/// Returns the path of the cluster `name`'s file below the declaration `declaration`:
+/// `clusters/<name>.toml`.
+#[must_use]
+pub fn manifest(declaration: &Path, name: &Name) -> PathBuf {
+    declaration
+        .join(CLUSTERS)
+        .join(format!("{name}.{MANIFEST}"))
+}
+
+/// Returns the path of the cluster `name`'s lock of its flake inputs below the declaration
+/// `declaration`: `clusters/<name>.lock`.
+#[must_use]
+pub fn lock(declaration: &Path, name: &Name) -> PathBuf {
+    declaration.join(CLUSTERS).join(format!("{name}.{LOCK}"))
+}
+
+/// A cluster's declaration: `clusters/<name>.toml`, parsed, with the declaration's directory it
+/// sits in as [`directory`](crate::directory) reads it.
 ///
 /// It names the nixpkgs the hosts build from, the nix-darwin its darwin hosts compose with, where
 /// belmont is fetched from, the relay its endpoints use when it runs one, each role with the hosts
-/// that hold it, and each host with its platform, the modules of `modules/` it lists, and its
-/// users. [`Manifest::lock`] resolves it into a [`Declaration`](crate::Declaration).
+/// that hold it, the modules and users every host takes, and each host with its platform, the
+/// modules of `modules/` it lists, and its users. [`Manifest::lock`] resolves it into a
+/// [`Declaration`](crate::Declaration).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Manifest {
-    /// The cluster's directory, `<infrastructure>/clusters/<name>`.
-    pub(crate) dir: PathBuf,
-    /// The cluster's name: its directory's.
+    /// The cluster's name: its file's stem.
     pub(crate) name: Name,
-    /// `cluster.toml`, parsed.
+    /// `clusters/<name>.toml`, parsed.
     pub(crate) document: Document,
-    /// The infrastructure directory, less what its ignore files exclude.
+    /// The declaration's directory, less what its ignore files exclude.
     pub(crate) directory: FileSystemObject,
 }
 
-/// `cluster.toml` as written.
+/// `clusters/<name>.toml` as written.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Document {
     pub(crate) cluster: Cluster,
     pub(crate) roles: Roles,
+    /// What every host takes, ahead of what it lists.
+    #[serde(default)]
+    pub(crate) defaults: Defaults,
     #[serde(default)]
     pub(crate) hosts: BTreeMap<Name, Declared>,
+}
+
+/// `[defaults]`: the modules every host imports and the users every host carries, ahead of its
+/// own.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Defaults {
+    #[serde(default)]
+    pub(crate) modules: Vec<ModuleName>,
+    #[serde(default)]
+    pub(crate) users: Vec<UserName>,
 }
 
 /// `[cluster]`: what holds for the whole cluster.
@@ -130,85 +162,103 @@ impl Document {
             let mut seen = BTreeSet::new();
             if let Some((key, twice)) = modules.chain(users).find(|named| !seen.insert(*named)) {
                 return Err(Error::declared(format!(
-                    "duplicate `{twice}` in `{key}` of host `{host}`"
+                    "duplicate `{twice}` in `{key}` of host `{host}`, with `[defaults]`'s"
                 )));
             }
         }
         Ok(())
     }
 
-    /// Parses `text` as `cluster.toml`, read at `path`, and holds its relations.
+    /// Parses `text` as a cluster's file, read at `path`, puts `[defaults]` ahead of each host's
+    /// modules and users, and holds its relations.
     fn parse(text: &str, path: &Path) -> Result<Self> {
-        let document: Document = toml::from_str(text).map_err(|source| Error::Toml {
+        let mut document: Document = toml::from_str(text).map_err(|source| Error::Toml {
             path: path.to_owned(),
             source,
         })?;
+        for declared in document.hosts.values_mut() {
+            let mut modules = document.defaults.modules.clone();
+            modules.append(&mut declared.modules);
+            declared.modules = modules;
+            let mut users = document.defaults.users.clone();
+            users.append(&mut declared.users);
+            declared.users = users;
+        }
         document.validate()?;
         Ok(document)
     }
 }
 
+/// Returns the cluster's name, its file's stem, and the declaration's directory, the file's
+/// grandparent: `path` is `<declaration>/clusters/<name>.toml`.
+fn locate(path: &Path) -> Result<(Name, PathBuf)> {
+    let invalid = |why: &str| {
+        Error::declared(format!(
+            "invalid cluster file `{}`: expected `{CLUSTERS}/<NAME>.{MANIFEST}`{why}",
+            path.display()
+        ))
+    };
+    let declaration = path
+        .parent()
+        .filter(|parent| parent.file_name().is_some_and(|name| name == CLUSTERS))
+        .and_then(Path::parent)
+        .ok_or_else(|| invalid(""))?;
+    if path
+        .extension()
+        .is_none_or(|extension| extension != MANIFEST)
+    {
+        return Err(invalid(""));
+    }
+    let name = path
+        .file_stem()
+        .and_then(|name| name.to_str())
+        .unwrap_or_default()
+        .parse()
+        .map_err(|error| invalid(&format!(": {error}")))?;
+    Ok((name, declaration.to_owned()))
+}
+
 impl Manifest {
-    /// Reads the declaration of the cluster at `dir`, which is `<infrastructure>/clusters/<name>`,
-    /// and the infrastructure directory it sits in.
+    /// Reads the cluster file at `path`, which is `<declaration>/clusters/<name>.toml`, and
+    /// returns the cluster's name and its parsed declaration, without the declaration's directory.
     ///
     /// # Errors
     ///
-    /// [`Error::Io`] and [`Error::Ignore`] when the directory or `cluster.toml` fails to read,
-    /// [`Error::Declared`] when the directory is no cluster's, holds a file of another kind than a
-    /// regular file, a link or a directory, or the declaration's relations fail to hold, and
-    /// [`Error::Toml`] when the document breaks the grammar.
-    pub(crate) fn open(dir: impl AsRef<Path>) -> Result<Self> {
-        let dir = fs_err::canonicalize(dir.as_ref())?;
-        let path = dir.join(MANIFEST);
-        let infrastructure = dir
-            .parent()
-            .filter(|parent| parent.file_name().is_some_and(|name| name == CLUSTERS))
-            .and_then(Path::parent)
-            .ok_or_else(|| {
-                Error::declared(format!(
-                    "invalid cluster directory `{}`: expected `{CLUSTERS}/<NAME>`",
-                    dir.display()
-                ))
-            })?
-            .to_owned();
-        let name: Name = dir
-            .file_name()
-            .and_then(|name| name.to_str())
-            .unwrap_or_default()
-            .parse()
-            .map_err(|error| {
-                Error::declared(format!(
-                    "invalid cluster directory `{}`: {error}",
-                    dir.display()
-                ))
-            })?;
-        let document = Document::parse(&fs_err::read_to_string(&path)?, &path)?;
+    /// [`Error::Io`] when the file fails to read, [`Error::Declared`] when the path is no
+    /// cluster's or the declaration's relations fail to hold, and [`Error::Toml`] when the
+    /// document breaks the grammar.
+    pub(crate) fn read(path: &Path) -> Result<(Name, Document)> {
+        let (name, _) = locate(path)?;
+        let document = Document::parse(&fs_err::read_to_string(path)?, path)?;
+        Ok((name, document))
+    }
+
+    /// Reads the declaration of the cluster at `path`, which is `<declaration>/clusters/<name>.toml`,
+    /// and the declaration's directory it sits in.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Io`] and [`Error::Ignore`] when the directory or the file fails to read,
+    /// [`Error::Declared`] when the path is no cluster's, the directory holds a file of another
+    /// kind than a regular file, a link or a directory, or the declaration's relations fail to
+    /// hold, and [`Error::Toml`] when the document breaks the grammar.
+    pub(crate) fn open(path: impl AsRef<Path>) -> Result<Self> {
+        let path = fs_err::canonicalize(path.as_ref())?;
+        let (name, declaration) = locate(&path)?;
+        let (_, document) = Manifest::read(&path)?;
         Ok(Manifest {
-            directory: tree::directory(&infrastructure)?,
-            dir,
+            directory: tree::directory(&declaration)?,
             name,
             document,
         })
     }
 
-    /// Walks every directory the manifest's hosts import, once, after holding `hosts/` and
-    /// `modules/` to what a host imports.
+    /// Walks every directory the manifest's hosts import, once.
     pub(crate) fn walk(&self) -> Result<Imports> {
-        let document = &self.document;
-        let classes: BTreeMap<&str, Class> = document
-            .hosts
-            .keys()
-            .map(|host| (host.as_str(), Class::from(document.platform(host))))
-            .collect();
-        tree::layout(&self.directory, &classes)?;
         let mut imports = Imports::default();
-        for (host, declared) in &document.hosts {
+        for (host, declared) in &self.document.hosts {
             imports
-                .walk(
-                    &self.directory,
-                    declared.imports(host, classes[host.as_str()]),
-                )
+                .walk(&self.directory, declared.imports())
                 .map_err(|source| Error::Host {
                     host: host.clone(),
                     source: Box::new(source),
@@ -225,7 +275,7 @@ mod tests {
     use super::*;
 
     fn parse(text: &str) -> Result<Document> {
-        Document::parse(text, Path::new(MANIFEST))
+        Document::parse(text, Path::new("clusters/dev.toml"))
     }
 
     // A refusal and its causes, as `tracing` renders one.
@@ -393,6 +443,38 @@ mod tests {
             let refusal = chain(&parse(&guest(keys)).expect_err(keys));
             assert!(refusal.contains(named), "{keys}: {refusal}");
         }
+    }
+
+    // `[defaults]` come before a host's own modules and users, and a name in both is refused.
+    #[test]
+    fn defaults_come_before_the_hosts_own() {
+        let defaults = "[defaults]\nmodules = [\"base\"]\nusers = [\"dyl\"]\n[roles]";
+        let text = with("log = \"a\"").replacen("[roles]", defaults, 1);
+        let text = text.replacen(
+            "[hosts.b]",
+            "[hosts.b]\nmodules = [\"shell\"]\nusers = [\"sam\"]",
+            1,
+        );
+        let document = parse(&text).expect("the declaration");
+        let modules = |host: &str| -> Vec<&str> {
+            let host = &document.hosts[&name(host)];
+            host.modules.iter().map(ModuleName::as_str).collect()
+        };
+        assert_eq!(modules("a"), ["base"]);
+        assert_eq!(modules("b"), ["base", "shell"]);
+        let users: Vec<_> = document.hosts[&name("b")]
+            .users
+            .iter()
+            .map(UserName::as_str)
+            .collect();
+        assert_eq!(users, ["dyl", "sam"]);
+
+        let twice = text.replacen("modules = [\"shell\"]", "modules = [\"base\"]", 1);
+        let refusal = chain(&parse(&twice).expect_err("a module twice"));
+        assert!(
+            refusal.contains("duplicate `base` in `modules` of host `b`"),
+            "{refusal}"
+        );
     }
 
     // A host's name may begin with a digit, as a table's key and as a role's host.

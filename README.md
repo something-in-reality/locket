@@ -2,13 +2,13 @@
 
 Run your NixOS machines, your Mac and your service accounts from one declared directory.
 
-You keep four things: a seed (one secret file every key is computed from), a directory of text
-files in git, its lock files, and your data. Keys, systems, builds and running state are derived
+You keep four things: a seed (one secret file every key is computed from), a declaration (a
+directory of text files in git), its lock file, and your data. Keys, systems, builds and running state are derived
 from those four, so each can be erased and rebuilt.
 
 ```sh
 belmont plan        # show what would change
-belmont apply       # make the machines and accounts match the directory
+belmont apply       # make the machines and accounts match the declaration
 belmont status      # what each host runs
 belmont exec dev    # a shell on a host, reached by name
 ```
@@ -35,22 +35,22 @@ belmont seed        # writes ~/.config/belmont/seed
 | Command | Purpose | Example |
 |---|---|---|
 | `plan` | Show what `apply` would change; changes nothing | `belmont plan` |
-| `apply` | Make the machines and services match the directory | `belmont apply` |
+| `apply` | Make the machines and services match the declaration | `belmont apply` |
 | `update [INPUT]...` | Update the cluster's flake inputs; writes the lock file only | `belmont update nixpkgs` |
 | `build <HOST>` | Build a host's disk image, written to `HOST.raw` | `belmont build dev` |
-| `secret <PATH>` | Seal standard input into a `.secret` file | `belmont secret modules/backup/password.secret < password.txt` |
+| `seal <PATH>` | Seal standard input into a `.secret` file at PATH | `belmont seal modules/backup/home/password.secret < password.txt` |
 | `status` | Show the system each host runs | `belmont status` |
-| `exec <[USER@]HOST> [-- <COMMAND>...]` | Run a command or open a shell on a host | `belmont exec root@dev -- journalctl -f` |
-| `read <TOPIC>` | Print the cluster's log, one record per line | `belmont read diagnostic --follow` |
+| `exec <HOST> [-- <COMMAND>...]` | Run a command or open a shell on a host; `USER@HOST` logs in as USER | `belmont exec root@dev -- journalctl -f` |
+| `log <TOPIC>` | Print the cluster's log, one record per line | `belmont log diagnostic --follow` |
 | `seed` | Create the root seed | `belmont seed` |
 
-`plan`, `apply`, `update`, `build` and `secret` run from the infrastructure directory: the nearest
-directory, from the current one up, that holds `clusters/` or `services/`. `status`, `exec` and
-`read` run from there or from any machine of the cluster. `seed` runs anywhere.
+`plan`, `apply`, `update`, `build` and `seal` run on the declaration: the nearest directory, from
+the current one up, that holds `clusters/` or `services/`. `status`, `exec` and `log` run on the
+cluster, from the declaration or from any machine of it. `seed` runs anywhere.
 
 `plan` marks each line `+` new, `~` change, `-` removal, `=` unchanged, `?` asked before `apply`
 does it. `apply` asks before a change it cannot undo and, without a terminal, leaves it undone.
-`read` takes the topics `declaration`, `deploy`, `status` and `diagnostic`.
+`log` takes the topics `declaration`, `deploy`, `status` and `diagnostic`.
 
 ### Options
 
@@ -59,7 +59,7 @@ These apply to every command.
 | Option | Meaning |
 |---|---|
 | `-C, --directory <DIR>` | Run as if started in DIR |
-| `--cluster <NAME>` | Cluster, when the directory declares several |
+| `--cluster <NAME>` | The cluster of `clusters/<NAME>.toml`, when `clusters/` holds several |
 | `--seed <PATH>` | Root seed; env `BELMONT_SEED`; default `~/.config/belmont/seed` |
 | `-h, --help` | Print help |
 | `-V, --version` | Print version |
@@ -67,16 +67,19 @@ These apply to every command.
 ## A declaration
 
 ```
-infrastructure/
-├── clusters/home/cluster.toml     # inputs, roles, hosts
-├── hosts/                         # settings for every host, each class, each host
-├── modules/shell/default.nix      # a module a host lists
+declaration/
+├── clusters/home.toml             # what you write: inputs, roles, hosts
+├── clusters/home.lock             # what belmont pins: the flake's inputs
+├── modules/shell/default.nix      # a module a host lists, or every host takes
 ├── users/alice/default.nix        # a user a host lists
 └── services/github/acme/          # an account at an outside service
 ```
 
-`clusters/<name>/cluster.toml` names the inputs, the roles (`log` one host, `object` a set,
-`builder` a list) and the hosts. Here a Mac and a NixOS guest on it:
+`clusters/<name>.toml` names the inputs, the roles (`log` one host, `object` a set, `builder` a
+list), the modules and users every host takes, and the hosts. A host is what the file says: its
+`modules` and `users`, after the defaults, and the `state-version` of the release it was first
+installed with. Several clusters share `modules/`, `users/` and `services/`. Here a Mac and a
+NixOS guest on it:
 
 ```toml
 [cluster]
@@ -84,22 +87,25 @@ nixpkgs    = "github:NixOS/nixpkgs/nixos-unstable"
 nix-darwin = "github:nix-darwin/nix-darwin"
 belmont    = "github:something-in-reality/belmont"
 
+[defaults]
+modules = ["shell"]
+
 [roles]
 log     = "dev"
 object  = ["dev"]
 builder = ["dev"]
 
 [hosts.laptop]
-system  = "aarch64-darwin"
-modules = ["shell"]
-users   = ["alice"]
+system        = "aarch64-darwin"
+state-version = 6
+users         = ["alice"]
 
 [hosts.dev]
-hypervisor = "laptop"
-memory     = "8GiB"
-disk       = "64GiB"
-modules    = ["shell"]
-users      = ["alice"]
+hypervisor    = "laptop"
+memory        = "8GiB"
+disk          = "64GiB"
+state-version = "26.11"
+users         = ["alice"]
 ```
 
 Each `.nix` file is `{ inputs?; nixos?; darwin?; }`. A module, `modules/shell/default.nix`:
@@ -111,7 +117,7 @@ Each `.nix` file is `{ inputs?; nixos?; darwin?; }`. A module, `modules/shell/de
 }
 ```
 
-A `home/` directory beside it holds files placed in each user's home. A file ending in `.secret` is sealed under the root seed; `belmont secret` writes one.
+A `home/` directory beside it holds files placed in each user's home. A file ending in `.secret` is sealed under the root seed; `belmont seal` writes one.
 
 Accounts at Cloudflare, GitHub, Resend and Google Workspace live in
 `services/<provider>/<account>/`, one file per resource, beside the provider's sealed token.

@@ -2,7 +2,7 @@ name = "local-server"
 platform = "x86_64-linux"
 state-version = "26.11"
 files-directory = "home"
-modules = ["hosts/default/time.nix", "hosts/nixos/firewall.nix", "hosts/nixos/openssh.nix", "hosts/nixos/tuning.nix", "users/dyl"]
+modules = ["modules/default/time.nix", "modules/nixos/firewall.nix", "modules/nixos/openssh.nix", "modules/nixos/tuning.nix", "users/dyl"]
 users = ["dyl"]
 class = "nixos"
 emulated-systems = []
@@ -10,7 +10,7 @@ emulated-systems = []
 [[files]]
 owner = "dyl"
 path = ".ssh/config"
-source = "hosts/default/ssh/home/.ssh/config"
+source = "modules/default/ssh/home/.ssh/config"
 
 [[files]]
 owner = "dyl"

@@ -63,13 +63,14 @@ mod tests {
         text.parse().expect("a name")
     }
 
-    /// Opens the declaration of `cluster`, the text of a `cluster.toml` that imports nothing.
+    /// Opens the declaration of `cluster`, the text of a cluster's file that imports nothing.
     fn declared(cluster: &str) -> Declaration {
-        let infrastructure = tempfile::tempdir().expect("a directory");
-        let dir = infrastructure.path().join("clusters/dev");
-        fs::create_dir_all(&dir).expect("the cluster's directory");
-        fs::write(dir.join("cluster.toml"), cluster).expect("cluster.toml");
-        Declaration::open(&dir, &known_root()).expect("the declaration")
+        let declaration = tempfile::tempdir().expect("a directory");
+        let dir = declaration.path().join("clusters");
+        fs::create_dir_all(&dir).expect("the clusters' directory");
+        let file = dir.join("dev.toml");
+        fs::write(&file, cluster).expect("the cluster's file");
+        Declaration::open(&file, &known_root()).expect("the declaration")
     }
 
     // A declaration with `roles` and three NixOS hosts, `a` on aarch64, `b` and `c` on x86_64,
@@ -140,16 +141,18 @@ mod tests {
     }
 
     /// Returns whether `host` boots its own image in a copy of declaration's fixture whose
-    /// `cluster.toml` has `from` replaced by `to`, locked afresh.
+    /// cluster's file has `from` replaced by `to`.
     fn own_image(host: &str, from: &str, to: &str) -> bool {
-        let infrastructure = tempfile::tempdir().expect("a directory");
-        copy(&fixture(), infrastructure.path());
-        let dir = infrastructure.path().join("clusters/dev");
-        fs::remove_file(dir.join("cluster.lock")).expect("cluster.lock");
-        let manifest = fs::read_to_string(dir.join("cluster.toml")).expect("cluster.toml");
-        assert!(manifest.contains(from), "cluster.toml states `{from}`");
-        fs::write(dir.join("cluster.toml"), manifest.replacen(from, to, 1)).expect("cluster.toml");
-        let declaration = Declaration::open(&dir, &known_root()).expect("the edited fixture");
+        let declaration = tempfile::tempdir().expect("a directory");
+        copy(&fixture(), declaration.path());
+        let file = declaration.path().join("clusters/dev.toml");
+        let manifest = fs::read_to_string(&file).expect("the cluster's file");
+        assert!(
+            manifest.contains(from),
+            "the cluster's file states `{from}`"
+        );
+        fs::write(&file, manifest.replacen(from, to, 1)).expect("the cluster's file");
+        let declaration = Declaration::open(&file, &known_root()).expect("the edited fixture");
         boots_own_image(
             &declaration,
             declaration.host(&name(host)).expect("the host"),

@@ -5,13 +5,13 @@
 //! for either class, NixOS or darwin. [`Flake::new`] derives the cluster's `flake.nix` from the
 //! inputs `[cluster]` and the modules its hosts import state, has nix lock it into `flake.lock`
 //! beside `cluster.toml`, and adds the
-//! infrastructure directory the declaration was read with and the flake to the store, each a
+//! declaration the declaration was read with and the flake to the store, each a
 //! [`nix::Tree`]. [`update`] locks again the inputs an [`Update`] names and returns each input that
 //! [`Moved`].
 //!
-//! nix reads the infrastructure tree, the cluster's flake, and each host's configuration, which Rust
+//! nix reads the declaration tree, the cluster's flake, and each host's configuration, which Rust
 //! resolves and writes as TOML beside the flake in a tree of the store. The flake's outputs apply
-//! its belmont's `lib.compose` to each configuration, the infrastructure tree and the flake's
+//! its belmont's `lib.compose` to each configuration, the declaration tree and the flake's
 //! locked inputs, nix answers an evaluation it has made before from its evaluation cache, and a
 //! NixOS host's module writes the configuration's `process` table into the closure for the host's
 //! process. [`Flake::system`] evaluates a host's system, whose toplevel's store path identifies it

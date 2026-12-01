@@ -1,5 +1,5 @@
 //! [`Secret`]: a secret sealed under the root at its source, a file in a `home/` tree or a
-//! provider's token. `belmont secret` writes one with [`Secret::write`];
+//! provider's token. `belmont seal` writes one with [`Secret::write`];
 //! [`Declaration::open`](crate::Declaration::open) opens each one a host reads to rekey it for
 //! that host, and [`services`](crate::services) opens each provider's token.
 
@@ -13,7 +13,6 @@ use provision::SERVICES;
 use zeroize::Zeroizing;
 
 use crate::error::{Error, Result};
-use crate::host::Class;
 use crate::tree::{self, ModuleName};
 
 /// The suffix that marks a sealed source, which comes off its path below a home.
@@ -21,7 +20,6 @@ pub(crate) const SUFFIX: &str = ".secret";
 
 /// The grammar of a secret's source, as a refusal names it.
 const GRAMMAR: &str = "a sealed managed file, \
-     `hosts/<default|darwin|nixos>/…/home/…/<file>.secret`, \
      `modules/<module>/…/home/…/<file>.secret` or `users/<user>/…/home/…/<file>.secret`, or a \
      provider's token, `services/<provider>/token.secret`";
 
@@ -37,12 +35,12 @@ pub(crate) fn sealed_stem(name: &str) -> Option<&str> {
     name.strip_suffix(SUFFIX).filter(|stem| !stem.is_empty())
 }
 
-/// A secret: the infrastructure-relative path of a sealed file in a `home/` tree below
-/// `hosts/<default|darwin|nixos>`, `modules/<module>` or `users/<user>`, or of a provider's
+/// A secret: the declaration-relative path of a sealed file in a `home/` tree below
+/// `modules/<module>` or `users/<user>`, or of a provider's
 /// token, `services/<provider>/token.secret`.
 ///
 /// `TryFrom<&Path>` and `FromStr` parse the path: plain names joined by `/`, and either a
-/// directory of `hosts/`, `modules/` or `users/` with a `home/` tree below it, or `services/`
+/// directory of `modules/` or `users/` with a `home/` tree below it, or `services/`
 /// with a provider's directory and its `token.secret` below it; and a file
 /// named with the `.secret` suffix. The file holds the secret sealed under the root with the path
 /// as associated data. A host reads the first kind; `belmont apply` alone opens the second.
@@ -65,7 +63,7 @@ pub struct Secret(String);
 
 impl Secret {
     /// Seals `plaintext` under `root`, with the secret's path as associated data, into the
-    /// secret's file below `workdir`, the infrastructure directory.
+    /// secret's file below `workdir`, the declaration.
     ///
     /// # Errors
     ///
@@ -90,7 +88,7 @@ impl Secret {
         Secret(format!("{SERVICES}/{provider}/{TOKEN}"))
     }
 
-    /// Opens the secret's file within `infrastructure`, the infrastructure directory, under `root`,
+    /// Opens the secret's file within `infrastructure`, the declaration, under `root`,
     /// with its path as associated data. A file `root` fails to open was sealed under another
     /// root seed; the refusal names `root`'s file.
     pub(crate) fn open(
@@ -102,7 +100,7 @@ impl Secret {
         let Some(FileSystemObject::Regular { contents, .. }) = tree::within(infrastructure, path)
         else {
             return Err(Error::declared(format!(
-                "secret `{path}` not found; seal it with `belmont secret {path}`",
+                "secret `{path}` not found; seal it with `belmont seal {path}`",
                 path = self.0
             )));
         };
@@ -132,7 +130,7 @@ impl TryFrom<&Path> for Secret {
     /// # Errors
     ///
     /// [`Error::Value`] when the path breaks the grammar: a component other than a plain UTF-8
-    /// name, a root other than `hosts/`, `modules/` and `users/`, a directory name its root
+    /// name, a root other than `modules/` and `users/`, a directory name its root
     /// refuses, no `home/` tree below it, or a file name without the `.secret` suffix.
     fn try_from(source: &Path) -> Result<Self> {
         let refused = || Error::value(GRAMMAR, source.display().to_string());
@@ -158,9 +156,6 @@ impl TryFrom<&Path> for Secret {
             return Err(refused());
         };
         let named = match top.parse::<tree::Root>().map_err(|_| refused())? {
-            tree::Root::Hosts => {
-                [tree::DEFAULT, Class::Darwin.as_str(), Class::Nixos.as_str()].contains(import)
-            }
             tree::Root::Modules => ModuleName::try_from((*import).to_owned()).is_ok(),
             tree::Root::Users => import.parse::<UserName>().is_ok(),
         };
@@ -219,15 +214,14 @@ mod tests {
             refusal.contains("the seed it was sealed under"),
             "{refusal}"
         );
-        assert!(!refusal.contains("belmont secret"), "{refusal}");
+        assert!(!refusal.contains("belmont seal"), "{refusal}");
     }
 
     #[test]
     fn source_is_a_sealed_file_inside_an_imports_tree() {
         for source in [
             "users/dyl/home/.netrc.secret",
-            "hosts/default/home/.config/token.secret",
-            "hosts/nixos/dev/home/.config/token.secret",
+            "modules/default/home/.config/token.secret",
             "modules/shell/zsh/home/.netrc.secret",
             "users/_build/home/key.secret",
             "services/cloudflare/token.secret",
@@ -243,7 +237,7 @@ mod tests {
             "users/Dyl/home/.netrc.secret",
             "modules/a_b/home/token.secret",
             "modules/base/root/token.secret",
-            "hosts/linux/home/token.secret",
+            "hosts/default/home/token.secret",
             "settings/base/home/token.secret",
             "programs/shell/home/token.secret",
             "features/shell/home/token.secret",
