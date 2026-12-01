@@ -1,9 +1,11 @@
 # Architecture
 
-belmont runs a cluster of NixOS hosts from one declared directory, and composes and activates
-the nix-darwin system of the Mac that runs them. `belmont apply` publishes the declaration to a
-log; builders build what it names; each host pulls its system and switches itself to it.
-`belmont exec` is `ssh` to any host, over iroh.
+Run your NixOS machines, your Mac and your service accounts from one declared directory.
+
+belmont composes each host's system from the directory and activates the Mac's nix-darwin system
+itself. `belmont apply` publishes the NixOS hosts' systems to a log; builders build what it
+names; each host pulls its system and switches itself to it. `belmont exec` is `ssh` to any
+NixOS host, over iroh.
 
 This document is the design: the model, the code map, the invariants with the gates that hold
 them, and what is left out on purpose. How each part behaves is its crate's rustdoc
@@ -26,7 +28,8 @@ Three measures decide a design, in this order:
    names and shapes, used as their maintainers intend; no vocabulary of belmont's own.
 
 State is derived, not stored: a system is a function of the declaration, a host is a function of
-the log, and a decision is a function of the log's folds.
+the log, and a decision is a function of the log's folds. A fold is the value a reader builds by
+applying each record of a topic, one kind of record, in order, as an iterator's `fold` does.
 
 ## The model
 
@@ -38,7 +41,7 @@ The infrastructure directory holds one or more clusters, each `clusters/<name>/c
 [cluster]
 nixpkgs    = "github:NixOS/nixpkgs/nixos-unstable"
 nix-darwin = "github:nix-darwin/nix-darwin"
-belmont    = "github:012-dev/belmont"
+belmont    = "github:something-in-reality/belmont"
 
 [roles]
 log     = "dev"
@@ -89,7 +92,8 @@ users      = ["dyl"]
 ### Hosts, the Mac and its guests
 
 - A **NixOS host** has an id and a credential, holds roles, is named by the topology, and runs
-  one process, `belmont daemon`.
+  one process, `belmont daemon`. The topology is the hosts' names, ids and roles, which each
+  `Declaration` record holds: who may do what.
 - A **darwin host** is a Mac, a workstation. belmont composes its nix-darwin system (programs,
   settings, home files, a launchd daemon per guest) and activates it on the Mac, as
   `darwin-rebuild switch` does. It has no id, credential, role or process, and is in no
@@ -105,8 +109,32 @@ users      = ["dyl"]
 - **Enrolment** is a disk. `belmont build <host>` writes a NixOS host's image with its credential,
   or a guest's disk on its hypervisor. `belmont apply` on a Mac brings up each absent guest
   itself, on a temporary Linux builder (nixpkgs' `darwin.linux-builder`) when nix on the Mac
-  builds nothing for Linux. A new host boots the base image of its platform and converges; the
+  builds nothing for Linux. A new host boots the base image of its platform and converges, that
+  is, switches to the system the newest `Declaration` names once its builder has built it; the
   log's host, an object host and a builder of its own system boot their own image.
+- **The first `apply`** on a Mac takes each step whose result is absent, and a later one takes
+  none. It prints the whole plan, asks every question, and only then changes the machine, so a
+  declined question has changed nothing.
+  - The seed: with no seed at its path and no `cluster.lock`, `apply` creates the root seed;
+    `plan` creates none and names `belmont seed new`. With a `cluster.lock` and no seed it
+    refuses: the cluster is under another seed.
+  - The plan: `flake.nix` and `flake.lock` beside `cluster.toml` hold the cluster's inputs as nix
+    locks them, and `cluster.lock` the cluster's id, the log's host, the relay and each host's
+    state version. The guest that holds the log does not exist yet, so the plan says the log did
+    not answer and plans every host as new.
+  - The Mac: sudo sets the system profile and runs the system's `activate`, as `darwin-rebuild
+    switch` does. The system sets the Mac's host name, creates each guest's directory, owned by
+    the Mac's primary user, and runs for each guest, as that user, a launchd daemon that boots the
+    guest's disk once it exists.
+  - The guest's disk: `apply` builds the guest's image and writes it to
+    `/var/lib/belmont/guests/<name>/disk.raw`. When nix on the Mac builds no Linux, it runs
+    nixpkgs' `darwin.linux-builder` from the cluster's nixpkgs, 6 GiB, 6 cores and a 40 GiB disk,
+    as the user, with its disk in `~/Library/Caches/belmont/linux-builder` and a key the root seed
+    derives, and stops it once the images are built. A failed bring-up keeps that directory, so
+    the next `apply` starts the builder with the store it had; one that ends with every guest
+    answering deletes it.
+  - The cluster: it waits until each new guest answers, reads the log again, then publishes as
+    every later `apply` does.
 
 ### Identity and secrets
 
@@ -130,7 +158,9 @@ users      = ["dyl"]
 ### The log and its records
 
 The log is one totally ordered store of records, on the log's host, reached over iroh (irpc,
-postcard, fjall). There is one way to write a topic, `Writer::append`, and one way to read it,
+postcard, fjall). Each record is under a topic, the name of its kind: `declaration`, `deploy`,
+`status` or `diagnostic`. Hosts act on records alone. Of two `apply` runs at once, the second's
+conditional append is refused, and it publishes nothing. There is one way to write a topic, `Writer::append`, and one way to read it,
 `Log::fold`. The author of a record is the authenticated connection that appended it; records
 carry no signatures. `Writer::after` makes an append conditional on the topic's newest record,
 as Kubernetes' `resourceVersion` does. Appends are at least once, so every fold is idempotent.
@@ -191,11 +221,11 @@ belmont serves, whose failure reboots into the generation before.
 
 ### Exec over iroh
 
-`belmont exec [<user>@]<host>` is OpenSSH's `ssh`, with `belmont proxy` as its `ProxyCommand`;
+`belmont exec [USER@]HOST` is OpenSSH's `ssh`, with `belmont proxy` as its `ProxyCommand`;
 plain `ssh` does the same with `Include ~/.ssh/belmont/*/config`. Each stream of exec's ALPN on a
 host is one `sshd -i`. The OpenSSH that runs is the one in belmont's closure, configured from the
 store, and no sshd listens on a port. Both SSH keys of a host derive from its seed, so a client
-holding the root seed knows each host's key by its name. A darwin host serves no exec.
+holding the root seed knows each host's key by its name. exec reaches NixOS hosts alone.
 
 ### Services
 
@@ -224,6 +254,33 @@ recovered by planning again. The machines and services sections of `apply` are
 independent: either may fail and the other runs. Google Workspace's calls act as a user by
 domain-wide delegation: each token is a JWT bearer grant whose subject is the administrator or,
 for a user's send-as addresses, the user.
+
+## Tests
+
+`nix develop` gives the toolchain, and `nix fmt` formats the tree. `nix flake check` is the gate
+at every commit: formatting, clippy with warnings denied, the tests, the doc tests, the package
+and the composed system of the platform, the base system on Linux and the test darwin host on a
+Mac. A test the build sandbox cannot run is `#[ignore]`d with what it needs, and `cargo nextest
+run --workspace --run-ignored only`, in `nix develop` on Linux, runs those: the tests that use
+the machine's nix daemon, systemd's journal or a login shell.
+
+`nix build .#belmont.tests.cluster` is the cluster test, at every merge: a NixOS test, held as
+nixpkgs holds a package's tests, outside the checks. It needs x86_64 Linux with KVM and no
+network, and its log holds each checkpoint's time and every guest's console.
+`.#belmont.tests.cluster.driverInteractive` builds the driver that runs it by hand. It boots two
+x86_64 guests from belmont's own images, on a network with no route out that holds a relay and a
+binary cache, and drives them through `belmont`: the images; the first boot; a plan, publish and
+deploy, interrupted while a host is pending; a secret read on a host; a second host found
+through the relay and converging from the base image over a direct path; commands and a login
+shell over ssh as a user and as root; a planned change converging; a secret's change; two broken
+systems reported failed, switched back and tried once, each in the diagnostics; reboots; a
+host's state directory emptied; a crash during a switch; and the boot loader falling back from a
+system that fails at boot.
+
+The cluster test targets x86_64. aarch64-darwin with an aarch64 NixOS guest is the configuration
+run for real, by hand. Not yet exercised: NAT between hosts and a connection that stays on the
+relay, TLS to the relay, n0's relays, the public cache, several builders, physical machines, and
+a belmont locked by revision.
 
 ## Code map
 

@@ -226,7 +226,7 @@ def host_lines(printed: str) -> list[str]:
 
 
 def hosts() -> dict[str, list[str]]:
-    """Returns the rows `belmont status` prints, by host: HOST, DECLARED, PROGRESS, RUNNING and AT,
+    """Returns the rows `belmont status` prints, by host: HOST, STATE, DECLARED, RUNNING and SINCE,
     each system by its short store path, where an error's cell holds single spaces."""
     rows = {}
     for line in belmont("status").splitlines()[1:]:
@@ -240,7 +240,7 @@ def converged(host: str) -> None:
     """Waits until `belmont status` shows `host` running its declared system."""
     eventually(
         f"{host} running what is declared",
-        lambda: hosts().get(host, [""] * 5)[2] == "running",
+        lambda: hosts().get(host, [""] * 5)[1] == "running",
         CONVERGE,
     )
 
@@ -444,8 +444,8 @@ def fetches() -> str:
 def publish() -> None:
     """Checkpoint 3: `apply` plans both hosts as new against no declaration, publishes, and
     reports `a` running its system and `b`'s build, which `a` builds from what the cache serves
-    while it evaluates nothing; an interrupt then ends it, exiting 130 and saying the cluster
-    keeps converging. `a` reads the secret sealed for it. An unchanged `plan` plans both hosts
+    while it evaluates nothing; an interrupt then ends it, exiting 130 and saying the hosts
+    continue. `a` reads the secret sealed for it. An unchanged `plan` plans both hosts
     unchanged and appends nothing. `read` prints each topic's records, `a` named as
     the author of its `Status`."""
     observe_fetches()
@@ -466,11 +466,10 @@ def publish() -> None:
     signal("apply", "INT")
     status, printed, said = ended("apply"), output("apply"), output("apply", "err")
     assert lines(printed, "a new", "b new", "a running", "b built"), printed
-    assert "against no declaration" in printed, printed
-    assert (
-        "object host `a` holds" in said
-        and "interrupted; the cluster keeps converging" in said
-    ), f"expected apply to say what it did and that the cluster keeps converging, found {said}"
+    assert "machines  cluster test\n" in printed, printed
+    assert "interrupted; hosts continue in the background" in said, (
+        f"expected apply to say the hosts continue, found {said}"
+    )
     assert status == 130, f"expected an interrupted apply to exit 130, found {status}"
     evaluated_nothing(sampler)
     print("a's fetches during the first publish:\n" + fetches())
@@ -482,7 +481,7 @@ def publish() -> None:
     assert len(planned) == 2 and all(line.split()[1] == "unchanged" for line in planned), (
         f"expected an unchanged directory to plan both hosts unchanged, found {plan}"
     )
-    assert "0 new, 0 change, 0 removed, 2 unchanged" in plan, plan
+    assert "0 new, 0 changes, 0 removed, 2 unchanged" in plan, plan
     assert belmont("read declaration") == declared, "expected `plan` to append nothing"
     for topic in ["declaration", "deploy", "status"]:
         assert belmont(f"read {topic}") != "", f"expected records in `{topic}`, found none"
@@ -654,7 +653,7 @@ def reboot() -> None:
     assert (
         status == 0
         and all(line.split()[1] == "unchanged" for line in host_lines(out))
-        and "every host that changes runs its system" in err
+        and "every host runs its declared system" in err
     ), f"expected an unchanged apply to end at once, found {status}: {out}{err}"
     declared = len(before["declaration"].splitlines())
     eventually(
@@ -831,9 +830,9 @@ def quiet() -> None:
     loud, outage = [], []
     for line in belmont("read diagnostic").splitlines():
         entry = line.split(" ")
-        if not entry[0].isdigit() or len(entry) < 6:
+        if not entry[0].isdigit() or len(entry) < 5:
             continue
-        offset, host, priority = int(entry[0]), entry[2], entry[5].rstrip(":")
+        offset, host, priority = int(entry[0]), entry[2], entry[4].rstrip(":")
         tried_a_bad_system = host == "b" and within(bad, offset)
         lost_its_log = (
             host == "b" and within(away, offset) and "has not answered for" in line

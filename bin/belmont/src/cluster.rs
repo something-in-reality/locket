@@ -103,9 +103,8 @@ pub(crate) async fn warn_skipped(log: &Log, host: impl Display) -> Result<()> {
     let folded = log.fold(skipped).await.with_context(|| host.to_string())?;
     if let Some((offset, reason)) = &*folded.borrow() {
         eprintln!(
-            "the newest record of `declaration`, at offset {offset}, is skipped: {reason}; this \
-             belmont acts on the newest `Declaration` it reads, and a host that reads the \
-             skipped one acts on that"
+            "declaration {offset} is unreadable by this belmont ({reason}); hosts that can read \
+             it run it; update belmont"
         );
     }
     Ok(())

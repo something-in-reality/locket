@@ -27,7 +27,7 @@ impl Plan {
     pub(super) fn question(&self) -> Option<String> {
         let (nodename, host) = self.confirms()?;
         Some(format!(
-            "take this Mac, {nodename}, for host {host}, with its system, secrets and guests"
+            "this Mac's host name is `{nodename}`; configure it as host `{host}`"
         ))
     }
 
@@ -42,13 +42,18 @@ impl Plan {
         let Some(question) = self.question() else {
             return Ok(Some(Answers { plan: self }));
         };
-        let why = match terminal::ask(&question)? {
-            Answer::Yes => return Ok(Some(Answers { plan: self })),
-            Answer::No => "declined",
-            Answer::Unasked => "no terminal to answer",
-        };
-        if let Some((_, host)) = self.confirms() {
-            let detail = format!("{why}: {question}");
+        let answer = terminal::ask(&question)?;
+        if answer == Answer::Yes {
+            return Ok(Some(Answers { plan: self }));
+        }
+        if let Some((nodename, host)) = self.confirms() {
+            let detail = match answer {
+                Answer::Unasked => format!(
+                    "host name `{nodename}` names no declared host; confirm at a terminal, or \
+                     rename this Mac: sudo scutil --set LocalHostName {host}"
+                ),
+                _ => String::from("declined; nothing changed"),
+            };
             println!("{}", line(&self.columns(), host, "left", detail));
         }
         Ok(None)

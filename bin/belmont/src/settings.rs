@@ -64,10 +64,7 @@ impl Settings {
         if let Some(cluster) = &self.cluster {
             let dir = clusters.join(cluster.as_str());
             if !dir.is_dir() {
-                bail!(
-                    "--cluster names `{cluster}`, and {} is no directory",
-                    dir.display()
-                );
+                bail!("no cluster `{cluster}` in {}", clusters.display());
             }
             return Ok(Some((cluster.clone(), dir)));
         }
@@ -107,7 +104,7 @@ impl Settings {
     pub(crate) fn cluster(&self, infrastructure: &Path) -> Result<(Name, PathBuf)> {
         self.declared(infrastructure)?.ok_or_else(|| {
             anyhow!(
-                "the infrastructure directory {} declares no cluster in {CLUSTERS}/",
+                "{} declares no cluster; add one as {CLUSTERS}/<NAME>/cluster.toml",
                 infrastructure.display()
             )
         })

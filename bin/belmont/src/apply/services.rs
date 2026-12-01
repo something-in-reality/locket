@@ -12,7 +12,7 @@ use anyhow::{Context as _, Result};
 use identity::{Root, Seed};
 use provision::{Accounts, Change, Resource, SERVICES};
 
-use super::{WORD, line};
+use super::{WORD, changes, line};
 use crate::columns::Columns;
 use crate::style::Heading;
 use crate::terminal::{self, Answer};
@@ -84,9 +84,11 @@ impl Services {
             |of: fn(&Change) -> bool| entries.iter().filter(|entry| of(&entry.change)).count();
         let failed = count(|change| matches!(change, Change::Failed(_))) + self.plan.unread().len();
         format!(
-            "{} new, {} change, {} undeclared, {} unchanged, {failed} failed",
+            "{} new, {}, {} undeclared, {} unchanged, {failed} failed",
             count(|change| matches!(change, Change::Create(_))),
-            count(|change| matches!(change, Change::Update { .. } | Change::Replace { .. })),
+            changes(count(|change| {
+                matches!(change, Change::Update { .. } | Change::Replace { .. })
+            })),
             count(|change| matches!(change, Change::Undeclared(_))),
             count(|change| matches!(change, Change::Unchanged)),
         )
@@ -125,7 +127,7 @@ impl Services {
                 }
                 Answer::No => {}
                 Answer::Unasked => {
-                    let detail = format!("no terminal to answer: {question}");
+                    let detail = format!("answer at a terminal to {question}");
                     println!("{}", line(&columns, &resource.to_string(), "left", detail));
                 }
             }
@@ -208,7 +210,7 @@ mod tests {
             "services\n\
              cloudflare  failed      expected the secret services/cloudflare/token.secret, found \
              none; seal it with `belmont secret services/cloudflare/token.secret`\n\
-             0 new, 0 change, 0 undeclared, 0 unchanged, 1 failed\n"
+             0 new, 0 changes, 0 undeclared, 0 unchanged, 1 failed\n"
         );
 
         let declaration = Declaration::new([Source {

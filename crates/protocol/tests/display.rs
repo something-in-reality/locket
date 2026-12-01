@@ -91,8 +91,8 @@ fn status_names_its_system_or_failed_switch() {
     );
 }
 
-// A diagnostic reads as the journal's time to the second, its unit and priority, and its message
-// escaped onto one line; a priority reads back from its spelling.
+// A diagnostic reads as its unit and priority, and its message escaped onto one line; a priority
+// reads back from its spelling.
 #[test]
 fn diagnostic_reads_as_a_journal_line() {
     let diagnostic = Diagnostic {
@@ -103,7 +103,7 @@ fn diagnostic_reads_as_a_journal_line() {
     };
     assert_eq!(
         diagnostic.to_string(),
-        "2026-11-18T09:30:00Z belmont-switch.service err: activation failed\\nexit status 4"
+        "belmont-switch.service err: activation failed\\nexit status 4"
     );
     assert_eq!("warning".parse::<Priority>(), Ok(Priority::Warning));
     assert_eq!(Priority::from_repr(6), Some(Priority::Informational));

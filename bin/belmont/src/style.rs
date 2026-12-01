@@ -1,8 +1,12 @@
 //! The styles of what `plan`, `apply` and `status` print: [`Word`], a state word in the colour of
 //! what it says, and [`Heading`], bold. `anstream`'s macros and streams write them, and strip
-//! them where the stream is no terminal or `NO_COLOR` is set.
+//! them where the stream is no terminal or `NO_COLOR` is set. [`duration`] is the one
+//! form a duration prints in.
 
 use std::fmt::{self, Display};
+use std::time::Duration;
+
+use jiff::fmt::friendly::SpanPrinter;
 
 use anstyle::{AnsiColor, Style};
 
@@ -36,4 +40,9 @@ impl<T: Display> Display for Heading<T> {
         let style = Style::new().bold();
         write!(f, "{style}{}{style:#}", self.0)
     }
+}
+
+/// Returns `duration` in jiff's friendly format, as `30s` or `10m`.
+pub(crate) fn duration(duration: Duration) -> String {
+    SpanPrinter::new().unsigned_duration_to_string(&duration)
 }

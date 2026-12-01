@@ -30,7 +30,8 @@ use std::process::ExitCode;
 
 use ::build::InputName;
 use clap::builder::styling::{AnsiColor, Styles};
-use clap::{Parser, Subcommand};
+use clap::{CommandFactory as _, Parser, Subcommand};
+use clap_complete::CompleteEnv;
 use identity::Name;
 
 use crate::apply::Verb;
@@ -47,7 +48,7 @@ const STYLES: Styles = Styles::styled()
     .valid(AnsiColor::Cyan.on_default().bold())
     .invalid(AnsiColor::Yellow.on_default().bold());
 
-/// Declared clusters of NixOS hosts and Macs
+/// Run your NixOS machines, your Mac and your service accounts from one declared directory
 #[derive(Debug, Parser)]
 #[command(name = "belmont", version, styles = STYLES, arg_required_else_help = true)]
 struct Arguments {
@@ -82,11 +83,10 @@ enum Command {
         /// An input of the cluster's flake, as nixpkgs or an input a module states
         input: Vec<InputName>,
     },
-    /// Show each host: declared, progress, running
+    /// Show each host's state, declared system and running system
     ///
-    /// Reads the cluster's log and prints a row per host: the system the newest declaration
-    /// names for it, its progress toward that system, and the system it runs, with when it said
-    /// so.
+    /// Reads the cluster's log and prints a row per host: its progress toward the system the
+    /// newest apply declared for it, that system, and the system it runs, with when it said so.
     Status,
     /// Open a shell or run a command on a host
     ///
@@ -94,7 +94,8 @@ enum Command {
     /// user. With a command after --, it runs the command there; without one, it opens the
     /// user's login shell.
     Exec {
-        /// The host, as HOST or USER@HOST
+        /// The host, and the user to log in as
+        #[arg(value_name = "[USER@]HOST")]
         host: Target,
         /// The command and its arguments
         #[arg(last = true)]
@@ -155,6 +156,9 @@ enum Seed {
 
 #[tokio::main]
 async fn main() -> ExitCode {
+    // `COMPLETE=<shell> belmont` prints the shell's completion script; a shell that sources it
+    // runs belmont with `COMPLETE` set to complete a line.
+    CompleteEnv::with_factory(Arguments::command).complete();
     let arguments = Arguments::parse();
     // The daemon's events reach the journal through its own subscriber; a verb's reach standard
     // error when `RUST_LOG` turns them on, and its errors the terminal through `run`'s result.
@@ -205,8 +209,6 @@ fn is_broken_pipe(error: &anyhow::Error) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use clap::CommandFactory as _;
-
     use super::*;
 
     fn parse(line: &[&str]) -> Result<Arguments, clap::Error> {

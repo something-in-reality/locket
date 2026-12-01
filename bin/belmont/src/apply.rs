@@ -24,7 +24,7 @@
 //!   ([`Mac::switch`]), brings up each absent guest ([`bootstrap::guests`]), and reads the log
 //!   again when it did not answer the plan, as on a first run, whose log lives in a guest yet to
 //!   exist. Then it serves the closures and appends a `Declaration` conditional on the one the
-//!   plan read; an error before the append says nothing was appended. Then it waits until an
+//!   plan read; an error before the append leaves the log as it was. Then it waits until an
 //!   object host holds every closure the record names, and follows the `deploy`, `status` and
 //!   `diagnostic` topics, printing each change of a host's [`Progress`] until every host it
 //!   waits for runs its system or has failed, or until nothing has been heard for [`QUIET`]. A
@@ -68,7 +68,7 @@ use crate::columns::Columns;
 use crate::darwin::{self, Mac};
 use crate::locked;
 use crate::settings::{self, Settings};
-use crate::style::{Heading, Word};
+use crate::style::{self, Heading, Word};
 
 mod answers;
 mod services;
@@ -173,9 +173,7 @@ pub(crate) async fn run(settings: &Settings, verb: Verb) -> Result<ExitCode> {
             Ok(flake) => flake,
             Err(error) => return sections(Err(error), services().await, &written, verb).await,
         };
-        let machines = Context::new(&cluster, &flake, &root, &mut daemon)
-            .await
-            .context("nothing was appended");
+        let machines = Context::new(&cluster, &flake, &root, &mut daemon).await;
         sections(machines.map(Some), services().await, &written, verb).await
     });
     Ok(applied.await)
@@ -340,7 +338,7 @@ impl Plan {
             .into_iter()
             .map(|(host, _, change, system)| {
                 if self.guests.contains(&host) {
-                    let system = format!("{}, a guest this Mac creates", short(&system));
+                    let system = format!("{}, new guest", short(&system));
                     (host, Change::New, system)
                 } else {
                     (host, change, short(&system))
@@ -359,26 +357,19 @@ impl Plan {
         columns(hosts.iter().map(|(host, ..)| host.as_str()))
     }
 
-    /// Returns the section's heading: the cluster, and what the plan is read against.
+    /// Returns the section's heading: the cluster, and the time of the apply the plan is read
+    /// against, or why every host is new.
     fn heading(&self) -> String {
         let against = match &self.against {
             Against::Nothing => format!(
-                "against nothing: the log's host {} did not answer within {} s, so every host is \
-                 shown as new",
+                "; log host `{}` did not answer within {}, so every host is new",
                 self.log,
-                log::ANSWER.as_secs()
+                style::duration(log::ANSWER)
             ),
-            Against::Newest(None) => String::from("against no declaration: the log holds none"),
-            Against::Newest(Some(newest)) => format!(
-                "against declaration {} of {:.0}",
-                newest.offset, newest.time
-            ),
+            Against::Newest(None) => String::new(),
+            Against::Newest(Some(newest)) => format!(", last applied {:.0}", newest.time),
         };
-        format!(
-            "{}  cluster {}, {against}",
-            Heading("machines"),
-            self.cluster
-        )
+        format!("{}  cluster {}{against}", Heading("machines"), self.cluster)
     }
 
     /// Returns the section's closing line: how many hosts are new, change, are removed and are
@@ -387,9 +378,9 @@ impl Plan {
         let hosts = self.hosts();
         let count = |of: Change| hosts.iter().filter(|(_, change, _)| *change == of).count();
         format!(
-            "{} new, {} change, {} removed, {} unchanged",
+            "{} new, {}, {} removed, {} unchanged",
             count(Change::New),
-            count(Change::Changes),
+            changes(count(Change::Changes)),
             count(Change::Removed),
             count(Change::Unchanged),
         )
@@ -465,8 +456,8 @@ impl<'a> Context<'a> {
         };
         if mac.is_none() && cfg!(target_os = "macos") {
             eprintln!(
-                "this Mac's host name `{nodename}` names no declared host, and the cluster \
-                 declares other than one darwin host to take it for"
+                "this Mac's host name `{nodename}` matches no declared darwin host; the Mac is \
+                 left as it is"
             );
         }
         let guests = mac
@@ -479,7 +470,7 @@ impl<'a> Context<'a> {
         let (log, log_host) = cluster.log();
         let folded = fold(&log).await.ok();
         if folded.is_some() {
-            warn_skipped(&log, format!("the log's host `{log_host}`")).await?;
+            warn_skipped(&log, format!("log host `{log_host}`")).await?;
         }
         let against = match &folded {
             Some((declarations, ..)) => Against::Newest(declarations.borrow().clone()),
@@ -528,7 +519,7 @@ impl Answers {
     async fn publish(self, context: Context<'_>) -> Result<ExitCode> {
         let plan = self.into_plan();
         let columns = plan.columns();
-        let log_host = format!("the log's host `{}`", plan.log);
+        let log_host = format!("log host `{}`", plan.log);
         let Context {
             cluster,
             flake,
@@ -580,8 +571,7 @@ impl Answers {
             let object_hosts = reachable(cluster).await?;
             Ok::<_, anyhow::Error>((folded, object_hosts))
         }
-        .await
-        .context("nothing was appended")?;
+        .await?;
 
         let waiting: Vec<_> = plan
             .iter()
@@ -603,26 +593,21 @@ impl Answers {
         let planned = newest.map(|newest| newest.offset);
         let mut writer = log.writer().after(planned);
         let appended = writer.append(&record).await.map_err(|error| match error {
-            log::Error::Conflict { found, .. } => anyhow!(
-                "the log holds declaration {found}, appended since this plan read {}; run \
-                 `belmont apply` again to plan against it",
-                planned.map_or_else(|| String::from("none"), |offset| offset.to_string())
-            )
-            .context("nothing was appended"),
+            log::Error::Conflict { .. } => anyhow!(
+                "another apply published since this plan was made; run `belmont plan` again"
+            ),
             error if error.is_timeout() => anyhow::Error::from(error).context(format!(
-                "{log_host}: the log may hold the declaration; `belmont read declaration` shows it"
+                "{log_host} did not confirm; `belmont read declaration` shows whether the change \
+                 was published"
             )),
-            error => anyhow::Error::from(error).context("nothing was appended"),
+            error => anyhow::Error::from(error),
         })?;
-        eprintln!("appended declaration {appended}");
+        tracing::info!(%appended, "appended the declaration");
 
         let object_host = hold(&store, &object_hosts, &closures)
             .await
-            .with_context(|| format!("declaration {appended} stands"))?;
-        eprintln!(
-            "object host `{object_host}` holds the {} closures",
-            closures.len()
-        );
+            .context("the change is published")?;
+        tracing::info!(%object_host, closures = closures.len(), "an object host holds the closures");
 
         let deploys = log.fold(Deploys::insert).await.context(log_host.clone())?;
         let insert = move |diagnostics: &mut Diagnostics, record: Record<Diagnostic>| {
@@ -691,6 +676,24 @@ fn line(
         &Word(word).to_string(),
         &detail.to_string(),
     ])
+}
+
+/// Returns `count` changes, the word agreeing in number.
+fn changes(count: usize) -> String {
+    if count == 1 {
+        String::from("1 change")
+    } else {
+        format!("{count} changes")
+    }
+}
+
+/// Returns `count` hosts, the word agreeing in number.
+fn hosts(count: usize) -> String {
+    if count == 1 {
+        String::from("1 host")
+    } else {
+        format!("{count} hosts")
+    }
 }
 
 /// Returns `system` by its short store path.
@@ -776,6 +779,14 @@ impl Report {
             .collect()
     }
 
+    /// Returns how many of the report's hosts failed.
+    fn failed(&self) -> usize {
+        self.hosts
+            .values()
+            .filter(|(.., progress)| matches!(progress, Progress::Failed(_)))
+            .count()
+    }
+
     /// Returns how the report's hosts stand together.
     fn outcome(&self) -> Outcome {
         self.hosts.values().map(|(.., progress)| progress).collect()
@@ -842,10 +853,11 @@ async fn follow(report: &mut Report, columns: &Columns, folds: Folds) -> Result<
         let outcome = report.outcome();
         if outcome != Outcome::Converging {
             match outcome {
-                Outcome::Converged => eprintln!("every host that changes runs its system"),
+                Outcome::Converged => eprintln!("every host runs its declared system"),
                 _ => eprintln!(
-                    "declaration {} stands; each host that did not fail converges to it",
-                    report.declaration
+                    "{} of {} failed",
+                    report.failed(),
+                    hosts(report.hosts.len())
                 ),
             }
             return Ok(Some(outcome));
@@ -856,10 +868,8 @@ async fn follow(report: &mut Report, columns: &Columns, folds: Folds) -> Result<
             .map(|newest| newest.offset)
             .filter(|newest| *newest > report.declaration);
         if let Some(newer) = superseded {
-            eprintln!(
-                "declaration {newer} supersedes declaration {}; the cluster converges to it",
-                report.declaration
-            );
+            tracing::info!(%newer, "a newer declaration supersedes the report's");
+            eprintln!("a newer apply replaced this one; run `belmont status` to follow it");
             return Ok(Some(outcome));
         }
         let ended = || anyhow!("the log ended a fold");
@@ -881,19 +891,17 @@ async fn follow(report: &mut Report, columns: &Columns, folds: Folds) -> Result<
                     writeln!(stdout, "{}", line(columns, &host, Progress::Pending, detail))?;
                 }
                 eprintln!(
-                    "nothing heard for {} s; the cluster keeps converging to declaration {}, \
-                     and `belmont status` shows each host",
-                    QUIET.as_secs(),
-                    report.declaration
+                    "no progress for {}; hosts continue in the background; run `belmont status` \
+                     to follow them",
+                    style::duration(QUIET)
                 );
                 return Ok(Some(Outcome::Converging));
             }
             interrupted = &mut interrupt => {
                 interrupted.context("listening for an interrupt")?;
                 eprintln!(
-                    "interrupted; the cluster keeps converging to declaration {}, and `belmont \
-                     status` shows each host",
-                    report.declaration
+                    "interrupted; hosts continue in the background; run `belmont status` to \
+                     follow them"
                 );
                 return Ok(None);
             }
@@ -942,8 +950,8 @@ async fn hold(
         .await
         .map_err(|_| {
             anyhow!(
-                "no object host took its closures within {} s",
-                HOLD.as_secs()
+                "no object host took the systems within {}",
+                style::duration(HOLD)
             )
         })
         .and_then(|held| held.map(|(name, _)| name))
@@ -960,8 +968,8 @@ async fn reachable(cluster: &Cluster) -> Result<Vec<(Name, EndpointId)>> {
         let connected = match tokio::time::timeout(log::ANSWER, connecting).await {
             Ok(connected) => connected.with_context(|| host.clone()),
             Err(_) => Err(anyhow!(
-                "{host} did not answer within {} s",
-                log::ANSWER.as_secs()
+                "{host} did not answer within {}",
+                style::duration(log::ANSWER)
             )),
         };
         (name.clone(), id, connected)
@@ -1195,7 +1203,7 @@ mod tests {
         assert_eq!(
             printed(&plan(&declared, against)),
             [
-                format!("machines  cluster dev, against declaration 9 of {time}"),
+                format!("machines  cluster dev, last applied {time}"),
                 format!("a       unchanged   {}", shown("a", 1)),
                 format!("b       changes     {}", shown("b", 2)),
                 format!("client  new         {}", shown("client", 1)),
@@ -1206,9 +1214,9 @@ mod tests {
         assert_eq!(
             printed(&plan(&declared[..1], Against::Newest(None))),
             [
-                String::from("machines  cluster dev, against no declaration: the log holds none"),
+                String::from("machines  cluster dev"),
                 format!("a  new         {}", shown("a", 1)),
-                String::from("1 new, 0 change, 0 removed, 0 unchanged"),
+                String::from("1 new, 0 changes, 0 removed, 0 unchanged"),
             ]
         );
         assert_eq!(
@@ -1233,24 +1241,18 @@ mod tests {
             printed(&first),
             [
                 String::from(
-                    "machines  cluster dev, against nothing: the log's host a did not answer \
-                     within 30 s, so every host is shown as new"
+                    "machines  cluster dev; log host `a` did not answer within 30s, so every \
+                     host is new"
                 ),
-                format!(
-                    "a       new         {}, a guest this Mac creates",
-                    shown("a", 1)
-                ),
+                format!("a       new         {}, new guest", shown("a", 1)),
                 format!("laptop  new         {}", shown("laptop", 1)),
-                String::from("2 new, 0 change, 0 removed, 0 unchanged"),
+                String::from("2 new, 0 changes, 0 removed, 0 unchanged"),
             ]
         );
         assert_eq!(first.confirms(), Some(("studio.local", &laptop)));
         assert_eq!(
             first.question().as_deref(),
-            Some(
-                "take this Mac, studio.local, for host laptop, with its system, secrets and \
-                 guests"
-            )
+            Some("this Mac's host name is `studio.local`; configure it as host `laptop`")
         );
     }
 

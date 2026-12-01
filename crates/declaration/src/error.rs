@@ -58,8 +58,8 @@ pub enum Error {
     },
     /// `cluster.lock` declares a version other than the one this crate reads.
     #[error(
-        "expected cluster.lock of version {expected}, found version {found}; remove it to write it \
-         again"
+        "expected cluster.lock of version {expected}, found version {found}; use the belmont that \
+         wrote it"
     )]
     Version {
         /// The version the lock declares.
@@ -103,7 +103,7 @@ pub enum Error {
     /// The root given derives another cluster id than `cluster.lock` records: the file was
     /// written under another root.
     #[error(
-        "expected the root that derives cluster id {locked}, as cluster.lock records, found one that derives {derived}; pass the seed of the root cluster.lock was written under, or delete cluster.lock to re-key the cluster under this root"
+        "expected the root seed of cluster id {locked}, as cluster.lock records, found the seed of {derived}; pass the root seed the cluster was created with by --seed"
     )]
     Root {
         /// The cluster id `cluster.lock` records.

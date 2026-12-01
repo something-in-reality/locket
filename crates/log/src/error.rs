@@ -32,7 +32,10 @@ pub enum Error {
     },
     /// The log answered nothing within the bound: its host is unreachable, or its store has
     /// stopped writing. The log may hold an append that ends so.
-    #[error("expected the log to answer on `{topic}` within {bound:?}, found no answer")]
+    #[error(
+        "the log did not answer within {}",
+        jiff::fmt::friendly::SpanPrinter::new().unsigned_duration_to_string(.bound)
+    )]
     TimedOut {
         /// The topic appended to or folded.
         topic: &'static str,

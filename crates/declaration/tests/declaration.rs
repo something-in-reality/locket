@@ -350,7 +350,7 @@ fn cases() -> Vec<Case> {
                 });
             }),
             |error| matches!(error, Error::Root { .. }),
-            "expected the root that derives cluster id",
+            "expected the root seed of cluster id",
         ),
     ]
 }
@@ -372,7 +372,7 @@ fn declaration_refuses_each_broken_relation() {
     });
     assert_eq!(
         refusal.to_string(),
-        "expected cluster.lock of version 1, found version 2; remove it to write it again"
+        "expected cluster.lock of version 1, found version 2; use the belmont that wrote it"
     );
 }
 
@@ -788,7 +788,7 @@ fn relay_is_pinned_by_the_first_resolution() {
     let manifest = fs::read_to_string(dir.path().join(MANIFEST)).expect("cluster.toml");
     let declare = |relay: Option<&str>| {
         let stated = relay.map_or_else(String::new, |relay| format!("\nrelay = \"{relay}\""));
-        let belmont = "belmont    = \"github:012-dev/belmont\"";
+        let belmont = "belmont    = \"github:something-in-reality/belmont\"";
         assert!(manifest.contains(belmont));
         let text = manifest.replacen(belmont, &format!("{belmont}{stated}"), 1);
         fs::write(dir.path().join(MANIFEST), text).expect("cluster.toml");

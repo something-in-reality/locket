@@ -1,5 +1,5 @@
-//! `belmont status`: each host the newest declaration names, with the system it declares for the
-//! host, the host's progress toward it, and the system the host runs, as a table.
+//! `belmont status`: each host the newest declaration names, with its progress toward the system
+//! declared for it, that system, and the system the host runs since when, as a table.
 
 use std::io::Write as _;
 
@@ -13,7 +13,7 @@ use crate::settings::Settings;
 use crate::style::{Heading, Word};
 
 /// The table's columns.
-const HEADER: [&str; 5] = ["HOST", "DECLARED", "PROGRESS", "RUNNING", "AT"];
+const HEADER: [&str; 5] = ["HOST", "STATE", "DECLARED", "RUNNING", "SINCE"];
 
 /// Folds the `declaration`, `deploy` and `status` topics to their ends, and prints the table: a
 /// header, and a row for each host the newest declaration names.
@@ -22,7 +22,7 @@ pub(crate) async fn run(settings: &Settings) -> Result<()> {
     cluster
         .close_after(async {
             let (log, name) = cluster.log();
-            let host = format!("the log's host `{name}`");
+            let host = format!("log host `{name}`");
             let declarations = log.fold(Declaration::newest).await.context(host.clone())?;
             let deploys = log.fold(Deploys::insert).await.context(host.clone())?;
             let statuses = log.fold(Statuses::insert).await.context(host.clone())?;
@@ -51,9 +51,10 @@ fn table(rows: impl Iterator<Item = [String; 5]>) -> String {
     rows().map(|row| columns.line(row) + "\n").collect()
 }
 
-/// Returns `host`'s row, named `name`: the system the newest declaration of `folds` names for
-/// it, the host's progress toward it with the first line of a failure's error, and the system its
-/// newest successful `Status` runs with that record's time; each system by its short path.
+/// Returns `host`'s row, named `name`: the host's progress toward the system the newest
+/// declaration of `folds` names for it, with the first line of a failure's error; that system;
+/// and the system its newest successful `Status` runs with that record's time; each system by its
+/// short path.
 fn row(name: &Name, host: Id<Host>, folds: Folds<'_>) -> [String; 5] {
     let build = folds.declaration().payload.build(host);
     let system = build.map(protocol::Build::system);
@@ -70,8 +71,8 @@ fn row(name: &Name, host: Id<Host>, folds: Folds<'_>) -> [String; 5] {
     let short = |system: &nix::System| system.store_path().short().to_string();
     [
         name.to_string(),
-        system.map_or_else(dash, |system| short(&system)),
         progress.unwrap_or_else(dash),
+        system.map_or_else(dash, |system| short(&system)),
         running.map_or_else(dash, |record| short(&record.payload.system)),
         running.map_or_else(dash, |record| format!("{:.0}", record.time)),
     ]
@@ -170,7 +171,7 @@ mod tests {
     // server runs what is declared; spare, which the declaration names no system for, shows
     // dashes but for the system it runs. Each host's `Deploy` is its builder's for declaration 4.
     #[test]
-    fn table_shows_each_host_declared_progress_and_running() {
+    fn table_shows_each_host_state_declared_and_running() {
         let mut deploys = Deploys::default();
         for record in [
             record(5, 5, SERVER, deploy(SERVER, 4, Ok(()))),
@@ -199,10 +200,10 @@ mod tests {
         let hosts = declaration.payload.topology().hosts().iter();
         let rows = hosts.map(|(host, &id)| row(host, id, folds));
         let expected = [
-            "HOST    DECLARED                              PROGRESS                              RUNNING                               AT",
-            "dev-3   nixos-system-dev-3-26.11 (4r28akpk)   failed: switch: activation failed     nixos-system-dev-3-26.11 (zcc3z2y8)   2026-11-18T09:02:00Z",
-            "dev-5   nixos-system-dev-5-26.11 (7dcp118s)   failed: build: error: builder failed  -                                     -",
-            "server  nixos-system-server-26.11 (4sd8k75h)  running                               nixos-system-server-26.11 (4sd8k75h)  2026-11-18T09:06:00Z",
+            "HOST    STATE                                 DECLARED                              RUNNING                               SINCE",
+            "dev-3   failed: switch: activation failed     nixos-system-dev-3-26.11 (4r28akpk)   nixos-system-dev-3-26.11 (zcc3z2y8)   2026-11-18T09:02:00Z",
+            "dev-5   failed: build: error: builder failed  nixos-system-dev-5-26.11 (7dcp118s)   -                                     -",
+            "server  running                               nixos-system-server-26.11 (4sd8k75h)  nixos-system-server-26.11 (4sd8k75h)  2026-11-18T09:06:00Z",
             "spare   -                                     -                                     nixos-system-server-26.11 (4sd8k75h)  2026-11-18T09:06:00Z",
         ];
         let table = anstream::adapter::strip_str(&table(rows)).to_string();

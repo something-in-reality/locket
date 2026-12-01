@@ -1,5 +1,5 @@
 {
-  description = "belmont: declared clusters of NixOS hosts over iroh";
+  description = "Run your NixOS machines, your Mac and your service accounts from one declared directory";
 
   inputs = {
     nixpkgs.url = "github:nixos/nixpkgs/nixos-unstable";

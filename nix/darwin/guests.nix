@@ -115,7 +115,7 @@ in
     # The guest mounts each share at its path relative to the primary user's home on the guest.
     ++ map (guest: {
       assertion = guest.shares == [ ] || user == null || lib.elem user guest.users;
-      message = "guest `${guest.name}` mounts folders of `${user}`, the primary user, which runs it; expected the guest to carry `${user}`";
+      message = "guest `${guest.name}` shares folders of `${user}`, the primary user, which runs it; add `${user}` to the guest's `users`";
     }) cfg.guests;
 
     launchd.daemons = lib.listToAttrs (map daemon cfg.guests);

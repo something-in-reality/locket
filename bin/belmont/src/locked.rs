@@ -50,10 +50,10 @@ mod tests {
 
     #[test]
     fn a_revision_locks_the_reference_and_none_locks_the_source() {
-        let reference = FlakeRef::from(String::from("github:012-dev/belmont"));
+        let reference = FlakeRef::from(String::from("github:something-in-reality/belmont"));
         assert_eq!(
             locked(&reference, Some("8d70653a"), SOURCE, NAR_HASH).to_string(),
-            format!("github:012-dev/belmont?rev=8d70653a&narHash={NAR_HASH}")
+            format!("github:something-in-reality/belmont?rev=8d70653a&narHash={NAR_HASH}")
         );
         let reference = FlakeRef::from(String::from("git+https://example.dev/belmont?ref=main"));
         assert_eq!(
