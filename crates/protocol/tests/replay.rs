@@ -9,7 +9,8 @@ use log::{Offset, Record};
 use nix::StorePath;
 use protocol::admission::Admission;
 use protocol::{
-    Change, Closure, Declaration, Deploy, Deploys, Folds, Outcome, Progress, Status, Statuses,
+    Change, Closure, Declaration, Deploy, Deploys, Folds, Outcome, Progress, Source, Status,
+    Statuses,
 };
 use serde::Deserialize;
 use tokio::sync::watch;
@@ -96,7 +97,8 @@ struct Retry {
     missing: Vec<Missing>,
 }
 
-/// A host running `running` switches to `system` and its `closure`, or stays.
+/// A host running `running` moves to `system`: from `closure`, which its builder built, or
+/// without one by building it itself; or stays.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Switch {
@@ -287,11 +289,18 @@ fn converge(folded: &Folded, switch: &[Switch], missing: &[Missing]) {
     let folds = held.borrow();
     for case in switch {
         let running = nix::test_utils::system(case.running.clone());
-        let switched = folds
-            .target(case.host, &running)
-            .map(|(system, closure)| (system.store_path().clone(), closure));
-        let expected = case.system.clone().zip(case.closure);
-        assert_eq!(switched, expected, "{case:?}");
+        let next = folds.next(case.host, &running).map(|(system, source)| {
+            let closure = match source {
+                Source::Closure(closure) => Some(closure),
+                Source::Build(build) => {
+                    assert_eq!(build.system(), system, "{case:?}");
+                    None
+                }
+            };
+            (system.store_path().clone(), closure)
+        });
+        let expected = case.system.clone().map(|system| (system, case.closure));
+        assert_eq!(next, expected, "{case:?}");
     }
     for case in missing {
         let status = Status::new(
@@ -314,7 +323,8 @@ fn converge_replays_to_the_known_answer() {
     );
 }
 
-// A failed switch stops converge until a newer Deploy of the target, which resets it once.
+// A failed switch stops converge until a newer Deploy of the target, which resets it once; a host
+// that builds its own system moves to it from the declaration alone.
 #[test]
 fn failed_switch_retries_after_a_new_deploy() {
     let replay = Replay::read();

@@ -56,7 +56,7 @@ pub struct Build {
     /// built from.
     pub closure: Closure,
     /// The builder that builds the system, or none: a darwin host builds its own system
-    /// ([`Ref::build`](crate::fold::Ref::build)), and a cluster that declares no builder builds no
+    /// ([`Ref::next`](crate::fold::Ref::next)), and a cluster that declares no builder builds no
     /// NixOS host's.
     pub builder: Option<Id<Host>>,
 }

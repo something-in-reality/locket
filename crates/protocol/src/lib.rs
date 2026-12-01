@@ -62,7 +62,7 @@ pub use declaration::{Build, Declaration, Declarations};
 pub use deploy::Deploy;
 pub use diagnostic::{Diagnostic, Priority};
 pub use error::{Error, Result};
-pub use fold::{Deploys, Folds, Statuses};
+pub use fold::{Deploys, Folds, Source, Statuses};
 pub use progress::{Change, Failure, Outcome, Progress};
 pub use relay::Relay;
 pub use semver::Version;

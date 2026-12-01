@@ -4,9 +4,10 @@
 //! Each reconcile runs once the newest `Declaration` names this host, whose log then takes its
 //! `Status`. It reads the system the Mac runs once no switch runs ([`running`]), so a
 //! switch a process before this one started, which outlives it, is waited for, and appends the
-//! `Status` of that system. It then reads the host's build
-//! ([`protocol::fold::Ref::build`]): when there is one, it installs the derivation's closure, builds the system through the Mac's nix
-//! daemon, and switches to it ([`switch`]). A build or a switch that fails appends a
+//! `Status` of that system. It then reads the build the host moves to
+//! ([`protocol::fold::Ref::next`]), which it builds itself: when there is one, it installs the
+//! derivation's closure, builds the system through the Mac's nix daemon, and switches to it
+//! ([`switch`]). A build or a switch that fails appends a
 //! failed `Status` holding the error, which stands until the next `Declaration`. The process's
 //! own job is among what an activation reloads: launchd then stops this process, the activation
 //! runs on, and the process launchd starts next reports what it left.
@@ -17,7 +18,7 @@ use anyhow::Result;
 use identity::{EndpointId, Host, Id, Name};
 use log::{Log, Writer};
 use nix::System;
-use protocol::{Folds, Status};
+use protocol::{Folds, Source, Status};
 use tracing::{info, warn};
 
 use super::switch::{running, switch};
@@ -61,8 +62,8 @@ impl Reconcile for Converge {
     const TASK: &'static str = "converge";
 
     /// Once the newest `Declaration` names this host: reports the system the Mac runs; then
-    /// builds the host's build ([`protocol::fold::Ref::build`]), if any, and switches to it; and
-    /// so on until none is due. A failed build or switch is reported, and no build is then due.
+    /// builds the build it moves to ([`protocol::fold::Ref::next`]), if any, and switches to it;
+    /// and so on until none is due. A failed build or switch is reported, and no build is then due.
     ///
     /// A build ends, and the reconcile with it, once the newest `Declaration` names its system
     /// for no host (`Declaration::names`); a switch runs to its end.
@@ -81,8 +82,8 @@ impl Reconcile for Converge {
             let running = running(&self.cluster).await?;
             let runs = Status::new(running.clone(), Ok(()));
             report(host, &mut self.writer, folds, &runs).await?;
-            let build = folds.borrow().build(host, &running).cloned();
-            let Some(build) = build else {
+            let next = folds.borrow().next(host, &running);
+            let Some((_, Source::Build(build))) = next else {
                 return Ok(());
             };
             let system = build.system();

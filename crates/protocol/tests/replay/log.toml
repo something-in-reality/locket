@@ -14,9 +14,9 @@
 # The first declaration states a topic beyond belmont's own records, `model`, written by dev-1 and
 # dev-3. The second leaves dev-3 out of its writers.
 #
-# A belmont process then locks again: a third declaration, the same topology and builds, and the
-# builder deploys dev-3's failed system once more. dev-3 retries the switch, and it fails a second
-# time.
+# A belmont process then locks again: a third declaration, the same topology and builds with a
+# Mac, laptop, that builds its own system, and the builder deploys dev-3's failed system once
+# more. dev-3 retries the switch, and it fails a second time.
 
 [[declaration]]
 offset = 0
@@ -223,12 +223,18 @@ topics = { model = ["dev-1"] }
 server = "6a35dfdf21c63fe1292e01d2ac3ddc9174b6f7a456bead63d2c4f848189c6d4b"
 dev-1 = "9f0d2e549fc723b164b3c05c01a596407725b4ba9090fed7e96c1650be296f93"
 dev-3 = "493b2d3b6138015f623f49d18125ff29d7c4bf9a16ed8ddf1277e75ef7a28716"
+laptop = "330e4b32bb0bed5b85fc62cf0ab5ef03b0d9c8b5ca02510d1913a248d0cca3fa"
 
 # dev-1
 [declaration.builds.9f0d2e549fc723b164b3c05c01a596407725b4ba9090fed7e96c1650be296f93]
 derivation = { drv_path = "/nix/store/gggggggggggggggggggggggggggggggz-nixos-system-dev-1-26.11.drv", out_path = "/nix/store/gggggggggggggggggggggggggggggggg-nixos-system-dev-1-26.11" }
 closure = "d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1"
 builder = "9f0d2e549fc723b164b3c05c01a596407725b4ba9090fed7e96c1650be296f93"
+
+# laptop, which no builder is assigned
+[declaration.builds.330e4b32bb0bed5b85fc62cf0ab5ef03b0d9c8b5ca02510d1913a248d0cca3fa]
+derivation = { drv_path = "/nix/store/lllllllllllllllllllllllllllllllz-darwin-system-26.11.drv", out_path = "/nix/store/llllllllllllllllllllllllllllllll-darwin-system-26.11" }
+closure = "4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c"
 
 # dev-3
 [declaration.builds.493b2d3b6138015f623f49d18125ff29d7c4bf9a16ed8ddf1277e75ef7a28716]
@@ -408,6 +414,13 @@ host = "493b2d3b6138015f623f49d18125ff29d7c4bf9a16ed8ddf1277e75ef7a28716"
 running = "/nix/store/11111111111111111111111111111111-nixos-system-dev-3-26.11"
 system = "/nix/store/22222222222222222222222222222222-nixos-system-dev-3-26.11"
 closure = "0202020202020202020202020202020202020202020202020202020202020202"
+
+# laptop, which no builder is assigned, builds the system the declaration names and switches to
+# it, from the declaration alone.
+[[retry.switch]]
+host = "330e4b32bb0bed5b85fc62cf0ab5ef03b0d9c8b5ca02510d1913a248d0cca3fa"
+running = "/nix/store/kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk-darwin-system-26.11"
+system = "/nix/store/llllllllllllllllllllllllllllllll-darwin-system-26.11"
 
 [[retry.missing]]
 host = "493b2d3b6138015f623f49d18125ff29d7c4bf9a16ed8ddf1277e75ef7a28716"
@@ -663,8 +676,9 @@ system = "/nix/store/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb-nixos-system-server-26.11"
 awaited = true
 heard = ["server"]
 
-# The third declaration against the second, the same builds: every host is unchanged, and apply
-# waits for each, since none runs the system the declaration names for it.
+# The third declaration against the second, the same builds and laptop: every host but laptop,
+# which is new, is unchanged, and apply waits for each, since none runs the system the
+# declaration names for it.
 [[plan]]
 at = 18
 declared = 19
@@ -683,6 +697,13 @@ change = "unchanged"
 system = "/nix/store/22222222222222222222222222222222-nixos-system-dev-3-26.11"
 awaited = true
 heard = ["dev-3", "server"]
+
+[[plan.host]]
+host = "laptop"
+change = "new"
+system = "/nix/store/llllllllllllllllllllllllllllllll-darwin-system-26.11"
+awaited = true
+heard = ["laptop"]
 
 [[plan.host]]
 host = "server"

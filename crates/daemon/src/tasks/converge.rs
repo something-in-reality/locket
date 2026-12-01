@@ -10,9 +10,10 @@
 //! log is missing and removes the trial it settled, confirms an unconfirmed trial of the system it
 //! runs once a new fold of the log resolves, and appends the `Status` of the system the host runs
 //! once that system is committed. While a switch runs it waits for it. It then reads the host's
-//! target from the system it has committed ([`protocol::fold::Ref::target`]): when there is one, it
-//! installs the system's closure, starts `belmont switch` as a transient unit ([`Launcher`]), and
-//! records the trial the switch waits for.
+//! target, the system it moves to from the system it has committed
+//! ([`protocol::fold::Ref::next`]): when there is one, it installs the system's closure, starts
+//! `belmont switch` as a transient unit ([`Launcher`]), and records the trial the switch waits
+//! for.
 
 use std::convert::Infallible;
 use std::path::PathBuf;
@@ -21,7 +22,7 @@ use anyhow::Result;
 use identity::{Format as _, Host, Id};
 use log::{Log, Record, Writer};
 use nix::System;
-use protocol::{Closure, Folds, Status};
+use protocol::{Closure, Folds, Source, Status};
 use tokio::signal::unix::Signal;
 use tracing::{info, warn};
 
@@ -155,10 +156,14 @@ impl Converge {
         }
     }
 
-    /// Returns the system this host switches to, and its closure: its target
-    /// ([`protocol::fold::Ref::target`]) from the system it has committed.
+    /// Returns the system this host switches to, and its closure: the system it moves to from the
+    /// system it has committed ([`protocol::fold::Ref::next`]), whose closure its builder built.
+    /// A NixOS host builds no system of its own.
     fn target(&self, folds: &Folds) -> Option<(System, Closure)> {
-        folds.borrow().target(self.host, &self.committed)
+        match folds.borrow().next(self.host, &self.committed)? {
+            (system, Source::Closure(closure)) => Some((system, closure)),
+            (_, Source::Build(_)) => None,
+        }
     }
 
     /// Returns whether a switch runs ([`Launcher::running`]).

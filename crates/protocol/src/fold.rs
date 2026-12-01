@@ -1,6 +1,6 @@
 //! [`Folds`]: the folds of the `declaration`, `deploy` and `status` topics, the newest
-//! `Declaration`, [`Deploys`] and [`Statuses`]; and [`Ref`], the folds borrowed, whose methods are
-//! the decisions. Each fold's `insert` is idempotent: a record delivered twice folds as once.
+//! `Declaration`, [`Deploys`] and [`Statuses`]; [`Ref`], the folds borrowed, whose methods are
+//! the decisions; and [`Source`], where the system a host moves to comes from. Each fold's `insert` is idempotent: a record delivered twice folds as once.
 //! Each decision reads the folds and nothing else, and reads time only from records.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -134,6 +134,15 @@ impl Statuses {
         let failed = self.of(host)?.failed.get(system)?;
         (failed.offset > since).then_some(failed)
     }
+}
+
+/// Where the system a host moves to comes from ([`Ref::next`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Source {
+    /// The system's closure, which the host's builder built and its `Deploy` names.
+    Closure(Closure),
+    /// The build the newest `Declaration` assigns no builder, which the host builds itself.
+    Build(Build),
 }
 
 /// The folds of the `declaration`, `deploy` and `status` topics, each kept current by the log's
@@ -306,30 +315,26 @@ impl Ref<'_> {
         self.statuses.failure(host, &system, self.tried(host)?)
     }
 
-    /// Returns the system `host` switches to from `committed`, the system it has committed, and
-    /// its closure: the system the newest `Declaration` names for `host`, when that is another
-    /// system, its `Deploy` ([`Ref::deploy`]) succeeded, and the switch to it has not failed
-    /// since ([`Ref::failure`]). A newer `Deploy` therefore tries a failed system again, and a
-    /// host that runs its target without having committed it, as one whose switch was cut short,
-    /// switches to it again.
+    /// Returns the system `host` moves to from `from`, the system it has committed, and where
+    /// that system comes from: the system the newest `Declaration` names for `host`, when that is
+    /// another system and the switch to it has not failed since ([`Ref::failure`]). A build the
+    /// declaration assigns a builder comes as the closure of its successful `Deploy`
+    /// ([`Ref::deploy`]), and is not due before it; a build it assigns none, as a Mac's, is built
+    /// by the host itself. A newer `Deploy`, or for a host that builds its own system a newer
+    /// `Declaration`, therefore tries a failed system again, and a host that runs its target
+    /// without having committed it, as one whose switch was cut short, switches to it again.
     #[must_use]
-    pub fn target(&self, host: Id<Host>, committed: &System) -> Option<(System, Closure)> {
-        let system = self.declaration()?.payload.build(host)?.system();
-        let deploy = self.deploy(host)?;
-        let closure = *deploy.payload.result.as_ref().ok()?;
-        (system != *committed && self.failure(host).is_none()).then_some((system, closure))
-    }
-
-    /// Returns the build `host` builds and switches to itself from `running`, the system it runs:
-    /// the build the newest `Declaration` names for `host`, when it assigns the build no builder,
-    /// its system is another than `running`, and the switch to it has not failed since that
-    /// declaration ([`Ref::failure`]). A newer `Declaration` therefore tries a failed system
-    /// again.
-    #[must_use]
-    pub fn build(&self, host: Id<Host>, running: &System) -> Option<&Build> {
+    pub fn next(&self, host: Id<Host>, from: &System) -> Option<(System, Source)> {
         let build = self.declaration()?.payload.build(host)?;
-        let due = build.builder.is_none() && build.system() != *running;
-        (due && self.failure(host).is_none()).then_some(build)
+        let system = build.system();
+        if system == *from || self.failure(host).is_some() {
+            return None;
+        }
+        let source = match build.builder {
+            Some(_) => Source::Closure(*self.deploy(host)?.payload.result.as_ref().ok()?),
+            None => Source::Build(build.clone()),
+        };
+        Some((system, source))
     }
 
     /// Returns whether the log is missing `status` from `host`: for a successful switch, its
@@ -479,12 +484,12 @@ mod tests {
         statuses.insert(status(1, 1, None));
         let held = folds(&declaration, &deploys, &statuses);
         let folded = held.borrow();
-        let build = folded.build(laptop(), &toplevel(1)).expect("a build");
-        assert_eq!(build.system(), toplevel(2));
-        assert_eq!(folded.build(laptop(), &toplevel(2)), None);
-        assert_eq!(folded.target(laptop(), &toplevel(1)), None);
+        let build = declaration.payload.builds()[&laptop()].clone();
+        let next = folded.next(laptop(), &toplevel(1));
+        assert_eq!(next, Some((toplevel(2), Source::Build(build))));
+        assert_eq!(folded.next(laptop(), &toplevel(2)), None);
         assert_eq!(folded.progress(laptop()), Some(Progress::Pending));
-        assert_eq!(folded.build(host(1), &toplevel(1)), None);
+        assert_eq!(folded.next(host(1), &toplevel(1)), None);
 
         statuses.insert(status(5, 2, None));
         let held = folds(&declaration, &deploys, &statuses);
@@ -505,7 +510,7 @@ mod tests {
         statuses.insert(status(5, 2, Some("failed to activate")));
         let held = folds(&first, &deploys, &statuses);
         let folded = held.borrow();
-        assert_eq!(folded.build(laptop(), &toplevel(1)), None);
+        assert_eq!(folded.next(laptop(), &toplevel(1)), None);
         assert!(!folded.missing(laptop(), &failed));
         let failure = Failure::Switch("failed to activate".to_owned());
         assert_eq!(folded.progress(laptop()), Some(Progress::Failed(failure)));
@@ -513,12 +518,12 @@ mod tests {
         let second = declaration(6, 2);
         let held = folds(&second, &deploys, &statuses);
         let folded = held.borrow();
-        assert!(folded.build(laptop(), &toplevel(1)).is_some());
+        assert!(folded.next(laptop(), &toplevel(1)).is_some());
         assert!(folded.missing(laptop(), &failed));
         assert_eq!(folded.progress(laptop()), Some(Progress::Pending));
     }
 
-    // Without a declaration, nothing is due: no target, no build, nothing unbuilt or tagged, no
+    // Without a declaration, nothing is due: no system to move to, nothing unbuilt or tagged, no
     // progress, and a successful status the log lacks is missing.
     #[test]
     fn folds_without_a_declaration_decide_nothing_is_due() {
@@ -527,8 +532,7 @@ mod tests {
         let (_statused, statuses) = watch::channel(Statuses::default());
         let held = Folds::new(declarations, deploys, statuses);
         let folded = held.borrow();
-        assert_eq!(folded.target(laptop(), &toplevel(1)), None);
-        assert_eq!(folded.build(laptop(), &toplevel(1)), None);
+        assert_eq!(folded.next(laptop(), &toplevel(1)), None);
         assert!(folded.unbuilt(host(1)).is_empty());
         assert!(folded.tags(host(1)).is_empty());
         assert_eq!(folded.progress(laptop()), None);
