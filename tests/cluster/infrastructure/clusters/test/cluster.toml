@@ -6,7 +6,7 @@
 
 [cluster]
 nixpkgs = "github:NixOS/nixpkgs/nixos-unstable"
-belmont = "github:012-dev/belmont"
+belmont = "github:something-in-reality/belmont"
 relay   = "http://192.168.1.5:3340"
 
 [roles]

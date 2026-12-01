@@ -788,7 +788,7 @@ fn relay_is_pinned_by_the_first_resolution() {
     let manifest = fs::read_to_string(dir.path().join(MANIFEST)).expect("cluster.toml");
     let declare = |relay: Option<&str>| {
         let stated = relay.map_or_else(String::new, |relay| format!("\nrelay = \"{relay}\""));
-        let belmont = "belmont    = \"github:012-dev/belmont\"";
+        let belmont = "belmont    = \"github:something-in-reality/belmont\"";
         assert!(manifest.contains(belmont));
         let text = manifest.replacen(belmont, &format!("{belmont}{stated}"), 1);
         fs::write(dir.path().join(MANIFEST), text).expect("cluster.toml");

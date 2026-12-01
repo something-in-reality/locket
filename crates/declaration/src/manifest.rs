@@ -249,7 +249,7 @@ mod tests {
             r#"
             [cluster]
             nixpkgs = "github:NixOS/nixpkgs/nixos-unstable"
-            belmont = "github:012-dev/belmont"
+            belmont = "github:something-in-reality/belmont"
             [roles]
             {roles}
             [hosts.a]
@@ -434,7 +434,7 @@ mod tests {
                 "unknown field `state-version`",
             ),
             (
-                "belmont = \"github:012-dev/belmont\"",
+                "belmont = \"github:something-in-reality/belmont\"",
                 "",
                 "missing field `belmont`",
             ),

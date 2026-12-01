@@ -458,7 +458,7 @@ mod tests {
     #[tokio::test]
     #[ignore = "needs nix to read the modules and lock the flake"]
     async fn flake_holds_the_inputs_the_modules_state() {
-        let belmont = FlakeRef::from(String::from("github:012-dev/belmont"));
+        let belmont = FlakeRef::from(String::from("github:something-in-reality/belmont"));
         let infrastructure = tempfile::tempdir().expect("a directory");
         copy(&fixture(), infrastructure.path());
         let cluster = infrastructure.path().join("clusters/dev");

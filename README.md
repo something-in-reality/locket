@@ -167,7 +167,7 @@ every host that changes runs its system
 [cluster]
 nixpkgs    = "github:NixOS/nixpkgs/nixos-unstable"
 nix-darwin = "github:nix-darwin/nix-darwin"
-belmont    = "github:012-dev/belmont"
+belmont    = "github:something-in-reality/belmont"
 
 [roles]
 log     = "dev"
