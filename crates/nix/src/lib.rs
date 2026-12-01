@@ -98,6 +98,6 @@ pub use nar_hash::NarHash;
 pub use path_info::PathInfo;
 pub use platform::Platform;
 pub use profile::Profile;
-pub use store_path::StorePath;
+pub use store_path::{Short, StorePath};
 pub use system::System;
 pub use tree::Tree;

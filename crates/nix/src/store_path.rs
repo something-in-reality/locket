@@ -112,6 +112,26 @@ impl StorePath {
         }
         Ok(ordered)
     }
+
+    /// Returns the path written as its name and the first eight characters of its digest, as
+    /// `nixos-system-dev-26.11 (j44ff051)`.
+    #[must_use]
+    pub fn short(&self) -> Short<'_> {
+        Short(self)
+    }
+}
+
+/// A store path written as its name and the first eight characters of its digest, which
+/// [`StorePath::short`] returns.
+#[derive(Debug, Clone, Copy)]
+pub struct Short<'a>(&'a StorePath);
+
+impl fmt::Display for Short<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let digest = self.0.digest.to_string();
+        let prefix = digest.get(..8).unwrap_or(&digest);
+        write!(f, "{} ({prefix})", self.0.name)
+    }
 }
 
 /// Appends `store_path`'s info to `ordered` after the infos of the paths it refers to, each once.
@@ -170,6 +190,7 @@ mod tests {
         let path: StorePath = text.parse().expect("a store path");
         assert_eq!(path.to_string(), text);
         assert_eq!(path.digest.to_string(), "7dcp118s2w5k5h55n3a8w8vyxyj1yyli");
+        assert_eq!(path.short().to_string(), "hello-2.12 (7dcp118s)");
         for wrong in [
             "7dcp118s2w5k5h55n3a8w8vyxyj1yyli-hello",
             "/nix/store/7dcp118s2w5k5h55n3a8w8vyxyj1yyli-hello/bin",
