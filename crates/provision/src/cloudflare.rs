@@ -423,9 +423,9 @@ pub(crate) struct Record {
 }
 
 impl Record {
-    /// Returns what the record, declared in the zone `zone`, is expected to be where it is not:
-    /// its name lower case without a trailing dot and in the zone, `proxied = true` only of a
-    /// type Cloudflare proxies, and a TTL and a priority in the ranges Cloudflare takes.
+    /// Returns why the record, declared in the zone `zone`, is invalid: its name is not lower
+    /// case without a trailing dot and in the zone, `proxied = true` is not of a type Cloudflare
+    /// proxies, or a TTL or a priority is out of the range Cloudflare takes.
     fn validate(&self, zone: &str) -> Result<(), String> {
         let Record {
             r#type,
@@ -437,29 +437,29 @@ impl Record {
         } = self;
         if *name != name.trim_end_matches('.').to_lowercase() {
             return Err(format!(
-                "a record's name lower case without a trailing dot, found `{name}`"
+                "invalid `name` `{name}`: must be lower case without a trailing dot"
             ));
         }
         let held = punycode(name)
-            .map_err(|_| format!("a record's name of valid DNS labels, found `{name}`"))?;
+            .map_err(|_| format!("invalid `name` `{name}`: must be valid DNS labels"))?;
         if held != zone && !held.ends_with(&format!(".{zone}")) {
-            return Err(format!("a record's name in the zone, found `{name}`"));
+            return Err(format!("invalid `name` `{name}`: must be in zone `{zone}`"));
         }
         if *proxied == Some(true) && !PROXIABLE.contains(r#type) {
             return Err(format!(
-                "`proxied = true` on an A, AAAA or CNAME record, found a {} record `{name}`",
+                "invalid `proxied` of {} record `{name}`: only A, AAAA and CNAME records are proxied",
                 r#type
             ));
         }
         if let Some(ttl) = ttl.filter(|ttl| *ttl != 1 && !TTL.contains(ttl)) {
             return Err(format!(
-                "`ttl` 1 (automatic) or 60 to 86400 seconds, 30 to 86400 on an Enterprise zone, \
-                 found {ttl} of `{name}`"
+                "invalid `ttl` `{ttl}` of record `{name}`: must be 1 or 60 to 86400 (30 to 86400 on \
+                 an Enterprise zone)"
             ));
         }
         if let Some(priority) = priority.filter(|priority| !PRIORITY.contains(priority)) {
             return Err(format!(
-                "`priority` 0 to 65535, found {priority} of `{name}`"
+                "invalid `priority` `{priority}` of record `{name}`: must be 0 to 65535"
             ));
         }
         Ok(())
@@ -478,9 +478,9 @@ impl Zone {
     /// [`Record::validate`] refuses.
     pub(crate) fn validate(&self, dir: &str, zone: &str) -> crate::Result<()> {
         self.records.iter().try_for_each(|record| {
-            record.validate(zone).map_err(|expected| {
-                crate::Error::declared(format!("{dir}/: zone `{zone}`: expected {expected}"))
-            })
+            record
+                .validate(zone)
+                .map_err(|reason| crate::Error::declared(format!("{dir}/: {reason}")))
         })
     }
 
@@ -771,7 +771,7 @@ fn automatic_when_proxied(body: &mut Json, fields: &Fields<Json>) -> Call<()> {
     }
     match fields.get("ttl") {
         Some(ttl) if ttl.as_f64() != Some(1.0) => Err(Failure::Refused(format!(
-            "a proxied record's ttl is 1, found {ttl}"
+            "invalid `ttl` `{ttl}`: must be 1 on a proxied record"
         ))),
         _ => {
             body["ttl"] = Json::from(1);
@@ -798,9 +798,7 @@ const ASSIGNED: [&str; 9] = [
 /// kept, then `fields`.
 fn overwrite(current: Json, fields: &Fields<Json>) -> Call<Json> {
     let Json::Object(mut held) = current else {
-        return Err(Failure::Unknown(String::from(
-            "the record read is no object",
-        )));
+        return Err(Failure::Unknown(String::from("record read is not an object")));
     };
     held.retain(|field, value| !value.is_null() && !ASSIGNED.contains(&field.as_str()));
     held.extend(fields.clone());
@@ -860,7 +858,7 @@ impl Client {
             "Bearer {}",
             self.token.expose_secret()
         ))
-        .map_err(|_| Failure::Refused(String::from("the token is no header value")))?;
+        .map_err(|_| Failure::Refused(String::from("invalid token: not a header value")))?;
         authorization.set_sensitive(true);
         let request = self
             .http
@@ -943,12 +941,10 @@ impl Client {
             })
             .collect();
         match named.as_slice() {
-            [] => Err(Failure::Refused(format!(
-                "the token reaches no zone `{zone}`"
-            ))),
+            [] => Err(Failure::Refused(format!("zone `{zone}` not found"))),
             [found] => Ok(found.id.clone()),
             found => Err(Failure::Refused(format!(
-                "expected exactly one zone `{zone}`, found {}",
+                "duplicate zone `{zone}`: {} found",
                 found.len()
             ))),
         }
@@ -1127,7 +1123,7 @@ impl Provider for Client {
         } = kind
         else {
             return Err(Failure::Refused(format!(
-                "Cloudflare creates no {} on request",
+                "cannot create {}",
                 <&str>::from(kind)
             )));
         };
@@ -1164,7 +1160,7 @@ impl Provider for Client {
             }
             Kind::Setting { id: setting, .. } => {
                 let value = fields.get(VALUE).ok_or_else(|| {
-                    Failure::Refused(format!("setting `{setting}` has no value to set"))
+                    Failure::Refused(format!("missing `value` of setting `{setting}`"))
                 })?;
                 let path = format!("zones/{zone}/settings/{setting}");
                 let (updated, _) = self
@@ -1368,7 +1364,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_zone_is_found_by_name_and_exactly_one_matches() {
-        for (found, expected) in [(0, "reaches no zone"), (2, "exactly one zone")] {
+        for (found, expected) in [(0, "zone `012.dev` not found"), (2, "duplicate zone `012.dev`")] {
             let server = MockServer::start().await;
             let zones: Vec<Json> = (0..found)
                 .map(|n| json!({ "id": format!("z{n}"), "name": "012.dev" }))
@@ -1430,7 +1426,7 @@ mod tests {
         let client = client(&server);
         let a = kind("A", "a.012.dev", Some("192.0.2.1"));
         let refused = read(&client, "").await;
-        assert!(matches!(refused, Err(Failure::Refused(message)) if message.contains("no zone")));
+        assert!(matches!(refused, Err(Failure::Refused(message)) if message.contains("not found")));
         read(&client, "").await.expect("read");
         client.create(&a, &Fields::new()).await.expect("created");
         let update = fields(json!({ "ttl": 300 }));
@@ -2461,23 +2457,23 @@ mod tests {
         for (fields, expected) in [
             (
                 "type = \"MX\"\nproxied = true",
-                "an A, AAAA or CNAME record, found a MX record",
+                "invalid `proxied` of MX record `mail.012.dev`",
             ),
             (
                 "type = \"TXT\"\nproxied = true",
-                "an A, AAAA or CNAME record, found a TXT record",
+                "invalid `proxied` of TXT record `mail.012.dev`",
             ),
             (
                 "type = \"A\"\nttl = 0",
-                "`ttl` 1 (automatic) or 60 to 86400 seconds",
+                "invalid `ttl` `0` of record `mail.012.dev`: must be 1 or 60 to 86400",
             ),
-            ("type = \"A\"\nttl = 20", "found 20 of `mail.012.dev`"),
-            ("type = \"A\"\nttl = 86401", "found 86401"),
+            ("type = \"A\"\nttl = 20", "invalid `ttl` `20` of record `mail.012.dev`"),
+            ("type = \"A\"\nttl = 86401", "invalid `ttl` `86401`"),
             (
                 "type = \"MX\"\npriority = 65536",
-                "`priority` 0 to 65535, found 65536",
+                "invalid `priority` `65536` of record `mail.012.dev`: must be 0 to 65535",
             ),
-            ("type = \"MX\"\npriority = -1", "found -1"),
+            ("type = \"MX\"\npriority = -1", "invalid `priority` `-1`"),
         ] {
             let refused = record(fields).expect_err(fields).to_string();
             assert!(refused.contains(expected), "{refused}");
