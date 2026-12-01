@@ -137,24 +137,21 @@ impl Ref<'_> {
 
     /// Returns how far `host` has come toward the system the newest `Declaration` names for it,
     /// or none when it names none: running it, as its newest successful `Status` reports; failed
-    /// to switch to it, as a `Status` newer than the declaration reports; or built or failed to
-    /// build, as its `Deploy` ([`Ref::deploy`]) reports. A host that builds its own system has
-    /// no `Deploy`, and is pending until its `Status`.
+    /// to switch to it, as its failure since the record the switch is tried from reports
+    /// ([`Ref::failure`]); or built or failed to build, as its `Deploy` ([`Ref::deploy`])
+    /// reports. A host that builds its own system has no `Deploy`, and is pending until its
+    /// `Status`.
     #[must_use]
     pub fn progress(&self, host: Id<Host>) -> Option<Progress> {
-        let declaration = self.declaration()?;
-        let system = declaration.payload.build(host)?.system();
+        let system = self.declaration()?.payload.build(host)?.system();
         if self
             .running(host)
             .is_some_and(|status| status.payload.system == system)
         {
             return Some(Progress::Running);
         }
-        let switched = self
-            .statuses()
-            .get(host)
-            .filter(|status| status.offset > declaration.offset && status.payload.system == system);
-        if let Some(Err(error)) = switched.map(|status| &status.payload.result) {
+        let failed = self.failure(host).map(|failure| &failure.payload.result);
+        if let Some(Err(error)) = failed {
             return Some(Progress::Failed(Failure::Switch(error.clone())));
         }
         let deploy = self.deploy(host);

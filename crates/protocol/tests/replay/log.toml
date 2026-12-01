@@ -15,8 +15,9 @@
 # dev-3. The second leaves dev-3 out of its writers.
 #
 # A belmont process then locks again: a third declaration, the same topology and builds with a
-# Mac, laptop, that builds its own system, and the builder deploys dev-3's failed system once
-# more. dev-3 retries the switch, and it fails a second time.
+# Mac, laptop, that builds its own system. A failure of dev-3's switch from the second
+# declaration's Deploy lands before the builder deploys dev-3's failed system once more. dev-3
+# retries the switch, and it fails a second time.
 
 [[declaration]]
 offset = 0
@@ -248,8 +249,17 @@ derivation = { drv_path = "/nix/store/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbz-nixos-sys
 closure = "b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1"
 builder = "6a35dfdf21c63fe1292e01d2ac3ddc9174b6f7a456bead63d2c4f848189c6d4b"
 
-[[deploy]]
+# dev-3's switch to its system from the second declaration's Deploy reports its failure late,
+# after the third declaration and before that declaration's Deploy.
+[[status]]
 offset = 20
+time = "2026-11-03T08:05:00Z"
+author = "493b2d3b6138015f623f49d18125ff29d7c4bf9a16ed8ddf1277e75ef7a28716"
+system = "/nix/store/22222222222222222222222222222222-nixos-system-dev-3-26.11"
+error = "activation failed"
+
+[[deploy]]
+offset = 21
 time = "2026-11-03T08:10:00Z"
 author = "6a35dfdf21c63fe1292e01d2ac3ddc9174b6f7a456bead63d2c4f848189c6d4b"
 host = "493b2d3b6138015f623f49d18125ff29d7c4bf9a16ed8ddf1277e75ef7a28716"
@@ -257,7 +267,7 @@ declaration = 19
 closure = "0202020202020202020202020202020202020202020202020202020202020202"
 
 [[status]]
-offset = 21
+offset = 22
 time = "2026-11-03T08:15:00Z"
 author = "493b2d3b6138015f623f49d18125ff29d7c4bf9a16ed8ddf1277e75ef7a28716"
 system = "/nix/store/22222222222222222222222222222222-nixos-system-dev-3-26.11"
@@ -407,7 +417,7 @@ providers = [
 # The retry. After the third declaration's Deploy of dev-3's failed system, the failed switch is
 # older than that Deploy: dev-3 switches again, and a second failure is missing from the log.
 [[retry]]
-at = 20
+at = 21
 
 [[retry.switch]]
 host = "493b2d3b6138015f623f49d18125ff29d7c4bf9a16ed8ddf1277e75ef7a28716"
@@ -430,7 +440,7 @@ missing = true
 
 # Once the second failure is appended, converge stops again until the next Deploy of the system.
 [[retry]]
-at = 21
+at = 22
 
 [[retry.switch]]
 host = "493b2d3b6138015f623f49d18125ff29d7c4bf9a16ed8ddf1277e75ef7a28716"
@@ -494,7 +504,7 @@ builder = "9f0d2e549fc723b164b3c05c01a596407725b4ba9090fed7e96c1650be296f93"
 hosts = ["9f0d2e549fc723b164b3c05c01a596407725b4ba9090fed7e96c1650be296f93"]
 
 [[unbuilt]]
-at = 20
+at = 21
 builder = "6a35dfdf21c63fe1292e01d2ac3ddc9174b6f7a456bead63d2c4f848189c6d4b"
 hosts = ["6a35dfdf21c63fe1292e01d2ac3ddc9174b6f7a456bead63d2c4f848189c6d4b"]
 
@@ -735,3 +745,10 @@ outcome = "Converging"
 at = 18
 hosts = ["dev-1", "dev-3", "server"]
 outcome = "Failed"
+
+# Under the third, dev-3's failure from the second declaration's Deploy lands before the third's
+# Deploy: the switch the third tries has not failed, and dev-3 is pending.
+[[outcome]]
+at = 20
+hosts = ["dev-3"]
+outcome = "Converging"
