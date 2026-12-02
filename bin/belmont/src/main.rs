@@ -111,7 +111,8 @@ Marks:
 
 /// The examples of `status`.
 const STATUS: &str = "\
-Prints one line per host: the mark, the host, and the system it runs.
+Prints one line per host: `>` for this machine, the mark, the host, where it runs, its roles, and
+its age running or its stage while it changes.
 
 Examples:
   belmont status
@@ -204,9 +205,16 @@ enum Command {
         /// Inputs to update [default: all]
         input: Vec<InputName>,
     },
-    /// Show the system each host runs
+    /// Show what each host is and the system it runs
     #[command(after_help = STATUS)]
-    Status,
+    Status {
+        /// Redraw the table as records arrive, until interrupted
+        #[arg(long)]
+        watch: bool,
+        /// Add each host's system and description beneath it
+        #[arg(long)]
+        long: bool,
+    },
     /// Run a command or open a shell on a host
     #[command(after_help = SSH)]
     Ssh {
@@ -343,7 +351,7 @@ async fn run(arguments: Arguments) -> anyhow::Result<ExitCode> {
         Command::Plan => return apply::run(settings, Verb::Plan).await,
         Command::Apply => return apply::run(settings, Verb::Apply).await,
         Command::Update { input } => update::run(settings, input).await?,
-        Command::Status => status::run(settings).await?,
+        Command::Status { watch, long } => status::run(settings, watch, long).await?,
         Command::Ssh { host, command } => match ssh::run(settings, host, &command)? {},
         Command::Log { topic, follow } => read::run(settings, topic, follow).await?,
         Command::Build { host } => build::run(settings, &host).await?,
@@ -451,7 +459,20 @@ mod tests {
     fn plan_apply_and_status_take_nothing() {
         assert!(matches!(command(&["plan"]), Command::Plan));
         assert!(matches!(command(&["apply"]), Command::Apply));
-        assert!(matches!(command(&["status"]), Command::Status));
+        assert!(matches!(
+            command(&["status"]),
+            Command::Status {
+                watch: false,
+                long: false
+            }
+        ));
+        assert!(matches!(
+            command(&["status", "--watch", "--long"]),
+            Command::Status {
+                watch: true,
+                long: true
+            }
+        ));
         for refused in [
             &["apply", "--yes"][..],
             &["apply", "--dry-run"],

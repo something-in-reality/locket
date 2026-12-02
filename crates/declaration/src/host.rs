@@ -68,10 +68,12 @@ impl Class {
 /// A host as `[hosts.<name>]` declares it.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
-pub(crate) struct Declared {
+pub struct Declared {
     /// The machine that runs it.
     #[serde(rename = "system")]
     pub(crate) machine: Machine,
+    /// A short line on what the host is for, when stated.
+    pub(crate) description: Option<Description>,
     /// Its `system.stateVersion`, if stated.
     pub(crate) state_version: Option<StateVersion>,
     /// The modules of `modules/` it lists, those every host takes first.
@@ -116,6 +118,37 @@ impl<'de> Deserialize<'de> for Machine {
             }
         };
         machine.map_err(D::Error::custom)
+    }
+}
+
+impl std::fmt::Display for Machine {
+    /// Writes where the machine runs: `macOS` for a Mac, the Mac's name for a guest, `GCP` for a
+    /// Compute Engine instance, and the platform of a machine of its own.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Machine::Own(platform) if platform.is_darwin() => f.write_str("macOS"),
+            Machine::Own(platform) => platform.fmt(f),
+            Machine::Guest(guest) => guest.hypervisor.fmt(f),
+            Machine::Cloud(_) => f.write_str("GCP"),
+        }
+    }
+}
+
+/// A host's description: one line of text, trimmed and not empty.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(try_from = "String")]
+pub(crate) struct Description(String);
+
+impl TryFrom<String> for Description {
+    type Error = Error;
+
+    fn try_from(text: String) -> Result<Self, Error> {
+        let text = text.trim();
+        if text.is_empty() || text.contains('\n') {
+            Err(Error::value("a description: one non-empty line", text))
+        } else {
+            Ok(Description(text.to_owned()))
+        }
     }
 }
 
@@ -302,6 +335,20 @@ impl Guest {
 }
 
 impl Declared {
+    /// Returns the machine that runs the host.
+    #[must_use]
+    pub fn machine(&self) -> &Machine {
+        &self.machine
+    }
+
+    /// Returns the host's `description`, when it states one.
+    #[must_use]
+    pub fn description(&self) -> Option<&str> {
+        self.description
+            .as_ref()
+            .map(|description| description.0.as_str())
+    }
+
     /// Returns every directory the host imports, in the order its files apply: its modules, then
     /// its users.
     pub(crate) fn imports(&self) -> impl Iterator<Item = Import<'_>> {

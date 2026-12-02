@@ -38,8 +38,8 @@ mod tree;
 
 pub use declaration::Declaration;
 pub use error::{Error, Result};
-pub use host::{Class, Cloud, Guest, Host, Machine, StateVersion};
-pub use manifest::{CLUSTERS, lock, manifest};
+pub use host::{Class, Cloud, Declared, Guest, Host, Machine, StateVersion};
+pub use manifest::{CLUSTERS, hosts, lock, manifest};
 pub use membership::{MEMBERSHIP, Membership, Pinned};
 pub use provision::google_cloud::{Port, Protocol, Zone};
 pub use secret::Secret;

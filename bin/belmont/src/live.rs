@@ -70,6 +70,62 @@ impl Live {
     }
 }
 
+/// A block of text in a [`Live`] region that `status --watch` redraws: one terminal line per text
+/// line. Elsewhere each version of the block prints in full, separated by a blank line.
+#[derive(Debug)]
+pub(crate) struct Block {
+    live: Live,
+    bars: Vec<ProgressBar>,
+    shown: Vec<String>,
+}
+
+impl Block {
+    /// Returns an empty block in `live`.
+    pub(crate) fn new(live: Live) -> Block {
+        Block {
+            live,
+            bars: Vec::new(),
+            shown: Vec::new(),
+        }
+    }
+
+    /// Replaces the block's text with `lines`, when they differ from the lines shown.
+    pub(crate) fn show(&mut self, lines: Vec<String>) {
+        if lines == self.shown {
+            return;
+        }
+        match &self.live.0 {
+            Some(multi) => {
+                if self.bars.len() != lines.len() {
+                    self.bars.iter().for_each(ProgressBar::finish_and_clear);
+                    let style = ProgressStyle::with_template("{msg}").expect("the template parses");
+                    let bar = || multi.add(ProgressBar::new_spinner().with_style(style.clone()));
+                    self.bars = lines.iter().map(|_| bar()).collect();
+                }
+                for (bar, line) in self.bars.iter().zip(&lines) {
+                    bar.set_message(line.clone());
+                    bar.tick();
+                }
+            }
+            None => {
+                if !self.shown.is_empty() {
+                    println!();
+                }
+                lines.iter().for_each(|line| println!("{line}"));
+            }
+        }
+        self.shown = lines;
+    }
+
+    /// Leaves the lines shown as ordinary output, ending the redraw.
+    pub(crate) fn finish(self) {
+        if self.live.0.is_some() {
+            self.bars.iter().for_each(ProgressBar::finish_and_clear);
+            self.shown.iter().for_each(|line| self.live.print(line));
+        }
+    }
+}
+
 /// One piece of work in a [`Live`] region: its name in its table, and the phase it is in.
 #[derive(Debug)]
 pub(crate) struct Bar {

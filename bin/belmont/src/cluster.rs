@@ -16,7 +16,7 @@ use log::{Log, Offset, Record, Undecoded};
 use protocol::admission::Client;
 use protocol::{Declaration, Relay};
 
-use crate::settings::Settings;
+use crate::settings::{Settings, Source};
 
 /// How long a closing endpoint waits for its connections to drain. A connection's close frame
 /// leaves as the endpoint closes and its peer answers none; iroh then holds the endpoint through
@@ -24,11 +24,10 @@ use crate::settings::Settings;
 /// bounds.
 const DRAIN: Duration = Duration::from_millis(100);
 
-/// The cluster as a reaching verb reaches it: the cluster's name and seed, this process's
+/// The cluster as a reaching verb reaches it: the cluster's seed, this process's
 /// admission client, which holds its endpoint, and the log's id.
 #[derive(Debug)]
 pub(crate) struct Reach {
-    name: Name,
     cluster: Seed<identity::Cluster>,
     client: Client,
     log: Id<identity::Log>,
@@ -38,8 +37,13 @@ impl Reach {
     /// Finds the cluster as [`Settings::source`] does, then reads the root seed and binds as
     /// [`Reach::new`] binds, admitting no host.
     pub(crate) async fn open(settings: &Settings) -> Result<Reach> {
+        Reach::at(settings, &settings.source()?).await
+    }
+
+    /// Reads the root seed and binds as [`Reach::open`] does, for the cluster at `source`.
+    pub(crate) async fn at(settings: &Settings, source: &Source) -> Result<Reach> {
         let root = settings.root()?;
-        let membership = settings.source()?.membership(&root)?;
+        let membership = source.membership(&root)?;
         let endpoint = endpoint(&membership);
         Reach::new(&membership, &root, [], endpoint).await
     }
@@ -65,16 +69,10 @@ impl Reach {
             .await
             .context("failed to bind the endpoint")?;
         Ok(Reach {
-            name: membership.name().clone(),
             cluster,
             client,
             log: pinned.log(),
         })
-    }
-
-    /// Returns the cluster's name.
-    pub(crate) fn name(&self) -> &Name {
-        &self.name
     }
 
     /// Returns the id of the cluster's host `name`, which derives from the cluster's seed.

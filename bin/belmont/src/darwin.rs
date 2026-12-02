@@ -182,7 +182,7 @@ pub(crate) fn nodename() -> String {
 
 /// Returns whether the machine whose host name is `nodename` is the host `name`: whether the first
 /// label of `nodename` is `name`, as macOS appends `.local` to it.
-fn names(nodename: &str, name: &Name) -> bool {
+pub(crate) fn names(nodename: &str, name: &Name) -> bool {
     nodename
         .split('.')
         .next()

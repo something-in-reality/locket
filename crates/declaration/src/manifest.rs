@@ -36,6 +36,19 @@ pub fn lock(declaration: &Path, name: &Name) -> PathBuf {
     declaration.join(CLUSTERS).join(format!("{name}.{LOCK}"))
 }
 
+/// Returns each host the cluster file at `path`, `<declaration>/clusters/<name>.toml`, declares.
+/// Reads the one file, validated as [`Declaration::open`](crate::Declaration::open) validates it;
+/// no import is walked and no secret opened.
+///
+/// # Errors
+///
+/// [`Error::Io`] when the file fails to read, [`Error::Declared`] when the path is no cluster's or
+/// the declaration's relations fail to hold, and [`Error::Toml`] when the document breaks the
+/// grammar.
+pub fn hosts(path: impl AsRef<Path>) -> Result<BTreeMap<Name, Declared>> {
+    Ok(Manifest::read(path.as_ref())?.1.hosts)
+}
+
 /// A cluster's file, `clusters/<name>.toml`, parsed and validated, with the declaration's
 /// directory as [`directory`](crate::directory) reads it.
 ///
@@ -317,6 +330,7 @@ mod tests {
     use protocol::Role;
 
     use super::*;
+    use crate::host::Description;
 
     fn parse(text: &str) -> Result<Document> {
         Document::parse(text, Path::new("clusters/dev.toml"))
@@ -668,6 +682,33 @@ mod tests {
             let refusal = chain(&parse(&host(&keys)).expect_err(&keys));
             assert!(refusal.contains(named), "{keys}: {refusal}");
         }
+    }
+
+    // A host's `description` is optional, one trimmed non-empty line, and a machine says its kind.
+    #[test]
+    fn host_may_carry_a_description() {
+        let with_description = |value: &str| {
+            let host = format!("[hosts.b]\ndescription = {value}");
+            with("log = \"a\"").replacen("[hosts.b]", &host, 1)
+        };
+        let document = parse(&with_description("\"  builds the others \"")).expect("a host");
+        let described = |host: &str| document.hosts[&name(host)].description.clone();
+        assert_eq!(described("a"), None);
+        assert_eq!(
+            described("b"),
+            Some(Description::try_from(String::from("builds the others")).expect("a line"))
+        );
+        for value in ["\"\"", "\" \"", "\"one\\ntwo\"", "1"] {
+            assert!(parse(&with_description(value)).is_err(), "{value}");
+        }
+        let text = with_darwin("log = \"a\"")
+            + "[hosts.guest]\nsystem = { hypervisor = \"laptop\", memory = \"1GiB\", disk = \"8GiB\" }\n\
+               [hosts.forge]\nsystem = { project = \"p\", zone = \"us-central1-a\", \
+               machine-type = \"c4a-standard-4\", disk = \"100GiB\" }\n";
+        let document = parse(&text).expect("the declaration");
+        let kind = |host: &str| document.hosts[&name(host)].machine.to_string();
+        let kinds = ["laptop", "a", "guest", "forge"].map(kind);
+        assert_eq!(kinds, ["macOS", "aarch64-linux", "laptop", "GCP"]);
     }
 
     // A host's name may begin with a digit, as a table's key and as a role's host.

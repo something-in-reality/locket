@@ -9,7 +9,7 @@ state are derived from those four, so each can be erased and rebuilt.
 ```sh
 belmont plan        # show what would change
 belmont apply       # make the machines and accounts match the declaration
-belmont status      # what each host runs
+belmont status      # what each host is and runs
 belmont ssh dev     # a shell on a host, reached by name
 ```
 
@@ -39,7 +39,7 @@ belmont seed        # writes ~/.config/belmont/seed
 | `update [INPUT]...` | Update the cluster's flake inputs; writes the lock file only | `belmont update nixpkgs` |
 | `build <HOST>` | Build the disk image a machine of its own boots, written to `HOST.raw` | `belmont build server` |
 | `seal <PATH>` | Seal standard input into a `.secret` file at PATH; `--from OLD` re-seals a moved one | `belmont seal modules/backup/home/password.secret < password.txt` |
-| `status` | Show the system each host runs | `belmont status` |
+| `status` | Show what each host is and the system it runs | `belmont status` |
 | `ssh <HOST> [-- <COMMAND>...]` | Run a command or open a shell on a host; `USER@HOST` logs in as USER | `belmont ssh root@dev -- journalctl -f` |
 | `log <TOPIC>` | Print the cluster's log, one record per line | `belmont log diagnostic --follow` |
 | `seed` | Create the root seed | `belmont seed` |
@@ -50,6 +50,22 @@ cluster, from the declaration or from any machine of it. `seed` runs anywhere.
 
 `plan` marks each line `+` new, `~` change, `-` removal, `=` unchanged.
 `apply` does what `plan` shows and asks nothing.
+`status` prints a line per host: `>` on this machine, a mark (`✓` runs the declared system, `◐`
+changing, `✗` failed, `○` never reported: `not created` for a guest or cloud host, else `not
+reported`), the host, where it runs (`macOS`, the Mac a guest runs on, `GCP`, or the platform), its
+roles, and its state: the age of its status, or a bar of the stages build, fetch, switch and
+confirm. Where it runs is read from the cluster file, so it is
+left out beyond a declaration. `--long` adds each host's system and `description` beneath it, and
+`--watch` redraws the table as records arrive.
+
+```
+  ✓ laptop   macOS    log, object   2h
+> ✓ dev      laptop   builder       4m
+  ◐ mail     GCP                    ━━━━ ━━━━ ──── ────  switch
+  ✗ web      GCP                    ━━━━ ━━━━ ━━━━ ────  error: activation failed
+  ○ new      GCP                    not created
+```
+
 `log` takes the topics `declaration`, `deploy`, `status` and `diagnostic`.
 
 ### Options
@@ -82,8 +98,8 @@ declaration/
   and `object`. Moving `log` to an existing host hands the log over to it;
 - `[defaults]`: the modules and users every host takes, and the `state-version` of each class of
   host that states none (`{ nixos = "27.05", darwin = 6 }`);
-- the hosts. A host has its `system`, its `modules` and `users` after the defaults, and, if the
-  defaults state none for its class, the `state-version` of the release it was first installed
+- the hosts. A host has its `system`, an optional one-line `description`, its `modules` and `users`
+  after the defaults, and, if the defaults state none for its class, the `state-version` of the release it was first installed
   with. Its `system` is its platform, or the table of the Mac it runs on as a guest
   (`hypervisor`, `memory`, `disk`, optional `shares`, `nested-virtualization` and `sound`) or of
   the Google Cloud project it runs in.
