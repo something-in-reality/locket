@@ -62,7 +62,7 @@ use crate::credentials::{Credentials, Held};
 use crate::darwin::{self, Mac};
 use crate::layout::{self, Count, Layout, Mark};
 use crate::live::Live;
-use crate::reach::{Cluster, warn_skipped};
+use crate::reach::{Reach, warn_skipped};
 use crate::report::{self, Against, Diagnostics, Followed, Machines, Report, Summary};
 use crate::settings::{self, Settings};
 use crate::ssh;
@@ -148,7 +148,7 @@ pub(crate) async fn run(
     let root = settings::read(key)?;
     let live = Live::new(&layout);
     let accounts = |locket| Accounts::plan(&infrastructure, &root, locket, None, &layout, &live);
-    let (cluster, mut daemon) = match open(declared.as_ref(), &root).await {
+    let (declaration, reach, mut daemon) = match open(declared.as_ref(), &root).await {
         Ok(Some(opened)) => opened,
         Ok(None) => {
             let accounts = accounts(declaration::Locket::Absent).await;
@@ -159,11 +159,11 @@ pub(crate) async fn run(
             return Ok(sections(Err(error), accounts, &written, verb, layout, &live).await);
         }
     };
-    let applied = cluster.close_after(async {
-        let flake = build::Flake::new(&mut daemon, &cluster.declaration, &infrastructure)
+    let applied = reach.close_after(async {
+        let flake = build::Flake::new(&mut daemon, &declaration, &infrastructure)
             .await
             .context("failed to lock the locket's flake and add it to the store");
-        let declaration = &cluster.declaration;
+        let declaration = &declaration;
         let nixos = declaration
             .hosts()
             .filter(|host| host.class() == Class::Nixos)
@@ -194,7 +194,7 @@ pub(crate) async fn run(
             let required = required.await;
             let locket = match &required {
                 Ok(required) => declaration::Locket::Evaluated(
-                    &cluster.declaration,
+                    declaration,
                     &required.requirements,
                     &required.previous,
                 ),
@@ -209,7 +209,8 @@ pub(crate) async fn run(
         let created = async { created.await.unwrap_or_default() };
         let (machines, accounts) = tokio::join!(
             Context::new(
-                &cluster,
+                declaration,
+                &reach,
                 &flake,
                 mac,
                 &credentials,
@@ -228,11 +229,11 @@ pub(crate) async fn run(
 
 /// Opens the locket `declared` names, its name and directory, under `root`: its declaration,
 /// the locket its flake locks, the local nix daemon, and the locket's endpoint; `None` when
-/// the declaration declares no cluster.
+/// no locket is declared.
 async fn open(
     declared: Option<&(Name, PathBuf)>,
     root: &Seed<Root>,
-) -> Result<Option<(Cluster, Daemon)>> {
+) -> Result<Option<(declaration::Declaration, Reach, Daemon)>> {
     let Some((_, dir)) = declared else {
         return Ok(None);
     };
@@ -246,8 +247,8 @@ async fn open(
         )
     })?;
     let endpoint = crate::reach::endpoint(&declaration.membership());
-    let cluster = Cluster::new(declaration, root, endpoint).await?;
-    Ok(Some((cluster, daemon)))
+    let reach = Reach::declared(&declaration, root, endpoint).await?;
+    Ok(Some((declaration, reach, daemon)))
 }
 
 /// Refuses `declared`, the topology the locket gives its hosts, when it names another host for
@@ -540,7 +541,8 @@ impl Plan {
 /// this Mac as its darwin host, the hosts' credentials, and the log's folds when the log answered
 /// the plan.
 struct Context<'a> {
-    cluster: &'a Cluster,
+    declaration: &'a declaration::Declaration,
+    reach: &'a Reach,
     credentials: &'a Credentials<'a>,
     daemon: &'a mut Daemon,
     store: Store,
@@ -569,7 +571,8 @@ impl<'a> Context<'a> {
         reason = "the plan's inputs, each from another part of `run`"
     )]
     async fn new(
-        cluster: &'a Cluster,
+        declaration: &'a declaration::Declaration,
+        reach: &'a Reach,
         evaluate: &impl Evaluate,
         mac: Option<Mac<'a>>,
         credentials: &'a Credentials<'a>,
@@ -579,9 +582,9 @@ impl<'a> Context<'a> {
         layout: &Layout,
         live: &Live,
     ) -> Result<(Plan, Context<'a>)> {
-        let declaration = &cluster.declaration;
-        let store = Store::memory(cluster.endpoint());
-        let (log, log_host) = cluster.log();
+        let store = Store::memory(reach.endpoint());
+        let (log, _) = reach.log();
+        let log_host = declaration.topology().roles().log().clone();
         let ids = declaration.topology().hosts();
         let names: Vec<layout::Name> = ids
             .keys()
@@ -756,7 +759,8 @@ impl<'a> Context<'a> {
             requirements,
         };
         let context = Context {
-            cluster,
+            declaration,
+            reach,
             credentials,
             daemon,
             store,
@@ -790,7 +794,8 @@ impl Plan {
     ) -> Result<Created<'a>> {
         let plan = self;
         let Context {
-            cluster,
+            declaration,
+            reach,
             credentials,
             daemon,
             store,
@@ -811,7 +816,7 @@ impl Plan {
                 create::switch(mac, derivation, daemon, live, table).await?;
             }
             for guest in &plan.guests {
-                let guest = cluster.declaration.host(guest)?;
+                let guest = declaration.host(guest)?;
                 create::guest(mac, guest, daemon).await?;
             }
         }
@@ -834,7 +839,8 @@ impl Plan {
         };
         Ok(Created {
             plan,
-            cluster,
+            declaration,
+            reach,
             daemon,
             store,
             held,
@@ -850,7 +856,8 @@ impl Plan {
 /// derivations whose closures are not, and the log's folds.
 struct Created<'a> {
     plan: Plan,
-    cluster: &'a Cluster,
+    declaration: &'a declaration::Declaration,
+    reach: &'a Reach,
     daemon: &'a mut Daemon,
     store: Store,
     held: Vec<TempTag>,
@@ -880,7 +887,8 @@ impl Created<'_> {
     ) -> Result<(ExitCode, Count)> {
         let Created {
             plan,
-            cluster,
+            declaration,
+            reach,
             daemon,
             store,
             mut held,
@@ -893,11 +901,11 @@ impl Created<'_> {
         let record = &plan.record;
         let newest = plan.against.newest();
         let hosts = record.plan(newest.map(|newest| &newest.payload));
-        let object_hosts = reachable(cluster).await?;
+        let object_hosts = reachable(declaration, reach).await?;
         let local = plan.mac.as_ref();
         let (unreported, hosts): (Vec<_>, Vec<_>) =
             hosts.into_iter().partition(|(host, id, change, _)| {
-                let declared = cluster.declaration.host(host);
+                let declared = declaration.host(host);
                 *change != Change::Removed
                     && Some(host) != local
                     && declared.is_ok_and(|host| host.class() == Class::Darwin)
@@ -927,7 +935,7 @@ impl Created<'_> {
                 })?;
             held.push(tag);
         }
-        let router = Router::builder(cluster.endpoint().clone())
+        let router = Router::builder(reach.endpoint().clone())
             .accept(object::ALPN, store.clone())
             .spawn();
         let builds = record.builds().values();
@@ -1041,12 +1049,15 @@ async fn hold(
 
 /// Returns each object host that answers on the object store's protocol within
 /// [`log::ANSWER`], by name.
-async fn reachable(cluster: &Cluster) -> Result<Vec<(Name, EndpointId)>> {
-    let topology = cluster.declaration.topology();
+async fn reachable(
+    declaration: &declaration::Declaration,
+    reach: &Reach,
+) -> Result<Vec<(Name, EndpointId)>> {
+    let topology = declaration.topology();
     let attempts = topology.roles().object().iter().map(|name| async move {
         let id = topology.hosts()[name].into();
         let host = format!("failed to connect to object host `{name}`");
-        let connecting = cluster.endpoint().connect(id, object::ALPN);
+        let connecting = reach.endpoint().connect(id, object::ALPN);
         let connected = match tokio::time::timeout(log::ANSWER, connecting).await {
             Ok(connected) => connected.with_context(|| host.clone()),
             Err(_) => Err(anyhow!(

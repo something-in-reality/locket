@@ -115,8 +115,8 @@ pub(crate) fn client(
     hosts: impl IntoIterator<Item = Name>,
     top: Option<&Path>,
 ) -> Result<ssh::Client> {
-    let cluster = root.child(name);
-    let keys = |host: &Name| ssh::Keys::from(&cluster.child(host));
+    let locket = root.child(name);
+    let keys = |host: &Name| ssh::Keys::from(&locket.child(host));
     let directory = directory(name)?;
     let proxy = proxy_command(top, key, name)?;
     ssh::Client::write(&directory, &proxy, hosts, keys).with_context(|| {

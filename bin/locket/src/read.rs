@@ -32,10 +32,10 @@ const COMMAND: &str = "locket";
 
 /// Prints `topic`'s records to its end, and with `follow`, each record the log stores after.
 pub(crate) async fn run(settings: &Settings, topic: Topic, follow: bool) -> Result<()> {
-    let cluster = Reach::open(settings).await?;
-    cluster
+    let reach = Reach::open(settings).await?;
+    reach
         .close_after(async {
-            let (log, id) = cluster.log();
+            let (log, id) = reach.log();
             let host = format!("failed to read the log at `{id}`");
             let declarations = log.fold(Declaration::newest).await.context(host.clone())?;
             match topic {

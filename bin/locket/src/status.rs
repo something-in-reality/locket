@@ -285,10 +285,10 @@ pub(crate) async fn run(
         Source::Membership(_) => None,
     };
     let nodename = darwin::nodename();
-    let cluster = Reach::at(&settings::root()?, &source).await?;
-    cluster
+    let reach = Reach::at(&settings::root()?, &source).await?;
+    reach
         .close_after(async {
-            let (log, id) = cluster.log();
+            let (log, id) = reach.log();
             let host = format!("failed to read the log at `{id}`");
             let mut folds = Folds::fold(&log).await.context(host.clone())?;
             let mut progresses = log.fold(Progresses::insert).await.context(host)?;
@@ -464,7 +464,7 @@ mod tests {
                 "#
             ),
         )
-        .expect("the cluster file");
+        .expect("the locket's file");
         declaration::hosts(&file).expect("the hosts")
     }
 
@@ -611,7 +611,7 @@ mod tests {
     // Without the locket file the column of where a host runs is left out and the rest prints;
     // `--long` adds each host's system and description beneath it.
     #[test]
-    fn the_cluster_file_adds_where_a_host_runs_and_its_description() {
+    fn the_lockets_file_adds_where_a_host_runs_and_its_description() {
         let (deploys, statuses) = log();
         let bare = printed((&deploys, &statuses, &Progresses::default()), None, false);
         assert_eq!(bare[2], "  ✓ server   log, builder   6m");

@@ -1,7 +1,7 @@
-//! [`Reach`]: the locket as a reaching verb reaches it, by its name and pinned identity alone:
-//! this process's endpoint, bound under a fresh key that the locket's key signs, which each host
-//! admits, and the log's id. [`Cluster`]: the locket as a declaring verb reaches it,
-//! its declaration with its [`Reach`].
+//! [`Reach`]: how a verb reaches the locket, by its name and pinned identity: this process's
+//! endpoint, bound under a fresh key that the locket's key signs, which each host admits, and the
+//! log's id. A verb that reads the locket's file admits the hosts it declares
+//! ([`Reach::declared`]).
 
 use std::fmt::Display;
 use std::future::Future;
@@ -28,7 +28,7 @@ const DRAIN: Duration = Duration::from_millis(100);
 /// admission client, which holds its endpoint, and the log's id.
 #[derive(Debug)]
 pub(crate) struct Reach {
-    cluster: Seed<identity::Locket>,
+    locket: Seed<identity::Locket>,
     client: Client,
     log: Id<identity::Log>,
 }
@@ -62,21 +62,36 @@ impl Reach {
         endpoint: Builder,
     ) -> Result<Reach> {
         let pinned = membership.cluster();
-        let cluster = root.child(membership.name());
-        pinned.verify(&cluster)?;
-        let client = Client::bind(endpoint, &cluster, hosts.into_iter().map(EndpointId::from))
+        let locket = root.child(membership.name());
+        pinned.verify(&locket)?;
+        let client = Client::bind(endpoint, &locket, hosts.into_iter().map(EndpointId::from))
             .await
             .context("failed to bind the endpoint")?;
         Ok(Reach {
-            cluster,
+            locket,
             client,
             log: pinned.log(),
         })
     }
 
+    /// Binds `endpoint` as [`Reach::new`] binds it for `declaration`'s membership, admitting the
+    /// hosts it declares.
+    ///
+    /// # Errors
+    ///
+    /// As [`Reach::new`].
+    pub(crate) async fn declared(
+        declaration: &declaration::Declaration,
+        root: &Seed<Root>,
+        endpoint: Builder,
+    ) -> Result<Reach> {
+        let hosts = declaration.topology().hosts().values().copied();
+        Reach::new(&declaration.membership(), root, hosts, endpoint).await
+    }
+
     /// Returns the id of the locket's host `name`, which derives from the locket's seed.
     pub(crate) fn host(&self, name: &Name) -> Id<Host> {
-        self.cluster.child(name).id()
+        self.locket.child(name).id()
     }
 
     /// Awaits `verb`, then closes this process's endpoint whatever `verb` returned, so each host
@@ -97,43 +112,6 @@ impl Reach {
     /// Returns the locket's log, and its id.
     pub(crate) fn log(&self) -> (Log, Id<identity::Log>) {
         (Log::new(self.endpoint().clone(), self.log), self.log)
-    }
-}
-
-/// The locket as a declaring verb reaches it: its declaration, and its [`Reach`].
-#[derive(Debug)]
-pub(crate) struct Cluster {
-    pub(crate) declaration: declaration::Declaration,
-    reach: Reach,
-}
-
-impl Cluster {
-    /// Binds `endpoint` as [`Reach::new`] binds it for the declaration's membership, admitting the
-    /// hosts the declaration names.
-    pub(crate) async fn new(
-        declaration: declaration::Declaration,
-        root: &Seed<Root>,
-        endpoint: Builder,
-    ) -> Result<Cluster> {
-        let hosts = declaration.topology().hosts().values().copied();
-        let reach = Reach::new(&declaration.membership(), root, hosts, endpoint).await?;
-        Ok(Cluster { declaration, reach })
-    }
-
-    /// Awaits `verb`, then closes this process's endpoint, as [`Reach::close_after`] does.
-    pub(crate) async fn close_after<T>(&self, verb: impl Future<Output = T>) -> T {
-        self.reach.close_after(verb).await
-    }
-
-    /// Returns this process's endpoint.
-    pub(crate) fn endpoint(&self) -> &Endpoint {
-        self.reach.endpoint()
-    }
-
-    /// Returns the locket's log, and the name of the host that holds it.
-    pub(crate) fn log(&self) -> (Log, Name) {
-        let (log, _) = self.reach.log();
-        (log, self.declaration.topology().roles().log().clone())
     }
 }
 

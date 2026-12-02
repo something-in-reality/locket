@@ -888,23 +888,24 @@ impl Fixture {
         let declaration = self.declaration();
         let root = self.root();
         let endpoint = loopback(&self.lookup, (Ipv4Addr::LOCALHOST, 0).into());
-        let cluster = Cluster::new(declaration, &root, endpoint)
+        let reach = Reach::declared(&declaration, &root, endpoint)
             .await
-            .expect("the cluster");
-        self.lookup.set_endpoint_info(cluster.endpoint().addr());
-        let deployed = cluster.close_after(async {
+            .expect("the locket's reach");
+        self.lookup.set_endpoint_info(reach.endpoint().addr());
+        let deployed = reach.close_after(async {
             let mut daemon = Daemon::connect(self.store.socket())
                 .await
                 .expect("the store");
-            let credentials = Credentials::held(&cluster.declaration, &root);
+            let credentials = Credentials::held(&declaration, &root);
             let evaluation = Evaluation {
-                declaration: &cluster.declaration,
+                declaration: &declaration,
                 store: &self.store,
             };
             let layout = Layout::default();
             let live = Live::new(&layout);
             let (plan, context) = Context::new(
-                &cluster,
+                &declaration,
+                &reach,
                 &evaluation,
                 None,
                 &credentials,
@@ -934,7 +935,7 @@ impl Fixture {
             Deployed { changes, code }
         });
         let deployed = deployed.await;
-        cluster.endpoint().close().await;
+        reach.endpoint().close().await;
         deployed
     }
 
@@ -962,22 +963,23 @@ impl Fixture {
         let declaration = self.declaration();
         let root = self.root();
         let endpoint = loopback(&self.lookup, (Ipv4Addr::LOCALHOST, 0).into());
-        let cluster = Cluster::new(declaration, &root, endpoint)
+        let reach = Reach::declared(&declaration, &root, endpoint)
             .await
-            .expect("the cluster");
-        let planned = cluster.close_after(async {
+            .expect("the locket's reach");
+        let planned = reach.close_after(async {
             let mut daemon = Daemon::connect(self.store.socket())
                 .await
                 .expect("the store");
-            let credentials = Credentials::held(&cluster.declaration, &root);
+            let credentials = Credentials::held(&declaration, &root);
             let evaluation = Evaluation {
-                declaration: &cluster.declaration,
+                declaration: &declaration,
                 store: &self.store,
             };
             let layout = Layout::default();
             let live = Live::new(&layout);
             let (plan, _) = Context::new(
-                &cluster,
+                &declaration,
+                &reach,
                 &evaluation,
                 None,
                 &credentials,
@@ -999,7 +1001,7 @@ impl Fixture {
         let planned = planned.await;
         // `close_after` bounds the close by `DRAIN`; the test waits for it, so the endpoint
         // drops closed however long a loaded machine takes.
-        cluster.endpoint().close().await;
+        reach.endpoint().close().await;
         planned
     }
 
