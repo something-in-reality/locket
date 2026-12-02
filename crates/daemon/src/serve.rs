@@ -93,7 +93,7 @@ pub async fn serve(
     let platform = Arc::new(platform);
     let state = platform.state().to_owned();
     let host = credential.seed().id();
-    let admission = Admission::new(credential.cluster());
+    let admission = Admission::new(credential.locket());
 
     let relay = Relay::from(credential.relay().cloned());
     let key = credential.seed().endpoint_key();

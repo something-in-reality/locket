@@ -10,7 +10,7 @@ use std::fmt;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::Duration;
 
-use identity::{Cluster, EndpointId, Id, Report, Seed, Signature};
+use identity::{EndpointId, Id, Locket, Report, Seed, Signature};
 use iroh::endpoint::{
     AfterHandshakeOutcome, BeforeConnectOutcome, BindError, Builder, Connection, EndpointHooks,
     Side, VarInt,
@@ -72,14 +72,14 @@ type Connections = Arc<Mutex<BTreeMap<EndpointId, usize>>>;
 /// The host's endpoint, its hook and its admission protocol:
 ///
 /// ```no_run
-/// use identity::{Cluster, Id};
+/// use identity::{Locket, Id};
 /// use iroh::Endpoint;
 /// use iroh::protocol::Router;
 /// use protocol::Relay;
 /// use protocol::admission::{self, Admission};
 ///
-/// # async fn serve(cluster: Id<Cluster>) -> Result<Router, Box<dyn std::error::Error>> {
-/// let admission = Admission::new(cluster);
+/// # async fn serve(locket: Id<Locket>) -> Result<Router, Box<dyn std::error::Error>> {
+/// let admission = Admission::new(locket);
 /// let endpoint = Endpoint::builder(Relay::default())
 ///     .hooks(admission.clone())
 ///     .bind()
@@ -93,18 +93,18 @@ pub struct Admission(Arc<State>);
 /// What an [`Admission`] holds.
 #[derive(Debug)]
 struct State {
-    cluster: Id<Cluster>,
+    locket: Id<Locket>,
     folds: OnceLock<Folds>,
     signed: Connections,
     unsigned: Connections,
 }
 
 impl Admission {
-    /// Returns the admission of a host of the locket `cluster`.
+    /// Returns the admission of a host of the locket `locket`.
     #[must_use]
-    pub fn new(cluster: Id<Cluster>) -> Self {
+    pub fn new(locket: Id<Locket>) -> Self {
         Admission(Arc::new(State {
-            cluster,
+            locket,
             folds: OnceLock::new(),
             signed: Connections::default(),
             unsigned: Connections::default(),
@@ -210,7 +210,7 @@ impl ProtocolHandler for Admission {
         let (mut send, bytes) = presented?;
         let verified = <[u8; Signature::LENGTH]>::try_from(bytes.as_slice()).is_ok_and(|bytes| {
             let signature = Signature::from_bytes(&bytes);
-            self.0.cluster.verify(&remote, &signature).is_ok()
+            self.0.locket.verify(&remote, &signature).is_ok()
         });
         if !verified {
             debug!(%remote, "refusing a signature that fails to verify");
@@ -286,14 +286,14 @@ impl Drop for Guard {
 /// ```no_run
 /// use std::collections::BTreeSet;
 ///
-/// use identity::{Cluster, EndpointId, Seed};
+/// use identity::{Locket, EndpointId, Seed};
 /// use iroh::Endpoint;
 /// use protocol::Relay;
 /// use protocol::admission::Client;
 ///
-/// # async fn reach(cluster: &Seed<Cluster>, hosts: BTreeSet<EndpointId>, host: EndpointId)
+/// # async fn reach(locket: &Seed<Locket>, hosts: BTreeSet<EndpointId>, host: EndpointId)
 /// # -> Result<(), Box<dyn std::error::Error>> {
-/// let client = Client::bind(Endpoint::builder(Relay::default()), cluster, hosts).await?;
+/// let client = Client::bind(Endpoint::builder(Relay::default()), locket, hosts).await?;
 /// let connection = client.endpoint().connect(host, log::ALPN).await?;
 /// # Ok(())
 /// # }
@@ -332,19 +332,19 @@ impl fmt::Debug for Shared {
 }
 
 impl Client {
-    /// Binds `builder` under a fresh key whose endpoint id `cluster` signs, admitting `hosts`.
+    /// Binds `builder` under a fresh key whose endpoint id `locket` signs, admitting `hosts`.
     ///
     /// # Errors
     ///
     /// The error of binding the endpoint.
     pub async fn bind(
         builder: Builder,
-        cluster: &Seed<Cluster>,
+        locket: &Seed<Locket>,
         hosts: impl IntoIterator<Item = EndpointId>,
     ) -> Result<Client, BindError> {
         let key = SecretKey::generate();
         let hooks = Hooks(Arc::new(Shared {
-            signature: cluster.sign(&key.public()),
+            signature: locket.sign(&key.public()),
             hosts: hosts.into_iter().collect(),
             endpoint: Mutex::default(),
             admissions: Mutex::default(),

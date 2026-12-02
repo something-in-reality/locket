@@ -125,7 +125,7 @@ impl Declaration {
 
     /// Returns the locket's id.
     #[must_use]
-    pub fn id(&self) -> Id<identity::Cluster> {
+    pub fn id(&self) -> Id<identity::Locket> {
         self.cluster.id
     }
 
@@ -219,7 +219,7 @@ impl Declaration {
         }
         self.cluster.verify(&root.child(&self.name))?;
         let names = Names {
-            cluster: self.name.clone(),
+            locket: self.name.clone(),
             host: host.name.clone(),
         };
         Ok(Credential::new(root, names, self.cluster.relay.clone()))

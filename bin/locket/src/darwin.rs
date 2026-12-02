@@ -146,7 +146,7 @@ pub(crate) async fn serve(
     let pinned = membership.cluster();
     pinned.verify(&root.child(membership.name()))?;
     let names = Names {
-        cluster: membership.name().clone(),
+        locket: membership.name().clone(),
         host: arguments.host,
     };
     let credential = Credential::new(&root, names, pinned.relay().cloned());

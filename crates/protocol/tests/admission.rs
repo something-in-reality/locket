@@ -6,7 +6,7 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::time::Duration;
 
 use futures_util::future::join_all;
-use identity::{Cluster, EndpointId, Format, Host, Id, Root, SecretKey, Seed, Signature};
+use identity::{EndpointId, Format, Host, Id, Locket, Root, SecretKey, Seed, Signature};
 use iroh::address_lookup::memory::MemoryLookup;
 use iroh::endpoint::{Builder, Connection, ConnectionError, presets};
 use iroh::protocol::{AcceptError, ProtocolHandler, Router};
@@ -158,7 +158,7 @@ fn host_id(key: &SecretKey) -> Id<Host> {
 }
 
 /// Returns the locket `dev`'s seed under a fixed root, and the seed of another locket.
-fn clusters() -> (Seed<Cluster>, Seed<Cluster>) {
+fn lockets() -> (Seed<Locket>, Seed<Locket>) {
     let dir = tempfile::tempdir().expect("a directory");
     let path = dir.path().join("root.seed");
     std::fs::write(&path, "07".repeat(32)).expect("the root seed");
@@ -195,7 +195,7 @@ fn declaration(server: Id<Host>, dev: Id<Host>) -> Record<Declaration> {
 // named for the log alone follows it.
 #[tokio::test(flavor = "multi_thread")]
 async fn hosts_are_admitted_by_the_declaration_and_processes_by_signature() {
-    let (cluster, _) = clusters();
+    let (locket, _) = lockets();
     let lookup = MemoryLookup::new();
     let (server_key, dev_key, stranger_key) = (
         SecretKey::from_bytes(&[1; 32]),
@@ -203,14 +203,14 @@ async fn hosts_are_admitted_by_the_declaration_and_processes_by_signature() {
         SecretKey::from_bytes(&[3; 32]),
     );
     let (server, dev) = (host_id(&server_key), host_id(&dev_key));
-    let admission = Admission::new(cluster.id());
+    let admission = Admission::new(locket.id());
     let router = host(server_key, &admission, &lookup, LOOPBACK).await;
     let host = router.endpoint().id();
     let (dev_endpoint, stranger) = (
         endpoint(dev_key, &lookup).await,
         endpoint(stranger_key, &lookup).await,
     );
-    let client = Client::bind(builder(&lookup, LOOPBACK), &cluster, [host])
+    let client = Client::bind(builder(&lookup, LOOPBACK), &locket, [host])
         .await
         .expect("the client");
     let process = client.endpoint().id();
@@ -273,9 +273,9 @@ async fn hosts_are_admitted_by_the_declaration_and_processes_by_signature() {
 // signature by another locket's key, and one over another endpoint's id, are refused.
 #[tokio::test(flavor = "multi_thread")]
 async fn signature_admits_its_own_endpoint_while_its_connection_is_open() {
-    let (cluster, other) = clusters();
+    let (locket, other) = lockets();
     let lookup = MemoryLookup::new();
-    let admission = Admission::new(cluster.id());
+    let admission = Admission::new(locket.id());
     let router = host(
         SecretKey::from_bytes(&[1; 32]),
         &admission,
@@ -285,7 +285,7 @@ async fn signature_admits_its_own_endpoint_while_its_connection_is_open() {
     .await;
     let host = router.endpoint().id();
 
-    let client = Client::bind(builder(&lookup, LOOPBACK), &cluster, [])
+    let client = Client::bind(builder(&lookup, LOOPBACK), &locket, [])
         .await
         .expect("the client");
     let process = client.endpoint().id();
@@ -300,15 +300,15 @@ async fn signature_admits_its_own_endpoint_while_its_connection_is_open() {
     let elsewhere = SecretKey::from_bytes(&[5; 32]).public();
     assert!(
         !present(&impostor, host, &other.sign(&impostor.id())).await,
-        "another cluster's key"
+        "another locket's key"
     );
     assert!(
-        !present(&impostor, host, &cluster.sign(&elsewhere)).await,
+        !present(&impostor, host, &locket.sign(&elsewhere)).await,
         "a signature over another endpoint's id"
     );
     assert!(!admission.writes(&impostor.id(), Declaration::TOPIC));
     assert!(!reaches(&impostor, host).await);
-    assert!(present(&impostor, host, &cluster.sign(&impostor.id())).await);
+    assert!(present(&impostor, host, &locket.sign(&impostor.id())).await);
 
     router.shutdown().await.expect("the router stops");
 }
@@ -318,9 +318,9 @@ async fn signature_admits_its_own_endpoint_while_its_connection_is_open() {
 // next is closed at once, and a process is still admitted beside them.
 #[tokio::test(flavor = "multi_thread")]
 async fn unsigned_admission_connections_are_bounded() {
-    let (cluster, _) = clusters();
+    let (locket, _) = lockets();
     let lookup = MemoryLookup::new();
-    let admission = Admission::new(cluster.id());
+    let admission = Admission::new(locket.id());
     let router = host(
         SecretKey::from_bytes(&[1; 32]),
         &admission,
@@ -342,7 +342,7 @@ async fn unsigned_admission_connections_are_bounded() {
         let connection = silent.connect(host, admission::ALPN).await;
         connections.push(connection.expect("an admission connection"));
     }
-    let client = Client::bind(builder(&lookup, LOOPBACK), &cluster, [])
+    let client = Client::bind(builder(&lookup, LOOPBACK), &locket, [])
         .await
         .expect("the client");
     assert!(reaches(client.endpoint(), host).await);
@@ -388,13 +388,13 @@ async fn unsigned_admission_connections_are_bounded() {
 // new path to the host.
 #[tokio::test(flavor = "multi_thread")]
 async fn client_is_admitted_again_by_a_restarted_host() {
-    let (cluster, _) = clusters();
+    let (locket, _) = lockets();
     let lookup = MemoryLookup::new();
     let key = SecretKey::from_bytes(&[1; 32]);
-    let admission = Admission::new(cluster.id());
+    let admission = Admission::new(locket.id());
     let router = host(key.clone(), &admission, &lookup, LOOPBACK).await;
     let host_id = router.endpoint().id();
-    let client = Client::bind(builder(&lookup, LOOPBACK), &cluster, [])
+    let client = Client::bind(builder(&lookup, LOOPBACK), &locket, [])
         .await
         .expect("the client");
     assert!(reaches(client.endpoint(), host_id).await);
@@ -402,7 +402,7 @@ async fn client_is_admitted_again_by_a_restarted_host() {
     let bound = router.endpoint().bound_sockets()[0];
     router.shutdown().await.expect("the router stops");
     drop(router);
-    let restarted = Admission::new(cluster.id());
+    let restarted = Admission::new(locket.id());
     let router = host(key, &restarted, &lookup, bound).await;
     eventually("the client admitted by the restarted host", async || {
         reaches(client.endpoint(), host_id).await
@@ -416,11 +416,11 @@ async fn client_is_admitted_again_by_a_restarted_host() {
 // A process admits the hosts it was bound with, and closes any other endpoint.
 #[tokio::test(flavor = "multi_thread")]
 async fn client_admits_its_declared_hosts() {
-    let (cluster, _) = clusters();
+    let (locket, _) = lockets();
     let lookup = MemoryLookup::new();
     let declared = endpoint(SecretKey::from_bytes(&[1; 32]), &lookup).await;
     let stranger = endpoint(SecretKey::from_bytes(&[2; 32]), &lookup).await;
-    let client = Client::bind(builder(&lookup, LOOPBACK), &cluster, [declared.id()])
+    let client = Client::bind(builder(&lookup, LOOPBACK), &locket, [declared.id()])
         .await
         .expect("the client");
     lookup.add_endpoint_info(client.endpoint().addr());
@@ -452,11 +452,11 @@ impl Payload for Model {
 // its seed's key binds, of a host that has read no declaration, and none of the hosts' own.
 #[tokio::test(flavor = "multi_thread")]
 async fn signed_process_writes_through_a_log_that_has_read_no_declaration() {
-    let (cluster, _) = clusters();
+    let (locket, _) = lockets();
     let lookup = MemoryLookup::new();
-    let server_key = cluster.log().endpoint_key();
-    let server = cluster.log().id();
-    let admission = Admission::new(cluster.id());
+    let server_key = locket.log().endpoint_key();
+    let server = locket.log().id();
+    let admission = Admission::new(locket.id());
 
     let state = tempfile::tempdir().expect("a directory");
     let writes = admission.clone();
@@ -476,7 +476,7 @@ async fn signed_process_writes_through_a_log_that_has_read_no_declaration() {
         .accept(log::ALPN, served)
         .spawn();
 
-    let client = Client::bind(builder(&lookup, LOOPBACK), &cluster, [endpoint.id()])
+    let client = Client::bind(builder(&lookup, LOOPBACK), &locket, [endpoint.id()])
         .await
         .expect("the client");
     lookup.add_endpoint_info(client.endpoint().addr());

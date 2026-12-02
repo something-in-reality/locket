@@ -2,7 +2,7 @@
 use identity::{Root, Seed};
 
 fn main() {
-    let cluster = Seed::<Root>::generate().child(&"dev".parse().unwrap());
-    let host = cluster.child(&"dev-3".parse().unwrap());
+    let locket = Seed::<Root>::generate().child(&"dev".parse().unwrap());
+    let host = locket.child(&"dev-3".parse().unwrap());
     let _ = protocol::admission::Admission::new(host.id());
 }

@@ -11,7 +11,7 @@ use zeroize::Zeroizing;
 
 use crate::error::{Error, Result};
 use crate::id::{self, Id};
-use crate::level::{Cluster, Host, Level, Log, Parent, Root};
+use crate::level::{Host, Level, Locket, Log, Parent, Root};
 use crate::name::Name;
 use crate::sealed::Sealed;
 
@@ -108,9 +108,9 @@ impl<L: Level> Seed<L> {
     /// ```
     /// use identity::{Root, Seed};
     ///
-    /// let cluster = Seed::<Root>::generate().child(&"dev".parse()?);
-    /// let three = cluster.child(&"dev-3".parse()?).id();
-    /// let four = cluster.child(&"dev-4".parse()?).id();
+    /// let locket = Seed::<Root>::generate().child(&"dev".parse()?);
+    /// let three = locket.child(&"dev-3".parse()?).id();
+    /// let four = locket.child(&"dev-4".parse()?).id();
     /// assert_ne!(three, four);
     /// # Ok::<(), identity::Error>(())
     /// ```
@@ -155,12 +155,12 @@ impl<L: Level> Seed<L> {
     /// ```
     /// use identity::{Root, Seed};
     ///
-    /// let cluster = Seed::<Root>::generate().child(&"dev".parse()?);
-    /// let sealed = cluster.child(&"dev-3".parse()?).seal(&[b"token"], b"hunter2");
+    /// let locket = Seed::<Root>::generate().child(&"dev".parse()?);
+    /// let sealed = locket.child(&"dev-3".parse()?).seal(&[b"token"], b"hunter2");
     ///
-    /// let host = cluster.child(&"dev-3".parse()?);
+    /// let host = locket.child(&"dev-3".parse()?);
     /// assert_eq!(*host.open(&[b"token"], &sealed)?, b"hunter2");
-    /// assert!(cluster.child(&"dev-4".parse()?).open(&[b"token"], &sealed).is_err());
+    /// assert!(locket.child(&"dev-4".parse()?).open(&[b"token"], &sealed).is_err());
     /// # Ok::<(), identity::Error>(())
     /// ```
     ///
@@ -187,10 +187,10 @@ impl<L: Parent> Seed<L> {
     /// # Examples
     ///
     /// ```
-    /// use identity::{Cluster, Root, Seed};
+    /// use identity::{Locket, Root, Seed};
     ///
     /// let root = Seed::<Root>::generate();
-    /// let dev: Seed<Cluster> = root.child(&"dev".parse()?);
+    /// let dev: Seed<Locket> = root.child(&"dev".parse()?);
     /// assert_eq!(dev.id(), root.child(&"dev".parse()?).id());
     /// assert_ne!(dev.id(), root.child(&"prod".parse()?).id());
     /// # Ok::<(), identity::Error>(())
@@ -204,7 +204,7 @@ impl<L: Parent> Seed<L> {
     }
 }
 
-impl Seed<Cluster> {
+impl Seed<Locket> {
     /// Signs the endpoint id of a `locket` process for admission.
     ///
     /// The signature is ed25519 by the endpoint key over locket's admission context followed by
@@ -215,10 +215,10 @@ impl Seed<Cluster> {
     /// ```
     /// use identity::{Root, SecretKey, Seed};
     ///
-    /// let cluster = Seed::<Root>::generate().child(&"dev".parse()?);
+    /// let locket = Seed::<Root>::generate().child(&"dev".parse()?);
     /// let process = SecretKey::from_bytes(&[7; 32]).public();
-    /// let signature = cluster.sign(&process);
-    /// assert!(cluster.id().verify(&process, &signature).is_ok());
+    /// let signature = locket.sign(&process);
+    /// assert!(locket.id().verify(&process, &signature).is_ok());
     /// # Ok::<(), identity::Error>(())
     /// ```
     #[must_use]
@@ -236,9 +236,9 @@ impl Seed<Cluster> {
     /// ```
     /// use identity::{Root, Seed};
     ///
-    /// let cluster = Seed::<Root>::generate().child(&"dev".parse()?);
-    /// assert_eq!(cluster.log().id(), cluster.log().id());
-    /// assert_ne!(cluster.log().id().to_string(), cluster.child(&"log".parse()?).id().to_string());
+    /// let locket = Seed::<Root>::generate().child(&"dev".parse()?);
+    /// assert_eq!(locket.log().id(), locket.log().id());
+    /// assert_ne!(locket.log().id().to_string(), locket.child(&"log".parse()?).id().to_string());
     /// # Ok::<(), identity::Error>(())
     /// ```
     #[must_use]
@@ -253,11 +253,11 @@ impl Seed<Cluster> {
     /// ```
     /// use identity::{Root, Seed};
     ///
-    /// let cluster = Seed::<Root>::generate().child(&"dev".parse()?);
-    /// let sealed = cluster.seal_log(&"dev-3".parse()?);
-    /// let opened = cluster.child(&"dev-3".parse()?).open_log(&sealed)?;
-    /// assert_eq!(opened.id(), cluster.log().id());
-    /// assert!(cluster.child(&"dev-4".parse()?).open_log(&sealed).is_err());
+    /// let locket = Seed::<Root>::generate().child(&"dev".parse()?);
+    /// let sealed = locket.seal_log(&"dev-3".parse()?);
+    /// let opened = locket.child(&"dev-3".parse()?).open_log(&sealed)?;
+    /// assert_eq!(opened.id(), locket.log().id());
+    /// assert!(locket.child(&"dev-4".parse()?).open_log(&sealed).is_err());
     /// # Ok::<(), identity::Error>(())
     /// ```
     #[must_use]
@@ -498,20 +498,20 @@ mod tests {
 
     use super::*;
     use crate::fixture::{self, ROOT};
-    use crate::level::Cluster;
+    use crate::level::Locket;
 
     fn name(text: &str) -> Name {
         text.parse().expect("a DNS label")
     }
 
     // Computed with Python's `blake3` and `cryptography`; pins both child contexts and the
-    // cluster's and host's endpoint key contexts.
+    // locket's and host's endpoint key contexts.
     #[test]
     fn derivation_matches_the_known_answer() {
-        let cluster = fixture::known_root().child(&name("dev"));
-        let host = cluster.child(&name("dev-3"));
+        let locket = fixture::known_root().child(&name("dev"));
+        let host = locket.child(&name("dev-3"));
         assert_eq!(
-            cluster.id().to_string(),
+            locket.id().to_string(),
             "208de09e6948c8f7d7bfe39eec074c41ccb4e248aead2e7b68c5a4923bb4d80b"
         );
         assert_eq!(
@@ -624,14 +624,14 @@ mod tests {
         ) {
             prop_assume!(a != b);
             let root = fixture::seed::<Root>(root);
-            let (cluster_a, cluster_b) = (root.child(&a), root.child(&b));
+            let (locket_a, locket_b) = (root.child(&a), root.child(&b));
             let ids: [PublicKey; 6] = [
                 root.endpoint_key().public(),
-                cluster_a.endpoint_key().public(),
-                cluster_b.endpoint_key().public(),
-                cluster_a.child(&a).endpoint_key().public(),
-                cluster_a.child(&b).endpoint_key().public(),
-                cluster_b.child(&a).endpoint_key().public(),
+                locket_a.endpoint_key().public(),
+                locket_b.endpoint_key().public(),
+                locket_a.child(&a).endpoint_key().public(),
+                locket_a.child(&b).endpoint_key().public(),
+                locket_b.child(&a).endpoint_key().public(),
             ];
             prop_assert_eq!(ids.iter().collect::<BTreeSet<_>>().len(), ids.len());
         }
@@ -666,22 +666,22 @@ mod tests {
         // A locket's signature over one endpoint verifies under its own id alone, and over that
         // endpoint alone.
         #[test]
-        fn signature_verifies_for_its_cluster_and_endpoint(
-            cluster in any::<[u8; 32]>(),
+        fn signature_verifies_for_its_locket_and_endpoint(
+            locket in any::<[u8; 32]>(),
             other in any::<[u8; 32]>(),
             endpoint in any::<[u8; 32]>(),
             elsewhere in any::<[u8; 32]>(),
         ) {
-            prop_assume!(cluster != other && endpoint != elsewhere);
-            let (cluster, other) = (fixture::seed::<Cluster>(cluster), fixture::seed::<Cluster>(other));
+            prop_assume!(locket != other && endpoint != elsewhere);
+            let (locket, other) = (fixture::seed::<Locket>(locket), fixture::seed::<Locket>(other));
             let endpoint = SecretKey::from_bytes(&endpoint).public();
             let elsewhere = SecretKey::from_bytes(&elsewhere).public();
-            let signature = cluster.sign(&endpoint);
-            prop_assert!(cluster.id().verify(&endpoint, &signature).is_ok());
-            prop_assert!(matches!(cluster.id().verify(&elsewhere, &signature), Err(Error::Signature)));
+            let signature = locket.sign(&endpoint);
+            prop_assert!(locket.id().verify(&endpoint, &signature).is_ok());
+            prop_assert!(matches!(locket.id().verify(&elsewhere, &signature), Err(Error::Signature)));
             prop_assert!(matches!(other.id().verify(&endpoint, &signature), Err(Error::Signature)));
-            let unprefixed = cluster.endpoint_key().sign(endpoint.as_bytes());
-            prop_assert!(matches!(cluster.id().verify(&endpoint, &unprefixed), Err(Error::Signature)));
+            let unprefixed = locket.endpoint_key().sign(endpoint.as_bytes());
+            prop_assert!(matches!(locket.id().verify(&endpoint, &unprefixed), Err(Error::Signature)));
         }
 
         // One parent's bytes and one name derive a distinct child at each level: the level's
@@ -690,7 +690,7 @@ mod tests {
         fn derivation_separates_levels(parent in any::<[u8; 32]>(), name in fixture::name()) {
             let ids: [PublicKey; 2] = [
                 fixture::seed::<Root>(parent).child(&name).endpoint_key().public(),
-                fixture::seed::<Cluster>(parent).child(&name).endpoint_key().public(),
+                fixture::seed::<Locket>(parent).child(&name).endpoint_key().public(),
             ];
             prop_assert_eq!(ids.iter().collect::<BTreeSet<_>>().len(), ids.len());
         }

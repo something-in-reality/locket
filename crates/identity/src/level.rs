@@ -1,6 +1,6 @@
 //! The levels of the seed hierarchy as marker types, [`Level`] and [`Parent`].
 
-/// A level of the seed hierarchy: [`Root`], [`Cluster`], [`Host`] or [`Log`].
+/// A level of the seed hierarchy: [`Root`], [`Locket`], [`Host`] or [`Log`].
 ///
 /// The trait is sealed: these four types are its only implementors. A [`Seed`](crate::Seed) and an
 /// [`Id`](crate::Id) carry their level as a type parameter.
@@ -46,7 +46,7 @@ pub enum Root {}
 
 /// The locket level: the locket's seed, which derives its hosts and the log's seed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum Cluster {}
+pub enum Locket {}
 
 /// The host level: one machine's seed, whose endpoint key is the host's endpoint.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -63,8 +63,8 @@ impl Level for Root {
     const NAME: &'static str = "Root";
 }
 
-impl Level for Cluster {
-    const NAME: &'static str = "Cluster";
+impl Level for Locket {
+    const NAME: &'static str = "Locket";
 }
 
 impl Level for Host {
@@ -77,11 +77,11 @@ impl Level for Log {
 
 // Historical constants: every key, id and sealed value derives from these bytes.
 impl Parent for Root {
-    type Child = Cluster;
+    type Child = Locket;
     const CONTEXT: &'static str = "belmont 2026-10-01 cluster seed";
 }
 
-impl Parent for Cluster {
+impl Parent for Locket {
     type Child = Host;
     const CONTEXT: &'static str = "belmont 2026-10-01 host seed";
 }
@@ -102,7 +102,7 @@ pub(crate) mod private {
         const SEALING_KEY: &'static str = "belmont 2026-10-01 sealing key";
     }
 
-    impl Sealed for super::Cluster {
+    impl Sealed for super::Locket {
         const ENDPOINT_KEY: &'static str = "belmont 2026-11-19 cluster endpoint key";
         const SEALING_KEY: &'static str = "belmont 2026-11-19 cluster sealing key";
     }

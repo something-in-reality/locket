@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-use identity::{Cluster, Id, Name};
+use identity::{Id, Locket, Name};
 
 /// The result of a `declaration` operation.
 pub type Result<T, E = Error> = std::result::Result<T, E>;
@@ -69,9 +69,9 @@ pub enum Error {
     )]
     Root {
         /// The locket id the membership names.
-        locked: Id<Cluster>,
+        locked: Id<Locket>,
         /// The locket id the key given derives.
-        derived: Id<Cluster>,
+        derived: Id<Locket>,
     },
     /// A key or a seal failed in `identity`.
     #[error(transparent)]

@@ -28,7 +28,7 @@ const DRAIN: Duration = Duration::from_millis(100);
 /// admission client, which holds its endpoint, and the log's id.
 #[derive(Debug)]
 pub(crate) struct Reach {
-    cluster: Seed<identity::Cluster>,
+    cluster: Seed<identity::Locket>,
     client: Client,
     log: Id<identity::Log>,
 }

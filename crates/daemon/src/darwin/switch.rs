@@ -35,18 +35,18 @@ const LINES: usize = 25;
 /// How often a switch under way is asked whether it has ended.
 const POLL: Duration = Duration::from_secs(1);
 
-/// Returns the file the output of a Mac's switch for the locket `cluster` is written to, below
+/// Returns the file the output of a Mac's switch for the locket `locket` is written to, below
 /// the home as `~/<path>`: `~/Library/Caches/locket/<locket>/switch.log`.
-fn output(cluster: &Name) -> PathBuf {
+fn output(locket: &Name) -> PathBuf {
     Path::new("~")
         .join(CACHE)
-        .join(cluster.as_str())
+        .join(locket.as_str())
         .join(OUTPUT)
 }
 
-/// Returns [`output`] of `cluster` with the home resolved.
-fn path(cluster: &Name) -> Result<PathBuf> {
-    Ok(cache(cluster)?.join(OUTPUT))
+/// Returns [`output`] of `locket` with the home resolved.
+fn path(locket: &Name) -> Result<PathBuf> {
+    Ok(cache(locket)?.join(OUTPUT))
 }
 
 /// Has sudo ask for the user's password at the terminal when running a command as root needs
@@ -76,7 +76,7 @@ pub fn authorize() -> Result<()> {
     Ok(())
 }
 
-/// Switches this Mac to `system`, a system of the locket `cluster` its store holds: once no
+/// Switches this Mac to `system`, a system of the locket `locket` its store holds: once no
 /// other switch runs, sets the system profile to it, then runs its `activate`, as root, their
 /// output written to `~/Library/Caches/locket/<locket>/switch.log` in place of the switch's
 /// before. The sudoers rule the system installs lets the Mac's primary user run both without a
@@ -86,8 +86,8 @@ pub fn authorize() -> Result<()> {
 ///
 /// The output failing to open, and `sudo` failing to run, to set the profile or to activate: the
 /// error then holds the output's last lines and names the file.
-pub async fn switch(cluster: &Name, system: &System) -> Result<()> {
-    let path = path(cluster)?;
+pub async fn switch(locket: &Name, system: &System) -> Result<()> {
+    let path = path(locket)?;
     let output = locked(&path).await?;
     output
         .set_len(0)
@@ -104,18 +104,18 @@ pub async fn switch(cluster: &Name, system: &System) -> Result<()> {
     switched.await.map_err(|error| {
         let lines = std::iter::once(format!("{error:#}"))
             .chain(tail(&path, LINES))
-            .chain([format!("output in {}", self::output(cluster).display())]);
+            .chain([format!("output in {}", self::output(locket).display())]);
         anyhow!(lines.collect::<Vec<_>>().join("\n"))
     })
 }
 
-/// Returns the system this Mac runs, once no switch of the locket `cluster` runs.
+/// Returns the system this Mac runs, once no switch of the locket `locket` runs.
 ///
 /// # Errors
 ///
 /// The output failing to open, and the link to the running system failing to read.
-pub(crate) async fn running(cluster: &Name) -> Result<System> {
-    drop(locked(&path(cluster)?).await?);
+pub(crate) async fn running(locket: &Name) -> Result<System> {
+    drop(locked(&path(locket)?).await?);
     Ok(System::from_link(System::CURRENT)?)
 }
 
@@ -210,7 +210,7 @@ mod tests {
     #[tokio::test]
     async fn output_is_locked_until_the_switchs_command_exits() {
         let dir = tempfile::tempdir().expect("a directory");
-        let path = dir.path().join("cluster/switch.log");
+        let path = dir.path().join("locket/switch.log");
         let output = locked(&path).await.expect("the lock");
         let command = spawn(sh("sleep 2; echo activated"), &output).expect("a command");
         drop((output, command));

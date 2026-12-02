@@ -8,7 +8,7 @@ use iroh_base::{EndpointId, Signature};
 use serde::{Deserialize, Serialize};
 
 use crate::error::{Error, Result};
-use crate::level::{Cluster, Host, Level, Log};
+use crate::level::{Host, Level, Locket, Log};
 
 /// The prefix of every admission message, so the locket key's signature over an endpoint id
 /// signs nothing else.
@@ -30,12 +30,12 @@ pub(crate) fn admission(endpoint: &EndpointId) -> Vec<u8> {
 /// # Examples
 ///
 /// ```
-/// use identity::{Cluster, EndpointId, Host, Id, Root, Seed};
+/// use identity::{Locket, EndpointId, Host, Id, Root, Seed};
 ///
-/// let cluster = Seed::<Root>::generate().child(&"dev".parse()?);
-/// let id: Id<Cluster> = cluster.id();
-/// assert_eq!(id.to_string().parse::<Id<Cluster>>()?, id);
-/// let host = cluster.child(&"dev-3".parse()?);
+/// let locket = Seed::<Root>::generate().child(&"dev".parse()?);
+/// let id: Id<Locket> = locket.id();
+/// assert_eq!(id.to_string().parse::<Id<Locket>>()?, id);
+/// let host = locket.child(&"dev-3".parse()?);
 /// let id: Id<Host> = host.id();
 /// assert_eq!(EndpointId::from(id), host.endpoint_key().public());
 /// # Ok::<(), identity::Error>(())
@@ -72,7 +72,7 @@ impl<L: Level> Id<L> {
     }
 }
 
-impl Id<Cluster> {
+impl Id<Locket> {
     /// Verifies that `signature` is this locket's [`Seed::sign`](crate::Seed::sign) over
     /// `endpoint`.
     ///
@@ -137,14 +137,14 @@ mod tests {
 
     use super::*;
     use crate::fixture;
-    use crate::level::Cluster;
+    use crate::level::Locket;
 
     #[test]
     fn text_other_than_an_endpoint_id_is_refused() {
         let short = "ab".repeat(31);
         let off_curve = format!("02{}", "00".repeat(31));
         for text in ["", "dev-3", short.as_str(), off_curve.as_str()] {
-            let refusal = text.parse::<Id<Cluster>>().expect_err(text);
+            let refusal = text.parse::<Id<Locket>>().expect_err(text);
             assert!(matches!(refusal, Error::Value { .. }), "{refusal}");
         }
     }

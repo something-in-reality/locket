@@ -2,7 +2,7 @@
 //! [`Credential`], the persisted [`Format`], atomic file writes ([`file`](mod@file)), and an
 //! error's chain on one line ([`Report`]).
 //!
-//! One root [`Seed`] derives every persistent key, level by level ([`Root`], [`Cluster`],
+//! One root [`Seed`] derives every persistent key, level by level ([`Root`], [`Locket`],
 //! [`Host`]), each child by [`Name`]; a locket's seed also derives the [`Log`]'s. Every seed has
 //! an ed25519 endpoint key, whose public half is its [`Id`], and an AES-256-SIV sealing key; a
 //! host's seed also derives its SSH host and user keys. Whoever derives a seed opens what is sealed
@@ -18,11 +18,11 @@
 //! use identity::{Credential, Names, Root, Seed};
 //!
 //! let root = Seed::<Root>::generate();
-//! let cluster = root.child(&"dev".parse()?);
+//! let locket = root.child(&"dev".parse()?);
 //! let host = "dev-3".parse()?;
-//! let sealed = cluster.child(&host).seal(&[b"token"], b"hunter2");
+//! let sealed = locket.child(&host).seal(&[b"token"], b"hunter2");
 //!
-//! let names = Names { cluster: "dev".parse()?, host };
+//! let names = Names { locket: "dev".parse()?, host };
 //! let credential = Credential::new(&root, names, None);
 //! assert_eq!(*credential.seed().open(&[b"token"], &sealed)?, b"hunter2");
 //! # Ok::<(), identity::Error>(())
@@ -46,7 +46,7 @@ pub use encoding::Format;
 pub use error::{Error, Result};
 pub use id::Id;
 pub use iroh_base::{EndpointId, RelayUrl, SecretKey, Signature};
-pub use level::{Cluster, Host, Level, Log, Parent, Root};
+pub use level::{Host, Level, Locket, Log, Parent, Root};
 pub use name::{Name, UserName};
 pub use report::Report;
 pub use sealed::Sealed;

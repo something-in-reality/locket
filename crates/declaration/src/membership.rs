@@ -4,7 +4,7 @@ use std::io;
 use std::path::Path;
 use std::str::FromStr;
 
-use identity::{Cluster, Id, Log, Name, RelayUrl, Root, Seed};
+use identity::{Id, Locket, Log, Name, RelayUrl, Root, Seed};
 use serde::{Deserialize, Serialize};
 
 use crate::error::{Error, Result};
@@ -21,30 +21,30 @@ pub const MEMBERSHIP: &str = "/etc/locket/membership.toml";
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Pinned {
-    pub(crate) id: Id<Cluster>,
+    pub(crate) id: Id<Locket>,
     pub(crate) log: Id<Log>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) relay: Option<RelayUrl>,
 }
 
 impl Pinned {
-    /// Returns the identity of the locket whose seed is `cluster` and whose relay is `relay`.
-    pub(crate) fn derive(cluster: &Seed<Cluster>, relay: Option<RelayUrl>) -> Self {
+    /// Returns the identity of the locket whose seed is `locket` and whose relay is `relay`.
+    pub(crate) fn derive(locket: &Seed<Locket>, relay: Option<RelayUrl>) -> Self {
         Pinned {
-            id: cluster.id(),
-            log: cluster.log().id(),
+            id: locket.id(),
+            log: locket.log().id(),
             relay,
         }
     }
 
-    /// Verifies that `cluster` is the seed of the locket this identity names.
+    /// Verifies that `locket` is the seed of the locket this identity names.
     ///
     /// # Errors
     ///
-    /// [`Error::Root`] if `cluster` derives another id, as when the root seed is not the one the
+    /// [`Error::Root`] if `locket` derives another id, as when the root seed is not the one the
     /// locket was created under.
-    pub fn verify(&self, cluster: &Seed<Cluster>) -> Result<()> {
-        let derived = cluster.id();
+    pub fn verify(&self, locket: &Seed<Locket>) -> Result<()> {
+        let derived = locket.id();
         if derived == self.id {
             Ok(())
         } else {

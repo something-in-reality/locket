@@ -756,7 +756,7 @@ fn credential_is_minted_under_the_lock_root() {
     let root = known_root();
     let host = declaration.host(&name("dev-3")).expect("the host");
     let credential = declaration.credential(&root, host).expect("a credential");
-    assert_eq!(credential.cluster(), declaration.id());
+    assert_eq!(credential.locket(), declaration.id());
     let cluster = root.child(&name("dev"));
     assert_eq!(credential.seed().id(), cluster.child(&name("dev-3")).id());
     assert_eq!(credential.log(), cluster.log().id());

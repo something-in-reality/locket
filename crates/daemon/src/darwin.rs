@@ -50,15 +50,15 @@ const STATE: &str = "Library/Application Support/locket";
 /// caches.
 const CACHE: &str = "Library/Caches/locket";
 
-/// Returns the cache directory of the locket `cluster` on this Mac, of this process's user:
+/// Returns the cache directory of the locket `locket` on this Mac, of this process's user:
 /// `~/Library/Caches/locket/<locket>`, with the home resolved. It holds the output of the
 /// Mac's switches, and what `locket deploy` keeps there.
 ///
 /// # Errors
 ///
 /// The current user not found.
-pub fn cache(cluster: &Name) -> Result<PathBuf> {
-    Ok(user()?.home_dir().join(CACHE).join(cluster.as_str()))
+pub fn cache(locket: &Name) -> Result<PathBuf> {
+    Ok(user()?.home_dir().join(CACHE).join(locket.as_str()))
 }
 
 /// Runs the darwin host `credential` names, reading `config` and opening its secrets below the
@@ -74,7 +74,7 @@ pub async fn serve(credential: Credential, config: &Path, secrets: &Path) -> Res
         .with_writer(std::io::stderr)
         .with_ansi(false)
         .init();
-    let launchd = Launchd::new(credential.names().cluster.clone())?;
+    let launchd = Launchd::new(credential.names().locket.clone())?;
     serve::serve(launchd, credential, config, Some(secrets)).await
 }
 
@@ -83,19 +83,19 @@ pub async fn serve(credential: Credential, config: &Path, secrets: &Path) -> Res
 #[derive(Debug)]
 pub(crate) struct Launchd {
     state: PathBuf,
-    cluster: Name,
+    locket: Name,
 }
 
 impl Launchd {
-    /// Returns the Mac of the locket `cluster`, its state directory below this process's user's
+    /// Returns the Mac of the locket `locket`, its state directory below this process's user's
     /// home.
     ///
     /// # Errors
     ///
     /// The current user not found.
-    fn new(cluster: Name) -> Result<Self> {
+    fn new(locket: Name) -> Result<Self> {
         let state = user()?.home_dir().join(STATE);
-        Ok(Launchd { state, cluster })
+        Ok(Launchd { state, locket })
     }
 }
 
@@ -116,7 +116,7 @@ impl Platform for Launchd {
     /// ([`switch::running`]), so a switch a process before this one started, which outlives it,
     /// is waited for; and returns that system.
     async fn report(&self, reporter: &mut Reporter<'_>) -> Result<System> {
-        let running = switch::running(&self.cluster).await?;
+        let running = switch::running(&self.locket).await?;
         reporter
             .append(&Status::new(running.clone(), Ok(())))
             .await?;
@@ -126,7 +126,7 @@ impl Platform for Launchd {
     /// Switches the Mac to `system` ([`switch`]), and returns inside `Ok` the failure the host's
     /// `Status` records: the switch's error, or the Mac running another system once it ended.
     async fn switch(&self, system: &System) -> Result<Result<(), String>> {
-        if let Err(error) = switch(&self.cluster, system).await {
+        if let Err(error) = switch(&self.locket, system).await {
             return Ok(Err(format!("{error:#}")));
         }
         let running = System::from_link(System::CURRENT).map_err(|error| error.to_string());

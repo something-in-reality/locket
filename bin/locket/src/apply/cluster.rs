@@ -807,7 +807,7 @@ impl Fixture {
         let declaration = opened;
         for (name, _) in HOSTS {
             let names = Names {
-                cluster: CLUSTER.parse().expect("a name"),
+                locket: CLUSTER.parse().expect("a name"),
                 host: name.parse().expect("a name"),
             };
             let id = declaration.topology().hosts()[&names.host];

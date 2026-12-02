@@ -1,13 +1,13 @@
 error[E0308]: mismatched types
- --> tests/ui/log_by_cluster_id.rs:5:29
+ --> tests/ui/log_by_locket_id.rs:5:29
   |
-5 |     log::Log::new(endpoint, cluster)
-  |     -------------           ^^^^^^^ expected `Id<Log>`, found `Id<Cluster>`
+5 |     log::Log::new(endpoint, locket)
+  |     -------------           ^^^^^^ expected `Id<Log>`, found `Id<Locket>`
   |     |
   |     arguments to this function are incorrect
   |
   = note: expected struct `Id<identity::Log>`
-             found struct `Id<Cluster>`
+             found struct `Id<Locket>`
 note: associated function defined here
  --> src/client.rs
   |

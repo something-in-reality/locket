@@ -2,10 +2,10 @@
 use identity::{Credential, Names, Root, Seed};
 
 fn main() {
-    let cluster = Seed::<Root>::generate().child(&"dev".parse().unwrap());
+    let locket = Seed::<Root>::generate().child(&"dev".parse().unwrap());
     let names = Names {
-        cluster: "dev".parse().unwrap(),
+        locket: "dev".parse().unwrap(),
         host: "dev-3".parse().unwrap(),
     };
-    let _ = Credential::new(&cluster, names, None);
+    let _ = Credential::new(&locket, names, None);
 }

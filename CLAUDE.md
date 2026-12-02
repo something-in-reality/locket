@@ -27,7 +27,7 @@ the log's folds.
 | account | A provider account the lockets hold: a DNS zone, a cloud project. |
 | key | The one secret a person holds, `~/.config/locket/key` or `LOCKET_KEY`; every locket's keys derive from it. |
 
-In the code, `Declaration` is a locket resolved onto its hosts, and `Seed<Root>`, `Seed<Cluster>`
+In the code, `Declaration` is a locket resolved onto its hosts, and `Seed<Root>`, `Seed<Locket>`
 and `Seed<Host>` are the key and its derivations.
 
 ## Layout
@@ -78,11 +78,11 @@ The lockets this locket deploys live in `~/code/infrastructure`, a separate repo
   records and the hosts' processes are therefore of the deploying binary's commit, and the lock
   follows the binary. No input pins locket and no schema number is compared: one commit writes
   the flake and composes it. Upgrading is installing a new `locket` and deploying.
-- **Identity.** `Seed<Root>` (the key) → `Seed<Cluster>` (a locket's, by its name) →
+- **Identity.** `Seed<Root>` (the key) → `Seed<Locket>` (a locket's, by its name) →
   `Seed<Host>`, BLAKE3 derivations by name under fixed context strings: those with values keep
   the word `belmont`, since changing one changes every id and unseals nothing; a new one says
   `locket`. A seed's id is the public half of
-  its endpoint key. `Seed<Cluster>` also derives `Seed<Log>`, apart from any host, sealed to the
+  its endpoint key. `Seed<Locket>` also derives `Seed<Log>`, apart from any host, sealed to the
   host that holds `log`; its id names the log. A NixOS host's credential (`/boot/locket`) holds
   its seed, the locket's names and id, the log's id and the relay; a Mac derives its own from the
   key. `deploy` holds each NixOS host's credential to the

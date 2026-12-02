@@ -111,7 +111,7 @@ mod tests {
     const DESTINATION: &[u8] = b"/home/dyl/.netrc";
     const PLAINTEXT: &[u8] = b"machine example.com password hunter2";
 
-    // The host `dev-3` in cluster `dev` under the known-answer root.
+    // The host `dev-3` in locket `dev` under the known-answer root.
     fn known_host() -> Seed<Host> {
         fixture::known_root()
             .child(&"dev".parse().expect("a DNS label"))
