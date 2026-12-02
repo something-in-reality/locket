@@ -857,9 +857,19 @@ async fn reachable(cluster: &Cluster) -> Result<Vec<(Name, EndpointId)>> {
         }
     }
     if reachable.is_empty() {
-        bail!("no object host reachable: {}", refusals.join("; "));
+        return Err(unreached(&refusals));
     }
     Ok(reachable)
+}
+
+/// Returns why no object host is reachable: each object host's `refusals`, or, when there are
+/// none, that `[roles]` names no object host.
+fn unreached(refusals: &[String]) -> anyhow::Error {
+    if refusals.is_empty() {
+        anyhow!("no object host to hold the closures: `[roles]` names no `object` host")
+    } else {
+        anyhow!("no object host reachable: {}", refusals.join("; "))
+    }
 }
 
 #[cfg(test)]
@@ -932,6 +942,23 @@ pub(crate) mod tests {
             moved.to_string(),
             "relay n0's differs from `https://relay.example.org/`, which this machine's \
              membership pins at `/etc/belmont/cluster.toml`; moving the relay is not built"
+        );
+    }
+
+    // With no object host reachable, the error names each one's refusal, or, when `[roles]`
+    // names none, says so.
+    #[test]
+    fn no_object_host_reachable_names_why() {
+        assert_eq!(
+            unreached(&[]).to_string(),
+            "no object host to hold the closures: `[roles]` names no `object` host"
+        );
+        let refusals = [String::from(
+            "timed out connecting to object host `a` after 5s",
+        )];
+        assert_eq!(
+            unreached(&refusals).to_string(),
+            "no object host reachable: timed out connecting to object host `a` after 5s"
         );
     }
 
