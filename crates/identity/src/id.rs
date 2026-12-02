@@ -61,6 +61,14 @@ impl<L: Level> Id<L> {
     pub fn as_bytes(&self) -> &[u8; 32] {
         self.endpoint_id.as_bytes()
     }
+
+    /// Returns the id in z-base-32, the form iroh and pkarr name a key in a domain name: 52
+    /// lower-case letters and digits, short enough for a cloud label's value where the hex form
+    /// is not.
+    #[must_use]
+    pub fn to_z32(&self) -> String {
+        self.endpoint_id.to_z32()
+    }
 }
 
 impl Id<Cluster> {

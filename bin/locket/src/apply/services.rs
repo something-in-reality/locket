@@ -849,15 +849,22 @@ pub(super) mod tests {
             files: BTreeMap::new(),
         }])
         .and_then(|declaration| {
-            declaration.with_hosts([google_cloud::Host {
-                name: String::from("forge"),
-                project: String::from("acme-infra"),
-                zone: "us-central1-a".parse().expect("a zone"),
-                machine_type: String::from("c4a-standard-4"),
-                disk: 100,
-                architecture: google_cloud::Architecture::Arm64,
-                ports: vec!["23566/udp".parse().expect("a port")],
-            }])
+            let home = google_cloud::Cluster {
+                name: String::from("home"),
+                id: String::from("8ejkmcpqxot1uwisza345h769ybndrfg8ejkmcpqxot1uwisza34"),
+            };
+            declaration.with_hosts(
+                &home,
+                [google_cloud::Host {
+                    name: String::from("forge"),
+                    project: String::from("acme-infra"),
+                    zone: "us-central1-a".parse().expect("a zone"),
+                    machine_type: String::from("c4a-standard-4"),
+                    disk: 100,
+                    architecture: google_cloud::Architecture::Arm64,
+                    ports: vec!["23566/udp".parse().expect("a port")],
+                }],
+            )
         })
         .expect("the declaration");
         let held = Held::from([(
@@ -880,27 +887,27 @@ pub(super) mod tests {
     fn a_projects_cloud_hosts_are_laid_out_as_every_kind() {
         let network = Listed {
             kind: Kind::GoogleCloud(google_cloud::Kind::Network),
-            id: String::from("locket"),
+            id: String::from("home"),
             fields: fields(json!({ "autoCreateSubnetworks": true, "mtu": 1500 })),
         };
         let staging = Listed {
             kind: Kind::GoogleCloud(google_cloud::Kind::Staging {
-                name: String::from("locket-old"),
+                host: String::from("old"),
             }),
-            id: String::from("locket-old"),
-            fields: fields(json!({ "image": true, "bucket": null })),
+            id: String::from("old"),
+            fields: fields(json!({ "image": "home-old", "bucket": null })),
         };
         let services = acme(vec![network, staging]);
         assert_eq!(
             plain(&services.render(&Layout::default())),
             "google-cloud · acme-infra\n  \
-             + address us-central1 locket-forge  addressType EXTERNAL · networkTier PREMIUM\n  \
-             + firewall locket-forge             allowed [\"udp:23566\"] · sourceRanges \
-             [\"0.0.0.0/0\"] · targetTags [\"locket-forge\"]\n  \
-             + instance locket-forge             architecture ARM64 · diskSizeGb 100 · \
+             + address us-central1 forge  addressType EXTERNAL · networkTier PREMIUM\n  \
+             + firewall forge             allowed [\"udp:23566\"] · sourceRanges \
+             [\"0.0.0.0/0\"] · targetTags [\"home-forge\"]\n  \
+             + instance forge             architecture ARM64 · diskSizeGb 100 · \
              machineType c4a-standard-4 · status RUNNING · zone us-central1-a\n  \
-             - staging locket-old                bucket none · image true\n\
-             \x20                                     \
+             - staging old                bucket none · image home-old\n\
+             \x20                              \
              deletes the image and upload an interrupted creation left\n"
         );
     }
@@ -918,11 +925,11 @@ pub(super) mod tests {
         assert_eq!(services.created(), BTreeSet::from([forge]));
         services.imaged().expect("nothing fails");
         let why = "cannot give the image of host `forge`: project `acme-infra` keeps no \
-                   `locket-image-0c1n8wqpamqvbxd2fbm1nh0yzynvl2fb`, and nix on this machine \
-                   builds no aarch64-linux; run `apply` on a machine that builds aarch64-linux, \
-                   or give this one a builder for it";
+                   `home-0c1n8wqpamqvbxd2fbm1nh0yzynvl2fb` of cluster `home`, and nix on this \
+                   machine builds no aarch64-linux; run `apply` on a machine that builds \
+                   aarch64-linux, or give this one a builder for it";
         let instance = Kind::GoogleCloud(google_cloud::Kind::Instance {
-            name: String::from("locket-forge"),
+            host: String::from("forge"),
         });
         let failing = acme(Listing {
             failed: vec![(instance, Failure::Refused(why.to_owned()))],

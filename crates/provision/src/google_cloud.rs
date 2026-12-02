@@ -7,25 +7,30 @@
 //! them, as when the cluster fails to read, a project is not read. The provider's token,
 //! `services/google-cloud/token.secret`, is a service account's key as JSON.
 //!
-//! Every object locket makes is named `locket…`, and a read lists only those: the network
-//! `locket`, one per project, with a subnet in each region, MTU 1500; and per host
-//! `locket-<host>`: an external premium address in the host's region, a firewall rule that admits
-//! from anywhere the host's [`Port`]s, and the instance, on that network and address, tagged by its
-//! name, with no service account and no metadata. A project serves one cluster: two clusters'
-//! hosts in one project would each list the other's as undeclared.
+//! Every object locket makes in a project belongs to one cluster ([`Cluster`]): its
+//! `description` is `locket <id>`, the cluster's id in iroh's z-base-32 form, and a staging
+//! bucket, which has no description, carries the id as its label `locket-cluster` and its host as
+//! `locket-host`. A read lists only this cluster's objects, decided by that mark and never by a
+//! name, so an object of another cluster, or of none, is not listed, changed or deleted, and one
+//! project holds any number of clusters. Each is named after the cluster: the network
+//! `<cluster>`, with a subnet in each region, MTU 1500; and per host `<cluster>-<host>`: an
+//! external premium address in the host's region, a firewall rule that admits from anywhere the
+//! host's [`Port`]s, and the instance, on that network and address, tagged by its name, with no
+//! service account and no metadata. A cluster whose names Compute or Cloud Storage would refuse
+//! is refused when its hosts are given ([`Cluster::refused`]).
 //!
 //! An instance boots the image [`Images`] gives for its host, the base image of its platform for
-//! every host but the bootstrap's, which carries no credential and is shared: the project keeps
-//! it as `locket-image-<digest>`, the digest of its store path, imported by the first creation
-//! that needs it and deleted when another image of its architecture is imported, or with the
-//! network. Its second disk is the host's credential as a FAT volume labelled `locket`
-//! ([`Images::volume`]), which the host's system takes at its first boot and removes from the
-//! volume; the wiped disk stays attached and is deleted with the instance. Each is staged as
-//! `disk.raw` in a gzipped tar in the bucket `<project>-locket-<host>` of the host's region and
-//! imported as an image, the volume's named `locket-<host>`; the volume's image, the upload and
-//! the bucket are deleted once the instance is made. An interrupted creation leaves them, listed
-//! as the host's `staging`, which `apply` removes, as the next creation of the instance does
-//! first.
+//! every host but the bootstrap's, which carries no credential and is shared by the cluster's
+//! instances: the project keeps it as `<cluster>-<digest>`, the digest of its store path, imported
+//! by the first creation that needs it and deleted when the cluster imports another of its
+//! architecture, or with the cluster's network. Its second disk, `<cluster>-<host>-volume`, is the
+//! host's credential as a FAT volume labelled `locket` ([`Images::volume`]), which the host's
+//! system takes at its first boot and removes from the volume; the wiped disk stays attached and
+//! is deleted with the instance. Each image is staged as `disk.raw` in a gzipped tar in the bucket
+//! `<project>-<cluster>-<host>` of the host's region and imported, the volume's as
+//! `<cluster>-<host>`; the volume's image, the upload and the bucket are deleted once the instance
+//! is made. An interrupted creation leaves them, listed as the host's `staging`, which `apply`
+//! removes, as the next creation of the instance does first.
 //!
 //! An instance's machine type is set by stopping it, and its disk grows in place, its pool at the
 //! next boot; a smaller disk, another zone or another architecture needs a new instance. A held
@@ -35,9 +40,12 @@
 //! ```toml
 //! # services/google-cloud/acme-infra/default.toml, empty
 //!
-//! # clusters/home/cluster.toml
+//! # clusters/home.toml
+//! [cluster]
+//! project = "acme-infra"
+//!
 //! [hosts.forge]
-//! system = { project = "acme-infra", zone = "us-central1-a", machine-type = "c4a-standard-4", disk = "100GiB" }
+//! system = { zone = "us-central1-a", machine-type = "c4a-standard-4", disk = "100GiB" }
 //! ports  = ["443/tcp"]
 //! ```
 
@@ -75,8 +83,18 @@ mod staging;
 #[cfg(test)]
 mod tests;
 
-/// The network every instance is on, one per project, and the prefix of every other name.
-const NETWORK: &str = "locket";
+/// The text of the description that marks an object as a cluster's, before the cluster's id.
+const MARK: &str = "locket ";
+
+/// The labels of a staging bucket: the cluster's id, and the host it stages.
+const CLUSTER_LABEL: &str = "locket-cluster";
+const HOST_LABEL: &str = "locket-host";
+
+/// The device name of an instance's volume, and the label of the volume's filesystem.
+const VOLUME: &str = "locket";
+
+/// The longest name Compute Engine and Cloud Storage take.
+const LONGEST: usize = 63;
 
 /// Compute Engine's API.
 const COMPUTE: &str = "https://compute.googleapis.com";
@@ -114,50 +132,46 @@ const RUNNING: &str = "RUNNING";
 /// The statuses of an instance on its way to [`RUNNING`], which agree with it.
 const STARTING: [&str; 3] = [RUNNING, "PROVISIONING", "STAGING"];
 
-/// The prefix of an image the project keeps for every host whose instance boots it, before its
-/// digest.
-const CACHED: &str = "locket-image-";
-
 /// The machine series whose boot disk is Hyperdisk, which take no Persistent Disk.
 const HYPERDISK: [&str; 9] = ["c4", "c4a", "c4d", "n4", "n4a", "n4d", "m4", "x4", "h4d"];
 
-/// A Google Cloud resource of a project.
+/// A Google Cloud resource of a project, of the cluster, by the host it is of.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, strum::IntoStaticStr)]
 #[strum(serialize_all = "snake_case")]
 pub enum Kind {
-    /// The network `locket`.
+    /// The cluster's network.
     Network,
-    /// The external address `name` in `region`.
+    /// The external address of `host` in `region`.
     Address {
         /// The address's region.
         region: String,
-        /// Its name.
-        name: String,
+        /// The host it is of.
+        host: String,
     },
-    /// The firewall rule `name`.
+    /// The firewall rule of `host`.
     Firewall {
-        /// The rule's name.
-        name: String,
+        /// The host it is of.
+        host: String,
     },
-    /// The instance `name`.
+    /// The instance of `host`.
     Instance {
-        /// The instance's name.
-        name: String,
+        /// The host it is of.
+        host: String,
     },
-    /// The image `name`, with its upload and bucket, left by an interrupted creation of the
-    /// instance of that name.
+    /// The volume's image, with its upload and bucket, left by an interrupted creation of the
+    /// instance of `host`.
     Staging {
-        /// The instance's name.
-        name: String,
+        /// The host it is of.
+        host: String,
     },
 }
 
 impl Kind {
-    /// Returns the cloud host whose instance this is: an instance's name without `locket-`.
+    /// Returns the cloud host whose instance this is.
     #[must_use]
     pub fn host(&self) -> Option<&str> {
         match self {
-            Kind::Instance { name } => host(name),
+            Kind::Instance { host } => Some(host),
             _ => None,
         }
     }
@@ -168,8 +182,8 @@ impl kind::Kind for Kind {
         const NETWORK: Info = Info {
             replaced_by: &[AUTO_SUBNETS, MTU],
             effects: Effects {
-                remove: "deletes the network and the images kept for new instances; Compute \
-                         refuses while a firewall rule or an instance is on it",
+                remove: "deletes the cluster's network and the images it keeps for new \
+                         instances; Compute refuses while a firewall rule or an instance is on it",
                 ..Effects::PLAIN
             },
             ..Info::new(Step::Network)
@@ -240,27 +254,108 @@ impl kind::Kind for Kind {
 }
 
 impl fmt::Display for Kind {
-    /// Writes `network/locket`, `address/<region>/<name>`, `firewall/<name>`,
-    /// `instance/<name>` or `staging/<name>`.
+    /// Writes `network`, `address/<region>/<host>`, `firewall/<host>`, `instance/<host>` or
+    /// `staging/<host>`.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Kind::Network => write!(f, "network/{NETWORK}"),
-            Kind::Address { region, name } => write!(f, "address/{region}/{name}"),
-            Kind::Firewall { name } => write!(f, "firewall/{name}"),
-            Kind::Instance { name } => write!(f, "instance/{name}"),
-            Kind::Staging { name } => write!(f, "staging/{name}"),
+            Kind::Network => write!(f, "network"),
+            Kind::Address { region, host } => write!(f, "address/{region}/{host}"),
+            Kind::Firewall { host } => write!(f, "firewall/{host}"),
+            Kind::Instance { host } => write!(f, "instance/{host}"),
+            Kind::Staging { host } => write!(f, "staging/{host}"),
         }
     }
 }
 
-/// `<project>/default.toml`, empty, with the cluster's hosts in the project once
+/// `<project>/default.toml`, empty, with the cluster and its hosts in the project once
 /// [`Declaration::with_hosts`](crate::Declaration::with_hosts) gave them.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Project {
-    /// The hosts; `None` before the cluster's are given.
+    /// The cluster and its hosts in the project; `None` before they are given.
     #[serde(skip)]
-    pub(crate) hosts: Option<Vec<Host>>,
+    pub(crate) cluster: Option<(Cluster, Vec<Host>)>,
+}
+
+/// The cluster a project's objects belong to: its name, which names them, and its id in iroh's
+/// z-base-32 form, which marks them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Cluster {
+    /// The cluster's name.
+    pub name: String,
+    /// The cluster's id, in iroh's z-base-32 form: 52 lower-case letters and digits.
+    pub id: String,
+}
+
+impl Cluster {
+    /// Returns the description that marks an object as the cluster's: `locket <id>`.
+    fn mark(&self) -> String {
+        format!("{MARK}{}", self.id)
+    }
+
+    /// Returns whether an object of `description` is the cluster's.
+    fn owns(&self, description: Option<&str>) -> bool {
+        description.and_then(|text| text.strip_prefix(MARK)) == Some(self.id.as_str())
+    }
+
+    /// Returns whether a bucket of `labels` is the cluster's.
+    fn labels(&self, labels: &BTreeMap<String, String>) -> bool {
+        labels.get(CLUSTER_LABEL) == Some(&self.id)
+    }
+
+    /// Returns the name of `host`'s address, firewall rule, instance, boot disk and volume's
+    /// image: `<cluster>-<host>`.
+    fn named(&self, host: &str) -> String {
+        format!("{}-{host}", self.name)
+    }
+
+    /// Returns the name of `host`'s volume's disk: `<cluster>-<host>-volume`.
+    fn volume(&self, host: &str) -> String {
+        format!("{}-{host}-volume", self.name)
+    }
+
+    /// Returns the name the cluster keeps the image of store path digest `digest` under:
+    /// `<cluster>-<digest>`.
+    fn kept(&self, digest: &str) -> String {
+        format!("{}-{digest}", self.name)
+    }
+
+    /// Returns the bucket the instance of `host` in `project` is staged in:
+    /// `<project>-<cluster>-<host>`.
+    fn bucket(&self, project: &str, host: &str) -> String {
+        format!("{project}-{}-{host}", self.name)
+    }
+
+    /// Returns the host an object of the cluster named `name` is of: `name` without
+    /// `<cluster>-`.
+    fn host<'a>(&self, name: &'a str) -> Option<&'a str> {
+        name.strip_prefix(self.name.as_str())?.strip_prefix('-')
+    }
+
+    /// Returns why Compute or Cloud Storage would refuse the names of `host`'s objects in
+    /// `project`: a cluster's name that starts with no lower-case letter, as a Compute name
+    /// must; a name of a disk, a kept image or a staging bucket longer than 63 characters.
+    #[must_use]
+    pub fn refused(&self, project: &str, host: &str) -> Option<String> {
+        let cluster = &self.name;
+        if !cluster.starts_with(|c: char| c.is_ascii_lowercase()) {
+            return Some(format!(
+                "invalid cluster `{cluster}` of cloud host `{host}`: Compute Engine names its \
+                 objects `{cluster}-…`, and a name starts with a lower-case letter"
+            ));
+        }
+        let digest = "0".repeat(32);
+        let names = [
+            ("volume's disk", self.volume(host)),
+            ("kept image", self.kept(&digest)),
+            ("staging bucket", self.bucket(project, host)),
+        ];
+        let (what, name) = names.into_iter().find(|(_, name)| name.len() > LONGEST)?;
+        Some(format!(
+            "invalid cloud host `{host}` of cluster `{cluster}` in project `{project}`: its \
+             {what} `{name}` is longer than {LONGEST} characters"
+        ))
+    }
 }
 
 /// A zone of Compute Engine, `<region>-<letter>`, as `us-central1-a`.
@@ -474,34 +569,6 @@ pub trait Images {
     fn volume<'a>(&'a self, host: &'a str) -> LocalBoxFuture<'a, Result<File, ImageError>>;
 }
 
-/// Returns the name of `host`'s address, firewall rule, instance and staging image:
-/// `locket-<host>`.
-fn named(host: &str) -> String {
-    format!("{NETWORK}-{host}")
-}
-
-/// Returns the name the project keeps the image of store path digest `digest` under:
-/// `locket-image-<digest>`.
-fn cached(digest: &str) -> String {
-    format!("{CACHED}{digest}")
-}
-
-/// Returns whether `name` is an image's [`cached`] name: `locket-image-` and 32 characters of
-/// nix's base32.
-fn is_cached(name: &str) -> bool {
-    name.strip_prefix(CACHED).is_some_and(|digest| {
-        digest.len() == 32
-            && digest
-                .chars()
-                .all(|c| c.is_ascii_digit() || c.is_ascii_lowercase() && !"eotu".contains(c))
-    })
-}
-
-/// Returns the host an object named `name` is of: `name` without `locket-`.
-fn host(name: &str) -> Option<&str> {
-    name.strip_prefix(NETWORK)?.strip_prefix('-')
-}
-
 /// Returns the last segment of `link`, a Compute URL or a bare name.
 fn last(link: &str) -> &str {
     link.rsplit('/').next().unwrap_or(link)
@@ -521,43 +588,38 @@ fn allowed<'a>(ports: impl IntoIterator<Item = &'a Port>) -> Json {
     Json::from(allowed)
 }
 
-/// Returns the bucket the instance of `host` in `project` is staged in,
-/// `<project>-locket-<host>`, or why Cloud Storage refuses it: a name longer than 63 characters.
-fn bucket(project: &str, host: &str) -> Result<String, String> {
-    let bucket = format!("{project}-{}", named(host));
-    if bucket.len() > 63 {
-        return Err(format!(
-            "invalid host `{host}` of project `{project}`: its staging bucket `{bucket}` is longer \
-             than 63 characters"
-        ));
-    }
-    Ok(bucket)
-}
-
-/// Returns the resources `hosts` declare in `project`, with their fields: the network, when one
-/// names it, and each host's address, firewall rule and instance.
+/// Returns the resources `hosts`, of `cluster`, declare in `project`, with their fields: the
+/// cluster's network, when one names it, and each host's address, firewall rule and instance.
 ///
 /// # Errors
 ///
-/// [`Error::Declared`](crate::Error::Declared) when a host's staging bucket is refused
-/// ([`bucket`]).
-pub(crate) fn resources(project: &str, hosts: &[Host]) -> crate::Result<Vec<(Kind, Fields<Json>)>> {
+/// [`Error::Declared`](crate::Error::Declared) when a host's names are refused
+/// ([`Cluster::refused`]).
+pub(crate) fn resources(
+    cluster: &Cluster,
+    project: &str,
+    hosts: &[Host],
+) -> crate::Result<Vec<(Kind, Fields<Json>)>> {
     let fields = |value: Json| -> Fields<Json> {
         serde_json::from_value(value).expect("an object's fields")
     };
     let mut resources = Vec::new();
     for host in hosts {
-        bucket(project, &host.name).map_err(crate::Error::declared)?;
-        let name = named(&host.name);
+        if let Some(refused) = cluster.refused(project, &host.name) {
+            return Err(crate::Error::declared(refused));
+        }
+        let name = cluster.named(&host.name);
         resources.push((
             Kind::Address {
                 region: host.zone.region().to_owned(),
-                name: name.clone(),
+                host: host.name.clone(),
             },
             fields(json!({ ADDRESS_TYPE: "EXTERNAL", NETWORK_TIER: "PREMIUM" })),
         ));
         resources.push((
-            Kind::Firewall { name: name.clone() },
+            Kind::Firewall {
+                host: host.name.clone(),
+            },
             fields(json!({
                 ALLOWED: allowed(&host.ports),
                 SOURCE_RANGES: ["0.0.0.0/0"],
@@ -565,7 +627,9 @@ pub(crate) fn resources(project: &str, hosts: &[Host]) -> crate::Result<Vec<(Kin
             })),
         ));
         resources.push((
-            Kind::Instance { name },
+            Kind::Instance {
+                host: host.name.clone(),
+            },
             fields(json!({
                 ZONE: host.zone.to_string(),
                 MACHINE_TYPE: host.machine_type,
@@ -649,12 +713,13 @@ struct Sdk {
     machine_types: client::MachineTypes,
 }
 
-/// One project's client: its name, the service account's credentials, Compute's and Cloud
-/// Storage's endpoints, the SDK's clients once built, locket's HTTP client, the source of its
-/// hosts' disks, when given, and the lock one creation at a time holds while it takes the image
-/// its instance boots.
+/// One project's client, of one cluster: the project's name, the cluster, the service account's
+/// credentials, Compute's and Cloud Storage's endpoints, the SDK's clients once built, locket's
+/// HTTP client, the source of its hosts' disks, when given, and the lock one creation at a time
+/// holds while it takes the image its instance boots.
 pub(crate) struct Client<'a> {
     project: String,
+    cluster: Cluster,
     credentials: Credentials,
     compute: String,
     storage: String,
@@ -668,6 +733,7 @@ impl fmt::Debug for Client<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("google_cloud::Client")
             .field("project", &self.project)
+            .field("cluster", &self.cluster.name)
             .finish_non_exhaustive()
     }
 }
@@ -687,14 +753,15 @@ macro_rules! built {
 }
 
 impl<'a> Client<'a> {
-    /// Returns the client of `project`, authenticated by the service account key `key`, whose
-    /// hosts' disks `images` gives, when given.
+    /// Returns the client of `cluster`'s objects in `project`, authenticated by the service
+    /// account key `key`, whose hosts' disks `images` gives, when given.
     ///
     /// # Errors
     ///
     /// [`google::refused`] when `key` is not a service account's key as JSON.
     pub(crate) fn new(
         project: &str,
+        cluster: Cluster,
         key: &str,
         images: Option<&'a dyn Images>,
     ) -> Call<Client<'a>> {
@@ -705,14 +772,21 @@ impl<'a> Client<'a> {
                 let why = crate::pass::refused(&error);
                 google::refused(crate::Provider::GoogleCloud, why.message())
             })?;
-        Ok(Client::at(project, credentials, (COMPUTE, STORAGE), images))
+        Ok(Client::at(
+            project,
+            cluster,
+            credentials,
+            (COMPUTE, STORAGE),
+            images,
+        ))
     }
 
-    /// Returns the client of `project` with `credentials`, against Compute at `compute` and Cloud
-    /// Storage at `storage`, whose hosts' disks `images` gives, when given. The SDK's HTTP client
-    /// takes rustls's default provider, which this installs as ring.
+    /// Returns the client of `cluster`'s objects in `project` with `credentials`, against Compute
+    /// at `compute` and Cloud Storage at `storage`, whose hosts' disks `images` gives, when given.
+    /// The SDK's HTTP client takes rustls's default provider, which this installs as ring.
     pub(crate) fn at(
         project: &str,
+        cluster: Cluster,
         credentials: Credentials,
         (compute, storage): (&str, &str),
         images: Option<&'a dyn Images>,
@@ -720,6 +794,7 @@ impl<'a> Client<'a> {
         http::install_ring();
         Client {
             project: project.to_owned(),
+            cluster,
             credentials,
             compute: compute.to_owned(),
             storage: storage.to_owned(),
@@ -748,7 +823,7 @@ impl<'a> Client<'a> {
             .await
     }
 
-    /// Returns the network `locket`, when the project holds it.
+    /// Returns the cluster's network, when the project holds it.
     async fn networks(&self) -> Call<Vec<Listed>> {
         let mut pages = self
             .sdk()
@@ -763,14 +838,14 @@ impl<'a> Client<'a> {
             listed.extend(
                 page.items
                     .into_iter()
-                    .filter(|network| network.name.as_deref() == Some(NETWORK))
+                    .filter(|held| self.cluster.owns(held.description.as_deref()))
                     .map(network),
             );
         }
         Ok(listed)
     }
 
-    /// Returns each address `locket-…` of every region.
+    /// Returns each address of the cluster's, of every region.
     async fn addresses(&self) -> Call<Vec<Listed>> {
         let sdk = self.sdk().await?;
         let mut pages = sdk
@@ -782,12 +857,12 @@ impl<'a> Client<'a> {
         while let Some(page) = pages.next().await {
             let page = called(page)?;
             let addresses = page.items.into_values().flat_map(|scoped| scoped.addresses);
-            listed.extend(addresses.filter_map(address));
+            listed.extend(addresses.filter_map(|held| self.address(held)));
         }
         Ok(listed)
     }
 
-    /// Returns each firewall rule `locket-…`.
+    /// Returns each firewall rule of the cluster's.
     async fn firewalls(&self) -> Call<Vec<Listed>> {
         let mut pages = self
             .sdk()
@@ -798,12 +873,13 @@ impl<'a> Client<'a> {
             .by_page();
         let mut listed = Vec::new();
         while let Some(page) = pages.next().await {
-            listed.extend(called(page)?.items.into_iter().filter_map(firewall));
+            let page = called(page)?.items.into_iter();
+            listed.extend(page.filter_map(|held| self.firewall_listed(held)));
         }
         Ok(listed)
     }
 
-    /// Returns each instance `locket-…` of every zone.
+    /// Returns each instance of the cluster's, of every zone.
     async fn instances(&self) -> Call<Vec<Listed>> {
         let sdk = self.sdk().await?;
         let mut pages = sdk
@@ -815,7 +891,7 @@ impl<'a> Client<'a> {
         while let Some(page) = pages.next().await {
             let page = called(page)?;
             let instances = page.items.into_values().flat_map(|scoped| scoped.instances);
-            listed.extend(instances.filter_map(instance));
+            listed.extend(instances.filter_map(|held| self.instance_listed(held)));
         }
         Ok(listed)
     }
@@ -842,15 +918,16 @@ impl<'a> Client<'a> {
             .set_instance(name)
             .send()
             .await;
-        instance(called(held)?)
-            .ok_or_else(|| Failure::Unknown(format!("instance `{name}` unnamed")))
+        self.instance_listed(called(held)?)
+            .ok_or_else(|| Failure::Unknown(format!("instance `{name}` is not the cluster's")))
     }
 
-    /// Creates the instance `name` with `fields`: checks its machine type's architecture, reads
-    /// its address, clears a leftover staging, takes the image its host boots from the project or
-    /// imports it ([`Client::boot_image`]), stages its host's credential volume, creates it from
-    /// both, and deletes what was staged, also when the creation fails.
-    async fn create_instance(&self, name: &str, fields: &Fields<Json>) -> Call<Listed> {
+    /// Creates the instance of `host` with `fields`: checks its machine type's architecture,
+    /// reads its address, clears a leftover staging, takes the image its host boots from the
+    /// project or imports it ([`Client::boot_image`]), stages its host's credential volume,
+    /// creates it from both, and deletes what was staged, also when the creation fails.
+    async fn create_instance(&self, host: &str, fields: &Fields<Json>) -> Call<Listed> {
+        let name = &self.cluster.named(host);
         let text = |field: &str| {
             fields
                 .get(field)
@@ -863,8 +940,6 @@ impl<'a> Client<'a> {
             .get(DISK)
             .and_then(Json::as_u64)
             .ok_or_else(|| Failure::Refused(format!("`{DISK}` of instance `{name}` missing")))?;
-        let host = host(name)
-            .ok_or_else(|| Failure::Refused(format!("instance `{name}` names no host")))?;
         let sdk = self.sdk().await?;
         let held = sdk
             .machine_types
@@ -894,13 +969,13 @@ impl<'a> Client<'a> {
         let ip = called(ip)?
             .address
             .ok_or_else(|| Failure::Unknown(format!("address `{name}` holds no IP address")))?;
-        self.unstage(name).await?;
+        self.unstage(host).await?;
         let created = async {
             let images = self
                 .images
                 .ok_or_else(|| Failure::Refused(format!("no image of host `{host}` is given")))?;
             let boot = self
-                .boot_image(images, name, region(zone), architecture, disk)
+                .boot_image(images, host, region(zone), architecture, disk)
                 .await?;
             let volume = images
                 .volume(host)
@@ -908,12 +983,14 @@ impl<'a> Client<'a> {
                 .map_err(|error| Failure::Refused(format!("{error:#}")))?;
             let (disk_type, smallest) = disk_type(machine_type);
             let volume = self
-                .stage(name, name, region(zone), volume, None, smallest)
+                .stage(name, host, region(zone), volume, None, smallest)
                 .await?;
+            let mark = self.cluster.mark();
             let disk_type = format!("zones/{zone}/diskTypes/{disk_type}");
             let size = |gib: u64| i64::try_from(gib).unwrap_or(i64::MAX);
             let body = Instance::new()
                 .set_name(name)
+                .set_description(&mark)
                 .set_machine_type(format!("zones/{zone}/machineTypes/{machine_type}"))
                 .set_disks([
                     AttachedDisk::new()
@@ -922,22 +999,25 @@ impl<'a> Client<'a> {
                         .set_initialize_params(
                             AttachedDiskInitializeParams::new()
                                 .set_disk_name(name)
+                                .set_description(&mark)
                                 .set_disk_size_gb(size(disk))
                                 .set_disk_type(&disk_type)
                                 .set_source_image(boot),
                         ),
                     AttachedDisk::new()
                         .set_auto_delete(true)
-                        .set_device_name(NETWORK)
+                        .set_device_name(VOLUME)
                         .set_initialize_params(
                             AttachedDiskInitializeParams::new()
+                                .set_disk_name(self.cluster.volume(host))
+                                .set_description(&mark)
                                 .set_disk_size_gb(size(smallest))
                                 .set_disk_type(&disk_type)
                                 .set_source_image(volume),
                         ),
                 ])
                 .set_network_interfaces([NetworkInterface::new()
-                    .set_network(format!("global/networks/{NETWORK}"))
+                    .set_network(format!("global/networks/{}", self.cluster.name))
                     .set_nic_type(model::network_interface::NicType::Gvnic)
                     .set_access_configs([AccessConfig::new()
                         .set_name("external")
@@ -957,7 +1037,7 @@ impl<'a> Client<'a> {
             self.done(insert.poller()).await
         }
         .await;
-        let unstaged = self.unstage(name).await;
+        let unstaged = self.unstage(host).await;
         created?;
         unstaged?;
         self.instance(zone, name).await
@@ -1031,7 +1111,7 @@ fn disk_type(machine_type: &str) -> (&'static str, u64) {
 fn network(network: Network) -> Listed {
     Listed {
         kind: ResourceKind::GoogleCloud(Kind::Network),
-        id: String::from(NETWORK),
+        id: network.name.clone().unwrap_or_default(),
         fields: Fields::from([
             (
                 String::from(AUTO_SUBNETS),
@@ -1042,96 +1122,110 @@ fn network(network: Network) -> Listed {
     }
 }
 
-/// Returns the address as the plan holds it, when locket named it, with its IP address.
-fn address(address: Address) -> Option<Listed> {
-    let name = address.name.filter(|name| host(name).is_some())?;
-    let region = last(address.region.as_deref().unwrap_or_default()).to_owned();
-    let name_of = |value: Option<&str>| Json::from(value.unwrap_or_default());
-    Some(Listed {
-        id: format!("{region}/{name}"),
-        kind: ResourceKind::GoogleCloud(Kind::Address { region, name }),
-        fields: Fields::from([
-            (
-                String::from(ADDRESS_TYPE),
-                name_of(address.address_type.as_ref().and_then(|value| value.name())),
-            ),
-            (
-                String::from(NETWORK_TIER),
-                name_of(address.network_tier.as_ref().and_then(|value| value.name())),
-            ),
-            (String::from("address"), name_of(address.address.as_deref())),
-        ]),
-    })
-}
+impl Client<'_> {
+    /// Returns the host the object `name` of `description` is of, when the cluster's mark says
+    /// it is the cluster's.
+    fn owned(&self, name: Option<&str>, description: Option<&str>) -> Option<String> {
+        if !self.cluster.owns(description) {
+            return None;
+        }
+        self.cluster.host(name?).map(str::to_owned)
+    }
 
-/// Returns the firewall rule as the plan holds it, when locket named it.
-fn firewall(firewall: Firewall) -> Option<Listed> {
-    let name = firewall.name.filter(|name| host(name).is_some())?;
-    let entries = firewall.allowed.iter().flat_map(|allowed| {
-        let protocol = allowed.ip_protocol.clone().unwrap_or_default();
-        let ports = if allowed.ports.is_empty() {
-            vec![String::from("all")]
-        } else {
-            allowed.ports.clone()
+    /// Returns the address as the plan holds it, when it is the cluster's, with its IP address.
+    fn address(&self, address: Address) -> Option<Listed> {
+        let host = self.owned(address.name.as_deref(), address.description.as_deref())?;
+        let name = address.name.unwrap_or_default();
+        let region = last(address.region.as_deref().unwrap_or_default()).to_owned();
+        let name_of = |value: Option<&str>| Json::from(value.unwrap_or_default());
+        Some(Listed {
+            id: format!("{region}/{name}"),
+            kind: ResourceKind::GoogleCloud(Kind::Address { region, host }),
+            fields: Fields::from([
+                (
+                    String::from(ADDRESS_TYPE),
+                    name_of(address.address_type.as_ref().and_then(|value| value.name())),
+                ),
+                (
+                    String::from(NETWORK_TIER),
+                    name_of(address.network_tier.as_ref().and_then(|value| value.name())),
+                ),
+                (String::from("address"), name_of(address.address.as_deref())),
+            ]),
+        })
+    }
+
+    /// Returns the firewall rule as the plan holds it, when it is the cluster's.
+    fn firewall_listed(&self, firewall: Firewall) -> Option<Listed> {
+        let host = self.owned(firewall.name.as_deref(), firewall.description.as_deref())?;
+        let name = firewall.name.unwrap_or_default();
+        let entries = firewall.allowed.iter().flat_map(|allowed| {
+            let protocol = allowed.ip_protocol.clone().unwrap_or_default();
+            let ports = if allowed.ports.is_empty() {
+                vec![String::from("all")]
+            } else {
+                allowed.ports.clone()
+            };
+            ports
+                .into_iter()
+                .map(move |ports| format!("{protocol}:{ports}"))
+        });
+        let mut entries: Vec<String> = entries.collect();
+        entries.sort();
+        let sorted = |mut values: Vec<String>| {
+            values.sort();
+            Json::from(values)
         };
-        ports
-            .into_iter()
-            .map(move |ports| format!("{protocol}:{ports}"))
-    });
-    let mut entries: Vec<String> = entries.collect();
-    entries.sort();
-    let sorted = |mut values: Vec<String>| {
-        values.sort();
-        Json::from(values)
-    };
-    Some(Listed {
-        id: name.clone(),
-        kind: ResourceKind::GoogleCloud(Kind::Firewall { name }),
-        fields: Fields::from([
-            (String::from(ALLOWED), Json::from(entries)),
-            (String::from(SOURCE_RANGES), sorted(firewall.source_ranges)),
-            (String::from(TARGET_TAGS), sorted(firewall.target_tags)),
-        ]),
-    })
-}
+        Some(Listed {
+            id: name,
+            kind: ResourceKind::GoogleCloud(Kind::Firewall { host }),
+            fields: Fields::from([
+                (String::from(ALLOWED), Json::from(entries)),
+                (String::from(SOURCE_RANGES), sorted(firewall.source_ranges)),
+                (String::from(TARGET_TAGS), sorted(firewall.target_tags)),
+            ]),
+        })
+    }
 
-/// Returns the instance as the plan holds it, when locket named it: its zone, machine type,
-/// boot disk's size and architecture, and status.
-fn instance(instance: Instance) -> Option<Listed> {
-    let name = instance.name.filter(|name| host(name).is_some())?;
-    let zone = last(instance.zone.as_deref().unwrap_or_default()).to_owned();
-    let boot = instance.disks.iter().find(|disk| disk.boot == Some(true));
-    let mut fields = Fields::from([
-        (String::from(ZONE), Json::from(zone.clone())),
-        (
-            String::from(MACHINE_TYPE),
-            Json::from(last(instance.machine_type.as_deref().unwrap_or_default())),
-        ),
-        (
-            String::from(STATUS),
-            Json::from(
-                instance
-                    .status
-                    .as_ref()
-                    .and_then(|status| status.name())
-                    .unwrap_or_default(),
+    /// Returns the instance as the plan holds it, when it is the cluster's: its zone, machine
+    /// type, boot disk's size and architecture, and status.
+    fn instance_listed(&self, instance: Instance) -> Option<Listed> {
+        let host = self.owned(instance.name.as_deref(), instance.description.as_deref())?;
+        let name = instance.name.unwrap_or_default();
+        let zone = last(instance.zone.as_deref().unwrap_or_default()).to_owned();
+        let boot = instance.disks.iter().find(|disk| disk.boot == Some(true));
+        let mut fields = Fields::from([
+            (String::from(ZONE), Json::from(zone.clone())),
+            (
+                String::from(MACHINE_TYPE),
+                Json::from(last(instance.machine_type.as_deref().unwrap_or_default())),
             ),
-        ),
-    ]);
-    if let Some(size) = boot.and_then(|disk| disk.disk_size_gb) {
-        fields.insert(String::from(DISK), Json::from(size));
+            (
+                String::from(STATUS),
+                Json::from(
+                    instance
+                        .status
+                        .as_ref()
+                        .and_then(|status| status.name())
+                        .unwrap_or_default(),
+                ),
+            ),
+        ]);
+        if let Some(size) = boot.and_then(|disk| disk.disk_size_gb) {
+            fields.insert(String::from(DISK), Json::from(size));
+        }
+        if let Some(architecture) = boot
+            .and_then(|disk| disk.architecture.as_ref())
+            .and_then(|architecture| architecture.name())
+        {
+            fields.insert(String::from(ARCHITECTURE), Json::from(architecture));
+        }
+        Some(Listed {
+            id: format!("{zone}/{name}"),
+            kind: ResourceKind::GoogleCloud(Kind::Instance { host }),
+            fields,
+        })
     }
-    if let Some(architecture) = boot
-        .and_then(|disk| disk.architecture.as_ref())
-        .and_then(|architecture| architecture.name())
-    {
-        fields.insert(String::from(ARCHITECTURE), Json::from(architecture));
-    }
-    Some(Listed {
-        id: format!("{zone}/{name}"),
-        kind: ResourceKind::GoogleCloud(Kind::Instance { name }),
-        fields,
-    })
 }
 
 impl Provider for Client<'_> {
@@ -1144,10 +1238,10 @@ impl Provider for Client<'_> {
         }
     }
 
-    /// Lists the network `locket`, and each address, firewall rule and instance `locket-…`, and
-    /// what interrupted creations staged. Fails each instance of `scope` the project does not
-    /// hold whose image this machine cannot give ([`BootImage::unavailable`]) and the project
-    /// does not keep, so nothing is made for it.
+    /// Lists the cluster's network, addresses, firewall rules and instances, and what its
+    /// interrupted creations staged; nothing of another cluster's or of none. Fails each instance
+    /// of `scope` the project does not hold whose image this machine cannot give
+    /// ([`BootImage::unavailable`]) and the cluster does not keep, so nothing is made for it.
     async fn read(&self, scope: &[&Kind]) -> Call<Listing> {
         let (networks, addresses, firewalls, instances, images) = futures_util::try_join!(
             self.networks(),
@@ -1177,12 +1271,12 @@ impl Provider for Client<'_> {
                         "failed to evaluate the image of host `{host}`: {error:#}"
                     ))
                 })?;
-                let name = cached(&image.digest);
+                let name = self.cluster.kept(&image.digest);
                 if let Some(why) = image.unavailable.filter(|_| !kept(&name)) {
                     let refused = format!(
-                        "cannot give the image of host `{host}`: project `{}` keeps no `{name}`, \
-                         and {why}",
-                        self.project
+                        "cannot give the image of host `{host}`: project `{}` keeps no `{name}` \
+                         of cluster `{}`, and {why}",
+                        self.project, self.cluster.name
                     );
                     let kind = ResourceKind::GoogleCloud((*kind).clone());
                     failed.push((kind, Failure::Refused(refused)));
@@ -1199,20 +1293,25 @@ impl Provider for Client<'_> {
     async fn create(&self, kind: &Kind, fields: &Fields<Json>) -> Call<Listed> {
         let sdk = self.sdk().await?;
         let project = &self.project;
+        let mark = self.cluster.mark();
         match kind {
             Kind::Network => {
+                let name = &self.cluster.name;
                 let body = Network::new()
-                    .set_name(NETWORK)
+                    .set_name(name)
+                    .set_description(mark)
                     .set_auto_create_subnetworks(true)
                     .set_mtu(1500);
                 let insert = sdk.networks.insert().set_project(project).set_body(body);
                 self.done(insert.poller()).await?;
-                let held = sdk.networks.get().set_project(project).set_network(NETWORK);
+                let held = sdk.networks.get().set_project(project).set_network(name);
                 Ok(network(called(held.send().await)?))
             }
-            Kind::Address { region, name } => {
+            Kind::Address { region, host } => {
+                let name = &self.cluster.named(host);
                 let body = Address::new()
                     .set_name(name)
+                    .set_description(mark)
                     .set_address_type(model::address::AddressType::External)
                     .set_network_tier(model::address::NetworkTier::Premium);
                 let insert = sdk
@@ -1228,19 +1327,22 @@ impl Provider for Client<'_> {
                     .set_project(project)
                     .set_region(region)
                     .set_address(name);
-                address(called(held.send().await)?)
-                    .ok_or_else(|| Failure::Unknown(format!("address `{name}` unnamed")))
+                self.address(called(held.send().await)?).ok_or_else(|| {
+                    Failure::Unknown(format!("address `{name}` is not the cluster's"))
+                })
             }
-            Kind::Firewall { name } => {
+            Kind::Firewall { host } => {
+                let name = &self.cluster.named(host);
                 let body = rule(fields)?
                     .set_name(name)
-                    .set_network(format!("global/networks/{NETWORK}"))
+                    .set_description(mark)
+                    .set_network(format!("global/networks/{}", self.cluster.name))
                     .set_direction(model::firewall::Direction::Ingress);
                 let insert = sdk.firewalls.insert().set_project(project).set_body(body);
                 self.done(insert.poller()).await?;
                 self.firewall(name).await
             }
-            Kind::Instance { name } => self.create_instance(name, fields).await,
+            Kind::Instance { host } => self.create_instance(host, fields).await,
             Kind::Staging { .. } => {
                 unreachable!("staging is listed and never declared: the plan creates none")
             }
@@ -1249,7 +1351,8 @@ impl Provider for Client<'_> {
 
     async fn update(&self, kind: &Kind, held: &Listed, fields: &Fields<Json>) -> Call<Listed> {
         match kind {
-            Kind::Firewall { name } => {
+            Kind::Firewall { .. } => {
+                let name = &held.id;
                 let patch = self
                     .sdk()
                     .await?
@@ -1308,7 +1411,7 @@ impl Provider for Client<'_> {
                     .set_instance(name);
                 self.done(delete.poller()).await
             }
-            Kind::Staging { name } => self.unstage(name).await,
+            Kind::Staging { host } => self.unstage(host).await,
         }
     }
 }
@@ -1325,8 +1428,8 @@ impl Client<'_> {
             .set_firewall(name)
             .send()
             .await;
-        firewall(called(held)?)
-            .ok_or_else(|| Failure::Unknown(format!("firewall `{name}` unnamed")))
+        self.firewall_listed(called(held)?)
+            .ok_or_else(|| Failure::Unknown(format!("firewall `{name}` is not the cluster's")))
     }
 }
 

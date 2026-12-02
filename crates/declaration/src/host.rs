@@ -94,7 +94,7 @@ pub enum Machine {
     Own(Platform),
     /// A virtual machine on a Mac the cluster declares: a table with `hypervisor`.
     Guest(Guest),
-    /// A Compute Engine instance: a table with `project`.
+    /// A Compute Engine instance: a table with `zone`.
     Cloud(Cloud),
 }
 
@@ -107,13 +107,13 @@ impl<'de> Deserialize<'de> for Machine {
             toml::Value::Table(table) if table.contains_key("hypervisor") => {
                 Guest::deserialize(value).map(Machine::Guest)
             }
-            toml::Value::Table(table) if table.contains_key("project") => {
+            toml::Value::Table(table) if table.contains_key("zone") => {
                 Cloud::deserialize(value).map(Machine::Cloud)
             }
             _ => {
                 return Err(D::Error::custom(
                     "expected a platform such as `aarch64-linux`, a guest's table with \
-                     `hypervisor`, or a cloud host's table with `project`",
+                     `hypervisor`, or a cloud host's table with `zone`",
                 ));
             }
         };
@@ -206,11 +206,12 @@ fn whole_gib<'de, D: Deserializer<'de>>(deserializer: D) -> Result<u64, D::Error
 }
 
 /// A cloud host's Compute Engine instance, as its `system` table states it: `project`, `zone`,
-/// `machine-type`, and the boot `disk` in whole GiB.
+/// `machine-type`, and the boot `disk` in whole GiB. The project is `[cluster] project` where the
+/// table states none, which the cluster's file gives when it is read.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
 pub struct Cloud {
-    pub(crate) project: String,
+    pub(crate) project: Option<String>,
     pub(crate) zone: Zone,
     pub(crate) machine_type: MachineType,
     #[serde(deserialize_with = "whole_gib")]
@@ -218,10 +219,11 @@ pub struct Cloud {
 }
 
 impl Cloud {
-    /// Returns the project: an account of `services/google-cloud/`.
+    /// Returns the project: an account of `services/google-cloud/`, its own or
+    /// `[cluster] project`.
     #[must_use]
     pub(crate) fn project(&self) -> &str {
-        &self.project
+        self.project.as_deref().unwrap_or_default()
     }
 
     /// Returns the zone.

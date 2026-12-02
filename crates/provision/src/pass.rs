@@ -124,17 +124,21 @@ impl Declaration {
 }
 
 /// Returns the client of `account`, declared as `file`, with its provider's `token`, or why the
-/// token failed, and for a Google Cloud project `images`. A Google Cloud project whose hosts
-/// [`Declaration::with_hosts`] has not given is not read, whatever its token.
+/// token failed, and for a Google Cloud project `images`, as its cluster's. A Google Cloud project
+/// whose cluster and hosts [`Declaration::with_hosts`] has not given is not read, whatever its
+/// token.
 fn client<'a>(
     file: &File,
     account: &str,
     token: Result<&SecretString, &Failure>,
     images: Option<&'a dyn Images>,
 ) -> Call<Box<dyn DynProvider + 'a>> {
-    if let File::GoogleCloud(google_cloud::Project { hosts: None }) = file {
+    let unread = || {
         let unread = "not read: its resources derive from the cluster's hosts";
-        return Err(Failure::Refused(String::from(unread)));
+        Failure::Refused(String::from(unread))
+    };
+    if let File::GoogleCloud(google_cloud::Project { cluster: None }) = file {
+        return Err(unread());
     }
     let text = token.map_err(Clone::clone)?.expose_secret();
     let bearer = || SecretString::from(text.trim().to_owned());
@@ -145,7 +149,10 @@ fn client<'a>(
         File::GoogleWorkspace(file) => {
             Box::new(google_workspace::Client::new(account, file, text)?)
         }
-        File::GoogleCloud(_) => Box::new(google_cloud::Client::new(account, text, images)?),
+        File::GoogleCloud(google_cloud::Project { cluster }) => {
+            let (cluster, _) = cluster.clone().ok_or_else(unread)?;
+            Box::new(google_cloud::Client::new(account, cluster, text, images)?)
+        }
     })
 }
 

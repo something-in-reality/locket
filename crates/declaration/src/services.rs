@@ -24,8 +24,9 @@ use crate::tree;
 /// without `services/` declares no account. A provider whose token cannot be opened as text is
 /// held with why.
 ///
-/// The cloud hosts of `cluster` declare their Google Cloud projects' resources, with `images`, if
-/// given, as their boot disks; without a cluster, no project is read.
+/// The cloud hosts of `cluster` declare their Google Cloud projects' resources, each project read
+/// as the cluster's alone, with `images`, if given, as their disks; without a cluster, no project
+/// is read.
 ///
 /// # Errors
 ///
@@ -106,7 +107,11 @@ pub fn services<'a>(
     }
     let mut declaration = provision::Declaration::new(accounts)?;
     if let Some(cluster) = cluster {
-        declaration = declaration.with_hosts(cluster.hosts().filter_map(cloud))?;
+        let owner = google_cloud::Cluster {
+            name: cluster.name().to_string(),
+            id: cluster.id().to_z32(),
+        };
+        declaration = declaration.with_hosts(&owner, cluster.hosts().filter_map(cloud))?;
     }
     Ok(declaration.open(|provider| token(&directory, root, provider), images))
 }

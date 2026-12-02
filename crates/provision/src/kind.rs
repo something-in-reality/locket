@@ -56,7 +56,7 @@ pub(crate) enum Step {
     /// Google Workspace's members of a group.
     #[strum(to_string = "google-workspace member")]
     Member,
-    /// Google Cloud's network of a project.
+    /// Google Cloud's network of a cluster in a project.
     #[strum(to_string = "google-cloud network")]
     Network,
     /// Google Cloud's addresses.

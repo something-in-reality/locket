@@ -10,8 +10,8 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 
 use super::{Accounts, Clients, pass, words};
 use crate::Declaration;
-use crate::fixtures::{PROJECT, compute, declared, done};
-use crate::google_cloud::{self, Architecture, Client, Host};
+use crate::fixtures::{PROJECT, compute, declared, dev, done, mark, ops};
+use crate::google_cloud::{self, Architecture, Client, Cluster, Host};
 use crate::resource::Provider;
 
 /// The project's account of `declaration`, against Compute and Cloud Storage at `server`.
@@ -19,6 +19,7 @@ fn accounts(declaration: &Declaration, server: &MockServer) -> Accounts<'static>
     let storage = format!("{}/", server.uri());
     let client = Client::at(
         PROJECT,
+        dev(),
         anonymous::Builder::new().build(),
         (&server.uri(), &storage),
         None,
@@ -33,29 +34,45 @@ fn accounts(declaration: &Declaration, server: &MockServer) -> Accounts<'static>
     }
 }
 
-/// Mounts what the project holds, read `reads` times: the network, and of the host `forge` the
-/// instance alone, or with its address and firewall rule when `whole`.
+/// Mounts what the project holds, read `reads` times: the networks of `dev` and of `ops`, and
+/// one of no cluster's; of `dev`'s host `forge` the instance alone, or with its address and
+/// firewall rule when `whole`; of `ops`'s host `forge` its address, firewall rule, instance and
+/// a kept image; and an instance locket made before it marked its objects.
 async fn serve(server: &MockServer, whole: bool, reads: u64) {
     let answer = |body: Json| ResponseTemplate::new(200).set_body_json(body);
     let region =
         format!("https://www.googleapis.com/compute/v1/projects/{PROJECT}/regions/us-central1");
-    let addresses = if whole {
-        json!([{ "name": "locket-forge", "address": "203.0.113.7", "addressType": "EXTERNAL",
-                 "networkTier": "PREMIUM", "region": region }])
-    } else {
-        json!([])
+    let zone =
+        format!("https://www.googleapis.com/compute/v1/projects/{PROJECT}/zones/us-central1-a");
+    let address = |name: &str, description: &str| {
+        json!({ "name": name, "description": description, "address": "203.0.113.7",
+                "addressType": "EXTERNAL", "networkTier": "PREMIUM", "region": region })
     };
-    let firewalls = if whole {
-        json!([{ "name": "locket-forge",
-                 "allowed": [{ "IPProtocol": "udp", "ports": ["23566"] }],
-                 "sourceRanges": ["0.0.0.0/0"], "targetTags": ["locket-forge"] }])
-    } else {
-        json!([])
+    let firewall = |name: &str, description: &str| {
+        json!({ "name": name, "description": description,
+                "allowed": [{ "IPProtocol": "udp", "ports": ["23566"] }],
+                "sourceRanges": ["0.0.0.0/0"], "targetTags": [name] })
     };
+    let instance = |name: &str, description: Option<&str>| {
+        json!({ "name": name, "description": description, "status": "RUNNING", "zone": zone,
+                "machineType": "zones/us-central1-a/machineTypes/c4a-standard-4",
+                "disks": [{ "boot": true, "diskSizeGb": "100", "architecture": "ARM64" }] })
+    };
+    let (ours, theirs) = (mark(&dev()), mark(&ops()));
+    let mut addresses = vec![address("ops-forge", &theirs)];
+    let mut firewalls = vec![firewall("ops-forge", &theirs)];
+    if whole {
+        addresses.push(address("dev-forge", &ours));
+        firewalls.push(firewall("dev-forge", &ours));
+    }
     for (list, body) in [
         (
             "global/networks",
-            json!({ "items": [{ "name": "locket", "autoCreateSubnetworks": true, "mtu": 1500 }] }),
+            json!({ "items": [
+                { "name": "dev", "description": ours, "autoCreateSubnetworks": true, "mtu": 1500 },
+                { "name": "ops", "description": theirs, "autoCreateSubnetworks": true, "mtu": 1500 },
+                { "name": "locket", "autoCreateSubnetworks": true, "mtu": 1500 },
+            ] }),
         ),
         (
             "aggregated/addresses",
@@ -64,14 +81,13 @@ async fn serve(server: &MockServer, whole: bool, reads: u64) {
         ("global/firewalls", json!({ "items": firewalls })),
         (
             "aggregated/instances",
-            json!({ "items": { "zones/us-central1-a": { "instances": [{
-                "name": "locket-forge", "status": "RUNNING",
-                "zone": format!("https://www.googleapis.com/compute/v1/projects/{PROJECT}/zones/us-central1-a"),
-                "machineType": "zones/us-central1-a/machineTypes/c4a-standard-4",
-                "disks": [{ "boot": true, "diskSizeGb": "100", "architecture": "ARM64" }],
-            }] } } }),
+            json!({ "items": { "zones/us-central1-a": { "instances": [
+                instance("dev-forge", Some(&ours)),
+                instance("ops-forge", Some(&theirs)),
+                instance("locket-build", None),
+            ] } } }),
         ),
-        ("global/images", json!({ "items": [] })),
+        ("global/images", json!({ "items": [kept(&ops())] })),
     ] {
         Mock::given(method("GET"))
             .and(path(compute(list)))
@@ -87,6 +103,12 @@ async fn serve(server: &MockServer, whole: bool, reads: u64) {
         .expect(reads)
         .mount(server)
         .await;
+}
+
+/// Returns the image `cluster` keeps, as Compute lists it.
+fn kept(cluster: &Cluster) -> Json {
+    json!({ "name": format!("{}-0c1n8wqpamqvbxd2fbm1nh0yzynvl2fb", cluster.name),
+            "description": mark(cluster), "architecture": "ARM64", "status": "READY" })
 }
 
 /// The host `forge`, as the instance the project holds.
@@ -110,17 +132,18 @@ async fn a_hosts_address_and_firewall_rule_are_created_in_order() {
     serve(&server, false, 2).await;
     Mock::given(method("POST"))
         .and(path(compute("regions/us-central1/addresses")))
-        .and(body_partial_json(
-            json!({ "name": "locket-forge", "addressType": "EXTERNAL" }),
-        ))
+        .and(body_partial_json(json!({
+            "name": "dev-forge", "description": mark(&dev()), "addressType": "EXTERNAL",
+        })))
         .respond_with(done())
         .expect(1)
         .mount(&server)
         .await;
     Mock::given(method("GET"))
-        .and(path(compute("regions/us-central1/addresses/locket-forge")))
+        .and(path(compute("regions/us-central1/addresses/dev-forge")))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-            "name": "locket-forge", "addressType": "EXTERNAL", "networkTier": "PREMIUM",
+            "name": "dev-forge", "description": mark(&dev()), "addressType": "EXTERNAL",
+            "networkTier": "PREMIUM",
             "region": "regions/us-central1", "address": "203.0.113.7",
         })))
         .expect(1)
@@ -128,16 +151,19 @@ async fn a_hosts_address_and_firewall_rule_are_created_in_order() {
         .await;
     Mock::given(method("POST"))
         .and(path(compute("global/firewalls")))
+        .and(body_partial_json(json!({
+            "name": "dev-forge", "description": mark(&dev()), "network": "global/networks/dev",
+        })))
         .respond_with(done())
         .expect(1)
         .mount(&server)
         .await;
     Mock::given(method("GET"))
-        .and(path(compute("global/firewalls/locket-forge")))
+        .and(path(compute("global/firewalls/dev-forge")))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-            "name": "locket-forge",
+            "name": "dev-forge", "description": mark(&dev()),
             "allowed": [{ "IPProtocol": "udp", "ports": ["23566"] }],
-            "sourceRanges": ["0.0.0.0/0"], "targetTags": ["locket-forge"],
+            "sourceRanges": ["0.0.0.0/0"], "targetTags": ["dev-forge"],
         })))
         .expect(1)
         .mount(&server)
@@ -148,8 +174,8 @@ async fn a_hosts_address_and_firewall_rule_are_created_in_order() {
     assert_eq!(
         words(&plan),
         [
-            "google-cloud/acme-infra/address/us-central1/locket-forge new",
-            "google-cloud/acme-infra/firewall/locket-forge new",
+            "google-cloud/acme-infra/address/us-central1/forge new",
+            "google-cloud/acme-infra/firewall/forge new",
         ]
     );
     let (passed, lines) = pass(&accounts, &plan).await;
@@ -161,24 +187,27 @@ async fn a_hosts_address_and_firewall_rule_are_created_in_order() {
     assert_eq!(
         made,
         [
-            "google-cloud/acme-infra/address/us-central1/locket-forge created",
-            "google-cloud/acme-infra/firewall/locket-forge created",
+            "google-cloud/acme-infra/address/us-central1/forge created",
+            "google-cloud/acme-infra/firewall/forge created",
         ]
     );
 }
 
-// A project whose hosts were all removed holds each of their objects undeclared, each removed:
-// the instance is deleted first, then its firewall rule and address, then the network, with the
-// images the project keeps, of which it holds none.
+// A project whose hosts of the cluster were all removed holds each of their objects undeclared,
+// each removed: the instance is deleted first, then its firewall rule and address, then the
+// cluster's network, with the images the cluster keeps. Another cluster's network, instance,
+// address, firewall rule and kept image in the same project, and an object of no cluster, are
+// neither listed nor deleted.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_removed_hosts_objects_are_deleted_in_reverse_order() {
+async fn a_removed_clusters_objects_are_deleted_and_no_others() {
     let server = MockServer::start().await;
     serve(&server, true, 2).await;
     for deleted in [
-        "zones/us-central1-a/instances/locket-forge",
-        "global/firewalls/locket-forge",
-        "regions/us-central1/addresses/locket-forge",
-        "global/networks/locket",
+        "zones/us-central1-a/instances/dev-forge",
+        "global/firewalls/dev-forge",
+        "regions/us-central1/addresses/dev-forge",
+        "global/networks/dev",
+        "global/images/dev-0c1n8wqpamqvbxd2fbm1nh0yzynvl2fb",
     ] {
         Mock::given(method("DELETE"))
             .and(path(compute(deleted)))
@@ -189,7 +218,9 @@ async fn a_removed_hosts_objects_are_deleted_in_reverse_order() {
     }
     Mock::given(method("GET"))
         .and(path(compute("global/images")))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "items": [] })))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "items": [kept(&dev()), kept(&ops()), { "name": "locket-image" }],
+        })))
         .expect(1)
         .mount(&server)
         .await;
@@ -199,10 +230,10 @@ async fn a_removed_hosts_objects_are_deleted_in_reverse_order() {
     assert_eq!(
         words(&plan),
         [
-            "google-cloud/acme-infra/instance/locket-forge removed",
-            "google-cloud/acme-infra/firewall/locket-forge removed",
-            "google-cloud/acme-infra/address/us-central1/locket-forge removed",
-            "google-cloud/acme-infra/network/locket removed",
+            "google-cloud/acme-infra/instance/forge removed",
+            "google-cloud/acme-infra/firewall/forge removed",
+            "google-cloud/acme-infra/address/us-central1/forge removed",
+            "google-cloud/acme-infra/network removed",
         ]
     );
     let (passed, lines) = pass(&accounts, &plan).await;
@@ -213,11 +244,21 @@ async fn a_removed_hosts_objects_are_deleted_in_reverse_order() {
         .expect("requests")
         .iter()
         .filter(|request| request.method.as_str() == "DELETE")
-        .map(|request| {
-            let kind = request.url.path().rsplit('/').nth(1).unwrap_or_default();
-            kind.to_owned()
-        })
+        .map(|request| request.url.path().to_owned())
         .collect();
-    assert_eq!(deleted, ["instances", "firewalls", "addresses", "networks"]);
+    let names: Vec<&str> = deleted
+        .iter()
+        .map(|path| path.rsplit('/').next().unwrap_or_default())
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "dev-forge",
+            "dev-forge",
+            "dev-forge",
+            "dev",
+            "dev-0c1n8wqpamqvbxd2fbm1nh0yzynvl2fb"
+        ]
+    );
     assert_eq!(lines.len(), 4, "{lines:?}");
 }

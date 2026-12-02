@@ -1,8 +1,8 @@
 //! The staging of an instance's images, as Compute Engine imports a disk: a disk, extended to
 //! whole GiB, as `disk.raw` in a gzipped tar of GNU format, uploaded to the bucket
-//! `<project>-locket-<host>` in the host's region by Cloud Storage's resumable upload, and
-//! imported as an image; the image the project keeps for the instances that boot it; what a
-//! project holds of either; and their deletion.
+//! `<project>-<cluster>-<host>` in the host's region by Cloud Storage's resumable upload, and
+//! imported as an image; the image the cluster keeps for the instances that boot it; what the
+//! project holds of either that is the cluster's; and their deletion, of the cluster's alone.
 //!
 //! The bucket's calls go through Cloud Storage's JSON API over locket's client, each carrying the
 //! service account's token; the image's through Compute's SDK.
@@ -22,7 +22,7 @@ use serde::Deserialize;
 use serde_json::{Value as Json, json};
 use tokio::io::{AsyncReadExt as _, AsyncSeekExt as _};
 
-use super::{BootImage, Client, Images, Kind, bucket, cached, called, host, is_cached};
+use super::{BootImage, CLUSTER_LABEL, Client, HOST_LABEL, Images, Kind, called};
 use crate::google;
 use crate::http::{self, Answer, Api, Call, Failed, Failure, Pace};
 use crate::plan::{Fields, Listed};
@@ -50,22 +50,23 @@ impl Api for Storage {
     }
 }
 
-/// A bucket, by its name.
+/// A bucket, by its name, with its labels.
 #[derive(Debug, Deserialize)]
 struct Bucket {
     name: String,
+    #[serde(default)]
+    labels: BTreeMap<String, String>,
 }
 
 impl Answer for Bucket {}
 
-impl Client<'_> {
-    /// Returns the bucket the instance `name` is staged in ([`bucket`]).
-    fn bucket(&self, name: &str) -> Call<String> {
-        let host = host(name)
-            .ok_or_else(|| Failure::Refused(format!("instance `{name}` names no host")))?;
-        bucket(&self.project, host).map_err(Failure::Refused)
-    }
+/// Returns whether `image`, one of the cluster's, is one it keeps for new instances: a bootable
+/// image, of an architecture, where a volume's has none.
+fn kept(image: &Image) -> bool {
+    image.architecture.is_some()
+}
 
+impl Client<'_> {
     /// Returns `request` with the service account's token.
     async fn authorized(&self, request: RequestBuilder) -> Call<RequestBuilder> {
         let headers = self
@@ -92,7 +93,7 @@ impl Client<'_> {
         format!("{}{path}", self.storage)
     }
 
-    /// Returns each image `locket-…` the project holds.
+    /// Returns each image of the cluster's the project holds.
     pub(super) async fn images(&self) -> Call<Vec<Image>> {
         let mut pages = self
             .sdk()
@@ -104,39 +105,45 @@ impl Client<'_> {
         let mut images = Vec::new();
         while let Some(page) = pages.next().await {
             let page = called(page)?.items.into_iter();
-            images.extend(page.filter(|image| image.name.as_deref().and_then(host).is_some()));
+            images.extend(page.filter(|image| self.cluster.owns(image.description.as_deref())));
         }
         Ok(images)
     }
 
-    /// Lists what interrupted creations staged, among `images`, the project's images
-    /// `locket-…`: each image but those the project keeps ([`is_cached`]), and each bucket
-    /// `<project>-locket-…`, one entry per instance's name.
-    pub(super) async fn staged(&self, images: &[Image]) -> Call<Vec<Listed>> {
-        let mut staged: BTreeMap<String, (bool, Option<String>)> = BTreeMap::new();
-        for name in images.iter().filter_map(|image| image.name.as_deref()) {
-            if !is_cached(name) {
-                staged.entry(name.to_owned()).or_default().0 = true;
-            }
-        }
-        let prefix = format!("{}-", self.project);
+    /// Returns each staging bucket of the cluster's the project holds, by the host it stages.
+    async fn buckets(&self) -> Call<BTreeMap<String, String>> {
         let query = [
             ("project", self.project.clone()),
-            ("prefix", format!("{prefix}{}-", super::NETWORK)),
+            ("prefix", format!("{}-{}-", self.project, self.cluster.name)),
         ];
         let request = self.http.get(self.url("storage/v1/b")).query(&query);
         let request = self.authorized(request).await?;
         let (buckets, _): (Vec<Bucket>, _) = google::list::<Storage, _>(request).await?;
-        for bucket in buckets {
-            if let Some(name) = bucket.name.strip_prefix(&prefix) {
-                staged.entry(name.to_owned()).or_default().1 = Some(bucket.name.clone());
+        Ok(buckets
+            .into_iter()
+            .filter(|bucket| self.cluster.labels(&bucket.labels))
+            .filter_map(|bucket| Some((bucket.labels.get(HOST_LABEL)?.clone(), bucket.name)))
+            .collect())
+    }
+
+    /// Lists what the cluster's interrupted creations staged, among `images`, the cluster's
+    /// images: each image of a volume, and each staging bucket, one entry per host.
+    pub(super) async fn staged(&self, images: &[Image]) -> Call<Vec<Listed>> {
+        let mut staged: BTreeMap<String, (Option<String>, Option<String>)> = BTreeMap::new();
+        for image in images.iter().filter(|image| !kept(image)) {
+            let name = image.name.as_deref().unwrap_or_default();
+            if let Some(host) = self.cluster.host(name) {
+                staged.entry(host.to_owned()).or_default().0 = Some(name.to_owned());
             }
+        }
+        for (host, bucket) in self.buckets().await? {
+            staged.entry(host).or_default().1 = Some(bucket);
         }
         Ok(staged
             .into_iter()
-            .map(|(name, (image, bucket))| Listed {
-                kind: ResourceKind::GoogleCloud(Kind::Staging { name: name.clone() }),
-                id: name,
+            .map(|(host, (image, bucket))| Listed {
+                kind: ResourceKind::GoogleCloud(Kind::Staging { host: host.clone() }),
+                id: host,
                 fields: Fields::from([
                     (String::from("image"), Json::from(image)),
                     (String::from("bucket"), Json::from(bucket)),
@@ -145,25 +152,23 @@ impl Client<'_> {
             .collect())
     }
 
-    /// Returns the link of the image the instance `name` of `host` boots, of `architecture`,
-    /// whose disk is `gib` GiB: the one the project keeps under its [`cached`] name, or else that
+    /// Returns the link of the image the instance of `host` boots, of `architecture`, whose disk
+    /// is `gib` GiB: the one the cluster keeps under its name `<cluster>-<digest>`, or else that
     /// image imported from its disk, which `images` gives, staged as the instance's in `region`,
-    /// and every other image the project keeps of `architecture` deleted. One creation at a time
+    /// and every other image the cluster keeps of `architecture` deleted. One creation at a time
     /// takes it, so two instances of one image import it once.
     pub(super) async fn boot_image(
         &self,
         images: &dyn Images,
-        name: &str,
+        host: &str,
         region: &str,
         architecture: &str,
         gib: u64,
     ) -> Call<String> {
-        let host = host(name)
-            .ok_or_else(|| Failure::Refused(format!("instance `{name}` names no host")))?;
         let refused = |error: super::ImageError| Failure::Refused(format!("{error:#}"));
         let _one = self.importing.lock().await;
         let BootImage { digest, .. } = images.image(host).await.map_err(refused)?;
-        let image = cached(&digest);
+        let image = self.cluster.kept(&digest);
         let link = format!("projects/{}/global/images/{image}", self.project);
         let held = self.images().await?;
         let ready =
@@ -178,16 +183,13 @@ impl Client<'_> {
         }
         let disk = images.disk(host).await.map_err(refused)?;
         let imported = self
-            .stage(&image, name, region, disk, Some(architecture), gib)
+            .stage(&image, host, region, disk, Some(architecture), gib)
             .await;
-        let unstaged = self.unstage(name).await;
+        let unstaged = self.unstage(host).await;
         imported?;
         unstaged?;
-        let replaced = held.iter().filter_map(|held| {
-            let name = held
-                .name
-                .as_deref()
-                .filter(|name| is_cached(name) && *name != image)?;
+        let replaced = held.iter().filter(|held| kept(held)).filter_map(|held| {
+            let name = held.name.as_deref().filter(|name| *name != image)?;
             let of = held
                 .architecture
                 .as_ref()
@@ -200,17 +202,17 @@ impl Client<'_> {
         Ok(link)
     }
 
-    /// Deletes each image the project keeps for new instances.
+    /// Deletes each image the cluster keeps for new instances.
     pub(super) async fn delete_cached(&self) -> Call<()> {
-        for image in self.images().await? {
-            if let Some(name) = image.name.as_deref().filter(|name| is_cached(name)) {
+        for image in self.images().await?.iter().filter(|image| kept(image)) {
+            if let Some(name) = image.name.as_deref() {
                 self.delete_image(name).await?;
             }
         }
         Ok(())
     }
 
-    /// Deletes the image `name`, when held.
+    /// Deletes the image `name`, one of the cluster's, when held.
     async fn delete_image(&self, name: &str) -> Call<()> {
         let delete = self
             .sdk()
@@ -222,14 +224,14 @@ impl Client<'_> {
         self.done(delete.poller()).await.or_else(absent)
     }
 
-    /// Stages `disk` as the image `image`, through the bucket of the instance `name` in
-    /// `region`, which a disk of `gib` GiB takes: archives it, uploads it to a new bucket, imports
-    /// it, and returns the image's link. An image of an `architecture` boots, under UEFI with
-    /// gVNIC; an image of none is a volume's.
+    /// Stages `disk` as the image `image` of the cluster's, through the bucket of the instance
+    /// of `host` in `region`, which a disk of `gib` GiB takes: archives it, uploads it to a new
+    /// bucket, labelled the cluster's and the host's, imports it, and returns the image's link. An
+    /// image of an `architecture` boots, under UEFI with gVNIC; an image of none is a volume's.
     pub(super) async fn stage(
         &self,
         image: &str,
-        name: &str,
+        host: &str,
         region: &str,
         disk: File,
         architecture: Option<&str>,
@@ -238,10 +240,11 @@ impl Client<'_> {
         let (archive, length) = tokio::task::spawn_blocking(move || archived(disk, gib))
             .await
             .map_err(|error| Failure::Unknown(format!("failed to archive the disk: {error}")))??;
-        let bucket = self.bucket(name)?;
+        let bucket = self.cluster.bucket(&self.project, host);
         let body = json!({
             "name": bucket,
             "location": region,
+            "labels": { CLUSTER_LABEL: self.cluster.id, HOST_LABEL: host },
             "storageClass": "STANDARD",
             "iamConfiguration": { "uniformBucketLevelAccess": { "enabled": true } },
         });
@@ -254,10 +257,13 @@ impl Client<'_> {
             .await
             .map_err(|failure| failure.context(&format!("failed to create bucket `{bucket}`")))?;
         self.upload(&bucket, archive, length).await?;
-        let mut body = Image::new().set_name(image).set_raw_disk(
-            model::image::RawDisk::new()
-                .set_source(format!("https://storage.googleapis.com/{bucket}/{OBJECT}")),
-        );
+        let mut body = Image::new()
+            .set_name(image)
+            .set_description(self.cluster.mark())
+            .set_raw_disk(
+                model::image::RawDisk::new()
+                    .set_source(format!("https://storage.googleapis.com/{bucket}/{OBJECT}")),
+            );
         if let Some(architecture) = architecture {
             body = body
                 .set_architecture(model::image::Architecture::from(architecture))
@@ -344,11 +350,20 @@ impl Client<'_> {
         Ok(())
     }
 
-    /// Deletes what the creation of the instance `name` staged: its volume's image, its upload
-    /// and its bucket, each when held.
-    pub(super) async fn unstage(&self, name: &str) -> Call<()> {
-        self.delete_image(name).await?;
-        let bucket = self.bucket(name)?;
+    /// Deletes what the creation of the instance of `host` staged: its volume's image, its upload
+    /// and its bucket, each when the project holds it as the cluster's.
+    pub(super) async fn unstage(&self, host: &str) -> Call<()> {
+        let name = self.cluster.named(host);
+        let images = self.images().await?;
+        let volume = images
+            .iter()
+            .any(|image| !kept(image) && image.name.as_deref() == Some(name.as_str()));
+        if volume {
+            self.delete_image(&name).await?;
+        }
+        let Some(bucket) = self.buckets().await?.remove(host) else {
+            return Ok(());
+        };
         let object = self
             .http
             .delete(self.url(&format!("storage/v1/b/{bucket}/o/{OBJECT}")));

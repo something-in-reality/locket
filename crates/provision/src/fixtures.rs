@@ -6,12 +6,33 @@ use std::collections::BTreeMap;
 use serde_json::{Value as Json, json};
 use wiremock::ResponseTemplate;
 
-use crate::google_cloud::Host;
+use crate::google_cloud::{Cluster, Host};
 use crate::plan::Fields;
 use crate::{Declaration, Source};
 
 /// The Google Cloud project of the tests.
 pub(crate) const PROJECT: &str = "acme-infra";
+
+/// The cluster of the tests' cloud hosts, `dev`.
+pub(crate) fn dev() -> Cluster {
+    Cluster {
+        name: String::from("dev"),
+        id: String::from("8ejkmcpqxot1uwisza345h769ybndrfg8ejkmcpqxot1uwisza34"),
+    }
+}
+
+/// Another cluster in the tests' project, `ops`.
+pub(crate) fn ops() -> Cluster {
+    Cluster {
+        name: String::from("ops"),
+        id: String::from("ybndrfg8ejkmcpqxot1uwisza345h769ybndrfg8ejkmcpqxot1u"),
+    }
+}
+
+/// Returns the description that marks an object as `cluster`'s.
+pub(crate) fn mark(cluster: &Cluster) -> String {
+    format!("locket {}", cluster.id)
+}
 
 /// Returns the fields `value`, an object, holds.
 pub(crate) fn given(value: Json) -> Fields<Json> {
@@ -43,7 +64,7 @@ pub(crate) fn done() -> ResponseTemplate {
     }))
 }
 
-/// Returns the declaration of [`PROJECT`], its resources declared by `hosts`.
+/// Returns the declaration of [`PROJECT`], its resources declared by `hosts` of [`dev`].
 pub(crate) fn declared(hosts: Vec<Host>) -> Declaration {
     let project = Source {
         provider: "google-cloud",
@@ -53,6 +74,6 @@ pub(crate) fn declared(hosts: Vec<Host>) -> Declaration {
     };
     Declaration::new([project])
         .expect("the project")
-        .with_hosts(hosts)
+        .with_hosts(&dev(), hosts)
         .expect("its hosts")
 }

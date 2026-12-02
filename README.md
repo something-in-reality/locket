@@ -163,11 +163,17 @@ A cloud host runs on a Compute Engine instance of the Google Cloud project it na
 instance from the base image of its platform, which the project keeps once the first instance
 imports it, with its credential on a small second disk, and an address and a firewall rule
 opening its `ports`, which any NixOS host may state. The host then joins the cluster and
-receives its system. Its platform is its machine type's:
+receives its system. Its platform is its machine type's. Each object is named
+`<cluster>-<host>` and marked as the cluster's, so one project holds several clusters, each
+seeing its own objects alone. `[cluster] project` names the project of every cloud host that
+states none:
 
 ```toml
+[cluster]
+project = "acme-infra"
+
 [hosts.forge]
-system = { project = "acme-infra", zone = "us-central1-a", machine-type = "c4a-standard-4", disk = "100GiB" }
+system = { zone = "us-central1-a", machine-type = "c4a-standard-4", disk = "100GiB" }
 ports  = ["443/tcp"]
 ```
 

@@ -127,6 +127,8 @@ pub(crate) struct Cluster {
     pub(crate) locket: FlakeRef,
     /// The URL of the relay the cluster's endpoints use, or n0's relays if absent.
     pub(crate) relay: Option<RelayUrl>,
+    /// The Google Cloud project of every cloud host that states none of its own.
+    pub(crate) project: Option<String>,
 }
 
 impl Document {
@@ -214,14 +216,25 @@ impl Document {
         Ok(())
     }
 
-    /// Parses `text`, the cluster's file read at `path`, applies `[defaults]` to each host, and
-    /// checks its relations.
+    /// Parses `text`, the cluster's file read at `path`, gives each cloud host that states no
+    /// project `[cluster] project`, applies `[defaults]` to each host, and checks its relations.
     fn parse(text: &str, path: &Path) -> Result<Self> {
         let mut document: Document = toml::from_str(text).map_err(|source| Error::Toml {
             path: path.to_owned(),
             source,
         })?;
-        for declared in document.hosts.values_mut() {
+        for (host, declared) in &mut document.hosts {
+            if let Machine::Cloud(cloud) = &mut declared.machine
+                && cloud.project.is_none()
+            {
+                let project = document.cluster.project.clone().ok_or_else(|| {
+                    Error::declared(format!(
+                        "missing `project` of cloud host `{host}`: state it in its `system`, or \
+                         for every cloud host as `[cluster] project`"
+                    ))
+                })?;
+                cloud.project = Some(project);
+            }
             let mut modules = document.defaults.modules.clone();
             modules.append(&mut declared.modules);
             declared.modules = modules;
@@ -514,14 +527,14 @@ mod tests {
     // A host's `system` is a platform, a guest's table or a cloud host's table, and the host's
     // table holds none of their keys.
     #[test]
-    fn system_is_a_platform_or_a_table_of_hypervisor_or_project() {
+    fn system_is_a_platform_or_a_table_of_hypervisor_or_zone() {
         let host = |keys: &str| with_darwin("log = \"a\"") + &format!("[hosts.dev]\n{keys}\n");
         for (keys, named) in [
             ("users = []", "missing field `system`"),
             (
                 "system = { memory = \"1GiB\", disk = \"1GiB\" }",
                 "expected a platform such as `aarch64-linux`, a guest's table with \
-                 `hypervisor`, or a cloud host's table with `project`",
+                 `hypervisor`, or a cloud host's table with `zone`",
             ),
             ("system = 64", "expected a platform such as `aarch64-linux`"),
             (
@@ -709,6 +722,37 @@ mod tests {
         let kind = |host: &str| document.hosts[&name(host)].machine.to_string();
         let kinds = ["laptop", "a", "guest", "forge"].map(kind);
         assert_eq!(kinds, ["macOS", "aarch64-linux", "laptop", "GCP"]);
+    }
+
+    // A cloud host states its project, or takes `[cluster] project`; one that states neither is
+    // refused by name.
+    #[test]
+    fn a_cloud_host_takes_the_clusters_project() {
+        let instance = "system = { zone = \"us-central1-a\", machine-type = \"c4a-standard-4\", \
+                        disk = \"100GiB\" }";
+        let hosts = format!(
+            "[hosts.forge]\n{instance}\n[hosts.edge]\n{}\n",
+            instance.replace("{ zone", "{ project = \"other\", zone")
+        );
+        let project = |text: &str, host: &str| {
+            let document = parse(text).expect("the declaration");
+            let Machine::Cloud(cloud) = &document.hosts[&name(host)].machine else {
+                panic!("an instance");
+            };
+            cloud.project().to_owned()
+        };
+        let text = with("log = \"a\"").replacen(
+            "[roles]",
+            "project = \"acme-infra\"\n            [roles]",
+            1,
+        ) + &hosts;
+        assert_eq!(project(&text, "forge"), "acme-infra");
+        assert_eq!(project(&text, "edge"), "other");
+        let refusal = chain(&parse(&(with("log = \"a\"") + &hosts)).expect_err("no project"));
+        assert!(
+            refusal.contains("missing `project` of cloud host `forge`"),
+            "{refusal}"
+        );
     }
 
     // A host's name may begin with a digit, as a table's key and as a role's host.

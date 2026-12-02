@@ -64,8 +64,8 @@ The declaration locket runs lives in `~/code/infrastructure`, a separate reposit
   reports what it runs. Each kind of machine comes to exist one way (`bin/locket/src/create.rs`):
   a Mac by `apply` on it; a machine of its own from the image `locket build` writes; a guest by
   `apply` on its Mac, run by the hypervisor (an input of locket's flake); a cloud host by
-  `apply`'s services section. A cloud host holding `builder` needs about 8 GB of memory, to build
-  locket.
+  `apply`'s services section, in the project its `system` or `[cluster] project` names. A cloud
+  host holding `builder` needs about 8 GB of memory, to build locket.
 - **Images.** A new NixOS host boots the base image of its platform and state version, which
   composes no host and is the same for every host of them, whenever the cluster can then deliver
   its system: when the log answers it, because another host holds the log, and a builder other
@@ -76,10 +76,14 @@ The declaration locket runs lives in `~/code/infrastructure`, a separate reposit
   is given one: `Image::stamp` writes it into the ESP of a guest's or a machine of its own's disk;
   otherwise a NixOS host's system takes it at boot, when `/boot/locket` is absent, from the file
   `locket` of a FAT volume labelled `locket` (`build::volume`), writes it to `/boot/locket` and
-  removes it from the volume. A cloud host's instance boots its image, which the project keeps as
-  `locket-image-<digest>` for every instance of it, imported by the first creation that needs it
-  from the machine running `apply`, and the volume as a second disk; the machine running `apply`
-  refuses an image the project lacks and it cannot build before it changes the project. A
+  removes it from the volume. A cloud host's instance boots its image, which the cluster keeps in
+  the project as `<cluster>-<digest>` for every instance of it, imported by the first creation
+  that needs it from the machine running `apply`, and the volume as a second disk; the machine
+  running `apply` refuses an image the project lacks and it cannot build before it changes the
+  project. Every object locket makes in a Google Cloud project is named `<cluster>-<host>` (the
+  network `<cluster>`) and belongs to one cluster by a mark carrying the cluster's id, its
+  `description` (a staging bucket's labels); a read lists the cluster's marked objects alone, so a
+  project holds several clusters and an object without the mark is never changed. A
   machine of its own can take its credential the same way from a USB stick formatted FAT,
   labelled `locket`, holding the credential as `locket`.
 - **The log.** One totally ordered store of records, each under a topic, written one way

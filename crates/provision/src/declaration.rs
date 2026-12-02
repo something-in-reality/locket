@@ -186,17 +186,18 @@ pub struct Declaration {
 }
 
 impl Declaration {
-    /// Returns the declaration with `hosts`, the cluster's cloud hosts, given to each project,
-    /// and their resources: each project's network, and each host's address, firewall rule and
-    /// instance.
+    /// Returns the declaration with `cluster` and `hosts`, the cluster's cloud hosts, given to
+    /// each project, and their resources: in each project the cluster's network, and each host's
+    /// address, firewall rule and instance. Each project is read as the cluster's alone.
     ///
     /// # Errors
     ///
     /// [`Error::Declared`] when a host names a project `services/google-cloud/` does not declare,
-    /// or a host's staging bucket, `<project>-locket-<host>`, is longer than the 63 characters
-    /// Cloud Storage takes.
+    /// or a name of its objects is one Compute or Cloud Storage refuses
+    /// ([`google_cloud::Cluster::refused`]).
     pub fn with_hosts(
         mut self,
+        cluster: &google_cloud::Cluster,
         hosts: impl IntoIterator<Item = google_cloud::Host>,
     ) -> Result<Declaration> {
         let mut projects: BTreeMap<String, Vec<google_cloud::Host>> = BTreeMap::new();
@@ -214,14 +215,14 @@ impl Declaration {
         for ((_, project), file) in &mut self.accounts {
             if let File::GoogleCloud(declared) = file {
                 let hosts = projects.remove(project).unwrap_or_default();
-                for (kind, fields) in google_cloud::resources(project, &hosts)? {
+                for (kind, fields) in google_cloud::resources(cluster, project, &hosts)? {
                     let resource = Resource {
                         account: project.clone(),
                         kind: Kind::GoogleCloud(kind),
                     };
                     insert(&mut self.resources, resource, fields)?;
                 }
-                declared.hosts = Some(hosts);
+                declared.cluster = Some((cluster.clone(), hosts));
             }
         }
         Ok(self)

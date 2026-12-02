@@ -12,7 +12,7 @@ use wiremock::matchers::{body_partial_json, header, method, path, query_param};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 use super::*;
-use crate::fixtures::{PROJECT, compute, declared, done};
+use crate::fixtures::{PROJECT, compute, declared, dev, done, mark, ops};
 use crate::plan::{Change, Held, Plan};
 use crate::resource::{Provider as ResourceProvider, Resource};
 use crate::{Declaration, Source, Subject};
@@ -82,11 +82,21 @@ impl Images for Disks {
     }
 }
 
-/// The client of the project against `server`, with no credentials.
+/// The client of `dev`'s objects in the project against `server`, with no credentials.
 fn client<'a>(server: &MockServer, images: Option<&'a dyn Images>) -> Client<'a> {
+    client_of(server, dev(), images)
+}
+
+/// The client of `cluster`'s objects in the project against `server`, with no credentials.
+fn client_of<'a>(
+    server: &MockServer,
+    cluster: Cluster,
+    images: Option<&'a dyn Images>,
+) -> Client<'a> {
     let storage = format!("{}/", server.uri());
     Client::at(
         PROJECT,
+        cluster,
         anonymous::Builder::new().build(),
         (&server.uri(), &storage),
         images,
@@ -118,20 +128,21 @@ fn error(status: u16, message: &str) -> ResponseTemplate {
     }))
 }
 
-/// The instance `locket-forge` as Compute answers it, in `status`, of `machine_type`.
+/// The instance `dev-forge` as Compute answers it, in `status`, of `machine_type`.
 fn held_instance(status: &str, machine_type: &str) -> Json {
     json!({
-        "kind": "compute#instance", "id": "7", "name": "locket-forge",
+        "kind": "compute#instance", "id": "7", "name": "dev-forge", "description": mark(&dev()),
         "zone": format!("https://www.googleapis.com/compute/v1/projects/{PROJECT}/zones/us-central1-a"),
         "machineType": format!("https://www.googleapis.com/compute/v1/projects/{PROJECT}/zones/us-central1-a/machineTypes/{machine_type}"),
         "status": status,
         "disks": [{ "boot": true, "diskSizeGb": "100", "architecture": "ARM64", "autoDelete": true }],
-        "tags": { "items": ["locket-forge"] },
+        "tags": { "items": ["dev-forge"] },
     })
 }
 
-// A host declares its address in its region, a firewall rule of its ports sorted, and its
-// instance; the project's network goes with its hosts.
+// A host declares its address in its region, a firewall rule of its ports sorted, tagged with
+// its instance's name `<cluster>-<host>`, and its instance; the cluster's network goes with its
+// hosts. Each is keyed by the host it is of.
 #[test]
 fn a_host_declares_its_address_firewall_rule_and_instance() {
     let declaration = declared(vec![forge()]);
@@ -143,13 +154,13 @@ fn a_host_declares_its_address_firewall_rule_and_instance() {
     assert_eq!(
         lines,
         [
-            "google-cloud/acme-infra/network/locket {\"autoCreateSubnetworks\":true,\"mtu\":1500}",
-            "google-cloud/acme-infra/address/us-central1/locket-forge \
+            "google-cloud/acme-infra/network {\"autoCreateSubnetworks\":true,\"mtu\":1500}",
+            "google-cloud/acme-infra/address/us-central1/forge \
              {\"addressType\":\"EXTERNAL\",\"networkTier\":\"PREMIUM\"}",
-            "google-cloud/acme-infra/firewall/locket-forge \
+            "google-cloud/acme-infra/firewall/forge \
              {\"allowed\":[\"tcp:443\",\"udp:23566\",\"udp:443\"],\"sourceRanges\":[\"0.0.0.0/0\"],\
-             \"targetTags\":[\"locket-forge\"]}",
-            "google-cloud/acme-infra/instance/locket-forge \
+             \"targetTags\":[\"dev-forge\"]}",
+            "google-cloud/acme-infra/instance/forge \
              {\"architecture\":\"ARM64\",\"diskSizeGb\":100,\"machineType\":\"c4a-standard-4\",\
              \"status\":\"RUNNING\",\"zone\":\"us-central1-a\"}",
         ]
@@ -157,9 +168,11 @@ fn a_host_declares_its_address_firewall_rule_and_instance() {
     assert!(declared(Vec::new()).resources().is_empty());
 }
 
-// A host names a declared project, and a staging bucket within Cloud Storage's length.
+// A host names a declared project; its cluster's name starts with a lower-case letter, as a
+// Compute name does; and each name of its objects, the longest its volume's disk, its kept image
+// and its staging bucket, fits in 63 characters.
 #[test]
-fn a_host_names_a_declared_project_and_a_bucket_of_valid_length() {
+fn a_host_names_a_declared_project_and_names_compute_takes() {
     let project = Source {
         provider: "google-cloud",
         account: PROJECT,
@@ -172,24 +185,50 @@ fn a_host_names_a_declared_project_and_a_bucket_of_valid_length() {
     };
     let refused = Declaration::new([project.clone()])
         .expect("the project")
-        .with_hosts([other])
+        .with_hosts(&dev(), [other])
         .expect_err("an unknown project");
     assert_eq!(
         refused.to_string(),
         "unknown project `other-project` of host `forge`: declare it as \
          `services/google-cloud/other-project/default.toml`"
     );
-    let long = Host {
-        name: "h".repeat(50),
-        ..forge()
+    let named = |cluster: &str, host: &str| {
+        let cluster = Cluster {
+            name: cluster.to_owned(),
+            ..dev()
+        };
+        let host = Host {
+            name: host.to_owned(),
+            ..forge()
+        };
+        Declaration::new([project.clone()])
+            .expect("the project")
+            .with_hosts(&cluster, [host])
+            .map(drop)
+            .map_err(|refused| refused.to_string())
     };
-    let refused = Declaration::new([project.clone()])
-        .expect("the project")
-        .with_hosts([long])
-        .expect_err("a long name");
+    // The staging bucket `acme-infra-dev-<host>` is the longest name of a host of 48
+    // characters, 63, and one longer is refused.
+    let longest = "h".repeat(49);
+    assert_eq!(named("dev", &longest[1..]), Ok(()));
+    assert_eq!(
+        named("dev", &longest),
+        Err(format!(
+            "invalid cloud host `{longest}` of cluster `dev` in project `acme-infra`: its \
+             staging bucket `acme-infra-dev-{longest}` is longer than 63 characters"
+        ))
+    );
+    let cluster = "c".repeat(31);
     assert!(
-        refused.to_string().contains("longer than 63 characters"),
-        "{refused}"
+        named(&cluster, "forge").is_err_and(|refused| refused.contains("its kept image `cccc")),
+        "a cluster of 31 characters keeps no image of a 63-character name"
+    );
+    assert_eq!(
+        named("012", "forge"),
+        Err(String::from(
+            "invalid cluster `012` of cloud host `forge`: Compute Engine names its objects \
+             `012-…`, and a name starts with a lower-case letter"
+        ))
     );
     let file = Source {
         files: BTreeMap::from([("extra", "")]),
@@ -229,14 +268,14 @@ fn instance_change(changed: Json) -> Change {
     let resource = Resource {
         account: String::from(PROJECT),
         kind: ResourceKind::GoogleCloud(Kind::Instance {
-            name: String::from("locket-forge"),
+            host: String::from("forge"),
         }),
     };
     let mut fields = declaration.resources()[&resource].clone();
     fields.extend(serde_json::from_value::<Fields<Json>>(changed).expect("fields"));
     let held = Listed {
         kind: resource.kind.clone(),
-        id: String::from("us-central1-a/locket-forge"),
+        id: String::from("us-central1-a/dev-forge"),
         fields,
     };
     let declared = BTreeMap::from([(resource.clone(), declaration.resources()[&resource].clone())]);
@@ -303,11 +342,44 @@ async fn a_project_is_read_only_with_the_clusters_hosts() {
     );
 }
 
-/// Mounts the lists of the project: the network `default` and `locket`; an address, a firewall
-/// rule and an instance of locket's and one of the owner's each; an image and a bucket an
-/// interrupted creation of `locket-old` left.
+/// The address `name` in `us-central1` of the cluster of `mark`, or of none.
+fn held_address(name: &str, mark: Option<&str>) -> Json {
+    json!({ "name": name, "description": mark, "address": "203.0.113.7",
+            "addressType": "EXTERNAL", "networkTier": "PREMIUM",
+            "region": format!("https://www.googleapis.com/compute/v1/projects/{PROJECT}/regions/us-central1") })
+}
+
+/// The firewall rule `name` of the cluster of `mark`, or of none.
+fn held_firewall(name: &str, mark: Option<&str>) -> Json {
+    json!({ "name": name, "description": mark, "direction": "INGRESS",
+            "allowed": [
+                { "IPProtocol": "udp", "ports": ["23566", "443"] },
+                { "IPProtocol": "tcp", "ports": ["443"] },
+            ],
+            "sourceRanges": ["0.0.0.0/0"], "targetTags": [name] })
+}
+
+/// The instance `name` of the cluster of `mark`, or of none, as [`held_instance`] answers
+/// `dev-forge`.
+fn held_named(name: &str, mark: Option<&str>) -> Json {
+    let mut instance = held_instance("RUNNING", "c4a-standard-4");
+    instance["name"] = json!(name);
+    instance["description"] = json!(mark);
+    instance["tags"] = json!({ "items": [name] });
+    instance
+}
+
+/// Mounts the lists of the project, which holds the objects of two clusters, `dev` and `ops`,
+/// each with its network, its host `forge`'s address, firewall rule and instance, and a kept
+/// image; what an interrupted creation of `dev`'s host `old` left, its volume's image and its
+/// bucket, and of its host `gone` a bucket; a bucket an interrupted creation of `ops`'s host
+/// `forge` left; an instance `dev-ops-forge` of `ops`, whose name `dev`'s own would also take;
+/// the objects locket made before it marked them, `locket`, `locket-forge` and
+/// `locket-build`; and the owner's own.
 async fn serve_lists(server: &MockServer) {
     let answer = |body: Json| ResponseTemplate::new(200).set_body_json(body);
+    let (ours, theirs) = (mark(&dev()), mark(&ops()));
+    let (ours, theirs) = (Some(ours.as_str()), Some(theirs.as_str()));
     Mock::given(method("GET"))
         .and(path(compute("global/networks")))
         .respond_with(answer(json!({
@@ -315,6 +387,9 @@ async fn serve_lists(server: &MockServer) {
             "items": [
                 { "name": "default", "autoCreateSubnetworks": true, "mtu": 1460 },
                 { "name": "locket", "autoCreateSubnetworks": true, "mtu": 1500 },
+                { "name": "dev", "description": ours, "autoCreateSubnetworks": true, "mtu": 1500 },
+                { "name": "ops", "description": theirs, "autoCreateSubnetworks": true,
+                  "mtu": 1500 },
             ],
         })))
         .expect(1)
@@ -326,12 +401,10 @@ async fn serve_lists(server: &MockServer) {
             "kind": "compute#addressAggregatedList",
             "items": {
                 "regions/us-central1": { "addresses": [
-                    { "name": "locket-forge", "address": "203.0.113.7", "addressType": "EXTERNAL",
-                      "networkTier": "PREMIUM",
-                      "region": format!("https://www.googleapis.com/compute/v1/projects/{PROJECT}/regions/us-central1") },
-                    { "name": "website", "address": "203.0.113.8", "addressType": "EXTERNAL",
-                      "networkTier": "PREMIUM",
-                      "region": format!("https://www.googleapis.com/compute/v1/projects/{PROJECT}/regions/us-central1") },
+                    held_address("dev-forge", ours),
+                    held_address("ops-forge", theirs),
+                    held_address("locket-forge", None),
+                    held_address("website", None),
                 ] },
                 "regions/europe-west4": { "warning": { "code": "NO_RESULTS_ON_PAGE" } },
             },
@@ -343,12 +416,9 @@ async fn serve_lists(server: &MockServer) {
         .and(path(compute("global/firewalls")))
         .respond_with(answer(json!({
             "items": [
-                { "name": "locket-forge", "direction": "INGRESS",
-                  "allowed": [
-                      { "IPProtocol": "udp", "ports": ["23566", "443"] },
-                      { "IPProtocol": "tcp", "ports": ["443"] },
-                  ],
-                  "sourceRanges": ["0.0.0.0/0"], "targetTags": ["locket-forge"] },
+                held_firewall("dev-forge", ours),
+                held_firewall("ops-forge", theirs),
+                held_firewall("locket-forge", None),
                 { "name": "default-allow-ssh", "allowed": [{ "IPProtocol": "tcp", "ports": ["22"] }] },
             ],
         })))
@@ -360,7 +430,10 @@ async fn serve_lists(server: &MockServer) {
         .respond_with(answer(json!({
             "items": {
                 "zones/us-central1-a": { "instances": [
-                    held_instance("RUNNING", "c4a-standard-4"),
+                    held_named("dev-forge", ours),
+                    held_named("ops-forge", theirs),
+                    held_named("dev-ops-forge", theirs),
+                    held_named("locket-build", None),
                     { "name": "owners-vm", "status": "RUNNING" },
                 ] },
             },
@@ -372,37 +445,46 @@ async fn serve_lists(server: &MockServer) {
         .and(path(compute("global/images")))
         .respond_with(answer(json!({
             "items": [
+                { "name": "dev-old", "description": ours },
+                { "name": format!("dev-{DIGEST}"), "description": ours, "architecture": "ARM64",
+                  "status": "READY" },
+                { "name": format!("ops-{DIGEST}"), "description": theirs, "architecture": "ARM64",
+                  "status": "READY" },
                 { "name": "locket-old" },
                 { "name": "debian-custom" },
-                { "name": format!("locket-image-{DIGEST}"), "architecture": "ARM64",
-                  "status": "READY" },
             ],
         })))
         .expect(1)
         .mount(server)
         .await;
+    let bucket = |name: &str, cluster: &Cluster, host: &str| json!({ "name": name, "labels": { "locket-cluster": cluster.id, "locket-host": host } });
     Mock::given(method("GET"))
         .and(path("/storage/v1/b"))
         .and(query_param("project", PROJECT))
-        .and(query_param("prefix", "acme-infra-locket-"))
         .respond_with(answer(json!({
             "kind": "storage#buckets",
-            "items": [{ "name": "acme-infra-locket-old" }, { "name": "acme-infra-locket-gone" }],
+            "items": [
+                bucket("acme-infra-dev-old", &dev(), "old"),
+                bucket("acme-infra-dev-gone", &dev(), "gone"),
+                bucket("acme-infra-ops-forge", &ops(), "forge"),
+                { "name": "acme-infra-locket-mail" },
+            ],
         })))
         .expect(1)
         .mount(server)
         .await;
 }
 
-// A read lists the network `locket` and each object named `locket-…`, each as the plan
-// compares it, and what interrupted creations staged, an image and a bucket of one name as one;
-// an image the project keeps for new instances is not staging.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_read_lists_what_locket_named() {
+/// Returns the lines of what `cluster`'s read of the project lists: each listed object's kind,
+/// id and fields.
+async fn listed_by(cluster: Cluster) -> Vec<String> {
     let server = MockServer::start().await;
     serve_lists(&server).await;
-    let listing = client(&server, None).read(&[]).await.expect("a read");
-    let lines: Vec<String> = listing
+    let listing = client_of(&server, cluster, None)
+        .read(&[])
+        .await
+        .expect("a read");
+    listing
         .listed
         .iter()
         .map(|listed| {
@@ -413,21 +495,45 @@ async fn a_read_lists_what_locket_named() {
                 Json::from_iter(listed.fields.clone())
             )
         })
-        .collect();
+        .collect()
+}
+
+// Two clusters in one project each read their own objects alone, by the mark each carries and
+// not by its name: `dev` lists its network and its host's address, firewall rule and instance,
+// each as the plan compares it, and what its interrupted creations staged, an image and a bucket
+// of one host as one; its kept image is not staging. Neither lists the other's objects, an
+// object `dev-…` of the other's, or an object of none.
+#[tokio::test(flavor = "multi_thread")]
+async fn each_cluster_reads_its_own_objects() {
     assert_eq!(
-        lines,
+        listed_by(dev()).await,
         [
-            "network/locket locket {\"autoCreateSubnetworks\":true,\"mtu\":1500}",
-            "address/us-central1/locket-forge us-central1/locket-forge \
+            "network dev {\"autoCreateSubnetworks\":true,\"mtu\":1500}",
+            "address/us-central1/forge us-central1/dev-forge \
              {\"address\":\"203.0.113.7\",\"addressType\":\"EXTERNAL\",\"networkTier\":\"PREMIUM\"}",
-            "firewall/locket-forge locket-forge \
+            "firewall/forge dev-forge \
              {\"allowed\":[\"tcp:443\",\"udp:23566\",\"udp:443\"],\"sourceRanges\":[\"0.0.0.0/0\"],\
-             \"targetTags\":[\"locket-forge\"]}",
-            "instance/locket-forge us-central1-a/locket-forge \
+             \"targetTags\":[\"dev-forge\"]}",
+            "instance/forge us-central1-a/dev-forge \
              {\"architecture\":\"ARM64\",\"diskSizeGb\":100,\"machineType\":\"c4a-standard-4\",\
              \"status\":\"RUNNING\",\"zone\":\"us-central1-a\"}",
-            "staging/locket-gone locket-gone {\"bucket\":\"acme-infra-locket-gone\",\"image\":false}",
-            "staging/locket-old locket-old {\"bucket\":\"acme-infra-locket-old\",\"image\":true}",
+            "staging/gone gone {\"bucket\":\"acme-infra-dev-gone\",\"image\":null}",
+            "staging/old old {\"bucket\":\"acme-infra-dev-old\",\"image\":\"dev-old\"}",
+        ]
+    );
+    let theirs: Vec<String> = listed_by(ops())
+        .await
+        .into_iter()
+        .map(|line| line.split(' ').take(2).collect::<Vec<_>>().join(" "))
+        .collect();
+    assert_eq!(
+        theirs,
+        [
+            "network ops",
+            "address/us-central1/forge us-central1/ops-forge",
+            "firewall/forge ops-forge",
+            "instance/forge us-central1-a/ops-forge",
+            "staging/forge forge",
         ]
     );
 }
@@ -461,48 +567,18 @@ async fn a_project_plans_against_what_it_holds() {
     assert_eq!(
         lines,
         [
-            "google-cloud/acme-infra/network/locket unchanged",
-            "google-cloud/acme-infra/address/us-central1/locket-forge unchanged",
-            "google-cloud/acme-infra/firewall/locket-forge unchanged",
-            "google-cloud/acme-infra/instance/locket-forge unchanged",
-            "google-cloud/acme-infra/staging/locket-gone removed",
-            "google-cloud/acme-infra/staging/locket-old removed",
+            "google-cloud/acme-infra/network unchanged",
+            "google-cloud/acme-infra/address/us-central1/forge unchanged",
+            "google-cloud/acme-infra/firewall/forge unchanged",
+            "google-cloud/acme-infra/instance/forge unchanged",
+            "google-cloud/acme-infra/staging/gone removed",
+            "google-cloud/acme-infra/staging/old removed",
         ]
     );
 }
 
-/// Mounts the deletion of what the creation of `locket-forge` staged, answered by
-/// `image`, `object` and `bucket`, each expected `times`.
-async fn serve_unstage(
-    server: &MockServer,
-    (image, object, bucket): (ResponseTemplate, ResponseTemplate, ResponseTemplate),
-    times: u64,
-) {
-    Mock::given(method("DELETE"))
-        .and(path(compute("global/images/locket-forge")))
-        .respond_with(image)
-        .up_to_n_times(times)
-        .expect(times)
-        .mount(server)
-        .await;
-    Mock::given(method("DELETE"))
-        .and(path("/storage/v1/b/acme-infra-locket-forge/o/disk.tar.gz"))
-        .respond_with(object)
-        .up_to_n_times(times)
-        .expect(times)
-        .mount(server)
-        .await;
-    Mock::given(method("DELETE"))
-        .and(path("/storage/v1/b/acme-infra-locket-forge"))
-        .respond_with(bucket)
-        .up_to_n_times(times)
-        .expect(times)
-        .mount(server)
-        .await;
-}
-
 /// Mounts the machine type `c4a-standard-4` of `architecture`, and the address
-/// `locket-forge`.
+/// `dev-forge`.
 async fn serve_machine(server: &MockServer, architecture: &str) {
     Mock::given(method("GET"))
         .and(path(compute(
@@ -515,9 +591,9 @@ async fn serve_machine(server: &MockServer, architecture: &str) {
         .mount(server)
         .await;
     Mock::given(method("GET"))
-        .and(path(compute("regions/us-central1/addresses/locket-forge")))
+        .and(path(compute("regions/us-central1/addresses/dev-forge")))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-            "name": "locket-forge", "address": "203.0.113.7", "addressType": "EXTERNAL",
+            "name": "dev-forge", "address": "203.0.113.7", "addressType": "EXTERNAL",
         })))
         .expect(1)
         .mount(server)
@@ -526,7 +602,7 @@ async fn serve_machine(server: &MockServer, architecture: &str) {
 
 /// The declared fields of the instance of `forge`.
 fn instance_fields() -> Fields<Json> {
-    resources(PROJECT, &[forge()])
+    resources(&dev(), PROJECT, &[forge()])
         .expect("the resources")
         .into_iter()
         .find(|(kind, _)| matches!(kind, Kind::Instance { .. }))
@@ -534,25 +610,89 @@ fn instance_fields() -> Fields<Json> {
         .1
 }
 
-/// Mounts the creation of a bucket `acme-infra-locket-forge` and an upload to it, each
-/// expected `times`.
+/// Mounts what the project answers to each read of its images and of its buckets during a
+/// creation: each of `images` answered as many times as it states, in order, and likewise each
+/// of `buckets`; the last of each answers every read after.
+async fn serve_held(server: &MockServer, images: &[(Json, u64)], buckets: &[(Json, u64)]) {
+    for (index, (held, times)) in images.iter().enumerate() {
+        let mock = Mock::given(method("GET"))
+            .and(path(compute("global/images")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "items": held })));
+        let mock = if index + 1 < images.len() {
+            mock.up_to_n_times(*times)
+        } else {
+            mock
+        };
+        mock.expect(*times).mount(server).await;
+    }
+    for (index, (held, times)) in buckets.iter().enumerate() {
+        let mock = Mock::given(method("GET"))
+            .and(path("/storage/v1/b"))
+            .and(query_param("prefix", "acme-infra-dev-"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "items": held })));
+        let mock = if index + 1 < buckets.len() {
+            mock.up_to_n_times(*times)
+        } else {
+            mock
+        };
+        mock.expect(*times).mount(server).await;
+    }
+}
+
+/// The image `name` of `dev`'s, of `architecture` when one is given, ready.
+fn held_image(name: &str, architecture: Option<&str>) -> Json {
+    json!({ "name": name, "description": mark(&dev()), "architecture": architecture,
+            "status": "READY" })
+}
+
+/// The bucket the creation of `forge` stages in, labelled `dev`'s and `forge`'s.
+fn held_bucket() -> Json {
+    json!([{ "name": "acme-infra-dev-forge",
+             "labels": { "locket-cluster": dev().id, "locket-host": "forge" } }])
+}
+
+/// Mounts the deletion of what the creation of `forge` staged: its volume's image `dev-forge`,
+/// expected `images` times, and its upload and bucket, expected `buckets` times.
+async fn serve_unstage(server: &MockServer, images: u64, buckets: u64) {
+    Mock::given(method("DELETE"))
+        .and(path(compute("global/images/dev-forge")))
+        .respond_with(done())
+        .expect(images)
+        .mount(server)
+        .await;
+    for deleted in [
+        "/storage/v1/b/acme-infra-dev-forge/o/disk.tar.gz",
+        "/storage/v1/b/acme-infra-dev-forge",
+    ] {
+        Mock::given(method("DELETE"))
+            .and(path(deleted))
+            .respond_with(ResponseTemplate::new(204))
+            .expect(buckets)
+            .mount(server)
+            .await;
+    }
+}
+
+/// Mounts the creation of a bucket `acme-infra-dev-forge`, labelled `dev`'s and `forge`'s, and
+/// an upload to it, each expected `times`.
 async fn serve_upload(server: &MockServer, times: u64) {
     Mock::given(method("POST"))
         .and(path("/storage/v1/b"))
         .and(query_param("project", PROJECT))
         .and(body_partial_json(json!({
-            "name": "acme-infra-locket-forge", "location": "us-central1",
+            "name": "acme-infra-dev-forge", "location": "us-central1",
+            "labels": { "locket-cluster": dev().id, "locket-host": "forge" },
             "iamConfiguration": { "uniformBucketLevelAccess": { "enabled": true } },
         })))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-            "name": "acme-infra-locket-forge",
+            "name": "acme-infra-dev-forge",
         })))
         .expect(times)
         .mount(server)
         .await;
     let session = format!("{}/upload/session/1", server.uri());
     Mock::given(method("POST"))
-        .and(path("/upload/storage/v1/b/acme-infra-locket-forge/o"))
+        .and(path("/upload/storage/v1/b/acme-infra-dev-forge/o"))
         .and(query_param("uploadType", "resumable"))
         .and(query_param("name", "disk.tar.gz"))
         .respond_with(ResponseTemplate::new(200).insert_header("location", session.as_str()))
@@ -567,23 +707,16 @@ async fn serve_upload(server: &MockServer, times: u64) {
         .await;
 }
 
-/// Mounts the images the project holds, `images`, answered to each read.
-async fn serve_images(server: &MockServer, images: Json) {
-    Mock::given(method("GET"))
-        .and(path(compute("global/images")))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "items": images })))
-        .mount(server)
-        .await;
-}
-
-/// Mounts the import of the volume `locket-forge`, the creation of the instance from the image
-/// of [`DIGEST`] and the volume, and the instance's read.
+/// Mounts the import of the volume `dev-forge`, the creation of the instance from the image of
+/// [`DIGEST`] and the volume, each marked `dev`'s, and the instance's read.
 async fn serve_instance(server: &MockServer) {
+    let ours = mark(&dev());
     Mock::given(method("POST"))
         .and(path(compute("global/images")))
         .and(body_partial_json(json!({
-            "name": "locket-forge",
-            "rawDisk": { "source": "https://storage.googleapis.com/acme-infra-locket-forge/disk.tar.gz" },
+            "name": "dev-forge",
+            "description": ours,
+            "rawDisk": { "source": "https://storage.googleapis.com/acme-infra-dev-forge/disk.tar.gz" },
         })))
         .respond_with(done())
         .expect(1)
@@ -592,32 +725,33 @@ async fn serve_instance(server: &MockServer) {
     Mock::given(method("POST"))
         .and(path(compute("zones/us-central1-a/instances")))
         .and(body_partial_json(json!({
-            "name": "locket-forge",
+            "name": "dev-forge",
+            "description": ours,
             "machineType": "zones/us-central1-a/machineTypes/c4a-standard-4",
             "disks": [
                 {
                     "boot": true, "autoDelete": true,
                     "initializeParams": {
-                        "diskName": "locket-forge", "diskSizeGb": "100",
+                        "diskName": "dev-forge", "description": ours, "diskSizeGb": "100",
                         "diskType": "zones/us-central1-a/diskTypes/hyperdisk-balanced",
-                        "sourceImage": format!("projects/acme-infra/global/images/locket-image-{DIGEST}"),
+                        "sourceImage": format!("projects/acme-infra/global/images/dev-{DIGEST}"),
                     },
                 },
                 {
                     "autoDelete": true, "deviceName": "locket",
                     "initializeParams": {
-                        "diskSizeGb": "4",
+                        "diskName": "dev-forge-volume", "description": ours, "diskSizeGb": "4",
                         "diskType": "zones/us-central1-a/diskTypes/hyperdisk-balanced",
-                        "sourceImage": "projects/acme-infra/global/images/locket-forge",
+                        "sourceImage": "projects/acme-infra/global/images/dev-forge",
                     },
                 },
             ],
             "networkInterfaces": [{
-                "network": "global/networks/locket", "nicType": "GVNIC",
+                "network": "global/networks/dev", "nicType": "GVNIC",
                 "accessConfigs": [{ "type": "ONE_TO_ONE_NAT", "natIP": "203.0.113.7",
                                     "networkTier": "PREMIUM" }],
             }],
-            "tags": { "items": ["locket-forge"] },
+            "tags": { "items": ["dev-forge"] },
             "shieldedInstanceConfig": { "enableSecureBoot": false },
         })))
         .respond_with(done())
@@ -625,7 +759,7 @@ async fn serve_instance(server: &MockServer) {
         .mount(server)
         .await;
     Mock::given(method("GET"))
-        .and(path(compute("zones/us-central1-a/instances/locket-forge")))
+        .and(path(compute("zones/us-central1-a/instances/dev-forge")))
         .respond_with(
             ResponseTemplate::new(200).set_body_json(held_instance("RUNNING", "c4a-standard-4")),
         )
@@ -647,32 +781,31 @@ async fn imports(server: &MockServer) -> Vec<Json> {
 }
 
 // The first instance of an image imports it: its machine type's architecture is checked, its
-// address read, a leftover staging cleared, the image's disk archived into a new bucket of its
-// region by a resumable upload and imported as an ARM64, UEFI and gVNIC image the project keeps
-// as `locket-image-<digest>`, the image the project kept before of the same architecture
-// deleted and one of another kept; then the host's credential volume is staged the same way as an
-// image of no architecture, the instance made from both on the network and address, and the
-// staging deleted.
+// address read, no leftover staging found, the image's disk archived into a new bucket of its
+// region, labelled the cluster's, by a resumable upload and imported as an ARM64, UEFI and gVNIC
+// image the cluster keeps as `dev-<digest>`, the image it kept before of the same architecture
+// deleted and one of another kept; then the host's credential volume is staged the same way as
+// an image of no architecture, the instance made from both on the cluster's network and the
+// address, each marked the cluster's, and the staging deleted.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_first_instance_of_an_image_imports_it() {
     let server = MockServer::start().await;
     serve_machine(&server, "ARM64").await;
-    let none = || error(404, "not found");
-    serve_unstage(&server, (none(), none(), none()), 1).await;
-    let deleted = || ResponseTemplate::new(204);
-    serve_unstage(&server, (done(), deleted(), deleted()), 2).await;
-    serve_images(
+    let older = held_image(&format!("dev-{OLDER}"), Some("ARM64"));
+    let other = held_image(&format!("dev-{OTHER}"), Some("X86_64"));
+    let volume = held_image("dev-forge", None);
+    serve_held(
         &server,
-        json!([
-            { "name": format!("locket-image-{OLDER}"), "architecture": "ARM64", "status": "READY" },
-            { "name": format!("locket-image-{OTHER}"), "architecture": "X86_64", "status": "READY" },
-        ]),
+        &[
+            (json!([older, other]), 3),
+            (json!([older, other, volume]), 1),
+        ],
+        &[(json!([]), 1), (held_bucket(), 2)],
     )
     .await;
+    serve_unstage(&server, 1, 2).await;
     Mock::given(method("DELETE"))
-        .and(path(compute(&format!(
-            "global/images/locket-image-{OLDER}"
-        ))))
+        .and(path(compute(&format!("global/images/dev-{OLDER}"))))
         .respond_with(done())
         .expect(1)
         .mount(&server)
@@ -681,9 +814,10 @@ async fn the_first_instance_of_an_image_imports_it() {
     Mock::given(method("POST"))
         .and(path(compute("global/images")))
         .and(body_partial_json(json!({
-            "name": format!("locket-image-{DIGEST}"),
+            "name": format!("dev-{DIGEST}"),
+            "description": mark(&dev()),
             "architecture": "ARM64",
-            "rawDisk": { "source": "https://storage.googleapis.com/acme-infra-locket-forge/disk.tar.gz" },
+            "rawDisk": { "source": "https://storage.googleapis.com/acme-infra-dev-forge/disk.tar.gz" },
             "guestOsFeatures": [{ "type": "UEFI_COMPATIBLE" }, { "type": "GVNIC" }],
         })))
         .respond_with(done())
@@ -693,18 +827,22 @@ async fn the_first_instance_of_an_image_imports_it() {
     serve_instance(&server).await;
 
     let disks = Disks::of(DIGEST);
-    let name = String::from("locket-forge");
     let created = client(&server, Some(&disks))
-        .create(&Kind::Instance { name }, &instance_fields())
+        .create(
+            &Kind::Instance {
+                host: String::from("forge"),
+            },
+            &instance_fields(),
+        )
         .await
         .expect("created");
-    assert_eq!(created.id, "us-central1-a/locket-forge");
+    assert_eq!(created.id, "us-central1-a/dev-forge");
     assert_eq!(disks.given.get(), 1);
     let volume = imports(&server)
         .await
         .into_iter()
-        .find(|body| body["name"] == "locket-forge");
-    let volume = volume.expect("the volume's import");
+        .find(|body| body["name"] == "dev-forge")
+        .expect("the volume's import");
     assert!(volume.get("architecture").is_none() && volume.get("guestOsFeatures").is_none());
     let requests = server.received_requests().await.expect("requests");
     let paths: Vec<String> = requests
@@ -712,7 +850,7 @@ async fn the_first_instance_of_an_image_imports_it() {
         .map(|request| request.url.path().to_owned())
         .collect();
     assert!(
-        !paths.contains(&compute(&format!("global/images/locket-image-{OTHER}"))),
+        !paths.contains(&compute(&format!("global/images/dev-{OTHER}"))),
         "another architecture's image is kept: {paths:?}"
     );
     let creating = paths
@@ -720,37 +858,27 @@ async fn the_first_instance_of_an_image_imports_it() {
         .position(|path| *path == compute("zones/us-central1-a/instances"))
         .expect("the instance's creation");
     assert!(
-        paths[creating + 1..].contains(&compute("global/images/locket-forge"))
-            && paths[creating + 1..]
-                .contains(&String::from("/storage/v1/b/acme-infra-locket-forge")),
+        paths[creating + 1..].contains(&compute("global/images/dev-forge"))
+            && paths[creating + 1..].contains(&String::from("/storage/v1/b/acme-infra-dev-forge")),
         "the staging is deleted after the creation: {paths:?}"
-    );
-    let upload = requests
-        .iter()
-        .find(|request| request.url.path() == "/upload/session/1")
-        .expect("the upload");
-    let range = upload.headers.get("content-range").expect("a range");
-    assert!(
-        range.to_str().expect("text").starts_with("bytes 0-"),
-        "{range:?}"
     );
 }
 
-// An instance of an image the project keeps takes it: nothing of the image is built, uploaded or
+// An instance of an image the cluster keeps takes it: nothing of the image is built, uploaded or
 // imported, and the host's volume alone is staged.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_second_instance_takes_the_kept_image() {
     let server = MockServer::start().await;
     serve_machine(&server, "ARM64").await;
-    let none = || error(404, "not found");
-    serve_unstage(&server, (none(), none(), none()), 1).await;
-    let deleted = || ResponseTemplate::new(204);
-    serve_unstage(&server, (done(), deleted(), deleted()), 1).await;
-    serve_images(
+    let kept = held_image(&format!("dev-{DIGEST}"), Some("ARM64"));
+    let volume = held_image("dev-forge", None);
+    serve_held(
         &server,
-        json!([{ "name": format!("locket-image-{DIGEST}"), "architecture": "ARM64", "status": "READY" }]),
+        &[(json!([kept]), 2), (json!([kept, volume]), 1)],
+        &[(json!([]), 1), (held_bucket(), 1)],
     )
     .await;
+    serve_unstage(&server, 1, 1).await;
     serve_upload(&server, 1).await;
     serve_instance(&server).await;
 
@@ -758,34 +886,40 @@ async fn a_second_instance_takes_the_kept_image() {
         unavailable: Some("nix on this machine builds no aarch64-linux"),
         ..Disks::of(DIGEST)
     };
-    let name = String::from("locket-forge");
     client(&server, Some(&disks))
-        .create(&Kind::Instance { name }, &instance_fields())
+        .create(
+            &Kind::Instance {
+                host: String::from("forge"),
+            },
+            &instance_fields(),
+        )
         .await
         .expect("created");
     assert_eq!(disks.given.get(), 0, "no disk of the image is built");
     let imported: Vec<Json> = imports(&server).await;
     assert_eq!(imported.len(), 1, "{imported:?}");
-    assert_eq!(imported[0]["name"], "locket-forge");
+    assert_eq!(imported[0]["name"], "dev-forge");
 }
 
 // A read fails the instance of a host the project does not hold when this machine cannot give
-// its image and the project keeps none of it, so the plan refuses it before anything is made; an
-// image the project keeps, or one this machine gives, fails nothing.
+// its image and the cluster keeps none of it, so the plan refuses it before anything is made;
+// an image the cluster keeps, or one this machine gives, fails nothing. Another cluster's image
+// of the same digest is not the cluster's.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_read_fails_an_instance_whose_image_cannot_be_given() {
     let new = Kind::Instance {
-        name: String::from("locket-new"),
+        host: String::from("new"),
     };
     let held = Kind::Instance {
-        name: String::from("locket-forge"),
+        host: String::from("forge"),
     };
     let why = "nix on this machine builds no aarch64-linux; run `apply` on a machine that builds \
                aarch64-linux, or give this one a builder for it";
-    for (digest, unavailable, fails) in [
-        (OTHER, Some(why), true),
-        (DIGEST, Some(why), false),
-        (OTHER, None, false),
+    for (cluster, digest, unavailable, fails) in [
+        (dev(), OTHER, Some(why), true),
+        (dev(), DIGEST, Some(why), false),
+        (dev(), OTHER, None, false),
+        (ops(), DIGEST, Some(why), false),
     ] {
         let server = MockServer::start().await;
         serve_lists(&server).await;
@@ -793,7 +927,8 @@ async fn a_read_fails_an_instance_whose_image_cannot_be_given() {
             unavailable,
             ..Disks::of(digest)
         };
-        let listing = client(&server, Some(&disks))
+        let name = cluster.name.clone();
+        let listing = client_of(&server, cluster, Some(&disks))
             .read(&[&new, &held])
             .await
             .expect("a read");
@@ -809,14 +944,14 @@ async fn a_read_fails_an_instance_whose_image_cannot_be_given() {
             .collect();
         let refused = format!(
             "refused: cannot give the image of host `new`: project `acme-infra` keeps no \
-             `locket-image-{OTHER}`, and {why}"
+             `dev-{OTHER}` of cluster `dev`, and {why}"
         );
         let expected = if fails {
-            vec![(String::from("instance/locket-new"), refused)]
+            vec![(String::from("instance/new"), refused)]
         } else {
             Vec::new()
         };
-        assert_eq!(failed, expected, "{digest} {unavailable:?}");
+        assert_eq!(failed, expected, "{name} {digest} {unavailable:?}");
     }
 }
 
@@ -849,31 +984,41 @@ async fn an_operation_that_ends_with_an_error_fails_with_it() {
     );
 }
 
-// The network's deletion deletes the images the project keeps for new instances, and no other.
+// The cluster's network's deletion deletes the images the cluster keeps for new instances, and
+// no other: not another cluster's, nor one of no cluster's, nor the cluster's volume's.
 #[tokio::test(flavor = "multi_thread")]
-async fn the_networks_deletion_deletes_the_kept_images() {
+async fn the_networks_deletion_deletes_the_clusters_kept_images() {
     let server = MockServer::start().await;
     Mock::given(method("DELETE"))
-        .and(path(compute("global/networks/locket")))
+        .and(path(compute("global/networks/dev")))
         .respond_with(done())
         .expect(1)
         .mount(&server)
         .await;
-    serve_images(
+    let theirs = json!({ "name": format!("ops-{DIGEST}"), "description": mark(&ops()),
+                         "architecture": "ARM64" });
+    serve_held(
         &server,
-        json!([{ "name": format!("locket-image-{DIGEST}") }, { "name": "locket-old" }]),
+        &[(
+            json!([
+                held_image(&format!("dev-{DIGEST}"), Some("ARM64")),
+                held_image("dev-old", None),
+                theirs,
+                { "name": "locket-old", "architecture": "ARM64" },
+            ]),
+            1,
+        )],
+        &[],
     )
     .await;
     Mock::given(method("DELETE"))
-        .and(path(compute(&format!(
-            "global/images/locket-image-{DIGEST}"
-        ))))
+        .and(path(compute(&format!("global/images/dev-{DIGEST}"))))
         .respond_with(done())
         .expect(1)
         .mount(&server)
         .await;
     client(&server, None)
-        .delete(&Kind::Network, "locket")
+        .delete(&Kind::Network, "dev")
         .await
         .expect("deleted");
     let requests = server.received_requests().await.expect("requests");
@@ -895,9 +1040,13 @@ async fn a_machine_type_of_another_architecture_is_refused_first() {
         .expect(1)
         .mount(&server)
         .await;
-    let name = String::from("locket-forge");
     let refused = client(&server, Some(&Disks::of(DIGEST)))
-        .create(&Kind::Instance { name }, &instance_fields())
+        .create(
+            &Kind::Instance {
+                host: String::from("forge"),
+            },
+            &instance_fields(),
+        )
         .await;
     assert_eq!(
         refused,
@@ -908,15 +1057,13 @@ async fn a_machine_type_of_another_architecture_is_refused_first() {
     assert_eq!(server.received_requests().await.expect("requests").len(), 1);
 }
 
-// A creation that fails at the image still deletes what it staged, and fails with Cloud
-// Storage's answer.
+// A creation that fails at the image still deletes what it staged, of which the project holds
+// none, and fails with Cloud Storage's answer.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_failed_creation_deletes_what_it_staged() {
     let server = MockServer::start().await;
     serve_machine(&server, "ARM64").await;
-    let none = || error(404, "not found");
-    serve_unstage(&server, (none(), none(), none()), 3).await;
-    serve_images(&server, json!([])).await;
+    serve_held(&server, &[(json!([]), 4)], &[(json!([]), 3)]).await;
     Mock::given(method("POST"))
         .and(path("/storage/v1/b"))
         .respond_with(error(
@@ -926,14 +1073,18 @@ async fn a_failed_creation_deletes_what_it_staged() {
         .expect(1)
         .mount(&server)
         .await;
-    let name = String::from("locket-forge");
     let failed = client(&server, Some(&Disks::of(DIGEST)))
-        .create(&Kind::Instance { name }, &instance_fields())
+        .create(
+            &Kind::Instance {
+                host: String::from("forge"),
+            },
+            &instance_fields(),
+        )
         .await;
     assert_eq!(
         failed,
         Err(Failure::Refused(String::from(
-            "failed to create bucket `acme-infra-locket-forge`: 409: Your previous request to \
+            "failed to create bucket `acme-infra-dev-forge`: 409: Your previous request to \
              create the named bucket succeeded"
         )))
     );
@@ -944,11 +1095,9 @@ async fn a_failed_creation_deletes_what_it_staged() {
 #[tokio::test(flavor = "multi_thread")]
 async fn an_instance_is_resized_with_its_machine_stopped() {
     let server = MockServer::start().await;
-    let instance = compute("zones/us-central1-a/instances/locket-forge");
+    let instance = compute("zones/us-central1-a/instances/dev-forge");
     Mock::given(method("POST"))
-        .and(path(compute(
-            "zones/us-central1-a/disks/locket-forge/resize",
-        )))
+        .and(path(compute("zones/us-central1-a/disks/dev-forge/resize")))
         .and(body_partial_json(json!({ "sizeGb": "200" })))
         .respond_with(done())
         .expect(1)
@@ -985,9 +1134,9 @@ async fn an_instance_is_resized_with_its_machine_stopped() {
         .await;
     let held = Listed {
         kind: ResourceKind::GoogleCloud(Kind::Instance {
-            name: String::from("locket-forge"),
+            host: String::from("forge"),
         }),
-        id: String::from("us-central1-a/locket-forge"),
+        id: String::from("us-central1-a/dev-forge"),
         fields: Fields::new(),
     };
     let fields = Fields::from([
@@ -997,7 +1146,7 @@ async fn an_instance_is_resized_with_its_machine_stopped() {
     let updated = client(&server, None)
         .update(
             &Kind::Instance {
-                name: String::from("locket-forge"),
+                host: String::from("forge"),
             },
             &held,
             &fields,
@@ -1022,28 +1171,31 @@ async fn an_instance_is_resized_with_its_machine_stopped() {
         .collect();
     assert_eq!(
         order,
-        ["resize", "stop", "setMachineType", "start", "locket-forge"]
+        ["resize", "stop", "setMachineType", "start", "dev-forge"]
     );
 }
 
-// A network is created as declared; a firewall rule's ports are sent grouped by protocol; an
-// object Compute does not hold is absent, and its other errors keep their status.
+// The cluster's network is created as declared and marked the cluster's; a firewall rule's
+// ports are sent grouped by protocol; an object Compute does not hold is absent, and its other
+// errors keep their status.
 #[tokio::test(flavor = "multi_thread")]
 async fn objects_are_created_and_errors_classified() {
     let server = MockServer::start().await;
     Mock::given(method("POST"))
         .and(path(compute("global/networks")))
         .and(body_partial_json(json!({
-            "name": "locket", "autoCreateSubnetworks": true, "mtu": 1500,
+            "name": "dev", "description": mark(&dev()), "autoCreateSubnetworks": true,
+            "mtu": 1500,
         })))
         .respond_with(done())
         .expect(1)
         .mount(&server)
         .await;
     Mock::given(method("GET"))
-        .and(path(compute("global/networks/locket")))
+        .and(path(compute("global/networks/dev")))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-            "name": "locket", "autoCreateSubnetworks": true, "mtu": 1500,
+            "name": "dev", "description": mark(&dev()), "autoCreateSubnetworks": true,
+            "mtu": 1500,
         })))
         .expect(1)
         .mount(&server)
@@ -1051,41 +1203,42 @@ async fn objects_are_created_and_errors_classified() {
     Mock::given(method("POST"))
         .and(path(compute("global/firewalls")))
         .and(body_partial_json(json!({
-            "name": "locket-forge", "network": "global/networks/locket", "direction": "INGRESS",
+            "name": "dev-forge", "description": mark(&dev()), "network": "global/networks/dev",
+            "direction": "INGRESS",
             "allowed": [
                 { "IPProtocol": "tcp", "ports": ["443"] },
                 { "IPProtocol": "udp", "ports": ["23566", "443"] },
             ],
-            "sourceRanges": ["0.0.0.0/0"], "targetTags": ["locket-forge"],
+            "sourceRanges": ["0.0.0.0/0"], "targetTags": ["dev-forge"],
         })))
         .respond_with(done())
         .expect(1)
         .mount(&server)
         .await;
     Mock::given(method("GET"))
-        .and(path(compute("global/firewalls/locket-forge")))
+        .and(path(compute("global/firewalls/dev-forge")))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-            "name": "locket-forge",
+            "name": "dev-forge", "description": mark(&dev()),
             "allowed": [
                 { "IPProtocol": "tcp", "ports": ["443"] },
                 { "IPProtocol": "udp", "ports": ["23566", "443"] },
             ],
-            "sourceRanges": ["0.0.0.0/0"], "targetTags": ["locket-forge"],
+            "sourceRanges": ["0.0.0.0/0"], "targetTags": ["dev-forge"],
         })))
         .expect(1)
         .mount(&server)
         .await;
     Mock::given(method("DELETE"))
-        .and(path(compute("zones/us-central1-a/instances/locket-gone")))
-        .respond_with(error(404, "The resource 'locket-gone' was not found"))
+        .and(path(compute("zones/us-central1-a/instances/dev-gone")))
+        .respond_with(error(404, "The resource 'dev-gone' was not found"))
         .expect(1)
         .mount(&server)
         .await;
     Mock::given(method("DELETE"))
-        .and(path(compute("global/networks/locket")))
+        .and(path(compute("global/networks/dev")))
         .respond_with(error(
             400,
-            "The network resource 'locket' is already being used",
+            "The network resource 'dev' is already being used",
         ))
         .expect(1)
         .mount(&server)
@@ -1096,7 +1249,7 @@ async fn objects_are_created_and_errors_classified() {
         .await
         .expect("a network");
     assert_eq!(network.fields[MTU], json!(1500));
-    let declared = resources(PROJECT, &[forge()]).expect("the resources");
+    let declared = resources(&dev(), PROJECT, &[forge()]).expect("the resources");
     let (kind, fields) = declared
         .iter()
         .find(|(kind, _)| matches!(kind, Kind::Firewall { .. }))
@@ -1104,14 +1257,14 @@ async fn objects_are_created_and_errors_classified() {
     let rule = client.create(kind, fields).await.expect("a rule");
     assert_eq!(rule.fields, *fields);
     let gone = Kind::Instance {
-        name: String::from("locket-gone"),
+        host: String::from("gone"),
     };
     assert!(matches!(
-        client.delete(&gone, "us-central1-a/locket-gone").await,
+        client.delete(&gone, "us-central1-a/dev-gone").await,
         Err(Failure::Absent(message)) if message.starts_with("404: ")
     ));
     assert!(matches!(
-        client.delete(&Kind::Network, "locket").await,
+        client.delete(&Kind::Network, "dev").await,
         Err(Failure::Refused(message)) if message.contains("already being used")
     ));
 }
