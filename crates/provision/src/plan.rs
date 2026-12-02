@@ -99,10 +99,12 @@ pub fn text(value: &Json) -> String {
     }
 }
 
-/// Returns `fields` as a line shows them: `<field>: <value>`, joined by commas.
+/// Returns `fields` as a line shows them: `<field>: <value>` of each that is not null, joined by
+/// commas.
 pub(crate) fn shown<'a>(fields: impl IntoIterator<Item = (&'a String, &'a Json)>) -> String {
     fields
         .into_iter()
+        .filter(|(_, value)| !value.is_null())
         .map(|(field, value)| format!("{field}: {}", text(value)))
         .collect::<Vec<_>>()
         .join(", ")

@@ -488,7 +488,10 @@ pub(super) mod tests {
             listed(&setting("min_tls_version"), json!({ "value": "1.0" })),
             listed(&setting("ssl"), json!({ "value": "full" })),
             listed(&setting("brotli"), json!({ "value": "on" })),
-            listed(&record, json!({ "ttl": 1, "proxied": false })),
+            listed(
+                &record,
+                json!({ "ttl": 1, "proxied": false, "comment": null }),
+            ),
         ];
         let accounts = BTreeMap::from([(String::from(ZONE), Ok(held.into()))]);
         let held = Held::from([(Provider::Cloudflare, Ok(accounts))]);

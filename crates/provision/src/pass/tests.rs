@@ -268,7 +268,7 @@ async fn a_zone_is_brought_to_its_declaration() {
     let removed = plan.entries().last().expect("the undeclared record");
     assert_eq!(
         removed.detail(),
-        "comment: none, content: \"stale\", proxied: false, ttl: 1; deletes it"
+        "content: \"stale\", proxied: false, ttl: 1; deletes it"
     );
     let (passed, lines) = pass(&accounts, &plan).await;
     passed.expect("the pass");

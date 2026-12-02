@@ -165,13 +165,14 @@ impl kind::Kind for Kind {
     }
 
     /// Returns what a record declares where its declaration leaves it out: an automatic TTL,
-    /// unproxied, as Cloudflare creates a record. A record proxied, or given a TTL, outside
-    /// locket is then a change.
+    /// unproxied and unmarked, as Cloudflare creates a record. A record proxied, given a TTL, or
+    /// left a host's mark, outside locket is then a change.
     fn defaults(&self) -> Fields<Json> {
         match self {
             Kind::DnsRecord { .. } => Fields::from([
                 (String::from("ttl"), Json::from(1)),
                 (String::from(PROXIED), Json::from(false)),
+                (String::from(COMMENT), Json::Null),
             ]),
             Kind::Setting { .. } | Kind::BotManagement => Fields::new(),
         }
@@ -917,7 +918,8 @@ const ASSIGNED: [&str; 9] = [
 
 /// Returns the body of the full overwrite of the held record `current` with `fields`: every
 /// field it holds but those Cloudflare assigns and those held null, so its comment and tags are
-/// kept, then `fields`.
+/// kept, then each field `fields` holds that is not null. A null comment leaves out a held mark,
+/// so the overwrite clears it, and keeps any other comment.
 fn overwrite(current: Json, fields: &Fields<Json>) -> Call<Json> {
     let Json::Object(mut held) = current else {
         return Err(Failure::Unknown(String::from(
@@ -925,7 +927,11 @@ fn overwrite(current: Json, fields: &Fields<Json>) -> Call<Json> {
         )));
     };
     held.retain(|field, value| !value.is_null() && !ASSIGNED.contains(&field.as_str()));
-    held.extend(fields.clone());
+    if fields.get(COMMENT).is_some_and(Json::is_null) {
+        held.retain(|field, value| field != COMMENT || value.as_str().and_then(marked).is_none());
+    }
+    let set = fields.iter().filter(|(_, value)| !value.is_null());
+    held.extend(set.map(|(field, value)| (field.clone(), value.clone())));
     let mut body = Json::Object(held);
     automatic_when_proxied(&mut body);
     Ok(body)
@@ -1055,13 +1061,16 @@ impl Client {
     }
 
     /// Returns `record` as listed: its name in full, and its content, TTL, proxying, priority
-    /// and comment, null without one, so a mark declared of it is compared.
+    /// and mark, null for a comment that is none, so a record's mark is compared.
     fn record(&self, record: CloudflareRecord) -> Listed {
         let name = qualified(&self.zone, &record.name);
         let content = record.content;
         let mut fields = Fields::from([
             (String::from(CONTENT), Json::from(content.clone())),
-            (String::from(COMMENT), Json::from(record.comment)),
+            (
+                String::from(COMMENT),
+                Json::from(record.comment.filter(|comment| marked(comment).is_some())),
+            ),
         ]);
         let optional = [
             ("ttl", record.ttl.map(Json::from)),
@@ -1229,7 +1238,7 @@ impl Provider for Client {
         if let Some(content) = content {
             body[CONTENT] = Json::from(content.clone());
         }
-        for (field, value) in fields {
+        for (field, value) in fields.iter().filter(|(_, value)| !value.is_null()) {
             body[field.as_str()] = value.clone();
         }
         automatic_when_proxied(&mut body);
@@ -1592,8 +1601,8 @@ mod tests {
     }
 
     // A zone's client reads the records no comment marks and those its own locket marks, each
-    // with its comment; another locket's records, and every marked record of a client of no
-    // locket, are not listed.
+    // with its mark, null for a comment that is none; another locket's records, and every marked
+    // record of a client of no locket, are not listed.
     #[tokio::test]
     async fn a_client_reads_unmarked_records_and_its_own_lockets_marked_ones() {
         let server = MockServer::start().await;
@@ -1621,7 +1630,7 @@ mod tests {
         assert_eq!(
             comments(read(&own, "").await.expect("read")),
             [
-                (String::from("1"), Some(Json::from("written by hand"))),
+                (String::from("1"), Some(Json::Null)),
                 (String::from("2"), Some(Json::from("locket own mail"))),
                 (String::from("4"), Some(Json::Null)),
             ]
@@ -1891,6 +1900,52 @@ mod tests {
             )
             .await
             .expect("updated");
+    }
+
+    // A record a file declares, held with a host's mark, differs in its comment, and its update
+    // leaves the mark out of the overwrite, which clears it.
+    #[tokio::test]
+    async fn a_file_records_held_mark_is_cleared_by_its_update() {
+        let (kind, declared) = super::Record {
+            r#type: crate::dns::Type::A,
+            name: String::from("cloud.012.dev"),
+            content: String::from("192.0.2.1"),
+            ttl: None,
+            proxied: None,
+            priority: None,
+        }
+        .resource();
+        let mut declared = declared;
+        declared.extend(kind.defaults());
+        let server = MockServer::start().await;
+        zone(&server).await;
+        Mock::given(method("GET"))
+            .and(path("/zones/z1/dns_records/r1"))
+            .respond_with(answer(json!({
+                "id": "r1", "type": "A", "name": "cloud.012.dev", "content": "192.0.2.1",
+                "ttl": 1, "proxied": false, "comment": "locket own mail", "tags": [],
+            })))
+            .mount(&server)
+            .await;
+        Mock::given(method("PUT"))
+            .and(path("/zones/z1/dns_records/r1"))
+            .and(body_json(json!({
+                "type": "A", "name": "cloud.012.dev", "content": "192.0.2.1", "ttl": 1,
+                "proxied": false, "tags": [],
+            })))
+            .respond_with(answer(json!({
+                "id": "r1", "type": "A", "name": "cloud.012.dev", "content": "192.0.2.1",
+                "comment": null,
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let updated = client(&server)
+            .owned_by(Some("own"))
+            .update(&kind, &listed("r1"), &declared)
+            .await
+            .expect("updated");
+        assert_eq!(updated.fields.get(COMMENT), Some(&Json::Null));
     }
 
     #[tokio::test]
