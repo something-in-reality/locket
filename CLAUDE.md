@@ -166,7 +166,8 @@ The lockets this locket deploys live in `~/code/infrastructure`, a separate repo
   own `users/<user>/secrets/<name>.secret`, else a listed module's, and nothing without either.
   `declaration` rekeys every candidate for each host (`Readable`, with associated data
   `[source, placement]`); `lib.compose` keeps the named ones in `locket.process.secrets`, so no
-  other reaches the closure. On NixOS the oneshot `locket-secrets.service` alone opens them, on a
+  other reaches the closure, each service secret once by name as `process::Secret`, and the opener
+  refuses one whose placement is not where it writes it. On NixOS the oneshot `locket-secrets.service` alone opens them, on a
   ramfs behind `/run/locket`: a service's at `/run/locket/<name>`, root's, loaded as a credential
   and restarting the unit when a sealed one changes; a user's at `/run/locket/<user>/<name>`, the
   user's alone, linked at `path` in the home. A Mac's process opens its primary user's at its
