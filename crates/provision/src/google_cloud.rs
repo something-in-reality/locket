@@ -505,6 +505,11 @@ impl FromStr for Port {
         };
         let (ports, protocol) = text.split_once('/').ok_or_else(refused)?;
         let protocol: Protocol = protocol.parse().map_err(|_| refused())?;
+        if ports.split('-').any(|port| port.parse() == Ok(0_u16)) {
+            return Err(Error::declared(format!(
+                "invalid port `{text}`: port 0 is no port a firewall admits"
+            )));
+        }
         let number = |text: &str| text.parse::<u16>().ok().filter(|port| *port > 0);
         let (first, last) = match ports.split_once('-') {
             Some((first, last)) => (number(first), number(last)),

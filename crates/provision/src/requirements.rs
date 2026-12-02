@@ -547,7 +547,7 @@ mod tests {
 
     // The value a NixOS system's `locket.requirements.accounts` evaluates to reads as typed
     // requirements: a record without a name or priority holds them null, and each port of the
-    // firewall is `<port>[-<port>]/<protocol>`.
+    // firewall is `<port>[-<port>]/<protocol>`, port 0 refused by name.
     #[test]
     fn a_systems_requirements_read_as_typed() {
         let evaluated = json!({
@@ -574,6 +574,14 @@ mod tests {
             serde_json::from_value::<Requirements>(json!({ "names": [], "dns": {},
             "ports": ["443"], "resend": {} }))
             .is_err()
+        );
+        let zero = serde_json::from_value::<Requirements>(json!({ "names": [], "dns": {},
+            "ports": ["0-80/tcp"], "resend": {} }))
+        .expect_err("port 0");
+        assert!(
+            zero.to_string()
+                .contains("invalid port `0-80/tcp`: port 0 is no port a firewall admits"),
+            "{zero}"
         );
     }
 

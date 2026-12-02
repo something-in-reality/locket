@@ -125,7 +125,8 @@ struct Stated {
 impl TryFrom<Stated> for Record {
     type Error = String;
 
-    /// Reads a record of `content` or, of a TXT record, `dkim`.
+    /// Reads a record of `content` or, of a TXT record, `dkim`, with a priority if and only if
+    /// it is an MX record.
     fn try_from(stated: Stated) -> Result<Record, String> {
         let content = match (stated.content, stated.dkim) {
             (Some(text), None) => Content::Text(text),
@@ -133,6 +134,11 @@ impl TryFrom<Stated> for Record {
             (None, Some(_)) => return Err(String::from("`dkim` states a TXT record's content")),
             _ => return Err(String::from("a record states one of `content` and `dkim`")),
         };
+        match (stated.r#type == Type::Mx, stated.priority) {
+            (true, None) => return Err(String::from("an MX record states its `priority`")),
+            (false, Some(_)) => return Err(String::from("`priority` is an MX record's")),
+            _ => {}
+        }
         Ok(Record {
             r#type: stated.r#type,
             name: stated.name,
@@ -162,8 +168,9 @@ mod tests {
         assert!(!mail.within("ail.example.com") && !zone.within("mail.example.com"));
     }
 
-    // A record states its content or, a TXT record, the signing key whose DKIM key it holds; the
-    // key's record is RFC 8463's, of the raw public key in base64.
+    // A record states its content or, a TXT record, the signing key whose DKIM key it holds, and
+    // a priority if and only if it is an MX record; the key's record is RFC 8463's, of the raw
+    // public key in base64.
     #[test]
     fn a_record_states_its_content_or_its_dkim_key() {
         let read = |value: serde_json::Value| serde_json::from_value::<Record>(value);
@@ -177,6 +184,8 @@ mod tests {
             serde_json::json!({ "type": "MX", "dkim": "dkim" }),
             serde_json::json!({ "type": "TXT", "content": "a", "dkim": "dkim" }),
             serde_json::json!({ "type": "TXT" }),
+            serde_json::json!({ "type": "MX", "content": "mail.example.com" }),
+            serde_json::json!({ "type": "TXT", "content": "a", "priority": 10 }),
         ] {
             assert!(read(refused.clone()).is_err(), "{refused}");
         }

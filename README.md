@@ -187,7 +187,9 @@ A cloud host runs on a Compute Engine instance of the Google Cloud project it na
 `accounts/google-cloud/<project>/` declares with an empty `default.toml`. `deploy` creates the
 instance from the base image of its platform, which the project keeps once the first instance
 imports it, with its credential on a small second disk, and an address and a firewall rule
-admitting the ports its system's `networking.firewall` admits. The host then joins the locket and
+admitting the ports its system's `networking.firewall` admits on every interface
+(`allowedTCPPorts`, `allowedUDPPorts` and their ranges); a port `networking.firewall.interfaces`
+admits on one interface alone stays closed. The host then joins the locket and
 receives its system. Its platform is its machine type's. Each object is named
 `<locket>-<host>` and marked as the locket's, so one project holds several lockets, each
 seeing its own objects alone. `[defaults] project` names the project of every cloud host that

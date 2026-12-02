@@ -288,12 +288,25 @@
         # firewall admits, as locket.requirements holds it for build::Requirements. A DKIM record
         # names a signing key a service reads, which the host derives; a record that names
         # another secret, states `dkim` of another type, or states both `content` and `dkim`
-        # fails.
+        # fails. A Resend domain's key is a sealed secret the host may read; another fails.
         requirements =
           let
             required =
               (self.lib.compose (
-                lib.importTOML ../crates/build/tests/configuration/dev-5.toml // { platform = system; }
+                lib.importTOML ../crates/build/tests/configuration/dev-5.toml
+                // {
+                  platform = system;
+                  readable = {
+                    services.resend-key = {
+                      sealed = "";
+                      associated-data = [
+                        "modules/mail/secrets/resend-key.secret"
+                        "resend-key"
+                      ];
+                    };
+                    users = { };
+                  };
+                }
               ) ../crates/declaration/tests/fixture { inherit (inputs) nixpkgs; }).extendModules
                 {
                   modules = [
@@ -341,6 +354,14 @@
           assert lib.elem "60000-61000/udp" accounts.ports;
           assert record.name == null && record.priority == 10;
           assert accounts.resend."example.com".key == "resend-key";
+          assert
+            !(builtins.tryEval (
+              builtins.deepSeq
+                (required.extendModules {
+                  modules = [ { locket.resend."example.com".key = lib.mkForce "other-key"; } ];
+                }).config.locket.requirements.accounts.resend
+                true
+            )).success;
           assert (lib.last accounts.dns."example.com").dkim == "dkim";
           assert required.config.locket.process.secrets.services.dkim == "ed25519";
           assert fails [

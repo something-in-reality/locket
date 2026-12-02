@@ -142,6 +142,14 @@ let
           throw "DKIM key `${record.dkim}` of ${at} is no signing key a service reads: read it as `systemd.services.<unit>.secrets.${record.dkim} = \"ed25519\"`"
         else
           record;
+      # A domain's sender as stated, its key the own sealed secret of a module the host lists,
+      # else evaluation fails.
+      sender =
+        domain: sender:
+        if host.readable.services ? ${sender.key} then
+          sender
+        else
+          throw "Resend key `${sender.key}` of `locket.resend.\"${domain}\"` not found: no module the host lists holds `secrets/${sender.key}.secret`; seal it with `locket seal modules/<module>/secrets/${sender.key}.secret`";
       ports =
         protocol: ports: ranges:
         map (port: "${toString port}/${protocol}") ports
@@ -155,7 +163,8 @@ let
     }
     // lib.optionalAttrs (class == "nixos") {
       accounts = {
-        inherit (config.locket) names resend;
+        inherit (config.locket) names;
+        resend = lib.mapAttrs sender config.locket.resend;
         dns = lib.mapAttrs (base: map (signed base)) config.locket.dns;
         ports =
           ports "tcp" firewall.allowedTCPPorts firewall.allowedTCPPortRanges
@@ -277,8 +286,8 @@ let
             }
             // lib.optionalAttrs (class == "nixos") {
               resend = lib.mapAttrs (_: sender: {
-                key = host.readable.services.${sender.key} or null;
-              }) config.locket.resend;
+                key = host.readable.services.${sender.key};
+              }) config.locket.requirements.accounts.resend;
             };
           inputs =
             lib.mapAttrs revision inputs

@@ -7,6 +7,13 @@
 let
   inherit (lib) mkOption types;
 
+  # A DNS name: labels joined by dots, without a trailing dot.
+  domain = types.strMatching "[^.[:space:]]+(\\.[^.[:space:]]+)*";
+
+  # A secret's name: lowercase letters, digits, dots, dashes and underscores, from a letter or a
+  # digit.
+  secret = types.strMatching "[a-z0-9][a-z0-9._-]*";
+
   record = types.submodule {
     options = {
       type = mkOption {
@@ -20,7 +27,7 @@ let
         description = "The record's type.";
       };
       name = mkOption {
-        type = types.nullOr types.str;
+        type = types.nullOr domain;
         default = null;
         example = "_dmarc";
         description = "The record's name, relative to the name it is listed under; null for that name itself.";
@@ -31,7 +38,7 @@ let
         description = "The record's content: an address, a host name, or a TXT record's text; null for a DKIM record, which states `dkim`.";
       };
       dkim = mkOption {
-        type = types.nullOr types.str;
+        type = types.nullOr secret;
         default = null;
         example = "dkim";
         description = "Of a TXT record, in place of `content`: the name of an Ed25519 signing key a service of the host reads (`systemd.services.<unit>.secrets.<name> = \"ed25519\"`), whose public key the record holds as `v=DKIM1; k=ed25519; p=<base64>` (RFC 8463). The service signs with the key at `%d/<name>`. Large receivers may not verify Ed25519 signatures, so a domain normally signs with an RSA key as well, a sealed secret and a `content` record.";
@@ -49,7 +56,7 @@ in
     type = types.submodule {
       options = {
         names = mkOption {
-          type = types.listOf types.str;
+          type = types.listOf domain;
           default = [ ];
           example = [ "mail.example.com" ];
           description = ''
@@ -119,7 +126,7 @@ in
                   description = "The region Resend sends the domain's mail from; a change of it replaces the domain, whose DKIM key is then new.";
                 };
                 key = mkOption {
-                  type = types.str;
+                  type = secret;
                   example = "resend-key";
                   description = "The name of the sealed secret that holds the Resend API key, with full access: the own `secrets/<key>.secret` of one module the host lists. A service of the host that sends through Resend reads it as `systemd.services.<unit>.secrets.<key> = \"sealed\"`.";
                 };
