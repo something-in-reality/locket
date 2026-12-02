@@ -1,5 +1,32 @@
 # Changelog
 
+## 1.1.0
+
+### Breaking
+
+- Schema 5. A cluster's lock and the applying belmont must both be 1.1.0: run `belmont update
+  belmont` in the declaration, then `plan` and `apply`.
+- The log has an id of its own, derived from the cluster's seed, and no longer the id of the host
+  that holds it. Every credential names it.
+
+### Added
+
+- A Mac may hold the `log` and `object` roles; only `builder` is refused on a Mac.
+- The log's host serves the log at the log's id, on a second endpoint, and every other host dials
+  that id.
+- `apply` holds each NixOS host's credential to the declaration's, and `plan` shows a host whose
+  credential differs as `~ credential`. A host that does not answer is checked again by the next
+  `apply`.
+
+### Changed
+
+- `plan` and `apply` refuse to move a log that answers.
+- A closure that is not there yet, because an object host has not pulled it, is retried and no
+  longer recorded as a failure. A blob that fails verification stays a failure.
+- belmont's unit starts before home files are placed, so their links to secrets find their source
+  at boot, and no longer waits for `network-online.target`.
+- The cluster test runs in one process; the VM cluster test is removed.
+
 ## 1.0.0
 
 The first release whose command line, declaration and persisted forms are stable.
