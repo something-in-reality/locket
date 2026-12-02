@@ -367,7 +367,8 @@ impl Host {
     }
 
     /// Returns the release of its module system the host was first installed with, which
-    /// `[hosts.<name>] state-version` states, or `None` when the declaration states none.
+    /// `[hosts.<name>] state-version` states, else `[defaults]`'s for its class, or `None` when the
+    /// declaration states none.
     #[must_use]
     pub fn state_version(&self) -> Option<&StateVersion> {
         self.state_version.as_ref()

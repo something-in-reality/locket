@@ -10,7 +10,7 @@ use protocol::Roles;
 use serde::Deserialize;
 
 use crate::error::{Error, Result};
-use crate::host::{Class, Declared, Machine};
+use crate::host::{Class, Declared, Machine, StateVersion};
 use crate::tree::{self, Imports, ModuleName};
 use identity::UserName;
 
@@ -73,14 +73,42 @@ pub(crate) struct Document {
 }
 
 /// `[defaults]`: the modules every host imports and the users every host carries, ahead of its
-/// own.
+/// own, and the state version of each class of host that states none.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
 pub(crate) struct Defaults {
     #[serde(default)]
     pub(crate) modules: Vec<ModuleName>,
     #[serde(default)]
     pub(crate) users: Vec<UserName>,
+    /// The state version of a host that states none, by class.
+    #[serde(default)]
+    pub(crate) state_version: StateVersions,
+}
+
+/// `[defaults] state-version`: the [`StateVersion`] a host of each class takes when it states
+/// none, as `{ nixos = "27.05", darwin = 6 }`. NixOS and nix-darwin number theirs differently, so
+/// each class has its own.
+///
+/// A host's state version should not change after it is installed; changing a default changes it
+/// for every host of the class that does not state its own.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct StateVersions {
+    /// A NixOS host's release.
+    pub(crate) nixos: Option<String>,
+    /// A darwin host's number.
+    pub(crate) darwin: Option<u32>,
+}
+
+impl StateVersions {
+    /// Returns the state version a host of `class` takes when it states none.
+    fn of(&self, class: Class) -> Option<StateVersion> {
+        match class {
+            Class::Nixos => self.nixos.clone().map(StateVersion::Release),
+            Class::Darwin => self.darwin.map(StateVersion::Number),
+        }
+    }
 }
 
 /// `[cluster]`: what holds for the whole cluster.
@@ -183,7 +211,7 @@ impl Document {
     }
 
     /// Parses `text` as a cluster's file, read at `path`, puts `[defaults]` ahead of each host's
-    /// modules and users, and holds its relations.
+    /// modules and users and under its state version, and holds its relations.
     fn parse(text: &str, path: &Path) -> Result<Self> {
         let mut document: Document = toml::from_str(text).map_err(|source| Error::Toml {
             path: path.to_owned(),
@@ -198,6 +226,20 @@ impl Document {
             declared.users = users;
         }
         document.validate()?;
+        let classes: Vec<_> = document
+            .hosts
+            .keys()
+            .map(|name| (name.clone(), Class::from(document.platform(name))))
+            .collect();
+        for (name, class) in classes {
+            let declared = document
+                .hosts
+                .get_mut(&name)
+                .expect("a host of the document");
+            if declared.state_version.is_none() {
+                declared.state_version = document.defaults.state_version.of(class);
+            }
+        }
         Ok(document)
     }
 }
@@ -523,6 +565,41 @@ mod tests {
             refusal.contains("duplicate `base` in `modules` of host `b`"),
             "{refusal}"
         );
+    }
+
+    // `[defaults] state-version` gives each class its own; a host's own overrides it, and a class
+    // with none leaves its hosts as they state themselves.
+    #[test]
+    fn defaults_state_a_version_for_each_class() {
+        let text = |defaults: &str| {
+            let text = with_darwin("log = \"a\"").replacen(
+                "[roles]",
+                &format!("[defaults]\n{defaults}\n[roles]"),
+                1,
+            );
+            text.replacen("[hosts.b]", "[hosts.b]\nstate-version = \"26.11\"", 1)
+        };
+        let release = |release: &str| Some(StateVersion::Release(release.to_owned()));
+        let document = parse(&text("state-version = { nixos = \"27.05\", darwin = 6 }"))
+            .expect("the declaration");
+        let version = |host: &str| document.hosts[&name(host)].state_version.clone();
+        assert_eq!(version("a"), release("27.05"));
+        assert_eq!(version("b"), release("26.11"));
+        assert_eq!(version("laptop"), Some(StateVersion::Number(6)));
+
+        let document = parse(&text("state-version = { darwin = 6 }")).expect("the declaration");
+        assert_eq!(document.hosts[&name("a")].state_version, None);
+        assert_eq!(document.hosts[&name("b")].state_version, release("26.11"));
+        assert_eq!(
+            document.hosts[&name("laptop")].state_version,
+            Some(StateVersion::Number(6))
+        );
+
+        let document = parse(&text("")).expect("the declaration");
+        assert_eq!(document.hosts[&name("laptop")].state_version, None);
+
+        let refusal = chain(&parse(&text("state-version = { freebsd = 1 }")).expect_err("a key"));
+        assert!(refusal.contains("unknown field `freebsd`"), "{refusal}");
     }
 
     // A cloud host's `system` is a table of its project, zone, machine type and disk, and it

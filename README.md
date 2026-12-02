@@ -76,9 +76,10 @@ declaration/
 ```
 
 `clusters/<name>.toml` names the inputs, the roles (`log` one host, `object` a set, `builder` a
-list of NixOS hosts; a Mac may hold `log` and `object`), the modules and users every host takes,
+list of NixOS hosts; a Mac may hold `log` and `object`), the modules and users every host takes
+and the `state-version` each class of host takes when it states none (`{ nixos = "27.05", darwin = 6 }`),
 and the hosts. Moving `log` to another host starts the log there empty. A host is what the file says: its
-`system`, its `modules` and `users`, after the defaults, and the `state-version` of the release it
+`system`, its `modules` and `users`, after the defaults, and, when the defaults state none for its class, the `state-version` of the release it
 was first installed with. Its `system` is the platform it is, or the table of the Mac it runs on as
 a guest (`hypervisor`, `memory`, `disk`, optional `shares`, `nested-virtualization` and `sound`) or of the
 Google Cloud project it runs in. Several clusters share `modules/`, `users/` and `services/`. Here
@@ -91,7 +92,8 @@ nix-darwin = "github:nix-darwin/nix-darwin"
 belmont    = "github:something-in-reality/belmont"
 
 [defaults]
-modules = ["shell"]
+modules       = ["shell"]
+state-version = { nixos = "26.11", darwin = 6 }
 
 [roles]
 log     = "dev"
@@ -99,14 +101,12 @@ object  = ["dev"]
 builder = ["dev"]
 
 [hosts.laptop]
-system        = "aarch64-darwin"
-state-version = 6
-users         = ["alice"]
+system = "aarch64-darwin"
+users  = ["alice"]
 
 [hosts.dev]
-system        = { hypervisor = "laptop", memory = "8GiB", disk = "64GiB" }
-state-version = "26.11"
-users         = ["alice"]
+system = { hypervisor = "laptop", memory = "8GiB", disk = "64GiB" }
+users  = ["alice"]
 ```
 
 Each `.nix` file is `{ inputs?; nixos?; darwin?; }`. A module, `modules/shell/default.nix`:

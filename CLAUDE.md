@@ -42,7 +42,7 @@ The declaration belmont runs lives in `~/code/infrastructure`, a separate reposi
 ## The model
 
 - **Declaration.** `clusters/<name>.toml` names the inputs, the roles (`log` one host, `object` a
-  set, `builder` a list of NixOS hosts; a Mac may hold `log` and `object`), `[defaults]`, and the hosts, each with `system`, `modules`, `users`,
+  set, `builder` a list of NixOS hosts; a Mac may hold `log` and `object`), `[defaults]` (modules, users and a `state-version` per class of host), and the hosts, each with `system`, `modules`, `users`,
   `state-version` and `ports`. A host's `system` is its platform, or the table of the Mac
   (`hypervisor`) or Google Cloud project it runs in. Each `.nix` file is `{ inputs?; nixos?;
   darwin?; }`; `home/` holds files placed in each user's home, `.secret` files sealed under the
