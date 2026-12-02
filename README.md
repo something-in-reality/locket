@@ -76,15 +76,20 @@ declaration/
 └── services/github/acme/          # an account at an outside service
 ```
 
-`clusters/<name>.toml` names the inputs, the roles (`log` one host, `object` a set, `builder` a
-list of NixOS hosts; a Mac may hold `log` and `object`), the modules and users every host takes
-and the `state-version` each class of host takes when it states none (`{ nixos = "27.05", darwin = 6 }`),
-and the hosts. Moving `log` to another host starts the log there empty. A host is what the file says: its
-`system`, its `modules` and `users`, after the defaults, and, when the defaults state none for its class, the `state-version` of the release it
-was first installed with. Its `system` is the platform it is, or the table of the Mac it runs on as
-a guest (`hypervisor`, `memory`, `disk`, optional `shares`, `nested-virtualization` and `sound`) or of the
-Google Cloud project it runs in. Several clusters share `modules/`, `users/` and `services/`. Here
-a Mac and a NixOS guest on it:
+`clusters/<name>.toml` names:
+
+- the inputs;
+- the roles: `log` one host, `object` a set, `builder` a list of NixOS hosts. A Mac may hold `log`
+  and `object`. Moving `log` to an existing host hands the log over to it;
+- `[defaults]`: the modules and users every host takes, and the `state-version` of each class of
+  host that states none (`{ nixos = "27.05", darwin = 6 }`);
+- the hosts. A host has its `system`, its `modules` and `users` after the defaults, and, if the
+  defaults state none for its class, the `state-version` of the release it was first installed
+  with. Its `system` is its platform, or the table of the Mac it runs on as a guest
+  (`hypervisor`, `memory`, `disk`, optional `shares`, `nested-virtualization` and `sound`) or of
+  the Google Cloud project it runs in.
+
+Several clusters share `modules/`, `users/` and `services/`. Here a Mac and a NixOS guest on it:
 
 ```toml
 [cluster]

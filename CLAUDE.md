@@ -42,8 +42,9 @@ The declaration belmont runs lives in `~/code/infrastructure`, a separate reposi
 ## The model
 
 - **Declaration.** `clusters/<name>.toml` names the inputs, the roles (`log` one host, `object` a
-  set, `builder` a list of NixOS hosts; a Mac may hold `log` and `object`), `[defaults]` (modules, users and a `state-version` per class of host), and the hosts, each with `system`, `modules`, `users`,
-  `state-version` and `ports`. A host's `system` is its platform, or the table of the Mac
+  set, `builder` a list of NixOS hosts; a Mac may hold `log` and `object`), `[defaults]` (modules,
+  users and a `state-version` per class of host), and the hosts, each with `system`, `modules`,
+  `users`, `state-version` and `ports`. A host's `system` is its platform, or the table of the Mac
   (`hypervisor`) or Google Cloud project it runs in. Each `.nix` file is `{ inputs?; nixos?;
   darwin?; }`; `home/` holds files placed in each user's home, `.secret` files sealed under the
   root seed. `declaration` is the one reader; `build` evaluates each host through the generated
@@ -66,31 +67,35 @@ The declaration belmont runs lives in `~/code/infrastructure`, a separate reposi
   `apply`'s services section, from its own image, which the machine running `apply` builds or
   refuses before it changes the project. A cloud host holding `builder` needs about 8 GB of
   memory, to build belmont.
-- **The log.** One totally ordered store of records, each under a topic. One way to write,
-  `Writer::append`, conditional on the topic's newest when asked; one way to read, `Log::fold`.
-  Appends are at least once, so every fold is idempotent. Records: `Declaration` (topology, each
-  host's derivation, closure and builder), `Deploy` (a build's result), `Status` (what a host runs
-  or failed to switch to), `Diagnostic` (a journal entry). Every decision is a method of
-  `protocol::fold::Ref` and reads time only from records, so a log replays to the same decisions.
-  The log's host binds a second endpoint under `Seed<Log>`'s key, serving admission and the log:
-  iroh authenticates the key it dials, so the id names the log, not a host, and the process that
-  orders its appends can change without a credential changing. The log is served by the host its
-  newest `Declaration` names; a host named follows the log into its own store until the previous
-  holder ends it, then serves it, as Kafka moves a partition's leader. A store leads, is a replica,
-  or has ended (`log::server::Mode`, in the store's meta keyspace). Converge creates a named host's
-  store as a replica before it switches to the system carrying the log's seed. A process holding
-  the seed starts by one rule (`daemon::seat::start`): an absent store bootstraps; any other store
-  asks the log's id first; opened, follow to the marker then serve; refused, plain; unanswered, a
-  replica waits, an ended holder serves the stream to the named host only, a primary serves. A
-  follower folds its own store, so its `Status` for the `Declaration` naming it proves it holds
-  that record; once the log holds it (`Ref::successor`), the holder ends the log on its store in
-  the batch that stops its appends, sends the remaining records and the end marker, and once
-  acknowledged becomes a replica and its process ends, starting again plain; unacknowledged for
-  `log::ANSWER`, its process ends and the rule decides again. The follower leads from the marker
-  in the same process, at the same id and offsets, binding the log's key before it acknowledges.
-  A holder keeps its system until it has handed over (`Ref::next`). `plan` and `apply` refuse a
-  move of a log that answers unless both hosts have a `Status` in the log from a release that
-  moves logs. Every persisted value is an `identity::Format`: a version, then postcard.
+- **The log.** One totally ordered store of records, each under a topic, written one way
+  (`Writer::append`, conditional on the topic's newest when asked) and read one way
+  (`Log::fold`). Appends are at least once, so every fold is idempotent. Records: `Declaration`
+  (topology, each host's derivation, closure and builder), `Deploy` (a build's result), `Status`
+  (what a host runs or failed to switch to), `Diagnostic` (a journal entry). Every decision is a
+  method of `protocol::fold::Ref` and reads time only from records, so a log replays to the same
+  decisions. Every persisted value is an `identity::Format`: a version, then postcard.
+- **Moving the log.** The log's host binds a second endpoint under `Seed<Log>`'s key, serving
+  admission and the log. iroh authenticates the key it dials, so the id names the log, not a host,
+  and the process that orders appends can change without a credential changing. The host the
+  newest `Declaration` names serves the log: it follows the log into its own store until the
+  previous holder ends it, then serves it, as Kafka moves a partition's leader.
+  - A store leads, is a replica, or has ended (`log::server::Mode`, in the store's meta keyspace).
+    Converge creates a named host's store as a replica before it switches to the system carrying
+    the log's seed.
+  - A process holding the seed starts by one rule (`daemon::seat::start`): an absent store
+    bootstraps; any other store asks the log's id first. Opened: follow to the marker, then serve.
+    Refused: plain. Unanswered: a replica waits, an ended holder serves the stream to the named
+    host only, a primary serves.
+  - A follower folds its own store, so its `Status` for the `Declaration` naming it proves it holds
+    that record. Once the log holds that `Status` (`Ref::successor`), the holder ends the log on its
+    store in the batch that stops its appends, and sends the remaining records and the end marker.
+    Acknowledged, it becomes a replica and its process ends, restarting plain; unacknowledged for
+    `log::ANSWER`, its process ends and the rule decides again.
+  - The follower leads from the marker in the same process, at the same id and offsets, binding
+    the log's key before it acknowledges. A holder keeps its system until it has handed over
+    (`Ref::next`).
+  - `plan` and `apply` refuse to move a log that answers unless both hosts have a `Status` from a
+    release that moves logs.
 - **Deploy by pull.** `apply` plans, asks every question once, creates absent machines, then
   publishes: it appends the `Declaration` and serves each derivation's closure until an object
   host holds it. A builder installs the derivation closure, builds, appends a `Deploy`. A host
@@ -127,7 +132,8 @@ purpose: a host's journal cursor and a switch's trial, and the mode of a log's s
 
 ## Where the next thing goes
 
-- A place a host runs: a variant of `declaration::Machine`, and its row in `bin/belmont/src/create.rs`.
+- A place a host runs: a variant of `declaration::Machine`, and its row in
+  `bin/belmont/src/create.rs`.
 - A kind of host: a class in `nix/compose.nix`, and a `Platform` in `daemon`.
 - A record: a `log::Payload` with its topic, its writers in `protocol`'s `Writers::of`, its
   decisions on `protocol::fold::Ref`.
