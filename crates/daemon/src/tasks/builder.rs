@@ -638,10 +638,11 @@ mod tests {
         };
         let server = Server::open(state.path().join("log"), writes).expect("a log");
         let builder_endpoint = endpoint(1, &lookup).await;
-        let _log_router = Router::builder(builder_endpoint.clone())
+        let _log_router = Router::builder(endpoint(10, &lookup).await)
             .accept(log::ALPN, server.clone())
             .spawn();
-        declaration.offset = Log::new(process_endpoint.clone(), builder)
+        let log_id = key(10).public().to_string().parse().expect("the log's id");
+        declaration.offset = Log::new(process_endpoint.clone(), log_id)
             .writer()
             .append(&declaration.payload)
             .await

@@ -6,6 +6,7 @@ use std::path::Path;
 
 use anyhow::{Context as _, Result, bail};
 use identity::Credential;
+use iroh::Endpoint;
 use iroh::protocol::Router;
 use log::Log;
 use log::server::Server;
@@ -47,7 +48,9 @@ pub(crate) fn filter() -> EnvFilter {
 /// host's endpoint on the relay its credential holds, or n0's, and on the hosts' port
 /// ([`Relay::host`]), with its [`Admission`] as the hook, serves on one router admission, ssh,
 /// whose sshd reads the files it writes below `ssh` in the platform's state directory and logs in
-/// the host's users, and the log and the blob store when its roles name them, opens its secrets
+/// the host's users, and the blob store when its roles name it. On the log's host it opens the
+/// log's seed its configuration carries, binds the log's endpoint under the seed's key on any
+/// port, with the same hook, and serves admission and the log there. It opens its secrets
 /// below the link `secrets` ([`secrets::open`]), and tells its service manager it is ready. It
 /// then folds the `declaration`, `deploy` and `status` topics, waiting for the log without bound,
 /// hands the folds to its admission, and runs the platform's diagnostics and converge, on a host
@@ -84,19 +87,33 @@ pub(crate) async fn serve(
         .context("failed to bind the host endpoint")?;
     let mut router = Router::builder(endpoint.clone()).accept(admission::ALPN, admission.clone());
 
-    let server = if process.roles.contains(&Role::Log) {
-        let writes = admission.clone();
-        let server = Server::open(state.join("log"), move |author, topic| {
-            writes.writes(author, topic)
-        })?;
-        router = router.accept(log::ALPN, server.clone());
-        Some(server)
-    } else {
-        None
+    let served = match &process.log {
+        Some(sealed) => {
+            let seed = credential
+                .seed()
+                .open_log(sealed)
+                .context("failed to open the log's seed")?;
+            let writes = admission.clone();
+            let server = Server::open(state.join("log"), move |author, topic| {
+                writes.writes(author, topic)
+            })?;
+            let endpoint = Endpoint::builder(Relay::from(credential.relay().cloned()))
+                .secret_key(seed.endpoint_key())
+                .hooks(admission.clone())
+                .bind()
+                .await
+                .context("failed to bind the log's endpoint")?;
+            let router = Router::builder(endpoint)
+                .accept(admission::ALPN, admission.clone())
+                .accept(log::ALPN, server.clone())
+                .spawn();
+            Some((server, router))
+        }
+        None => None,
     };
-    let log = server.as_ref().map_or_else(
+    let log = served.as_ref().map_or_else(
         || Log::new(endpoint.clone(), credential.log()),
-        |server| server.client(&endpoint),
+        |(server, _)| server.client(&endpoint),
     );
 
     let store = if process.roles.contains(&Role::Object) || process.roles.contains(&Role::Builder) {
@@ -126,7 +143,8 @@ pub(crate) async fn serve(
 
         let mut tasks: JoinSet<Result<Infallible>> = JoinSet::new();
         platform.diagnostics(&mut tasks, &log, &folds);
-        if let Some(server) = server {
+        if let Some((server, _)) = &served {
+            let server = server.clone();
             tasks.spawn(async move {
                 server.closed().await;
                 bail!("log store stopped writing after a failed commit")
@@ -154,6 +172,12 @@ pub(crate) async fn serve(
         _ = terminate.recv() => Ok(()),
         ended = tasks => ended.map(|never| match never {}),
     };
+    if let Some((_, router)) = served {
+        router
+            .shutdown()
+            .await
+            .context("failed to stop the log's router")?;
+    }
     router
         .shutdown()
         .await
