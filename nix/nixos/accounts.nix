@@ -60,9 +60,9 @@ in
           default = [ ];
           example = [ "mail.example.com" ];
           description = ''
-            The names the host answers to. Each is an address record of the host's public
-            address as its provider reports it, an A record (and an AAAA record where the
-            address has one), in the Cloudflare zone of `accounts/cloudflare/<zone>/` that
+            The names the host answers to. Each is one address record of the host's public
+            address as its provider reports it, an A record of an IPv4 address or an AAAA record
+            of an IPv6 one, in the Cloudflare zone of `accounts/cloudflare/<zone>/` that
             contains the name; a name in no declared zone fails `deploy`. Only a cloud host has
             a public address its provider reports: on any other host a name fails `deploy`. A
             name belongs to one host: another host naming it, or an A, AAAA or CNAME record at it
