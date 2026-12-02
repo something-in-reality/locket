@@ -2,39 +2,21 @@
 
 use std::path::PathBuf;
 
-use crate::name::{MAX_LEN, USER_NAME_MAX};
-
 /// The result of an `identity` operation.
 pub type Result<T, E = Error> = std::result::Result<T, E>;
 
 /// What `identity` refuses.
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
-    /// The text is not a [`Name`](crate::Name).
-    #[error(
-        "invalid name `{found}`: must be a DNS label of lowercase letters, digits and `-`, \
-         beginning and ending with a letter or digit, at most {MAX_LEN} characters"
-    )]
-    Name {
-        /// The text offered as a name.
+    /// The text is not a value of the type it was parsed as.
+    #[error("invalid `{found}`: expected {expected}")]
+    Value {
+        /// The type and its grammar.
+        expected: &'static str,
+        /// The text offered.
         found: String,
-    },
-    /// The text is not a [`UserName`](crate::UserName).
-    #[error(
-        "invalid user name `{found}`: must be a lowercase letter or `_`, then lowercase letters, \
-         digits, `_` and `-`, at most {USER_NAME_MAX} characters, and not `root`"
-    )]
-    UserName {
-        /// The text offered as a user name.
-        found: String,
-    },
-    /// The text is not an endpoint id.
-    #[error("invalid endpoint id `{found}`: must be 64 hex or 52 base32 characters")]
-    Id {
-        /// The text offered as an id.
-        found: String,
-        /// What iroh's parse refused.
-        source: iroh_base::KeyParsingError,
+        /// What iroh's parse refused, for an endpoint id.
+        source: Option<iroh_base::KeyParsingError>,
     },
     /// The root seed file does not hold a seed.
     ///
@@ -47,14 +29,17 @@ pub enum Error {
     /// The sealed bytes fail authentication under this seed and associated data.
     #[error("failed to open sealed bytes")]
     Open,
-    /// The bytes are of a format version other than the one this build reads.
-    #[error("unsupported version {found} of {format}: expected {expected}")]
+    /// Another version of belmont wrote the bytes.
+    #[error(
+        "{format} is version {found}, from {} belmont; this belmont reads version {expected}",
+        if found > expected { "a newer" } else { "an older" }
+    )]
     Version {
         /// The format the bytes were read as.
         format: &'static str,
         /// The version the bytes declare.
         found: u32,
-        /// The version this build reads.
+        /// The version this belmont reads.
         expected: u32,
     },
     /// The signature does not verify for this key and endpoint id.

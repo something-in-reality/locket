@@ -16,6 +16,14 @@ pub(crate) const MAX_LEN: usize = 63;
 /// The longest user name, the limit of Linux's shadow utilities.
 pub(crate) const USER_NAME_MAX: usize = 32;
 
+/// What a [`Name`] is, as its refusal states.
+const NAME: &str = "a name, a DNS label of lowercase letters, digits and `-`, beginning and ending \
+                    with a letter or digit, at most 63 characters";
+
+/// What a [`UserName`] is, as its refusal states.
+const USER_NAME: &str = "a user name, a lowercase letter or `_`, then lowercase letters, digits, \
+                         `_` and `-`, at most 32 characters, other than `root`";
+
 /// The superuser, the name [`UserName`] refuses.
 const ROOT: &str = "root";
 
@@ -69,7 +77,7 @@ impl FromStr for Name {
     ///
     /// # Errors
     ///
-    /// [`Error::Name`] when the text breaks the grammar.
+    /// [`Error::Value`] if the text is not a name.
     fn from_str(text: &str) -> Result<Self> {
         Name::try_from(text.to_owned())
     }
@@ -82,7 +90,7 @@ impl TryFrom<String> for Name {
     ///
     /// # Errors
     ///
-    /// [`Error::Name`] when the text breaks the grammar.
+    /// [`Error::Value`] if the text is not a name.
     fn try_from(text: String) -> Result<Self> {
         let alphanumeric = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit();
         let label = text.len() <= MAX_LEN
@@ -94,7 +102,11 @@ impl TryFrom<String> for Name {
         if label {
             Ok(Name(text))
         } else {
-            Err(Error::Name { found: text })
+            Err(Error::Value {
+                expected: NAME,
+                found: text,
+                source: None,
+            })
         }
     }
 }
@@ -161,7 +173,7 @@ impl FromStr for UserName {
     ///
     /// # Errors
     ///
-    /// [`Error::UserName`] when the text breaks the grammar or names the superuser.
+    /// [`Error::Value`] if the text is not a user name.
     fn from_str(text: &str) -> Result<Self> {
         UserName::try_from(text.to_owned())
     }
@@ -174,7 +186,7 @@ impl TryFrom<String> for UserName {
     ///
     /// # Errors
     ///
-    /// [`Error::UserName`] when the text breaks the grammar or names the superuser.
+    /// [`Error::Value`] if the text is not a user name.
     fn try_from(text: String) -> Result<Self> {
         let portable = text.len() <= USER_NAME_MAX
             && text.starts_with(|c: char| c.is_ascii_lowercase() || c == '_')
@@ -184,7 +196,11 @@ impl TryFrom<String> for UserName {
         if portable && text != ROOT {
             Ok(UserName(text))
         } else {
-            Err(Error::UserName { found: text })
+            Err(Error::Value {
+                expected: USER_NAME,
+                found: text,
+                source: None,
+            })
         }
     }
 }
@@ -236,8 +252,15 @@ mod tests {
         }
         for text in ["-12", "12-", "0.1", "0A", "0_1", ""] {
             let parsed = text.parse::<Name>();
-            assert!(matches!(parsed, Err(Error::Name { .. })), "{text:?}");
+            assert!(matches!(parsed, Err(Error::Value { .. })), "{text:?}");
         }
+    }
+
+    // Each refusal states the length its type allows.
+    #[test]
+    fn refusal_states_the_limit() {
+        assert!(NAME.contains(&format!("at most {MAX_LEN} characters")));
+        assert!(USER_NAME.contains(&format!("at most {USER_NAME_MAX} characters")));
     }
 
     #[test]
@@ -255,10 +278,7 @@ mod tests {
             &"a".repeat(33),
         ] {
             let refusal = name.parse::<UserName>().expect_err(name);
-            assert!(
-                matches!(refusal, Error::UserName { .. }),
-                "{name}: {refusal}"
-            );
+            assert!(matches!(refusal, Error::Value { .. }), "{name}: {refusal}");
         }
     }
 
@@ -273,7 +293,7 @@ mod tests {
         #[test]
         fn invalid_label_is_refused(text in invalid()) {
             let parsed = text.parse::<Name>();
-            prop_assert!(matches!(parsed, Err(Error::Name { .. })), "{text:?} parsed as {parsed:?}");
+            prop_assert!(matches!(parsed, Err(Error::Value { .. })), "{text:?} parsed as {parsed:?}");
         }
 
         #[test]

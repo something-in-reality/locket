@@ -165,7 +165,7 @@ mod tests {
         );
         assert_eq!(
             refusal.to_string(),
-            "unsupported version 2 of a pair: expected 1"
+            "a pair is version 2, from a newer belmont; this belmont reads version 1"
         );
         let refusal = Triple::decode(b"\x00\x03dev\x01").expect_err("version 1");
         assert!(
@@ -178,6 +178,10 @@ mod tests {
                 }
             ),
             "{refusal}"
+        );
+        assert_eq!(
+            refusal.to_string(),
+            "a pair is version 1, from an older belmont; this belmont reads version 2"
         );
     }
 

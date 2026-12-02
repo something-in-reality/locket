@@ -105,11 +105,12 @@ impl<L: Level> FromStr for Id<L> {
     ///
     /// # Errors
     ///
-    /// [`Error::Id`] if the text is not an endpoint id.
+    /// [`Error::Value`] if the text is not an endpoint id.
     fn from_str(text: &str) -> Result<Self> {
-        text.parse().map(Id::new).map_err(|source| Error::Id {
+        text.parse().map(Id::new).map_err(|source| Error::Value {
+            expected: "an endpoint id, 64 hex or 52 base32 characters",
             found: text.to_owned(),
-            source,
+            source: Some(source),
         })
     }
 }
@@ -135,7 +136,7 @@ mod tests {
         let off_curve = format!("02{}", "00".repeat(31));
         for text in ["", "dev-3", short.as_str(), off_curve.as_str()] {
             let refusal = text.parse::<Id<Cluster>>().expect_err(text);
-            assert!(matches!(refusal, Error::Id { .. }), "{refusal}");
+            assert!(matches!(refusal, Error::Value { .. }), "{refusal}");
         }
     }
 
