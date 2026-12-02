@@ -57,6 +57,8 @@ ssh.workspace = true
 # The out-link that roots an image or a darwin system while `build` and `apply` use it, and the
 # stamped images `apply` creates machines from.
 tempfile.workspace = true
+# `Closed`, standard output's reader leaving.
+thiserror.workspace = true
 # The width of the terminal standard output is.
 terminal_size.workspace = true
 tokio = { workspace = true, features = [

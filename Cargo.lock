@@ -3270,6 +3270,7 @@ dependencies = [
  "ssh",
  "tempfile",
  "terminal_size",
+ "thiserror 2.0.21",
  "tokio",
  "toml",
  "tracing",

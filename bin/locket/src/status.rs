@@ -297,7 +297,10 @@ pub(crate) async fn run(
                     .iter()
                     .map(|line| line.to_owned() + "\n")
                     .collect();
-                anstream::stdout().lock().write_all(text.as_bytes())?;
+                anstream::stdout()
+                    .lock()
+                    .write_all(text.as_bytes())
+                    .map_err(crate::output)?;
                 return Ok(());
             }
             let mut block = Block::new(Live::new(&Layout::stdout()));

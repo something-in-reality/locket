@@ -339,7 +339,7 @@ async fn main() -> ExitCode {
     }
     match run(arguments).await {
         Ok(code) => code,
-        Err(error) if is_broken_pipe(&error) => ExitCode::SUCCESS,
+        Err(error) if error.is::<Closed>() => ExitCode::SUCCESS,
         Err(error) => {
             anstream::eprintln!("{} {error:?}", Error);
             ExitCode::FAILURE
@@ -387,13 +387,20 @@ async fn run(arguments: Arguments) -> anyhow::Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
-/// Returns whether `error` is standard output's reader leaving, as `locket log | head` does.
-fn is_broken_pipe(error: &anyhow::Error) -> bool {
-    error.chain().any(|cause| {
-        cause
-            .downcast_ref::<io::Error>()
-            .is_some_and(|error| error.kind() == io::ErrorKind::BrokenPipe)
-    })
+/// Standard output's reader left, as `locket log | head` does: the commands that print records
+/// stop, and the process exits 0.
+#[derive(Debug, thiserror::Error)]
+#[error("standard output closed")]
+pub(crate) struct Closed;
+
+/// Returns `error`, a failed write to standard output, as [`Closed`] when its reader left, and
+/// as itself otherwise.
+pub(crate) fn output(error: io::Error) -> anyhow::Error {
+    if error.kind() == io::ErrorKind::BrokenPipe {
+        Closed.into()
+    } else {
+        anyhow::Error::from(error).context("failed to write to standard output")
+    }
 }
 
 #[cfg(test)]
@@ -406,6 +413,15 @@ mod tests {
 
     fn command(line: &[&str]) -> Command {
         parse(line).expect("the line parses").command
+    }
+
+    #[test]
+    fn only_a_closed_output_is_closed() {
+        let closed = output(io::ErrorKind::BrokenPipe.into()).context("failed to print");
+        assert!(closed.is::<Closed>());
+        assert!(!output(io::ErrorKind::StorageFull.into()).is::<Closed>());
+        let elsewhere = anyhow::Error::from(io::Error::from(io::ErrorKind::BrokenPipe));
+        assert!(!elsewhere.is::<Closed>());
     }
 
     // The help lists the commands a person runs, in their order, under one heading, and points

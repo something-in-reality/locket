@@ -79,7 +79,7 @@ async fn print<T: Payload + Display>(
     let mut printed = printing.await.context(host.to_owned())?;
     loop {
         if let Some(kind) = *printed.borrow_and_update() {
-            return Err(io::Error::from(kind).into());
+            return Err(crate::output(io::Error::from(kind)));
         }
         if !follow {
             return Ok(());
