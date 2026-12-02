@@ -13,7 +13,10 @@
 //! account no longer finds it, and one whose object the new plan no longer finds is done. A
 //! change that fails stops its account, and a
 //! kind whose plan holds a failure makes no change in its account; the other accounts and kinds
-//! go on, and the next plan reads what the accounts then hold.
+//! go on, and the next plan reads what the accounts then hold. A pending change, whose value a
+//! change of the same pass makes, as a record of an address not yet reserved, is made in a second
+//! round: the pass plans again after the first, and makes each pending change now known that
+//! follows what the plan showed of it.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -225,16 +228,19 @@ impl<'a> Accounts<'a> {
 
     /// Plans again, and makes the changes of `diff` that the new plan holds the same, account
     /// by account; `reading` returns what is held while an account is read, and `making` what is
-    /// held while a change is made, each dropped once it is. Reports each change as its resource
-    /// and its [`Outcome`]; a resource whose entry changed since `diff` is left alone and
-    /// reported left with its new entry, and a removal whose object the new plan no longer holds
-    /// is reported absent `already`.
+    /// held while a change is made, each dropped once it is. Then, when `diff` holds a pending
+    /// change, plans a second time and makes each that is now known and follows what `diff`
+    /// showed of it: a creation of its fields, or an update of what it held. Reports each change
+    /// as its resource and its [`Outcome`]; a resource whose entry changed since `diff` is left
+    /// alone and reported left with its new entry, and a removal whose object the new plan no
+    /// longer holds is reported absent `already`.
     ///
     /// # Errors
     ///
     /// [`Error::Stopped`] naming each account unread, each kind of an account whose plan holds a
     /// failure, which makes no change, each account whose change failed, which stops at that
-    /// change's step, and each resource that changed since `diff`.
+    /// change's step, each resource that changed since `diff`, and each pending change still
+    /// waiting.
     pub async fn pass_with<R, M>(
         &self,
         plan: &Plan,
@@ -243,7 +249,7 @@ impl<'a> Accounts<'a> {
         mut report: impl FnMut(&Resource, Outcome),
     ) -> Result<()> {
         type Phases<'a> = BTreeMap<Phase, Vec<&'a Entry>>;
-        let now = self.plan_with(reading).await;
+        let now = self.plan_with(&reading).await;
         let mut stopped: Vec<String> = now
             .unread()
             .iter()
@@ -255,6 +261,7 @@ impl<'a> Accounts<'a> {
                 && now.reads(&entry.resource)
         });
         let mut accounts: BTreeMap<(Provider, &str), Phases<'_>> = BTreeMap::new();
+        let mut failed: BTreeSet<(Provider, &str)> = BTreeSet::new();
         for entry in now.entries().iter().chain(vanished) {
             let key = (
                 entry.resource.kind.provider(),
@@ -293,13 +300,10 @@ impl<'a> Accounts<'a> {
                         stopped.push(format!("{} changed since the plan", entry.resource));
                         continue;
                     }
-                    let _making = making(entry);
-                    let limit = entry.resource.kind.info().limit;
-                    let made = bounded(limit, self.change(entry, &mut report)).await;
-                    let Err(failure) = made else {
+                    if self.make(entry, &making, &mut report).await.is_ok() {
                         continue;
-                    };
-                    report(&entry.resource, Outcome::Failed(failure.clone()));
+                    }
+                    failed.insert((*provider, account));
                     let rest: Vec<String> = phases
                         .range((Excluded(*phase), Unbounded))
                         .map(|(phase, _)| phase.to_string())
@@ -316,11 +320,74 @@ impl<'a> Accounts<'a> {
                 }
             }
         }
+        let pending = plan.entries().iter().filter(|entry| {
+            let key = (
+                entry.resource.kind.provider(),
+                entry.resource.account.as_str(),
+            );
+            matches!(entry.change, Change::Pending { .. })
+                && now.entry(&entry.resource) == Some(*entry)
+                && !failed.contains(&key)
+        });
+        let pending: Vec<&Entry> = pending.collect();
+        if !pending.is_empty() {
+            let known = self.plan_with(&reading).await;
+            for shown in pending {
+                let resource = &shown.resource;
+                match known.entry(resource) {
+                    Some(Entry {
+                        change: Change::Unchanged,
+                        ..
+                    }) => {}
+                    Some(Entry {
+                        change: Change::Pending { awaits, .. },
+                        ..
+                    }) => {
+                        let why = format!("still waits on {awaits}");
+                        stopped.push(format!("{resource} {why}"));
+                        report(resource, Outcome::Left(why));
+                    }
+                    Some(entry) if follows(&shown.change, &entry.change) => {
+                        if self.make(entry, &making, &mut report).await.is_err() {
+                            let (provider, account) = (resource.kind.provider(), &resource.account);
+                            let phase = entry.phase();
+                            stopped.push(format!("{provider}/{account} failed at {phase}"));
+                        }
+                    }
+                    entry => {
+                        let now = entry.map_or_else(
+                            || String::from("not planned"),
+                            |entry| format!("{} {}", entry.word(), entry.detail()),
+                        );
+                        let why = format!("changed since the plan, now {}", now.trim_end());
+                        report(resource, Outcome::Left(why));
+                        stopped.push(format!("{resource} changed since the plan"));
+                    }
+                }
+            }
+        }
         if stopped.is_empty() {
             Ok(())
         } else {
             Err(Error::Stopped(stopped))
         }
+    }
+
+    /// Makes `entry`'s change within its kind's limit, with what `making` returns held while it
+    /// is made, and reports a failure.
+    async fn make<M>(
+        &self,
+        entry: &Entry,
+        making: &impl Fn(&Entry) -> M,
+        report: &mut impl FnMut(&Resource, Outcome),
+    ) -> Call<()> {
+        let _making = making(entry);
+        let limit = entry.resource.kind.info().limit;
+        let made = bounded(limit, self.change(entry, report)).await;
+        if let Err(failure) = &made {
+            report(&entry.resource, Outcome::Failed(failure.clone()));
+        }
+        made
     }
 
     /// Makes `entry`'s change through its account's client, and reports it. A removal, or a
@@ -454,6 +521,35 @@ impl<'a> Accounts<'a> {
             .get(&resource.account)
             .map(AsRef::as_ref)
             .ok_or_else(|| Failure::Refused(String::from("account not declared")))
+    }
+}
+
+/// Returns whether `known`, a change planned once its value is known, follows `pending`, the
+/// change `diff` showed waiting on it: a creation, where nothing was held, of every field shown,
+/// or an update of the object held then, setting none of the fields shown to another value.
+fn follows(pending: &Change, known: &Change) -> bool {
+    let Change::Pending { held, fields, .. } = pending else {
+        return false;
+    };
+    match (held, known) {
+        (None, Change::Create(created)) => fields
+            .iter()
+            .all(|(field, value)| created.get(field) == Some(value)),
+        (
+            Some(held),
+            Change::Update {
+                held: now,
+                differences,
+            },
+        ) => {
+            held.id == now.id
+                && differences.iter().all(|difference| {
+                    fields
+                        .get(&difference.field)
+                        .is_none_or(|value| *value == difference.declared)
+                })
+        }
+        _ => false,
     }
 }
 

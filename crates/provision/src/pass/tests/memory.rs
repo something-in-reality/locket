@@ -562,3 +562,158 @@ async fn a_removal_whose_name_holds_another_object_is_left_alone() {
     );
     assert!(owner.changes().is_empty());
 }
+
+/// The zone `012.dev` and the project of the cloud host `forge`, of the locket `dev`, which
+/// names `forge.012.dev` and lists an MX record of the zone.
+fn forge() -> Declaration {
+    let host = crate::google_cloud::Host {
+        name: String::from("forge"),
+        project: String::from(fixtures::PROJECT),
+        zone: "us-central1-a".parse().expect("a zone"),
+        machine_type: String::from("c4a-standard-4"),
+        disk: 100,
+        architecture: crate::google_cloud::Architecture::Arm64,
+        ports: Vec::new(),
+    };
+    let required: crate::Requirements = serde_json::from_value(json!({
+        "names": ["forge.012.dev"],
+        "dns": { "012.dev": [{ "type": "MX", "name": null, "content": "forge.012.dev",
+                               "priority": 10 }] },
+        "ports": [],
+        "resend": {},
+    }))
+    .expect("the requirements");
+    declaration(&[
+        ("cloudflare", "012.dev", "", &[]),
+        ("google-cloud", fixtures::PROJECT, "", &[]),
+    ])
+    .with_hosts(&fixtures::dev(), [host])
+    .expect("the cloud host")
+    .with_requirements(
+        &fixtures::dev(),
+        &BTreeMap::from([("forge".parse().expect("a name"), required)]),
+    )
+    .expect("the requirements")
+}
+
+/// Returns each Google Cloud resource of `declaration` as Compute answers its creation, in the
+/// pass's order, its address reserved as `203.0.113.7`.
+fn created(declaration: &Declaration) -> Vec<Listed> {
+    let project = declaration
+        .resources()
+        .iter()
+        .filter(|(resource, _)| resource.kind.provider() == Provider::GoogleCloud);
+    project
+        .map(|(resource, fields)| {
+            let mut fields = fields.clone();
+            if let Kind::GoogleCloud(crate::google_cloud::Kind::Address { .. }) = resource.kind {
+                fields.insert(String::from("address"), json!("203.0.113.7"));
+            }
+            Listed {
+                kind: resource.kind.clone(),
+                id: resource.kind.key(),
+                fields,
+            }
+        })
+        .collect()
+}
+
+// A record a host's name derives waits on the address its cloud host's project reserves: the
+// plan shows it pending, and the pass makes it in a second round, once the first reserved the
+// address. Where the address is still not held, the pass stops naming what the record waits on.
+#[tokio::test]
+async fn a_pending_record_is_made_once_its_address_exists() {
+    let declaration = forge();
+    let mark = format!("locket {} forge", fixtures::dev().id);
+    let marked = |id: &str, r#type: &str, name: &str, content: &str, extra: Json| {
+        let mut listed = record(id, r#type, name, content);
+        listed.fields.insert(String::from("comment"), json!(mark));
+        listed.fields.extend(fixtures::given(extra));
+        Ok(listed)
+    };
+    let project = created(&declaration);
+    let zone = Memory::new(
+        [vec![]],
+        [
+            marked(
+                "m1",
+                "MX",
+                "012.dev",
+                "forge.012.dev",
+                json!({ "priority": 10 }),
+            ),
+            marked("a1", "A", "forge.012.dev", "203.0.113.7", json!({})),
+        ],
+    );
+    let compute = Memory::new(
+        [vec![], vec![], project.clone()],
+        [
+            Ok(project[0].clone()),
+            Ok(project[1].clone()),
+            Ok(project[2].clone()),
+            Ok(project[3].clone()),
+        ],
+    );
+    let accounts = in_memory(
+        &declaration,
+        &[
+            (Provider::Cloudflare, "012.dev", &zone),
+            (Provider::GoogleCloud, fixtures::PROJECT, &compute),
+        ],
+    );
+    let plan = accounts.plan().await;
+    let pending = plan
+        .entries()
+        .iter()
+        .find(|entry| matches!(entry.change, crate::plan::Change::Pending { .. }))
+        .expect("the address record");
+    assert_eq!(
+        format!(
+            "{} {} {}",
+            pending.resource,
+            pending.word(),
+            pending.detail()
+        ),
+        "cloudflare/012.dev/dns_record/A/forge.012.dev new known once \
+         google-cloud/acme-infra/address/us-central1/forge exists"
+    );
+    let (passed, lines) = pass(&accounts, &plan).await;
+    passed.expect("both rounds");
+    assert_eq!(
+        lines.last().map(String::as_str),
+        Some(
+            "cloudflare/012.dev/dns_record/A/forge.012.dev created comment: \
+             locket 8ejkmcpqxot1uwisza345h769ybndrfg8ejkmcpqxot1uwisza34 forge, \
+             content: 203.0.113.7, proxied: false, ttl: 1"
+        )
+    );
+    assert_eq!(zone.changes().len(), 2);
+
+    let zone = Memory::new(
+        [vec![]],
+        [marked(
+            "m1",
+            "MX",
+            "012.dev",
+            "forge.012.dev",
+            json!({ "priority": 10 }),
+        )],
+    );
+    let refused = Err(Failure::Refused(String::from("403: quota")));
+    let compute = Memory::new([vec![]], [Ok(project[0].clone()), refused]);
+    let accounts = in_memory(
+        &declaration,
+        &[
+            (Provider::Cloudflare, "012.dev", &zone),
+            (Provider::GoogleCloud, fixtures::PROJECT, &compute),
+        ],
+    );
+    let plan = accounts.plan().await;
+    let (passed, _) = pass(&accounts, &plan).await;
+    assert_eq!(
+        passed.expect_err("stopped").to_string(),
+        "stopped: google-cloud/acme-infra failed at google-cloud address; google-cloud \
+         firewall, google-cloud instance not run; cloudflare/012.dev/dns_record/A/forge.012.dev \
+         still waits on google-cloud/acme-infra/address/us-central1/forge"
+    );
+}
