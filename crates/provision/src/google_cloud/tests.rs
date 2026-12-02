@@ -445,7 +445,7 @@ async fn serve_lists(server: &MockServer) {
         .and(path(compute("global/images")))
         .respond_with(answer(json!({
             "items": [
-                { "name": "dev-old", "description": ours },
+                { "name": "dev-old", "description": ours, "labels": { "locket-host": "old" } },
                 { "name": format!("dev-{DIGEST}"), "description": ours, "architecture": "ARM64",
                   "status": "READY" },
                 { "name": format!("ops-{DIGEST}"), "description": theirs, "architecture": "ARM64",
@@ -639,10 +639,16 @@ async fn serve_held(server: &MockServer, images: &[(Json, u64)], buckets: &[(Jso
     }
 }
 
-/// The image `name` of `dev`'s, of `architecture` when one is given, ready.
-fn held_image(name: &str, architecture: Option<&str>) -> Json {
+/// The image `name` `dev` keeps, of `architecture`, ready.
+fn held_image(name: &str, architecture: &str) -> Json {
     json!({ "name": name, "description": mark(&dev()), "architecture": architecture,
             "status": "READY" })
+}
+
+/// The image of the volume of `dev`'s host `host`, `dev-<host>`, labelled with its host, ready.
+fn held_volume(host: &str) -> Json {
+    json!({ "name": format!("dev-{host}"), "description": mark(&dev()),
+            "labels": { "locket-host": host }, "status": "READY" })
 }
 
 /// The bucket the creation of `forge` stages in, labelled `dev`'s and `forge`'s.
@@ -791,9 +797,9 @@ async fn imports(server: &MockServer) -> Vec<Json> {
 async fn the_first_instance_of_an_image_imports_it() {
     let server = MockServer::start().await;
     serve_machine(&server, "ARM64").await;
-    let older = held_image(&format!("dev-{OLDER}"), Some("ARM64"));
-    let other = held_image(&format!("dev-{OTHER}"), Some("X86_64"));
-    let volume = held_image("dev-forge", None);
+    let older = held_image(&format!("dev-{OLDER}"), "ARM64");
+    let other = held_image(&format!("dev-{OTHER}"), "X86_64");
+    let volume = held_volume("forge");
     serve_held(
         &server,
         &[
@@ -844,6 +850,7 @@ async fn the_first_instance_of_an_image_imports_it() {
         .find(|body| body["name"] == "dev-forge")
         .expect("the volume's import");
     assert!(volume.get("architecture").is_none() && volume.get("guestOsFeatures").is_none());
+    assert_eq!(volume["labels"], json!({ "locket-host": "forge" }));
     let requests = server.received_requests().await.expect("requests");
     let paths: Vec<String> = requests
         .iter()
@@ -870,8 +877,8 @@ async fn the_first_instance_of_an_image_imports_it() {
 async fn a_second_instance_takes_the_kept_image() {
     let server = MockServer::start().await;
     serve_machine(&server, "ARM64").await;
-    let kept = held_image(&format!("dev-{DIGEST}"), Some("ARM64"));
-    let volume = held_image("dev-forge", None);
+    let kept = held_image(&format!("dev-{DIGEST}"), "ARM64");
+    let volume = held_volume("forge");
     serve_held(
         &server,
         &[(json!([kept]), 2), (json!([kept, volume]), 1)],
@@ -1001,8 +1008,8 @@ async fn the_networks_deletion_deletes_the_clusters_kept_images() {
         &server,
         &[(
             json!([
-                held_image(&format!("dev-{DIGEST}"), Some("ARM64")),
-                held_image("dev-old", None),
+                held_image(&format!("dev-{DIGEST}"), "ARM64"),
+                held_volume("old"),
                 theirs,
                 { "name": "locket-old", "architecture": "ARM64" },
             ]),

@@ -60,10 +60,11 @@ struct Bucket {
 
 impl Answer for Bucket {}
 
-/// Returns whether `image`, one of the locket's, is one it keeps for new instances: a bootable
-/// image, of an architecture, where a volume's has none.
-fn kept(image: &Image) -> bool {
-    image.architecture.is_some()
+/// Returns the host whose creation staged `image`, one of the locket's: the label
+/// [`HOST_LABEL`] a volume's image carries; `None` for an image the locket keeps for new
+/// instances, which carries none.
+fn staging(image: &Image) -> Option<&str> {
+    image.labels.get(HOST_LABEL).map(String::as_str)
 }
 
 impl Client<'_> {
@@ -130,10 +131,9 @@ impl Client<'_> {
     /// images: each image of a volume, and each staging bucket, one entry per host.
     pub(super) async fn staged(&self, images: &[Image]) -> Call<Vec<Listed>> {
         let mut staged: BTreeMap<String, (Option<String>, Option<String>)> = BTreeMap::new();
-        for image in images.iter().filter(|image| !kept(image)) {
-            let name = image.name.as_deref().unwrap_or_default();
-            if let Some(host) = self.cluster.host(name) {
-                staged.entry(host.to_owned()).or_default().0 = Some(name.to_owned());
+        for image in images {
+            if let Some(host) = staging(image) {
+                staged.entry(host.to_owned()).or_default().0 = image.name.clone();
             }
         }
         for (host, bucket) in self.buckets().await? {
@@ -186,7 +186,8 @@ impl Client<'_> {
         let unstaged = self.unstage(host).await;
         imported?;
         unstaged?;
-        let replaced = held.iter().filter(|held| kept(held)).filter_map(|held| {
+        let replaced = held.iter().filter(|held| staging(held).is_none());
+        let replaced = replaced.filter_map(|held| {
             let name = held.name.as_deref().filter(|name| *name != image)?;
             let of = held
                 .architecture
@@ -202,7 +203,8 @@ impl Client<'_> {
 
     /// Deletes each image the locket keeps for new instances.
     pub(super) async fn delete_cached(&self) -> Call<()> {
-        for image in self.images().await?.iter().filter(|image| kept(image)) {
+        let images = self.images().await?;
+        for image in images.iter().filter(|image| staging(image).is_none()) {
             if let Some(name) = image.name.as_deref() {
                 self.delete_image(name).await?;
             }
@@ -225,7 +227,8 @@ impl Client<'_> {
     /// Stages `disk` as the image `image` of the locket's, through the bucket of the instance
     /// of `host` in `region`, which a disk of `gib` GiB takes: archives it, uploads it to a new
     /// bucket, labelled the locket's and the host's, imports it, and returns the image's link. An
-    /// image of an `architecture` boots, under UEFI with gVNIC; an image of none is a volume's.
+    /// image of an `architecture` boots, under UEFI with gVNIC; an image of none is a volume's,
+    /// labelled with its host.
     pub(super) async fn stage(
         &self,
         image: &str,
@@ -269,6 +272,8 @@ impl Client<'_> {
                     GuestOsFeature::new().set_type(model::guest_os_feature::Type::UefiCompatible),
                     GuestOsFeature::new().set_type(model::guest_os_feature::Type::Gvnic),
                 ]);
+        } else {
+            body = body.set_labels([(HOST_LABEL, host)]);
         }
         let insert = self
             .sdk()
@@ -348,14 +353,15 @@ impl Client<'_> {
         Ok(())
     }
 
-    /// Deletes what the creation of the instance of `host` staged: its volume's image, its upload
-    /// and its bucket, each when the project holds it as the locket's.
+    /// Deletes what the creation of the instance of `host` staged: its volume's image, which the
+    /// locket names `<locket>-<host>`, its upload and its bucket, each when the project holds it
+    /// as the locket's.
     pub(super) async fn unstage(&self, host: &str) -> Call<()> {
         let name = self.cluster.named(host);
         let images = self.images().await?;
         let volume = images
             .iter()
-            .any(|image| !kept(image) && image.name.as_deref() == Some(name.as_str()));
+            .any(|image| image.name.as_deref() == Some(name.as_str()));
         if volume {
             self.delete_image(&name).await?;
         }
