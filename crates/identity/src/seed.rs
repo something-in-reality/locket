@@ -13,7 +13,7 @@ use zeroize::Zeroizing;
 
 use crate::error::{Error, Result};
 use crate::id::{self, Id};
-use crate::level::{Cluster, Host, Level, Parent, Root};
+use crate::level::{Cluster, Host, Level, Log, Parent, Root};
 use crate::name::Name;
 use crate::sealed::Sealed;
 
@@ -28,7 +28,8 @@ use crate::sealed::Sealed;
 /// computing a seed from its children or its keys is infeasible.
 ///
 /// A seed has one owner, and moves or is borrowed. Its bytes leave the crate only inside a
-/// [`Credential`](crate::Credential) or a new root seed file ([`Seed::create_new`]), and its
+/// [`Credential`](crate::Credential), a new root seed file ([`Seed::create_new`]) or the log's
+/// seed sealed to its host ([`Seed::seal_log`]), and its
 /// `Debug` output names its level alone.
 ///
 /// # Examples
@@ -229,7 +230,50 @@ impl Seed<Cluster> {
     pub fn sign(&self, endpoint: &EndpointId) -> Signature {
         self.endpoint_key().sign(&id::admission(endpoint))
     }
+
+    /// Derives the log's seed: BLAKE3 `derive_key` under a context of its own over this seed's
+    /// 32 bytes, so no host's name derives it. Its id names the log, whichever host serves it.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use identity::{Root, Seed};
+    ///
+    /// let cluster = Seed::<Root>::generate().child(&"dev".parse()?);
+    /// assert_eq!(cluster.log().id(), cluster.log().id());
+    /// assert_ne!(cluster.log().id().to_string(), cluster.child(&"log".parse()?).id().to_string());
+    /// # Ok::<(), identity::Error>(())
+    /// ```
+    #[must_use]
+    pub fn log(&self) -> Seed<Log> {
+        Seed::new(derive(LOG, &[self.bytes.as_slice()]))
+    }
+
+    /// Seals the log's seed ([`Seed::log`]) under the seed of the host `host`, which opens it
+    /// with [`Seed::open_log`] to serve the log.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use identity::{Root, Seed};
+    ///
+    /// let cluster = Seed::<Root>::generate().child(&"dev".parse()?);
+    /// let sealed = cluster.seal_log(&"dev-3".parse()?);
+    /// let opened = cluster.child(&"dev-3".parse()?).open_log(&sealed)?;
+    /// assert_eq!(opened.id(), cluster.log().id());
+    /// assert!(cluster.child(&"dev-4".parse()?).open_log(&sealed).is_err());
+    /// # Ok::<(), identity::Error>(())
+    /// ```
+    #[must_use]
+    pub fn seal_log(&self, host: &Name) -> Sealed {
+        self.child(host)
+            .seal(&[LOG.as_bytes()], self.log().as_bytes())
+    }
 }
+
+/// The BLAKE3 `derive_key` context of the log's seed, and the associated data its sealed copy is
+/// bound to.
+const LOG: &str = "belmont 2026-12-02 log seed";
 
 /// The BLAKE3 `derive_key` context of a host's SSH host key.
 const SSH_HOST_KEY: &str = "belmont 2026-11-30 ssh host key";
@@ -259,6 +303,23 @@ impl Seed<Host> {
     #[must_use]
     pub fn ssh_user_key(&self) -> SecretKey {
         SecretKey::from_bytes(&derive(SSH_USER_KEY, &[self.bytes.as_slice()]))
+    }
+
+    /// Opens the log's seed that the cluster sealed under this host's seed
+    /// ([`Seed::seal_log`]).
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Open`] when `sealed` was sealed for another host, is no sealed log seed, or was
+    /// changed after sealing.
+    pub fn open_log(&self, sealed: &Sealed) -> Result<Seed<Log>> {
+        let opened = self.open(&[LOG.as_bytes()], sealed)?;
+        let mut bytes = Zeroizing::new([0; 32]);
+        if opened.len() != bytes.len() {
+            return Err(Error::Open);
+        }
+        bytes.copy_from_slice(&opened);
+        Ok(Seed::new(bytes))
     }
 }
 

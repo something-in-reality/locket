@@ -12,16 +12,20 @@ use zeroize::Zeroizing;
 use crate::encoding::Format;
 use crate::error::{Error, Result};
 use crate::id::Id;
-use crate::level::{Cluster, Host, Root};
+use crate::level::{Cluster, Host, Log, Root};
 use crate::name::Name;
 use crate::seed::Seed;
 
-/// A host's identity at boot: its seed, its names, the cluster's id, the id of the host that holds
-/// the log, which the host reads every other fact of the cluster from, and the relay the cluster
-/// declares, through which the host first reaches it.
+/// A host's identity at boot: its seed, its names, the cluster's id, the log's id, which the host
+/// reads every other fact of the cluster from, and the relay the cluster declares, through which
+/// the host first reaches it.
 ///
 /// [`Credential::new`] mints a credential from the root seed, deriving the cluster seed from the
 /// cluster's name and the host seed from the host's name: only the root derives a host's seed.
+/// The log's id is the id of the log's own seed ([`Seed::log`]), which the cluster's seed derives
+/// apart from any host, so a credential is unchanged when the log moves to another host. A
+/// credential written before the log had a seed of its own has the same encoding, its log's id
+/// that of the host that held the log; `belmont apply` rewrites it.
 /// `build::Image::stamp` writes [`Credential::to_bytes`] into the host's disk, and the host reads
 /// it at every boot with [`Credential::read`], from where systemd hands it to the host's unit.
 ///
@@ -35,14 +39,13 @@ use crate::seed::Seed;
 ///
 /// let root = Seed::<Root>::generate();
 /// let cluster = root.child(&"dev".parse()?);
-/// let log = cluster.child(&"dev-1".parse()?).id();
 /// let names = Names { cluster: "dev".parse()?, host: "dev-3".parse()? };
-/// let credential = Credential::new(&root, names, log, None);
+/// let credential = Credential::new(&root, names, None);
 ///
 /// let read = Credential::try_from(credential.to_bytes().as_slice())?;
 /// assert_eq!(read.seed().id(), cluster.child(&"dev-3".parse()?).id());
 /// assert_eq!(read.cluster(), cluster.id());
-/// assert_eq!(read.log(), log);
+/// assert_eq!(read.log(), cluster.log().id());
 /// # Ok::<(), identity::Error>(())
 /// ```
 #[derive(Debug)]
@@ -56,7 +59,7 @@ pub struct Credential {
 struct Contents {
     names: Names,
     cluster: Id<Cluster>,
-    log: Id<Host>,
+    log: Id<Log>,
     relay: Option<RelayUrl>,
 }
 
@@ -89,8 +92,8 @@ impl Credential {
     /// Mints the credential of the host `names.host` in the cluster `names.cluster` under `root`.
     ///
     /// The cluster seed derives from `root` by `names.cluster` and the host seed from it by
-    /// `names.host`. The credential carries the cluster's id, `names`, `log`, the id of the host
-    /// that holds the log, and `relay`, the relay the cluster declares.
+    /// `names.host`. The credential carries the cluster's id, `names`, the log's id, which the
+    /// cluster seed derives ([`Seed::log`]), and `relay`, the relay the cluster declares.
     ///
     /// # Examples
     ///
@@ -99,10 +102,9 @@ impl Credential {
     ///
     /// let root = Seed::<Root>::generate();
     /// let cluster = root.child(&"dev".parse()?);
-    /// let log = cluster.child(&"dev-1".parse()?).id();
     /// let names = Names { cluster: "dev".parse()?, host: "dev-3".parse()? };
     /// let relay = "https://relay.example.org".parse()?;
-    /// let credential = Credential::new(&root, names, log, Some(relay));
+    /// let credential = Credential::new(&root, names, Some(relay));
     /// assert_eq!(credential.cluster(), cluster.id());
     /// let relay = credential.relay().map(|relay| relay.as_str());
     /// assert_eq!(relay, Some("https://relay.example.org/"));
@@ -115,13 +117,12 @@ impl Credential {
     /// use identity::{Credential, Names, Root, Seed};
     ///
     /// let cluster = Seed::<Root>::generate().child(&"dev".parse()?);
-    /// let log = cluster.child(&"dev-1".parse()?).id();
     /// let names = Names { cluster: "dev".parse()?, host: "dev-3".parse()? };
-    /// let credential = Credential::new(&cluster, names, log, None);
+    /// let credential = Credential::new(&cluster, names, None);
     /// # Ok::<(), identity::Error>(())
     /// ```
     #[must_use]
-    pub fn new(root: &Seed<Root>, names: Names, log: Id<Host>, relay: Option<RelayUrl>) -> Self {
+    pub fn new(root: &Seed<Root>, names: Names, relay: Option<RelayUrl>) -> Self {
         let cluster = root.child(&names.cluster);
         let seed = cluster.child(&names.host);
         Credential {
@@ -129,7 +130,7 @@ impl Credential {
             contents: Contents {
                 cluster: cluster.id(),
                 names,
-                log,
+                log: cluster.log().id(),
                 relay,
             },
         }
@@ -185,9 +186,9 @@ impl Credential {
         self.contents.cluster
     }
 
-    /// Returns the id of the host that holds the log.
+    /// Returns the log's id, which the host dials the log at.
     #[must_use]
-    pub fn log(&self) -> Id<Host> {
+    pub fn log(&self) -> Id<Log> {
         self.contents.log
     }
 
@@ -230,16 +231,16 @@ mod tests {
     }
 
     // The credentials framed by hand over seeds and ids from independent BLAKE3 and
-    // Ed25519 implementations: the version, the host seed, the names, the cluster's id, the id of
-    // the log's host, then the relay.
+    // Ed25519 implementations: the version, the host seed, the names, the cluster's id, the log's
+    // id, then the relay.
     const KNOWN: [&str; 2] = [
         "00017ff809cce0b0cfcb2ebd5f94d649e73813d45917df89ca7d3d394cc407d4a003646576056465762d33\
          208de09e6948c8f7d7bfe39eec074c41ccb4e248aead2e7b68c5a4923bb4d80b\
-         9f0d2e549fc723b164b3c05c01a596407725b4ba9090fed7e96c1650be296f93\
+         faeb64af5f1ca46a1dd03b87b0493da8a7b5b29d04f81cc060c0420134ce758b\
          011a68747470733a2f2f72656c61792e6578616d706c652e6f72672f",
         "00017ff809cce0b0cfcb2ebd5f94d649e73813d45917df89ca7d3d394cc407d4a003646576056465762d33\
          208de09e6948c8f7d7bfe39eec074c41ccb4e248aead2e7b68c5a4923bb4d80b\
-         9f0d2e549fc723b164b3c05c01a596407725b4ba9090fed7e96c1650be296f93\
+         faeb64af5f1ca46a1dd03b87b0493da8a7b5b29d04f81cc060c0420134ce758b\
          00",
     ];
 
@@ -248,18 +249,37 @@ mod tests {
     const SEED: usize = 1;
     const CLUSTER_ID: usize = SEED + 32 + 4 + 6;
 
-    // The credential of host `dev-3` in cluster `dev` under the known-answer root, with the log on
-    // `dev-1` and the relay `relay`.
+    // The credential of `KNOWN`'s host, with no relay, as a belmont wrote it before the log had a
+    // seed of its own: its log's id is that of `dev-1`, the host that held the log.
+    const HOST_LOG: &str = "00017ff809cce0b0cfcb2ebd5f94d649e73813d45917df89ca7d3d394cc407d4a003646576056465762d33\
+         208de09e6948c8f7d7bfe39eec074c41ccb4e248aead2e7b68c5a4923bb4d80b\
+         9f0d2e549fc723b164b3c05c01a596407725b4ba9090fed7e96c1650be296f93\
+         00";
+
+    // The credential of host `dev-3` in cluster `dev` under the known-answer root, with the relay
+    // `relay`.
     fn known(relay: Option<&str>) -> (Seed<Root>, Credential) {
         let root = fixture::known_root();
-        let log = root.child(&name("dev")).child(&name("dev-1")).id();
         let names = Names {
             cluster: name("dev"),
             host: name("dev-3"),
         };
         let relay = relay.map(|relay| relay.parse().expect("a relay's URL"));
-        let credential = Credential::new(&root, names, log, relay);
+        let credential = Credential::new(&root, names, relay);
         (root, credential)
+    }
+
+    // A credential that names the host that held the log reads as one that names the log: the
+    // same encoding, with another id, which differs from the one `new` mints.
+    #[test]
+    fn credential_naming_the_log_host_reads() {
+        let bytes = Zeroizing::new(hex::decode(HOST_LOG).expect("the vector is hex"));
+        let read = Credential::try_from(bytes.as_slice()).expect("the vector decodes");
+        let (root, minted) = known(None);
+        let host = root.child(&name("dev")).child(&name("dev-1")).id();
+        assert_eq!(read.log().as_bytes(), host.as_bytes());
+        assert_eq!(read.seed().id(), minted.seed().id());
+        assert_ne!(&*read.to_bytes(), &*minted.to_bytes());
     }
 
     #[test]
@@ -292,13 +312,12 @@ mod tests {
     fn host_opens_its_own_copy_and_not_a_siblings() {
         let root = fixture::known_root();
         let cluster = root.child(&name("dev"));
-        let log = cluster.child(&name("dev-1")).id();
         let boot = |host: &str| {
             let names = Names {
                 cluster: name("dev"),
                 host: name(host),
             };
-            let minted = Credential::new(&root, names, log, None);
+            let minted = Credential::new(&root, names, None);
             Credential::try_from(minted.to_bytes().as_slice()).expect("the credential decodes")
         };
         let (three, four) = (boot("dev-3"), boot("dev-4"));
@@ -364,13 +383,12 @@ mod tests {
             root in any::<[u8; 32]>(),
             cluster_name in fixture::name(),
             host in fixture::name(),
-            log in fixture::id::<Host>(),
             relay in proptest::option::of("https://[a-z]{1,12}\\.example\\.org(:[1-9][0-9]{0,3})?"),
         ) {
             let root = fixture::seed::<Root>(root);
             let names = Names { cluster: cluster_name, host };
             let relay = relay.map(|relay| relay.parse().expect("a relay's URL"));
-            let minted = Credential::new(&root, names, log, relay);
+            let minted = Credential::new(&root, names, relay);
             let bytes = minted.to_bytes();
             let read = Credential::try_from(bytes.as_slice()).expect("the credential decodes");
             prop_assert_eq!(read.seed().id(), minted.seed().id());

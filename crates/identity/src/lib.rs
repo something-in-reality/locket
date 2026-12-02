@@ -3,7 +3,8 @@
 //! is written whole ([`file`]).
 //!
 //! One root [`Seed`] derives every persistent key, level by level ([`Root`], [`Cluster`],
-//! [`Host`]), each child by [`Name`]. Every seed has one ed25519 endpoint key, whose public half is
+//! [`Host`]), each child by [`Name`]; a cluster's seed also derives the [`Log`]'s, which it seals
+//! to the host that serves the log ([`Seed::seal_log`]). Every seed has one ed25519 endpoint key, whose public half is
 //! its [`Id`], and one AES-256-SIV sealing key; a host's seed also derives its SSH host key and
 //! the SSH user key its sshd authorizes. Sealing is symmetric: a seed opens what was sealed
 //! to it, so whoever derives a seed opens what it opens, and authority flows down the hierarchy.
@@ -24,9 +25,8 @@
 //! let host = "dev-3".parse()?;
 //! let sealed = cluster.child(&host).seal(&[b"token"], b"hunter2");
 //!
-//! let log = cluster.child(&"dev-1".parse()?).id();
 //! let names = Names { cluster: "dev".parse()?, host };
-//! let credential = Credential::new(&root, names, log, None);
+//! let credential = Credential::new(&root, names, None);
 //! assert_eq!(*credential.seed().open(&[b"token"], &sealed)?, b"hunter2");
 //! # Ok::<(), identity::Error>(())
 //! ```
@@ -48,7 +48,7 @@ pub use encoding::Format;
 pub use error::{Error, Result};
 pub use id::Id;
 pub use iroh_base::{EndpointId, RelayUrl, SecretKey, Signature};
-pub use level::{Cluster, Host, Level, Parent, Root};
+pub use level::{Cluster, Host, Level, Log, Parent, Root};
 pub use name::{Name, UserName};
 pub use sealed::Sealed;
 pub use seed::Seed;

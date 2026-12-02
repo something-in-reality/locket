@@ -9,7 +9,7 @@ use iroh_base::{EndpointId, Signature};
 use serde::{Deserialize, Serialize};
 
 use crate::error::{Error, Result};
-use crate::level::{Cluster, Host, Level};
+use crate::level::{Cluster, Host, Level, Log};
 
 /// The context of every admission signature: the bytes a signed message begins with, so the
 /// cluster key's signature over an endpoint id signs nothing else.
@@ -25,8 +25,8 @@ pub(crate) fn admission(endpoint: &EndpointId) -> Vec<u8> {
 ///
 /// [`Seed::id`](crate::Seed::id) derives it. `Display` and `FromStr` use iroh's text form, and
 /// serde writes the bare endpoint id, so an `Id<L>` and an [`EndpointId`] encode alike. A host's
-/// id converts into the [`EndpointId`] its endpoint binds; the cluster's and the root's bind no
-/// endpoint and convert into none.
+/// id and the log's convert into the [`EndpointId`] their endpoints bind; the cluster's and the
+/// root's bind no endpoint and convert into none.
 ///
 /// # Examples
 ///
@@ -81,10 +81,17 @@ impl Id<Cluster> {
     }
 }
 
-/// Returns the endpoint id: the ed25519 public key the network dials and authenticates. A host is
-/// the one level with an endpoint, so a cluster's or a root's id converts to none.
+/// Returns the endpoint id: the ed25519 public key the network dials and authenticates. A host and
+/// the log have an endpoint, so a cluster's or a root's id converts to none.
 impl From<Id<Host>> for EndpointId {
     fn from(id: Id<Host>) -> Self {
+        id.endpoint_id
+    }
+}
+
+/// Returns the endpoint id the log is served on, by whichever host holds it.
+impl From<Id<Log>> for EndpointId {
+    fn from(id: Id<Log>) -> Self {
         id.endpoint_id
     }
 }
