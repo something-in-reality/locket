@@ -37,16 +37,6 @@ pub enum Error {
         /// What iroh-blobs' downloader refused.
         source: Box<dyn std::error::Error + Send + Sync>,
     },
-    /// A peer's observation of a blob failed before the peer held it whole.
-    #[error("failed to observe `{}` on {provider}", content.hash)]
-    Observe {
-        /// The content the blob is of.
-        content: HashAndFormat,
-        /// The peer.
-        provider: EndpointId,
-        /// What the observation refused.
-        source: std::io::Error,
-    },
     /// The text is not a [`Prefix`](crate::Prefix).
     #[error("invalid tag prefix `{found}`: must be one non-empty segment without `/`")]
     Prefix {
@@ -95,7 +85,6 @@ impl Error {
             Error::Connect { .. }
             | Error::Unserved { .. }
             | Error::Fetch { .. }
-            | Error::Observe { .. }
             | Error::NoProvider { .. } => true,
             Error::Store(_) | Error::Prefix { .. } | Error::Full { .. } | Error::Disk { .. } => {
                 false

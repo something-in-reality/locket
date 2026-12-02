@@ -296,14 +296,14 @@ impl Store {
     /// Returns once `peer` holds `content` whole, as iroh-blobs' observe request reports it.
     ///
     /// A hash sequence's hashes are read from this store. The future stays pending while `peer`
-    /// lacks a blob; a lost connection is redialled every second and the observation starts
-    /// over. The caller bounds the wait.
+    /// lacks a blob; an observation that fails, as one whose connection is lost or whose peer
+    /// restarts, closes the connection, dials `peer` again every second and starts over. The
+    /// caller bounds the wait.
     ///
     /// # Errors
     ///
     /// - [`Error::Store`] if this store does not hold `content`'s hash sequence.
     /// - [`Error::Connect`] if `peer` is unreachable at the first dial.
-    /// - [`Error::Observe`] if an observation fails on a connection that stays open.
     pub async fn await_completion(
         &self,
         content: impl Into<HashAndFormat>,
@@ -327,17 +327,11 @@ impl Store {
             let observed = blobs
                 .iter()
                 .map(|blob| held(remote, connection.clone(), *blob));
-            let Err(source) = try_join_all(observed).await else {
+            let Err(error) = try_join_all(observed).await else {
                 return Ok(());
             };
-            let Some(lost) = connection.close_reason() else {
-                return Err(Error::Observe {
-                    content,
-                    provider: peer,
-                    source,
-                });
-            };
-            debug!(%peer, %lost, "the connection was lost; dialling again");
+            debug!(%peer, %error, "the observation failed; dialling again");
+            connection.close(0u32.into(), b"observation failed");
             connection = self.redial(peer).await;
         }
     }
