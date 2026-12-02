@@ -1,7 +1,5 @@
 //! [`Serving`], the requests a store serves, admitted while it is open.
 
-use std::sync::{Arc, Mutex};
-
 use iroh::endpoint::Connection;
 use iroh::protocol::{AcceptError, ProtocolHandler as _};
 use iroh_blobs::BlobsProtocol;
@@ -30,11 +28,11 @@ const EVENTS: EventMask = EventMask {
 /// has ended, so the store then closes under no reader.
 ///
 /// [`close`]: Serving::close
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub(crate) struct Serving {
-    /// The admitted requests, each until it ends; `None` once closed.
-    requests: Arc<Mutex<Option<TaskTracker>>>,
-    /// Cancelled by [`Serving::close`], ending every [`Serving::accept`].
+    /// The task that admits requests, and each admitted request until it ends.
+    requests: TaskTracker,
+    /// Cancelled by [`Serving::close`], ending the admitting task and every [`Serving::accept`].
     closed: CancellationToken,
 }
 
@@ -43,47 +41,48 @@ impl Serving {
     pub(crate) fn protocol(blobs: &iroh_blobs::api::Store) -> (BlobsProtocol, Serving) {
         let (events, mut messages) = EventSender::channel(32, EVENTS);
         let serving = Serving {
-            requests: Arc::new(Mutex::new(Some(TaskTracker::new()))),
-            ..Serving::default()
+            requests: TaskTracker::new(),
+            closed: CancellationToken::new(),
         };
         let admitting = serving.clone();
-        // Ends when the protocol, which holds the sender, is dropped.
-        tokio::spawn(async move {
-            while let Some(message) = messages.recv().await {
+        // Ends when the protocol, which holds the sender, is dropped, or once closed: iroh-blobs
+        // then refuses every request, its answer's sender dropped with the receiver.
+        serving.requests.spawn(async move {
+            loop {
+                let message = tokio::select! {
+                    biased;
+                    () = admitting.closed.cancelled() => return,
+                    message = messages.recv() => message,
+                };
                 match message {
-                    ProviderMessage::GetRequestReceived(request) => {
+                    None => return,
+                    Some(ProviderMessage::GetRequestReceived(request)) => {
                         admitting.admit(request.tx, request.rx).await;
                     }
-                    ProviderMessage::GetManyRequestReceived(request) => {
+                    Some(ProviderMessage::GetManyRequestReceived(request)) => {
                         admitting.admit(request.tx, request.rx).await;
                     }
-                    ProviderMessage::ObserveRequestReceived(request) => {
+                    Some(ProviderMessage::ObserveRequestReceived(request)) => {
                         admitting.admit(request.tx, request.rx).await;
                     }
                     // EVENTS asks for no other message.
-                    _ => {}
+                    Some(_) => {}
                 }
             }
         });
         (BlobsProtocol::new(blobs, Some(events)), serving)
     }
 
-    /// Admits a request while open, tracking it until `updates` ends, which it does as the request
-    /// ends; once closed, refuses it.
+    /// Admits a request, tracking it until `updates` ends, which it does as the request ends.
     async fn admit(
         &self,
         answer: oneshot::Sender<Result<(), AbortReason>>,
         mut updates: mpsc::Receiver<RequestUpdate>,
     ) {
-        let admitted = match &*self.requests.lock().expect("no holder of the lock panics") {
-            Some(requests) => {
-                requests.spawn(async move { while let Ok(Some(_)) = updates.recv().await {} });
-                Ok(())
-            }
-            None => Err(AbortReason::Permission),
-        };
+        self.requests
+            .spawn(async move { while let Ok(Some(_)) = updates.recv().await {} });
         // A requester that is gone has ended its request.
-        answer.send(admitted).await.ok();
+        answer.send(Ok(())).await.ok();
     }
 
     /// Serves `connection` with `protocol` until it ends or [`Serving::close`] closes it.
@@ -104,15 +103,8 @@ impl Serving {
     /// Refuses new requests, closes every connection being served, and returns once each
     /// admitted request has ended.
     pub(crate) async fn close(&self) {
-        let requests = self
-            .requests
-            .lock()
-            .expect("no holder of the lock panics")
-            .take();
         self.closed.cancel();
-        if let Some(requests) = requests {
-            requests.close();
-            requests.wait().await;
-        }
+        self.requests.close();
+        self.requests.wait().await;
     }
 }
