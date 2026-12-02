@@ -334,7 +334,9 @@ impl Cluster {
 
     /// Returns why Compute or Cloud Storage would refuse the names of `host`'s objects in
     /// `project`: a locket's name that starts with no lower-case letter, as a Compute name
-    /// must; a name of a disk, a kept image or a staging bucket longer than 63 characters.
+    /// must; a host named `<other>-volume`, whose boot disk takes the name of the volume's disk of
+    /// a host `<other>`; a name of a disk, a kept image or a staging bucket longer than 63
+    /// characters.
     #[must_use]
     pub fn refused(&self, project: &str, host: &str) -> Option<String> {
         let cluster = &self.name;
@@ -342,6 +344,13 @@ impl Cluster {
             return Some(format!(
                 "invalid locket `{cluster}` of cloud host `{host}`: Compute Engine names its \
                  objects `{cluster}-…`, and a name starts with a lower-case letter"
+            ));
+        }
+        if let Some(other) = host.strip_suffix("-volume") {
+            return Some(format!(
+                "invalid cloud host `{host}` of locket `{cluster}`: its boot disk `{}` is the \
+                 name of the volume's disk of a host `{other}`",
+                self.named(host)
             ));
         }
         let digest = "0".repeat(32);

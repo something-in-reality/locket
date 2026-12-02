@@ -218,6 +218,13 @@ fn a_host_names_a_declared_project_and_names_compute_takes() {
              staging bucket `acme-infra-dev-{longest}` is longer than 63 characters"
         ))
     );
+    assert_eq!(
+        named("dev", "forge-volume"),
+        Err(String::from(
+            "invalid cloud host `forge-volume` of locket `dev`: its boot disk \
+             `dev-forge-volume` is the name of the volume's disk of a host `forge`"
+        ))
+    );
     let cluster = "c".repeat(31);
     assert!(
         named(&cluster, "forge").is_err_and(|refused| refused.contains("its kept image `cccc")),
