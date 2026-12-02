@@ -1,5 +1,6 @@
 //! The cluster's root of trust: the seed hierarchy, sealing, admission signatures, the boot
-//! [`Credential`], the persisted [`Format`], and atomic file writes ([`file`](mod@file)).
+//! [`Credential`], the persisted [`Format`], atomic file writes ([`file`](mod@file)), and an
+//! error's chain on one line ([`Report`]).
 //!
 //! One root [`Seed`] derives every persistent key, level by level ([`Root`], [`Cluster`],
 //! [`Host`]), each child by [`Name`]; a cluster's seed also derives the [`Log`]'s. Every seed has
@@ -36,6 +37,7 @@ mod fixture;
 mod id;
 mod level;
 mod name;
+mod report;
 mod sealed;
 mod seed;
 
@@ -46,6 +48,7 @@ pub use id::Id;
 pub use iroh_base::{EndpointId, RelayUrl, SecretKey, Signature};
 pub use level::{Cluster, Host, Level, Log, Parent, Root};
 pub use name::{Name, UserName};
+pub use report::Report;
 pub use sealed::Sealed;
 pub use seed::Seed;
 
