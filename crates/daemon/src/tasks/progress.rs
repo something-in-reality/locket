@@ -34,7 +34,9 @@ impl Appender {
     /// Spawns the task that appends to `log` each `Progress` sent, and returns its sender.
     ///
     /// The task appends what has queued since its last append together, the last of each run of
-    /// one host's stage alone, and waits for an answer no longer than [`log::ANSWER`].
+    /// one host's stage alone, and waits for an answer as long as `log`'s bound
+    /// ([`Log::timeout`]). It is detached, apart from the process's tasks, and ends once every
+    /// sender is dropped.
     pub(crate) fn spawn(log: &Log) -> Self {
         let (sender, receiver) = mpsc::unbounded_channel();
         tokio::spawn(append(log.writer(), receiver));
@@ -121,26 +123,14 @@ async fn append(mut writer: Writer<Progress>, mut received: mpsc::UnboundedRecei
     let mut queued = Vec::new();
     while received.recv_many(&mut queued, usize::MAX).await > 0 {
         let batch = latest(std::mem::take(&mut queued));
-        let appended = tokio::time::timeout(log::ANSWER, writer.append_all(&batch)).await;
-        // A `Progress` decides nothing, and a later one supersedes it: one the log fails to take
-        // is dropped, and `status` shows the host's last stage the log holds.
-        match appended {
-            Ok(results) => {
-                for (progress, result) in batch.iter().zip(results) {
-                    if let Err(error) = result {
-                        let (host, stage, error) =
-                            (progress.host, progress.stage, Report::new(&error));
-                        info!(%host, %stage, %error, "dropped a progress the log refused");
-                    }
-                }
-            }
-            Err(_) => {
-                let (dropped, answer) = (batch.len(), log::ANSWER);
-                info!(
-                    dropped,
-                    ?answer,
-                    "dropped progress the log did not answer in time"
-                );
+        let appended = writer.append_all(&batch).await;
+        // A `Progress` decides nothing, and a later one supersedes it: one the log fails to take,
+        // or leaves unanswered for the log's bound, is dropped, and `status` shows the host's last
+        // stage the log holds.
+        for (progress, result) in batch.iter().zip(appended) {
+            if let Err(error) = result {
+                let (host, stage, error) = (progress.host, progress.stage, Report::new(&error));
+                info!(%host, %stage, %error, "dropped a progress the log did not take");
             }
         }
     }
