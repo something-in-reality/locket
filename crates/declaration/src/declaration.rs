@@ -264,7 +264,7 @@ impl Manifest {
                 files,
                 secrets,
                 state_version: declared.state_version.clone(),
-                machine: declared.machine.clone(),
+                machine: document.machine(name)?,
                 ports: declared.ports.clone(),
             };
             Ok((name.clone(), host))

@@ -174,6 +174,27 @@ impl Document {
         }
     }
 
+    /// Returns the machine that runs host `name`, a cloud host's project its own or
+    /// `[locket] project`.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the declaration holds no such host.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Declared`] for a cloud host that states no project when `[locket]` states none.
+    pub(crate) fn machine(&self, name: &Name) -> Result<Machine> {
+        let project = self.locket.project.as_deref();
+        let machine = self.hosts[name].machine.clone().placed(project);
+        machine.ok_or_else(|| {
+            Error::declared(format!(
+                "missing `project` of cloud host `{name}`: state it in its `system`, or for \
+                 every cloud host as `[locket] project`"
+            ))
+        })
+    }
+
     /// Returns whether the host `name` is a Mac: a machine of its own on Darwin.
     fn mac(&self, name: &Name) -> bool {
         self.hosts.get(name).is_some_and(
@@ -193,6 +214,7 @@ impl Document {
             )));
         }
         for (host, declared) in &self.hosts {
+            self.machine(host)?;
             if let Machine::Guest(guest) = &declared.machine
                 && !self.mac(&guest.hypervisor)
             {
@@ -243,25 +265,14 @@ impl Document {
         Ok(())
     }
 
-    /// Parses `text`, the locket's file read at `path`, gives each cloud host that states no
-    /// project `[locket] project`, applies `[defaults]` to each host, and checks its relations.
+    /// Parses `text`, the locket's file read at `path`, applies `[defaults]` to each host, and
+    /// checks its relations.
     fn parse(text: &str, path: &Path) -> Result<Self> {
         let mut document: Document = toml::from_str(text).map_err(|source| Error::Toml {
             path: path.to_owned(),
             source,
         })?;
-        for (host, declared) in &mut document.hosts {
-            if let Machine::Cloud(cloud) = &mut declared.machine
-                && cloud.project.is_none()
-            {
-                let project = document.locket.project.clone().ok_or_else(|| {
-                    Error::declared(format!(
-                        "missing `project` of cloud host `{host}`: state it in its `system`, or \
-                         for every cloud host as `[locket] project`"
-                    ))
-                })?;
-                cloud.project = Some(project);
-            }
+        for declared in document.hosts.values_mut() {
             let mut modules = document.defaults.modules.clone();
             modules.append(&mut declared.modules);
             declared.modules = modules;
@@ -672,7 +683,7 @@ mod tests {
         )))
         .expect("a cloud host");
         let declared = &document.hosts[&name("forge")];
-        let Machine::Cloud(cloud) = &declared.machine else {
+        let Machine::Cloud(cloud) = document.machine(&name("forge")).expect("a machine") else {
             panic!("an instance");
         };
         assert_eq!(cloud.project(), "acme-infra");
@@ -777,7 +788,7 @@ mod tests {
         );
         let project = |text: &str, host: &str| {
             let document = parse(text).expect("the declaration");
-            let Machine::Cloud(cloud) = &document.hosts[&name(host)].machine else {
+            let Machine::Cloud(cloud) = document.machine(&name(host)).expect("a machine") else {
                 panic!("an instance");
             };
             cloud.project().to_owned()

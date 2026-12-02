@@ -70,9 +70,9 @@ impl Class {
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
 pub struct Declared {
-    /// The machine that runs it.
+    /// The machine that runs it, as stated: a cloud host's project when it states one.
     #[serde(rename = "system")]
-    pub(crate) machine: Machine,
+    pub(crate) machine: Machine<Option<String>>,
     /// A short line on what the host is for, when stated.
     pub(crate) description: Option<Description>,
     /// Its `system.stateVersion`, if stated.
@@ -88,18 +88,36 @@ pub struct Declared {
     pub(crate) ports: Vec<Port>,
 }
 
-/// The machine that runs a host, as its `system` states it.
+/// The machine that runs a host, as its `system` states it, with a cloud host's `Project`: its
+/// project, or as stated, `Option<String>`, before the locket's file gives it its own.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Machine {
+pub enum Machine<Project = String> {
     /// A machine of its own, of the platform stated, as `"aarch64-darwin"`.
     Own(Platform),
     /// A virtual machine on a Mac the locket declares: a table with `hypervisor`.
     Guest(Guest),
     /// A Compute Engine instance: a table with `zone`.
-    Cloud(Cloud),
+    Cloud(Cloud<Project>),
 }
 
-impl<'de> Deserialize<'de> for Machine {
+impl Machine<Option<String>> {
+    /// Returns the machine with a cloud host's project its own or else `project`, or `None` for a
+    /// cloud host that states none when `project` is `None`.
+    pub(crate) fn placed(self, project: Option<&str>) -> Option<Machine> {
+        Some(match self {
+            Machine::Own(platform) => Machine::Own(platform),
+            Machine::Guest(guest) => Machine::Guest(guest),
+            Machine::Cloud(cloud) => Machine::Cloud(Cloud {
+                project: cloud.project.or_else(|| project.map(str::to_owned))?,
+                zone: cloud.zone,
+                machine_type: cloud.machine_type,
+                disk: cloud.disk,
+            }),
+        })
+    }
+}
+
+impl<'de> Deserialize<'de> for Machine<Option<String>> {
     /// Reads a string as a platform, and a table as a [`Guest`] or a [`Cloud`] by its key.
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let value = toml::Value::deserialize(deserializer)?;
@@ -122,7 +140,7 @@ impl<'de> Deserialize<'de> for Machine {
     }
 }
 
-impl std::fmt::Display for Machine {
+impl<Project> std::fmt::Display for Machine<Project> {
     /// Writes where the machine runs: `macOS` for a Mac, the Mac's name for a guest, `GCP` for a
     /// Compute Engine instance, and the platform of a machine of its own.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -208,11 +226,11 @@ fn whole_gib<'de, D: Deserializer<'de>>(deserializer: D) -> Result<u64, D::Error
 
 /// A cloud host's Compute Engine instance, as its `system` table states it: `project`, `zone`,
 /// `machine-type`, and the boot `disk` in whole GiB. The project is `[locket] project` where the
-/// table states none, which the locket's file gives when it is read.
+/// table states none ([`Machine`]'s `Project`).
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
-pub struct Cloud {
-    pub(crate) project: Option<String>,
+pub struct Cloud<Project = String> {
+    pub(crate) project: Project,
     pub(crate) zone: Zone,
     pub(crate) machine_type: MachineType,
     #[serde(deserialize_with = "whole_gib")]
@@ -224,9 +242,11 @@ impl Cloud {
     /// `[locket] project`.
     #[must_use]
     pub(crate) fn project(&self) -> &str {
-        self.project.as_deref().unwrap_or_default()
+        &self.project
     }
+}
 
+impl<Project> Cloud<Project> {
     /// Returns the zone.
     #[must_use]
     pub(crate) fn zone(&self) -> &Zone {
@@ -338,9 +358,9 @@ impl Guest {
 }
 
 impl Declared {
-    /// Returns the machine that runs the host.
+    /// Returns the machine that runs the host, as stated.
     #[must_use]
-    pub fn machine(&self) -> &Machine {
+    pub fn machine(&self) -> &Machine<Option<String>> {
         &self.machine
     }
 
