@@ -294,8 +294,7 @@ impl Declaration {
                 })
             })
             .collect();
-        let mut derived = Vec::new();
-        for (host, requirements) in required {
+        let mark = |host: &Name| {
             let mark = cloudflare::mark(&locket.id, host.as_str());
             if mark.chars().count() > COMMENT_LENGTH {
                 return Err(Error::declared(format!(
@@ -303,6 +302,10 @@ impl Declaration {
                      Cloudflare's {COMMENT_LENGTH} characters"
                 )));
             }
+            Ok(mark)
+        };
+        let mut derived = Vec::new();
+        for (host, requirements) in required {
             for (base, records) in &requirements.dns {
                 let zone = zone(base).ok_or_else(|| outside(host, "record", base))?;
                 for record in records {
@@ -317,7 +320,7 @@ impl Declaration {
                         Error::declared(format!("record of host `{host}`: {reason}"))
                     })?;
                     let (kind, mut fields) = declared.resource();
-                    fields.insert(String::from(COMMENT), Json::from(mark.clone()));
+                    fields.insert(String::from(COMMENT), Json::from(mark(host)?));
                     let claim = Claim {
                         zone,
                         kind,
@@ -364,7 +367,7 @@ impl Declaration {
                 }
                 derived_from.push(Derived {
                     zone: zone.to_owned(),
-                    mark: cloudflare::mark(&locket.id, host.as_str()),
+                    mark: mark(host)?,
                     from: From::Address {
                         name: name.clone(),
                         at: Resource {
@@ -400,7 +403,7 @@ impl Declaration {
                 files.push((domain, file));
                 derived_from.push(Derived {
                     zone: zone.to_owned(),
-                    mark: cloudflare::mark(&locket.id, host.as_str()),
+                    mark: mark(host)?,
                     from: From::Resend {
                         domain: domain.clone(),
                         region: sender.region,
@@ -835,6 +838,11 @@ mod tests {
                 ] } }),
                 )],
                 "host `mail` declares it twice",
+            ),
+            (
+                vec![("mail-relay-in-the-region-us-central1-zone-a", mx.clone())],
+                "host name `mail-relay-in-the-region-us-central1-zone-a` too long to mark its \
+                 records",
             ),
         ] {
             let refusal = refused(&required);
