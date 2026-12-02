@@ -1,7 +1,6 @@
 //! The crate's [`Error`].
 
 use std::io;
-use std::path::PathBuf;
 use std::process::ExitStatus;
 
 use crate::nar_hash::NarHash;
@@ -13,11 +12,13 @@ pub type Result<T, E = Error> = std::result::Result<T, E>;
 /// What `nix` refuses.
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
-    /// An I/O error running nix.
-    #[error("failed to run `{command}`")]
+    /// An operation of the operating system on a nix process or a file failed.
+    #[error("failed to {action} `{subject}`")]
     Io {
-        /// The command line.
-        command: String,
+        /// The operation, as `run` or `resolve link`.
+        action: &'static str,
+        /// The command line or the file.
+        subject: String,
         /// What the operating system refused.
         source: io::Error,
     },
@@ -43,7 +44,7 @@ pub enum Error {
         source: serde_json::Error,
     },
     /// The text is not a value of the kind expected, in nix's grammar.
-    #[error("expected {expected}, found `{found}`")]
+    #[error("invalid `{found}`: expected {expected}")]
     Value {
         /// The value nix's grammar spells at this position.
         expected: &'static str,
@@ -80,14 +81,6 @@ pub enum Error {
         /// The path.
         store_path: StorePath,
     },
-    /// A machines file named by nix's `builders` setting cannot be read.
-    #[error("failed to read machines file `{}`", path.display())]
-    Machines {
-        /// The file.
-        path: PathBuf,
-        /// What the operating system refused.
-        source: io::Error,
-    },
     /// Reading a NAR to send to the daemon failed.
     #[error("failed to read the NAR for the nix daemon")]
     Source(#[source] io::Error),
@@ -109,22 +102,6 @@ pub enum Error {
     Absent {
         /// The path.
         store_path: StorePath,
-    },
-    /// A link cannot be resolved.
-    #[error("failed to resolve link `{}`", path.display())]
-    Link {
-        /// The link.
-        path: PathBuf,
-        /// What the operating system refused.
-        source: io::Error,
-    },
-    /// The garbage collector root of a built output cannot be written.
-    #[error("failed to write link `{}`", path.display())]
-    OutLink {
-        /// The link.
-        path: PathBuf,
-        /// What the operating system refused.
-        source: io::Error,
     },
 }
 

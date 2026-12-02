@@ -89,14 +89,15 @@ impl<T: Output> Derivation<T> {
     /// # Errors
     ///
     /// The errors of every [`Daemon`] operation, [`Error::Build`] if the build fails,
-    /// [`Error::OutLink`] if the link cannot be written, and the errors of
+    /// [`Error::Io`] if the link cannot be written, and the errors of
     /// [`Output::from_derivation`].
     pub async fn build(&self, daemon: &mut Daemon, out_link: &Path) -> Result<T, T::Error> {
         if !self.built(daemon).await? {
             daemon.build_paths_with_results(&self.drv_path, OUT).await?;
         }
-        let out_link = link(out_link, &self.out_path).map_err(|source| Error::OutLink {
-            path: out_link.to_owned(),
+        let out_link = link(out_link, &self.out_path).map_err(|source| Error::Io {
+            action: "write link",
+            subject: out_link.display().to_string(),
             source,
         })?;
         daemon.add_indirect_root(&out_link).await?;

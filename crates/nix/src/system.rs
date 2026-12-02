@@ -30,12 +30,13 @@ impl System {
     ///
     /// # Errors
     ///
-    /// [`Error::Link`] if the link cannot be resolved, and [`Error::Value`] if it resolves to
+    /// [`Error::Io`] if the link cannot be resolved, and [`Error::Value`] if it resolves to
     /// other than a store path.
     pub fn from_link(path: impl AsRef<Path>) -> Result<Self> {
         let path = path.as_ref();
-        let target = std::fs::canonicalize(path).map_err(|source| Error::Link {
-            path: path.to_owned(),
+        let target = std::fs::canonicalize(path).map_err(|source| Error::Io {
+            action: "resolve link",
+            subject: path.display().to_string(),
             source,
         })?;
         Ok(System(target.to_string_lossy().parse()?))
@@ -162,7 +163,7 @@ mod tests {
         )
         .expect("a link");
         let refused = System::from_link(&dangling);
-        assert!(matches!(refused, Err(Error::Link { .. })), "{refused:?}");
+        assert!(matches!(refused, Err(Error::Io { .. })), "{refused:?}");
         let file = directory.path().join("file");
         std::fs::write(&file, "").expect("a file");
         let elsewhere = System::from_link(&file);

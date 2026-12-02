@@ -59,7 +59,8 @@ pub(crate) async fn run(command: &mut Command, stdin: &[u8]) -> Result<Output> {
         .kill_on_drop(true);
     let line = format!("{:?}", command.as_std());
     let io = |source| Error::Io {
-        command: line.clone(),
+        action: "run",
+        subject: line.clone(),
         source,
     };
     let mut child = command.spawn().map_err(io)?;

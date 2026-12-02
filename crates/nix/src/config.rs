@@ -50,8 +50,7 @@ impl Config {
     ///
     /// # Errors
     ///
-    /// [`Error::Io`], [`Error::Exit`] or [`Error::Json`] if nix fails, and [`Error::Machines`] if
-    /// a machines file exists but cannot be read.
+    /// [`Error::Io`], [`Error::Exit`] and [`Error::Json`].
     pub async fn show() -> Result<Config> {
         let shown: Shown = run(nix().args(["config", "show", "--json"]), &[])
             .await?
@@ -78,8 +77,9 @@ fn machines(path: &Path) -> Result<String> {
     match std::fs::read_to_string(path) {
         Ok(text) => Ok(text),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(String::new()),
-        Err(source) => Err(Error::Machines {
-            path: path.to_owned(),
+        Err(source) => Err(Error::Io {
+            action: "read machines file",
+            subject: path.display().to_string(),
             source,
         }),
     }
