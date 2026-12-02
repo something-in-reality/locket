@@ -706,7 +706,7 @@ mod tests {
             (
                 "system = \"aarch64-linux\"",
                 "system = \"aarch64-linux\"\nusers = [\"root\"]",
-                "and not `root`",
+                "other than `root`",
             ),
             (
                 "system = \"aarch64-linux\"",
