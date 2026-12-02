@@ -222,6 +222,71 @@ impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for Messages {
     }
 }
 
+// A store shut down while a peer fetches from it ends the get before it closes, so the get never
+// reads a closed store and the store reports no failure of its own. The fetch ends unfinished.
+#[tokio::test]
+async fn a_store_stopped_during_a_get_closes_after_it() {
+    use futures_util::StreamExt as _;
+    use iroh_blobs::api::remote::GetProgressItem;
+    use tracing_subscriber::layer::SubscriberExt as _;
+
+    let messages = Messages::default();
+    let subscriber = tracing_subscriber::registry().with(messages.clone());
+    // The runtime is the test's thread alone, so every task's events reach `messages`.
+    let _default = tracing::subscriber::set_default(subscriber);
+
+    let lookup = MemoryLookup::new();
+    let publisher = endpoint(1, &lookup).await;
+    let store = Store::memory(&publisher);
+    // A sequence of many blobs, so the get reads the store again for each.
+    let mut held = Vec::new();
+    for seed in 0..=255 {
+        let blob = store.add_bytes(generate(seed, 64 << 10));
+        held.push(blob.temp_tag().await.expect("a blob"));
+    }
+    let sequence: HashSeq = held.iter().map(|held| held.hash()).collect();
+    let root = store
+        .add_bytes_with_opts((sequence.into_inner(), BlobFormat::HashSeq))
+        .temp_tag()
+        .await
+        .expect("a hash sequence");
+    let router = Router::builder(publisher.clone())
+        .accept(object::ALPN, store.clone())
+        .spawn();
+
+    let fetcher = endpoint(2, &lookup).await;
+    let connection = fetcher
+        .connect(publisher.id(), object::ALPN)
+        .await
+        .expect("a connection");
+    let fetched = Store::memory(&fetcher);
+    let mut progress = std::pin::pin!(
+        fetched
+            .remote()
+            .fetch(connection, HashAndFormat::hash_seq(root.hash()))
+            .stream()
+    );
+    let first = progress.next().await;
+    assert!(
+        matches!(first, Some(GetProgressItem::Progress(_))),
+        "{first:?}"
+    );
+    // The router shuts its protocols down before it closes the endpoint.
+    ProtocolHandler::shutdown(&store).await;
+    let mut last = None;
+    while let Some(item) = progress.next().await {
+        last = Some(item);
+    }
+    assert!(matches!(last, Some(GetProgressItem::Error(_))), "{last:?}");
+    router.shutdown().await.expect("the router stops");
+    let messages = messages.0.lock().expect("the messages");
+    let failed: Vec<_> = messages
+        .iter()
+        .filter(|message| message.contains("request failed"))
+        .collect();
+    assert!(failed.is_empty(), "{failed:?}");
+}
+
 /// Copies the directory `from` to `to`, file by file.
 fn copy(from: &Path, to: &Path) {
     std::fs::create_dir_all(to).expect("a directory");

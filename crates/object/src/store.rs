@@ -19,7 +19,6 @@ use iroh_blobs::api::remote::{LocalInfo, Remote};
 use iroh_blobs::hashseq::HashSeq;
 use iroh_blobs::protocol::ObserveRequest;
 use iroh_blobs::protocol::{ChunkRanges, ChunkRangesExt as _, ChunkRangesSeq, GetRequest};
-use iroh_blobs::provider::events::{EventMask, EventSender, ObserveMode};
 use iroh_blobs::store::GcConfig;
 use iroh_blobs::store::fs::FsStore;
 use iroh_blobs::store::fs::options::Options;
@@ -29,19 +28,13 @@ use tracing::debug;
 
 use crate::error::{Error, Result};
 use crate::prefix::Prefix;
+use crate::serving::Serving;
 
 /// How often an on-disk store collects untagged blobs.
 const COLLECT: Duration = Duration::from_hours(1);
 
 /// How long [`Store::await_completion`] waits between dials of a peer whose connection was lost.
 const REDIAL: Duration = Duration::from_secs(1);
-
-/// The store's event mask: iroh-blobs' defaults, which refuse a push, and observe requests, which
-/// [`Store::await_completion`] makes of a peer. No mode sends an event.
-const EVENTS: EventMask = EventMask {
-    observe: ObserveMode::None,
-    ..EventMask::DEFAULT
-};
 
 /// A blob store on a host's endpoint, and the iroh-blobs protocol that serves it there.
 ///
@@ -58,8 +51,8 @@ const EVENTS: EventMask = EventMask {
 /// on-disk store collects untagged blobs hourly.
 ///
 /// The store serves what it holds to every endpoint its endpoint admits and refuses every push,
-/// so blobs enter only by its own additions and [`Store::fetch`]. Router shutdown flushes the store
-/// to disk and closes it.
+/// so blobs enter only by its own additions and [`Store::fetch`]. Router shutdown ends the requests
+/// being served, then flushes the store to disk and closes it.
 ///
 /// # Examples
 ///
@@ -91,6 +84,8 @@ const EVENTS: EventMask = EventMask {
 #[derive(Debug, Clone)]
 pub struct Store {
     protocol: BlobsProtocol,
+    /// The requests `protocol` serves.
+    serving: Serving,
     /// The endpoint the store is served on and dials from.
     endpoint: Endpoint,
     /// iroh-blobs' downloader over the store and the endpoint.
@@ -139,10 +134,10 @@ impl Store {
 
     /// Returns the store over `blobs`, on `endpoint`.
     fn new(blobs: &iroh_blobs::api::Store, endpoint: &Endpoint, dir: Option<PathBuf>) -> Store {
-        // EVENTS sends no event, so the handler's receiver is dropped.
-        let (events, _) = EventSender::channel(1, EVENTS);
+        let (protocol, serving) = Serving::protocol(blobs);
         Store {
-            protocol: BlobsProtocol::new(blobs, Some(events)),
+            protocol,
+            serving,
             endpoint: endpoint.clone(),
             downloader: blobs.downloader(endpoint),
             dir,
@@ -410,11 +405,12 @@ async fn held(remote: &Remote, connection: Connection, hash: Hash) -> io::Result
 impl ProtocolHandler for Store {
     /// Serves the store's blobs over `connection`, refusing every push.
     async fn accept(&self, connection: Connection) -> std::result::Result<(), AcceptError> {
-        self.protocol.accept(connection).await
+        self.serving.accept(&self.protocol, connection).await
     }
 
-    /// Flushes the store to disk and closes it.
+    /// Ends the requests being served, then flushes the store to disk and closes it.
     async fn shutdown(&self) {
+        self.serving.close().await;
         self.protocol.shutdown().await;
     }
 }

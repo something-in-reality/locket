@@ -7,6 +7,7 @@
 
 mod error;
 mod prefix;
+mod serving;
 mod store;
 
 pub use error::{Error, Result};
