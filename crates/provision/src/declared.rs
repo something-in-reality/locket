@@ -1,4 +1,4 @@
-//! [`Declaration`]: the owner's accounts, read from `accounts/<provider>/<account>/`, and the
+//! [`Declared`]: the owner's accounts, read from `accounts/<provider>/<account>/`, and the
 //! resources they declare.
 
 use std::collections::BTreeMap;
@@ -175,24 +175,24 @@ pub(crate) enum Owner {
 
 /// The owner's accounts, and the resources they declare.
 ///
-/// A `Declaration` exists only if every account's files parse as its provider's grammar, every
+/// A `Declared` exists only if every account's files parse as its provider's grammar, every
 /// account's name is lower-case DNS labels joined by dots, and no two resources name one object.
-/// A Google Cloud project is read only once [`Declaration::with_hosts`] gave the locket's hosts,
-/// which declare its resources; [`Declaration::with_requirements`] adds what the hosts derive.
+/// A Google Cloud project is read only once [`Declared::with_hosts`] gave the locket's hosts,
+/// which declare its resources; [`Declared::with_requirements`] adds what the hosts derive.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Declaration {
+pub struct Declared {
     pub(crate) accounts: BTreeMap<(Provider, String), File>,
     pub(crate) resources: BTreeMap<Resource, Fields<Json>>,
     pub(crate) derived: Vec<Derived>,
     pub(crate) owner: Owner,
 }
 
-impl Declaration {
+impl Declared {
     /// Returns the declaration of a locket whose hosts did not evaluate: no zone is read, as
     /// what its hosts derive of it is unknown.
     #[must_use]
-    pub fn unevaluated(self) -> Declaration {
-        Declaration {
+    pub fn unevaluated(self) -> Declared {
+        Declared {
             owner: Owner::Unevaluated,
             ..self
         }
@@ -240,7 +240,7 @@ impl Declaration {
         mut self,
         locket: &google_cloud::Locket,
         hosts: impl IntoIterator<Item = google_cloud::Host>,
-    ) -> Result<Declaration> {
+    ) -> Result<Declared> {
         let mut projects: BTreeMap<String, Vec<google_cloud::Host>> = BTreeMap::new();
         for host in hosts {
             let (name, project) = (&host.name, &host.project);
@@ -277,8 +277,8 @@ impl Declaration {
     /// [`Error::Declared`] when a provider is unknown, an account's name breaks the grammar of
     /// DNS labels joined by dots, an account holds a file its provider does not take, an
     /// account's file states what its provider forbids, or two resources name one object.
-    pub fn new<'a>(accounts: impl IntoIterator<Item = Source<'a>>) -> Result<Declaration> {
-        let mut declaration = Declaration::default();
+    pub fn new<'a>(accounts: impl IntoIterator<Item = Source<'a>>) -> Result<Declared> {
+        let mut declaration = Declared::default();
         for source in accounts {
             let provider = source.provider.parse::<Provider>().map_err(|_| {
                 Error::declared(format!(

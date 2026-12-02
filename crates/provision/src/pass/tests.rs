@@ -32,7 +32,7 @@ type Files = (
 
 /// The declaration of `accounts`, a Resend domain's `default.toml` holding its region, as a host
 /// states it, managed with the tests' token.
-fn declaration(accounts: &[Files]) -> Declaration {
+fn declaration(accounts: &[Files]) -> Declared {
     let (domains, sources): (Vec<&Files>, Vec<&Files>) = accounts
         .iter()
         .partition(|(provider, ..)| *provider == "resend");
@@ -44,7 +44,7 @@ fn declaration(accounts: &[Files]) -> Declaration {
             default,
             files: files.iter().copied().collect(),
         });
-    let mut declaration = Declaration::new(sources).expect("the declaration");
+    let mut declaration = Declared::new(sources).expect("the declaration");
     for (_, domain, default, _) in domains {
         let region: BTreeMap<String, resend::Region> = toml::from_str(default).expect("a region");
         let file = resend::Domain {
@@ -58,7 +58,7 @@ fn declaration(accounts: &[Files]) -> Declaration {
 }
 
 /// The accounts of `declaration`, against the APIs `server` serves.
-fn accounts(declaration: &Declaration, server: &MockServer) -> Accounts<'static> {
+fn accounts(declaration: &Declared, server: &MockServer) -> Accounts<'static> {
     let uri = server.uri();
     let token = || SecretString::from(TOKEN);
     let mut clients: BTreeMap<Provider, Clients<'static>> = BTreeMap::new();
@@ -921,7 +921,7 @@ fn one_object_declared_twice_is_refused() {
         [("mail", record), ("web", record)],
         [("long", long), ("short", short)],
     ] {
-        let refused = Declaration::new([Source {
+        let refused = Declared::new([Source {
             provider: "cloudflare",
             account: "012.dev",
             default: "",

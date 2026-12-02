@@ -376,7 +376,7 @@ pub(super) mod tests {
     use std::io;
 
     use provision::{
-        Declaration, Failure, Held, Kind, Listed, Listing, Provider, Source, cloudflare, github,
+        Declared, Failure, Held, Kind, Listed, Listing, Provider, Source, cloudflare, github,
         google_cloud,
     };
     use serde_json::{Value as Json, json};
@@ -469,7 +469,7 @@ pub(super) mod tests {
         ];
         let accounts = BTreeMap::from([(String::from(ZONE), Ok(held.into()))]);
         let held = Held::from([(Provider::Cloudflare, Ok(accounts))]);
-        let declaration = Declaration::new([]).expect("no account");
+        let declaration = Declared::new([]).expect("no account");
         Accounts {
             accounts: declaration.open(|_| Err(io::Error::other("unread")), None),
             plan: provision::Plan::new(&declared, &held),
@@ -478,7 +478,7 @@ pub(super) mod tests {
 
     /// Accounts with no account.
     pub(in crate::deploy) fn empty() -> Accounts<'static> {
-        let declaration = Declaration::new([]).expect("no account");
+        let declaration = Declared::new([]).expect("no account");
         Accounts {
             accounts: declaration.open(|_| Err(io::Error::other("unread")), None),
             plan: provision::Plan::default(),
@@ -530,7 +530,7 @@ pub(super) mod tests {
              `locket seal accounts/cloudflare/token.secret`\n"
         );
 
-        let declaration = Declaration::new([Source {
+        let declaration = Declared::new([Source {
             provider: "github",
             account: "012-dev",
             default: "",
@@ -589,7 +589,7 @@ pub(super) mod tests {
     // own; one losing it loses them. A new cloud host's address record waits on its address.
     #[test]
     fn a_hosts_records_are_printed_from_it_and_pending_on_its_address() {
-        let declaration = Declaration::new([
+        let declaration = Declared::new([
             Source {
                 provider: "cloudflare",
                 account: "example.com",
@@ -706,7 +706,7 @@ pub(super) mod tests {
                 ),
             ])
         };
-        let render = |declaration: &Declaration, held: &Held| {
+        let render = |declaration: &Declared, held: &Held| {
             let accounts = Accounts {
                 accounts: declaration.open(|_| Err(io::Error::other("unread")), None),
                 plan: declaration.plan(held),
@@ -778,7 +778,7 @@ pub(super) mod tests {
     // the provider, after its accounts.
     #[test]
     fn a_possible_rename_and_unread_members_are_noted() {
-        let declaration = Declaration::new([Source {
+        let declaration = Declared::new([Source {
             provider: "github",
             account: "012-dev",
             default: "",
@@ -824,7 +824,7 @@ pub(super) mod tests {
     // each provider's note below it.
     #[test]
     fn an_unchanged_section_is_one_line() {
-        let declaration = Declaration::new([Source {
+        let declaration = Declared::new([Source {
             provider: "github",
             account: "012-dev",
             default: "",
@@ -899,7 +899,7 @@ pub(super) mod tests {
             },
             repository("old", "23", json!({ "archived": false })),
         ];
-        let declaration = Declaration::new([Source {
+        let declaration = Declared::new([Source {
             provider: "github",
             account: "012-dev",
             default: "[repository]\nvisibility = \"private\"",
@@ -943,7 +943,7 @@ pub(super) mod tests {
     // `diff` exits non-zero when it prints a failed line.
     #[test]
     fn a_failed_resource_fails_the_section() {
-        let declaration = Declaration::new([Source {
+        let declaration = Declared::new([Source {
             provider: "github",
             account: "012-dev",
             default: "",
@@ -978,7 +978,7 @@ pub(super) mod tests {
     #[test]
     fn an_accounts_buckets_are_laid_out_as_every_kind() {
         const ID: &str = "0123456789abcdef0123456789abcdef";
-        let declaration = Declaration::new([Source {
+        let declaration = Declared::new([Source {
             provider: "cloudflare",
             account: ID,
             default: "",
@@ -1049,7 +1049,7 @@ pub(super) mod tests {
     /// The accounts of the project `acme-infra`, whose one cloud host, `forge`, declares its
     /// address, firewall rule, instance and the network, against `held`.
     fn acme(held: impl Into<Listing>) -> Accounts<'static> {
-        let declaration = Declaration::new([Source {
+        let declaration = Declared::new([Source {
             provider: "google-cloud",
             account: "acme-infra",
             default: "",

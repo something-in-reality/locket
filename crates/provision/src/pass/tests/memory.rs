@@ -8,7 +8,7 @@ use std::rc::Rc;
 use serde_json::{Value as Json, json};
 
 use super::{DMARC, DOMAINS, SEND, declaration, pass, words};
-use crate::declaration::Declaration;
+use crate::declared::Declared;
 use crate::http::{Call, Failure};
 use crate::pass::{Accounts, Clients};
 use crate::plan::{Fields, Listed, Listing, Subject, shown};
@@ -89,10 +89,7 @@ impl provider::Provider for Memory {
 
 /// The accounts of `declaration`, each read and changed in the memory `memories` gives it by
 /// its provider and name.
-fn in_memory(
-    declaration: &Declaration,
-    memories: &[(Provider, &str, &Memory)],
-) -> Accounts<'static> {
+fn in_memory(declaration: &Declared, memories: &[(Provider, &str, &Memory)]) -> Accounts<'static> {
     let mut clients: BTreeMap<Provider, Clients<'static>> = BTreeMap::new();
     for (provider, account, memory) in memories {
         if let Ok(clients) = clients.entry(*provider).or_insert(Ok(BTreeMap::new())) {
@@ -565,7 +562,7 @@ async fn a_removal_whose_name_holds_another_object_is_left_alone() {
 
 /// The zone `012.dev` and the project of the cloud host `forge`, of the locket `dev`, which
 /// names `forge.012.dev` and lists an MX record of the zone.
-fn forge() -> Declaration {
+fn forge() -> Declared {
     let host = crate::google_cloud::Host {
         name: String::from("forge"),
         project: String::from(fixtures::PROJECT),
@@ -599,7 +596,7 @@ fn forge() -> Declaration {
 
 /// Returns each Google Cloud resource of `declaration` as Compute answers its creation, in the
 /// pass's order, its address reserved as `203.0.113.7`.
-fn created(declaration: &Declaration) -> Vec<Listed> {
+fn created(declaration: &Declared) -> Vec<Listed> {
     let project = declaration
         .resources()
         .iter()

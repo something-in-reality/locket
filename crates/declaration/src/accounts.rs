@@ -50,7 +50,7 @@ pub type Previous = BTreeMap<Name, BTreeMap<Domain, RekeyedSecret>>;
 /// host's firewall rule admitting the ports its requirements name; otherwise no project is
 /// read. Its hosts' requirements derive records of the zones, each zone's client reading the
 /// records the locket marks, and the Resend domains they send from, each managed with the key a
-/// host names, opened with the host's seed ([`provision::Declaration::with_requirements`]); a
+/// host names, opened with the host's seed ([`provision::Declared::with_requirements`]); a
 /// domain only a previous system sent from is managed with its key as that system holds it,
 /// and is not seen where that key does not open. A locket that did not evaluate reads no
 /// zone.
@@ -132,7 +132,7 @@ pub fn accounts<'a>(
             }
         }
     }
-    let mut declaration = provision::Declaration::new(accounts)?;
+    let mut declaration = provision::Declared::new(accounts)?;
     match hosts {
         Hosts::Evaluated(declared, requirements, previous) => {
             let owner = google_cloud::Locket {

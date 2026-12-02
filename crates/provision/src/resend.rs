@@ -3,7 +3,7 @@
 //! An account is a sending domain a host of the locket states, `locket.resend.<domain>`, with
 //! its region and the sealed secret that holds the API key, with full access, its account is
 //! managed with ([`Sender`]); `accounts/` declares none
-//! ([`Declaration::with_requirements`](crate::Declaration::with_requirements)). A domain no host
+//! ([`Declared::with_requirements`](crate::Declared::with_requirements)). A domain no host
 //! states any longer, which a host's previous system did, is an account that declares nothing,
 //! so its domain is removed. A domain's region is fixed at its creation, so a change of it
 //! replaces the domain. A domain is held to `verified`, which `partially_verified` and `partially_failed`

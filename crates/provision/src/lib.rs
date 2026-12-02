@@ -9,10 +9,10 @@
 //! settings and bot management and its groups of records; a Cloudflare account's R2 buckets; a
 //! GitHub owner's settings, members and shared repository settings, and its repositories with
 //! their deploy keys; a Resend domain. A Google Cloud project declares nothing of its own: the locket's cloud hosts
-//! declare its resources ([`Declaration::with_hosts`]), an instance per host with its network,
+//! declare its resources ([`Declared::with_hosts`]), an instance per host with its network,
 //! address and firewall rule, each marked the locket's, so a project holds several lockets.
 //!
-//! [`Declaration`] holds the accounts and the resources they declare. [`Declaration::open`] takes
+//! [`Declared`] holds the accounts and the resources they declare. [`Declared::open`] takes
 //! each provider's token, which `declaration` opens under the root seed, into [`Accounts`], with
 //! the source of the cloud hosts' images and credential volumes ([`Images`]).
 //! [`Accounts::plan`] reads what each account holds and decides, as [`Plan::new`], each
@@ -35,9 +35,9 @@
 //! ```
 //! use std::collections::BTreeMap;
 //!
-//! use provision::{Change, Declaration, Held, Kind, Listed, Plan, Provider, Source, github};
+//! use provision::{Change, Declared, Held, Kind, Listed, Plan, Provider, Source, github};
 //!
-//! let declaration = Declaration::new([Source {
+//! let declaration = Declared::new([Source {
 //!     provider: "github",
 //!     account: "012-dev",
 //!     default: "",
@@ -66,7 +66,7 @@
 //! ```
 
 pub mod cloudflare;
-mod declaration;
+mod declared;
 pub mod dns;
 mod error;
 #[cfg(test)]
@@ -83,7 +83,7 @@ mod requirements;
 pub mod resend;
 mod resource;
 
-pub use declaration::{ACCOUNTS, Declaration, Source};
+pub use declared::{ACCOUNTS, Declared, Source};
 pub use error::{Error, Result};
 pub use google_cloud::{BootImage, Images};
 pub use http::Failure;

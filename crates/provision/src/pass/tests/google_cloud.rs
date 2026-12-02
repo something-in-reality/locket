@@ -9,13 +9,13 @@ use wiremock::matchers::{body_partial_json, method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 use super::{Accounts, Clients, pass, words};
-use crate::Declaration;
+use crate::Declared;
 use crate::fixtures::{PROJECT, compute, declared, dev, done, mark, ops};
 use crate::google_cloud::{self, Architecture, Client, Host, Locket};
 use crate::resource::Provider;
 
 /// The project's account of `declaration`, against Compute and Cloud Storage at `server`.
-fn accounts(declaration: &Declaration, server: &MockServer) -> Accounts<'static> {
+fn accounts(declaration: &Declared, server: &MockServer) -> Accounts<'static> {
     let storage = format!("{}/", server.uri());
     let client = Client::at(
         PROJECT,

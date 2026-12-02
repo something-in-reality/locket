@@ -8,7 +8,7 @@ use wiremock::ResponseTemplate;
 
 use crate::google_cloud::{Host, Locket};
 use crate::plan::Fields;
-use crate::{Declaration, Source};
+use crate::{Declared, Source};
 
 /// The Google Cloud project of the tests.
 pub(crate) const PROJECT: &str = "acme-infra";
@@ -65,14 +65,14 @@ pub(crate) fn done() -> ResponseTemplate {
 }
 
 /// Returns the declaration of [`PROJECT`], its resources declared by `hosts` of [`dev`].
-pub(crate) fn declared(hosts: Vec<Host>) -> Declaration {
+pub(crate) fn declared(hosts: Vec<Host>) -> Declared {
     let project = Source {
         provider: "google-cloud",
         account: PROJECT,
         default: "",
         files: BTreeMap::new(),
     };
-    Declaration::new([project])
+    Declared::new([project])
         .expect("the project")
         .with_hosts(&dev(), hosts)
         .expect("its hosts")

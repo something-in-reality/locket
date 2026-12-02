@@ -187,7 +187,7 @@ The lockets this locket deploys live in `~/code/infrastructure`, a separate repo
   provider implements `Provider`.
 - **Requirements.** A NixOS host's modules state what it needs of the accounts (`locket.names`,
   `locket.dns`, `locket.resend`, and the ports `networking.firewall` admits), which compose reads
-  into `locket.requirements.accounts`, and `Declaration::with_requirements` derives the
+  into `locket.requirements.accounts`, and `Declared::with_requirements` derives the
   resources: the cloud host's firewall rule, each record in the zone that contains it, marked by
   its comment `locket <id> <host>`, and each Resend domain as an account managed with the sealed
   key its `key` names. A zone's client reads its unmarked records and the locket's own, so other

@@ -15,7 +15,7 @@ use super::*;
 use crate::fixtures::{PROJECT, compute, declared, dev, done, mark, ops};
 use crate::plan::{Change, Held, Plan};
 use crate::resource::{Provider as ResourceProvider, Resource};
-use crate::{Declaration, Source, Subject};
+use crate::{Declared, Source, Subject};
 
 /// The digest of the image every host boots in the tests.
 const DIGEST: &str = "0c1n8wqpamqvbxd2fbm1nh0yzynvl2fb";
@@ -180,7 +180,7 @@ fn a_host_names_a_declared_project_and_names_compute_takes() {
         project: String::from("other-project"),
         ..forge()
     };
-    let refused = Declaration::new([project.clone()])
+    let refused = Declared::new([project.clone()])
         .expect("the project")
         .with_hosts(&dev(), [other])
         .expect_err("an unknown project");
@@ -198,7 +198,7 @@ fn a_host_names_a_declared_project_and_names_compute_takes() {
             name: host.to_owned(),
             ..forge()
         };
-        Declaration::new([project.clone()])
+        Declared::new([project.clone()])
             .expect("the project")
             .with_hosts(&locket, [host])
             .map(drop)
@@ -238,7 +238,7 @@ fn a_host_names_a_declared_project_and_names_compute_takes() {
         files: BTreeMap::from([("extra", "")]),
         ..project
     };
-    assert!(Declaration::new([file]).is_err());
+    assert!(Declared::new([file]).is_err());
 }
 
 // A zone is `<region>-<letter>`; a port is `<port>[-<port>]/<tcp|udp>`.
@@ -324,7 +324,7 @@ async fn a_project_is_read_only_with_the_lockets_hosts() {
         files: BTreeMap::new(),
     };
     let token = |_| Ok::<_, std::io::Error>(String::from("{}").into());
-    let unread = Declaration::new([project]).expect("the project");
+    let unread = Declared::new([project]).expect("the project");
     let plan = unread.open(token, None).plan().await;
     assert_eq!(
         plan.unread(),

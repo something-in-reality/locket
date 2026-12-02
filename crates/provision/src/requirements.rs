@@ -1,5 +1,5 @@
 //! [`Requirements`]: what a host of the locket requires of the accounts, as its system states it,
-//! and the resources they derive ([`Declaration::with_requirements`]).
+//! and the resources they derive ([`Declared::with_requirements`]).
 //!
 //! A name or a record's name resolves to the declared Cloudflare zone that contains it, the
 //! longest; a record a host derives is marked as the host's by its comment
@@ -19,7 +19,7 @@ use serde_json::Value as Json;
 
 use crate::ACCOUNTS;
 use crate::cloudflare::{self, COMMENT, COMMENT_LENGTH, Directory};
-use crate::declaration::{Declaration, File, Owner};
+use crate::declared::{Declared, File, Owner};
 use crate::dns::{self, Content, Domain, Record, Type};
 use crate::error::{Error, Result};
 use crate::google_cloud::{self, Port};
@@ -235,7 +235,7 @@ fn listed<'a>(
         .find(|listed| at.kind.names(&listed.kind)))
 }
 
-impl Declaration {
+impl Declared {
     /// Returns the declaration with the resources the hosts of `locket` derive from `required`,
     /// what each requires: each record of a host's `dns`, in the zone that contains it, marked as
     /// the host's; an address record of each of its `names`, resolved as the plan reads its cloud
@@ -243,7 +243,7 @@ impl Declaration {
     /// `keys` holds of it, with the records Resend requires of it, resolved as the plan reads the
     /// domain. A domain of `keys.previous` no host states is an account that declares nothing. A
     /// zone's client then reads the records `locket` marks. Follows
-    /// [`Declaration::with_hosts`], which gives the cloud hosts.
+    /// [`Declared::with_hosts`], which gives the cloud hosts.
     ///
     /// # Errors
     ///
@@ -257,7 +257,7 @@ impl Declaration {
         locket: &google_cloud::Locket,
         required: &BTreeMap<Name, Requirements>,
         keys: &Keys,
-    ) -> Result<Declaration> {
+    ) -> Result<Declared> {
         let zones: Vec<(&str, &cloudflare::Zone)> = self
             .accounts
             .iter()
@@ -440,7 +440,7 @@ impl Declaration {
                 account: zone.to_owned(),
                 kind: Kind::Cloudflare(kind),
             };
-            crate::declaration::insert(&mut self.resources, resource, fields)?;
+            crate::declared::insert(&mut self.resources, resource, fields)?;
         }
         for (domain, file) in files {
             self.with_sender(domain, file)?;
@@ -458,7 +458,7 @@ impl Declaration {
                 account: account.clone(),
                 kind: Kind::Resend(kind),
             };
-            crate::declaration::insert(&mut self.resources, resource, fields)?;
+            crate::declared::insert(&mut self.resources, resource, fields)?;
         }
         self.accounts
             .insert((Provider::Resend, account), File::Resend(file));
@@ -542,7 +542,7 @@ mod tests {
 
     /// The zone `example.com`, whose file `web.toml` holds an A record of `www`, and the
     /// project of the cloud hosts `mail` and `relay`, of the locket `dev`.
-    fn declared() -> Declaration {
+    fn declared() -> Declared {
         let zone = Source {
             provider: "cloudflare",
             account: "example.com",
@@ -567,7 +567,7 @@ mod tests {
             architecture: google_cloud::Architecture::Arm64,
             ports: Vec::new(),
         };
-        Declaration::new([zone, project])
+        Declared::new([zone, project])
             .expect("the accounts")
             .with_hosts(
                 &dev(),

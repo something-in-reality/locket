@@ -27,7 +27,7 @@ use futures_util::future::join_all;
 use secrecy::{ExposeSecret as _, SecretString};
 use serde_json::Value as Json;
 
-use crate::declaration::{Declaration, File, Owner};
+use crate::declared::{Declared, File, Owner};
 use crate::error::{Error, Result};
 use crate::google_cloud::{self, Images};
 use crate::http::{Call, Failure};
@@ -83,15 +83,15 @@ type Clients<'a> = Call<BTreeMap<String, Box<dyn DynProvider + 'a>>>;
 #[derive(Debug)]
 pub struct Accounts<'a> {
     clients: BTreeMap<Provider, Clients<'a>>,
-    declaration: Declaration,
+    declaration: Declared,
 }
 
-impl Declaration {
+impl Declared {
     /// Opens each account's client with its provider's token, which `token` returns opened, once
     /// per provider, or says why it fails to open; a Google Cloud project's with `images`, the
     /// source of its hosts' boot disks, when given. A provider whose token fails, or fails to read
     /// as its credential, is held with why, and none of its accounts is read; so is Google Cloud
-    /// before [`Declaration::with_hosts`].
+    /// before [`Declared::with_hosts`].
     #[must_use]
     pub fn open<'a, E: std::error::Error>(
         &self,
@@ -132,7 +132,7 @@ impl Declaration {
 /// Returns the client of `account`, declared as `file`, with its provider's `token`, or why the
 /// token failed, a zone's reading the records `owner` marks, a Resend domain's with its own key,
 /// and for a Google Cloud project `images`, as its locket's. A Google Cloud project whose locket and hosts
-/// [`Declaration::with_hosts`] has not given is not read, whatever its token; nor is a zone of a
+/// [`Declared::with_hosts`] has not given is not read, whatever its token; nor is a zone of a
 /// locket whose hosts did not evaluate.
 fn client<'a>(
     file: &File,
@@ -188,7 +188,7 @@ pub(crate) fn refused(error: &dyn std::error::Error) -> Failure {
 impl<'a> Accounts<'a> {
     /// Returns the declaration the accounts are held to.
     #[must_use]
-    pub fn declaration(&self) -> &Declaration {
+    pub fn declared(&self) -> &Declared {
         &self.declaration
     }
 

@@ -56,7 +56,7 @@ async fn listing(server: &MockServer, jurisdiction: &str, buckets: Json, reads: 
 }
 
 /// The declaration of the account with the bucket `backups` its file `text` declares.
-fn backups(text: &'static str) -> crate::declaration::Declaration {
+fn backups(text: &'static str) -> crate::declared::Declared {
     let files: &'static [(&str, &str)] = Box::leak(Box::new([("backups", text)]));
     declaration(&[("cloudflare", ID, "", files)])
 }

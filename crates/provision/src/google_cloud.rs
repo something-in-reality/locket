@@ -3,7 +3,7 @@
 //!
 //! An account is a project, `accounts/google-cloud/<project>/`, whose `default.toml` is empty: a
 //! project declares nothing of its own. Its resources derive from the locket's hosts that name
-//! it ([`Host`], given by [`Declaration::with_hosts`](crate::Declaration::with_hosts)); without
+//! it ([`Host`], given by [`Declared::with_hosts`](crate::Declared::with_hosts)); without
 //! them, as when the locket fails to read, a project is not read. The provider's token,
 //! `accounts/google-cloud/token.secret`, is a service account's key as JSON.
 //!
@@ -269,7 +269,7 @@ impl fmt::Display for Kind {
 }
 
 /// `<project>/default.toml`, empty, with the locket and its hosts in the project once
-/// [`Declaration::with_hosts`](crate::Declaration::with_hosts) gave them.
+/// [`Declared::with_hosts`](crate::Declared::with_hosts) gave them.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Project {

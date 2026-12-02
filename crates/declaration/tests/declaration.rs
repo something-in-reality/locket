@@ -991,7 +991,7 @@ async fn cloud_hosts_declare_their_projects_resources() {
     let accounts =
         declaration::accounts(dir.path(), &known_root(), evaluated, None).expect("the accounts");
     let firewall = accounts
-        .declaration()
+        .declared()
         .resources()
         .iter()
         .find(|(resource, _)| resource.to_string() == "google-cloud/acme-infra/firewall/forge")

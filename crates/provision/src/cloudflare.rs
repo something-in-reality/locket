@@ -25,13 +25,13 @@
 //! ttl      = 3600
 //! ```
 //!
-//! A locket's hosts add records to a zone ([`Declaration::with_requirements`]), each marked as
+//! A locket's hosts add records to a zone ([`Declared::with_requirements`]), each marked as
 //! the host's by its comment, `locket <id> <host>` ([`mark`]). A zone's client reads the records
 //! no comment marks, which the zone's files hold, and those its own locket marks, with their
 //! comment; it leaves those another locket marks unlisted, so each locket of a chain holds a zone
 //! to its own hosts.
 //!
-//! [`Declaration::with_requirements`]: crate::Declaration::with_requirements
+//! [`Declared::with_requirements`]: crate::Declared::with_requirements
 //!
 //! A record is identified by its type, name and content. Where the zone declares at most one
 //! record of a type at a name and holds at most one, the record is identified by its type and

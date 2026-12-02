@@ -3,8 +3,8 @@
 use std::collections::BTreeMap;
 
 use provision::{
-    Change, Declaration, Failure, Held, Kind, Listed, Listing, Note, Plan, Provider, Resource,
-    Source, Subject, cloudflare, github, resend,
+    Change, Declared, Failure, Held, Kind, Listed, Listing, Note, Plan, Provider, Resource, Source,
+    Subject, cloudflare, github, resend,
 };
 use serde_json::{Value as Json, json};
 
@@ -41,7 +41,7 @@ fn github(kind: github::Kind, id: &str, fields: Json) -> Listed {
 // held.
 #[test]
 fn a_visibility_change_is_shown_with_every_field() {
-    let declaration = Declaration::new([Source {
+    let declaration = Declared::new([Source {
         provider: "github",
         account: "012-dev",
         default: "[repository]\nvisibility = \"private\"",
@@ -80,7 +80,7 @@ fn two_objects_of_one_name_are_a_failure() {
             json!({ "key": "ssh-ed25519 AAAA", "read_only": true }),
         )
     };
-    let undeclared = Declaration::new([Source {
+    let undeclared = Declared::new([Source {
         provider: "github",
         account: "012-dev",
         default: "",
@@ -92,7 +92,7 @@ fn two_objects_of_one_name_are_a_failure() {
         lines(&plan),
         ["github/012-dev/deploy_key/locket/deploy failed duplicate name: held as 41, 42"]
     );
-    let declared = Declaration::new([Source {
+    let declared = Declared::new([Source {
         provider: "github",
         account: "012-dev",
         default: "",
@@ -157,7 +157,7 @@ fn a_field_only_a_new_object_takes_is_a_replacement() {
 // them is planned.
 #[test]
 fn an_unread_provider_or_account_is_named_once_and_plans_nothing() {
-    let declaration = Declaration::new([
+    let declaration = Declared::new([
         Source {
             provider: "cloudflare",
             account: "012.dev",
@@ -216,7 +216,7 @@ fn an_unread_provider_or_account_is_named_once_and_plans_nothing() {
 // Creations and changes run in the kinds' order, and removals after them in reverse.
 #[test]
 fn removals_follow_every_creation_in_reverse() {
-    let declaration = Declaration::new([Source {
+    let declaration = Declared::new([Source {
         provider: "github",
         account: "012-dev",
         default: "",
@@ -319,7 +319,7 @@ fn a_declaration_refuses_what_its_grammar_forbids() {
         ),
     ];
     for (source, expected) in cases {
-        let refused = Declaration::new([source]).expect_err(expected);
+        let refused = Declared::new([source]).expect_err(expected);
         assert!(refused.to_string().contains(expected), "{refused}");
     }
 }
@@ -354,7 +354,7 @@ fn record(id: &str, r#type: &str, name: &str, content: &str, fields: Json) -> Li
 // is a change, which discloses the origin; one held at the defaults is unchanged.
 #[test]
 fn a_kinds_defaults_are_compared_as_declared() {
-    let declaration = Declaration::new([Source {
+    let declaration = Declared::new([Source {
         provider: "cloudflare",
         account: "012.dev",
         default: "",
@@ -400,7 +400,7 @@ fn a_kinds_defaults_are_compared_as_declared() {
 // read is named once for the provider.
 #[test]
 fn a_possible_rename_and_unread_members_are_noted() {
-    let declaration = Declaration::new([Source {
+    let declaration = Declared::new([Source {
         provider: "cloudflare",
         account: "012.dev",
         default: "",
@@ -459,7 +459,7 @@ fn a_possible_rename_and_unread_members_are_noted() {
 // what the provider says of the account or of one resource is a note of it.
 #[test]
 fn a_failed_read_of_one_resource_fails_it_alone_and_a_providers_notes_are_shown() {
-    let declaration = Declaration::new([Source {
+    let declaration = Declared::new([Source {
         provider: "cloudflare",
         account: "012.dev",
         default: "[settings]\nssl = \"strict\"\nwaf = \"on\"",
@@ -519,8 +519,8 @@ fn a_failed_read_of_one_resource_fails_it_alone_and_a_providers_notes_are_shown(
 }
 
 /// Returns the declaration of the zone `012.dev` whose one group holds `records`.
-fn records(records: &str) -> Declaration {
-    Declaration::new([Source {
+fn records(records: &str) -> Declared {
+    Declared::new([Source {
         provider: "cloudflare",
         account: "012.dev",
         default: "",
@@ -663,7 +663,7 @@ fn a_cname_is_one_record_at_its_name() {
 // compare on the next plan. A repository held unarchived compares every field.
 #[test]
 fn an_archived_repository_compares_archived_alone() {
-    let declaration = Declaration::new([Source {
+    let declaration = Declared::new([Source {
         provider: "github",
         account: "012-dev",
         default: "[repository]\nhas_wiki = false",
@@ -705,7 +705,7 @@ fn an_archived_repository_compares_archived_alone() {
 // to `member`, and created with either.
 #[test]
 fn a_github_membership_role_is_compared() {
-    let declaration = Declaration::new([Source {
+    let declaration = Declared::new([Source {
         provider: "github",
         account: "012-dev",
         default: "[members.raised]\nrole = \"admin\"\n[members.lowered]\nrole = \"member\"\n\
@@ -740,7 +740,7 @@ fn a_github_membership_role_is_compared() {
 // the plan notes it on its resource. The fields the answer holds compare as ever.
 #[test]
 fn a_declared_field_the_answer_lacks_is_noted_and_not_compared() {
-    let declaration = Declaration::new([Source {
+    let declaration = Declared::new([Source {
         provider: "cloudflare",
         account: "012.dev",
         default: "bot-management = { fight_mode = true, ai_training = \"block\" }",
