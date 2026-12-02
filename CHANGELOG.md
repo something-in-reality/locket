@@ -1,5 +1,19 @@
 # Changelog
 
+## 1.1.1
+
+### Fixed
+
+- `apply` watches an object host again after its connection is lost, so a host that restarts
+  during `apply` no longer ends it with a false delivery failure.
+- A cloud host this machine cannot build is refused before its project changes, in `plan` as well
+  as `apply`, and the refusal names the remedy.
+- `apply` no longer checks the credential of a cloud host it is about to create.
+- A `[roles]` table that names no `object` host is now reported as such.
+- A cloud host's disk and archive are staged in `$TMPDIR` or `/var/tmp`, no longer in `/tmp`.
+
+The schema is unchanged (5).
+
 ## 1.1.0
 
 ### Breaking
