@@ -191,8 +191,20 @@ purpose: a host's journal cursor and a switch's trial, and the mode of a log's s
   paths across networks, a booted image, and the journal's forwarding.
 - macOS-only code compiles on the Mac, in a Mac-local clone: `locket ssh laptop -- sh -c 'cd
   <clone> && nix develop -c cargo check -p daemon -p locket --all-targets'`.
-- Never run a locally built `locket apply` in `~/code/infrastructure`; measure in a scratch clone.
-- Never read or print a seed, token, key or `*.secret` file.
+- Never run a locally built `locket deploy` in `~/code/infrastructure`; measure in a scratch clone.
+- Never read or print a key, token or `*.secret` file.
+- A credential a host, a service or a user on it needs is a `.secret` file in a module's `home/`,
+  or one a unit names in `locket.secrets.<unit>`: sealed in the repository, opened by that host's
+  key, placed at its path, and found there by the tool that needs it. Nothing reads a secret out
+  for a caller, and no token is passed by hand or per command.
+- A provider account changes only through its files under `accounts/` and `deploy`; `diff` reads
+  its state. No provider CLI, dashboard or one-off API call changes or inspects what the locket
+  holds. An account's token is used by `deploy` on the machine that runs it and is never placed on
+  a host.
+- A value one account requires of another, such as the DNS records a mail provider asks of a zone,
+  is derived by the tool, not copied by a person; where that is not built, `diff` prints the value
+  in full.
+- A command or flag is added only when a declared file and `deploy` cannot do the thing.
 
 ## Conventions
 
