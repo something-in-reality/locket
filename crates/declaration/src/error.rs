@@ -28,7 +28,7 @@ pub enum Error {
     #[error(transparent)]
     Provision(#[from] provision::Error),
     /// The text is not a value of the kind expected.
-    #[error("expected {expected}, found `{found}`")]
+    #[error("invalid `{found}`: expected {expected}")]
     Value {
         /// What the grammar spells at this position.
         expected: &'static str,
