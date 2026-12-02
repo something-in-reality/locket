@@ -1,6 +1,4 @@
-//! The crate's error: the blob store failing, no provider serving content, a peer failing to report it, a
-//! tag prefix of other than one segment, a list of providers without one to dial, and a disk
-//! without room for content.
+//! The crate's [`Error`].
 
 use std::path::PathBuf;
 
@@ -25,14 +23,13 @@ pub enum Error {
         /// What the connection refused.
         source: ConnectError,
     },
-    /// No provider sent any of the content: each failed to connect or to begin serving it, as a
-    /// provider not yet reachable does.
+    /// No provider served any of the content, as when none is reachable yet.
     #[error("no provider served `{}`", content.hash)]
     Unserved {
         /// The content.
         content: HashAndFormat,
     },
-    /// No provider served content whole: each was unreachable or failed part way.
+    /// No provider served the content whole.
     #[error("failed to fetch `{}`", content.hash)]
     Fetch {
         /// The content.
@@ -50,20 +47,19 @@ pub enum Error {
         /// What the observation refused.
         source: std::io::Error,
     },
-    /// A tag prefix is other than one segment.
+    /// The text is not a [`Prefix`](crate::Prefix).
     #[error("invalid tag prefix `{found}`: must be one non-empty segment without `/`")]
     Prefix {
         /// The text read as a prefix.
         found: String,
     },
-    /// Content the caller lacks has no provider to dial: the list is empty or names only the
-    /// caller's own endpoint.
+    /// Content has no provider other than the caller.
     #[error("no provider for `{}` besides this endpoint", content.hash)]
     NoProvider {
         /// The content.
         content: HashAndFormat,
     },
-    /// The disk lacks room for content, so the fetch is refused.
+    /// The disk lacks room for the content.
     #[error(
         "not enough space for `{}`: {needed} bytes needed, {available} free; free space on the \
          blob store's disk",
@@ -77,7 +73,7 @@ pub enum Error {
         /// The bytes free on the disk.
         available: u64,
     },
-    /// The free space of the blob store's disk failed to read.
+    /// The free space of the blob store's disk cannot be read.
     #[error("failed to read the free space of `{}`", path.display())]
     Disk {
         /// The blob store's directory.

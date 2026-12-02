@@ -1,4 +1,4 @@
-//! [`Prefix`]: the prefix of one consumer's tags in a blob store.
+//! [`Prefix`], the prefix of one consumer's tags in a blob store.
 
 use std::borrow::Cow;
 use std::fmt;
@@ -12,12 +12,11 @@ use crate::error::{Error, Result};
 /// What ends a prefix, between a consumer's segment and a hash.
 const SEPARATOR: char = '/';
 
-/// The prefix of the tags one consumer of a blob store keeps, as iroh-blobs lists and deletes
-/// tags by prefix: one segment, such as `closure`, which the type ends with `/`. `Display` writes
-/// `closure/`, and the consumer's tag of a hash is `closure/<hash>`.
+/// The prefix of one consumer's tags in a blob store: one segment, such as `closure`, ended by
+/// `/`. The consumer's tag of a hash is `closure/<hash>`.
 ///
-/// A segment is non-empty and holds no `/`, so no prefix starts with another: the tags
-/// [`Store::tag`](crate::Store::tag) lists and removes under a prefix are that consumer's alone.
+/// A segment is non-empty and holds no `/`, so no prefix starts with another, and the tags
+/// [`Store::tag`](crate::Store::tag) manages under a prefix are that consumer's alone.
 ///
 /// # Examples
 ///
@@ -35,11 +34,11 @@ const SEPARATOR: char = '/';
 pub struct Prefix(Cow<'static, str>);
 
 impl Prefix {
-    /// Returns the prefix of the segment `segment`, a consumer's constant.
+    /// Returns the prefix of `segment`.
     ///
     /// # Panics
     ///
-    /// When `segment` is empty or holds a `/`, at compile time for a constant.
+    /// Panics if `segment` is empty or holds a `/`, at compile time for a constant.
     #[must_use]
     pub const fn from_static(segment: &'static str) -> Prefix {
         assert!(
@@ -49,14 +48,13 @@ impl Prefix {
         Prefix(Cow::Borrowed(segment))
     }
 
-    /// Returns the consumer's tag of `hash`: the prefix, then the hash.
+    /// Returns the tag of `hash`: the prefix, then the hash.
     pub(crate) fn tag(&self, hash: Hash) -> Tag {
         Tag::from(format!("{self}{hash}"))
     }
 }
 
-/// Returns whether `segment` is one segment of a tag's name: non-empty, and without the
-/// separator.
+/// Returns whether `segment` is non-empty and without the separator.
 const fn is_segment(segment: &str) -> bool {
     let bytes = segment.as_bytes();
     let mut index = 0;
@@ -76,7 +74,7 @@ impl FromStr for Prefix {
     ///
     /// # Errors
     ///
-    /// [`Error::Prefix`] when `segment` is empty or holds a `/`.
+    /// [`Error::Prefix`] if `segment` is empty or holds a `/`.
     fn from_str(segment: &str) -> Result<Self> {
         if !is_segment(segment) {
             return Err(Error::Prefix {
