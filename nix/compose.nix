@@ -9,14 +9,23 @@ let
 
   # One file or directory of infrastructure, alone in the store, so the system changes only with the files
   # its configuration names; less the `home/` trees below a directory, whose files are managed
-  # files with store copies of their own. The name is constant, since a store name refuses the
+  # files with store copies of their own, and the `secrets/` trees, whose named secrets the
+  # configuration holds rekeyed. The name is constant, since a store name refuses the
   # leading period a managed file's name may carry.
   source =
     path:
     builtins.path {
       path = "${infrastructure}/${path}";
       name = "source";
-      filter = below: type: !(type == "directory" && baseNameOf below == host.files-directory);
+      filter =
+        below: type:
+        !(
+          type == "directory"
+          && lib.elem (baseNameOf below) [
+            host.files-directory
+            host.secrets-directory
+          ]
+        );
     };
 
   # The module at `path` of the declaration, one of the configuration's `modules`, which `declaration`
@@ -37,7 +46,7 @@ let
 
   # Each of `files` as hjem's, under its owner, one of the host's users, at its path below the
   # owner's home: linked to its store copy or, for a secret, to the secret the host's process
-  # opens at `<owner>/<path>` below the link `secrets`. The link names its source as stated, so a
+  # opens at `home/<owner>/<path>` below the link `secrets`. The link names its source as stated, so a
   # secret's link follows each swap of `secrets`.
   hjemFiles =
     files:
@@ -50,7 +59,7 @@ let
         if file ? source then
           source file.source
         else
-          "${config.services.locket.secrets}/${file.owner}/${file.path}";
+          "${config.services.locket.secrets}/home/${file.owner}/${file.path}";
     in
     {
       # A managed file replaces a file already at its path: the declaration states each home's
@@ -105,6 +114,19 @@ let
       system.systemBuilderCommands = "ln -s ${configuration} $out/configuration.json";
     };
 
+  # `host` with the value of each field build omits where it is absent: on the base system no name
+  # and no membership; on NixOS no ports and no hypervisor. options.locket
+  # holds no defaults, so this definition is the one definition of each of its options.
+  defined = {
+    name = null;
+    membership = null;
+  }
+  // lib.optionalAttrs (class == "nixos") {
+    ports = [ ];
+    hypervisor = null;
+  }
+  // host;
+
   classes = {
     nixos = lib.nixosSystem {
       specialArgs = { inherit inputs; };
@@ -115,7 +137,7 @@ let
         ./nixos/locket.nix
         self.inputs.hjem.nixosModules.default
         (import ./configuration.nix { inherit self; })
-        { locket = host; }
+        { locket = defined; }
         (hjemFiles (config: config.locket.files ++ config.locket.process.files))
         linked
         ./nixos/configuration.nix
@@ -135,7 +157,7 @@ let
         (import ./darwin/locket.nix { inherit self; })
         self.inputs.hjem.darwinModules.default
         (import ./configuration.nix { inherit self; })
-        { locket = host; }
+        { locket = defined; }
         (hjemFiles (config: config.locket.files ++ config.locket.process.files))
         linked
         ./darwin/configuration.nix

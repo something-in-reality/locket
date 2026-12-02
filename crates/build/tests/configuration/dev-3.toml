@@ -2,6 +2,7 @@ name = "dev-3"
 platform = "aarch64-linux"
 state-version = "26.11"
 files-directory = "home"
+secrets-directory = "secrets"
 modules = ["modules/default/time.nix", "modules/nixos/firewall.nix", "modules/nixos/openssh.nix", "modules/nixos/tuning.nix", "modules/dev-3/console.nix", "modules/shell/tmux.nix", "modules/shell/zsh", "users/dyl"]
 users = ["dyl"]
 class = "nixos"
@@ -51,6 +52,14 @@ path = ".config/git/credentials"
 [process.files.secret]
 sealed = "AC+W0QtpKvLNuHjl7TpgoDcFMr8Xu74V3AqUDQGnRtL9nbjL/Ev+ta+eGozBdgLEjg=="
 associated-data = ["users/dyl/home/.config/git/credentials.secret", "~/.config/git/credentials"]
+
+[process.secrets.api-token]
+sealed = "ACb7ci8ypyJkI1XsP+/SS5fTzahEp6hOyMLdq+GP7t11J35UDU5iKA=="
+associated-data = ["modules/dev-3/secrets/api-token.secret", "api-token"]
+
+[process.secrets.relay-key]
+sealed = "ACUDHVtJeYWbBJnpUANpX2BFVIWuHYTtGsIpqg46aB4qUfvazA4c"
+associated-data = ["modules/dev-3/secrets/relay-key.secret", "relay-key"]
 
 [membership]
 name = "dev"

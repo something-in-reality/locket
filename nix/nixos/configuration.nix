@@ -18,7 +18,7 @@ in
 {
   options.locket = mkOption {
     type = types.submodule {
-      options = {
+      options = lib.mapAttrs (_: import ../configured.nix) {
         state-version = mkOption {
           type = types.str;
           description = "The NixOS release the host was first installed with, as `state-version` states it.";
@@ -49,7 +49,6 @@ in
               };
             }
           );
-          default = [ ];
           description = "The ports the host serves to the internet, each range of its protocol.";
         };
         hypervisor = mkOption {
@@ -67,12 +66,10 @@ in
               };
             }
           );
-          default = null;
           description = "The darwin host the host runs on as its guest; null on a machine of its own.";
         };
       };
     };
-    internal = true;
   };
 
   config = {

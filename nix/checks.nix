@@ -48,7 +48,8 @@
         # configuration build renders of it, with this flake's nixpkgs as the cluster's.
         base = base.config.system.build.toplevel;
         # The configuration is read-only: a module that sets any of it, a role, a user, a file,
-        # fails to evaluate, and the base system evaluates without one.
+        # fails to evaluate, and the base system evaluates without one; a module sets the secrets
+        # each unit reads.
         configuration =
           let
             evaluates =
@@ -58,6 +59,7 @@
               )).success;
           in
           assert evaluates { };
+          assert evaluates { locket.secrets.reader = [ "relay-key" ]; };
           assert !evaluates { locket.process.roles = [ "log" ]; };
           assert !evaluates { locket.users = [ "mallory" ]; };
           assert !evaluates { locket.files = [ ]; };
@@ -92,24 +94,94 @@
           assert !base.config.services.samba.enable;
           assert !(base.options ? hypervisor);
           pkgs.emptyFile;
-        # A host's secrets at boot, on declaration's fixture guest, whose user `dyl` reads one:
-        # hjem links `dyl`'s secret to the directory the process opens, and its activation starts
-        # once the process has notified systemd, which it does once the secrets are open; the
-        # process waits for no network.
+        # A host's secrets, on declaration's fixture guest, whose module `dev-3` holds two named
+        # secrets and whose user `dyl` a home file: the daemon's unit names none of them and waits
+        # for no network; locket-secrets.service opens them, on a ramfs, before each user's hjem
+        # activation, which links the home file to its place; a unit that reads a named secret
+        # starts after it, takes it as its credential, and restarts, or reloads, when that secret
+        # changes, and on no other's change. A unit that names a secret the host lacks fails to
+        # evaluate.
         secrets =
           let
-            guest =
-              (self.lib.compose (
-                lib.importTOML ../crates/build/tests/configuration/dev-3.toml // { platform = system; }
-              ) ../crates/declaration/tests/fixture { inherit (inputs) nixpkgs; }).config;
+            configuration = lib.importTOML ../crates/build/tests/configuration/dev-3.toml // {
+              platform = system;
+            };
+            readers.locket.secrets = {
+              relay = [ "relay-key" ];
+              api = {
+                names = [ "api-token" ];
+                reload = true;
+              };
+            };
+            compose =
+              configuration:
+              (self.lib.compose configuration ../crates/declaration/tests/fixture {
+                inherit (inputs) nixpkgs;
+              }).extendModules
+                { modules = [ readers ]; };
+            guest = (compose configuration).config;
+            inherit (configuration.process) secrets;
+            # The guest with the relay key's sealed bytes replaced by the API token's.
+            changed =
+              (compose (
+                configuration
+                // {
+                  process = configuration.process // {
+                    secrets = secrets // {
+                      relay-key = secrets.api-token;
+                    };
+                  };
+                }
+              )).config;
+            unit = system: name: "${system.systemd.units."${name}.service".unit}";
+            same = name: unit guest name == unit changed name;
             locket = guest.systemd.services.locket;
-            token = guest.hjem.users.dyl.files.".config/token".source;
+            opener = guest.systemd.services.locket-secrets;
+            relay = guest.systemd.services.relay;
+            api = guest.systemd.services.api;
+            missing = (compose configuration).extendModules {
+              modules = [ { locket.secrets.relay = [ "other" ]; } ];
+            };
           in
-          assert toString token == "/run/locket-secrets/dyl/.config/token";
+          assert
+            toString guest.hjem.users.dyl.files.".config/token".source == "/run/locket/home/dyl/.config/token";
           assert guest.systemd.services ? "hjem-activate@";
           assert locket.serviceConfig.Type == "notify";
-          assert lib.elem "hjem-activate@dyl.service" locket.before;
+          assert !locket.stopIfChanged;
+          assert !lib.hasInfix "--secrets" locket.serviceConfig.ExecStart;
+          assert !lib.elem "locket-secrets.service" (locket.after ++ locket.wants);
           assert !lib.elem "network-online.target" (locket.after ++ locket.wants);
+          assert opener.serviceConfig.Type == "oneshot";
+          assert opener.serviceConfig.RemainAfterExit;
+          assert !opener.stopIfChanged;
+          assert lib.elem "hjem-activate@dyl.service" opener.before;
+          assert lib.elem "multi-user.target" opener.wantedBy;
+          assert opener.serviceConfig.LoadCredential == "locket:/boot/locket";
+          assert opener.serviceConfig.PrivateNetwork;
+          assert opener.serviceConfig.ProtectSystem == "strict";
+          assert lib.hasInfix ''/bin/locket" "secrets" "--config" "/nix/store/''
+            opener.serviceConfig.ExecStart;
+          assert opener.unitConfig.RequiresMountsFor == [ "/run/locket.d" ];
+          assert lib.any (
+            mount: mount.where == "/run/locket.d" && mount.type == "ramfs"
+          ) guest.systemd.mounts;
+          assert lib.all (reader: lib.elem "locket-secrets.service" (reader.after ++ reader.wants)) [
+            relay
+            api
+          ];
+          assert relay.restartTriggers == [ secrets.relay-key.sealed ];
+          assert relay.reloadTriggers == [ ];
+          assert relay.serviceConfig.LoadCredential == [ "relay-key:/run/locket/relay-key" ];
+          assert api.restartTriggers == [ ];
+          assert api.reloadTriggers == [ secrets.api-token.sealed ];
+          assert api.serviceConfig.RefreshOnReload == "credentials";
+          assert !same "relay";
+          assert !same "locket-secrets";
+          assert same "api";
+          assert same "locket";
+          assert
+            !(builtins.tryEval (builtins.deepSeq missing.config.systemd.services.relay.restartTriggers true))
+            .success;
           pkgs.emptyFile;
         # A host serving ports, declaration's fixture host `dev-5`: its firewall admits each range
         # of its protocol; a host serving none admits none. On Arm every host, the base system

@@ -27,8 +27,8 @@ pub fn disk(name: &Name) -> PathBuf {
 }
 
 /// What `lib.compose` reads of one host, the option tree `locket`: its name, its platform, its
-/// state version, the name of the directories of managed files, `home/`, which a module's store
-/// copy leaves out, its modules, its users, the files it links to their store copies, its class
+/// state version, the names of the directories of managed files and named secrets, `home/` and
+/// `secrets/`, which a module's store copy leaves out, its modules, its users, the files it links to their store copies, its class
 /// with what that class alone reads, and its cluster's membership. The cluster's inputs reach
 /// `lib.compose` from the cluster's flake.
 ///
@@ -47,6 +47,9 @@ pub(crate) struct Configuration {
     state_version: StateVersion,
     /// The name of the directories that hold managed files rather than module source, `home/`.
     files_directory: &'static str,
+    /// The name of the directories that hold a module's named secrets rather than module source,
+    /// `secrets/`.
+    secrets_directory: &'static str,
     /// The infrastructure modules the host's imports hold.
     modules: Vec<String>,
     /// The users the host carries.
@@ -148,7 +151,8 @@ struct Hypervisor {
 }
 
 /// Returns what the process of `host`, a host of `declaration`, reads of it: its users, its
-/// secrets, which it opens, the roles it holds, and on the log's host, the log's credential.
+/// managed files that hold a secret and its named secrets, which the host opens, the roles it
+/// holds, and on the log's host, the log's credential.
 #[must_use]
 pub fn process(declaration: &Declaration, host: &Host) -> Process {
     let roles = declaration.topology().roles();
@@ -160,6 +164,7 @@ pub fn process(declaration: &Declaration, host: &Host) -> Process {
             .filter(|file| secret(file))
             .cloned()
             .collect(),
+        secrets: host.secrets().clone(),
         roles: roles.held(host.name()).collect(),
         log: (roles.log() == host.name()).then(|| declaration.log().clone()),
     }
@@ -234,6 +239,7 @@ impl Configuration {
             platform: host.platform(),
             state_version,
             files_directory: declaration::HOME,
+            secrets_directory: declaration::SECRETS,
             modules: host.modules().to_vec(),
             users: host.users().to_vec(),
             files: files.collect(),
@@ -250,6 +256,7 @@ impl Configuration {
             platform,
             state_version,
             files_directory: declaration::HOME,
+            secrets_directory: declaration::SECRETS,
             modules: Vec::new(),
             users: Vec::new(),
             files: Vec::new(),

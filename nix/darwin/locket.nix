@@ -33,7 +33,7 @@ in
     defaultText = lib.literalExpression ''"''${config.system.primaryUserHome}/Library/Application Support/locket/secrets"'';
     readOnly = true;
     internal = true;
-    description = "The link to the directory the process opens the host's secrets into, each at `<owner>/<path>`.";
+    description = "The link to the directory the process opens the host's secrets into: each named secret at `<name>`, each managed file at `home/<owner>/<path>`.";
   };
 
   options.services.locket.launcher = lib.mkOption {

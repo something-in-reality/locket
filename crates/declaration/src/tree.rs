@@ -14,6 +14,7 @@ use std::path::{Path, PathBuf};
 use identity::UserName;
 use ignore::WalkBuilder;
 use nix::FileSystemObject;
+use protocol::process::SecretName;
 use serde::Deserialize;
 use strum::{Display, EnumString, IntoStaticStr};
 
@@ -69,9 +70,30 @@ impl TryFrom<String> for ModuleName {
 /// A module's store copy leaves it out; `lib.compose` reads it from the host's configuration.
 pub const HOME: &str = "home";
 
-/// Returns whether a path component names the `home/` tree.
-fn is_home(component: &OsStr) -> bool {
-    component == HOME
+/// The directory of a module's named secrets, `secrets/<name>.secret`, at any depth of the
+/// module, which units of the host read.
+///
+/// A module's store copy leaves it out; `lib.compose` reads it from the host's configuration.
+pub const SECRETS: &str = "secrets";
+
+/// One of the trees an import holds beside its modules.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Tree {
+    /// `home/`: files placed in each carrying user's home.
+    Home,
+    /// `secrets/`: a module's named secrets.
+    Secrets,
+}
+
+/// Returns the tree a path component names, if any.
+fn tree(component: &OsStr) -> Option<Tree> {
+    if component == HOME {
+        Some(Tree::Home)
+    } else if component == SECRETS {
+        Some(Tree::Secrets)
+    } else {
+        None
+    }
 }
 
 /// One directory a host imports: a module or a user, named, which must exist.
@@ -127,7 +149,9 @@ impl Imports {
                 continue;
             }
             let walked = match within(declaration, &path) {
-                Some(FileSystemObject::Directory(entries)) => contents(entries.iter(), &path)?,
+                Some(FileSystemObject::Directory(entries)) => {
+                    contents(entries.iter(), &path, import)?
+                }
                 _ => {
                     return Err(Error::declared(format!("directory `{import}` not found")));
                 }
@@ -151,13 +175,25 @@ impl Index<Import<'_>> for Imports {
     }
 }
 
-/// What one import holds, walked: the modules nix imports, and the files it manages.
+/// What one import holds, walked: the modules nix imports, the files it manages, and its named
+/// secrets.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Contents {
     /// The `.nix` files, declaration-relative. A leaf is its directory.
     pub(crate) modules: Vec<String>,
     /// The files it manages, in walk order.
     pub(crate) files: Vec<ManagedFile>,
+    /// Its named secrets, in walk order.
+    pub(crate) secrets: Vec<NamedSecret>,
+}
+
+/// One named secret: its source in the declaration, `…/secrets/<name>.secret`, and its name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct NamedSecret {
+    /// The file's declaration-relative path.
+    pub(crate) source: String,
+    /// Its name, the file's name less `.secret`.
+    pub(crate) name: SecretName,
 }
 
 /// One managed file: its source in the declaration, and its path below the home of
@@ -180,11 +216,12 @@ impl ManagedFile {
     }
 }
 
-/// Walks `entries`, those of the import at `dir`: its modules, as [`nested`] reads a directory,
-/// and its managed files.
+/// Walks `entries`, those of `import` at `dir`: its modules, as [`nested`] reads a directory, its
+/// managed files, and its named secrets.
 fn contents<'a>(
     entries: impl Iterator<Item = (&'a OsString, &'a FileSystemObject)>,
     dir: &Path,
+    import: Import<'_>,
 ) -> Result<Contents> {
     let mut files = Vec::new();
     for (name, entry) in entries {
@@ -193,6 +230,7 @@ fn contents<'a>(
     Ok(Contents {
         modules: nested(dir, &files),
         files: managed_files(dir, &files),
+        secrets: named_secrets(dir, &files, import)?,
     })
 }
 
@@ -252,7 +290,7 @@ fn children<'a>(dir: &Path, files: &'a [File]) -> (Vec<&'a File>, Vec<(PathBuf, 
     let (mut nix_files, mut subdirs) = (Vec::new(), Vec::new());
     for below in files.chunk_by(|a, b| child_of(dir, a) == child_of(dir, b)) {
         let name = child_of(dir, &below[0]);
-        if is_home(name) {
+        if tree(name).is_some() {
             continue;
         }
         if below[0].path.parent() == Some(dir) {
@@ -286,7 +324,10 @@ fn named(path: &Path) -> Cow<'_, str> {
 fn managed_files(dir: &Path, files: &[File]) -> Vec<ManagedFile> {
     files
         .iter()
-        .filter_map(|file| home_of(dir, &file.path).map(|below| (&file.path, below)))
+        .filter_map(|file| match below_tree(dir, &file.path) {
+            Some((Tree::Home, below)) => Some((&file.path, below)),
+            _ => None,
+        })
         .map(|(path, below)| {
             let sealed = secret::sealed_stem(&named(path)).is_some();
             let in_home = if sealed {
@@ -303,15 +344,50 @@ fn managed_files(dir: &Path, files: &[File]) -> Vec<ManagedFile> {
         .collect()
 }
 
-/// Returns `path` within the `home/` tree it sits in below `dir`, skipping the components before
-/// the tree, which group.
-fn home_of(dir: &Path, path: &Path) -> Option<String> {
+/// Returns every named secret of `import` at `dir`, in walk order: each file directly in a
+/// `secrets/` tree, a sealed file of a secret's name.
+///
+/// # Errors
+///
+/// [`Error::Declared`] if a user's directory holds a `secrets/` tree, or such a tree holds other
+/// than `<name>.secret` files.
+fn named_secrets(dir: &Path, files: &[File], import: Import<'_>) -> Result<Vec<NamedSecret>> {
+    let mut secrets = Vec::new();
+    for file in files {
+        let Some((Tree::Secrets, below)) = below_tree(dir, &file.path) else {
+            continue;
+        };
+        let source = relative(&file.path);
+        if let Import::User(user) = import {
+            return Err(Error::declared(format!(
+                "unsupported `{source}`: named secrets are a module's, and user `{user}`'s \
+                 directory holds none"
+            )));
+        }
+        let name = secret::sealed_stem(&below)
+            .filter(|_| !below.contains('/'))
+            .and_then(|stem| stem.parse::<SecretName>().ok())
+            .ok_or_else(|| {
+                Error::declared(format!(
+                    "unsupported `{source}`: a `{SECRETS}/` directory holds `<name>.secret` \
+                     files alone, each name lowercase letters, digits, dots, dashes and \
+                     underscores"
+                ))
+            })?;
+        secrets.push(NamedSecret { source, name });
+    }
+    Ok(secrets)
+}
+
+/// Returns the tree `path` sits in below `dir`, the first one a component names, and the path
+/// within it, skipping the components before the tree, which group.
+fn below_tree(dir: &Path, path: &Path) -> Option<(Tree, String)> {
     let below = path.strip_prefix(dir).ok()?;
     let mut components = below.components();
-    components
+    let tree = components
         .by_ref()
-        .find(|component| is_home(component.as_os_str()))?;
-    Some(components.as_path().to_string_lossy().into_owned())
+        .find_map(|component| tree(component.as_os_str()))?;
+    Some((tree, components.as_path().to_string_lossy().into_owned()))
 }
 
 /// Appends every regular file of `object`, at `path`, to `files`, sorted per directory.

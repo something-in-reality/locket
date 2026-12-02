@@ -141,8 +141,10 @@ Each `.nix` file is `{ inputs?; nixos?; darwin?; }`. A module, `modules/shell/de
 }
 ```
 
-A `home/` directory beside it holds files placed in each user's home. A file ending in
-`.secret` is sealed under the root seed; `locket seal` writes one.
+A `home/` directory beside it holds files placed in each user's home, and a module's
+`secrets/<name>.secret` a named secret a service reads: on NixOS,
+`locket.secrets.<service> = [ "<name>" ]` gives it to the service as a credential. A file ending
+in `.secret` is sealed under the root seed; `locket seal` writes one.
 
 Accounts at Cloudflare, GitHub, Resend, Google Workspace and Google Cloud live in
 `services/<provider>/<account>/`, one file per resource, beside the provider's sealed token.
@@ -216,7 +218,7 @@ package build.
 ## Stability
 
 From 1.0 these keep their form within a major version: the command line above; the declaration
-(`clusters/<name>.toml`, a module's `{ inputs?; nixos?; darwin?; }`, `home/`, `.secret`,
+(`clusters/<name>.toml`, a module's `{ inputs?; nixos?; darwin?; }`, `home/`, `secrets/`, `.secret`,
 `services/`); every persisted form (a later 1.x reads what an earlier one wrote; a new form is a
 new version of its format); a host's membership at `/etc/locket/cluster.toml`; the ssh
 configuration under `~/.ssh/locket/`. The crates' Rust interfaces, the Nix modules' internal

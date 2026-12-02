@@ -2,6 +2,7 @@ name = "laptop"
 platform = "aarch64-darwin"
 state-version = 6
 files-directory = "home"
+secrets-directory = "secrets"
 modules = ["modules/default/time.nix", "modules/darwin/dock.nix", "modules/laptop", "modules/apps/alt", "modules/shell/tmux.nix", "modules/shell/zsh", "users/sam", "users/dyl"]
 users = ["sam", "dyl"]
 class = "darwin"
@@ -66,6 +67,8 @@ path = ".config/git/credentials"
 [process.files.secret]
 sealed = "AC9hCyVxQsHvFLVcOgLARNTEax17tWTMjBtdnpdmr9BPm7yjKA3YZlx74wgnReJ+ZQ=="
 associated-data = ["users/dyl/home/.config/git/credentials.secret", "~/.config/git/credentials"]
+
+[process.secrets]
 
 [membership]
 name = "dev"

@@ -62,12 +62,12 @@ pub(crate) fn filter() -> EnvFilter {
 /// serving admission and the log there; follows it into its own store, folding that store, until
 /// the leader ends it, then leads it; or neither. A leader hands the log over once the host the
 /// newest `Declaration` names for it runs its system, and the process then ends, so its service
-/// manager starts it again. It opens its secrets
-/// below the link `secrets` ([`secrets::open`]), and tells its service manager it is ready. It
-/// then folds the `declaration`, `deploy` and `status` topics, waiting for the log without bound,
-/// hands the folds to its admission, and runs the platform's diagnostics and converge, on a host
-/// with a blob store the task that keeps its tags, and on a builder the builder, each a task of
-/// one set.
+/// manager starts it again. Given `secrets`, as on a Mac, it opens the host's secrets below that
+/// link ([`secrets::open`]); a NixOS host's `locket-secrets.service` opens them instead. It
+/// tells its service manager it is ready, then folds the `declaration`, `deploy` and `status`
+/// topics, waiting for the log without bound, hands the folds to its admission, and runs the
+/// platform's diagnostics and converge, on a host with a blob store the task that keeps its tags,
+/// and on a builder the builder, each a task of one set.
 ///
 /// # Errors
 ///
@@ -81,7 +81,7 @@ pub async fn serve(
     platform: impl Platform,
     credential: Credential,
     config: &Path,
-    secrets: &Path,
+    secrets: Option<&Path>,
 ) -> Result<()> {
     let process: Process = fs_err::read_to_string(config)?.parse().with_context(|| {
         format!(
@@ -141,7 +141,9 @@ pub async fn serve(
     let first = platform.backoff();
     let socket = platform.store().to_owned();
     let tasks = async {
-        secrets::open(&process.files, credential.seed(), secrets)?;
+        if let Some(link) = secrets {
+            secrets::open(&process.files, &process.secrets, credential.seed(), link)?;
+        }
         let reloads = platform.reloads()?;
         platform.ready()?;
 

@@ -46,10 +46,12 @@ The declaration locket runs lives in `~/code/infrastructure`, a separate reposit
   users and a `state-version` per class of host), and the hosts, each with `system`, `description`,
   `modules`, `users`, `state-version` and `ports`. A host's `system` is its platform, or the table of the Mac
   (`hypervisor`) or Google Cloud project it runs in. Each `.nix` file is `{ inputs?; nixos?;
-  darwin?; }`; `home/` holds files placed in each user's home, `.secret` files sealed under the
-  root seed. `declaration` is the one reader; `build` evaluates each host through the generated
-  flake, whose lock is `clusters/<name>.lock`. `locket` is an input of that flake; its
-  `lib.schema` (`nix/schema.nix`) must match the applying locket's.
+  darwin?; }`; `home/` holds files placed in each user's home, and a module's
+  `secrets/<name>.secret` a named secret, which units read; each `.secret` file is sealed under
+  the root seed, and a host holds each name once. `declaration` is the one reader; `build`
+  evaluates each host through the generated flake, whose lock is `clusters/<name>.lock`. `locket`
+  is an input of that flake; its `lib.schema` (`nix/schema.nix`) must match the applying
+  locket's.
 - **Identity.** `Seed<Root>` → `Seed<Cluster>` → `Seed<Host>`, BLAKE3 derivations by name; a
   seed's id is the public half of its endpoint key. `Seed<Cluster>` also derives `Seed<Log>`, apart
   from any host, sealed to the host that holds `log`; its id names the log. A NixOS host's
@@ -60,9 +62,9 @@ The declaration locket runs lives in `~/code/infrastructure`, a separate reposit
   checked by the next `apply`. A host admits the hosts the newest `Declaration` names and any
   `locket` the cluster's key signed.
 - **Hosts.** Every host runs `locket daemon`, one process over its service manager (systemd on
-  NixOS, launchd on a Mac), which follows the log, opens the host's secrets, switches the host and
-  reports what it runs. Each kind of machine comes to exist one way (`bin/locket/src/create.rs`):
-  a Mac by `apply` on it; a machine of its own from the image `locket build` writes; a guest by
+  NixOS, launchd on a Mac), which follows the log, switches the host and reports what it runs.
+  Each kind of machine comes to exist one way (`bin/locket/src/create.rs`): a Mac by `apply` on
+  it; a machine of its own from the image `locket build` writes; a guest by
   `apply` on its Mac, run by the hypervisor (an input of locket's flake); a cloud host by
   `apply`'s services section, in the project its `system` or `[cluster] project` names. A cloud
   host holding `builder` needs about 8 GB of memory, to build locket.
@@ -124,6 +126,12 @@ The declaration locket runs lives in `~/code/infrastructure`, a separate reposit
   as its stage changes and at coarse steps within one, best-effort through one task per process
   (`daemon`'s `tasks::progress`), so an append never delays or fails a deployment; `status` shows
   the furthest toward the newest `Declaration` until the host's `Status` names its system.
+- **Secrets.** On NixOS the oneshot `locket-secrets.service` alone opens the host's secrets, on
+  a ramfs behind the link `/run/locket`: a named secret at `/run/locket/<name>`, root's; a home
+  file at `/run/locket/home/<user>/<path>`, linked into the home. `locket.secrets.<unit>` lists
+  the named secrets a unit reads, which orders the unit after the opener, loads each as a
+  credential, and restarts the unit when the sealed bytes of one of them change. A Mac's process
+  opens its secrets at its start: launchd orders nothing.
 - **The switch.** `locket switch`, a transient systemd unit, records its trial, activates as
   `switch-to-configuration test`, and commits the profile and boot entry once the process has
   folded the log while running the target; otherwise it reactivates the previous system and the
@@ -163,6 +171,8 @@ purpose: a host's journal cursor and a switch's trial, and the mode of a log's s
 - A record: a `log::Payload` with its topic, its writers in `protocol`'s `Writers::of`, its
   decisions on `protocol::fold::Ref`.
 - A provider: a module of `provision` implementing `Provider`, each kind with its `Info`.
+- A secret a NixOS unit reads: `modules/<module>/secrets/<name>.secret`, and
+  `locket.secrets.<unit> = [ "<name>" ]` (`nix/nixos/secrets.nix`), read at `%d/<name>`.
 
 ## Working here
 

@@ -1,6 +1,6 @@
 # services.locket on NixOS: the host's one locket process, a systemd unit of `Type=notify`, and
 # locket-boot-check.service, the check a counted boot passes before systemd-boot blesses it.
-# sshd.nix holds what the process's sshd needs of the system.
+# sshd.nix holds what the process's sshd needs of the system, secrets.nix the host's secrets.
 {
   config,
   lib,
@@ -12,26 +12,22 @@ let
   toml = pkgs.formats.toml { };
 in
 {
-  imports = [ ./sshd.nix ];
-
-  options.services.locket.secrets = lib.mkOption {
-    type = lib.types.path;
-    default = "/run/locket-secrets";
-    readOnly = true;
-    internal = true;
-    description = "The link to the directory the process opens the host's secrets into, each at `<owner>/<path>`.";
-  };
+  imports = [
+    ./sshd.nix
+    ./secrets.nix
+  ];
 
   config = {
     systemd.services.locket = {
       description = "locket";
       wantedBy = [ "multi-user.target" ];
-      # The process opens the host's secrets before it notifies systemd, and each user's hjem
-      # activation links that user's secrets to them, so each activation starts once they are
-      # open. The process waits for no network: its endpoint binds every address and follows the
-      # network as it comes up; it stops before the network does.
-      before = map (user: "hjem-activate@${user}.service") config.locket.users;
+      # The process reads none of the host's secrets, which locket-secrets.service opens. It waits
+      # for no network: its endpoint binds every address and follows the network as it comes up;
+      # it stops before the network does.
       after = [ "network.target" ];
+      # A switch that changes the unit restarts it in place, so the process is down for its
+      # restart alone.
+      stopIfChanged = false;
       # nix-env for the switch's system profile, and systemd for its transient unit. The process
       # reaches the store through the daemon's socket alone.
       path = [
@@ -47,20 +43,26 @@ in
         # this is systemd's own hard limit, and the process exceeds the soft one installing a
         # closure of a few thousand paths.
         LimitNOFILE = 524288;
-        # The process notifies systemd once it serves and has opened the host's secrets.
+        # The process notifies systemd once it serves.
         Type = "notify";
-        # `--config` is locket.process as TOML: the users ssh runs as, the managed files whose
-        # rekeyed secrets it opens, and the roles. A change to anything else of the host leaves the
-        # unit unchanged.
+        # `--config` is locket.process as TOML less its secrets: the users ssh runs as, the
+        # roles, and on the log's host the log's sealed seed. A change to anything else of the
+        # host, a secret among them, leaves the unit unchanged.
         ExecStart = utils.escapeSystemdExecArgs [
           (lib.getExe config.services.locket.package)
           "daemon"
           "--config"
-          (toml.generate "locket.toml" config.locket.process)
-          "--secrets"
-          config.services.locket.secrets
+          (toml.generate "locket.toml" (
+            config.locket.process
+            // {
+              files = [ ];
+              secrets = { };
+            }
+          ))
         ];
-        # A switch reloads the process, which rereads `--config`.
+        # A switch reloads the process: its `SIGHUP` starts converge's reconcile over, which
+        # observes the host again. The process reads `--config` at its start alone, and the reload
+        # returns once the signal is sent.
         ExecReload = "${lib.getExe' pkgs.coreutils "kill"} -HUP $MAINPID";
         StateDirectory = "locket";
         # The seed the host's endpoint key derives from.

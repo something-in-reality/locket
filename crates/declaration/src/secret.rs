@@ -6,6 +6,7 @@ use std::str::FromStr;
 
 use identity::{Format as _, Name, Root, Sealed, Seed, UserName};
 use nix::FileSystemObject;
+use protocol::process::SecretName;
 use provision::SERVICES;
 use zeroize::Zeroizing;
 
@@ -17,8 +18,9 @@ pub(crate) const SUFFIX: &str = ".secret";
 
 /// The grammar of a secret's source, as an error names it.
 const GRAMMAR: &str = "a sealed managed file, \
-     `modules/<module>/…/home/…/<file>.secret` or `users/<user>/…/home/…/<file>.secret`, or a \
-     provider's token, `services/<provider>/token.secret`";
+     `modules/<module>/…/home/…/<file>.secret` or `users/<user>/…/home/…/<file>.secret`, a \
+     module's named secret, `modules/<module>/…/secrets/<name>.secret`, or a provider's token, \
+     `services/<provider>/token.secret`";
 
 /// A provider's sealed token, within the provider's directory.
 pub(crate) const TOKEN: &str = "token.secret";
@@ -32,11 +34,12 @@ pub(crate) fn sealed_stem(name: &str) -> Option<&str> {
     name.strip_suffix(SUFFIX).filter(|stem| !stem.is_empty())
 }
 
-/// A secret: the declaration-relative path of a sealed file, either in a `home/` tree below
-/// `modules/<module>` or `users/<user>`, or a provider's token, `services/<provider>/token.secret`.
+/// A secret: the declaration-relative path of a sealed file, in a `home/` tree below
+/// `modules/<module>` or `users/<user>`, directly in a `secrets/` tree below `modules/<module>`,
+/// or a provider's token, `services/<provider>/token.secret`.
 ///
 /// The file holds the secret sealed under the root seed with the path as associated data. A host
-/// reads the first kind; `locket apply` alone opens the second.
+/// reads the first two kinds; `locket apply` alone opens the third.
 ///
 /// # Examples
 ///
@@ -165,12 +168,24 @@ impl TryFrom<&Path> for Secret {
         let [top, import, below @ .., file] = names.as_slice() else {
             return Err(refused());
         };
-        let named = match top.parse::<tree::Root>().map_err(|_| refused())? {
+        let root = top.parse::<tree::Root>().map_err(|_| refused())?;
+        let named = match root {
             tree::Root::Modules => ModuleName::try_from((*import).to_owned()).is_ok(),
             tree::Root::Users => import.parse::<UserName>().is_ok(),
         };
-        let in_tree = below.contains(&tree::HOME);
-        if named && in_tree && sealed_stem(file).is_some() {
+        let first = below
+            .iter()
+            .position(|name| *name == tree::HOME || *name == tree::SECRETS);
+        let placed = match first {
+            Some(at) if below[at] == tree::HOME => sealed_stem(file).is_some(),
+            Some(at) => {
+                root == tree::Root::Modules
+                    && at + 1 == below.len()
+                    && sealed_stem(file).is_some_and(|stem| stem.parse::<SecretName>().is_ok())
+            }
+            None => false,
+        };
+        if named && placed {
             Ok(Secret(names.join("/")))
         } else {
             Err(refused())
@@ -234,6 +249,9 @@ mod tests {
             "modules/default/home/.config/token.secret",
             "modules/shell/zsh/home/.netrc.secret",
             "users/_build/home/key.secret",
+            "modules/mail/secrets/relay-key.secret",
+            "modules/shell/zsh/secrets/history-key.secret",
+            "modules/mail/home/secrets/relay-key.secret",
             "services/cloudflare/token.secret",
         ] {
             let secret: Secret = source.parse().expect(source);
@@ -262,6 +280,11 @@ mod tests {
             "services/token.secret",
             "providers/cloudflare/token.secret",
             "accounts/google/token.secret",
+            "users/dyl/secrets/relay-key.secret",
+            "modules/mail/secrets/keys/relay-key.secret",
+            "modules/mail/secrets/home.secret",
+            "modules/mail/secrets/Relay.secret",
+            "modules/mail/secrets/relay-key",
         ] {
             let refusal = source.parse::<Secret>().expect_err(source);
             assert!(

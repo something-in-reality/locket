@@ -2,6 +2,7 @@ name = "local-server"
 platform = "x86_64-linux"
 state-version = "26.11"
 files-directory = "home"
+secrets-directory = "secrets"
 modules = ["modules/default/time.nix", "modules/nixos/firewall.nix", "modules/nixos/openssh.nix", "modules/nixos/tuning.nix", "users/dyl"]
 users = ["dyl"]
 class = "nixos"
@@ -33,6 +34,8 @@ path = ".config/git/credentials"
 [process.files.secret]
 sealed = "AC8J1IpmRFfmdXMHu6VpP0x7rr9Eoq81sX7qdhLQTRyEgSxFF2oZdfx3QsqRvnyP5Q=="
 associated-data = ["users/dyl/home/.config/git/credentials.secret", "~/.config/git/credentials"]
+
+[process.secrets]
 
 [membership]
 name = "dev"

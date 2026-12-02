@@ -17,7 +17,7 @@ use protocol::process::{Content, RekeyedSecret};
 const ROOT: &str = "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f";
 
 /// The fixture's secrets and their plaintexts.
-const SECRETS: [(&str, &[u8]); 2] = [
+const SECRETS: [(&str, &[u8]); 4] = [
     (
         "modules/dev-3/home/.config/token.secret",
         b"a token of dev-3\n",
@@ -25,6 +25,14 @@ const SECRETS: [(&str, &[u8]); 2] = [
     (
         "users/dyl/home/.config/git/credentials.secret",
         b"https://dyl:hunter2@github.com\n",
+    ),
+    (
+        "modules/dev-3/secrets/relay-key.secret",
+        b"a relay key of dev-3\n",
+    ),
+    (
+        "modules/dev-3/secrets/api-token.secret",
+        b"an api token of dev-3\n",
     ),
 ];
 
@@ -256,6 +264,35 @@ fn cases() -> Vec<Case> {
             "failed to read sealed file `modules/dev-3/home/.config/token.secret`: failed to \
              decode sealed bytes",
         ),
+        (
+            "a named secret two modules of one host declare",
+            Box::new(|dir| {
+                let shell = dir.join("modules/shell/secrets");
+                fs::create_dir_all(&shell).expect("the directory");
+                fs::copy(
+                    dir.join("modules/dev-3/secrets/relay-key.secret"),
+                    shell.join("relay-key.secret"),
+                )
+                .expect("the secret");
+            }),
+            declared,
+            "duplicate secret `relay-key` on host `dev-3`: `modules/dev-3/secrets/relay-key.secret` and \
+             `modules/shell/secrets/relay-key.secret`",
+        ),
+        (
+            "a named secret in a user's directory",
+            Box::new(|dir| {
+                let secrets = dir.join("users/dyl/secrets");
+                fs::create_dir_all(&secrets).expect("the directory");
+                fs::copy(
+                    dir.join("modules/dev-3/secrets/relay-key.secret"),
+                    secrets.join("relay-key.secret"),
+                )
+                .expect("the secret");
+            }),
+            |error| matches!(error, Error::Host { source, .. } if declared(source)),
+            "host `dev-3`: unsupported `users/dyl/secrets/relay-key.secret`",
+        ),
         edited(
             "a role naming an undeclared host",
             MANIFEST,
@@ -337,11 +374,13 @@ fn rekeyed(declaration: &Declaration) -> Vec<(Name, RekeyedSecret, Vec<u8>)> {
     };
     let mut rekeyed = Vec::new();
     for host in declaration.hosts() {
-        for file in host.files() {
-            if let Content::Secret(secret) = &file.content {
-                let plaintext = plaintext(&secret.associated_data[0]);
-                rekeyed.push((host.name().clone(), secret.clone(), plaintext));
-            }
+        let files = host.files().iter().filter_map(|file| match &file.content {
+            Content::Secret(secret) => Some(secret),
+            Content::Source(_) => None,
+        });
+        for secret in files.chain(host.secrets().values()) {
+            let plaintext = plaintext(&secret.associated_data[0]);
+            rekeyed.push((host.name().clone(), secret.clone(), plaintext));
         }
     }
     rekeyed
@@ -354,7 +393,7 @@ fn rekeyed_secret_opens_at_its_host_and_associated_data_alone() {
     let declaration = open(&fixture()).expect("the fixture");
     let cluster = known_root().child(&name("dev"));
     let rekeyed = rekeyed(&declaration);
-    assert_eq!(rekeyed.len(), 4, "{rekeyed:?}");
+    assert_eq!(rekeyed.len(), 6, "{rekeyed:?}");
     for (host, secret, plaintext) in &rekeyed {
         let [source, destination] = &secret.associated_data;
         let associated_data = [source.as_bytes(), destination.as_bytes()];
@@ -418,6 +457,9 @@ fn hosts_resolve_their_roles_users_and_files() {
         let users: Vec<_> = host.users().iter().map(UserName::as_str).collect();
         assert_eq!(users, ["dyl"]);
     }
+    let named: Vec<_> = dev.secrets().keys().map(|name| name.as_str()).collect();
+    assert_eq!(named, ["api-token", "relay-key"]);
+    assert!(laptop.secrets().is_empty() && server.secrets().is_empty());
 
     let content = |host: &declaration::Host, file: &str| {
         host.files()

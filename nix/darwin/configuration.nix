@@ -12,7 +12,7 @@ in
 {
   options.locket = mkOption {
     type = types.submodule {
-      options = {
+      options = lib.mapAttrs (_: import ../configured.nix) {
         state-version = mkOption {
           type = types.ints.positive;
           description = "The nix-darwin state version the host was first installed with, as `state-version` states it.";
@@ -66,7 +66,6 @@ in
         };
       };
     };
-    internal = true;
   };
 
   config = {

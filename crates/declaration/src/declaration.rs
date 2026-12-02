@@ -234,12 +234,14 @@ impl Manifest {
             let mut rekey =
                 |source: &str, associated_data: [&str; 2]| rekey(name, source, associated_data);
             let (modules, files) = composed(name, declared, imports, &mut rekey)?;
+            let secrets = file::secrets(name, declared, imports, &mut rekey)?;
             let host = Host {
                 name: name.clone(),
                 platform,
                 modules,
                 users: declared.users.clone(),
                 files,
+                secrets,
                 state_version: declared.state_version.clone(),
                 machine: declared.machine.clone(),
                 ports: declared.ports.clone(),

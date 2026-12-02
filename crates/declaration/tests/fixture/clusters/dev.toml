@@ -4,7 +4,8 @@
 #
 # `[defaults]` lists the modules every host imports: `default`, whose files state each class they
 # configure. A host lists `nixos` or `darwin`, modules whose files configure one class, and may
-# list a module of its own: `laptop` and `dev-3`, of which `dev-3` holds a sealed home file. A host
+# list a module of its own: `laptop` and `dev-3`, of which `dev-3` holds a sealed home file and
+# two named secrets. A host
 # also lists modules: `apps`, holding a module that states a flake input, and `shell`, holding a
 # `.nix` file and a leaf subtree with a home file. Each user has a home tree, and `dyl` a sealed
 # file of their own; `dyl` is laptop's primary user, which runs dev-3 and whose folders dev-3

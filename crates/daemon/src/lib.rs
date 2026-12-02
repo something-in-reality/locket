@@ -6,18 +6,19 @@
 //! of its streams; and the blob store on the hosts whose roles name it. The log's host binds the
 //! log's endpoint as well, under the key of the log's seed, and serves admission and the log there,
 //! so the log is reached by its own id whichever host holds it; a host the newest `Declaration`
-//! names for the log follows it into its own store until its leader hands it over (`seat`). It
-//! opens the host's secrets, and runs its tasks in one set: converge on every host, the task that
-//! keeps the blob store's tags beside a blob store, the builder on a builder, and on NixOS the
-//! journal's forwarder. Each task decides from the log's folds through `protocol`'s pure
-//! decisions. The process runs until its service manager stops it or a task fails, when it exits
-//! and the service manager starts it again.
+//! names for the log follows it into its own store until its leader hands it over (`seat`). On a
+//! Mac it opens the host's secrets; on NixOS `locket-secrets.service` does. It runs its tasks in
+//! one set: converge on every host, the task that keeps the blob store's tags beside a blob
+//! store, the builder on a builder, and on NixOS the journal's forwarder. Each task decides from
+//! the log's folds through `protocol`'s pure decisions. The process runs until its service manager
+//! stops it or a task fails, when it exits and the service manager starts it again.
 //!
 //! [`Command`] is the command line `locket` hands the crate: `locket daemon` ([`Daemon`]); on
 //! Linux the hidden `locket switch`, the transient unit a NixOS host's converge starts to switch
-//! the host's system, and the hidden `locket sshd`, the sshd a guest's vsock socket runs. On
-//! Linux `Command::run` runs each; on a Mac the binary derives the host's credential from the
-//! root seed and hands it to [`darwin::serve`]. The modules are `serve`, the process on any
+//! the host's system, the hidden `locket sshd`, the sshd a guest's vsock socket runs, and the
+//! hidden `locket secrets`, which `locket-secrets.service` runs to open the host's secrets. On
+//! Linux `Command::run` runs each; on a Mac the binary derives the host's credential from the root
+//! seed and hands it to [`darwin::serve`]. The modules are `serve`, the process on any
 //! platform; `platform`, what the process does differently on each: its state directory, its
 //! notification of the service manager, its diagnostics, what it reports of the machine and its
 //! switch; `systemd`, NixOS's under systemd: the credential, the state directory, `sd_notify`,
@@ -41,7 +42,7 @@
 //! | `journal-cursor` | the forwarder | the journal: the last entry the log answered for |
 //! | `ssh/` | ssh's server | the host's seed and the users it carries |
 //! | `trial` | the switch and the confirming process | a switch under way |
-//! | the opened secrets, below `/run/locket-secrets` | the process, at its start | the closure's rekeyed secrets and the host's seed |
+//! | the opened secrets, below `/run/locket-secrets` | `locket-secrets.service`, at boot and at each switch that changes a secret | the closure's rekeyed secrets and the host's seed |
 //! | the system profile and boot entries | the switch | the systems confirmed and committed |
 //!
 //! A host that loses its state directory loses only what it alone held: the forwarder sends its
@@ -79,10 +80,12 @@ pub mod test_utils {
 }
 
 #[cfg(target_os = "linux")]
+pub use crate::secrets::Secrets;
+#[cfg(target_os = "linux")]
 pub use crate::systemd::switch::Switch;
 
-/// What a host's service manager runs: the daemon; on Linux the switch it starts, and a guest's
-/// vsock sshd.
+/// What a host's service manager runs: the daemon; on Linux the switch it starts, a guest's vsock
+/// sshd, and the unit that opens the host's secrets.
 #[derive(Debug, Subcommand)]
 pub enum Command {
     /// A host's process, which its service manager runs
@@ -96,10 +99,14 @@ pub enum Command {
     #[cfg(target_os = "linux")]
     #[command(hide = true)]
     Sshd,
+    /// Open the host's secrets below their link
+    #[cfg(target_os = "linux")]
+    #[command(hide = true)]
+    Secrets(Secrets),
 }
 
-/// `locket daemon`'s arguments: on a Mac the darwin host it is, and on both platforms the
-/// process's configuration and the link its secrets are opened below.
+/// `locket daemon`'s arguments: the process's configuration, and on a Mac the darwin host it is
+/// and the link it opens the host's secrets below.
 #[derive(Debug, clap::Args)]
 pub struct Daemon {
     /// The darwin host this Mac is
@@ -110,27 +117,31 @@ pub struct Daemon {
     pub config: PathBuf,
     /// The link to the directory the host's secrets are opened into, which each secret's
     /// destination links through
+    #[cfg(target_os = "macos")]
     #[arg(long)]
     pub secrets: PathBuf,
 }
 
 #[cfg(target_os = "linux")]
 impl Command {
-    /// Runs the daemon, the switch or sshd, their events to the journal.
+    /// Runs the daemon, the switch, sshd or the opening of the secrets, their events to the
+    /// journal.
     ///
     /// # Errors
     ///
-    /// The subscriber failing to start, and what the daemon, the switch or sshd returns.
+    /// The subscriber failing to start, the credential failing to read, and what the daemon, the
+    /// switch, sshd or the opening of the secrets returns.
     pub async fn run(self) -> Result<()> {
         systemd::subscriber()?;
         match self {
-            Command::Daemon(Daemon { config, secrets }) => {
+            Command::Daemon(Daemon { config }) => {
                 let platform = systemd::Systemd::new()?;
                 let credential = systemd::credential()?;
-                serve::serve(platform, credential, &config, &secrets).await
+                serve::serve(platform, credential, &config, None).await
             }
             Command::Switch(switch) => switch.run().await,
             Command::Sshd => match systemd::sshd()? {},
+            Command::Secrets(secrets) => secrets.place(systemd::credential()?.seed()),
         }
     }
 }
@@ -155,16 +166,28 @@ mod tests {
             .map(|line| line.command)
     }
 
+    // On NixOS the daemon takes its configuration alone: `locket-secrets.service` opens the
+    // secrets.
     #[test]
-    fn daemon_takes_its_paths() {
-        let Ok(Command::Daemon(Daemon { config, secrets })) =
-            parse(&["daemon", "--config", "/c", "--secrets", "/s"])
-        else {
+    fn daemon_takes_its_configuration() {
+        let Ok(Command::Daemon(Daemon { config })) = parse(&["daemon", "--config", "/c"]) else {
             panic!("expected daemon");
         };
         assert_eq!(config, Path::new("/c"));
+        assert!(parse(&["daemon"]).is_err());
+        assert!(parse(&["daemon", "--config", "/c", "--secrets", "/s"]).is_err());
+    }
+
+    #[test]
+    fn secrets_takes_its_paths() {
+        let Ok(Command::Secrets(Secrets { config, secrets })) =
+            parse(&["secrets", "--config", "/c", "--secrets", "/s"])
+        else {
+            panic!("expected secrets");
+        };
+        assert_eq!(config, Path::new("/c"));
         assert_eq!(secrets, Path::new("/s"));
-        assert!(parse(&["daemon", "--config", "/c"]).is_err());
+        assert!(parse(&["secrets", "--config", "/c"]).is_err());
     }
 
     #[test]

@@ -1,8 +1,9 @@
 # options.locket: the host's configuration, which build writes and compose reads with
-# builtins.fromTOML, as one read-only submodule option: compose's definition is its one
-# definition, and every module reads it. This module declares the options both classes hold,
+# builtins.fromTOML, as one submodule option of read-only options: compose's definition is the
+# one definition of each, and every module reads them; nixos/secrets.nix adds `secrets`, which
+# modules set. This module declares the options both classes hold,
 # among them `process`, what the host's process reads, which each class's locket.nix writes as
-# its `--config`, whose fields beyond the secrets' owners and paths are
+# its `--config`, whose fields beyond the managed files' owners and paths are
 # protocol::process::Process's; nixos/configuration.nix and darwin/configuration.nix add each
 # class's own. Its name is the hostname, its platform nixpkgs.hostPlatform, and its membership
 # /etc/locket/cluster.toml, which locket's reach commands read. services.locket.package is the
@@ -21,10 +22,9 @@ in
 {
   options.locket = mkOption {
     type = types.submodule {
-      options = {
+      options = lib.mapAttrs (_: import ./configured.nix) {
         name = mkOption {
           type = types.nullOr types.str;
-          default = null;
           description = "The host's name; null on the base system, which composes no host.";
         };
         class = mkOption {
@@ -41,6 +41,10 @@ in
         files-directory = mkOption {
           type = types.str;
           description = "The name of the directories, at any depth of an import, that hold managed files rather than module source.";
+        };
+        secrets-directory = mkOption {
+          type = types.str;
+          description = "The name of the directories, at any depth of a module, that hold its named secrets rather than module source.";
         };
         modules = mkOption {
           type = types.listOf types.str;
@@ -93,17 +97,14 @@ in
               description = "The managed files that hold a secret, which the process opens.";
             };
           };
-          description = "What the host's process reads: its users, its secrets and its roles.";
+          description = "What the host's process reads: its users, its managed files that hold a secret, its named secrets and its roles.";
         };
         membership = mkOption {
           type = types.nullOr (types.attrsOf types.anything);
-          default = null;
           description = "The cluster the host belongs to, its name and its identity, as declaration::Membership reads it; null on the base system.";
         };
       };
     };
-    readOnly = true;
-    internal = true;
     description = "The host's configuration, as build writes it.";
   };
 

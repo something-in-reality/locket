@@ -1,6 +1,7 @@
 platform = "aarch64-linux"
 state-version = "26.11"
 files-directory = "home"
+secrets-directory = "secrets"
 modules = []
 users = []
 files = []
@@ -16,3 +17,5 @@ to = 23566
 users = []
 files = []
 roles = []
+
+[process.secrets]

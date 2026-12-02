@@ -1,16 +1,17 @@
-//! A host's managed files, from its imports' `home/` trees.
+//! A host's managed files, from its imports' `home/` trees, and its named secrets, from its
+//! modules' `secrets/` trees.
 
 use std::collections::BTreeMap;
 
 use identity::Name;
-use protocol::process::{Content, File, RekeyedSecret, RelativePath};
+use protocol::process::{Content, File, RekeyedSecret, RelativePath, SecretName};
 
 use crate::error::{Error, Result};
 use crate::host::Declared;
 use crate::tree::Imports;
 
 /// Rekeys a secret for a host, given the source and the associated data it is sealed with: the
-/// source, then the path below the home as the tree states it.
+/// source, then the path below the home as the tree states it, or the named secret's name.
 pub(crate) type Rekey<'a> = &'a mut dyn FnMut(&str, [&str; 2]) -> Result<RekeyedSecret>;
 
 /// Returns every file `declared` manages on `host`, from its imports, in import order.
@@ -61,4 +62,34 @@ pub(crate) fn files(
         }
     }
     Ok(files)
+}
+
+/// Returns every named secret `declared` holds on `host`, from its modules' `secrets/` trees, by
+/// name, each rekeyed for the host by `rekey` with its source and its name.
+///
+/// # Errors
+///
+/// [`Error::Declared`] if two sources declare one name, and the errors of `rekey`.
+pub(crate) fn secrets(
+    host: &Name,
+    declared: &Declared,
+    imports: &Imports,
+    rekey: Rekey<'_>,
+) -> Result<BTreeMap<SecretName, RekeyedSecret>> {
+    let mut secrets = BTreeMap::new();
+    let mut sources: BTreeMap<&SecretName, &str> = BTreeMap::new();
+    for import in declared.imports() {
+        for named in &imports[import].secrets {
+            let source = named.source.as_str();
+            if let Some(other) = sources.insert(&named.name, source) {
+                return Err(Error::declared(format!(
+                    "duplicate secret `{}` on host `{host}`: `{other}` and `{source}`",
+                    named.name
+                )));
+            }
+            let rekeyed = rekey(source, [source, named.name.as_str()])?;
+            secrets.insert(named.name.clone(), rekeyed);
+        }
+    }
+    Ok(secrets)
 }

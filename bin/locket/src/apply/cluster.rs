@@ -522,7 +522,7 @@ impl Node {
     /// Returns the plaintext of the secret opened at `path` below `owner`'s directory, `None`
     /// while none is.
     fn opened(&self, owner: &str, path: &str) -> Option<String> {
-        std::fs::read_to_string(self.dir.join("secrets").join(owner).join(path)).ok()
+        std::fs::read_to_string(self.dir.join("secrets").join("home").join(owner).join(path)).ok()
     }
 
     /// Returns how many times the process has started.
@@ -648,7 +648,7 @@ async fn run(
                 let _default =
                     tracing::subscriber::set_default(subscriber(&warnings, Some(&crash)));
                 let runtime = runtime();
-                let served = runtime.block_on(serve(machine, credential, &config, &secrets));
+                let served = runtime.block_on(serve(machine, credential, &config, Some(&secrets)));
                 // Every task the process spawned ends with its runtime, as with its exit.
                 drop(runtime);
                 ended.send(served).ok();

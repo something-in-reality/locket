@@ -1,9 +1,11 @@
 //! A host as declared, its [`Class`] and [`Machine`], and [`Host`], what it resolves to.
 
+use std::collections::BTreeMap;
+
 use bytesize::ByteSize;
 use identity::{Name, UserName};
 use nix::Platform;
-use protocol::process::File;
+use protocol::process::{File, RekeyedSecret, SecretName};
 use provision::google_cloud::{Port, Zone};
 use serde::de::Error as _;
 use serde::{Deserialize, Deserializer, Serialize};
@@ -372,6 +374,7 @@ pub struct Host {
     pub(crate) modules: Vec<String>,
     pub(crate) users: Vec<UserName>,
     pub(crate) files: Vec<File>,
+    pub(crate) secrets: BTreeMap<SecretName, RekeyedSecret>,
     pub(crate) state_version: Option<StateVersion>,
     pub(crate) machine: Machine,
     pub(crate) ports: Vec<Port>,
@@ -421,6 +424,12 @@ impl Host {
     #[must_use]
     pub fn files(&self) -> &[File] {
         &self.files
+    }
+
+    /// Returns the named secrets its modules hold, by name, each rekeyed for the host.
+    #[must_use]
+    pub fn secrets(&self) -> &BTreeMap<SecretName, RekeyedSecret> {
+        &self.secrets
     }
 
     /// Returns the machine that runs the host.

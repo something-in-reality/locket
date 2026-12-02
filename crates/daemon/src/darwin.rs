@@ -75,7 +75,7 @@ pub async fn serve(credential: Credential, config: &Path, secrets: &Path) -> Res
         .with_ansi(false)
         .init();
     let launchd = Launchd::new(credential.names().cluster.clone())?;
-    serve::serve(launchd, credential, config, secrets).await
+    serve::serve(launchd, credential, config, Some(secrets)).await
 }
 
 /// A Mac under launchd: its state directory, below its user's home, and its cluster, whose cache
