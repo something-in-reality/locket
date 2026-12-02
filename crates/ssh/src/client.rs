@@ -10,7 +10,7 @@ use identity::{EndpointId, Name};
 use iroh::Endpoint;
 use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt as _};
 
-use crate::error::Result;
+use crate::error::{Error, Result};
 use crate::keys::Keys;
 use crate::{program, write};
 
@@ -72,8 +72,7 @@ impl Client {
     ///
     /// # Errors
     ///
-    /// [`Error::Io`](crate::Error::Io) if a file cannot be written, and
-    /// [`Error::Key`](crate::Error::Key) if a key cannot be encoded.
+    /// [`Error::Write`](crate::Error::Write) and [`Error::Key`](crate::Error::Key).
     pub fn write(
         directory: impl Into<PathBuf>,
         proxy: &str,
@@ -162,32 +161,39 @@ fn host_config(directory: &Path, proxy: &str, name: &Name) -> String {
 ///
 /// # Errors
 ///
-/// [`Error::Connect`](crate::Error::Connect) or [`Error::Connection`](crate::Error::Connection)
-/// if the connection fails, and [`Error::Io`](crate::Error::Io) if a stream fails.
+/// [`Error::Connect`](crate::Error::Connect) and [`Error::Relay`](crate::Error::Relay).
 pub async fn proxy(
     endpoint: &Endpoint,
     host: EndpointId,
     mut input: impl AsyncRead + Unpin,
     mut output: impl AsyncWrite + Unpin,
 ) -> Result<()> {
-    let connection = endpoint.connect(host, crate::ALPN).await?;
-    let (mut send, mut recv) = connection.open_bi().await?;
-    let upstream = async {
-        tokio::io::copy(&mut input, &mut send).await?;
-        send.shutdown().await
-    };
-    let downstream = async {
-        tokio::io::copy(&mut recv, &mut output).await?;
-        output.flush().await
-    };
-    tokio::pin!(downstream);
-    tokio::select! {
-        received = &mut downstream => received?,
-        sent = upstream => {
-            sent?;
-            downstream.await?;
+    let connection = endpoint
+        .connect(host, crate::ALPN)
+        .await
+        .map_err(|source| Error::Connect { host, source })?;
+    let relayed = async {
+        let (mut send, mut recv) = connection.open_bi().await?;
+        let upstream = async {
+            tokio::io::copy(&mut input, &mut send).await?;
+            send.shutdown().await
+        };
+        let downstream = async {
+            tokio::io::copy(&mut recv, &mut output).await?;
+            output.flush().await
+        };
+        tokio::pin!(downstream);
+        tokio::select! {
+            received = &mut downstream => received,
+            sent = upstream => {
+                sent?;
+                downstream.await
+            }
         }
-    }
+    };
+    relayed
+        .await
+        .map_err(|source| Error::Relay { host, source })?;
     connection.close(0u32.into(), b"");
     Ok(())
 }

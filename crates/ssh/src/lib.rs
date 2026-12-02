@@ -36,6 +36,7 @@ fn program(name: &str) -> PathBuf {
 fn write(path: &Path, contents: &[u8], mode: u32) -> Result<()> {
     use std::io::Write as _;
 
+    // A file that fails to read is written.
     if !holds(path, contents, mode).unwrap_or(false) {
         identity::file::write(path, mode, |file| file.write_all(contents))?;
     }

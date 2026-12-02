@@ -65,8 +65,7 @@ impl Server {
     ///
     /// # Errors
     ///
-    /// [`Error::Io`](crate::Error::Io) if a file cannot be written, and
-    /// [`Error::Key`](crate::Error::Key) if a key cannot be encoded.
+    /// [`Error::Write`](crate::Error::Write) and [`Error::Key`](crate::Error::Key).
     pub fn new(directory: impl Into<PathBuf>, keys: &Keys, users: &[UserName]) -> Result<Server> {
         let directory = directory.into();
         fs_err::create_dir_all(&directory)?;
