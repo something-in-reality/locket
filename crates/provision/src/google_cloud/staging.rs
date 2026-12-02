@@ -291,7 +291,8 @@ fn held(range: Option<&str>) -> u64 {
 }
 
 /// Returns `disk`, extended to whole GiB, as [`DISK`] in a gzipped tar of GNU format, in an
-/// anonymous temporary file, with the archive's length. This blocks.
+/// anonymous temporary file of [`identity::file::large_temporary_dir`], with the archive's
+/// length. This blocks.
 ///
 /// # Errors
 ///
@@ -310,8 +311,10 @@ fn archived(mut disk: File, gib: u64) -> Call<(File, u64)> {
     let mut archive = || -> io::Result<(File, u64)> {
         disk.set_len(size)?;
         disk.seek(SeekFrom::Start(0))?;
-        let mut builder =
-            tar::Builder::new(GzEncoder::new(tempfile::tempfile()?, Compression::fast()));
+        let mut builder = tar::Builder::new(GzEncoder::new(
+            tempfile::tempfile_in(identity::file::large_temporary_dir())?,
+            Compression::fast(),
+        ));
         let mut header = tar::Header::new_gnu();
         header.set_size(size);
         header.set_mode(0o644);

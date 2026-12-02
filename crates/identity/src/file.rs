@@ -1,11 +1,13 @@
 //! A file written whole: created in a temporary file beside its path, empty or as a copy of
 //! another file, filled, synced, renamed to the path, and the directory synced, so a reader, and
 //! the filesystem after a crash, finds either the complete file or what the path held before.
+//! And the directory of large temporary files ([`large_temporary_dir`]).
 
+use std::ffi::OsString;
 use std::fs::{self, File, Permissions};
 use std::io;
 use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use tempfile::{NamedTempFile, PersistError};
 
@@ -98,6 +100,20 @@ fn copy(from: &Path, to: &Path) -> io::Result<File> {
     copied
 }
 
+/// Returns the directory of large temporary files, as systemd's file-hierarchy(7) places them:
+/// `$TMPDIR` when set, and otherwise `/var/tmp`, which is on disk where `/tmp` is a tmpfs.
+#[must_use]
+pub fn large_temporary_dir() -> PathBuf {
+    large_temporary_in(std::env::var_os("TMPDIR"))
+}
+
+/// Returns `tmpdir` when it names a directory, and otherwise `/var/tmp`.
+fn large_temporary_in(tmpdir: Option<OsString>) -> PathBuf {
+    tmpdir
+        .filter(|tmpdir| !tmpdir.is_empty())
+        .map_or_else(|| PathBuf::from("/var/tmp"), PathBuf::from)
+}
+
 /// Creates a temporary file beside `path` with `create`, gives it `mode`, fills it, syncs it,
 /// `persist`s it at `path`, and syncs the directory.
 fn written<E: From<io::Error>>(
@@ -128,6 +144,21 @@ mod tests {
 
     use super::*;
 
+    // A large temporary file goes to `$TMPDIR` when set, and otherwise to `/var/tmp`, never to
+    // `/tmp`, which is often a tmpfs.
+    #[test]
+    fn large_temporary_files_go_to_tmpdir_or_var_tmp() {
+        assert_eq!(large_temporary_in(None), Path::new("/var/tmp"));
+        assert_eq!(
+            large_temporary_in(Some(OsString::new())),
+            Path::new("/var/tmp")
+        );
+        assert_eq!(
+            large_temporary_in(Some(OsString::from("/scratch"))),
+            Path::new("/scratch")
+        );
+    }
+
     // A write replaces the file whole with its mode; a create_new refuses a file already there
     // and leaves it as it was.
     #[test]
@@ -152,7 +183,7 @@ mod tests {
     }
 
     /// A read-only file of 4 MiB in `dir`, each byte its offset modulo 251, and its bytes.
-    fn source(dir: &Path) -> (std::path::PathBuf, Vec<u8>) {
+    fn source(dir: &Path) -> (PathBuf, Vec<u8>) {
         let path = dir.join("source");
         let bytes: Vec<u8> = (0..4 << 20)
             .map(|offset: u32| (offset % 251) as u8)

@@ -91,8 +91,8 @@ impl<'a> Disks<'a> {
 
 impl provision::Images for Disks<'_> {
     /// Returns the cloud host `host`'s boot disk, open, as [`Disks::write`] writes it in a
-    /// temporary directory, through a connection of its own to the local nix daemon; the
-    /// directory is removed before it returns.
+    /// temporary directory of [`identity::file::large_temporary_dir`], through a connection of
+    /// its own to the local nix daemon; the directory is removed before it returns.
     fn disk<'b>(
         &'b self,
         host: &'b str,
@@ -103,7 +103,7 @@ impl provision::Images for Disks<'_> {
                 let mut daemon = Daemon::connect(Daemon::SOCKET)
                     .await
                     .context("failed to connect to the local nix daemon")?;
-                let directory = tempfile::tempdir()?;
+                let directory = tempfile::tempdir_in(identity::file::large_temporary_dir())?;
                 let path = directory.path().join("disk.raw");
                 self.write(host, &mut daemon, &path).await?;
                 Ok::<_, anyhow::Error>(OpenOptions::new().read(true).write(true).open(&path)?)
