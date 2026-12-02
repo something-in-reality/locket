@@ -1,4 +1,4 @@
-//! [`Keys`]: the SSH keys of one host, derived from its seed, in OpenSSH's encoding.
+//! [`Keys`], a host's SSH keys.
 
 use std::fmt;
 
@@ -9,9 +9,11 @@ use zeroize::Zeroizing;
 
 use crate::error::Result;
 
-/// The SSH keys of one host: the ed25519 host key its sshd presents, and the ed25519 user key its
-/// sshd authorizes. Both derive from the host's seed ([`Seed::ssh_host_key`],
-/// [`Seed::ssh_user_key`]), so the host and a client holding the root seed derive the same keys.
+/// The SSH keys of one host: the ed25519 host key its sshd presents and the ed25519 user key it
+/// authorizes for every user.
+///
+/// Both derive from the host's seed ([`Seed::ssh_host_key`], [`Seed::ssh_user_key`]), so the
+/// host and a client holding the root seed derive the same keys; none is generated or copied.
 ///
 /// # Examples
 ///
@@ -40,9 +42,7 @@ impl From<&Seed<Host>> for Keys {
 }
 
 impl Keys {
-    /// Returns the host key's public half as one line of `known_hosts` after the host's name:
-    /// `ssh-ed25519 <base64>`.
-    ///
+    /// Returns the host key's public half for `known_hosts`: `ssh-ed25519 <base64>`.
     pub(crate) fn host_public(&self) -> Result<String> {
         Ok(self.host.public_key().to_openssh()?)
     }

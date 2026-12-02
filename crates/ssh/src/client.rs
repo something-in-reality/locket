@@ -1,5 +1,4 @@
-//! [`Client`]: OpenSSH's client configuration for one cluster's hosts, and the `ssh` that reads it;
-//! [`proxy`]: the `ProxyCommand` that carries ssh's connection to a host over iroh.
+//! [`Client`], OpenSSH's client configuration for a cluster, and [`proxy`], its `ProxyCommand`.
 
 use std::collections::BTreeSet;
 use std::fs::{DirBuilder, Permissions};
@@ -18,7 +17,7 @@ use crate::{program, write};
 /// The configuration file in a client's directory, and in each host's.
 const CONFIG: &str = "config";
 
-/// The directory of the hosts in a client's directory, one directory per host by its name.
+/// The subdirectory holding one directory per host, by name.
 const HOSTS: &str = "hosts";
 
 /// The known hosts file in a host's directory.
@@ -27,25 +26,22 @@ const KNOWN_HOSTS: &str = "known_hosts";
 /// The user key's file in a host's directory.
 const KEY: &str = "key";
 
-/// The seconds of silence after which the client asks the host whether it is there, as
-/// `ServerAliveInterval` reads them: a connection to a guest that was reset closes by nothing
-/// else.
+/// `ServerAliveInterval` in seconds: nothing else closes a connection to a guest that was reset.
 const ALIVE: u32 = 15;
 
-/// OpenSSH's client configuration for one cluster's hosts, in a directory of its own: `config`,
-/// which includes each host's; and `hosts/<host>/`, a directory per host: `config`, the host's
-/// `Host` block; `known_hosts`, its host key under its name; and `key`, the user key it
-/// authorizes.
+/// OpenSSH's client configuration for one cluster's hosts, in a directory of its own:
 ///
-/// A host's block connects through the `ProxyCommand` it was written with, which reaches the host
-/// by its name, `%n`, and accepts that host's key alone. Each `ssh` opens its own connection
-/// through the `ProxyCommand`, whose standard error reaches the terminal. Plain `ssh` reads the
-/// configuration through one line of `~/.ssh/config`, `Include <directory>/config`, and
-/// [`Client::ssh`] runs the `ssh` of belmont's closure with it alone.
+/// - `config` includes each host's `config`;
+/// - `hosts/<host>/config` is the host's `Host` block;
+/// - `hosts/<host>/known_hosts` holds its host key under its name;
+/// - `hosts/<host>/key` is the user key it authorizes.
 ///
-/// A host's files are a function of its name, its keys and the `ProxyCommand`, each written
-/// whole, so clients written at once for several hosts leave each host's files as one of them
-/// wrote them.
+/// A host's block reaches the host through the `ProxyCommand` by its name, `%n`, and accepts that
+/// host's key alone. Plain `ssh` reads the configuration through `Include <directory>/config` in
+/// `~/.ssh/config`; [`Client::ssh`] runs belmont's `ssh` with it alone.
+///
+/// A host's files are a function of its name, keys and `ProxyCommand`, each written atomically,
+/// so concurrent writers leave each host's files as one of them wrote them.
 ///
 /// # Examples
 ///
@@ -68,15 +64,16 @@ pub struct Client {
 }
 
 impl Client {
-    /// Writes into `directory` the configuration of `hosts` and of each host it holds already,
-    /// each with the keys `keys` returns for its name, and returns the client that reads it.
-    /// `proxy` is the `ProxyCommand`, run by the user's shell, with `%n` for the host's name. The
-    /// directory and the keys are the user's alone.
+    /// Writes the configuration of `hosts`, and of each host `directory` already holds, and
+    /// returns the client that reads it.
+    ///
+    /// `keys` returns a host's keys by name. `proxy` is the `ProxyCommand`, run by the user's
+    /// shell, with `%n` for the host's name. The directory and keys are the user's alone.
     ///
     /// # Errors
     ///
-    /// [`Error::Io`](crate::Error::Io) when a file fails to write, and
-    /// [`Error::Key`](crate::Error::Key) when a key fails to encode.
+    /// [`Error::Io`](crate::Error::Io) if a file cannot be written, and
+    /// [`Error::Key`](crate::Error::Key) if a key cannot be encoded.
     pub fn write(
         directory: impl Into<PathBuf>,
         proxy: &str,
@@ -108,14 +105,15 @@ impl Client {
         Ok(Client { config })
     }
 
-    /// Returns the `ssh` of belmont's closure reading this configuration alone, connecting to
-    /// `destination`, `<host>` or `<user>@<host>`, and running `argv` there, each word quoted so
-    /// the remote shell executes the vector as given. An empty `argv` opens the user's login
-    /// shell in a terminal when standard input is one.
+    /// Returns the `ssh` command that runs `argv` on `destination`, `<host>` or `<user>@<host>`,
+    /// with this configuration alone.
+    ///
+    /// Each word is quoted, so the remote shell runs `argv` as given. An empty `argv` opens the
+    /// user's login shell, in a terminal when standard input is one.
     ///
     /// # Errors
     ///
-    /// [`Error::Quote`](crate::Error::Quote) when a word of `argv` holds a NUL byte.
+    /// [`Error::Quote`](crate::Error::Quote) if a word of `argv` holds a NUL byte.
     pub fn ssh(&self, destination: &str, argv: &[String]) -> Result<Command> {
         let mut command = Command::new(program("ssh"));
         // `--` ends ssh's options, so the destination and the command are read as given.
@@ -136,8 +134,7 @@ fn quoted(path: &Path) -> String {
     format!("\"{}\"", path.display())
 }
 
-/// Returns the `config` of the host `name` of a client whose files are in `directory`: its `Host`
-/// block, which sends the terminal's `COLORTERM` and asks a silent host whether it is there.
+/// Returns host `name`'s `Host` block for a client in `directory`.
 fn host_config(directory: &Path, proxy: &str, name: &Name) -> String {
     let host = directory.join(HOSTS).join(name.as_str());
     [
@@ -158,15 +155,15 @@ fn host_config(directory: &Path, proxy: &str, name: &Name) -> String {
     .collect()
 }
 
-/// Joins `input` and `output`, a `ProxyCommand`'s standard streams, to a stream of a connection to
-/// `host` on [`ALPN`](crate::ALPN), opened with `endpoint`, and returns once the host has ended
-/// its side, as it does when its sshd exits. The end of `input` ends the client's side.
+/// Joins a `ProxyCommand`'s standard streams, `input` and `output`, to a stream to `host` on
+/// [`ALPN`](crate::ALPN), returning once the host ends its side, as when its sshd exits.
+///
+/// The end of `input` ends the client's side.
 ///
 /// # Errors
 ///
-/// [`Error::Connect`](crate::Error::Connect) and [`Error::Connection`](crate::Error::Connection)
-/// when the host is unreachable or the connection fails, and [`Error::Io`](crate::Error::Io) when
-/// a stream fails.
+/// [`Error::Connect`](crate::Error::Connect) or [`Error::Connection`](crate::Error::Connection)
+/// if the connection fails, and [`Error::Io`](crate::Error::Io) if a stream fails.
 pub async fn proxy(
     endpoint: &Endpoint,
     host: EndpointId,
@@ -201,8 +198,7 @@ mod tests {
 
     use super::*;
 
-    // A host's block names the host, its proxy with the host's name and the host's own files
-    // alone, sends `COLORTERM`, and shares no connection.
+    // A host's block names the host, its proxy and its own files, and shares no connection.
     #[test]
     fn host_config_names_the_host_its_proxy_and_its_files() {
         let config = host_config(
@@ -224,9 +220,8 @@ mod tests {
         assert_eq!(config, expected);
     }
 
-    // The client writes each host's user key, its host key under its name and its block, for the
-    // user alone, includes every host's block, writes a host it holds again with the proxy of
-    // the newest write, and quotes each word of a command.
+    // Each host's files are the user's alone and included; a held host is rewritten with the
+    // newest proxy; each word of a command is quoted.
     #[test]
     fn write_holds_each_hosts_files_and_ssh_quotes_the_command() {
         let cluster = Seed::<Root>::generate().child(&"dev".parse().expect("a name"));

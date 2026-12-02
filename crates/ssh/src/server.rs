@@ -26,18 +26,16 @@ const AUTHORIZED_KEYS: &str = "authorized_keys";
 /// sshd's configuration file in the server's directory.
 const CONFIG: &str = "sshd_config";
 
-/// ssh's service: for each connection, `sshd -i` with its standard input and output joined to the
-/// connection's first stream, and its log on the process's standard error.
+/// ssh's protocol handler: one `sshd -i` per connection, joined to its first stream.
 ///
-/// [`Server::new`] writes what sshd reads into one directory: the host key, the authorized user
-/// key, and `sshd_config`, which names both and nothing under `/etc/ssh`. sshd authenticates the
-/// client by the user key alone. Run as root, as a NixOS host's process runs, it logs in root and
-/// the host's users, each session the user's login shell through PAM, whose `sshd` service the
-/// host's system declares with a logind session. Run as a user, as a Mac's process runs, it logs
-/// in that user alone and without PAM, as OpenSSH serves a user without privileges. A connection
-/// reaches the handler once the endpoint's hook admits its endpoint. `Server::from(directory)`
-/// writes nothing and reads the files written there before; its [`Server::sshd`] is the command
-/// a process runs to serve one connection on its own standard streams.
+/// [`Server::new`] writes the host key, the authorized user key and `sshd_config` into one
+/// directory; sshd reads nothing under `/etc/ssh` and authenticates by the user key alone.
+/// `Server::from(directory)` reads files written there before.
+///
+/// Run as root, as on NixOS, sshd logs in root and the host's users, each session a login shell
+/// through PAM; the host's system declares the `sshd` PAM service with a logind session. Run as a
+/// user, as on a Mac, it logs in that user alone, without PAM. The endpoint admits a connection
+/// before it reaches the handler.
 ///
 /// # Examples
 ///
@@ -60,13 +58,15 @@ pub struct Server {
 }
 
 impl Server {
-    /// Writes the host key, the authorized user key and `sshd_config` into `directory`, created
-    /// with mode 0755, and returns the server whose sshd reads them. sshd admits `users`, and root
-    /// when this process runs as root.
+    /// Writes the host key, the authorized user key and `sshd_config` into `directory`, mode
+    /// 0755, and returns the server that reads them.
+    ///
+    /// sshd admits `users`, and root if this process runs as root.
     ///
     /// # Errors
     ///
-    /// [`Error::Io`](crate::Error::Io) when a file fails to write.
+    /// [`Error::Io`](crate::Error::Io) if a file cannot be written, and
+    /// [`Error::Key`](crate::Error::Key) if a key cannot be encoded.
     pub fn new(directory: impl Into<PathBuf>, keys: &Keys, users: &[UserName]) -> Result<Server> {
         let directory = directory.into();
         fs_err::create_dir_all(&directory)?;
@@ -91,8 +91,8 @@ impl Server {
         Ok(Server::from(directory))
     }
 
-    /// Returns the `sshd -i` of belmont's closure reading this server's `sshd_config`: one
-    /// connection on its standard input and output, its log on its standard error.
+    /// Returns the `sshd -i` command that serves one connection on its standard streams with this
+    /// server's configuration, logging to standard error.
     pub fn sshd(&self) -> process::Command {
         let mut command = process::Command::new(program("sshd"));
         command.arg("-i").arg("-e").arg("-f").arg(&*self.config);
@@ -101,7 +101,7 @@ impl Server {
 }
 
 impl From<PathBuf> for Server {
-    /// Returns the server whose files [`Server::new`] wrote into `directory`, writing nothing.
+    /// Returns the server whose files [`Server::new`] wrote into `directory`.
     fn from(directory: PathBuf) -> Server {
         Server {
             config: Arc::from(directory.join(CONFIG)),
@@ -110,10 +110,10 @@ impl From<PathBuf> for Server {
 }
 
 impl ProtocolHandler for Server {
-    /// Runs `sshd -i` on the connection's first stream: the stream's bytes to its standard input,
-    /// whose end it reads when the stream ends, and its standard output to the stream, which ends
-    /// when sshd exits. The handler then holds the connection until the client closes it, so the
-    /// client reads every byte sshd wrote. A connection that closes before it opens a stream ends
+    /// Runs `sshd -i` on the connection's first stream.
+    ///
+    /// After sshd exits, the handler holds the connection until the client closes it, so the
+    /// client reads every byte sshd wrote. A connection that closes before opening a stream ends
     /// unanswered.
     async fn accept(&self, connection: Connection) -> Result<(), AcceptError> {
         let remote = connection.remote_id();
@@ -152,10 +152,10 @@ impl ProtocolHandler for Server {
     }
 }
 
-/// Returns the `sshd_config` of a server whose files are in `directory`, admitting `users` by the
-/// authorized user key alone, and accepting the client's `COLORTERM`. With `root`, the sshd of a
-/// process run as root, it admits root as well and opens each session through PAM. Each path is
-/// quoted, as sshd reads an argument that holds a space.
+/// Returns the `sshd_config` of a server in `directory`.
+///
+/// It admits `users` by the authorized user key alone and accepts `COLORTERM`. With `root` it also
+/// admits root and opens each session through PAM. Paths are quoted, as they may hold a space.
 fn sshd_config(directory: &Path, users: &[UserName], root: bool) -> String {
     let allowed = root
         .then_some("root")
@@ -217,8 +217,8 @@ mod tests {
         assert!(!config.contains(" /etc/ssh"), "{config}");
     }
 
-    // The sshd of a process run as a user, as a Mac's is, admits that user alone, refuses root,
-    // names no PAM option, and quotes its paths, which hold a space on a Mac.
+    // Run as a user, as on a Mac, sshd admits that user alone, without PAM, and quotes paths that
+    // hold a space.
     #[test]
     fn config_of_a_user_admits_that_user_alone() {
         let users = ["dyl".parse::<UserName>().expect("a user")];
@@ -263,8 +263,7 @@ mod tests {
         Server::new(&directory, &keys, &[]).expect("the same files again");
     }
 
-    // A server of a directory runs the sshd of belmont's closure in inetd mode, its log on its
-    // standard error, on the directory's `sshd_config`.
+    // A server runs belmont's sshd in inetd mode on the directory's `sshd_config`.
     #[test]
     fn sshd_reads_the_directorys_config() {
         let server = Server::from(PathBuf::from("/var/lib/belmont/ssh"));

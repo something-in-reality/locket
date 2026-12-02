@@ -1,4 +1,4 @@
-//! The crate's error: a file sshd or ssh reads failing to write, and the stream to a host failing.
+//! The crate's [`Error`].
 
 /// The result of an `ssh` operation.
 pub type Result<T, E = Error> = std::result::Result<T, E>;
@@ -18,7 +18,7 @@ pub enum Error {
     /// The connection to the host failed or closed.
     #[error("connection to host ssh failed")]
     Connection(#[from] iroh::endpoint::ConnectionError),
-    /// A word of a command holds a NUL byte, which no shell word holds.
+    /// A command word holds a NUL byte, which no shell word can.
     #[error("failed to quote a command word")]
     Quote(#[from] shlex::QuoteError),
 }
