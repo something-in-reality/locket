@@ -51,15 +51,18 @@ const IMAGE: &str = "config.system.build.image";
 const LOCKET: &str = "config.locket";
 
 /// The function [`Requirements`] are evaluated by, of a composed system's `options.locket`.
-const REQUIREMENTS: &str = "locket: { \
-     secrets = { opened = locket.process.secrets; named = builtins.attrNames locket.secrets; }; }";
+const REQUIREMENTS: &str = "locket: locket.requirements";
 
-/// What a host's composed system requires of the locket.
+/// What a host's composed system requires of the locket, as `lib.compose` writes its
+/// `locket.requirements`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Requirements {
     /// The secrets the host reads.
     pub secrets: SecretRequirements,
+    /// What a NixOS host requires of the accounts; none of a darwin host.
+    #[serde(default)]
+    pub accounts: provision::Requirements,
 }
 
 /// The secrets a host reads, as its composed system holds them.

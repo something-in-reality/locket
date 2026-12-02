@@ -304,6 +304,49 @@
           assert lib.elem serial base.config.boot.kernelParams == hostPlatform.isAarch64;
           assert own.networking.firewall.allowedTCPPortRanges == [ ];
           pkgs.emptyFile;
+        # What a NixOS host requires of the accounts, its modules' options and the ports its
+        # firewall admits, as locket.requirements holds it for build::Requirements.
+        requirements =
+          let
+            required =
+              (self.lib.compose (
+                lib.importTOML ../crates/build/tests/configuration/dev-5.toml // { platform = system; }
+              ) ../crates/declaration/tests/fixture { inherit (inputs) nixpkgs; }).extendModules
+                {
+                  modules = [
+                    {
+                      locket.names = [ "mail.example.com" ];
+                      locket.dns."example.com" = [
+                        {
+                          type = "MX";
+                          content = "mail.example.com";
+                          priority = 10;
+                        }
+                      ];
+                      locket.resend."example.com" = {
+                        region = "ap-northeast-1";
+                        key = "resend-key";
+                      };
+                      networking.firewall.allowedTCPPorts = [ 25 ];
+                      networking.firewall.allowedUDPPortRanges = [
+                        {
+                          from = 60000;
+                          to = 61000;
+                        }
+                      ];
+                    }
+                  ];
+                };
+            accounts = required.config.locket.requirements.accounts;
+            record = lib.head accounts.dns."example.com";
+          in
+          assert accounts.names == [ "mail.example.com" ];
+          assert lib.elem "25/tcp" accounts.ports;
+          assert lib.elem "60000-61000/udp" accounts.ports;
+          assert record.name == null && record.priority == 10;
+          assert accounts.resend."example.com".key == "resend-key";
+          assert required.config.locket.requirements.secrets.named == [ ];
+          pkgs.emptyFile;
         # A NixOS host's system installs its membership, which this check builds, at
         # /etc/locket/membership.toml; the base system belongs to no locket and installs none.
         membership =
@@ -334,6 +377,7 @@
             rule = ''dyl ALL = (root) NOPASSWD: /nix/store/*/sw/bin/nix-env --profile /nix/var/nix/profiles/system --set /nix/store/*, /nix/store/*/activate ""'';
           in
           assert host.environment.etc."locket/membership.toml".enable;
+          assert !(host.locket.requirements ? accounts);
           assert daemon.Label == "org.nixos.locket";
           assert daemon.UserName == "dyl";
           assert lib.hasInfix "-locket-launcher/bin/locket-launcher /nix/store/" command;

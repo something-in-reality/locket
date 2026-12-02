@@ -449,10 +449,10 @@ pub(crate) struct Group {
 }
 
 /// A record's type.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, strum::Display)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize, strum::Display)]
 #[serde(rename_all = "UPPERCASE")]
 #[strum(serialize_all = "UPPERCASE")]
-pub(crate) enum Type {
+pub enum Type {
     /// An IPv4 address.
     A,
     /// An IPv6 address.

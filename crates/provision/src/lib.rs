@@ -67,6 +67,7 @@
 
 pub mod cloudflare;
 mod declaration;
+pub mod dns;
 mod error;
 #[cfg(test)]
 mod fixtures;
@@ -78,6 +79,7 @@ mod kind;
 mod pass;
 mod plan;
 mod provider;
+mod requirements;
 pub mod resend;
 mod resource;
 
@@ -87,4 +89,5 @@ pub use google_cloud::{BootImage, Images};
 pub use http::Failure;
 pub use pass::{Accounts, Outcome};
 pub use plan::{Change, Difference, Entry, Held, Listed, Listing, Note, Plan, Subject, text};
+pub use requirements::Requirements;
 pub use resource::{Kind, Provider, Resource};

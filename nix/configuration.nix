@@ -80,6 +80,10 @@ in
             type = types.attrsOf types.anything;
             description = "What the host's process reads: its users, the secrets the host reads, each rekeyed for it, and its roles.";
           };
+          requirements = mkOption {
+            type = types.attrsOf types.anything;
+            description = "What the host requires of the locket, as build::Requirements reads it: `secrets`, those its process opens and the names locket.secrets gives its users; and on NixOS `accounts`, the names it answers to, the records its zones hold, each port its firewall admits as `<port>[-<port>]/<protocol>`, and the Resend domains it sends from.";
+          };
           membership = mkOption {
             type = types.nullOr (types.attrsOf types.anything);
             description = "The locket the host belongs to, its name and its identity, as declaration::Membership reads it; null on the base system.";

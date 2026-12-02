@@ -121,6 +121,34 @@ let
       };
     };
 
+  # What the host requires of the locket, its locket.requirements: the secrets its process opens
+  # and the names locket.secrets gives its users; on NixOS also what it requires of the accounts,
+  # nixos/accounts.nix's options and each port networking.firewall admits, as
+  # `<port>[-<port>]/<protocol>`.
+  requirements =
+    config:
+    let
+      inherit (config.networking) firewall;
+      ports =
+        protocol: ports: ranges:
+        map (port: "${toString port}/${protocol}") ports
+        ++ map (range: "${toString range.from}-${toString range.to}/${protocol}") ranges;
+    in
+    {
+      secrets = {
+        opened = config.locket.process.secrets;
+        named = lib.attrNames config.locket.secrets;
+      };
+    }
+    // lib.optionalAttrs (class == "nixos") {
+      accounts = {
+        inherit (config.locket) names dns resend;
+        ports =
+          ports "tcp" firewall.allowedTCPPorts firewall.allowedTCPPortRanges
+          ++ ports "udp" firewall.allowedUDPPorts firewall.allowedUDPPortRanges;
+      };
+    };
+
   # Why `path`, a locket.secrets path, is refused, or null.
   refused =
     path:
@@ -250,9 +278,9 @@ let
     };
 
   # `host` with the value of each field build omits where it is absent: on the base system no name
-  # and no membership; on NixOS no ports and no hypervisor; and its process holding the secrets
-  # the host reads. options.locket holds no defaults, so this definition is the one definition of
-  # each of its options.
+  # and no membership; on NixOS no ports and no hypervisor; its process holding the secrets the
+  # host reads; and what it requires of the locket. options.locket holds no defaults, so this
+  # definition is the one definition of each of its options.
   defined =
     { config, ... }:
     {
@@ -267,6 +295,7 @@ let
       // host
       // {
         process = process config;
+        requirements = requirements config;
       };
     };
 

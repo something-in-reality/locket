@@ -1,6 +1,7 @@
 # services.locket on NixOS: the host's one locket process, a systemd unit of `Type=notify`, and
 # locket-boot-check.service, the check a counted boot passes before systemd-boot blesses it.
-# sshd.nix holds what the process's sshd needs of the system, secrets.nix the host's secrets.
+# sshd.nix holds what the process's sshd needs of the system, secrets.nix the host's secrets,
+# accounts.nix what the host requires of the locket's accounts.
 {
   config,
   lib,
@@ -15,6 +16,7 @@ in
   imports = [
     ./sshd.nix
     ./secrets.nix
+    ./accounts.nix
   ];
 
   config = {

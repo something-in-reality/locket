@@ -172,6 +172,7 @@ impl Evaluate for Evaluation<'_> {
                 opened: Composed::of(self.declaration, host).process.secrets,
                 named: Composed::named(),
             },
+            accounts: provision::Requirements::default(),
         })
     }
 }

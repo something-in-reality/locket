@@ -12,6 +12,8 @@ workspace = true
 [dependencies]
 # An account's name, as DNS labels.
 identity.workspace = true
+# The name of the sealed secret a host's Resend domain is managed with.
+protocol.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 # The fields of a provider's answer that locket's types do not read.
