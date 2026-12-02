@@ -186,7 +186,7 @@ def sample(guest: str) -> str:
     `spawn` knows the listing by. The host's daemon runs as `nix-daemon` and its switch's profile
     as `nix-env`, so the list holds an evaluation alone."""
     listing = "command -v pgrep > /dev/null || exit 3; while :; do pgrep -a -x nix; sleep 1; done"
-    spawn(f"nix-{guest}", f"belmont ssh root@{guest} -- sh -c {shlex.quote(listing)}")
+    spawn(f"nix-{guest}", f"{BELMONT} ssh root@{guest} -- sh -c {shlex.quote(listing)}")
     return f"nix-{guest}"
 
 
