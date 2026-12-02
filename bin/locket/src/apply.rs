@@ -286,6 +286,32 @@ fn kept(folds: &Ref<'_>, declared: &protocol::Topology, release: &Version) -> Re
     Ok(())
 }
 
+/// Refuses `assigned`, each host with the builder the declaration assigns its system, when a
+/// builder held no `builder` role in `holding`, the topology of the log's newest `Declaration`,
+/// that names it: the system it runs lacks the role, so nothing builds what it is assigned. A
+/// builder new to the cluster boots its own image, which carries the role.
+fn building(holding: &protocol::Topology, assigned: &BTreeMap<Name, Name>) -> Result<()> {
+    let roles = holding.roles();
+    for builder in assigned.values().collect::<BTreeSet<_>>() {
+        if !holding.hosts().contains_key(builder) || roles.builder().contains(builder) {
+            continue;
+        }
+        let built: Vec<String> = assigned
+            .iter()
+            .filter(|(_, assigned)| *assigned == builder)
+            .map(|(host, _)| format!("`{host}`"))
+            .collect();
+        bail!(
+            "host `{builder}` builds the systems of {} but runs no system with the `builder` \
+             role, so nothing would build them: apply first with `{builder}` in `builder` after \
+             a builder of its platform that runs the role, which builds `{builder}`'s system \
+             with it, then apply this declaration",
+            built.join(", ")
+        );
+    }
+    Ok(())
+}
+
 /// Refuses `declared`, the membership the declaration gives its hosts, when `installed`, this
 /// machine's membership, is of the same cluster and pins another relay: moving the relay is not
 /// built. A machine of no cluster holds nothing.
@@ -558,6 +584,16 @@ impl<'a> Context<'a> {
         };
         if let Some(folds) = &folded {
             kept(&folds.borrow(), declaration.topology(), &moves())?;
+            if let Some(newest) = folds.borrow().declaration() {
+                let assigned = declaration
+                    .hosts()
+                    .filter_map(|host| {
+                        let builder = build::builder(declaration, host)?;
+                        Some((host.name().clone(), builder.name().clone()))
+                    })
+                    .collect();
+                building(newest.payload.topology(), &assigned)?;
+            }
         }
         let newest = against.newest().map(|newest| &newest.payload);
         // A host whose system the newest declaration names keeps that build's closure, which the
@@ -953,6 +989,39 @@ pub(crate) mod tests {
     use tokio::sync::watch;
 
     use super::*;
+
+    // A builder the log's newest declaration names without the `builder` role runs a system
+    // without it, so a declaration that assigns it builds is refused, naming what it would build;
+    // a builder that held the role, and one new to the cluster, refuse nothing.
+    #[test]
+    fn a_builder_runs_the_role_before_it_builds() {
+        let hosts: BTreeMap<Name, Id<Host>> = HOSTS
+            .iter()
+            .map(|(host, text)| (name(host), id(text)))
+            .collect();
+        let topology = |builders: &[&str]| {
+            let builders = builders.iter().map(|host| name(host)).collect();
+            let roles = protocol::Roles::new(name("a"), vec![name("a")], builders);
+            protocol::Topology::new(hosts.clone(), roles.expect("the roles")).expect("a topology")
+        };
+        let assigned = |builder: &str| -> BTreeMap<Name, Name> {
+            HOSTS
+                .iter()
+                .map(|(host, _)| (name(host), name(builder)))
+                .collect()
+        };
+        let refusal = building(&topology(&["a"]), &assigned("b"))
+            .expect_err("b holds no builder role")
+            .to_string();
+        assert!(
+            refusal.starts_with("host `b` builds the systems of `a`, `b`"),
+            "{refusal}"
+        );
+        assert!(building(&topology(&["a", "b"]), &assigned("b")).is_ok());
+        assert!(building(&topology(&["a"]), &assigned("a")).is_ok());
+        let new: BTreeMap<Name, Name> = BTreeMap::from([(name("a"), name("new"))]);
+        assert!(building(&topology(&["a"]), &new).is_ok());
+    }
 
     // A follow's end decides the code: every host running is success, a failure is failure,
     // hosts still on their way are unfinished, and an interrupt is 128 and `SIGINT`.
