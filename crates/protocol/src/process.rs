@@ -1,7 +1,7 @@
-//! [`Process`]: what a host's process reads of its closure. `build` renders it inside the host's
-//! configuration, the host's module, of either class, writes that table as the process's
-//! `--config`, and the process reads it back, so the type states the file once. A [`File`] is a
-//! file the host manages, and the process opens those that hold a [`RekeyedSecret`].
+//! [`Process`], what a host's process reads of its closure.
+//!
+//! `build` renders it in the host's configuration, the host's module writes it as the process's
+//! `--config`, and the process reads it back, so the type states the file once.
 
 use std::collections::BTreeSet;
 use std::fmt;
@@ -15,10 +15,9 @@ use zeroize::Zeroizing;
 use crate::error::Error;
 use crate::topology::Role;
 
-/// What a host's process reads of its host: the users ssh runs as, the managed files whose
-/// secrets it opens, the roles the host holds, and on the log's host the log's sealed seed.
+/// What a host's process reads of its host.
 ///
-/// `FromStr` reads it from TOML, and serde writes it as a table of the host's configuration.
+/// `FromStr` reads it from TOML; serde writes it as a table of the host's configuration.
 ///
 /// # Examples
 ///
@@ -39,8 +38,8 @@ pub struct Process {
     pub files: Vec<File>,
     /// The roles the host holds.
     pub roles: BTreeSet<Role>,
-    /// The log's seed sealed to the host ([`identity::Seed::seal_log`]), on the host that holds
-    /// [`Role::Log`] alone: the process serves the log on the endpoint the seed's key binds.
+    /// On the host holding [`Role::Log`] alone, the log's seed sealed to it
+    /// ([`identity::Seed::seal_log`]), whose key binds the endpoint the log is served on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub log: Option<Sealed>,
 }
@@ -54,10 +53,9 @@ impl FromStr for Process {
     }
 }
 
-/// A file a host manages: its owner, its path below the owner's home, and what it holds. The
-/// system's account data resolves the home and the group.
+/// A file a host manages in its owner's home.
 ///
-/// `Display` writes it as `~<owner>/<path>`.
+/// The system's account data resolves the home and the group. `Display` writes `~<owner>/<path>`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct File {
     /// The user that owns the file.
@@ -75,8 +73,8 @@ impl fmt::Display for File {
     }
 }
 
-/// A relative path of plain components: none of its components is empty, `.` or `..`, so the
-/// path below a directory stays below it.
+/// A relative path of normal components, none empty, `.` or `..`, so it stays below any
+/// directory it is joined to.
 ///
 /// # Examples
 ///
@@ -115,7 +113,7 @@ impl TryFrom<String> for RelativePath {
     ///
     /// # Errors
     ///
-    /// [`Error::Path`] when the text holds an empty component, `.` or `..`, or begins at `/`.
+    /// [`Error::Path`] if the text is not such a path.
     fn try_from(text: String) -> Result<Self, Error> {
         let plain = |component: &str| !matches!(component, "" | "." | "..");
         if text.split('/').all(plain) {
@@ -162,13 +160,11 @@ pub struct RekeyedSecret {
 }
 
 impl RekeyedSecret {
-    /// Opens the secret with `seed`, the seed of the host it was sealed for, under its associated
-    /// data.
+    /// Opens the secret with `seed`, the seed of the host it was sealed for.
     ///
     /// # Errors
     ///
-    /// [`identity::Error::Open`] when the secret was sealed for another host or changed after
-    /// sealing.
+    /// [`identity::Error::Open`] if the secret fails authentication under `seed`.
     pub fn open(&self, seed: &Seed<Host>) -> identity::Result<Zeroizing<Vec<u8>>> {
         seed.open(
             &self.associated_data.each_ref().map(String::as_bytes),
@@ -185,7 +181,7 @@ mod tests {
         RelativePath::try_from(text.to_owned()).expect("a relative path")
     }
 
-    // A path holds plain components alone.
+    // A path holds normal components alone.
     #[test]
     fn relative_path_holds_plain_components() {
         assert_eq!(path(".config/token").as_str(), ".config/token");

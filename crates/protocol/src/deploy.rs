@@ -1,5 +1,4 @@
-//! [`Deploy`], a builder's report of one build: a `Format` on the `deploy` topic, and `Display` as
-//! one line.
+//! [`Deploy`], a builder's report of one build.
 
 use std::fmt;
 
@@ -9,9 +8,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::closure::Closure;
 
-/// A builder's report of one build: the host, the offset of the `Declaration` whose build of the
-/// host's system it ran, and the closure of the system that `Declaration` names, or the build's
-/// error.
+/// A builder's report of one build: the host, the offset of the `Declaration` the build is from,
+/// and the built system's closure or the build's error.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Deploy {
     /// The host that runs the system.

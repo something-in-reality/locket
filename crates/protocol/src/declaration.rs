@@ -1,5 +1,4 @@
-//! [`Declaration`], the record of a published declaration, with each host's [`Build`]: a `Format`
-//! on the `declaration` topic, and `Display` as one line. [`Declarations`] is the topic's fold.
+//! [`Declaration`], the record of a published declaration, and its fold, [`Declarations`].
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -14,16 +13,14 @@ use crate::closure::Closure;
 use crate::error::{Error, Result};
 use crate::topology::{Role, Topology};
 
-/// The fold of the `declaration` topic to its newest record, the cluster's declaration:
-/// `log.fold(Declaration::newest)`.
+/// The fold of the `declaration` topic to its newest record: `log.fold(Declaration::newest)`.
 pub type Declarations = watch::Receiver<Option<Record<Declaration>>>;
 
-/// The record of a published declaration, which a `belmont` process the cluster's key signed
-/// appends: the cluster's topology, and the build of each host's system. The newest
-/// `Declaration` is the cluster's declaration.
+/// The record of a published declaration: the cluster's topology and the build of each host's
+/// system. A signed `belmont` process appends it; the newest is the cluster's declaration.
 ///
-/// Each build is of a host of the topology, by a builder its roles name or by the host itself,
-/// each by its id: [`Declaration::new`] holds it, and serde reads through it.
+/// Each build is of a host of the topology, by a builder its roles name or by the host itself.
+/// [`Declaration::new`] holds this, and deserializing goes through it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "Fields")]
 pub struct Declaration {
@@ -46,18 +43,16 @@ impl TryFrom<Fields> for Declaration {
     }
 }
 
-/// One host's system as `belmont apply` evaluated it: the derivation, whose output is the system,
-/// the derivation's closure in the blob store, and the builder that builds it.
+/// One host's system as `belmont apply` evaluated it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Build {
     /// The system's derivation: its `.drv` file and the toplevel it builds.
     pub derivation: Derivation<System>,
-    /// The closure of the derivation's `.drv` file: every derivation and source the system is
-    /// built from.
+    /// The closure of the `.drv` file: every derivation and source the system is built from.
     pub closure: Closure,
-    /// The builder that builds the system, or none: a darwin host builds its own system
-    /// ([`Ref::next`](crate::fold::Ref::next)), and a cluster that declares no builder builds no
-    /// NixOS host's.
+    /// The builder that builds the system, or none: a darwin host builds its own
+    /// ([`Ref::next`](crate::fold::Ref::next)), and a cluster without builders builds no NixOS
+    /// host's.
     pub builder: Option<Id<Host>>,
 }
 
@@ -74,13 +69,12 @@ impl Format for Declaration {
 }
 
 impl Declaration {
-    /// Returns the declaration of `topology` and `builds`, the build of each host's system by
-    /// the host's id.
+    /// Returns the declaration of `topology` and `builds`, each host's build by its id.
     ///
     /// # Errors
     ///
-    /// [`Error::Build`] when a build is of a host outside the topology, and [`Error::Builder`]
-    /// when a build names a builder the topology's roles lack.
+    /// [`Error::Build`] if a build is of a host outside the topology, and [`Error::Builder`] if a
+    /// build names a builder the topology's roles lack.
     pub fn new(topology: Topology, builds: BTreeMap<Id<Host>, Build>) -> Result<Self> {
         for (&host, build) in &builds {
             let Some(name) = topology.name(host) else {
@@ -119,9 +113,10 @@ impl Declaration {
         self.builds.get(&host)
     }
 
-    /// Returns whether this declaration names `system` for a host: the system that host's
-    /// derivation builds. An installation or a build of a system the newest `Declaration` names
-    /// for no host is work no host waits for.
+    /// Returns whether this declaration names `system` for any host.
+    ///
+    /// Installing or building a system the newest `Declaration` names for no host is work no host
+    /// waits for.
     #[must_use]
     pub fn names(&self, system: &System) -> bool {
         self.builds.values().any(|build| build.system() == *system)
@@ -133,8 +128,8 @@ impl Declaration {
         self.build(host)?.builder
     }
 
-    /// Returns each host whose build this declaration assigns to `builder`, with its build, in the
-    /// order of the hosts' ids.
+    /// Returns each host whose build this declaration assigns to `builder`, with its build, by
+    /// id.
     pub fn assigned(&self, builder: Id<Host>) -> impl Iterator<Item = (Id<Host>, &Build)> {
         let assigned = move |(_, build): &(&Id<Host>, &Build)| build.builder == Some(builder);
         let builds = self.builds.iter().filter(assigned);
@@ -147,8 +142,8 @@ impl Payload for Declaration {
 }
 
 impl fmt::Display for Declaration {
-    /// Writes `hosts <name>: <system> by <builder>, ...`, each build in the order of the hosts'
-    /// names, each host named by the topology, `by none` for a build without a builder.
+    /// Writes `hosts <name>: <system> by <builder>, ...` in the order of the hosts' names, with
+    /// `by none` for a build without a builder.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "hosts")?;
         let hosts = self.topology.hosts().iter();

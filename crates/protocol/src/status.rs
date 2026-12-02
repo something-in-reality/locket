@@ -1,5 +1,4 @@
-//! [`Status`], a host's record of the system it runs: a `Format` on the `status` topic, and
-//! `Display` as one line.
+//! [`Status`], a host's record of the system it runs.
 
 use std::fmt;
 
@@ -9,9 +8,8 @@ use nix::System;
 use semver::Version;
 use serde::{Deserialize, Serialize};
 
-/// A host's record of the system it runs: the system it switched to, or the reason the switch
-/// failed, and the version of the belmont whose process appends it, as a kubelet reports its own
-/// in its node's status. Its author is the host.
+/// A host's record of the system it runs: the system it switched to or failed to, and its
+/// belmont's version, as a kubelet reports its own in its node's status. The host is its author.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Status {
     /// The system the host switched to, or tried to.
@@ -23,12 +21,11 @@ pub struct Status {
 }
 
 impl Status {
-    /// Returns the status of `system` with `result`, as this belmont reports it: its version is
-    /// [`identity::VERSION`].
+    /// Returns the status of `system` with `result`, at this belmont's [`identity::VERSION`].
     ///
     /// # Panics
     ///
-    /// Never: the flake passes a semantic version.
+    /// Panics if [`identity::VERSION`] is not a semantic version; the flake passes one.
     #[must_use]
     pub fn new(system: System, result: Result<(), String>) -> Self {
         Status {

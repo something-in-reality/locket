@@ -1,7 +1,8 @@
-//! [`Folds`]: the folds of the `declaration`, `deploy` and `status` topics, the newest
-//! `Declaration`, [`Deploys`] and [`Statuses`]; [`Ref`], the folds borrowed, whose methods are
-//! the decisions; and [`Source`], where the system a host moves to comes from. Each fold's `insert` is idempotent: a record delivered twice folds as once.
-//! Each decision reads the folds and nothing else, and reads time only from records.
+//! [`Folds`] of the `declaration`, `deploy` and `status` topics, and [`Ref`], whose methods are
+//! the decisions.
+//!
+//! Each fold's `insert` is idempotent: a record delivered twice folds as once. Each decision reads
+//! the folds alone, and time only from records.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -16,13 +17,11 @@ use crate::deploy::Deploy;
 use crate::status::Status;
 use crate::topology::Role;
 
-/// The `deploy` topic folded per host: the `Deploy`s naming the newest declaration any `Deploy`
-/// for the host names, the newest of each author. An author is kept as the log gives it, an
-/// endpoint's id, and is read by the id of the builder a `Declaration` assigns.
+/// The `deploy` topic folded per host: for the newest declaration any of the host's `Deploy`s
+/// names, the newest `Deploy` of each author, by endpoint id.
 ///
-/// A `Deploy` naming an older declaration than the one held for its host changes nothing, and
-/// neither does one naming an offset at or after its own, which no `Declaration` it could have
-/// been built from holds.
+/// A `Deploy` naming an older declaration than the one held, or an offset at or after its own,
+/// which it cannot have been built from, changes nothing.
 #[derive(Debug, Clone, Default)]
 pub struct Deploys(BTreeMap<Id<Host>, HostDeploys>);
 
@@ -59,8 +58,7 @@ impl Deploys {
         }
     }
 
-    /// Returns `host`'s `Deploy` for `declaration`: the newest one naming it from the builder it
-    /// assigns `host`.
+    /// Returns `host`'s newest `Deploy` for `declaration` from the builder it assigns `host`.
     #[must_use]
     pub fn get(
         &self,
@@ -75,9 +73,8 @@ impl Deploys {
     }
 }
 
-/// The `status` topic folded per author: its newest `Status`, its newest successful one, and for
-/// each system it failed to switch to, its newest failed `Status` naming it. An author is kept as
-/// the log gives it, an endpoint's id, and is read by the id of the host whose endpoint it is.
+/// The `status` topic folded per author, by endpoint id: its newest `Status`, its newest
+/// successful one, and its newest failed one for each system.
 #[derive(Debug, Clone, Default)]
 pub struct Statuses(BTreeMap<EndpointId, HostStatuses>);
 
@@ -128,8 +125,7 @@ impl Statuses {
         self.of(host)?.running.as_ref()
     }
 
-    /// Returns `host`'s failed switch to `system`: its newest failed `Status` naming `system`,
-    /// when that is newer than the record at `since`, the `Deploy` the switch was tried from.
+    /// Returns `host`'s newest failed `Status` naming `system`, if it is newer than `since`.
     fn failure(&self, host: Id<Host>, system: &System, since: Offset) -> Option<&Record<Status>> {
         let failed = self.of(host)?.failed.get(system)?;
         (failed.offset > since).then_some(failed)
@@ -145,9 +141,10 @@ pub enum Source {
     Build(Build),
 }
 
-/// The folds of the `declaration`, `deploy` and `status` topics, each kept current by the log's
-/// client: what every decision over the log reads, through [`Folds::borrow`]. Clones share the
-/// folds.
+/// The folds of the `declaration`, `deploy` and `status` topics, kept current by the log's
+/// client.
+///
+/// Every decision reads them through [`Folds::borrow`]. Clones share the folds.
 ///
 /// # Examples
 ///
@@ -171,7 +168,7 @@ pub struct Folds {
 }
 
 impl Folds {
-    /// Returns the folds `declarations`, `deploys` and `statuses`, as [`Log::fold`] returns each.
+    /// Returns the folds `declarations`, `deploys` and `statuses`, each from [`Log::fold`].
     #[must_use]
     pub fn new(
         declarations: Declarations,
@@ -189,7 +186,7 @@ impl Folds {
     ///
     /// # Errors
     ///
-    /// What [`Log::fold`] returns for any of the topics.
+    /// The errors of [`Log::fold`].
     pub async fn fold(log: &Log) -> log::Result<Self> {
         let declarations = log.fold(Declaration::newest).await?;
         let deploys = log.fold(Deploys::insert).await?;
@@ -197,8 +194,9 @@ impl Folds {
         Ok(Folds::new(declarations, deploys, statuses))
     }
 
-    /// Returns the folds as they stand, as [`watch::Receiver::borrow`] does: each fold stays
-    /// locked while the returned value lives, so it is dropped before any wait.
+    /// Returns the folds as they stand, as [`watch::Receiver::borrow`] does.
+    ///
+    /// Each fold stays locked while the value lives, so drop it before any wait.
     #[must_use]
     pub fn borrow(&self) -> Ref<'_> {
         Ref {
@@ -208,11 +206,11 @@ impl Folds {
         }
     }
 
-    /// Returns once a fold changes, or has changed since this value last returned.
+    /// Returns once a fold has changed since this value last returned.
     ///
     /// # Errors
     ///
-    /// A fold ending.
+    /// [`RecvError`](watch::error::RecvError) if a fold ends.
     pub async fn changed(&mut self) -> Result<(), watch::error::RecvError> {
         tokio::select! {
             changed = self.declarations.changed() => changed,
@@ -225,7 +223,7 @@ impl Folds {
     ///
     /// # Errors
     ///
-    /// A fold ending before `f` holds.
+    /// [`RecvError`](watch::error::RecvError) if a fold ends before `f` holds.
     pub async fn wait_for(
         &mut self,
         mut f: impl FnMut(&Ref<'_>) -> bool,
@@ -239,8 +237,7 @@ impl Folds {
     }
 
     /// Returns once the newest `Declaration` names `system` for no host
-    /// ([`Declaration::names`]), or the declaration fold ends: an installation or a build of
-    /// `system` is then work no host waits for.
+    /// ([`Declaration::names`]), or the declaration fold ends.
     pub async fn undeclared(&self, system: &System) {
         let mut newest = self.declarations.clone();
         let undeclared = newest.wait_for(|newest| {
@@ -251,9 +248,9 @@ impl Folds {
     }
 }
 
-/// The [`Folds`] borrowed: the newest `Declaration`, [`Deploys`] and [`Statuses`] as they stand.
-/// Its methods are the decisions over the log. Each reads the newest `Declaration`, and without
-/// one answers that nothing is due.
+/// The [`Folds`] borrowed, whose methods are the decisions over the log.
+///
+/// Without a `Declaration`, every decision answers that nothing is due.
 #[derive(Debug)]
 pub struct Ref<'a> {
     declaration: watch::Ref<'a, Option<Record<Declaration>>>,
@@ -280,8 +277,7 @@ impl Ref<'_> {
         &self.statuses
     }
 
-    /// Returns `host`'s `Deploy` for the newest `Declaration`: the newest one naming it from the
-    /// builder the declaration assigns `host`.
+    /// Returns `host`'s newest `Deploy` for the newest `Declaration`, from its assigned builder.
     #[must_use]
     pub fn deploy(&self, host: Id<Host>) -> Option<&Record<Deploy>> {
         self.deploys.get(self.declaration()?, host)
@@ -293,9 +289,8 @@ impl Ref<'_> {
         self.statuses.running(host)
     }
 
-    /// Returns the offset of the record `host`'s switch to its target is tried from: its `Deploy`
-    /// ([`Ref::deploy`]) when the newest `Declaration` assigns its build a builder, and the
-    /// newest `Declaration` when the host builds its own system.
+    /// Returns the offset of the record `host`'s switch to its target is tried from: its
+    /// `Deploy` if a builder builds it, else the newest `Declaration`.
     fn tried(&self, host: Id<Host>) -> Option<Offset> {
         let declaration = self.declaration()?;
         match declaration.payload.build(host)?.builder {
@@ -305,10 +300,11 @@ impl Ref<'_> {
     }
 
     /// Returns `host`'s failed switch to its target, the system the newest `Declaration` names
-    /// for it: its newest failed `Status` naming the target, when that is newer than the record
-    /// the switch is tried from, which is its `Deploy` ([`Ref::deploy`]), or the newest
-    /// `Declaration` for a host that builds its own system. A host without that record has no
-    /// such failure.
+    /// for it.
+    ///
+    /// A failure is the newest failed `Status` naming the target that is newer than the record the
+    /// switch is tried from: the host's `Deploy` ([`Ref::deploy`]), or the newest `Declaration`
+    /// for a host that builds its own system. Without that record there is no failure.
     #[must_use]
     pub fn failure(&self, host: Id<Host>) -> Option<&Record<Status>> {
         let system = self.declaration()?.payload.build(host)?.system();
@@ -322,10 +318,11 @@ impl Ref<'_> {
         topology.hosts().get(topology.roles().log()).copied()
     }
 
-    /// Returns the host `holder`, which leads the log, hands it over to: the host the newest
-    /// `Declaration` names for the log, when that is another host and its newest successful
-    /// `Status` names the system the declaration names for it. That host's process folds its own
-    /// copy of the log, so the `Status` is appended once the copy holds the `Declaration`.
+    /// Returns the host `holder`, which leads the log, hands it over to.
+    ///
+    /// That is the host the newest `Declaration` names for the log, if it is another host whose
+    /// newest successful `Status` names its declared system. That host folds its own copy of the
+    /// log, so the `Status` shows the copy holds the `Declaration`.
     #[must_use]
     pub fn successor(&self, holder: Id<Host>) -> Option<Id<Host>> {
         let named = self.log().filter(|named| *named != holder)?;
@@ -334,17 +331,20 @@ impl Ref<'_> {
         (running.payload.system == system).then_some(named)
     }
 
-    /// Returns the system `host` moves to from `from`, the system it has committed, and where
-    /// that system comes from: the system the newest `Declaration` names for `host`, when that is
-    /// another system and the switch to it has not failed since ([`Ref::failure`]). A host that
-    /// `leads` the log moves to no system while the newest `Declaration` names another host for
-    /// the log: that system lacks the log's seed, and the host keeps it until it has handed the
-    /// log over. A build the
-    /// declaration assigns a builder comes as the closure of its successful `Deploy`
-    /// ([`Ref::deploy`]), and is not due before it; a build it assigns none, as a Mac's, is built
-    /// by the host itself. A newer `Deploy`, or for a host that builds its own system a newer
-    /// `Declaration`, therefore tries a failed system again, and a host that runs its target
-    /// without having committed it, as one whose switch was cut short, switches to it again.
+    /// Returns the system `host` moves to from its committed system `from`, and its source.
+    ///
+    /// The target is the system the newest `Declaration` names for `host`, if it differs from
+    /// `from` and its switch has not failed ([`Ref::failure`]). A build with a builder comes as
+    /// the closure of its successful `Deploy` ([`Ref::deploy`]) and is not due before it; a build
+    /// without one, as a Mac's, the host builds itself.
+    ///
+    /// A host that `leads` the log moves nowhere while the newest `Declaration` names another
+    /// host for the log: the new system lacks the log's seed, so the host keeps its own until it
+    /// has handed the log over.
+    ///
+    /// A newer `Deploy`, or for a host that builds its own system a newer `Declaration`, retries a
+    /// failed system; a host running its target uncommitted, as after an interrupted switch,
+    /// switches again.
     #[must_use]
     pub fn next(&self, host: Id<Host>, from: &System, leads: bool) -> Option<(System, Source)> {
         if leads && self.log() != Some(host) {
@@ -362,13 +362,13 @@ impl Ref<'_> {
         Some((system, source))
     }
 
-    /// Returns whether the log is missing `status` from `host`: for a successful switch, its
-    /// newest successful `Status` names another system; for a failed one, the log holds no failed
-    /// switch of `host` to that system newer than the record the switch was tried from, which is
-    /// the host's `Deploy` ([`Ref::deploy`]), or the newest `Declaration` for a host that
-    /// builds its own system, when the newest `Declaration` names the system for the host, and
-    /// the log's first offset otherwise. A failure reported once therefore holds until the next
-    /// `Deploy` of its system, or the next `Declaration`.
+    /// Returns whether the log lacks `status` from `host`.
+    ///
+    /// A successful status is missing unless the host's newest successful `Status` names its
+    /// system. A failed one is missing unless the log holds a failed switch to its system: newer
+    /// than the record the switch is tried from (see [`Ref::failure`]) if the newest `Declaration`
+    /// names that system for the host, and any otherwise. A failure reported once therefore holds
+    /// until the next `Deploy` of its system or the next `Declaration`.
     #[must_use]
     pub fn missing(&self, host: Id<Host>, status: &Status) -> bool {
         match status.result {
@@ -388,8 +388,7 @@ impl Ref<'_> {
     }
 
     /// Returns what `builder` has yet to build: each host the newest `Declaration` assigns it
-    /// that has no `Deploy` for that declaration, successful or failed, with the host's build, in
-    /// the order of the hosts' ids.
+    /// without a `Deploy` for that declaration, with its build, by host id.
     #[must_use]
     pub fn unbuilt(&self, builder: Id<Host>) -> Vec<(Id<Host>, &Build)> {
         let Some(declaration) = self.declaration() else {

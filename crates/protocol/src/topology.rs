@@ -1,6 +1,4 @@
-//! [`Topology`]: the cluster's hosts and the [`Roles`] they hold, as a `Declaration` carries
-//! them, and what they decide: the hosts, of either class, and the providers of blobs.
-//! [`Writers`] fixes the writers of the hosts' own records.
+//! [`Topology`], the cluster's hosts and the [`Roles`] they hold.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -16,8 +14,7 @@ use crate::diagnostic::Diagnostic;
 use crate::error::{Error, Result};
 use crate::status::Status;
 
-/// A responsibility a cluster declares once, in `cluster.toml`'s `[roles]`, spelled in
-/// lowercase.
+/// A responsibility a cluster declares once, in `[roles]`, spelled in lowercase.
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, strum::Display,
 )]
@@ -32,11 +29,10 @@ pub enum Role {
     Builder,
 }
 
-/// The hosts of each role, by name, as `cluster.toml`'s `[roles]` declares them: one host holds
-/// the log, the object hosts are a set and the builders an ordered list, each host named once.
+/// The hosts of each role, by name, as `[roles]` declares them: one host holds the log, the
+/// object hosts are a set and the builders an ordered list, each naming a host once.
 ///
-/// [`Roles::new`] holds each list to naming each host once, and serde reads `log` as a string and
-/// each other role as a list through it.
+/// Deserializing goes through [`Roles::new`], `log` as a string and each other role as a list.
 ///
 /// # Examples
 ///
@@ -56,7 +52,7 @@ pub struct Roles {
     builder: Vec<Name>,
 }
 
-/// `[roles]` as written, before each list is held to naming each host once.
+/// `[roles]` as written, before [`Roles::new`] checks it.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Declared {
@@ -76,13 +72,12 @@ impl TryFrom<Declared> for Roles {
 }
 
 impl Roles {
-    /// Returns the roles of `log`, the host that holds the log, `object`, the object hosts, and
-    /// `builder`, the builders in order. Public as the one constructor, which serde reads
-    /// through and the tests of the crates above call.
+    /// Returns the roles of `log`, the log's host, `object`, the object hosts, and `builder`, the
+    /// builders in order.
     ///
     /// # Errors
     ///
-    /// [`Error::Twice`] when `object` or `builder` names a host twice.
+    /// [`Error::Twice`] if `object` or `builder` names a host twice.
     pub fn new(log: Name, object: Vec<Name>, builder: Vec<Name>) -> Result<Self> {
         for (role, hosts) in [(Role::Object, &object), (Role::Builder, &builder)] {
             let mut seen = BTreeSet::new();
@@ -118,8 +113,7 @@ impl Roles {
         &self.builder
     }
 
-    /// Returns each role with each host that holds it: the log, then the object hosts, then the
-    /// builders.
+    /// Returns each role with each host that holds it: the log, the object hosts, the builders.
     pub fn iter(&self) -> impl Iterator<Item = (Role, &Name)> {
         let log = std::iter::once((Role::Log, &self.log));
         let object = self.object.iter().map(|host| (Role::Object, host));
@@ -134,8 +128,7 @@ impl Roles {
     }
 }
 
-/// The writers of the topic of a host's own record, whose author is read as a host: `deploy`, by
-/// the builders, and `status` and `diagnostic`, by every host.
+/// The writers of a topic whose records a host authors about itself.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Writers {
     /// The hosts that hold a role.
@@ -145,8 +138,8 @@ pub(crate) enum Writers {
 }
 
 impl Writers {
-    /// Returns the writers of `topic` when it is the topic of a host's own record: the one
-    /// statement of which topics those are.
+    /// Returns the writers of `topic` if hosts author it: `deploy` the builders, `status` and
+    /// `diagnostic` every host.
     pub(crate) fn of(topic: &str) -> Option<Writers> {
         match topic {
             Deploy::TOPIC => Some(Writers::Role(Role::Builder)),
@@ -156,14 +149,13 @@ impl Writers {
     }
 }
 
-/// The cluster's topology: each host's name and id, and the hosts of each role. Every host a role
-/// names is one of its hosts.
+/// The cluster's topology: each host's name and id, and the hosts of each role, each one of its
+/// hosts.
 ///
-/// The topology is where a host's name, its id and its endpoint meet: every record and every
-/// decision names a host by its id, a name is read here, for a person, and an endpoint's id
-/// becomes a host's here alone ([`Topology::host`]). [`Topology::new`] and serde parse it; the
-/// fields are read through its accessors. What the roles decide is [`Topology::providers`] and,
-/// through a host's [`Admission`](crate::admission::Admission), who writes a host's own records.
+/// Records and decisions name a host by its id; the topology gives its name, for a person, and is
+/// the one place an endpoint's id becomes a host's ([`Topology::host`]). The roles decide
+/// [`Topology::providers`] and, through a host's [`Admission`](crate::admission::Admission), who
+/// writes a host's own records.
 ///
 /// # Examples
 ///
@@ -217,8 +209,7 @@ impl From<Topology> for Fields {
     }
 }
 
-/// The place in a topology's version-1 encoding where it held declared topics, which no belmont
-/// ever wrote: an empty map, written as one and read only as one.
+/// The declared topics of a topology's version-1 encoding: always an empty map.
 #[derive(Debug, Default)]
 struct Topics;
 
@@ -254,7 +245,7 @@ impl Topology {
     ///
     /// # Errors
     ///
-    /// [`Error::Host`] when a role names a host outside `hosts`.
+    /// [`Error::Host`] if a role names a host outside `hosts`.
     pub fn new(hosts: BTreeMap<Name, Id<Host>>, roles: Roles) -> Result<Self> {
         if let Some((role, found)) = roles.iter().find(|(_, name)| !hosts.contains_key(*name)) {
             return Err(Error::Host {
@@ -277,15 +268,14 @@ impl Topology {
         &self.roles
     }
 
-    /// Returns the host whose endpoint is `endpoint`, when it is one of the topology's hosts: the
-    /// one place an endpoint's id becomes a host's.
+    /// Returns the host whose endpoint is `endpoint`, if it is one of the topology's hosts.
     #[must_use]
     pub fn host(&self, endpoint: &EndpointId) -> Option<Id<Host>> {
         let mut hosts = self.hosts.values().copied();
         hosts.find(|host| EndpointId::from(*host) == *endpoint)
     }
 
-    /// Returns the name of `host`, when it is one of the topology's hosts.
+    /// Returns the name of `host`, if it is one of the topology's hosts.
     #[must_use]
     pub fn name(&self, host: Id<Host>) -> Option<&Name> {
         let named = self.hosts.iter().find(|(_, id)| **id == host);
@@ -325,8 +315,8 @@ mod tests {
         text.parse().expect("a name")
     }
 
-    // A role naming a host outside the topology's hosts is refused, as built and as read through
-    // serde, and the refusal names the role.
+    // A role naming a host outside the topology is refused, built or deserialized, naming the
+    // role.
     #[test]
     fn role_naming_an_unknown_host_is_refused() {
         let hosts = BTreeMap::from([(name("server"), SERVER.parse().expect("an id"))]);

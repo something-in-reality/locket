@@ -1,6 +1,4 @@
-//! [`Relay`]: the preset of every endpoint of a cluster, a host's and a `belmont` process's alike:
-//! the relay it homes on and how it finds its peers; and [`Relay::host`], which binds a host's
-//! endpoint on the hosts' UDP port, [`Relay::PORT`].
+//! [`Relay`], the relay preset of every endpoint of a cluster.
 
 use std::net::Ipv4Addr;
 
@@ -14,15 +12,13 @@ use iroh::{Endpoint, EndpointAddr, RelayMode};
 
 use crate::error::{Error, Result};
 
-/// A cluster's relay, as the [`Preset`] of each of its endpoints.
+/// A cluster's relay, as the [`Preset`] of each of its endpoints, a host's and a `belmont`
+/// process's alike.
 ///
-/// A cluster that declares no relay runs on iroh's [`presets::N0`]: n0's relays, and n0's lookup
-/// of each endpoint's home relay.
-///
-/// A cluster that declares a relay gives every endpoint that relay alone, so each endpoint's home
-/// relay is known: an endpoint's address is its id and the relay's URL, and the preset resolves
-/// every id to it with no lookup service, and publishes nothing. Through the relay two endpoints
-/// exchange their addresses and move to a direct path, as with n0's.
+/// Without a declared relay the cluster runs on iroh's [`presets::N0`]: n0's relays and address
+/// lookup. With one, every endpoint homes on that relay alone, so an endpoint's address is its id
+/// and the relay's URL: the preset resolves every id without a lookup service and publishes
+/// nothing. Endpoints still move to a direct path through the relay, as with n0's.
 ///
 /// # Examples
 ///
@@ -40,26 +36,26 @@ use crate::error::{Error, Result};
 pub struct Relay(Option<RelayUrl>);
 
 impl From<Option<RelayUrl>> for Relay {
-    /// Returns the preset of a cluster that declares `relay`, or none.
+    /// Returns the preset of a cluster that declares `relay`, if any.
     fn from(relay: Option<RelayUrl>) -> Self {
         Relay(relay)
     }
 }
 
 impl Relay {
-    /// The UDP port a host's endpoint binds on IPv4, which the host's firewall opens. Open, it
-    /// lets a peer behind an address-dependent NAT reach a host with a public address directly,
-    /// once the relay has told the peer the host's address; nothing publishes the address. IANA
-    /// assigns the port to no service, and it is below the ports Linux and macOS give a socket
-    /// that names none.
+    /// The UDP port a host's endpoint binds on IPv4, which the host's firewall opens.
+    ///
+    /// It lets a peer behind an address-dependent NAT reach a host with a public address
+    /// directly, once the relay has told the peer the address. IANA assigns it to no service, and
+    /// it is below the ephemeral port ranges of Linux and macOS.
     pub const PORT: u16 = 23566;
 
-    /// Binds a host's endpoint: this preset's builder as `configure` completes it, on UDP port
-    /// [`Relay::PORT`].
+    /// Binds a host's endpoint on UDP port [`Relay::PORT`], with this preset's builder as
+    /// `configure` completes it.
     ///
     /// # Errors
     ///
-    /// [`Error::Bind`] when the endpoint fails to bind, as while another socket holds the port.
+    /// [`Error::Bind`] if the endpoint cannot bind, as while another socket holds the port.
     ///
     /// # Examples
     ///
@@ -120,9 +116,8 @@ mod tests {
 
     use super::*;
 
-    // A host's endpoint binds the hosts' port, and fails to bind, naming the port, while another
-    // socket holds it. Where another program of this machine holds the port, as a host's own
-    // process does, the refusal alone is held to.
+    // A host's endpoint binds the port, and fails naming it while another socket holds it. If
+    // another program on this machine holds the port, only the refusal is checked.
     #[tokio::test]
     async fn a_host_binds_the_port_and_fails_to_while_another_socket_holds_it() {
         let relay = Relay::from(Some("https://relay.invalid".parse().expect("a relay URL")));

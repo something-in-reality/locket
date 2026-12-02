@@ -1,4 +1,4 @@
-//! [`Closure`]: the hash a record names a closure by.
+//! [`Closure`], the hash a record names a closure by.
 
 use std::fmt;
 use std::str::FromStr;
@@ -7,12 +7,11 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 
 use crate::error::{Error, Result};
 
-/// A closure as a record names it: the 32 bytes of the BLAKE3 hash the blob store holds it
-/// under, which pins every byte of the store path it closes over.
+/// A closure as a record names it: the BLAKE3 hash the blob store holds it under, which pins
+/// every byte of the closure.
 ///
-/// A system's closure is one, and so is the closure of a system's derivation. `closure` adds and
-/// installs what the hash names. `Display` and `FromStr` use the hash's 64 lowercase hex
-/// characters, which serde writes where a format is text, and the 32 bytes elsewhere.
+/// `Display` and `FromStr` use 64 lowercase hex characters; serde writes them in a text format
+/// and the 32 bytes otherwise.
 ///
 /// # Examples
 ///
@@ -63,7 +62,7 @@ impl FromStr for Closure {
     ///
     /// # Errors
     ///
-    /// [`Error::Closure`] for any other text.
+    /// [`Error::Closure`] if the text is not 64 hex characters.
     fn from_str(text: &str) -> Result<Self> {
         let mut hash = [0; 32];
         hex::decode_to_slice(text, &mut hash).map_err(|_| Error::Closure {

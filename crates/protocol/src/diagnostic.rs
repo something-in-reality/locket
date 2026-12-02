@@ -1,5 +1,4 @@
-//! [`Diagnostic`], a journal entry of one of belmont's units, with its [`Priority`]: a `Format` on
-//! the `diagnostic` topic, and `Display` as one line.
+//! [`Diagnostic`], a journal entry of one of belmont's units, and its [`Priority`].
 
 use std::fmt;
 
@@ -8,8 +7,7 @@ use jiff::Timestamp;
 use log::Payload;
 use serde::{Deserialize, Serialize};
 
-/// A journal entry of one of belmont's units on a host, which the host forwards: the unit, the
-/// entry's priority, the journal's time of it, and its message. Its author is the host.
+/// A journal entry of one of belmont's units, forwarded by its host, which is its author.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Diagnostic {
     /// The systemd unit the entry is of, such as `belmont.service`.
@@ -31,8 +29,9 @@ impl Payload for Diagnostic {
     const TOPIC: &'static str = "diagnostic";
 }
 
-/// A syslog priority, as journald records an entry's `PRIORITY`, from 0, the most severe, to 7,
-/// spelled as `journalctl --priority` reads it.
+/// A syslog priority, journald's `PRIORITY`, from 0, the most severe, to 7.
+///
+/// Spelled as `journalctl --priority` reads it.
 #[derive(
     Debug,
     Clone,
@@ -77,8 +76,7 @@ pub enum Priority {
 }
 
 impl fmt::Display for Diagnostic {
-    /// Writes `<unit> <priority>: <message>`, the message escaped onto one line. The record that
-    /// holds the entry states its time.
+    /// Writes `<unit> <priority>: <message>`, the message escaped onto one line.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             f,

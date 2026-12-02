@@ -1,5 +1,4 @@
-//! The crate's error: roles, a declaration's builds, a closure's hash and a managed file's path
-//! that fail to parse, and a host's endpoint that fails to bind its port.
+//! The crate's [`Error`].
 
 use identity::{Host, Id, Name};
 
@@ -19,7 +18,7 @@ pub enum Error {
         /// The name it gives.
         found: Name,
     },
-    /// The text is other than a relative path of plain components.
+    /// The text is not a relative path of normal components.
     #[error("invalid path `{found}`: must be relative, without `.` or `..` components")]
     Path {
         /// The text offered as a path.
@@ -33,7 +32,7 @@ pub enum Error {
         /// The name it gives twice.
         found: Name,
     },
-    /// The text is other than a closure's hash.
+    /// The text is not a closure's hash.
     #[error("invalid build hash `{found}`: must be 64 hex characters")]
     Closure {
         /// The text offered as a hash.
@@ -45,7 +44,7 @@ pub enum Error {
         /// The host the build is for.
         found: Id<Host>,
     },
-    /// A host's endpoint failed to bind its UDP port ([`Relay::host`](crate::Relay::host)).
+    /// A host's endpoint cannot bind its UDP port ([`Relay::host`](crate::Relay::host)).
     #[error("failed to bind UDP port `{port}`")]
     Bind {
         /// The port.

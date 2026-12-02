@@ -1,11 +1,9 @@
 //! Admission: who reaches a host's endpoint, and who may do what there.
 //!
-//! A host admits two kinds of endpoint. It admits a host the newest `Declaration`'s topology
-//! names, and a `belmont` process the cluster's key signed: on [`ALPN`], which a host accepts
-//! from any endpoint, the process sends the cluster key's signature over its own endpoint id, and
-//! the host admits the endpoint while that connection stays open. A connection that presents no
-//! signature is closed after a bound, and the host bounds how many it holds open. [`Admission`]
-//! is the host's half, and [`Client`] the process's.
+//! A host admits the hosts the newest `Declaration`'s topology names, and each `belmont` process
+//! the cluster's key signed. On [`ALPN`], which a host accepts from any endpoint, a process sends
+//! the cluster key's signature over its endpoint id; the host admits the endpoint while that
+//! connection stays open. [`Admission`] is the host's half, [`Client`] the process's.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -27,8 +25,7 @@ use crate::topology::{Topology, Writers};
 /// The ALPN of the admission protocol.
 pub const ALPN: &[u8] = b"belmont/admission/0";
 
-/// The application error code of a connection a hook closes: its endpoint is outside the admitted
-/// endpoints.
+/// The application error code of a connection a hook closes because its endpoint is not admitted.
 const NOT_ADMITTED: VarInt = VarInt::from_u32(1);
 
 /// The application error code of an admission connection whose signature fails to verify.
@@ -38,8 +35,8 @@ const REFUSED: VarInt = VarInt::from_u32(2);
 /// [`PRESENT`].
 const TIMED_OUT: VarInt = VarInt::from_u32(3);
 
-/// The application error code of an admission connection opened past the bounds on connections
-/// that have presented no signature.
+/// The application error code of an admission connection opened past the bounds on unsigned
+/// connections.
 const BUSY: VarInt = VarInt::from_u32(4);
 
 /// The byte a host answers a verified signature with.
@@ -48,30 +45,27 @@ const ADMITTED: u8 = 1;
 /// The longest an admission connection takes to present its signature.
 const PRESENT: Duration = Duration::from_secs(5);
 
-/// The most admission connections one endpoint holds open before it presents a signature.
+/// The most unsigned admission connections one endpoint holds open.
 const UNSIGNED_PER_ENDPOINT: usize = 4;
 
-/// The most admission connections a host holds open that have presented no signature.
+/// The most unsigned admission connections a host holds open.
 const UNSIGNED: usize = 256;
 
 /// Open admission connections, counted by their endpoint.
 type Connections = Arc<Mutex<BTreeMap<EndpointId, usize>>>;
 
-/// A host's admission: the cluster's id, the log's folds once they are set, the endpoints whose
-/// signature the host holds, each with its count of open admission connections, and the
-/// admission connections that have presented no signature.
+/// A host's admission: the one answer to who may do what on the host.
 ///
-/// It answers every question of who may do what on the host: the endpoint's hook admits an
-/// endpoint (`Admission::admits`), and the log's server asks whether an author writes a topic
-/// ([`Admission::writes`]) and whether an endpoint follows the log ([`Admission::follows`]). It is the endpoint's [`EndpointHooks`] and the
-/// [`ProtocolHandler`] of [`ALPN`]. Clones share one state.
+/// It is the endpoint's [`EndpointHooks`], which admit an endpoint (`Admission::admits`), and the
+/// [`ProtocolHandler`] of [`ALPN`]. The log's server asks it whether an author writes a topic
+/// ([`Admission::writes`]) and whether an endpoint follows the log ([`Admission::follows`]).
+/// Clones share one state.
 ///
-/// Before the folds are set, and while they hold no `Declaration`, the host admits
-/// signed processes alone, which write every topic beyond the hosts' own records.
+/// Until the folds hold a `Declaration`, the host admits signed processes alone.
 ///
-/// Any endpoint opens an admission connection, so the host bounds the ones that have presented
-/// no signature, as a QUIC server bounds its handshakes: each has five seconds to present one,
-/// one endpoint holds 4 open, and the host 256.
+/// Any endpoint may open an admission connection, so the host bounds unsigned ones as a QUIC
+/// server bounds its handshakes: each has five seconds to present a signature, one endpoint holds
+/// 4 open, and the host 256.
 ///
 /// # Examples
 ///
@@ -106,8 +100,7 @@ struct State {
 }
 
 impl Admission {
-    /// Returns the admission of a host in the cluster `cluster`, which admits signed processes
-    /// alone until its folds are set.
+    /// Returns the admission of a host in cluster `cluster`.
     #[must_use]
     pub fn new(cluster: Id<Cluster>) -> Self {
         Admission(Arc::new(State {
@@ -118,12 +111,12 @@ impl Admission {
         }))
     }
 
-    /// Sets the log's folds, whose newest `Declaration`'s topology then decides which hosts are
-    /// admitted and who writes a host's own records.
+    /// Sets the log's folds, whose newest `Declaration` then decides which hosts are admitted and
+    /// who writes a host's own records.
     ///
     /// # Panics
     ///
-    /// Panics when the folds are already set.
+    /// Panics if the folds are already set.
     pub fn set_folds(&self, folds: Folds) {
         assert!(self.0.folds.set(folds).is_ok(), "the folds are set once");
     }
@@ -136,8 +129,10 @@ impl Admission {
             || self.topology(|topology| topology.is_some_and(|t| t.host(endpoint).is_some()))
     }
 
-    /// Returns whether `author` writes `topic`. The topic of a host's own record is written by
-    /// the hosts `protocol` fixes ([`Writers::of`]); every other topic by a signed process.
+    /// Returns whether `author` writes `topic`.
+    ///
+    /// The hosts `Writers::of` names write a host's own records; a signed process writes every
+    /// other topic.
     #[must_use]
     pub fn writes(&self, author: &EndpointId, topic: &str) -> bool {
         self.topology(|topology| {
@@ -150,8 +145,7 @@ impl Admission {
         })
     }
 
-    /// Returns whether `endpoint` follows the log: it is the host the newest `Declaration` names
-    /// for the log.
+    /// Returns whether `endpoint` is the host the newest `Declaration` names for the log.
     #[must_use]
     pub fn follows(&self, endpoint: &EndpointId) -> bool {
         self.topology(|topology| {
@@ -162,15 +156,14 @@ impl Admission {
         })
     }
 
-    /// Returns whether `endpoint` is a `belmont` process the cluster's key signed, whose admission
-    /// connection is open.
+    /// Returns whether `endpoint` is a signed `belmont` process with an open admission
+    /// connection.
     #[must_use]
     fn is_signed(&self, endpoint: &EndpointId) -> bool {
         lock(&self.0.signed).contains_key(endpoint)
     }
 
-    /// Returns `f` of the newest `Declaration`'s topology, or of `None` before the host has read
-    /// one.
+    /// Returns `f` of the newest `Declaration`'s topology, or of `None` before there is one.
     fn topology(&self, f: impl FnOnce(Option<&Topology>) -> bool) -> bool {
         let folds = self.0.folds.get().map(Folds::borrow);
         let declaration = folds.as_ref().and_then(Ref::declaration);
@@ -179,7 +172,7 @@ impl Admission {
 }
 
 impl EndpointHooks for Admission {
-    /// Accepts a connection on [`ALPN`], and otherwise as [`admit`] does with
+    /// Accepts a connection on [`ALPN`], and any other as `admit` does with
     /// `Admission::admits`.
     async fn after_handshake(&self, connection: &Connection) -> AfterHandshakeOutcome {
         admit(connection, |remote| {
@@ -189,10 +182,11 @@ impl EndpointHooks for Admission {
 }
 
 impl ProtocolHandler for Admission {
-    /// Reads the signature the remote endpoint sends, verifies it against the cluster's id over
-    /// the remote's endpoint id, and holds the endpoint as signed until the connection closes. A
-    /// signature that fails to verify closes the connection, as does one that takes longer than
-    /// [`PRESENT`] to arrive, and a connection opened past the bounds on unsigned connections.
+    /// Verifies the remote's signature over its endpoint id and holds the endpoint as signed
+    /// until the connection closes.
+    ///
+    /// Closes a connection whose signature fails to verify or takes longer than five seconds, or
+    /// that is opened past the bounds on unsigned connections.
     async fn accept(&self, connection: Connection) -> Result<(), AcceptError> {
         let remote = connection.remote_id();
         let Some(unsigned) = Guard::within(&self.0.unsigned, remote) else {
@@ -235,8 +229,7 @@ impl ProtocolHandler for Admission {
     }
 }
 
-/// The guard of one open admission connection of an endpoint, counted among `connections` while
-/// it lives.
+/// The guard of one open admission connection, counted among `connections` while it lives.
 struct Guard {
     connections: Connections,
     endpoint: EndpointId,
@@ -252,8 +245,8 @@ impl Guard {
         }
     }
 
-    /// Counts one more unsigned connection of `endpoint` among `unsigned`, or returns `None`
-    /// when `endpoint` holds [`UNSIGNED_PER_ENDPOINT`] or the host [`UNSIGNED`].
+    /// Counts one more unsigned connection of `endpoint` among `unsigned`, or returns `None` if
+    /// `endpoint` holds [`UNSIGNED_PER_ENDPOINT`] or the host [`UNSIGNED`].
     fn within(unsigned: &Connections, endpoint: EndpointId) -> Option<Self> {
         let mut counts = lock(unsigned);
         let held = counts.get(&endpoint).copied().unwrap_or_default();
@@ -269,7 +262,7 @@ impl Guard {
 }
 
 impl Drop for Guard {
-    /// Counts one fewer, and drops the endpoint from the connections at none.
+    /// Counts one fewer, removing the endpoint at zero.
     fn drop(&mut self) {
         let mut connections = lock(&self.connections);
         if let Some(count) = connections.get_mut(&self.endpoint) {
@@ -281,14 +274,12 @@ impl Drop for Guard {
     }
 }
 
-/// A `belmont` process's endpoint: bound under a fresh key, admitted by each host it connects to,
-/// and admitting the hosts its declaration names.
+/// A `belmont` process's endpoint, bound under a fresh key, admitted by each host it connects to.
 ///
-/// Its outgoing hook presents the cluster key's signature over its endpoint id to a host on
-/// [`ALPN`] before the first connection to that host, and again before a connection once the
-/// admission connection has closed, as it does when the host's process restarts. Its incoming
-/// hook accepts the hosts it was bound with, so a blob store can fetch from it. Dropping the
-/// client stops it presenting.
+/// Before connecting to a host, its outgoing hook presents the signature on [`ALPN`] unless an
+/// admission connection to that host is open, so it presents again after the host's process
+/// restarts. Its incoming hook accepts the hosts it was bound with, so a blob store can fetch from
+/// it. Dropping the client stops it presenting.
 ///
 /// # Examples
 ///
@@ -324,8 +315,7 @@ impl fmt::Debug for Client {
 #[derive(Debug, Clone)]
 struct Hooks(Arc<Shared>);
 
-/// What the clones of a [`Client`]'s hooks share: the signature it presents, the hosts it admits,
-/// its endpoint while the client lives, and its admission connection to each host it reached.
+/// What the clones of a [`Client`]'s hooks share.
 struct Shared {
     signature: Signature,
     hosts: BTreeSet<EndpointId>,
@@ -342,12 +332,11 @@ impl fmt::Debug for Shared {
 }
 
 impl Client {
-    /// Binds `builder` under a fresh key whose endpoint id `cluster` signs, with hooks that
-    /// present the signature to each host before connecting to it and admit `hosts`.
+    /// Binds `builder` under a fresh key whose endpoint id `cluster` signs, admitting `hosts`.
     ///
     /// # Errors
     ///
-    /// The endpoint failing to bind.
+    /// The error of binding the endpoint.
     pub async fn bind(
         builder: Builder,
         cluster: &Seed<Cluster>,
@@ -380,8 +369,8 @@ impl Drop for Client {
 }
 
 impl Shared {
-    /// Returns whether this endpoint holds an open admission connection to `host`, presenting
-    /// its signature on a new one when it holds none.
+    /// Returns whether this endpoint holds an open admission connection to `host`, opening one
+    /// if it holds none.
     async fn admitted(&self, host: EndpointId) -> bool {
         let slot = Arc::clone(lock(&self.admissions).entry(host).or_default());
         let mut held = slot.lock().await;
@@ -398,7 +387,7 @@ impl Shared {
         held.is_some()
     }
 
-    /// Opens an admission connection to `host` and presents the signature, and returns the
+    /// Opens an admission connection to `host`, presents the signature, and returns the
     /// connection once the host admits this endpoint.
     async fn present(&self, endpoint: &Endpoint, host: EndpointId) -> Option<Connection> {
         let presented = async {
@@ -441,9 +430,8 @@ impl EndpointHooks for Hooks {
     }
 }
 
-/// Returns what an endpoint's hook does with `connection` once its handshake completes: accepts
-/// it when this endpoint opened it or `admits` its remote endpoint, and closes it as
-/// [`NOT_ADMITTED`] otherwise.
+/// Returns what an endpoint's hook does with `connection` after its handshake: accepts it if this
+/// endpoint opened it or `admits` the remote, and closes it as [`NOT_ADMITTED`] otherwise.
 fn admit(
     connection: &Connection,
     admits: impl FnOnce(&EndpointId) -> bool,

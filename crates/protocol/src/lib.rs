@@ -1,33 +1,22 @@
-//! protocol: what the log means. A running host understands records and derivations, and nothing
-//! else of a declaration, so the records carry everything a role's authority rests on.
+//! What the log means.
 //!
-//! - The records: a `belmont` process the cluster's key signed appends a [`Declaration`] naming
-//!   the cluster's [`Topology`] and the [`Build`] of each host's system, which names the host's
-//!   target; a builder appends a [`Deploy`] reporting each build it is assigned, and a host
-//!   assigned none, a darwin host, builds its own; each host appends a [`Status`] of the system
-//!   it runs and a [`Diagnostic`] for each journal entry of belmont's units. Each is a
-//!   `log::Payload` on its own topic, encoded through `identity`'s `Format`, in a module of its
-//!   own.
-//! - The topology: the hosts and the [`Roles`] they hold, and what the roles decide: the hosts of
-//!   the cluster, the providers of blobs, and the writers of the hosts' own records: `deploy`, by
-//!   the builders, and `status` and `diagnostic`, by every host. Every other topic,
-//!   `declaration` among them, is written by a signed process.
-//! - Admission: one [`admission::Admission`] per host answers who reaches its endpoint and who
-//!   may do what there, from the newest `Declaration`'s topology and the processes whose
-//!   signature it holds; [`admission::Client`] is a `belmont` process's half.
-//! - The relay: [`Relay`], the preset every endpoint of a cluster is built with, from the relay
-//!   the cluster declares or n0's; a host binds its endpoint with [`Relay::host`], on
-//!   [`Relay::PORT`], which its firewall opens.
-//! - The process's configuration: [`process::Process`], what a host's process reads of its closure,
-//!   which `build` writes and the process reads.
-//! - The folds: [`Folds`] folds the `declaration`, `deploy` and `status` topics of a log and keeps
-//!   them current; [`Deploys`] and [`Statuses`] fold record by record with `insert`, idempotent
-//!   under redelivery, and the newest `Declaration` is [`Declarations`], folded with
-//!   [`Declaration::newest`].
-//! - The decisions: methods of [`fold::Ref`], the folds borrowed ([`Folds::borrow`]), and of a
-//!   `Declaration`, among them what `belmont apply` plans and reports, a host's [`Change`] and
-//!   [`Progress`] and the [`Outcome`] of them all, which read time only from records, so a
-//!   recorded log replays to the same decisions.
+//! A running host understands records and derivations and nothing else of a declaration, so the
+//! records carry everything a role's authority rests on.
+//!
+//! - Records, each a `log::Payload` on its own topic: a signed `belmont` process appends a
+//!   [`Declaration`] of the [`Topology`] and each host's [`Build`]; a builder appends a [`Deploy`]
+//!   for each build it is assigned, and a darwin host builds its own; each host appends a
+//!   [`Status`] of the system it runs and a [`Diagnostic`] per journal entry of belmont's units.
+//! - [`Topology`]: the hosts and their [`Roles`], which decide the cluster's hosts, the blob
+//!   providers, and the writers of `deploy` (the builders) and of `status` and `diagnostic` (every
+//!   host). A signed process writes every other topic.
+//! - [`admission`]: who reaches a host's endpoint and what they may do there.
+//! - [`Relay`]: the relay preset every endpoint of a cluster is built with.
+//! - [`process::Process`]: the configuration a host's process reads from its closure.
+//! - [`Folds`]: the folds of the `declaration`, `deploy` and `status` topics.
+//! - The decisions: methods of [`fold::Ref`] and of a `Declaration`, among them what
+//!   `belmont apply` plans and reports, a host's [`Change`] and [`Progress`], and their
+//!   [`Outcome`]. They read time only from records, so a log replays to the same decisions.
 //!
 //! # Examples
 //!
