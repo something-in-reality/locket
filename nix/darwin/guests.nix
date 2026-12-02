@@ -69,8 +69,11 @@ let
         RunAtLoad = true;
         # launchd starts the agent once the guest's disk exists, and again whenever it exits.
         KeepAlive.PathState.${guest.image} = true;
-        # Longer than systemd's default stop timeout, 90 s, so a guest's units stop in time.
-        ExitTimeOut = 120;
+        # launchd's longest wait from SIGTERM to SIGKILL: it lowers larger values to 60, and
+        # without the key it waits 5 s. The hypervisor ends every stop within 50 s.
+        ExitTimeOut = 60;
+        # Without a process type launchd applies light resource limits, throttling CPU and I/O.
+        ProcessType = "Interactive";
         StandardErrorPath = "${directory guest}/hypervisor.log";
       };
     };
