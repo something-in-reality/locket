@@ -1,5 +1,4 @@
-//! [`Config`]: what nix on this machine builds for, as `nix config show` and the machines its
-//! `builders` setting names state it.
+//! [`Config`], the platforms this machine's nix builds for.
 
 use std::collections::BTreeSet;
 use std::io;
@@ -11,8 +10,8 @@ use crate::command::{nix, run};
 use crate::error::{Error, Result};
 use crate::platform::Platform;
 
-/// The platforms nix on this machine builds for: its own `system`, its `extra-platforms`, and the
-/// systems of each machine its `builders` setting names, each a [`Platform`] belmont names.
+/// The platforms this machine's nix builds for: its `system`, its `extra-platforms` and the systems
+/// of its `builders`, each a [`Platform`] belmont knows.
 ///
 /// # Examples
 ///
@@ -47,13 +46,12 @@ struct Setting<T> {
 }
 
 impl Config {
-    /// Reads nix's settings with `nix config show`, and each machines file its `builders` setting
-    /// names.
+    /// Reads nix's settings with `nix config show`, and the machines files its `builders` name.
     ///
     /// # Errors
     ///
-    /// [`Error::Io`], [`Error::Exit`] and [`Error::Json`] when nix fails, and [`Error::Machines`]
-    /// when a machines file exists and fails to read.
+    /// [`Error::Io`], [`Error::Exit`] or [`Error::Json`] if nix fails, and [`Error::Machines`] if
+    /// a machines file exists but cannot be read.
     pub async fn show() -> Result<Config> {
         let shown: Shown = run(nix().args(["config", "show", "--json"]), &[])
             .await?
@@ -68,14 +66,14 @@ impl Config {
         Ok(Config { platforms })
     }
 
-    /// Returns whether nix on this machine builds for `platform`, itself or on a builder.
+    /// Returns whether this machine's nix builds for `platform`, locally or on a builder.
     #[must_use]
     pub fn builds(&self, platform: Platform) -> bool {
         self.platforms.contains(&platform)
     }
 }
 
-/// Reads the machines file at `path`, which reads as empty when absent, as nix reads it.
+/// Reads the machines file at `path`, empty if absent, as nix does.
 fn machines(path: &Path) -> Result<String> {
     match std::fs::read_to_string(path) {
         Ok(text) => Ok(text),
@@ -87,10 +85,11 @@ fn machines(path: &Path) -> Result<String> {
     }
 }
 
-/// Returns the systems of the machines `text` names, in nix's `builders` syntax: entries
-/// separated by newlines or `;`, each cut at `#`, an entry `@<path>` the entries of the file
-/// `read` reads at `path`, and otherwise whitespace-separated fields whose second is the
-/// machine's systems, separated by commas, or `system` when absent or `-`.
+/// Returns the systems of the machines `text` names, in nix's `builders` syntax.
+///
+/// Entries are separated by newlines or `;` and cut at `#`. `@<path>` includes the file `read`
+/// returns for `path`. Otherwise an entry's second field lists its systems, separated by commas;
+/// absent or `-`, it is `system`.
 fn builders(
     text: &str,
     system: &str,

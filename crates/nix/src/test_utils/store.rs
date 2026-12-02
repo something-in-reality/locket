@@ -1,5 +1,5 @@
-//! [`Store`]: a store held in memory and served over nix's worker protocol on a Unix socket, as
-//! nix's daemon serves the machine's, for tests on any platform and inside the build sandbox.
+//! [`Store`], an in-memory store served over nix's worker protocol, for tests on any platform and
+//! inside the build sandbox.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
@@ -30,14 +30,13 @@ struct Recipe {
     built: std::result::Result<String, String>,
 }
 
-/// A store held in memory, served over nix's worker protocol on a Unix socket, which
-/// [`Daemon::connect`](crate::Daemon::connect) dials as it dials nix's daemon.
+/// An in-memory store served over nix's worker protocol on a Unix socket, for
+/// [`Daemon::connect`](crate::Daemon::connect).
 ///
-/// Every path is a regular file. A derivation is a `.drv` file of the store's own, which states
-/// its output's path and its contents or the failure its build reports, so a derivation built in
-/// another `Store` that installed its closure builds the same output. The store serves the
-/// operations [`Daemon`](crate::Daemon) asks for, and records each path its builds realised and
-/// each path a client added. Clones share the store; the socket closes once the last is dropped.
+/// Every path is a regular file. A `.drv` file states its output's path and contents, or the
+/// failure its build reports, so a derivation builds the same output in any `Store` holding its
+/// closure. The store records each path its builds realised and each path a client added. Clones
+/// share the store; the socket closes when the last is dropped.
 #[derive(Debug, Clone)]
 pub struct Store {
     paths: Arc<Mutex<Paths>>,
@@ -68,7 +67,7 @@ impl Store {
     ///
     /// # Panics
     ///
-    /// The socket failing to bind.
+    /// Panics if the socket cannot be bound.
     #[must_use]
     pub fn serve(socket: &Path) -> Store {
         let paths = Arc::new(Mutex::new(Paths::default()));
@@ -95,12 +94,12 @@ impl Store {
         &self.socket
     }
 
-    /// Adds a regular file named `name` holding `contents` that refers to `references`, and
-    /// returns its path, a function of the three.
+    /// Adds a regular file named `name` holding `contents` with `references`, and returns its
+    /// path, a function of the three.
     ///
     /// # Panics
     ///
-    /// A reference the store lacks.
+    /// Panics if the store lacks a reference.
     pub fn add(
         &self,
         name: &str,
@@ -128,9 +127,10 @@ impl Store {
         store_path
     }
 
-    /// Adds the `.drv` file of a derivation named `name` whose build gives a file holding the
-    /// text `built`, or fails with its error, and returns the derivation. Its output's path is a
-    /// function of the `.drv` file's.
+    /// Adds a derivation named `name` whose build gives a file holding `built`, or fails with its
+    /// error.
+    ///
+    /// The output's path is a function of the `.drv` file's.
     pub fn derivation<T: Output>(
         &self,
         name: &str,
@@ -152,7 +152,7 @@ impl Store {
         Derivation::new(drv_path, out)
     }
 
-    /// Returns the contents of `store_path`, `None` when the store lacks it.
+    /// Returns the contents of `store_path`, or `None` if the store lacks it.
     #[must_use]
     pub fn contents(&self, store_path: &StorePath) -> Option<Vec<u8>> {
         let paths = self.lock();
@@ -184,8 +184,9 @@ impl Store {
 }
 
 impl Paths {
-    /// Holds the path `path_info` describes with its NAR, unless held already; refuses a path
-    /// whose references the store lacks, as nix does.
+    /// Adds the path `path_info` describes from its NAR, unless held already.
+    ///
+    /// Refuses a path whose references the store lacks, as nix does.
     fn insert(&mut self, path_info: PathInfo, nar: Vec<u8>) -> std::result::Result<(), String> {
         let store_path = &path_info.store_path;
         if let Some(reference) = path_info
@@ -203,8 +204,9 @@ impl Paths {
         Ok(())
     }
 
-    /// Builds the output of the derivation `drv_path`, and returns the build's status and
-    /// message; refuses a derivation the store lacks.
+    /// Builds derivation `drv_path`'s output and returns the build's status and message.
+    ///
+    /// Refuses a derivation the store lacks.
     fn build(&mut self, drv_path: &StorePath) -> std::result::Result<(Status, String), String> {
         let (_, nar) = self
             .held
@@ -236,7 +238,7 @@ impl Paths {
     }
 }
 
-/// Returns the path named `name` whose digest is the first twenty bytes of `hash`.
+/// Returns the path named `name` whose digest is the first 20 bytes of `hash`.
 fn path(name: &str, hash: &[u8]) -> StorePath {
     let digest = nix_base32::to_nix_base32(&hash[..20]);
     format!("{STORE_DIR}/{digest}-{name}")
@@ -253,7 +255,7 @@ fn regular(contents: &[u8]) -> Vec<u8> {
     .to_nar()
 }
 
-/// Returns the contents of the regular file `nar` holds, `None` when it holds anything else.
+/// Returns the contents of the regular file `nar` holds, or `None` if it holds anything else.
 fn contents(nar: &[u8]) -> Option<Vec<u8>> {
     let mut reader = nar;
     let mut token = || -> Option<Vec<u8>> {
@@ -272,8 +274,7 @@ fn contents(nar: &[u8]) -> Option<Vec<u8>> {
     (token()? == b")").then_some(contents)
 }
 
-/// Serves one client: the handshake, then each operation it asks for until it closes the
-/// connection.
+/// Serves one client from the handshake until it closes the connection.
 async fn connection(stream: UnixStream, paths: &Mutex<Paths>) -> Result<()> {
     let mut stream = BufStream::new(stream);
     if wire::number(&mut stream).await? != CLIENT_MAGIC {
@@ -475,9 +476,8 @@ mod tests {
     use super::*;
     use crate::{Daemon, System};
 
-    // A derivation added to one store, its closure copied to another as its NAR, builds there
-    // into the output the derivation names, whose contents the build gave; a derivation whose
-    // build fails reports its error.
+    // A derivation copied to another store builds there to the output it names; a failing build
+    // reports its error.
     #[tokio::test]
     async fn derivation_copied_to_another_store_builds_there() {
         let dir = tempfile::tempdir().expect("a directory");

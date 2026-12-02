@@ -1,7 +1,4 @@
-//! The crate's error: nix failing to start or exiting unsuccessfully, a printed document departing
-//! from the shape a verb reads, text breaking nix's grammar for a value, and the daemon failing to
-//! answer, refusing an operation, reporting a build failed, or withholding the trust an operation
-//! takes.
+//! The crate's [`Error`].
 
 use std::io;
 use std::path::PathBuf;
@@ -16,7 +13,7 @@ pub type Result<T, E = Error> = std::result::Result<T, E>;
 /// What `nix` refuses.
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
-    /// nix failed to start, or what it read or wrote failed to transfer.
+    /// An I/O error running nix.
     #[error("failed to run `{command}`")]
     Io {
         /// The command line.
@@ -31,21 +28,21 @@ pub enum Error {
         command: String,
         /// How nix exited.
         status: ExitStatus,
-        /// The errors nix logged, stripped of their styling, and the lines other programs wrote to
-        /// its standard error, in the order they arrived.
+        /// The errors nix logged and other programs' lines on its standard error, in order,
+        /// stripped of styling.
         message: String,
     },
-    /// nix printed a document that departs from the shape the verb reads.
+    /// nix printed JSON other than what the command reads.
     #[error("invalid output of `{command}`, beginning `{document}`")]
     Json {
         /// The command line.
         command: String,
         /// The document's first characters.
         document: String,
-        /// Where the document departs from that shape.
+        /// Where the document departs from what is read.
         source: serde_json::Error,
     },
-    /// The text breaks nix's grammar for the value expected.
+    /// The text is not a value of the kind expected, in nix's grammar.
     #[error("expected {expected}, found `{found}`")]
     Value {
         /// The value nix's grammar spells at this position.
@@ -53,8 +50,7 @@ pub enum Error {
         /// The text that was offered.
         found: String,
     },
-    /// The connection to the daemon failed to open or to transfer, or a broken operation closed
-    /// it.
+    /// An I/O error on the connection to the daemon, or the connection is closed.
     #[error("failed to talk to the nix daemon")]
     Daemon(#[source] io::Error),
     /// The daemon answered outside the worker protocol.
@@ -71,22 +67,20 @@ pub enum Error {
         /// The daemon's reason, stripped of its styling.
         message: String,
     },
-    /// nix reports a build failed: the derivations that failed and the lines that carry why.
+    /// A build failed.
     #[error("build failed:\n{message}")]
     Build {
-        /// Each failed derivation with its status and nix's reason, the errors nix logged, and
-        /// the last lines of the build's log that name an error or a signal, stripped of their
-        /// styling.
+        /// Each failed derivation with its status and reason, the errors nix logged, and the
+        /// build log's last lines naming an error or a signal, stripped of styling.
         message: String,
     },
-    /// The daemon withholds its trust from this client, which adding a path without a signature
-    /// takes.
+    /// The daemon does not trust this client to add an unsigned path.
     #[error("unsigned `{store_path}` not permitted: user not in nix's `trusted-users`")]
     Trust {
         /// The path.
         store_path: StorePath,
     },
-    /// A machines file nix's `builders` setting names failed to read.
+    /// A machines file named by nix's `builders` setting cannot be read.
     #[error("failed to read machines file `{}`", path.display())]
     Machines {
         /// The file.
@@ -94,13 +88,13 @@ pub enum Error {
         /// What the operating system refused.
         source: io::Error,
     },
-    /// A NAR handed to the daemon failed to read.
+    /// Reading a NAR to send to the daemon failed.
     #[error("failed to read the NAR for the nix daemon")]
     Source(#[source] io::Error),
-    /// The sink a NAR from the daemon was written to failed.
+    /// Writing a NAR from the daemon failed.
     #[error("failed to write the NAR from the nix daemon")]
     Sink(#[source] io::Error),
-    /// The NAR the daemon sent hashes to other than what the store records of its path.
+    /// A NAR from the daemon does not match the hash the store records for its path.
     #[error("mismatched NAR hash for `{store_path}`: expected {expected}, found {found}")]
     NarHash {
         /// The path.
@@ -116,7 +110,7 @@ pub enum Error {
         /// The path.
         store_path: StorePath,
     },
-    /// A link failed to resolve.
+    /// A link cannot be resolved.
     #[error("failed to resolve link `{}`", path.display())]
     Link {
         /// The link.
@@ -124,7 +118,7 @@ pub enum Error {
         /// What the operating system refused.
         source: io::Error,
     },
-    /// The link that keeps a built output from the garbage collector failed to write.
+    /// The garbage collector root of a built output cannot be written.
     #[error("failed to write link `{}`", path.display())]
     OutLink {
         /// The link.
@@ -135,7 +129,7 @@ pub enum Error {
 }
 
 impl Error {
-    /// Returns the refusal of `found`, in [`Error::Value`].
+    /// Returns an [`Error::Value`] for `found`.
     pub(crate) fn value(expected: &'static str, found: impl Into<String>) -> Self {
         Error::Value {
             expected,

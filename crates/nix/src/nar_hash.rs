@@ -1,4 +1,4 @@
-//! [`NarHash`]: the SHA-256 hash of a store object's NAR serialisation.
+//! [`NarHash`], the SHA-256 hash of a NAR.
 
 use std::fmt;
 use std::str::FromStr;
@@ -12,9 +12,9 @@ use crate::error::{Error, Result};
 /// The SRI prefix of a SHA-256 hash.
 const SHA256: &str = "sha256-";
 
-/// The SHA-256 hash of a NAR serialisation, nix's `narHash`: what pins a tree a fetch returns.
+/// The SHA-256 hash of a NAR, nix's `narHash`.
 ///
-/// Its text is SRI, `sha256-` and standard base64, as nix prints it, and serde writes the text.
+/// `Display`, `FromStr` and serde use SRI, `sha256-` and standard base64, as nix prints it.
 ///
 /// # Examples
 ///
@@ -25,9 +25,6 @@ const SHA256: &str = "sha256-";
 /// assert_eq!(hash.to_string(), "sha256-xGE8dfzjbWHHBekBW4Vol8kArlK65oTCSG/bVNcyYDc=");
 /// # Ok::<(), nix::Error>(())
 /// ```
-///
-/// Public as the type of [`PathInfo::nar_hash`](crate::PathInfo::nar_hash) and
-/// [`Tree::nar_hash`](crate::Tree::nar_hash), which callers hold by inference.
 #[derive(
     Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, SerializeDisplay, DeserializeFromStr,
 )]
@@ -53,7 +50,7 @@ impl FromStr for NarHash {
     ///
     /// # Errors
     ///
-    /// [`Error::Value`] when the text is anything else.
+    /// [`Error::Value`] if the text is not such a hash.
     fn from_str(text: &str) -> Result<Self> {
         text.strip_prefix(SHA256)
             .and_then(|digest| STANDARD.decode(digest).ok())

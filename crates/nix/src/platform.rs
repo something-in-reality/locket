@@ -1,12 +1,13 @@
-//! [`Platform`]: the platform a host's system runs on, as nixpkgs' `hostPlatform` names it.
+//! [`Platform`], the platform a host's system runs on.
 
 use serde_with::{DeserializeFromStr, SerializeDisplay};
 use strum::{Display, EnumString};
 
 use crate::error::Error;
 
-/// A platform belmont builds for: an architecture on Linux or on Darwin, as nix spells the pair
-/// and nixpkgs' `hostPlatform` takes it. `Display`, `FromStr` and serde use that spelling.
+/// A platform belmont builds for, as nix's `system` and nixpkgs' `hostPlatform` spell it.
+///
+/// `Display`, `FromStr` and serde use that spelling.
 ///
 /// # Examples
 ///
@@ -50,8 +51,7 @@ pub enum Platform {
 }
 
 impl Platform {
-    /// Returns the Linux platform of this platform's architecture: the platform of a guest
-    /// whose hypervisor runs on this one.
+    /// Returns the Linux platform of this architecture, that of a guest on this platform.
     #[must_use]
     pub fn linux(self) -> Platform {
         match self {
@@ -67,7 +67,7 @@ impl Platform {
     }
 }
 
-/// Returns the refusal of `text`, which names a platform outside the four belmont builds for.
+/// Returns the error for `text`, which is not a platform belmont builds for.
 fn refused(text: &str) -> Error {
     Error::value(
         "`x86_64-linux`, `aarch64-linux`, `x86_64-darwin` or `aarch64-darwin`",

@@ -1,9 +1,6 @@
-//! Test fixtures: derivations and systems at given store paths, and stores prepared with nix's own
-//! programs.
-//!
-//! The `test-utils` feature exports them, for tests of crates that hold nix's values; a build of a
-//! program leaves the feature off. [`Store`] is a store in memory that a [`crate::Daemon`] reaches
-//! as it reaches nix's daemon.
+//! Test fixtures, behind the `test-utils` feature: derivations and systems at given store paths,
+//! stores prepared with nix's own programs, and [`Store`], an in-memory store that speaks the
+//! worker protocol.
 
 mod store;
 
@@ -14,25 +11,23 @@ use std::process::{Command, Stdio};
 pub use self::store::Store;
 use crate::{Derivation, Output, StorePath, System};
 
-/// Returns a fixture: the derivation of the `.drv` file `drv_path`, whose `out` output is
-/// `out_path`.
+/// Returns the derivation of `drv_path` whose `out` output is `out_path`.
 #[must_use]
 pub fn derivation<T: Output>(drv_path: StorePath, out_path: StorePath) -> Derivation<T> {
     Derivation::new(drv_path, out_path)
 }
 
-/// Returns a fixture: the system whose toplevel is `toplevel`.
+/// Returns the system whose toplevel is `toplevel`.
 #[must_use]
 pub fn system(toplevel: StorePath) -> System {
     System::from(&derivation(toplevel.clone(), toplevel))
 }
 
-/// Instantiates `expression`, which evaluates to one derivation, into the store at `store` with
-/// `nix-instantiate`, and returns the derivation with the `out` output `nix-store` reads from it.
+/// Instantiates `expression`, one derivation, into the store at `store` with `nix-instantiate`.
 ///
 /// # Panics
 ///
-/// Either program failing.
+/// Panics if `nix-instantiate` or `nix-store` fails.
 #[must_use]
 pub fn instantiate<T: Output>(store: &Path, expression: &str) -> Derivation<T> {
     let mut instantiate = Command::new("nix-instantiate");
@@ -49,12 +44,12 @@ pub fn instantiate<T: Output>(store: &Path, expression: &str) -> Derivation<T> {
     derivation(drv_path, out_path)
 }
 
-/// Returns the requisites of `path` in the store at `store`: its closure, as
-/// `nix-store --query --requisites` lists it.
+/// Returns the closure of `path` in the store at `store`, as `nix-store --query --requisites`
+/// lists it.
 ///
 /// # Panics
 ///
-/// `nix-store` failing.
+/// Panics if `nix-store` fails.
 #[must_use]
 pub fn requisites(store: &Path, path: &StorePath) -> BTreeSet<StorePath> {
     printed(nix_store().arg("--store").arg(store).args([
@@ -68,7 +63,7 @@ pub fn requisites(store: &Path, path: &StorePath) -> BTreeSet<StorePath> {
 ///
 /// # Panics
 ///
-/// `nix` failing.
+/// Panics if `nix` fails.
 #[must_use]
 pub fn held(store: &Path) -> BTreeSet<StorePath> {
     let mut nix = Command::new("nix");
@@ -82,7 +77,7 @@ pub fn held(store: &Path) -> BTreeSet<StorePath> {
 ///
 /// # Panics
 ///
-/// `nix-store` failing.
+/// Panics if `nix-store` fails.
 #[must_use]
 pub fn add(path: &Path) -> StorePath {
     one(nix_store().arg("--add").arg(path))

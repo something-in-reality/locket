@@ -1,22 +1,20 @@
-//! [`LockFile`]: a flake's `flake.lock`, read for the inputs each of its inputs declares and the
-//! revision each input is locked to.
+//! [`LockFile`], a flake's `flake.lock`.
 
 use std::collections::BTreeMap;
 
 use serde::Deserialize;
 
-/// A flake's `flake.lock`, as nix writes it: a graph of nodes from the root node, each naming its
-/// inputs.
+/// A flake's `flake.lock`: a graph of nodes from the root node, each naming its inputs.
 ///
-/// Deserialize reads the file's JSON.
+/// `Deserialize` reads the file's JSON.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct LockFile {
     nodes: BTreeMap<String, Node>,
     root: String,
 }
 
-/// A node of the lock: the inputs its flake declares, each the key of the node it locks to or
-/// the path of inputs from the root it follows, and the source it is locked to.
+/// A node of the lock: its flake's inputs, each a node's key or a `follows` path from the root,
+/// and the source it is locked to.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 struct Node {
     #[serde(default)]
@@ -24,7 +22,7 @@ struct Node {
     locked: Option<Locked>,
 }
 
-/// The source a node is locked to: its revision, when its source has one, and its NAR hash.
+/// The source a node is locked to: its revision, if any, and its NAR hash.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 struct Locked {
     rev: Option<String>,
@@ -33,8 +31,8 @@ struct Locked {
 }
 
 impl LockFile {
-    /// Returns the names of the inputs the flake's input `input` declares, those it follows
-    /// among them, or `None` when the lock holds no input `input`.
+    /// Returns the names of the inputs `input` declares, including those it follows, or `None`
+    /// if the lock holds no input `input`.
     #[must_use]
     pub fn inputs<'a>(&'a self, input: &str) -> Option<impl Iterator<Item = &'a str> + use<'a>> {
         let root = self.nodes.get(&self.root)?;
@@ -43,8 +41,8 @@ impl LockFile {
         Some(node.inputs.keys().map(String::as_str))
     }
 
-    /// Returns each input of the root that locks a node of its own, by name, with the revision
-    /// it is locked to: its source's revision, else its NAR hash.
+    /// Returns each root input that locks a node of its own, by name, with its source's revision,
+    /// else its NAR hash.
     #[must_use]
     pub fn revisions(&self) -> BTreeMap<&str, &str> {
         let Some(root) = self.nodes.get(&self.root) else {

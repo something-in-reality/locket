@@ -1,4 +1,4 @@
-//! [`FlakeRef`]: the text nix resolves an input from, and the locking of a flake's inputs.
+//! [`FlakeRef`], a flake reference.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -16,7 +16,7 @@ use crate::tree::Tree;
 /// The output of a derivation that belmont evaluates.
 const OUT: &str = "out";
 
-/// A flake reference: the text nix resolves an input from, as `github:NixOS/nixpkgs/nixos-unstable`.
+/// A flake reference, as `github:NixOS/nixpkgs/nixos-unstable`.
 ///
 /// `Display` and serde write the text.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, SerializeDisplay, Deserialize)]
@@ -24,25 +24,24 @@ const OUT: &str = "out";
 pub struct FlakeRef(String);
 
 impl FlakeRef {
-    /// Locks each input of the flake the reference names that its `flake.lock` lacks or holds
-    /// of another reference, and writes `flake.lock` beside its `flake.nix`, with
-    /// `nix flake lock`. An input the lock holds is kept.
+    /// Locks the flake's inputs with `nix flake lock`, keeping each input the lock holds at its
+    /// reference.
     ///
     /// # Errors
     ///
-    /// [`Error::Io`](crate::Error::Io) and [`Error::Exit`](crate::Error::Exit) when nix fails.
+    /// [`Error::Io`](crate::Error::Io) or [`Error::Exit`](crate::Error::Exit) if nix fails.
     pub async fn lock(&self) -> Result<()> {
         run(nix().args(["flake", "lock"]).arg(&self.0), &[]).await?;
         Ok(())
     }
 
-    /// Locks again the inputs `inputs` of the flake the reference names, or every input when
-    /// `inputs` is empty, and writes `flake.lock`, with `nix flake update`.
+    /// Relocks `inputs` of the flake, or every input if `inputs` is empty, with
+    /// `nix flake update`.
     ///
     /// # Errors
     ///
-    /// [`Error::Io`](crate::Error::Io) and [`Error::Exit`](crate::Error::Exit) when nix fails,
-    /// as it does for a name that is none of the flake's inputs.
+    /// [`Error::Io`](crate::Error::Io) or [`Error::Exit`](crate::Error::Exit) if nix fails, as it
+    /// does for a name that is not an input of the flake.
     pub async fn update(&self, inputs: impl IntoIterator<Item = impl fmt::Display>) -> Result<()> {
         let mut command = nix();
         command.args(["flake", "update", "--flake", &self.0]);
@@ -51,18 +50,16 @@ impl FlakeRef {
         Ok(())
     }
 
-    /// Evaluates `attribute` of the flake the reference names, a derivation, with
-    /// `nix derivation show`, and returns it, written into the store.
+    /// Evaluates the derivation at `attribute` of the flake with `nix derivation show`.
     ///
-    /// Evaluation is pure and refuses import-from-derivation, so it builds nothing. A reference
-    /// that locks the flake, as [`Tree`]'s does, has nix keep what it evaluates in its evaluation
-    /// cache, so evaluating the attribute again answers from the cache.
+    /// Evaluation is pure and refuses import-from-derivation, so it builds nothing. For a locked
+    /// reference, such as a [`Tree`]'s, nix's evaluation cache answers a repeated evaluation.
     ///
     /// # Errors
     ///
-    /// [`Error::Io`] and [`Error::Exit`] when nix fails, [`Error::Json`] when it answers in
-    /// another shape, and [`Error::Value`] when the answer holds other than one derivation with
-    /// an `out` output.
+    /// [`Error::Io`] or [`Error::Exit`] if nix fails, [`Error::Json`] if nix prints other than
+    /// derivations, and [`Error::Value`] if the attribute is not one derivation with an `out`
+    /// output.
     pub async fn evaluate<T: Output>(&self, attribute: &str) -> Result<Derivation<T>> {
         let mut command = nix();
         command
@@ -85,7 +82,7 @@ impl FlakeRef {
     }
 }
 
-/// Returns the store path `text` names, a base name below the store or an absolute path.
+/// Returns the store path `text` names, relative to the store or absolute.
 fn store_path(text: &str) -> Result<StorePath> {
     Path::new(STORE_DIR).join(text).to_string_lossy().parse()
 }

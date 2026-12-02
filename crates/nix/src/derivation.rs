@@ -1,4 +1,4 @@
-//! [`Derivation`]: an evaluated derivation, typed by its [`Output`], and the build that realises it.
+//! [`Derivation`], an evaluated derivation typed by its [`Output`].
 
 use std::marker::PhantomData;
 use std::path::Path;
@@ -12,31 +12,28 @@ use crate::store_path::StorePath;
 /// The output of a derivation that belmont builds.
 const OUT: &str = "out";
 
-/// What building a derivation produces, constructed from the derivation nix built.
+/// What building a derivation produces.
 ///
-/// [`Derivation::build`] builds the output, then constructs the value from its derivation. A type
-/// reads what the build left at the derivation's out path, such as a description of the files it
-/// holds, and refuses a path that lacks it. A derivation comes from evaluation or from a record,
-/// so an output names the store path of a derivation and no other.
+/// An implementation may read what the build left at the out path and refuse a path that lacks
+/// it.
 pub trait Output: Sized {
-    /// What constructing the output refuses, which holds nix's own refusals.
+    /// The error of constructing the output, which includes nix's [`Error`].
     type Error: From<Error>;
 
     /// Returns the output nix built from `derivation`, at its out path.
     ///
     /// # Errors
     ///
-    /// The type's own refusal of what it finds at the out path.
+    /// The type's error if the out path is not such an output.
     fn from_derivation(derivation: &Derivation<Self>) -> Result<Self, Self::Error>;
 }
 
-/// A derivation, evaluated and written into the store: its `.drv` file, and the store path its
-/// `out` output builds, which identifies the output before it is built.
+/// A derivation in the store: its `.drv` file and the store path of its `out` output, known
+/// before it is built.
 ///
-/// [`Expression::evaluate`](crate::Expression::evaluate) returns one, and [`Derivation::build`]
-/// realises it into a `T` in any store that holds the `.drv` file's closure. serde writes the two
-/// store paths, so a record carries a derivation from the store that evaluated it to the stores
-/// that build it.
+/// Created by [`Expression::evaluate`](crate::Expression::evaluate). serde writes the two store
+/// paths, so a record carries a derivation from the store that evaluated it to those that build
+/// it.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(bound = "")]
 pub struct Derivation<T> {
@@ -69,31 +66,31 @@ impl<T: Output> Derivation<T> {
         &self.out_path
     }
 
-    /// Returns whether the store `daemon` serves holds the `out` output as a valid path. The
-    /// output is a temporary root of `daemon`'s connection from then on, so a store that holds it
+    /// Returns whether `daemon`'s store holds the `out` output as a valid path.
+    ///
+    /// The output becomes a temporary root of `daemon`'s connection, so a store that holds it
     /// keeps it while the connection lasts.
     ///
     /// # Errors
     ///
-    /// [`Error::Daemon`], [`Error::Protocol`] and [`Error::Refused`] when the daemon fails to
-    /// answer.
+    /// The errors of every [`Daemon`] operation.
     pub async fn built(&self, daemon: &mut Daemon) -> Result<bool> {
         daemon.add_temp_root(&self.out_path).await?;
         Ok(daemon.query_path_info(&self.out_path).await?.is_some())
     }
 
-    /// Realises the `out` output through `daemon`, links it at `out_link` as a garbage collector
-    /// root, and returns it as a `T`.
+    /// Realises the `out` output in `daemon`'s store, roots it at `out_link`, and returns it as a
+    /// `T`.
     ///
-    /// A store whose output is [`built`](Derivation::built) links it as it is, and any other
-    /// builds it from the `.drv` file's closure, which the store holds. The link replaces whatever
-    /// `out_link` held, at once.
+    /// The store must hold the `.drv` file's closure; an output already
+    /// [`built`](Derivation::built) is not rebuilt. The link atomically replaces what `out_link`
+    /// held.
     ///
     /// # Errors
     ///
-    /// [`Error::Build`] when nix reports the build failed, [`Error::Daemon`], [`Error::Protocol`]
-    /// and [`Error::Refused`] when the daemon fails to answer, [`Error::OutLink`] when the link fails to write, and whatever
-    /// [`Output::from_derivation`] refuses.
+    /// The errors of every [`Daemon`] operation, [`Error::Build`] if the build fails,
+    /// [`Error::OutLink`] if the link cannot be written, and the errors of
+    /// [`Output::from_derivation`].
     pub async fn build(&self, daemon: &mut Daemon, out_link: &Path) -> Result<T, T::Error> {
         if !self.built(daemon).await? {
             daemon.build_paths_with_results(&self.drv_path, OUT).await?;
@@ -107,7 +104,7 @@ impl<T: Output> Derivation<T> {
     }
 }
 
-/// Points the link `out_link` at `store_path`, replacing it at once, and returns its absolute path.
+/// Atomically points the link `out_link` at `store_path` and returns its absolute path.
 fn link(out_link: &Path, store_path: &StorePath) -> std::io::Result<std::path::PathBuf> {
     let out_link = std::path::absolute(out_link)?;
     let directory = out_link.parent().unwrap_or(Path::new("/"));

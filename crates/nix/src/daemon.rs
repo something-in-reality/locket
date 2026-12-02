@@ -1,8 +1,8 @@
-//! [`Daemon`]: a client of nix's daemon, speaking its worker protocol over the daemon's socket.
+//! [`Daemon`], a client of nix's worker protocol.
 //!
-//! Each operation writes its request and reads the frames the daemon sends while it works, which
-//! follow onto `tracing` as nix's structured log does, until the daemon reports the operation
-//! done or refused. A stream the daemon reads goes framed beside that reading.
+//! Each operation writes its request, then reads the daemon's log frames onto `tracing` until the
+//! daemon reports the operation done or refused. A stream the daemon reads is sent framed
+//! alongside.
 
 use std::fmt;
 use std::io;
@@ -28,7 +28,7 @@ pub(crate) const CLIENT_MAGIC: u64 = 0x6e69_7863;
 /// The number the daemon answers with.
 pub(crate) const DAEMON_MAGIC: u64 = 0x6478_696f;
 
-/// The protocol this client speaks, 1.38: the major version above the low byte, the minor in it.
+/// The protocol version this client speaks, 1.38: the major above the low byte, the minor in it.
 pub(crate) const PROTOCOL: u64 = 0x126;
 
 /// A message the daemon logs.
@@ -49,10 +49,10 @@ const STDERR_STOP_ACTIVITY: u64 = 0x5354_4f50;
 /// An activity reported a result.
 const STDERR_RESULT: u64 = 0x5253_4c54;
 
-/// nix's `lvlError`, the verbosity of a message the daemon logs that nix renders as an error.
+/// nix's `lvlError`.
 const ERROR: u8 = 0;
 
-/// nix's `lvlInfo`, the verbosity of any other message the daemon logs.
+/// nix's `lvlInfo`.
 const INFO: u8 = 3;
 
 /// The prefix nix renders an error's message with.
@@ -64,7 +64,7 @@ pub(crate) const TRUSTED: u64 = 1;
 /// The content addressing of a tree: its NAR, hashed with SHA-256.
 const RECURSIVE_SHA256: &str = "fixed:r:sha256";
 
-/// How a build ended, by the number the protocol writes and the name nix gives each.
+/// How a build ended, as nix's `BuildResult::Status`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, FromRepr, IntoStaticStr)]
 #[strum(serialize_all = "kebab-case")]
 #[repr(u64)]
@@ -107,10 +107,8 @@ impl<T: AsyncRead + AsyncWrite + Send + Unpin> Connection for T {}
 /// A connection, buffered both ways.
 type Stream = BufStream<Box<dyn Connection>>;
 
-/// Runs `$body` as one operation over the connection `$daemon` holds, bound to `$stream`. An
-/// operation that succeeds, that the daemon refuses, whose build fails, or whose NAR fails to read
-/// returns the connection; any other end, dropping the operation among them, closes it, and an operation on
-/// a closed connection fails with [`Error::Daemon`].
+/// Runs `$body` as one operation on `$daemon`'s connection, bound to `$stream`, keeping the
+/// connection only if the daemon answered to the end (see [`Daemon`]).
 macro_rules! operation {
     ($daemon:expr, |$stream:ident| $body:expr) => {{
         let mut $stream = $daemon
@@ -130,11 +128,15 @@ macro_rules! operation {
 
 /// A connection to nix's daemon, which holds the store, after the worker protocol's handshake.
 ///
-/// [`Daemon::connect`] dials a daemon's socket and [`Daemon::spawn`] starts a daemon over a
-/// store of its own, each through the protocol's handshake. Each operation holds the connection
-/// while it runs. An operation the daemon completes or refuses, whose build fails, or whose NAR
-/// fails to read, leaves the connection ready for the next; any other failure, or dropping the operation, closes it, and
-/// every later operation fails with [`Error::Daemon`].
+/// Each operation holds the connection while it runs. An operation the daemon answers to the end,
+/// done or refused, leaves the connection ready for the next; any other failure, or dropping the
+/// operation, closes it.
+///
+/// # Errors
+///
+/// Every operation returns [`Error::Daemon`] if the connection fails or is closed,
+/// [`Error::Protocol`] if the daemon answers outside the worker protocol, and [`Error::Refused`]
+/// if the daemon refuses the operation.
 ///
 /// # Examples
 ///
@@ -163,25 +165,26 @@ impl Daemon {
     /// The socket of this machine's daemon.
     pub const SOCKET: &str = "/nix/var/nix/daemon-socket/socket";
 
-    /// Connects to the daemon at `socket`, this machine's at [`Daemon::SOCKET`], and performs the
-    /// handshake.
+    /// Connects to the daemon at `socket`, such as [`Daemon::SOCKET`].
     ///
     /// # Errors
     ///
-    /// [`Error::Daemon`] when the socket refuses the connection, and whatever
-    /// `Daemon::handshake` refuses.
+    /// [`Error::Daemon`] if the connection fails, and [`Error::Protocol`] if the daemon does not
+    /// speak protocol 1.38 or later.
     pub async fn connect(socket: impl AsRef<Path>) -> Result<Daemon> {
         let stream = UnixStream::connect(socket).await.map_err(Error::Daemon)?;
         Daemon::handshake(stream).await
     }
 
-    /// Spawns `nix daemon --stdio` over the store at `store` and performs the handshake over its
-    /// standard streams, as nix's `ssh-ng` store reaches a daemon. The connection holds the
-    /// daemon's process, which is killed when the connection drops.
+    /// Spawns `nix daemon --stdio` over the store at `store` and connects over its standard
+    /// streams, as nix's `ssh-ng` store does.
+    ///
+    /// The daemon's process is killed when the connection drops.
     ///
     /// # Errors
     ///
-    /// [`Error::Daemon`] when `nix` fails to start, and whatever `Daemon::handshake` refuses.
+    /// [`Error::Daemon`] if `nix` fails to start or the connection fails, and [`Error::Protocol`]
+    /// if the daemon does not speak protocol 1.38 or later.
     pub async fn spawn(store: impl AsRef<Path>) -> Result<Daemon> {
         let mut process = Command::new("nix")
             .args(["--extra-experimental-features", "nix-command"])
@@ -201,14 +204,12 @@ impl Daemon {
         })
     }
 
-    /// Performs the handshake with a daemon over `stream`: both sides' greetings and versions, the
-    /// daemon's version of nix and whether it trusts this client, and the frames it sends before
-    /// its first operation.
+    /// Performs the worker protocol's handshake over `stream`.
     ///
     /// # Errors
     ///
-    /// [`Error::Daemon`] when the stream fails to transfer, and [`Error::Protocol`] when the
-    /// daemon answers outside the worker protocol or speaks a protocol older than 1.38.
+    /// [`Error::Daemon`] if the stream fails, and [`Error::Protocol`] if the daemon does not speak
+    /// protocol 1.38 or later.
     pub(crate) async fn handshake(
         stream: impl AsyncRead + AsyncWrite + Send + Unpin + 'static,
     ) -> Result<Daemon> {
@@ -256,12 +257,11 @@ impl Daemon {
         })
     }
 
-    /// Returns what the store records of `store_path`, or `None` when the store lacks it.
+    /// Returns what the store records of `store_path`, or `None` if the store lacks it.
     ///
     /// # Errors
     ///
-    /// [`Error::Daemon`], [`Error::Protocol`] and [`Error::Refused`] when the daemon fails to
-    /// answer.
+    /// The errors of every operation; see [`Daemon`].
     pub async fn query_path_info(&mut self, store_path: &StorePath) -> Result<Option<PathInfo>> {
         operation!(self, |stream| {
             Request::new(Op::QueryPathInfo)
@@ -280,14 +280,13 @@ impl Daemon {
         })
     }
 
-    /// Writes the NAR of the path `path_info` describes into `sink`, held to its size and hash,
-    /// and shuts `sink` down.
+    /// Writes the NAR of the path `path_info` describes into `sink`, checked against its size and
+    /// hash, and shuts `sink` down.
     ///
     /// # Errors
     ///
-    /// [`Error::Daemon`], [`Error::Protocol`] and [`Error::Refused`] when the daemon fails to
-    /// answer, [`Error::Sink`] when `sink` fails, and [`Error::NarHash`] when the NAR hashes to
-    /// other than the store records.
+    /// The errors of every operation, [`Error::Sink`] if `sink` fails, and [`Error::NarHash`] if
+    /// the NAR does not match `path_info`.
     pub async fn nar_from_path(
         &mut self,
         path_info: &PathInfo,
@@ -313,8 +312,7 @@ impl Daemon {
             if nar.limit() != 0 {
                 return Err(Error::Daemon(io::ErrorKind::UnexpectedEof.into()));
             }
-            // A NAR that fails its hash may outrun its recorded size, so the mismatch closes the
-            // connection with the bytes left unread.
+            // A NAR that fails its hash may outrun its size, so the mismatch closes the connection.
             let found = NarHash::from(<[u8; 32]>::from(hasher.finalize()));
             if found != path_info.nar_hash {
                 return Err(Error::NarHash {
@@ -329,20 +327,15 @@ impl Daemon {
         found
     }
 
-    /// Adds the path `path_info` describes to the store from `nar`, its NAR, which the daemon
-    /// holds to the size and hash `path_info` records. A path the store holds already stays as
-    /// it is.
+    /// Adds the path `path_info` describes to the store from its NAR, `nar`, which the daemon
+    /// checks against `path_info`. A path the store holds already is left as it is.
     ///
-    /// The path carries no signature, so the daemon adds it only for a client it trusts, as it
-    /// trusts the root user; a connection the daemon withholds trust from refuses before it reads
-    /// `nar`.
+    /// The path carries no signature, so only a trusted client, such as root, may add it.
     ///
     /// # Errors
     ///
-    /// [`Error::Trust`] when the daemon withholds its trust from this client, [`Error::Source`]
-    /// when `nar` fails to read, which leaves the path out of the store, [`Error::Refused`] when the daemon refuses the path, including a
-    /// NAR other than the one `path_info` describes, and [`Error::Daemon`] and
-    /// [`Error::Protocol`] when the daemon fails to answer.
+    /// The errors of every operation, [`Error::Trust`] if the daemon does not trust this client,
+    /// and [`Error::Source`] if `nar` fails to read. Neither adds the path.
     pub async fn add_to_store_nar(
         &mut self,
         path_info: &PathInfo,
@@ -368,20 +361,19 @@ impl Daemon {
         operation!(self, |stream| framed(&mut stream, request, nar).await)
     }
 
-    /// Keeps `store_path`, held in the store or yet to be added, from the garbage collector while
-    /// the connection lasts.
+    /// Roots `store_path`, present or yet to be added, against the garbage collector while the
+    /// connection lasts.
     ///
     /// # Errors
     ///
-    /// [`Error::Daemon`], [`Error::Protocol`] and [`Error::Refused`] when the daemon fails to
-    /// answer.
+    /// The errors of every operation; see [`Daemon`].
     pub async fn add_temp_root(&mut self, store_path: &StorePath) -> Result<()> {
         let request = Request::new(Op::AddTempRoot).bytes(store_path.to_string());
         operation!(self, |stream| acknowledged(&mut stream, request).await)
     }
 
-    /// Adds `nar` to the store as the path `name`, addressed by the SHA-256 hash of the NAR, and
-    /// returns what the store records of it.
+    /// Adds `nar` to the store as `name`, content-addressed by the NAR's SHA-256, and returns what
+    /// the store records of it.
     pub(crate) async fn add_to_store(&mut self, name: &str, nar: &[u8]) -> Result<PathInfo> {
         let request = Request::new(Op::AddToStore)
             .bytes(name) // name
@@ -395,17 +387,15 @@ impl Daemon {
         })
     }
 
-    /// Builds the output `output` of the derivation `drv_path`.
+    /// Builds output `output` of derivation `drv_path`.
     ///
-    /// A build nix reports failed is [`Error::Build`], its log's message: the errors the daemon
-    /// logged, among them each failed dependency's, each derivation that failed with its status
-    /// and nix's reason, and the last lines of the build's log that name an error or a signal.
+    /// A failed build is [`Error::Build`].
     pub(crate) async fn build_paths_with_results(
         &mut self,
         drv_path: &StorePath,
         output: &str,
     ) -> Result<()> {
-        // The output as the protocol names one, `<drv>!<output>`, built in the normal mode.
+        // `<drv>!<output>`, built in normal mode.
         let request = Request::new(Op::BuildPathsWithResults)
             .strings([format!("{drv_path}!{output}")])
             .number(0);
@@ -422,18 +412,17 @@ impl Daemon {
                     found: status.to_string(),
                 })?;
                 let message = wire::string(&mut stream).await?;
-                // The times built, whether the output was nondeterministic, and the start and stop
-                // times.
+                // timesBuilt, isNonDeterministic, startTime, stopTime.
                 for _ in 0..4 {
                     wire::number(&mut stream).await?;
                 }
-                // The user and system CPU time, each when measured.
+                // cpuUser and cpuSystem, each optional.
                 for _ in 0..2 {
                     if wire::number(&mut stream).await? == 1 {
                         wire::number(&mut stream).await?;
                     }
                 }
-                // Each built output's realisation, by output.
+                // builtOutputs: each output's name and realisation.
                 let outputs = wire::number(&mut stream).await?;
                 for _ in 0..2 * outputs {
                     wire::bytes(&mut stream).await?;
@@ -457,8 +446,7 @@ impl Daemon {
         })
     }
 
-    /// Registers the link at `link`, an absolute path, as a garbage collector root while it points
-    /// into the store.
+    /// Registers the absolute path `link` as an indirect garbage collector root.
     pub(crate) async fn add_indirect_root(&mut self, link: &Path) -> Result<()> {
         let request = Request::new(Op::AddIndirectRoot).bytes(link.as_os_str().as_encoded_bytes());
         operation!(self, |stream| acknowledged(&mut stream, request).await)
@@ -474,8 +462,7 @@ impl fmt::Debug for Daemon {
     }
 }
 
-/// Writes `request`, reads the frames the daemon sends until it reports the operation done, and
-/// reads its acknowledgement, a number that carries nothing else.
+/// Writes `request`, reads the log until the operation is done, then its acknowledgement.
 async fn acknowledged(stream: &mut Stream, request: Request) -> Result<()> {
     request.write(stream).await?;
     stderr(stream).await?;
@@ -483,9 +470,10 @@ async fn acknowledged(stream: &mut Stream, request: Request) -> Result<()> {
     Ok(())
 }
 
-/// Writes `request`, then sends `source` framed while reading the frames the daemon sends back,
-/// until the stream has ended and the daemon reports the operation done or refused. A source
-/// that fails ends the stream, which the daemon refuses as cut short, and the failure is
+/// Writes `request`, then sends `source` framed while reading the log until the operation is done
+/// or refused.
+///
+/// A failing source ends the stream early, which the daemon refuses; the failure is
 /// [`Error::Source`].
 async fn framed(
     stream: &mut Stream,
@@ -535,8 +523,7 @@ async fn path_info(
     })
 }
 
-/// Reads the frames the daemon sends while it works onto the operation's log, until it reports
-/// the operation done, and returns the log, or the refusal.
+/// Reads the daemon's log frames until the operation is done, returning the log or the refusal.
 async fn stderr(reader: &mut (impl AsyncRead + Unpin)) -> Result<Log> {
     let mut log = Log::new();
     loop {
@@ -607,8 +594,7 @@ async fn fields(reader: &mut (impl AsyncRead + Unpin)) -> Result<Vec<Field>> {
     Ok(fields)
 }
 
-/// Reads the error that ends a refused operation: its message and the trace beneath it, stripped
-/// of their styling.
+/// Reads the error that ends a refused operation: its message and trace, stripped of styling.
 async fn refusal(reader: &mut (impl AsyncRead + Unpin)) -> Result<Error> {
     wire::string(reader).await?;
     wire::number(reader).await?;

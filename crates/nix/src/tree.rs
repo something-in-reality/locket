@@ -1,4 +1,4 @@
-//! [`Tree`]: a directory in the store, pinned by its NAR hash.
+//! [`Tree`], a directory in the store pinned by its NAR hash.
 
 use crate::daemon::Daemon;
 use crate::error::Result;
@@ -6,12 +6,12 @@ use crate::file_system_object::FileSystemObject;
 use crate::nar_hash::NarHash;
 use crate::store_path::StorePath;
 
-/// The name a tree takes in the store, as nix's fetchers name what they fetch.
+/// A tree's name in the store, as nix's fetchers name what they fetch.
 const NAME: &str = "source";
 
 /// A tree in the store and the NAR hash that pins it, as `fetchTree` locks a `path` input.
 ///
-/// [`FlakeRef::from`](crate::FlakeRef::from) gives the reference pure evaluation reads it under.
+/// [`FlakeRef::from`](crate::FlakeRef::from) gives the reference pure evaluation reads it by.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Tree {
     store_path: StorePath,
@@ -27,27 +27,26 @@ impl Tree {
         }
     }
 
-    /// Adds `tree` to the store through `daemon`, named `source` and addressed by the SHA-256 hash
-    /// of its NAR, and returns it with that hash.
+    /// Adds `tree` to `daemon`'s store, named `source` and content-addressed by its NAR's
+    /// SHA-256.
     ///
     /// The store path is the one nix's own fetch of the same tree gives.
     ///
     /// # Errors
     ///
-    /// [`Error::Daemon`](crate::Error::Daemon), [`Error::Protocol`](crate::Error::Protocol) and
-    /// [`Error::Refused`](crate::Error::Refused) when the daemon fails to add it.
+    /// The errors of every [`Daemon`] operation.
     pub async fn add(daemon: &mut Daemon, tree: &FileSystemObject) -> Result<Tree> {
         let path_info = daemon.add_to_store(NAME, &tree.to_nar()).await?;
         Ok(Tree::new(path_info.store_path, path_info.nar_hash))
     }
 
-    /// Returns where the tree is.
+    /// Returns the tree's store path.
     #[must_use]
     pub fn store_path(&self) -> &StorePath {
         &self.store_path
     }
 
-    /// Returns the NAR hash of its contents.
+    /// Returns the tree's NAR hash.
     #[must_use]
     pub fn nar_hash(&self) -> &NarHash {
         &self.nar_hash

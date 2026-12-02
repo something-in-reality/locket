@@ -1,4 +1,4 @@
-//! [`Profile`]: a nix profile, set to a store path with `nix-env`.
+//! [`Profile`], a nix profile.
 
 use std::ffi::OsStr;
 use std::path::PathBuf;
@@ -9,14 +9,12 @@ use crate::command::run;
 use crate::error::Result;
 use crate::store_path::StorePath;
 
-/// A nix profile: the link at its path and the generations nix keeps beside it, as
-/// [`Profile::SYSTEM`] is of a NixOS host and of a Mac nix-darwin activates.
+/// A nix profile: the link at its path and the generations nix keeps beside it.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Profile(PathBuf);
 
 impl Profile {
-    /// The system profile, which the boot loader of a NixOS host and nix-darwin's boot activation
-    /// read.
+    /// The system profile of NixOS and nix-darwin.
     pub const SYSTEM: &'static str = "/nix/var/nix/profiles/system";
 
     /// Returns the profile at `path`.
@@ -25,17 +23,17 @@ impl Profile {
         Profile(path.into())
     }
 
-    /// Returns `nix-env --profile <path> --set <store_path>`, which sets the profile to
-    /// `store_path` as its newest generation, as `nixos-rebuild` sets the system profile. A caller
-    /// that sets a profile with another user's privileges runs its program and arguments under
-    /// that user, as `sudo` runs them.
+    /// Returns `nix-env --profile <path> --set <store_path>`, which makes `store_path` the
+    /// profile's newest generation, as `nixos-rebuild` does.
+    ///
+    /// A caller may run it with another user's privileges, as through `sudo`.
     #[must_use]
     pub fn set_command(&self, store_path: &StorePath) -> std::process::Command {
         self.set_command_of("nix-env", store_path.to_string())
     }
 
-    /// Returns `<program> --profile <path> --set <target>`: `program` is a `nix-env`, and `target`
-    /// a store path or, for sudoers, a pattern of one.
+    /// Returns `<program> --profile <path> --set <target>`, `program` a `nix-env` and `target` a
+    /// store path or a sudoers pattern of one.
     pub(crate) fn set_command_of(
         &self,
         program: impl AsRef<OsStr>,
@@ -50,15 +48,14 @@ impl Profile {
         command
     }
 
-    /// Sets the profile to `store_path` as its newest generation: runs
-    /// [`Profile::set_command`].
+    /// Makes `store_path` the profile's newest generation with [`Profile::set_command`].
     ///
     /// The child is killed when the returned future is dropped.
     ///
     /// # Errors
     ///
-    /// [`Error::Io`](crate::Error::Io) when `nix-env` fails to run, and
-    /// [`Error::Exit`](crate::Error::Exit) when it fails.
+    /// [`Error::Io`](crate::Error::Io) if `nix-env` cannot run, and
+    /// [`Error::Exit`](crate::Error::Exit) if it fails.
     pub async fn set(&self, store_path: &StorePath) -> Result<()> {
         run(&mut Command::from(self.set_command(store_path)), &[]).await?;
         Ok(())

@@ -1,4 +1,4 @@
-//! [`StorePath`]: a path in the nix store, its [`Digest`] and its name, and the verbs on one.
+//! [`StorePath`], a path in the nix store.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -21,11 +21,10 @@ const MAX_NAME: usize = 211;
 /// The characters a store path name holds beyond ASCII letters and digits.
 const PUNCTUATION: [char; 6] = ['+', '-', '.', '_', '?', '='];
 
-/// A path in the store, `/nix/store/<digest>-<name>`: the twenty bytes of its digest, written in
-/// nix's base32, and its name.
+/// A path in the store, `/nix/store/<digest>-<name>`, its 20-byte digest in nix's base32.
 ///
-/// `Display`, `FromStr` and serde are the absolute path, as nix prints one, and `PathBuf::from`
-/// gives it as a path. Paths order as their text does.
+/// `Display`, `FromStr` and serde use the absolute path, as nix prints it. Paths order as their
+/// text does.
 ///
 /// # Examples
 ///
@@ -72,16 +71,14 @@ impl StorePath {
         })
     }
 
-    /// Returns the closure of the path through `daemon`: what the store records of the path and
-    /// of every path it refers to, directly or through others, each after the paths it refers to.
+    /// Returns the [`PathInfo`] of each path in this path's closure, each after its references.
     ///
-    /// The order is a function of the closure: paths that refer to none of each other's order as
-    /// their text does.
+    /// The order is a function of the closure: unrelated paths order as their text does.
     ///
     /// # Errors
     ///
-    /// [`Error::Absent`] when the store lacks a path of the closure, and [`Error::Daemon`],
-    /// [`Error::Protocol`] and [`Error::Refused`] when the daemon fails to answer.
+    /// The errors of every [`Daemon`] operation, and [`Error::Absent`] if the store lacks a path
+    /// of the closure.
     pub async fn closure(&self, daemon: &mut Daemon) -> Result<Vec<PathInfo>> {
         let mut path_infos = BTreeMap::new();
         let mut unread = vec![self.clone()];
@@ -113,16 +110,16 @@ impl StorePath {
         Ok(ordered)
     }
 
-    /// Returns the path written as its name and the first eight characters of its digest, as
-    /// `nixos-system-dev-26.11 (j44ff051)`.
+    /// Returns the path's short form, as `nixos-system-dev-26.11 (j44ff051)`.
     #[must_use]
     pub fn short(&self) -> Short<'_> {
         Short(self)
     }
 }
 
-/// A store path written as its name and the first eight characters of its digest, which
-/// [`StorePath::short`] returns.
+/// A store path written as its name and the first eight characters of its digest.
+///
+/// Created by [`StorePath::short`].
 #[derive(Debug, Clone, Copy)]
 pub struct Short<'a>(&'a StorePath);
 
@@ -134,7 +131,7 @@ impl fmt::Display for Short<'_> {
     }
 }
 
-/// Appends `store_path`'s info to `ordered` after the infos of the paths it refers to, each once.
+/// Appends `store_path`'s info to `ordered` after its references', each once.
 fn place(
     store_path: &StorePath,
     path_infos: &BTreeMap<StorePath, PathInfo>,
@@ -158,7 +155,7 @@ impl FromStr for StorePath {
     ///
     /// # Errors
     ///
-    /// [`Error::Value`] when the text breaks the grammar `/nix/store/<digest>-<name>`.
+    /// [`Error::Value`] if the text is not a store path.
     fn from_str(text: &str) -> Result<Self> {
         text.strip_prefix(STORE_DIR)
             .and_then(|rest| rest.strip_prefix('/'))

@@ -1,4 +1,4 @@
-//! [`System`]: a host's system, NixOS or darwin, by the store path of its toplevel.
+//! [`System`], a host's NixOS or nix-darwin system.
 
 use std::fmt;
 use std::path::Path;
@@ -11,30 +11,26 @@ use crate::error::{Error, Result};
 use crate::profile::Profile;
 use crate::store_path::{STORE_DIR, StorePath};
 
-/// A host's system, of either class: the store path of its toplevel,
-/// `config.system.build.toplevel`, which a switch activates on NixOS and on darwin alike.
+/// A host's NixOS or nix-darwin system: the store path of its `config.system.build.toplevel`.
 ///
-/// A system comes from its derivation: [`Derivation::build`] returns the one it built, and
-/// `From<&Derivation<System>>` the one a derivation names before it is built, as a record carries
-/// it. serde reads and writes one in a record, and [`System::from_link`] reads the one a link
-/// names, as [`System::CURRENT`] names the system the machine runs.
+/// [`Derivation::build`] returns the system it built; `From<&Derivation<System>>` returns the one
+/// a derivation names before it is built; [`System::from_link`] reads the one a link names.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct System(StorePath);
 
 impl System {
-    /// The link to the system the machine runs, which activation writes on NixOS and nix-darwin.
+    /// The link to the running system, written by activation on NixOS and nix-darwin.
     pub const CURRENT: &'static str = "/run/current-system";
 
     /// The link to the system a NixOS host booted.
     pub const BOOTED: &'static str = "/run/booted-system";
 
-    /// Returns the system the link at `path` resolves to, every link on the way followed as
-    /// [`std::fs::canonicalize`] follows it.
+    /// Returns the system the link at `path` resolves to, following every link.
     ///
     /// # Errors
     ///
-    /// [`Error::Link`] when the link fails to resolve, and [`Error::Value`] when it resolves to
+    /// [`Error::Link`] if the link cannot be resolved, and [`Error::Value`] if it resolves to
     /// other than a store path.
     pub fn from_link(path: impl AsRef<Path>) -> Result<Self> {
         let path = path.as_ref();
@@ -51,17 +47,18 @@ impl System {
         &self.0
     }
 
-    /// Returns what a Mac runs as root to switch to this nix-darwin system, as `darwin-rebuild
-    /// switch` runs it: the system's own `nix-env` setting the system profile to the system, then
-    /// the system's `activate`.
+    /// Returns the commands a Mac runs as root to switch to this nix-darwin system, as
+    /// `darwin-rebuild switch` does: the system's `nix-env` setting the system profile, then its
+    /// `activate`.
     #[must_use]
     pub fn switch_commands(&self) -> [Command; 2] {
         switch_commands(&self.0.to_string())
     }
 
-    /// Returns [`System::switch_commands`] of every system as sudoers' command specifications:
-    /// each toplevel the pattern `/nix/store/*`, and a command of no arguments `""`, which
-    /// sudoers reads as those arguments alone.
+    /// Returns [`System::switch_commands`] of any system as sudoers command specifications.
+    ///
+    /// The toplevel is the pattern `/nix/store/*`; a command without arguments ends in `""`, which
+    /// sudoers reads as no arguments allowed.
     #[must_use]
     pub fn sudoers_commands() -> Vec<String> {
         switch_commands(&format!("{STORE_DIR}/*"))
@@ -80,8 +77,8 @@ impl System {
     }
 }
 
-/// Returns the commands that switch a Mac to the toplevel `toplevel`: its `sw/bin/nix-env` setting
-/// [`Profile::SYSTEM`] to it, then its `activate`.
+/// Returns the commands that switch a Mac to `toplevel`: its `sw/bin/nix-env` setting
+/// [`Profile::SYSTEM`], then its `activate`.
 fn switch_commands(toplevel: &str) -> [Command; 2] {
     let set = Profile::new(Profile::SYSTEM)
         .set_command_of(Path::new(toplevel).join("sw/bin/nix-env"), toplevel);
@@ -90,7 +87,7 @@ fn switch_commands(toplevel: &str) -> [Command; 2] {
 }
 
 impl From<&Derivation<System>> for System {
-    /// Returns the system `derivation` builds, which its out path identifies before the build.
+    /// Returns the system `derivation` builds, known from its out path before the build.
     fn from(derivation: &Derivation<System>) -> Self {
         System(derivation.out_path().clone())
     }
@@ -116,8 +113,7 @@ impl fmt::Display for System {
 mod tests {
     use super::*;
 
-    // The sudoers commands are the switch's commands with the toplevel's store path as the
-    // pattern `/nix/store/*`: sudoers permits exactly what a switch runs.
+    // sudoers permits exactly the switch's commands, the toplevel as `/nix/store/*`.
     #[test]
     fn sudoers_commands_are_the_switchs() {
         let toplevel = "/nix/store/00000000000000000000000000000000-darwin-system-26.11";

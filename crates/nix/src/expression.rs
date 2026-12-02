@@ -1,4 +1,4 @@
-//! [`Expression`]: a nix expression and its arguments, evaluated to a derivation or to a value.
+//! [`Expression`], a nix expression and its arguments.
 
 use std::ffi::OsString;
 use std::fmt;
@@ -11,14 +11,14 @@ use crate::derivation::{Derivation, Output};
 use crate::error::Result;
 use crate::store_path::StorePath;
 
-/// The function `nix eval` applies to a derivation: its `.drv` and its output path.
+/// The function `nix eval` applies to a derivation to print its `.drv` and output paths.
 const DERIVATION: &str =
     "derivation: { drv_path = derivation.drvPath; out_path = derivation.outPath; }";
 
 /// A nix expression and the arguments nix calls it with, as `nix eval --expr` takes them.
 ///
-/// Arguments carry data: nix receives each as a string value. One argument may arrive on standard
-/// input, which carries a value of any size.
+/// Each argument is a string. One argument may be passed on standard input, which carries a value
+/// of any size.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Expression {
     text: String,
@@ -53,22 +53,21 @@ impl Expression {
     }
 
     /// Passes `value` on standard input as the string argument `name`, as `--arg-from-stdin`
-    /// does, in place of any argument passed this way before.
+    /// does, replacing any argument passed this way before.
     #[must_use]
     pub fn arg_from_stdin(mut self, name: &str, value: impl Into<Vec<u8>>) -> Self {
         self.stdin = Some((name.to_owned(), value.into()));
         self
     }
 
-    /// Calls the expression with its arguments, evaluates its attribute `attribute`, a
-    /// derivation, and returns it, written into the store.
+    /// Evaluates the derivation at `attribute` of the expression called with its arguments.
     ///
-    /// Evaluation refuses import-from-derivation, so it builds nothing.
+    /// Import-from-derivation is refused, so evaluation builds nothing.
     ///
     /// # Errors
     ///
-    /// [`Error::Io`](crate::Error::Io) and [`Error::Exit`](crate::Error::Exit) when nix fails,
-    /// and [`Error::Json`](crate::Error::Json) when it answers in another shape.
+    /// [`Error::Io`](crate::Error::Io) or [`Error::Exit`](crate::Error::Exit) if nix fails, and
+    /// [`Error::Json`](crate::Error::Json) if nix prints other than a derivation's paths.
     pub async fn evaluate<T: Output>(&self, attribute: &str) -> Result<Derivation<T>> {
         let mut command = nix();
         command
@@ -88,16 +87,16 @@ impl Expression {
         Ok(Derivation::new(drv_path, out_path))
     }
 
-    /// Calls the expression with its arguments and returns the value of its attribute
-    /// `attribute`, as `nix eval --json` prints it.
+    /// Returns the value at `attribute` of the expression called with its arguments, as
+    /// `nix eval --json` prints it.
     ///
-    /// The evaluation reads files outside the store, as `--impure` allows, and the sources of a
-    /// locked flake's inputs from the store.
+    /// Evaluation is `--impure`: it reads files outside the store, and a locked flake's inputs
+    /// from the store.
     ///
     /// # Errors
     ///
-    /// [`Error::Io`](crate::Error::Io) and [`Error::Exit`](crate::Error::Exit) when nix fails,
-    /// and [`Error::Json`](crate::Error::Json) when the value is of another shape than `T`.
+    /// [`Error::Io`](crate::Error::Io) or [`Error::Exit`](crate::Error::Exit) if nix fails, and
+    /// [`Error::Json`](crate::Error::Json) if the value is not a `T`.
     pub async fn value<T: DeserializeOwned>(&self, attribute: &str) -> Result<T> {
         let mut command = nix();
         command

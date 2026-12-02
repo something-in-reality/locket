@@ -1,5 +1,4 @@
-//! Runs the nix command: standard input is what a verb passes it, standard output is its answer,
-//! and standard error is its structured log, followed onto `tracing` as it arrives.
+//! Runs the `nix` command, following its structured log on standard error onto `tracing`.
 
 use std::process::Stdio;
 
@@ -42,15 +41,14 @@ impl Output {
     }
 }
 
-/// Returns the `nix` command with the flags every run carries, ready for a verb's arguments.
+/// Returns the `nix` command with the flags every run carries.
 pub(crate) fn nix() -> Command {
     let mut command = Command::new("nix");
     command.args(FLAGS);
     command
 }
 
-/// Runs `command` with `stdin` on its standard input, following its log as it arrives, and returns
-/// what it printed on standard output.
+/// Runs `command` with `stdin` on its standard input and returns its standard output.
 ///
 /// The child is killed when the returned future is dropped.
 pub(crate) async fn run(command: &mut Command, stdin: &[u8]) -> Result<Output> {

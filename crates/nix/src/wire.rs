@@ -1,7 +1,10 @@
-//! The worker protocol's encoding: a number is a little-endian `u64`, and a string is its length,
-//! its bytes and zeroes to the next multiple of eight. A list is its length, then its items. A
-//! framed stream is a sequence of frames, each a length and that many bytes, ended by a frame of
-//! length zero.
+//! The worker protocol's encoding.
+//!
+//! - A number is a little-endian `u64`.
+//! - A string is its length, its bytes, and zeroes to the next multiple of eight.
+//! - A list is its length, then its items.
+//! - A framed stream is a sequence of frames, each a length and that many bytes, ended by an empty
+//!   frame.
 
 use std::io;
 
@@ -67,8 +70,7 @@ impl Request {
     }
 }
 
-/// Appends `bytes` to `buffer` as a string: its length, its bytes, and zeroes to the next multiple
-/// of eight. A NAR writes its strings the same way.
+/// Appends `bytes` to `buffer` as a string, as a NAR also writes its strings.
 pub(crate) fn put_string(buffer: &mut Vec<u8>, bytes: impl AsRef<[u8]>) {
     let bytes = bytes.as_ref();
     buffer.extend_from_slice(&(bytes.len() as u64).to_le_bytes());
@@ -125,13 +127,14 @@ pub(crate) async fn store_path(reader: &mut (impl AsyncRead + Unpin)) -> Result<
     string(reader).await?.parse()
 }
 
-/// Writes `source` to `writer` as a framed stream, and returns once its last frame is flushed. A
-/// source that fails ends the stream at the frames it gave, and its error is returned inside
-/// `Ok`: the daemon then reads a whole stream that holds part of what it expects.
+/// Writes `source` to `writer` as a framed stream, returning once the last frame is flushed.
+///
+/// If `source` fails, the stream ends at the frames it gave and the error is returned inside `Ok`;
+/// the daemon reads a complete stream that holds part of what it expects.
 ///
 /// # Errors
 ///
-/// [`Error::Daemon`] when `writer` fails.
+/// [`Error::Daemon`] if `writer` fails.
 pub(crate) async fn frames(
     mut source: impl AsyncRead + Unpin,
     writer: &mut (impl AsyncWrite + Unpin),
@@ -162,7 +165,7 @@ pub(crate) async fn frames(
 mod tests {
     use super::*;
 
-    // A string is its length, its bytes and zeroes to eight bytes, and reads back without them.
+    // A string is padded to eight bytes and reads back without the padding.
     #[tokio::test]
     async fn string_is_padded_to_eight_bytes() {
         let request = Request::new(Op::QueryPathInfo)

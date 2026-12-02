@@ -1,14 +1,14 @@
-//! nix's structured log mapped onto `tracing`: the `--log-format internal-json` lines evaluation
-//! writes, and the activity, result and message frames the daemon sends.
+//! nix's structured log, from `--log-format internal-json` or the daemon's frames, onto `tracing`.
 //!
-//! Each source yields [`Event`]s. An activity is a span under its parent activity, or under the
-//! span the operation runs in, and a build's activity also an event at `info` of its text,
-//! `building '<derivation>'`; a result is an event in its activity's span, at `info` for a line
-//! of a build's log and at `trace` otherwise; a message is an event at its own level; any other
-//! line is an event carrying the line.
+//! Each source yields [`Event`]s, mapped as follows:
 //!
-//! A [`Log`] keeps what a failure reports: the errors nix logged, the lines other programs wrote,
-//! and the last lines of a build's log that name an error or a signal.
+//! - An activity is a span under its parent, or under the operation's span. A build's activity is
+//!   also an `info` event, `building '<derivation>'`.
+//! - A result is an event in its activity's span: `info` for a build log line, else `trace`.
+//! - A message is an event at its own level.
+//! - Any other line is an event carrying the line.
+//!
+//! A [`Log`] keeps what a failure reports.
 
 use std::collections::{HashMap, VecDeque};
 use std::fmt;
@@ -28,15 +28,14 @@ const PREFIX: &str = "@nix ";
 /// How many of a build's log lines naming an error or a signal a failure reports.
 const CAUSES: usize = 3;
 
-/// The words that mark a line of a build's log as carrying its error: a compiler's or a tool's
-/// `error`, and the `signal` that killed a process.
+/// The words that mark a build log line as carrying its error.
 const CAUSE: [&str; 2] = ["error", "signal"];
 
 /// One event of nix's structured log.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(tag = "action", rename_all = "lowercase")]
 pub(crate) enum Event {
-    /// An activity began, under `parent`, or at the root when `parent` is 0.
+    /// An activity began under `parent`, or at the root if `parent` is 0.
     Start {
         id: u64,
         #[serde(default)]
@@ -63,7 +62,7 @@ pub(crate) enum Event {
     Unknown,
 }
 
-/// nix's `ActivityType`, by the number nix writes and the name it gives each.
+/// nix's `ActivityType`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, FromRepr, IntoStaticStr)]
 #[serde(from = "u64")]
 #[strum(serialize_all = "kebab-case")]
@@ -92,7 +91,7 @@ impl From<u64> for ActivityType {
     }
 }
 
-/// nix's `ResultType`, by the number nix writes and the name it gives each.
+/// nix's `ResultType`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, FromRepr, IntoStaticStr)]
 #[serde(from = "u64")]
 #[strum(serialize_all = "kebab-case")]
@@ -117,7 +116,7 @@ impl From<u64> for ResultType {
     }
 }
 
-/// A field of a result: nix writes integers and strings.
+/// A field of a result: an integer or a string.
 #[derive(Clone, PartialEq, Eq, Deserialize)]
 #[serde(untagged)]
 pub(crate) enum Field {
@@ -146,8 +145,7 @@ impl FromStr for Event {
     }
 }
 
-/// Emits an event at nix's verbosity `level`: 0 error, 1 warning, 2 and 3 information, 4 and 5
-/// debugging, above that tracing.
+/// Emits an event at nix's verbosity `level`: 0 error, 1 warn, 2-3 info, 4-5 debug, above trace.
 macro_rules! event_at {
     ($level:expr, $($argument:tt)+) => {
         match $level {
@@ -160,8 +158,7 @@ macro_rules! event_at {
     };
 }
 
-/// Returns a span at nix's verbosity `level`: up to 3 information, 4 and 5 debugging, above that
-/// tracing.
+/// Returns a span at nix's verbosity `level`: up to 3 info, 4-5 debug, above trace.
 macro_rules! span_at {
     ($level:expr, $($argument:tt)+) => {
         match $level {
@@ -175,14 +172,13 @@ macro_rules! span_at {
 /// One operation's log, followed onto `tracing`.
 #[derive(Debug)]
 pub(crate) struct Log {
-    /// The span the operation runs in, which holds the activities nix starts at its root.
+    /// The operation's span, parent of nix's root activities.
     root: Span,
-    /// The span of each running activity: started, and awaiting its stop.
+    /// The span of each running activity.
     activities: HashMap<u64, Span>,
-    /// The error messages nix wrote, stripped of their styling, and the lines other programs
-    /// wrote, in the order they arrived.
+    /// nix's error messages and other programs' lines, in order, stripped of styling.
     reported: Vec<String>,
-    /// The last [`CAUSES`] lines of a build's log that name an error or a signal.
+    /// The last [`CAUSES`] build log lines naming an error or a signal.
     causes: VecDeque<String>,
 }
 
@@ -206,8 +202,8 @@ impl Log {
         Ok(())
     }
 
-    /// Returns what a failure reports, one per line: the error messages nix wrote and the lines
-    /// other programs wrote, then the last lines of a build's log that name an error or a signal.
+    /// Returns what a failure reports, one per line: nix's error messages and other programs'
+    /// lines, then the last build log lines naming an error or a signal.
     pub(crate) fn message(&self) -> String {
         let lines = self.reported.iter().chain(&self.causes);
         lines.map(String::as_str).collect::<Vec<_>>().join("\n")

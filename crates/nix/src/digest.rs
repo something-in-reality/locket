@@ -1,4 +1,4 @@
-//! [`Digest`]: the twenty bytes that name a store path.
+//! [`Digest`], the 20 bytes that name a store path.
 
 use std::cmp::Ordering;
 use std::fmt;
@@ -6,15 +6,15 @@ use std::str::FromStr;
 
 use crate::error::{Error, Result};
 
-/// The twenty bytes that name a store path, written as 32 characters of nix's base32.
+/// The 20 bytes that name a store path, written as 32 characters of nix's base32.
 ///
-/// nix's base32 writes the last byte first, so digests order as their text does by comparing
-/// their bytes from the last, as nix orders store paths.
+/// nix's base32 writes the last byte first, so digests compare from the last byte to order as
+/// their text does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct Digest([u8; 20]);
 
 impl Ord for Digest {
-    /// Compares the bytes from the last, the order of the text.
+    /// Compares the bytes from the last, in the order of the text.
     fn cmp(&self, other: &Self) -> Ordering {
         self.0.iter().rev().cmp(other.0.iter().rev())
     }
@@ -33,7 +33,7 @@ impl FromStr for Digest {
     ///
     /// # Errors
     ///
-    /// [`Error::Value`] when the text is anything else.
+    /// [`Error::Value`] if the text is not a digest.
     fn from_str(text: &str) -> Result<Self> {
         (text.len() == 32)
             .then(|| nix_base32::from_nix_base32(text))

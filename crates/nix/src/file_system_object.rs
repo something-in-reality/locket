@@ -1,5 +1,4 @@
-//! [`FileSystemObject`]: a file, a symbolic link or a directory, as nix's store models one, and its
-//! serialisation as a NAR.
+//! [`FileSystemObject`], a file system object as nix's store models one.
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
@@ -11,11 +10,10 @@ use crate::wire::put_string;
 /// The string a NAR opens with.
 const MAGIC: &str = "nix-archive-1";
 
-/// A file system object as nix's store models one: a regular file with its executable bit and
-/// contents, a symbolic link with its target, or a directory of named objects.
+/// A file system object as nix's store models one: a regular file, a symbolic link or a directory
+/// of named objects.
 ///
-/// [`Tree::add`](crate::Tree::add) adds one to the store as its NAR, nix's archive format, which
-/// writes each directory's entries in the order of their names' bytes.
+/// [`Tree::add`](crate::Tree::add) adds one to the store as its NAR.
 ///
 /// # Examples
 ///
@@ -49,7 +47,7 @@ pub enum FileSystemObject {
 }
 
 impl FileSystemObject {
-    /// Returns the object's NAR: the archive nix hashes and adds it from.
+    /// Returns the object's NAR, entries in the order of their names' bytes.
     pub(crate) fn to_nar(&self) -> Vec<u8> {
         let mut nar = Vec::new();
         put_string(&mut nar, MAGIC);

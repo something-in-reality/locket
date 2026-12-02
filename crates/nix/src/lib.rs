@@ -1,33 +1,25 @@
-//! nix: the boundary to nix, its daemon for the store and its command for evaluation.
+//! The boundary to nix: its daemon for the store, its command for evaluation.
 //!
-//! [`Daemon`] speaks nix's worker protocol to the daemon that holds the store, and every store
-//! operation goes through it. Evaluation and the locking of a flake run the `nix` command,
-//! and a profile is set with `nix-env`. This crate spawns or builds every command of nix's that
-//! belmont runs. The daemon and the `nix` command follow nix's structured log onto `tracing`: every
-//! activity is a span under its parent, and every result and message an event.
+//! [`Daemon`] speaks nix's worker protocol; every store operation goes through it. Evaluation and
+//! flake locking run `nix`, and a profile is set with `nix-env`. This crate runs every nix command
+//! belmont runs, and follows nix's structured log onto `tracing`: each activity a span under its
+//! parent, each result and message an event.
 //!
-//! - [`Expression::evaluate`] evaluates an attribute of an expression to the [`Derivation`] it
-//!   names, typed by its [`Output`], with the store path its output builds, and
-//!   [`Expression::value`] an attribute of an expression over files outside the store to its
-//!   value.
-//! - [`Derivation::build`] realises that output in any store that holds the derivation's
-//!   closure, linked so the garbage collector keeps it, and returns it as its `Output`: a host's
-//!   [`System`], or a type of the caller's; [`Derivation::built`] says whether a store holds that
-//!   output already.
+//! - [`Expression::evaluate`] evaluates an attribute to the [`Derivation`] it names, typed by its
+//!   [`Output`]; [`Expression::value`] evaluates an attribute over files outside the store.
+//! - [`Derivation::build`] realises the output in a store that holds the derivation's closure,
+//!   rooted against garbage collection; [`Derivation::built`] says whether a store holds it.
 //! - [`Tree::add`] adds a [`FileSystemObject`] to the store, pinned by its NAR hash.
-//! - [`StorePath::closure`] returns the [`PathInfo`] of every store path a path refers to, each
-//!   after the paths it refers to.
-//! - [`Daemon::nar_from_path`] and [`Daemon::add_to_store_nar`] carry a path between stores as its
+//! - [`StorePath::closure`] returns the [`PathInfo`] of a path's closure, each after its
+//!   references.
+//! - [`Daemon::nar_from_path`] and [`Daemon::add_to_store_nar`] carry a path between stores as a
 //!   NAR.
-//! - [`FlakeRef::lock`] has nix lock a flake's inputs into its `flake.lock`, and
-//!   [`FlakeRef::update`] lock them again, as `nix flake lock` and `nix flake update` do;
-//!   [`LockFile::inputs`] reads from `flake.lock` the inputs each input declares.
-//! - [`Profile::set`] sets a profile to a store path with `nix-env`, and
-//!   [`Profile::set_command`] returns that command for a caller that runs it with another user's
-//!   privileges. [`Profile::SYSTEM`], [`System::CURRENT`] and [`System::BOOTED`] are the system's
-//!   profile and links.
-//! - [`Config::show`] reads the platforms nix on this machine builds for, itself and on the
-//!   machines its `builders` setting names.
+//! - [`FlakeRef::lock`] and [`FlakeRef::update`] lock a flake's inputs as `nix flake lock` and
+//!   `nix flake update` do; [`LockFile::inputs`] reads each input's inputs from `flake.lock`.
+//! - [`Profile::set`] sets a profile with `nix-env`; [`Profile::set_command`] returns that command
+//!   for a caller to run with another user's privileges.
+//! - [`Config::show`] reads the platforms this machine's nix builds for, locally and on its
+//!   `builders`.
 //!
 //! # Examples
 //!
