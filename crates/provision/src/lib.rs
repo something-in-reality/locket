@@ -1,9 +1,9 @@
-//! provision: the owner's services, declared in `services/`, compared with what each account
-//! holds, and changed to agree, by `locket apply`. locket keeps no record of them.
+//! provision: the owner's services, declared in `accounts/`, compared with what each account
+//! holds, and changed to agree, by `locket deploy`. locket keeps no record of them.
 //!
 //! A provider is the company whose API holds an account; an account is the owner's zone,
 //! Cloudflare account, organisation, domain or project there. A provider's accounts are the
-//! directories under `services/<provider>/`, at the declaration's root, beside the
+//! directories under `accounts/<provider>/`, at the declaration's root, beside the
 //! provider's one sealed token, `token.secret`. An account's `default.toml` holds its own settings
 //! and each other `<name>.toml` one resource of it, named by its file: a Cloudflare zone's
 //! settings and bot management and its groups of records; a Cloudflare account's R2 buckets; a
@@ -83,7 +83,7 @@ mod provider;
 pub mod resend;
 mod resource;
 
-pub use declaration::{Declaration, SERVICES, Source};
+pub use declaration::{ACCOUNTS, Declaration, Source};
 pub use error::{Error, Result};
 pub use google_cloud::{BootImage, Images};
 pub use http::Failure;

@@ -11,7 +11,7 @@ use crate::error::{Error, Result};
 use crate::manifest::Manifest;
 
 /// The path each host's system installs its membership at, on both classes.
-pub const MEMBERSHIP: &str = "/etc/locket/cluster.toml";
+pub const MEMBERSHIP: &str = "/etc/locket/membership.toml";
 
 /// A cluster's public identity: its id, the log's id, and its relay if it declares one.
 ///
@@ -85,8 +85,8 @@ impl Membership {
         Membership { name, cluster }
     }
 
-    /// Returns the membership of the cluster declared at `manifest`, `clusters/<name>.toml`, under
-    /// `root`, reading that file alone.
+    /// Returns the membership of the locket declared at `manifest`, `locket.toml` or
+    /// `chain/<name>.toml`, under `root`, reading that file alone.
     ///
     /// # Errors
     ///
@@ -95,7 +95,7 @@ impl Membership {
     pub fn open(manifest: impl AsRef<Path>, root: &Seed<Root>) -> Result<Self> {
         let (name, document) = Manifest::read(manifest.as_ref())?;
         let cluster = root.child(&name);
-        let pinned = Pinned::derive(&cluster, document.cluster.relay);
+        let pinned = Pinned::derive(&cluster, document.locket.relay);
         Ok(Membership::new(name, pinned))
     }
 

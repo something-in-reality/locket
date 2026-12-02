@@ -190,7 +190,7 @@ fn declaration_holds_no_path_of_the_reader() {
     assert_eq!(one, two);
 }
 
-const MANIFEST: &str = "clusters/dev.toml";
+const MANIFEST: &str = "chain/dev.toml";
 const OBJECT: &str = r#"object  = ["dev-3", "local-server"]"#;
 const BUILDER: &str = r#"builder = ["dev-3", "local-server"]"#;
 
@@ -331,7 +331,7 @@ fn cases() -> Vec<Case> {
             "nix-darwin = \"github:nix-darwin/nix-darwin\"\n",
             "",
             declared,
-            "missing `nix-darwin` in `[cluster]` for Mac `laptop`",
+            "missing `nix-darwin` in `[locket]` for Mac `laptop`",
         ),
         edited(
             "a builder on a darwin host",
@@ -794,7 +794,7 @@ fn relay_is_the_one_the_declaration_names() {
 
     let dir = fixture_copy();
     rewrite(dir.path(), MANIFEST, |text| {
-        let locket = "locket    = \"github:something-in-reality/locket\"";
+        let locket = "locket     = \"github:something-in-reality/locket\"";
         assert!(text.contains(locket));
         text.replacen(
             locket,
@@ -818,7 +818,7 @@ fn relay_is_the_one_the_declaration_names() {
     assert_eq!(membership, declaration.membership());
 }
 
-/// Writes the accounts `services/` declares in `dir`: the Cloudflare zones `012.dev` and
+/// Writes the accounts `accounts/` declares in `dir`: the Cloudflare zones `012.dev` and
 /// `cover.dev`, and the Google Workspace domain `012.dev`.
 fn with_services(dir: &Path) {
     for (account, text) in [
@@ -826,7 +826,7 @@ fn with_services(dir: &Path) {
         ("cloudflare/cover.dev", ""),
         ("google-workspace/012.dev", "admin = \"someone@012.dev\"\n"),
     ] {
-        let path = dir.join("services").join(account);
+        let path = dir.join("accounts").join(account);
         fs::create_dir_all(&path).expect("the account's directory");
         fs::write(path.join("default.toml"), text).expect("the account's settings");
     }
@@ -835,7 +835,7 @@ fn with_services(dir: &Path) {
 /// Reads the accounts of the declaration `dir` under the known-answer root, and returns what
 /// its plan could not read, with why: each provider whose token failed, here before any call.
 async fn unread(dir: &Path) -> Vec<(String, String)> {
-    let accounts = declaration::services(dir, &known_root(), None, None).expect("the accounts");
+    let accounts = declaration::accounts(dir, &known_root(), None, None).expect("the accounts");
     accounts
         .plan()
         .await
@@ -850,13 +850,13 @@ fn services_refused(case: &str, edit: impl FnOnce(&Path)) -> Error {
     let dir = tempfile::tempdir().expect("a directory");
     with_services(dir.path());
     edit(dir.path());
-    declaration::services(dir.path(), &known_root(), None, None).expect_err(case)
+    declaration::accounts(dir.path(), &known_root(), None, None).expect_err(case)
 }
 
-// The accounts are read from `services/` at the declaration's root, which holds no
+// The accounts are read from `accounts/` at the declaration's root, which holds no
 // cluster: a provider whose token is missing is unread once, whatever its count of accounts, naming
 // the token to seal; a Workspace token that is no service account's key is refused by the
-// provider's reader; a declaration without `services/` declares nothing. A file under a provider
+// provider's reader; a declaration without `accounts/` declares nothing. A file under a provider
 // other than its token, an account without `default.toml`, a file of an account other than TOML,
 // and a directory naming no provider are refused.
 #[tokio::test(flavor = "multi_thread")]
@@ -865,7 +865,7 @@ async fn services_are_read_from_the_declarations_root_without_a_cluster() {
     assert!(unread(dir.path()).await.is_empty());
     with_services(dir.path());
     let missing = |provider: &str| {
-        let token = format!("services/{provider}/token.secret");
+        let token = format!("accounts/{provider}/token.secret");
         (
             provider.to_owned(),
             format!("secret `{token}` not found; seal it with `locket seal {token}`"),
@@ -875,7 +875,7 @@ async fn services_are_read_from_the_declarations_root_without_a_cluster() {
         unread(dir.path()).await,
         [missing("cloudflare"), missing("google-workspace")]
     );
-    let token: Secret = "services/google-workspace/token.secret"
+    let token: Secret = "accounts/google-workspace/token.secret"
         .parse()
         .expect("a token's path");
     token
@@ -911,24 +911,24 @@ async fn services_are_read_from_the_declarations_root_without_a_cluster() {
         ),
     ] {
         let refusal = services_refused(case, |dir| {
-            let path = dir.join("services").join(file);
+            let path = dir.join("accounts").join(file);
             fs::create_dir_all(path.parent().expect("a parent")).expect("the directory");
             fs::write(path, b"").expect("the file");
         });
         assert!(
             chain(&refusal).contains(
-                "`services/<provider>/token.secret` and `services/<provider>/<account>/default.toml`"
+                "`accounts/<provider>/token.secret` and `accounts/<provider>/<account>/default.toml`"
             ),
             "{case}: {}",
             chain(&refusal)
         );
     }
     let refusal = services_refused("a token of no provider's", |dir| {
-        let path = dir.join("services/aws");
+        let path = dir.join("accounts/aws");
         fs::create_dir_all(&path).expect("the directory");
         fs::write(path.join("token.secret"), b"").expect("the file");
     });
-    assert_eq!(chain(&refusal), "unknown provider `aws` in `services/`");
+    assert_eq!(chain(&refusal), "unknown provider `aws` in `accounts/`");
 }
 
 // A host's state version is the one its table states: a release for NixOS, a number for
@@ -964,7 +964,7 @@ fn state_version_is_the_hosts_declared_one() {
 /// Returns what the plan of the accounts of `dir` could not read, as `<subject>: <why>`, its
 /// Google Cloud projects' resources declared by the cloud hosts of `cluster`.
 async fn unread_beside(dir: &Path, cluster: Option<&Declaration>) -> Vec<String> {
-    let accounts = declaration::services(dir, &known_root(), cluster, None).expect("the accounts");
+    let accounts = declaration::accounts(dir, &known_root(), cluster, None).expect("the accounts");
     let plan = accounts.plan().await;
     plan.unread()
         .iter()
@@ -973,8 +973,8 @@ async fn unread_beside(dir: &Path, cluster: Option<&Declaration>) -> Vec<String>
 }
 
 // A cloud host resolves with its instance and its ports, and declares its project's resources
-// beside the accounts of `services/`: a project its hosts name is read, here unread for its
-// missing token; without the cluster, it is not read; a host naming a project `services/` does
+// beside the accounts of `accounts/`: a project its hosts name is read, here unread for its
+// missing token; without the cluster, it is not read; a host naming a project `accounts/` does
 // not declare is refused.
 #[tokio::test(flavor = "multi_thread")]
 async fn cloud_hosts_declare_their_projects_resources() {
@@ -983,7 +983,7 @@ async fn cloud_hosts_declare_their_projects_resources() {
         text + "\n[hosts.forge]\nsystem = { project = \"acme-infra\", zone = \"us-central1-a\", \
                 machine-type = \"c4a-standard-4\", disk = \"100GiB\" }\nports = [\"443/tcp\"]\n"
     });
-    let project = dir.path().join("services/google-cloud/acme-infra");
+    let project = dir.path().join("accounts/google-cloud/acme-infra");
     fs::create_dir_all(&project).expect("the project");
     fs::write(project.join("default.toml"), "").expect("its settings");
     let declaration = open(dir.path()).expect("the declaration");
@@ -997,20 +997,20 @@ async fn cloud_hosts_declare_their_projects_resources() {
     assert_eq!(
         unread_beside(dir.path(), Some(&declaration)).await,
         [
-            "google-cloud: secret `services/google-cloud/token.secret` not found; seal it with \
-             `locket seal services/google-cloud/token.secret`"
+            "google-cloud: secret `accounts/google-cloud/token.secret` not found; seal it with \
+             `locket seal accounts/google-cloud/token.secret`"
         ]
     );
     assert_eq!(
         unread_beside(dir.path(), None).await,
-        ["google-cloud: not read: its resources derive from the cluster's hosts"]
+        ["google-cloud: not read: its resources derive from the locket's hosts"]
     );
 
     rewrite(dir.path(), MANIFEST, |text| {
         text.replace("acme-infra", "other-project")
     });
     let declaration = open(dir.path()).expect("the declaration");
-    let refused = declaration::services(dir.path(), &known_root(), Some(&declaration), None)
+    let refused = declaration::accounts(dir.path(), &known_root(), Some(&declaration), None)
         .expect_err("an undeclared project");
     assert!(
         chain(&refused).contains("unknown project `other-project` of host `forge`"),

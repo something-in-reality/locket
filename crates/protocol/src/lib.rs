@@ -16,7 +16,7 @@
 //! - [`process::Process`]: the configuration a host's process reads from its closure.
 //! - [`Folds`]: the folds of the `declaration`, `deploy`, `status` and `progress` topics.
 //! - The decisions: methods of [`fold::Ref`] and of a `Declaration`, among them what
-//!   `locket apply` plans and reports, a host's [`Change`] and [`Phase`], their [`Outcome`],
+//!   `locket deploy` plans and reports, a host's [`Change`] and [`Phase`], their [`Outcome`],
 //!   and how far its way has come. They read time only from records, so a log replays to the
 //!   same decisions.
 //!

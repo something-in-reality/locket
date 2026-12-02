@@ -1,22 +1,22 @@
 //! `cloudflare`: the DNS records, settings and bot management of a zone, and the R2 buckets of
 //! the Cloudflare account.
 //!
-//! An account is a zone, `services/cloudflare/<zone>/`, or the Cloudflare account itself,
-//! `services/cloudflare/<account-id>/`, named by its 32-digit hexadecimal id, which holds its R2
+//! An account is a zone, `accounts/cloudflare/<zone>/`, or the Cloudflare account itself,
+//! `accounts/cloudflare/<account-id>/`, named by its 32-digit hexadecimal id, which holds its R2
 //! buckets ([`r2`]). A zone's `default.toml` holds the zone's settings and bot management, and
 //! each other `<name>.toml` a group of its records; a group's name is for people and is no part
-//! of a record's identity. The provider's token, `services/cloudflare/token.secret`, is an API
+//! of a record's identity. The provider's token, `accounts/cloudflare/token.secret`, is an API
 //! token with Zone Read and DNS Write on every zone, Zone Settings Write and Bot Management Write
 //! on a zone that declares either, and Workers R2 Storage Write on an account that declares a
 //! bucket. A zone is found by its name, in Punycode where it has Unicode labels; locket creates
 //! and deletes no zone.
 //!
 //! ```toml
-//! # services/cloudflare/012.dev/default.toml
+//! # accounts/cloudflare/012.dev/default.toml
 //! settings = { ssl = "strict", always_use_https = "on" }
 //! bot-management = { fight_mode = false, ai_training = "block" }
 //!
-//! # services/cloudflare/012.dev/mail.toml
+//! # accounts/cloudflare/012.dev/mail.toml
 //! [[records]]
 //! type     = "MX"
 //! name     = "012.dev"
@@ -230,7 +230,7 @@ impl fmt::Display for Kind {
     }
 }
 
-/// An account directory of `services/cloudflare/`, parsed: a zone, or the Cloudflare account.
+/// An account directory of `accounts/cloudflare/`, parsed: a zone, or the Cloudflare account.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Directory {
     /// `<zone>/`: the zone's settings, bot management and records.

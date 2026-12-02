@@ -1,11 +1,11 @@
-//! A darwin host on its Mac: [`Mac`], the value `locket apply` takes to bring the Mac up as the
+//! A darwin host on its Mac: [`Mac`], the value `locket deploy` takes to bring the Mac up as the
 //! host, and `serve`, the host's process.
 //!
 //! The Mac is the darwin host the first label of its host name names, or, while its name names
 //! none, the one darwin host declared ([`Mac::find`]); on any other machine there is none. The
 //! host's system sets the Mac's host name. A Mac switches itself: its process builds the system
 //! the newest `Declaration` names for it and switches to it, as a NixOS host's does.
-//! [`Mac::switch`] is that switch run by `locket apply` on the Mac, for a Mac whose process has
+//! [`Mac::switch`] is that switch run by `locket deploy` on the Mac, for a Mac whose process has
 //! yet to report or whose name names another host: when the system differs from the one the Mac
 //! runs, or the name differs, it builds the system with the local nix daemon and switches to it
 //! ([`daemon::darwin::switch`]). [`Mac::authorize`] has sudo ask for the password first, when it
@@ -141,8 +141,8 @@ pub(crate) async fn serve(
 ) -> Result<()> {
     use identity::{Credential, Names};
 
-    let root = settings.root()?;
-    let membership = settings.source()?.membership(&root)?;
+    let root = crate::settings::root()?;
+    let membership = settings.source(None)?.membership(&root)?;
     let pinned = membership.cluster();
     pinned.verify(&root.child(membership.name()))?;
     let names = Names {

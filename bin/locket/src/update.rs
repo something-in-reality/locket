@@ -1,4 +1,4 @@
-//! `locket update [<INPUT>...]`: the cluster's flake locked again, every input or the inputs
+//! `locket update [<INPUT>...]`: the locket's flake locked again, every input or the inputs
 //! named, and each input whose revision moved, printed. No host changes; `plan` and `apply`
 //! read the new `flake.lock`.
 
@@ -7,21 +7,21 @@ use anyhow::{Context as _, Result};
 use build::{InputName, Moved, Update};
 
 use crate::layout::{Detail, Layout, Line, Mark};
-use crate::settings::Settings;
+use crate::settings::{self, Settings};
 
 /// Locks again the inputs `inputs` names, every input when it is empty, and prints a line for
 /// each input that moved: its name, and its revision before and after.
 ///
 /// # Errors
 ///
-/// `inputs` naming `locket`, the declaration failing to open, and nix failing to lock.
+/// The locket failing to open, and nix failing to lock.
 pub(crate) async fn run(settings: &Settings, inputs: Vec<InputName>) -> Result<()> {
     let update = Update::from(inputs);
-    let root = settings.root()?;
-    let (infrastructure, declaration) = settings.declaration(&root)?;
+    let root = settings::root()?;
+    let (infrastructure, declaration) = settings.declaration(&root, None)?;
     let moved = build::update(&declaration, &infrastructure, &update)
         .await
-        .context("failed to lock the cluster's flake")?;
+        .context("failed to lock the locket's flake")?;
     let lines: Vec<Line> = moved
         .iter()
         .map(

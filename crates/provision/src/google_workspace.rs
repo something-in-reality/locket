@@ -1,11 +1,11 @@
 //! `google_workspace`: a Google Workspace domain's users, their aliases and send-as addresses,
 //! and the domain's groups with their settings and members.
 //!
-//! An account is a domain of a Workspace customer, `services/google-workspace/<domain>/`, which
+//! An account is a domain of a Workspace customer, `accounts/google-workspace/<domain>/`, which
 //! the customer holds before locket reads it: a domain it does not hold fails the account's
 //! read. Its `default.toml` names `admin`, the administrator the service account acts as; each
 //! other `<name>.toml` is the user or the group `<name>@<domain>`. The provider's token,
-//! `services/google-workspace/token.secret`, is a service account's key as JSON, whose client id
+//! `accounts/google-workspace/token.secret`, is a service account's key as JSON, whose client id
 //! the admin console delegates the domain-wide scopes `admin.directory.user`,
 //! `admin.directory.group`, `apps.groups.settings`, `gmail.settings.basic` and
 //! `gmail.settings.sharing`.
@@ -29,10 +29,10 @@
 //! it.
 //!
 //! ```toml
-//! # services/google-workspace/012.dev/default.toml
+//! # accounts/google-workspace/012.dev/default.toml
 //! admin = "someone@012.dev"
 //!
-//! # services/google-workspace/012.dev/someone.toml
+//! # accounts/google-workspace/012.dev/someone.toml
 //! [user]
 //! givenName = "Some"
 //! aliases   = ["hello@012.dev"]
@@ -41,7 +41,7 @@
 //! displayName  = "012"
 //! treatAsAlias = true
 //!
-//! # services/google-workspace/012.dev/team.toml
+//! # accounts/google-workspace/012.dev/team.toml
 //! [group]
 //! name     = "Team"
 //! owners   = ["someone@012.dev"]

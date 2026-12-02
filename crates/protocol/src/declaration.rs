@@ -43,7 +43,7 @@ impl TryFrom<Fields> for Declaration {
     }
 }
 
-/// One host's system as `locket apply` evaluated it.
+/// One host's system as `locket deploy` evaluated it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Build {
     /// The system's derivation: its `.drv` file and the toplevel it builds.

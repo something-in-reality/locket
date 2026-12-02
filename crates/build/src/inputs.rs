@@ -1,4 +1,4 @@
-//! The cluster's flake: its inputs and the `flake.nix` derived from them. `[cluster]` names
+//! The cluster's flake: its inputs and the `flake.nix` derived from them. `[locket]` names
 //! `nixpkgs`, `nix-darwin` and `locket` by their keys, and a `.nix` file states its own beside its
 //! modules, `inputs.<name> = "<flake reference>";`, which its modules read as `inputs.<name>`.
 //! One name holds one reference across the declaration. [`lock`] writes `flake.nix` in a scratch
@@ -26,7 +26,7 @@ pub const FLAKE_LOCK: &str = "flake.lock";
 
 /// The line `flake.nix` opens with.
 const HEADER: &str =
-    "# Written by `locket` from the cluster's file and the inputs its modules state.\n";
+    "# Written by `locket` from the locket's file and the inputs its modules state.\n";
 
 /// The entries of a directory in the store, by name.
 pub(crate) type Directory = BTreeMap<OsString, FileSystemObject>;
@@ -95,7 +95,7 @@ const INPUTS: &str = r#"{ infrastructure, modules }: {
 }"#;
 
 /// The name of an input, as a flake names its inputs: a letter, then letters, digits, `_` and
-/// `-`. `[cluster]` names three, `nixpkgs`, `nix-darwin` and `locket`, by their keys, and a
+/// `-`. `[locket]` names three, `nixpkgs`, `nix-darwin` and `locket`, by their keys, and a
 /// `.nix` file names each of its own as `inputs.<name>`, which its modules read.
 ///
 /// `FromStr` and `Display` read and write the name.
@@ -320,7 +320,7 @@ struct Modules<'a> {
 /// as `clusters/<name>.lock` in the declaration `infrastructure` when it changed, and returns both
 /// files by name, the cluster's flake.
 ///
-/// The inputs are `[cluster]`'s and those the modules the hosts import state, which one
+/// The inputs are `[locket]`'s and those the modules the hosts import state, which one
 /// evaluation of nix over the declaration on disk reads. An input no module states any longer
 /// leaves `flake.nix`, and nix drops it from the lock. An input follows a cluster input only where
 /// the lock shows it declares one; when the lock nix writes shows other follows than the flake it
@@ -338,7 +338,7 @@ async fn lock(
     update: &Update,
 ) -> Result<Directory> {
     let infrastructure = fs_err::canonicalize(infrastructure)?;
-    let kept = declaration::lock(&infrastructure, declaration.name());
+    let kept = infrastructure.join(declaration::lock(declaration.file()));
     let modules: BTreeSet<&str> = declaration
         .hosts()
         .flat_map(declaration::Host::modules)
@@ -361,7 +361,7 @@ async fn lock(
             .chain([Some(named(InputName::LOCKET, declaration.locket()))])
             .flatten()
             .collect();
-    let manifest = format!("{}/{}.toml", declaration::CLUSTERS, declaration.name());
+    let manifest = declaration.file().display().to_string();
     let mut declared: BTreeMap<InputName, (FlakeRef, String)> = cluster
         .iter()
         .map(|(name, reference)| (name.clone(), (reference.clone(), manifest.clone())))
@@ -447,7 +447,7 @@ pub async fn update(
     infrastructure: &Path,
     update: &Update,
 ) -> Result<Vec<Moved>> {
-    let lock_path = declaration::lock(infrastructure, declaration.name());
+    let lock_path = infrastructure.join(declaration::lock(declaration.file()));
     let before = read_lock(&lock_path)?;
     lock(declaration, infrastructure, update).await?;
     let after = read_lock(&lock_path)?;
@@ -489,7 +489,7 @@ mod tests {
     use crate::flake::tests::{copy, fixture, known_root};
 
     // A `.nix` file states its inputs beside its modules, and the cluster's flake.nix holds them
-    // with `[cluster]`'s, each following the cluster's inputs it declares; nix locks it into
+    // with `[locket]`'s, each following the cluster's inputs it declares; nix locks it into
     // flake.lock, which the declaration keeps as clusters/<name>.lock, and the flake's directory
     // holds both. Dropping the module drops its input, and one name stated with two references is
     // refused, naming both files.
@@ -498,7 +498,7 @@ mod tests {
     async fn flake_holds_the_inputs_the_modules_state() {
         let infrastructure = tempfile::tempdir().expect("a directory");
         copy(&fixture(), infrastructure.path());
-        let cluster = infrastructure.path().join("clusters/dev.toml");
+        let cluster = infrastructure.path().join("chain/dev.toml");
         let open = || Declaration::open(&cluster, &known_root()).expect("the fixture");
         let declaration = open();
         let locked = lock(&declaration, infrastructure.path(), &Update::default())
@@ -515,7 +515,9 @@ mod tests {
         );
         let names: Vec<_> = locked.keys().collect();
         assert_eq!(names, [FLAKE_LOCK, FLAKE]);
-        let kept = declaration::lock(infrastructure.path(), declaration.name());
+        let kept = infrastructure
+            .path()
+            .join(declaration::lock(declaration.file()));
         assert!(kept.is_file(), "{}", kept.display());
 
         let text_of = fs::read_to_string(&cluster).expect("the cluster's file");
@@ -539,11 +541,9 @@ mod tests {
             "{ inputs.alt = \"github:example/alt\"; }\n",
         )
         .expect("a .nix file");
-        let declaration = Declaration::open(
-            infrastructure.path().join("clusters/dev.toml"),
-            &known_root(),
-        )
-        .expect("the fixture");
+        let declaration =
+            Declaration::open(infrastructure.path().join("chain/dev.toml"), &known_root())
+                .expect("the fixture");
         let refusal = lock(&declaration, infrastructure.path(), &Update::default())
             .await
             .expect_err("one input of two references");
@@ -600,7 +600,7 @@ mod tests {
         let flake = Inputs::new(cluster, modules, Some(&lock));
         assert_eq!(
             flake.to_string(),
-            r#"# Written by `locket` from the cluster's file and the inputs its modules state.
+            r#"# Written by `locket` from the locket's file and the inputs its modules state.
 {
   inputs = {
     "nixpkgs" = {

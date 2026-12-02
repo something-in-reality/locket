@@ -13,10 +13,10 @@
 # the known-answer root (BLESS=1 re-authors them); each host's `state-version` is the release its
 # class's module system stated when the host first appeared.
 
-[cluster]
+[locket]
 nixpkgs    = "github:NixOS/nixpkgs/nixos-unstable"
 nix-darwin = "github:nix-darwin/nix-darwin"
-locket    = "github:something-in-reality/locket"
+locket     = "github:something-in-reality/locket"
 
 [defaults]
 modules = ["default"]

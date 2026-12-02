@@ -21,7 +21,7 @@ pub enum Error {
     /// The root seed file does not hold a seed.
     ///
     /// The message names the file alone.
-    #[error("expected a root seed of 64 hex characters at {}", path.display())]
+    #[error("expected a key of 64 hex characters at {}", path.display())]
     Seed {
         /// The file the seed was read from.
         path: PathBuf,

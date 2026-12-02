@@ -88,14 +88,14 @@ pub use crate::systemd::switch::Switch;
 /// sshd, and the unit that opens the host's secrets.
 #[derive(Debug, Subcommand)]
 pub enum Command {
-    /// A host's process, which its service manager runs
+    /// Run a host's process, as its service manager does
     #[command(hide = true)]
     Daemon(Daemon),
     /// Switch the host to a system, and back on failure
     #[cfg(target_os = "linux")]
     #[command(hide = true)]
     Switch(Switch),
-    /// One sshd on the standard streams, as a guest's vsock socket runs it
+    /// Serve one sshd on the standard streams, as a guest's vsock socket does
     #[cfg(target_os = "linux")]
     #[command(hide = true)]
     Sshd,

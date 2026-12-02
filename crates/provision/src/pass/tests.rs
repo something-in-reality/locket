@@ -994,7 +994,7 @@ async fn a_call_past_its_time_limit_is_unknown() {
     assert_eq!(
         outcome,
         Err(Failure::Unknown(String::from(
-            "timed out after 5m; plan again to read what the provider holds"
+            "timed out after 5m; diff again to read what the provider holds"
         )))
     );
 }

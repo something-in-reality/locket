@@ -1,4 +1,4 @@
-//! `r2`: the R2 buckets of a Cloudflare account, `services/cloudflare/<account-id>/`.
+//! `r2`: the R2 buckets of a Cloudflare account, `accounts/cloudflare/<account-id>/`.
 //!
 //! The directory is named by the account's id, 32 hexadecimal digits, as the dashboard copies it
 //! (Account ID). Its `default.toml` is empty, and each other `<name>.toml` declares the bucket of
@@ -8,7 +8,7 @@
 //! R2 Storage Write on the account.
 //!
 //! ```toml
-//! # services/cloudflare/0123456789abcdef0123456789abcdef/backups.toml
+//! # accounts/cloudflare/0123456789abcdef0123456789abcdef/backups.toml
 //! jurisdiction  = "eu"
 //! location      = "weur"
 //! storage_class = "Standard"
@@ -203,7 +203,7 @@ pub(crate) struct Account {
 }
 
 impl Account {
-    /// Returns whether `directory`, a directory of `services/cloudflare/`, names the Cloudflare
+    /// Returns whether `directory`, a directory of `accounts/cloudflare/`, names the Cloudflare
     /// account: 32 lower-case hexadecimal digits, its id.
     pub(crate) fn names(directory: &str) -> bool {
         directory.len() == 32
@@ -528,7 +528,7 @@ mod tests {
         for name in ["ab", "-backups", "Backups", "back_ups"] {
             let refused = Account::default()
                 .with(
-                    "services/cloudflare/a",
+                    "accounts/cloudflare/a",
                     [(String::from(name), Bucket::default())],
                 )
                 .expect_err(name);
@@ -536,7 +536,7 @@ mod tests {
         }
         Account::default()
             .with(
-                "services/cloudflare/a",
+                "accounts/cloudflare/a",
                 [(String::from("abc"), Bucket::default())],
             )
             .expect("a bucket");

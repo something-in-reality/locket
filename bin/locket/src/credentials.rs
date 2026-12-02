@@ -177,11 +177,11 @@ mod tests {
     /// Opens, under `root`, a declaration in `dir` of two NixOS hosts, `a` and `b`, and a Mac
     /// that holds the log.
     fn declaration(dir: &Path, root: &Seed<Root>) -> Declaration {
-        let clusters = dir.join("clusters");
+        let clusters = dir.join("chain");
         fs_err::create_dir_all(&clusters).expect("the clusters' directory");
         let file = clusters.join("dev.toml");
         let text = r#"
-            [cluster]
+            [locket]
             nixpkgs = "github:NixOS/nixpkgs/nixos-unstable"
             nix-darwin = "github:nix-darwin/nix-darwin"
             locket = "github:something-in-reality/locket"

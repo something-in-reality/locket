@@ -15,7 +15,7 @@ use std::fmt::{self, Display};
 
 use anstream::eprintln;
 use anyhow::{Context as _, Result, anyhow};
-use declaration::CLUSTERS;
+use declaration::CHAIN;
 use identity::{EndpointId, Host, Id, Name};
 use log::{Offset, Record};
 use nix::System;
@@ -189,9 +189,9 @@ pub(crate) fn renamed(mut line: Line, nodename: &str, host: &Name) -> Line {
 }
 
 /// Returns the line of the Mac `host`, whose process has never reported: nothing builds its
-/// system until `locket apply` runs on the Mac.
+/// system until `locket deploy` runs on the Mac.
 pub(crate) fn unreported(host: &Name) -> Line {
-    let detail = "no status from its process; run `locket apply` on the Mac";
+    let detail = "no status from its process; run `locket deploy` on the Mac";
     Line::new(Mark::Left, host.as_str().into()).with(Detail::text(detail))
 }
 
@@ -381,7 +381,7 @@ pub(crate) async fn follow(
         if let Some(newer) = superseded {
             tracing::info!(%newer, "a newer declaration supersedes the report's");
             bars.into_values().for_each(Bar::clear);
-            eprintln!("a newer apply replaced this one; run `locket status` to follow it");
+            eprintln!("a newer deploy replaced this one; run `locket status` to follow it");
             return Ok(Some(outcome));
         }
         let ended = || anyhow!("log connection closed");
@@ -500,7 +500,7 @@ pub(crate) fn plans(
     let hosts = machines.flatten().map(Machines::count).unwrap_or_default();
     let machines = machines.map(|machines| match machines {
         Some(machines) => machines.render(layout),
-        None => format!("{}  no cluster in {CLUSTERS}/\n", Heading("machines")),
+        None => format!("{}  no locket in {CHAIN}/\n", Heading("machines")),
     });
     let (services, resources) = services.unzip();
     let sections: Vec<String> = [machines, services]

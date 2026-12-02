@@ -226,7 +226,7 @@ struct Plan {
     host: Vec<Planned>,
 }
 
-/// One line of a plan: the host, how its system changes, whether `locket apply` waits for it,
+/// One line of a plan: the host, how its system changes, whether `locket deploy` waits for it,
 /// and the hosts it then hears of it.
 #[derive(Debug, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -508,7 +508,7 @@ fn topology_replays_to_the_known_answer() {
     assert_eq!(topology.providers(), answers.providers);
 }
 
-// `locket apply` plans each host's change from the newest declaration to the one it appends,
+// `locket deploy` plans each host's change from the newest declaration to the one it appends,
 // waits for each host that changes, is new, or runs another system than its unchanged own, and
 // hears each such host and its builder.
 #[test]
@@ -543,7 +543,7 @@ fn plan_replays_to_the_known_answer() {
     }
 }
 
-// The hosts `locket apply` waits for stand together as failed once one failed, as converged once
+// The hosts `locket deploy` waits for stand together as failed once one failed, as converged once
 // every one runs its system, and as converging otherwise.
 #[test]
 fn outcome_replays_to_the_known_answer() {

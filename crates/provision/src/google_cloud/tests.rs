@@ -190,7 +190,7 @@ fn a_host_names_a_declared_project_and_names_compute_takes() {
     assert_eq!(
         refused.to_string(),
         "unknown project `other-project` of host `forge`: declare it as \
-         `services/google-cloud/other-project/default.toml`"
+         `accounts/google-cloud/other-project/default.toml`"
     );
     let named = |cluster: &str, host: &str| {
         let cluster = Cluster {
@@ -327,7 +327,7 @@ async fn a_project_is_read_only_with_the_clusters_hosts() {
         [(
             Subject::Provider(ResourceProvider::GoogleCloud),
             Failure::Refused(String::from(
-                "not read: its resources derive from the cluster's hosts"
+                "not read: its resources derive from the locket's hosts"
             ))
         )]
     );

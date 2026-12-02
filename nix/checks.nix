@@ -230,7 +230,7 @@
           assert own.networking.firewall.allowedTCPPortRanges == [ ];
           pkgs.emptyFile;
         # A NixOS host's system installs its membership, which this check builds, at
-        # /etc/locket/cluster.toml; the base system belongs to no cluster and installs none.
+        # /etc/locket/membership.toml; the base system belongs to no cluster and installs none.
         membership =
           let
             host =
@@ -238,13 +238,13 @@
                 lib.importTOML ../crates/build/tests/configuration/dev-5.toml // { platform = system; }
               ) ../crates/declaration/tests/fixture { inherit (inputs) nixpkgs; }).config;
           in
-          assert !(base.config.environment.etc ? "locket/cluster.toml");
-          host.environment.etc."locket/cluster.toml".source;
+          assert !(base.config.environment.etc ? "locket/membership.toml");
+          host.environment.etc."locket/membership.toml".source;
       }
       // lib.optionalAttrs hostPlatform.isDarwin {
         # The darwin host of declaration's fixture cluster on this platform, composed from the
         # configuration build renders of it, with this flake's nixpkgs and nix-darwin as the
-        # cluster's; its system installs its membership at /etc/locket/cluster.toml, runs its
+        # cluster's; its system installs its membership at /etc/locket/membership.toml, runs its
         # process as its primary user, the launcher's child `locket daemon laptop --config`,
         # logging to that user's ~/Library/Logs, and lets that user run the switch's commands as
         # root without a password.
@@ -258,7 +258,7 @@
             command = lib.last daemon.ProgramArguments;
             rule = ''dyl ALL = (root) NOPASSWD: /nix/store/*/sw/bin/nix-env --profile /nix/var/nix/profiles/system --set /nix/store/*, /nix/store/*/activate ""'';
           in
-          assert host.environment.etc."locket/cluster.toml".enable;
+          assert host.environment.etc."locket/membership.toml".enable;
           assert daemon.Label == "org.nixos.locket";
           assert daemon.UserName == "dyl";
           assert lib.hasInfix "-locket-launcher/bin/locket-launcher /nix/store/" command;

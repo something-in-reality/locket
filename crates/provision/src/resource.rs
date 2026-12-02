@@ -12,7 +12,7 @@ use crate::{cloudflare, github, google_cloud, google_workspace, resend};
 /// its siblings by. The kind names the provider.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Resource {
-    /// The account: its directory's name under `services/<provider>/`, lower-case DNS labels
+    /// The account: its directory's name under `accounts/<provider>/`, lower-case DNS labels
     /// joined by dots.
     pub account: String,
     /// The kind and its name.

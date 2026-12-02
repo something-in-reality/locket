@@ -9,7 +9,7 @@
 //! this process, the activation runs on, and the process launchd starts next reports what it
 //! left. Its sshd, run as this process's user, logs in that user alone.
 //!
-//! [`switch`] is the switch, which converge runs, and `locket apply` on a Mac that has yet to
+//! [`switch`] is the switch, which converge runs, and `locket deploy` on a Mac that has yet to
 //! run its process; [`authorize`] has sudo ask for the password that first switch takes;
 //! [`cache`] is the directory a switch's output is written in.
 //!
@@ -52,7 +52,7 @@ const CACHE: &str = "Library/Caches/locket";
 
 /// Returns the cache directory of the cluster `cluster` on this Mac, of this process's user:
 /// `~/Library/Caches/locket/<cluster>`, with the home resolved. It holds the output of the
-/// Mac's switches, and what `locket apply` keeps there.
+/// Mac's switches, and what `locket deploy` keeps there.
 ///
 /// # Errors
 ///

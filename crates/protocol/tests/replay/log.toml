@@ -650,7 +650,7 @@ endpoint = "9f0d2e549fc723b164b3c05c01a596407725b4ba9090fed7e96c1650be296f93"
 topic = "weights"
 writes = false
 
-# What `locket apply` plans, with the folds as they stand after the record at `at`: how each
+# What `locket deploy` plans, with the folds as they stand after the record at `at`: how each
 # host's system changes from the declaration at `newest` to the one at `declared`, whether apply
 # waits for the host, and the hosts it then hears of it: the host and its builder.
 

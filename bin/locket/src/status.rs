@@ -25,7 +25,7 @@ use crate::darwin;
 use crate::layout::Layout;
 use crate::live::{Block, Live};
 use crate::report::version;
-use crate::settings::{Settings, Source};
+use crate::settings::{self, Settings, Source};
 
 /// The columns between one cell and the next.
 const GAP: usize = 3;
@@ -259,19 +259,24 @@ fn rows(
 
 /// Folds the `declaration`, `deploy`, `status` and `progress` topics, and prints the table of the
 /// hosts the newest declaration names, once, or with `watch` redrawn as records arrive until
-/// interrupted. Where it runs and each description come from the declaration's cluster file, when
-/// `status` runs in a declaration.
-pub(crate) async fn run(settings: &Settings, watch: bool, long: bool) -> Result<()> {
-    let source = settings.source()?;
+/// interrupted. Where it runs and each description come from the locket's file, when `status`
+/// runs among the locket's files.
+pub(crate) async fn run(
+    settings: &Settings,
+    locket: Option<&Name>,
+    watch: bool,
+    long: bool,
+) -> Result<()> {
+    let source = settings.source(locket)?;
     let declared = match &source {
-        Source::Directory { file, .. } => Some(
+        Source::Files { file, .. } => Some(
             declaration::hosts(file)
                 .with_context(|| format!("failed to read `{}`", file.display()))?,
         ),
         Source::Membership(_) => None,
     };
     let nodename = darwin::nodename();
-    let cluster = Reach::at(settings, &source).await?;
+    let cluster = Reach::at(&settings::root()?, &source).await?;
     cluster
         .close_after(async {
             let (log, id) = cluster.log();
@@ -426,14 +431,14 @@ mod tests {
     /// Compute Engine, and `server`, a machine of its own, with a description.
     fn declared() -> BTreeMap<Name, Declared> {
         let infrastructure = tempfile::tempdir().expect("a directory");
-        let file = infrastructure.path().join("clusters/dev.toml");
+        let file = infrastructure.path().join("chain/dev.toml");
         fs_err::create_dir_all(file.parent().expect("clusters/")).expect("clusters/");
         let cloud = r#"{ project = "p", zone = "us-central1-a", machine-type = "c4a-standard-1", disk = "20GiB" }"#;
         fs_err::write(
             &file,
             format!(
                 r#"
-                [cluster]
+                [locket]
                 nixpkgs = "github:NixOS/nixpkgs/nixos-unstable"
                 nix-darwin = "github:nix-darwin/nix-darwin"
                 locket = "github:something-in-reality/locket"

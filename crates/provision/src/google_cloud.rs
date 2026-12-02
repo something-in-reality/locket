@@ -1,11 +1,11 @@
 //! `google_cloud`: a Compute Engine project's machines, one instance per cloud host of the
 //! cluster, with the network, address and firewall rule each needs.
 //!
-//! An account is a project, `services/google-cloud/<project>/`, whose `default.toml` is empty: a
+//! An account is a project, `accounts/google-cloud/<project>/`, whose `default.toml` is empty: a
 //! project declares nothing of its own. Its resources derive from the cluster's hosts that name
 //! it ([`Host`], given by [`Declaration::with_hosts`](crate::Declaration::with_hosts)); without
 //! them, as when the cluster fails to read, a project is not read. The provider's token,
-//! `services/google-cloud/token.secret`, is a service account's key as JSON.
+//! `accounts/google-cloud/token.secret`, is a service account's key as JSON.
 //!
 //! Every object locket makes in a project belongs to one cluster ([`Cluster`]): its
 //! `description` is `locket <id>`, the cluster's id in iroh's z-base-32 form, and a staging
@@ -38,7 +38,7 @@
 //! on to their end; the staging bucket through Cloud Storage's JSON API over locket's client.
 //!
 //! ```toml
-//! # services/google-cloud/acme-infra/default.toml, empty
+//! # accounts/google-cloud/acme-infra/default.toml, empty
 //!
 //! # clusters/home.toml
 //! [cluster]
@@ -529,7 +529,7 @@ pub enum Architecture {
 pub struct Host {
     /// The host's name.
     pub name: String,
-    /// Its project: an account of `services/google-cloud/`.
+    /// Its project: an account of `accounts/google-cloud/`.
     pub project: String,
     /// Its instance's zone.
     pub zone: Zone,

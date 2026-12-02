@@ -68,6 +68,8 @@ anstream = { version = "1", default-features = false }
 anstyle = "1"
 # The width of the terminal standard output is, which output is cut and wrapped to.
 terminal_size = "0.4"
+# A line read from the terminal without echo: a secret typed at `seal`'s prompt.
+rpassword = "7"
 # The live lines `apply` redraws on a terminal while hosts build and switch.
 indicatif = "0.18"
 # The derive behind every crate's one `Error`: `#[from]`, `#[source]` and the

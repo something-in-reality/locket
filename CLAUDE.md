@@ -28,9 +28,9 @@ crates/nix/          the nix daemon's protocol, evaluation, flakes, profiles, a 
 crates/log/          the log's client (writer and fold) and its server on fjall
 crates/object/       the blob store over iroh-blobs: fetch, per-consumer tags, pull only
 crates/protocol/     the records, the topology, admission, the relay preset, the folds and decisions
-crates/provision/    services/: the accounts, the plan, each provider, cloud hosts
+crates/provision/    accounts/: the accounts, the plan, each provider, cloud hosts
 crates/closure/      a nix closure as a hash sequence: added from nix's store, installed into it
-crates/declaration/  the cluster file, the tree walk, secrets, services/
+crates/declaration/  the cluster file, the tree walk, secrets, accounts/
 crates/build/        the cluster's flake, evaluation, each host's configuration, images and disks
 crates/daemon/       `locket daemon`: one process over a platform, systemd's or launchd's, and its switch
 bin/locket/         the verbs: apply's pipeline, how a machine is created, a host's line, the settings
@@ -141,8 +141,8 @@ The declaration locket runs lives in `~/code/infrastructure`, a separate reposit
 - **SSH.** OpenSSH's `ssh` through one `ProxyCommand`; each connection is one `sshd -i` with keys
   the host's seed derives. From a Mac to its own guest over `hypervisor connect`; otherwise over
   iroh through `locket proxy`.
-- **Services.** `services/<provider>/<account>/`, one file per resource beside the provider's
-  sealed token. An account named in `services/` is held to the declaration, so `plan` is where a
+- **Services.** `accounts/<provider>/<account>/`, one file per resource beside the provider's
+  sealed token. An account named in `accounts/` is held to the declaration, so `plan` is where a
   removal is seen before it happens. `apply` reads what each account holds and creates, updates,
   replaces and removes, asking nothing. Each kind states its rules once as a `kind::Info`; each
   provider implements `Provider`.

@@ -715,7 +715,7 @@ struct Fixture {
 
 impl Fixture {
     /// Writes the declaration under a root seed of its own, starts the machines, `a` on its own
-    /// system as `locket build a` writes it and `b` and `m` on a base system, and starts each
+    /// system as `locket image a` writes it and `b` and `m` on a base system, and starts each
     /// process.
     async fn new(warnings: &Warnings) -> Fixture {
         let dir = tempfile::tempdir().expect("a directory");
@@ -1128,7 +1128,7 @@ fn seal(declared: &Path, root: &Seed<Root>, path: &str, plaintext: &str) {
 /// `[defaults]`'s.
 fn write(declared: &Path, log: &str, modules: &BTreeMap<String, Vec<String>>, user: &str) {
     let mut file = format!(
-        "[cluster]\n\
+        "[locket]\n\
          nixpkgs = \"github:NixOS/nixpkgs/nixos-unstable\"\n\
          nix-darwin = \"github:nix-darwin/nix-darwin\"\n\
          locket = \"github:something-in-reality/locket\"\n\n\
@@ -1151,14 +1151,14 @@ fn write(declared: &Path, log: &str, modules: &BTreeMap<String, Vec<String>>, us
             modules.join(", "),
         ));
     }
-    let clusters = declared.join("clusters");
+    let clusters = declared.join("chain");
     fs_err::create_dir_all(&clusters).expect("the clusters");
     fs_err::write(clusters.join(format!("{CLUSTER}.toml")), file).expect("the cluster");
 }
 
 /// Opens the declaration in `declared` under `root`.
 fn open(declared: &Path, root: &Seed<Root>) -> declaration::Declaration {
-    let path = declared.join("clusters").join(format!("{CLUSTER}.toml"));
+    let path = declared.join("chain").join(format!("{CLUSTER}.toml"));
     settings::open(&path, root).expect("the declaration")
 }
 

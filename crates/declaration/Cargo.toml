@@ -10,7 +10,7 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
-# The flake references `[cluster]` names, the platform a host builds for, and the directory as
+# The flake references `[locket]` names, the platform a host builds for, and the directory as
 # nix's store models it.
 nix.workspace = true
 # The path an `io::Error` drops, folded back in where the read happens.
@@ -18,7 +18,7 @@ fs-err.workspace = true
 identity.workspace = true
 # The topology a `Declaration` record carries.
 protocol.workspace = true
-# The owner's accounts of `services/`, whose tokens `apply` alone opens.
+# The owner's accounts of `accounts/`, whose tokens `apply` alone opens.
 provision.workspace = true
 # A provider's opened token, redacted from `Debug`.
 secrecy.workspace = true

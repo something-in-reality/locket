@@ -34,10 +34,10 @@ pub enum Error {
     #[error(transparent)]
     Nix(#[from] nix::Error),
     /// Hosts of the declaration state no `state-version`.
-    #[error("{}", missing(.cluster, .hosts))]
+    #[error("{}", missing(.file, .hosts))]
     StateVersion {
-        /// The cluster.
-        cluster: identity::Name,
+        /// The locket's file.
+        file: PathBuf,
         /// Each host without one, with the newest its class's module system states.
         hosts: Vec<(identity::Name, declaration::StateVersion)>,
     },
@@ -76,15 +76,16 @@ pub enum Error {
     },
 }
 
-/// Returns the refusal for `hosts`, each without a `state-version` in `cluster`'s file: what to
-/// add for each.
+/// Returns the refusal for `hosts`, each without a `state-version` in the locket's file `file`:
+/// what to add for each.
 fn missing(
-    cluster: &identity::Name,
+    file: &std::path::Path,
     hosts: &[(identity::Name, declaration::StateVersion)],
 ) -> String {
     let mut text = format!(
-        "missing `state-version` in `clusters/{cluster}.toml`: a host's is the release it was \
-         first installed with, and a host new to the cluster takes the newest; add"
+        "missing `state-version` in `{}`: a host's is the release it was first installed with, \
+         and a host new to the locket takes the newest; add",
+        file.display()
     );
     for (host, version) in hosts {
         text.push_str(&format!("\n  [hosts.{host}] state-version = {version}"));

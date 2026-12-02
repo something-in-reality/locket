@@ -3,10 +3,10 @@
 //!
 //! | `Machine` | Created by | How |
 //! |---|---|---|
-//! | `Own`, a Darwin platform | `locket apply` on the Mac | switched there while the log holds no `Status` of it ([`switch`]) |
-//! | `Own`, a Linux platform | its owner, from `locket build <host>` | [`Disks::write`] to `<host>.raw`, which the machine boots |
-//! | `Guest` | `locket apply` on its hypervisor | [`Disks::write`] to its disk ([`guest`]), which the Mac's launchd agent boots |
-//! | `Cloud` | `locket apply`'s services section | [`Disks`] as [`provision::Images`]: the image its instance boots, which the project keeps once imported, and its credential as a volume ([`build::volume`]); refused before the project changes when the project keeps no such image and this machine cannot build it ([`Disks::unbuildable`]) |
+//! | `Own`, a Darwin platform | `locket deploy` on the Mac | switched there while the log holds no `Status` of it ([`switch`]) |
+//! | `Own`, a Linux platform | its owner, from `locket image <host>` | [`Disks::write`] to `<host>.raw`, which the machine boots |
+//! | `Guest` | `locket deploy` on its hypervisor | [`Disks::write`] to its disk ([`guest`]), which the Mac's launchd agent boots |
+//! | `Cloud` | `locket deploy`'s accounts section | [`Disks`] as [`provision::Images`]: the image its instance boots, which the project keeps once imported, and its credential as a volume ([`build::volume`]); refused before the project changes when the project keeps no such image and this machine cannot build it ([`Disks::unbuildable`]) |
 //!
 //! [`Disks::write`] is the one way from a host to a disk that carries its credential: the image the
 //! host boots, evaluated and built, written with the host's credential. A cloud host's image

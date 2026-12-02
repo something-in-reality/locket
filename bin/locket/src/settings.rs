@@ -1,213 +1,231 @@
-//! [`Settings`]: what every verb reads its cluster from: the declaration, found from
-//! `-C` or the current directory as git finds its root; the cluster, `--cluster` or the one
-//! declared or chosen at a terminal; and the root seed, `--seed` or its environment variable, by
-//! default `locket/seed` below the user's configuration directory.
+//! [`Settings`]: where every command finds its locket and the key. The locket is found from
+//! `-C` or the current directory as git finds its root: the nearest directory holding
+//! `locket.toml` or `chain/`. A command that takes a locket's name uses it; otherwise the only
+//! locket, or the one chosen at a terminal. The key is `LOCKET_KEY`, by default `locket/key`
+//! below the user's configuration directory.
 //!
-//! A declaring verb reads the declaration ([`Settings::declaration`]). A reaching
-//! verb reads the cluster's name and pinned identity alone ([`Settings::source`]): from the
-//! declaration it runs in, else from this machine's membership, which each host's
-//! system installs at [`MEMBERSHIP`].
+//! A command that reads the locket's files opens it ([`Settings::declaration`]). A command that
+//! reaches the locket's hosts reads its name and pinned identity alone ([`Settings::source`]):
+//! from the locket's files when it runs among them, else from this machine's membership, which
+//! each host's system installs at [`MEMBERSHIP`].
 
+use std::collections::BTreeMap;
+use std::fmt;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::str::FromStr;
 
 use anyhow::{Context as _, Result, anyhow, bail};
-use declaration::{CLUSTERS, Declaration, MEMBERSHIP, Membership};
+use declaration::{CHAIN, Declaration, LOCKET, MEMBERSHIP, Membership};
 use identity::{Name, Root, Seed};
-use provision::SERVICES;
 
 use crate::terminal;
 
-/// Where `locket` finds the declaration and the root seed.
+/// The variable that names the key's path.
+const KEY_VARIABLE: &str = "LOCKET_KEY";
+
+/// The key's path below the user's configuration directory.
+const KEY: &str = "locket/key";
+
+/// Where `locket` runs: the directory it finds its locket from.
 #[derive(Debug, Clone, PartialEq, Eq, clap::Args)]
 pub(crate) struct Settings {
-    /// Run as if started in DIR
-    #[arg(short = 'C', long, global = true, value_name = "DIR")]
+    /// Run in DIR
+    #[arg(short = 'C', global = true, value_name = "DIR")]
     pub(crate) directory: Option<PathBuf>,
-    /// Cluster to use when clusters/ holds several: the NAME of clusters/NAME.toml
-    #[arg(long, global = true, value_name = "NAME")]
-    pub(crate) cluster: Option<Name>,
-    /// Root seed [env: LOCKET_SEED] [default: ~/.config/locket/seed]
-    #[arg(
-        long,
-        global = true,
-        env = "LOCKET_SEED",
-        hide_env = true,
-        value_name = "PATH"
-    )]
-    pub(crate) seed: Option<PathBuf>,
 }
 
 impl Settings {
-    /// Returns the declaration: the nearest of `-C`'s directory, else the current
-    /// directory, and its ancestors that holds `clusters/` or `services/`.
+    /// Returns the top of the locket's directory: the nearest of `-C`'s directory, else the
+    /// current directory, and its ancestors that holds `locket.toml` or `chain/`.
     ///
     /// # Errors
     ///
     /// The current directory failing to read, and no such directory.
-    pub(crate) fn infrastructure(&self) -> Result<PathBuf> {
+    pub(crate) fn top(&self) -> Result<PathBuf> {
         let start = self.start(Path::new("."))?;
-        nearest(&start).ok_or_else(|| outside(&start))
+        nearest(&start).ok_or_else(outside)
     }
 
-    /// Returns where a reaching verb finds its cluster: the declaration and the
-    /// cluster [`Settings::cluster`] finds in it, when the verb runs in one or `-C` names one;
-    /// else this machine's membership at [`MEMBERSHIP`], which `--cluster` may only name.
+    /// Returns the absolute directory the locket is found from: `-C`'s, else `current`.
+    pub(crate) fn start(&self, current: &Path) -> Result<PathBuf> {
+        let directory = self.directory.as_deref().unwrap_or(current);
+        std::path::absolute(directory)
+            .with_context(|| format!("failed to resolve `{}`", directory.display()))
+    }
+
+    /// Returns where a reaching command finds locket `name`, or the only one: the locket's
+    /// files, when it runs among them or `-C` names them; else this machine's membership at
+    /// [`MEMBERSHIP`], which `name` may only name.
     ///
     /// # Errors
     ///
-    /// `-C` naming no declaration, neither an declaration nor a
-    /// membership, `--cluster` naming another cluster than this machine's, and each error of
-    /// [`Settings::cluster`] and [`Membership::read`].
-    pub(crate) fn source(&self) -> Result<Source> {
-        self.source_from(Path::new("."), Path::new(MEMBERSHIP))
+    /// `-C` naming no locket, neither a locket nor a membership, `name` naming another locket
+    /// than this machine's, and each error of [`Settings::locket`] and [`Membership::read`].
+    pub(crate) fn source(&self, name: Option<&Name>) -> Result<Source> {
+        self.source_from(Path::new("."), Path::new(MEMBERSHIP), name)
     }
 
     /// Returns the [`Source`] of [`Settings::source`], for the current directory `current` and
     /// the membership at `membership`.
-    fn source_from(&self, current: &Path, membership: &Path) -> Result<Source> {
+    fn source_from(
+        &self,
+        current: &Path,
+        membership: &Path,
+        name: Option<&Name>,
+    ) -> Result<Source> {
         let start = self.start(current)?;
-        if let Some(infrastructure) = nearest(&start) {
-            let (name, file) = self.cluster(&infrastructure)?;
-            return Ok(Source::Directory {
-                infrastructure,
-                name,
-                file,
-            });
+        if let Some(top) = nearest(&start) {
+            let (name, file) = self.locket(&top, name)?;
+            return Ok(Source::Files { top, name, file });
         }
         if self.directory.is_some() {
-            return Err(outside(&start));
+            return Err(outside());
         }
         let membership = Membership::read(membership)?
-            .context("declaration not found, and this machine belongs to no cluster")?;
-        if let Some(cluster) = &self.cluster
-            && cluster != membership.name()
+            .with_context(|| format!("{OUTSIDE}, and this machine belongs to no locket"))?;
+        if let Some(name) = name
+            && name != membership.name()
         {
             bail!(
-                "unknown cluster `{cluster}`: this machine belongs to `{}`",
+                "unknown locket `{name}`: this machine belongs to `{}`",
                 membership.name()
             );
         }
         Ok(Source::Membership(membership))
     }
 
-    /// Returns the absolute directory the declaration is found from: `-C`'s, else
-    /// `current`.
-    fn start(&self, current: &Path) -> Result<PathBuf> {
-        let directory = self.directory.as_deref().unwrap_or(current);
-        std::path::absolute(directory)
-            .with_context(|| format!("failed to resolve `{}`", directory.display()))
-    }
-
-    /// Returns the cluster's name and file, `<declaration>/clusters/<name>.toml`: the one
-    /// `--cluster` names, the one declared, or the one chosen at a terminal among several; `None`
-    /// when `clusters/` is absent or holds no cluster.
+    /// Returns the name and file of locket `name` in the directory `top`, or, unnamed, of its
+    /// only locket or the one chosen at a terminal among several; `None` when it holds none.
     ///
     /// # Errors
     ///
-    /// `--cluster` naming no file, `clusters/` failing to read, a cluster's name breaking the
-    /// grammar of a name, and several clusters with none named or chosen.
-    pub(crate) fn declared(&self, infrastructure: &Path) -> Result<Option<(Name, PathBuf)>> {
-        let clusters = infrastructure.join(CLUSTERS);
-        if let Some(cluster) = &self.cluster {
-            let file = declaration::manifest(infrastructure, cluster);
-            if !file.is_file() {
+    /// `name` naming no locket, the lockets failing to read, and several lockets with none
+    /// named or chosen.
+    pub(crate) fn declared(
+        &self,
+        top: &Path,
+        name: Option<&Name>,
+    ) -> Result<Option<(Name, PathBuf)>> {
+        let mut lockets = lockets(top)?;
+        if let Some(name) = name {
+            return match lockets.remove_entry(name) {
+                Some(locket) => Ok(Some(locket)),
+                None => bail!("unknown locket `{name}` in `{}`", top.display()),
+            };
+        }
+        let chosen = match lockets.len() {
+            0 => return Ok(None),
+            1 => lockets.keys().next().cloned(),
+            _ => Some(choose(&lockets.keys().cloned().collect::<Vec<_>>())?),
+        };
+        Ok(chosen.and_then(|chosen| lockets.remove_entry(&chosen)))
+    }
+
+    /// Returns the name and file of locket `name`, as [`Settings::declared`] finds them.
+    ///
+    /// # Errors
+    ///
+    /// No locket in `chain/`, as well as each error of [`Settings::declared`].
+    pub(crate) fn locket(&self, top: &Path, name: Option<&Name>) -> Result<(Name, PathBuf)> {
+        self.declared(top, name)?
+            .ok_or_else(|| anyhow!("no locket in `{CHAIN}/`; add one with `locket new <NAME>`"))
+    }
+
+    /// Returns the name and file of the locket that declares `host`: the one `host` names, or
+    /// else the only one of the chain that declares it.
+    ///
+    /// # Errors
+    ///
+    /// No locket, or several, declaring the host, and each error of [`Settings::locket`].
+    pub(crate) fn locket_of(&self, top: &Path, host: &HostRef) -> Result<(Name, PathBuf)> {
+        if host.locket.is_some() {
+            return self.locket(top, host.locket.as_ref());
+        }
+        let lockets = lockets(top)?;
+        if lockets.len() < 2 {
+            return self.locket(top, None);
+        }
+        let mut declaring = Vec::new();
+        for (name, file) in lockets {
+            let hosts = declaration::hosts(&file)
+                .with_context(|| format!("failed to read `{}`", file.display()))?;
+            if hosts.contains_key(&host.host) {
+                declaring.push((name, file));
+            }
+        }
+        match <[_; 1]>::try_from(declaring) {
+            Ok([locket]) => Ok(locket),
+            Err(declaring) if declaring.is_empty() => {
+                bail!("unknown host `{}` in `{CHAIN}/`", host.host)
+            }
+            Err(declaring) => {
+                let names: Vec<String> = declaring
+                    .iter()
+                    .map(|(name, _)| format!("`{name}`"))
+                    .collect();
                 bail!(
-                    "unknown cluster `{cluster}`: `{}` is not a file",
-                    file.display()
-                );
-            }
-            return Ok(Some((cluster.clone(), file)));
-        }
-        let entries = match fs_err::read_dir(&clusters) {
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-            entries => {
-                entries.with_context(|| format!("failed to read `{}`", clusters.display()))?
-            }
-        };
-        let mut declared = Vec::new();
-        for entry in entries {
-            let entry = entry?;
-            let path = entry.path();
-            if entry.file_type()?.is_file() && path.extension().is_some_and(|e| e == "toml") {
-                let stem = path.file_stem().unwrap_or_default().to_string_lossy();
-                let name: Name = stem.parse().with_context(|| {
-                    format!("failed to read the cluster name at `{}`", path.display())
-                })?;
-                declared.push(name);
-            }
-        }
-        declared.sort();
-        let chosen = match declared.as_slice() {
-            [] => return Ok(None),
-            [cluster] => cluster.clone(),
-            several => choose(several)?,
-        };
-        let file = declaration::manifest(infrastructure, &chosen);
-        Ok(Some((chosen, file)))
-    }
-
-    /// Returns the cluster's name and file, as [`Settings::declared`] finds them.
-    ///
-    /// # Errors
-    ///
-    /// No cluster declared, as well as each error of [`Settings::declared`].
-    pub(crate) fn cluster(&self, infrastructure: &Path) -> Result<(Name, PathBuf)> {
-        self.declared(infrastructure)?.ok_or_else(|| {
-            anyhow!(
-                "no cluster declared in `{}`; add `{CLUSTERS}/<NAME>.toml`",
-                infrastructure.display()
-            )
-        })
-    }
-
-    /// Returns the root seed's path: `--seed` or `LOCKET_SEED`, else [`SEED`] below the user's
-    /// configuration directory.
-    pub(crate) fn seed(&self) -> Result<PathBuf> {
-        self.seed
-            .clone()
-            .or_else(|| {
-                configuration(std::env::var_os("XDG_CONFIG_HOME"), std::env::home_dir())
-                    .map(|directory| directory.join(SEED))
-            })
-            .ok_or_else(|| {
-                anyhow!(
-                    "root seed path not found: no home directory; pass `--seed` or set \
-                     `LOCKET_SEED`"
+                    "host `{host}` is in lockets {}; name one as `<LOCKET>/{host}`",
+                    names.join(", "),
+                    host = host.host
                 )
-            })
+            }
+        }
     }
 
-    /// Reads the root seed. A seed missing at its path is refused with the command that creates
-    /// one: only `locket seed` writes a seed.
-    pub(crate) fn root(&self) -> Result<Seed<Root>> {
-        let path = self.seed()?;
-        Seed::<Root>::read(&path).map_err(|error| match error {
-            identity::Error::Io(error) if error.kind() == io::ErrorKind::NotFound => anyhow!(
-                "no root seed at `{}`; create one with `locket seed`",
-                path.display()
-            ),
-            error => anyhow::Error::from(error).context(format!(
-                "failed to read the root seed at `{}`",
-                path.display()
-            )),
-        })
-    }
-
-    /// Returns the declaration's directory and the cluster's declaration under `root`.
-    pub(crate) fn declaration(&self, root: &Seed<Root>) -> Result<(PathBuf, Declaration)> {
-        let infrastructure = self.infrastructure()?;
-        let (_, file) = self.cluster(&infrastructure)?;
-        Ok((infrastructure, open(&file, root)?))
+    /// Returns the top of the locket's directory and locket `name`'s declaration under `root`.
+    pub(crate) fn declaration(
+        &self,
+        root: &Seed<Root>,
+        name: Option<&Name>,
+    ) -> Result<(PathBuf, Declaration)> {
+        let top = self.top()?;
+        let (_, file) = self.locket(&top, name)?;
+        Ok((top, open(&file, root)?))
     }
 }
 
-/// Where a reaching verb finds its cluster, as [`Settings::source`] returns it.
+/// A host as a command names it: `HOST`, or `LOCKET/HOST` where the chain holds several lockets
+/// that declare it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct HostRef {
+    /// The locket, when named.
+    pub(crate) locket: Option<Name>,
+    /// The host.
+    pub(crate) host: Name,
+}
+
+impl FromStr for HostRef {
+    type Err = anyhow::Error;
+
+    /// Parses `HOST` or `LOCKET/HOST`.
+    fn from_str(text: &str) -> Result<Self> {
+        let (locket, host) = match text.split_once('/') {
+            Some((locket, host)) => (Some(locket.parse()?), host),
+            None => (None, text),
+        };
+        Ok(HostRef {
+            locket,
+            host: host.parse()?,
+        })
+    }
+}
+
+impl fmt::Display for HostRef {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match &self.locket {
+            Some(locket) => write!(f, "{locket}/{}", self.host),
+            None => write!(f, "{}", self.host),
+        }
+    }
+}
+
+/// Where a reaching command finds its locket, as [`Settings::source`] returns it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Source {
-    /// The declaration's directory, and the name and file of the cluster it declares.
-    Directory {
-        infrastructure: PathBuf,
+    /// The top of the locket's directory, and the locket's name and file.
+    Files {
+        top: PathBuf,
         name: Name,
         file: PathBuf,
     },
@@ -216,176 +234,234 @@ pub(crate) enum Source {
 }
 
 impl Source {
-    /// Returns the cluster's name and identity: derived under `root` from the cluster's file, or
+    /// Returns the locket's name and identity: derived under `root` from the locket's file, or
     /// this machine's membership.
     ///
     /// # Errors
     ///
-    /// The cluster's file failing to read or to parse.
+    /// The locket's file failing to read or to parse.
     pub(crate) fn membership(&self, root: &Seed<Root>) -> Result<Membership> {
         match self {
-            Source::Directory { file, .. } => Membership::open(file, root)
+            Source::Files { file, .. } => Membership::open(file, root)
                 .with_context(|| format!("failed to read `{}`", file.display())),
             Source::Membership(membership) => Ok(membership.clone()),
         }
     }
 }
 
-/// Returns the nearest of `start` and its ancestors that holds `clusters/` or `services/`.
-fn nearest(start: &Path) -> Option<PathBuf> {
+/// Returns the lockets of the directory `top`, by name.
+fn lockets(top: &Path) -> Result<BTreeMap<Name, PathBuf>> {
+    declaration::lockets(top)
+        .with_context(|| format!("failed to read the lockets of `{}`", top.display()))
+}
+
+/// Returns the nearest of `start` and its ancestors that holds `locket.toml` or `chain/`.
+pub(crate) fn nearest(start: &Path) -> Option<PathBuf> {
     start
         .ancestors()
-        .find(|dir| dir.join(CLUSTERS).is_dir() || dir.join(SERVICES).is_dir())
+        .find(|dir| dir.join(LOCKET).is_file() || dir.join(CHAIN).is_dir())
         .map(Path::to_owned)
 }
 
-/// Returns the refusal of `start`, which no declaration holds.
-fn outside(start: &Path) -> anyhow::Error {
-    anyhow!(
-        "declaration not found: no {CLUSTERS}/ or {SERVICES}/ in `{}` or a parent",
-        start.display()
-    )
+/// What a directory no locket holds is.
+const OUTSIDE: &str = "not in a locket: no locket.toml or chain/ here or above";
+
+/// Returns the refusal of a directory no locket holds.
+fn outside() -> anyhow::Error {
+    anyhow!("{OUTSIDE}; run `locket new`")
 }
 
-/// Opens the declaration of the cluster in `file` under `root`.
+/// Returns the key's path: `LOCKET_KEY`, else [`KEY`] below the user's configuration directory.
+pub(crate) fn key() -> Result<PathBuf> {
+    key_path(
+        std::env::var_os(KEY_VARIABLE),
+        std::env::var_os("XDG_CONFIG_HOME"),
+        std::env::home_dir(),
+    )
+    .ok_or_else(|| anyhow!("key path not found: no home directory; set `{KEY_VARIABLE}`"))
+}
+
+/// Reads the key. A key missing at its path is refused with the command that creates one: only
+/// `locket new` writes a key.
+pub(crate) fn root() -> Result<Seed<Root>> {
+    read(&key()?)
+}
+
+/// Opens the locket in `file` under `root`.
 pub(crate) fn open(file: &Path, root: &Seed<Root>) -> Result<Declaration> {
     Declaration::open(file, root)
-        .with_context(|| format!("failed to read the declaration in `{}`", file.display()))
+        .with_context(|| format!("failed to read the locket in `{}`", file.display()))
 }
 
-/// Returns the cluster chosen at a terminal among `several`, listed by number.
+/// Reads the key at `path`, refusing a missing one with the command that creates it.
+pub(crate) fn read(path: &Path) -> Result<Seed<Root>> {
+    Seed::<Root>::read(path).map_err(|error| match error {
+        identity::Error::Io(error) if error.kind() == io::ErrorKind::NotFound => anyhow!(
+            "no key at `{}`; create one with `locket new`",
+            path.display()
+        ),
+        error => anyhow::Error::from(error)
+            .context(format!("failed to read the key at `{}`", path.display())),
+    })
+}
+
+/// Returns the locket chosen at a terminal among `several`, listed by number.
 ///
 /// # Errors
 ///
 /// No terminal to choose at, and an answer that is neither a listed number nor a listed name.
 fn choose(several: &[Name]) -> Result<Name> {
     let listed: Vec<String> = several.iter().map(|name| format!("`{name}`")).collect();
-    let refused = || {
-        anyhow!(
-            "several clusters declared ({}); choose one with `--cluster`",
-            listed.join(", ")
-        )
-    };
+    let refused = || anyhow!("several lockets ({}); name one", listed.join(", "));
     if !terminal::is_terminal() {
         return Err(refused());
     }
-    for (number, cluster) in several.iter().enumerate() {
-        eprintln!("{:>3}  {cluster}", number + 1);
+    for (number, locket) in several.iter().enumerate() {
+        eprintln!("{:>3}  {locket}", number + 1);
     }
-    let answer = terminal::line(&format!("cluster [1-{}]:", several.len()))?;
+    let answer = terminal::line(&format!("locket [1-{}]:", several.len()))?;
     let chosen = answer
         .parse::<usize>()
         .ok()
         .and_then(|number| several.get(number.checked_sub(1)?))
-        .or_else(|| several.iter().find(|cluster| cluster.as_str() == answer));
+        .or_else(|| several.iter().find(|locket| locket.as_str() == answer));
     chosen.cloned().with_context(|| {
         format!(
-            "invalid answer `{answer}`: expected a number from 1 to {} or a cluster name",
+            "invalid answer `{answer}`: expected a number from 1 to {} or a locket's name",
             several.len()
         )
     })
 }
 
-/// The root seed's path below the user's configuration directory.
-const SEED: &str = "locket/seed";
-
-/// Returns the user's configuration directory by the XDG Base Directory specification, which
-/// locket follows on Linux and macOS alike: `xdg_config_home` when it is absolute, else
-/// `.config` below `home`.
-fn configuration(
+/// Returns the key's path: `variable` when set, else [`KEY`] below the user's configuration
+/// directory by the XDG Base Directory specification, which locket follows on Linux and macOS
+/// alike: `xdg_config_home` when it is absolute, else `.config` below `home`.
+fn key_path(
+    variable: Option<std::ffi::OsString>,
     xdg_config_home: Option<std::ffi::OsString>,
     home: Option<PathBuf>,
 ) -> Option<PathBuf> {
-    xdg_config_home
-        .map(PathBuf::from)
-        .filter(|directory| directory.is_absolute())
-        .or_else(|| home.map(|home| home.join(".config")))
+    variable.map(PathBuf::from).or_else(|| {
+        xdg_config_home
+            .map(PathBuf::from)
+            .filter(|directory| directory.is_absolute())
+            .or_else(|| home.map(|home| home.join(".config")))
+            .map(|directory| directory.join(KEY))
+    })
 }
 
 #[cfg(test)]
-mod tests {
-    use std::path::Path;
-
-    use clap::Parser;
-
+pub(crate) mod tests {
     use super::*;
 
-    fn settings(cluster: Option<&str>) -> Settings {
+    /// A locket's file declaring host `host`: `locket.toml` when it states `name`.
+    pub(crate) fn locket(name: Option<&str>, host: &str) -> String {
+        let name = name
+            .map(|name| format!("name = \"{name}\"\n"))
+            .unwrap_or_default();
+        format!(
+            "[locket]\n{name}nixpkgs = \"github:NixOS/nixpkgs/nixos-unstable\"\n\
+             locket = \"github:something-in-reality/locket\"\n\
+             [roles]\nlog = \"{host}\"\n[hosts.{host}]\nsystem = \"x86_64-linux\"\n"
+        )
+    }
+
+    fn name(text: &str) -> Name {
+        text.parse().expect("a name")
+    }
+
+    fn at(directory: &Path) -> Settings {
         Settings {
-            directory: None,
-            seed: None,
-            cluster: cluster.map(|cluster| cluster.parse().expect("a name")),
+            directory: Some(directory.to_owned()),
         }
     }
 
-    /// The settings alone, as a command line.
-    #[derive(Debug, Parser)]
-    struct Line {
-        #[command(flatten)]
-        settings: Settings,
-    }
-
-    // One cluster needs no name; several need `--cluster`, refused without a terminal by naming
-    // the flag and the clusters.
+    // A single locket is `locket.toml`, named inside; a chain is `chain/<name>.toml`, each named
+    // by its file; both are found from below. Outside either, the refusal says what was looked
+    // for and how to start one.
     #[test]
-    fn one_cluster_needs_no_name_and_several_need_one() {
-        let infrastructure = tempfile::tempdir().expect("a directory");
-        let dir = infrastructure.path();
-        let clusters = dir.join(CLUSTERS);
-        assert!(
-            settings(None)
-                .declared(dir)
-                .expect("no clusters/")
-                .is_none()
-        );
-        fs_err::create_dir_all(&clusters).expect("clusters/");
-        assert!(settings(None).declared(dir).expect("no cluster").is_none());
-        assert!(settings(None).cluster(dir).is_err());
-        fs_err::write(clusters.join("dev.toml"), "").expect("a cluster");
-        fs_err::write(clusters.join("dev.lock"), "{}").expect("a lock");
-        let (name, found) = settings(None).cluster(dir).expect("one cluster");
-        assert_eq!((name.as_str(), found), ("dev", clusters.join("dev.toml")));
+    fn lockets_are_found_single_chained_or_not_at_all() {
+        let single = tempfile::tempdir().expect("a directory");
+        let top = single.path();
+        fs_err::write(top.join(LOCKET), locket(Some("home"), "a")).expect("locket.toml");
+        let nested = top.join("modules/shell");
+        fs_err::create_dir_all(&nested).expect("a directory");
+        assert_eq!(at(&nested).top().expect("found"), top);
+        let found = at(&nested).locket(top, None).expect("the only locket");
+        assert_eq!(found, (name("home"), top.join(LOCKET)));
+        assert!(at(top).locket(top, Some(&name("work"))).is_err());
 
-        fs_err::write(clusters.join("prod.toml"), "").expect("a cluster");
+        let chain = tempfile::tempdir().expect("a directory");
+        let top = chain.path();
+        fs_err::create_dir_all(top.join(CHAIN)).expect("chain/");
+        assert_eq!(at(top).top().expect("found"), top);
+        assert_eq!(
+            at(top).locket(top, None).expect_err("none").to_string(),
+            "no locket in `chain/`; add one with `locket new <NAME>`"
+        );
+        fs_err::write(top.join("chain/home.toml"), locket(None, "a")).expect("a locket");
+        fs_err::write(top.join("chain/home.lock"), "{}").expect("its lock");
+        let found = at(top).locket(top, None).expect("the only locket");
+        assert_eq!(found, (name("home"), top.join("chain/home.toml")));
+        fs_err::write(top.join("chain/work.toml"), locket(None, "b")).expect("a locket");
         if !terminal::is_terminal() {
-            let refused = settings(None).cluster(dir).expect_err("two clusters");
             assert_eq!(
-                refused.to_string(),
-                "several clusters declared (`dev`, `prod`); choose one with `--cluster`"
+                at(top).locket(top, None).expect_err("two").to_string(),
+                "several lockets (`home`, `work`); name one"
             );
         }
-        let (name, found) = settings(Some("prod"))
-            .cluster(dir)
-            .expect("a named cluster");
-        assert_eq!((name.as_str(), found), ("prod", clusters.join("prod.toml")));
-        assert!(settings(Some("test")).cluster(dir).is_err());
-    }
+        let found = at(top)
+            .locket(top, Some(&name("work")))
+            .expect("a named locket");
+        assert_eq!(found, (name("work"), top.join("chain/work.toml")));
 
-    // The declaration is the nearest of `-C`'s directory and its ancestors that
-    // holds `clusters/` or `services/`; outside one, the refusal names the directory.
-    #[test]
-    fn infrastructure_directory_is_found_upward() {
-        let infrastructure = tempfile::tempdir().expect("a directory");
-        let dir = infrastructure.path();
-        let nested = dir.join("clusters/dev/hosts");
-        fs_err::create_dir_all(&nested).expect("a nested directory");
-        let from = |directory: &Path| Settings {
-            directory: Some(directory.to_owned()),
-            ..settings(None)
-        };
-        assert_eq!(from(&nested).infrastructure().expect("found"), dir);
         let outside = tempfile::tempdir().expect("a directory");
-        let refused = from(outside.path()).infrastructure().expect_err("outside");
         assert_eq!(
-            refused.to_string(),
-            format!(
-                "declaration not found: no clusters/ or services/ in `{}` or a parent",
-                outside.path().display()
-            )
+            at(outside.path()).top().expect_err("outside").to_string(),
+            "not in a locket: no locket.toml or chain/ here or above; run `locket new`"
         );
     }
 
-    /// A membership of the cluster `dev`.
+    // A host is found in the one locket of the chain that declares it; a host several declare
+    // is named with its locket.
+    #[test]
+    fn a_host_is_found_in_the_locket_that_declares_it() {
+        let chain = tempfile::tempdir().expect("a directory");
+        let top = chain.path();
+        fs_err::create_dir_all(top.join(CHAIN)).expect("chain/");
+        fs_err::write(top.join("chain/home.toml"), locket(None, "a")).expect("a locket");
+        fs_err::write(top.join("chain/work.toml"), locket(None, "b")).expect("a locket");
+        fs_err::write(top.join("chain/test.toml"), locket(None, "b")).expect("a locket");
+        let host = |text: &str| text.parse::<HostRef>().expect("a host");
+        let settings = at(top);
+        assert_eq!(
+            settings.locket_of(top, &host("a")).expect("one").0,
+            name("home")
+        );
+        assert_eq!(
+            settings
+                .locket_of(top, &host("b"))
+                .expect_err("two")
+                .to_string(),
+            "host `b` is in lockets `test`, `work`; name one as `<LOCKET>/b`"
+        );
+        assert_eq!(
+            settings.locket_of(top, &host("work/b")).expect("named").0,
+            name("work")
+        );
+        assert_eq!(
+            settings
+                .locket_of(top, &host("c"))
+                .expect_err("none")
+                .to_string(),
+            "unknown host `c` in `chain/`"
+        );
+        assert_eq!(host("work/b").to_string(), "work/b");
+        assert!("work/".parse::<HostRef>().is_err());
+        assert!("/b".parse::<HostRef>().is_err());
+    }
+
+    /// A membership of the locket `dev`.
     const MEMBERSHIP_OF_DEV: &str = r#"name = "dev"
 
 [cluster]
@@ -393,48 +469,41 @@ id = "208de09e6948c8f7d7bfe39eec074c41ccb4e248aead2e7b68c5a4923bb4d80b"
 log = "493b2d3b6138015f623f49d18125ff29d7c4bf9a16ed8ddf1277e75ef7a28716"
 "#;
 
-    // A reaching verb finds its cluster in the declaration it runs in, even on a
-    // machine that belongs to a cluster; outside one, by the machine's membership, which
-    // `--cluster` may only name; with neither, the refusal says both. `-C` names an
-    // declaration.
+    // A reaching command finds its locket among its files, even on a machine that belongs to a
+    // locket; outside them, by the machine's membership, which a locket's name may only name;
+    // with neither, the refusal says both. `-C` names a locket's directory.
     #[test]
-    fn reaching_verbs_find_the_directory_then_the_membership() {
-        let infrastructure = tempfile::tempdir().expect("a directory");
-        let dir = infrastructure.path();
-        let cluster = dir.join("clusters/dev.toml");
-        fs_err::create_dir_all(dir.join("clusters/hosts")).expect("a directory");
-        fs_err::write(
-            &cluster,
-            "[cluster]\nnixpkgs = \"github:NixOS/nixpkgs/nixos-unstable\"\n\
-             locket = \"github:something-in-reality/locket\"\n\
-             [roles]\nlog = \"a\"\n[hosts.a]\nsystem = \"x86_64-linux\"\n",
-        )
-        .expect("a cluster");
+    fn reaching_commands_find_the_files_then_the_membership() {
+        let files = tempfile::tempdir().expect("a directory");
+        let top = files.path();
+        let file = top.join(LOCKET);
+        fs_err::write(&file, locket(Some("dev"), "a")).expect("locket.toml");
+        fs_err::create_dir_all(top.join("modules")).expect("a directory");
         let machine = tempfile::tempdir().expect("a directory");
-        let membership = machine.path().join("cluster.toml");
+        let membership = machine.path().join("membership.toml");
         fs_err::write(&membership, MEMBERSHIP_OF_DEV).expect("a membership");
         let none = machine.path().join("none.toml");
         let outside = tempfile::tempdir().expect("a directory");
+        let here = Settings { directory: None };
 
-        let found = settings(None)
-            .source_from(&dir.join("clusters/hosts"), &membership)
-            .expect("the directory");
-        let name: Name = "dev".parse().expect("a name");
+        let found = here
+            .source_from(&top.join("modules"), &membership, None)
+            .expect("the files");
         assert_eq!(
             found,
-            Source::Directory {
-                infrastructure: dir.to_owned(),
-                name: name.clone(),
-                file: cluster.clone(),
+            Source::Files {
+                top: top.to_owned(),
+                name: name("dev"),
+                file: file.clone(),
             }
         );
         let root = Seed::<Root>::generate();
         let derived = found.membership(&root).expect("the derived membership");
-        assert_eq!(derived.name(), &name);
-        assert_eq!(derived.cluster().log(), root.child(&name).log().id());
+        assert_eq!(derived.name(), &name("dev"));
+        assert_eq!(derived.cluster().log(), root.child(&name("dev")).log().id());
 
-        let found = settings(None)
-            .source_from(outside.path(), &membership)
+        let found = here
+            .source_from(outside.path(), &membership, None)
             .expect("the membership");
         let read = Membership::read(&membership).expect("a membership");
         assert_eq!(found, Source::Membership(read.clone().expect("a file")));
@@ -443,88 +512,65 @@ log = "493b2d3b6138015f623f49d18125ff29d7c4bf9a16ed8ddf1277e75ef7a28716"
             read.expect("a file")
         );
         assert!(matches!(
-            settings(Some("dev")).source_from(outside.path(), &membership),
+            here.source_from(outside.path(), &membership, Some(&name("dev"))),
             Ok(Source::Membership(_))
         ));
-        let refused = settings(Some("prod"))
-            .source_from(outside.path(), &membership)
-            .expect_err("another cluster");
+        let refused = here
+            .source_from(outside.path(), &membership, Some(&name("prod")))
+            .expect_err("another locket");
         assert_eq!(
             refused.to_string(),
-            "unknown cluster `prod`: this machine belongs to `dev`"
+            "unknown locket `prod`: this machine belongs to `dev`"
         );
-
-        let refused = settings(None)
-            .source_from(outside.path(), &none)
+        let refused = here
+            .source_from(outside.path(), &none, None)
             .expect_err("neither");
         assert_eq!(
             refused.to_string(),
-            "declaration not found, and this machine belongs to no cluster"
+            "not in a locket: no locket.toml or chain/ here or above, and this machine belongs \
+             to no locket"
         );
-        let named = Settings {
-            directory: Some(outside.path().to_owned()),
-            ..settings(None)
-        };
-        let refused = named.source_from(dir, &membership).expect_err("-C outside");
-        assert!(refused.to_string().starts_with("declaration not found: "));
+        let refused = at(outside.path())
+            .source_from(top, &membership, None)
+            .expect_err("-C outside");
+        assert!(refused.to_string().starts_with("not in a locket: "));
     }
 
-    // The seed is named by `--seed` or by its variable, the option first. The test reads the
-    // variable from `HOME`, which the process holds.
+    // The key is `LOCKET_KEY`, else `locket/key` below the configuration directory:
+    // `XDG_CONFIG_HOME` when it is absolute, else `~/.config`, on either platform.
     #[test]
-    fn seed_is_named_by_its_option_or_its_variable() {
-        let parse = |line: &[&str], variable: &'static str| {
-            let command = <Line as clap::CommandFactory>::command()
-                .mut_arg("seed", |seed| seed.env(variable));
-            let matches = command
-                .try_get_matches_from(std::iter::once("locket").chain(line.iter().copied()))
-                .expect("the line parses");
-            <Line as clap::FromArgMatches>::from_arg_matches(&matches)
-                .expect("the settings")
-                .settings
-        };
-        let home = std::env::home_dir().expect("HOME");
-        let named = parse(&["--seed", "/from/option"], "HOME");
-        assert_eq!(named.seed().expect("a path"), Path::new("/from/option"));
-        assert_eq!(parse(&[], "HOME").seed().expect("a path"), home);
-        assert_eq!(parse(&[], "LOCKET_SEED_IN_NO_ENVIRONMENT").seed, None);
-    }
-
-    // Without `--seed` or `LOCKET_SEED`, the seed is `locket/seed` below the configuration
-    // directory: `XDG_CONFIG_HOME` when it is absolute, else `~/.config`, on either platform.
-    #[test]
-    fn unnamed_seed_is_below_the_configuration_directory() {
+    fn key_is_named_by_its_variable_or_below_the_configuration_directory() {
         let home = || Some(PathBuf::from("/home/dyl"));
         assert_eq!(
-            configuration(None, home()).map(|directory| directory.join(SEED)),
-            Some(PathBuf::from("/home/dyl/.config/locket/seed"))
+            key_path(Some("/k".into()), Some("/xdg".into()), home()),
+            Some(PathBuf::from("/k"))
         );
         assert_eq!(
-            configuration(Some("/xdg".into()), home()),
-            Some(PathBuf::from("/xdg"))
+            key_path(None, None, home()),
+            Some(PathBuf::from("/home/dyl/.config/locket/key"))
         );
         assert_eq!(
-            configuration(Some("relative".into()), home()),
-            Some(PathBuf::from("/home/dyl/.config"))
+            key_path(None, Some("/xdg".into()), home()),
+            Some(PathBuf::from("/xdg/locket/key"))
         );
-        assert_eq!(configuration(None, None), None);
+        assert_eq!(
+            key_path(None, Some("relative".into()), home()),
+            Some(PathBuf::from("/home/dyl/.config/locket/key"))
+        );
+        assert_eq!(key_path(None, None, None), None);
     }
 
-    // A seed missing at its path is refused with the command that creates one, and nothing is
+    // A key missing at its path is refused with the command that creates one, and nothing is
     // written there.
     #[test]
-    fn missing_seed_names_seed_new_and_creates_none() {
+    fn missing_key_names_locket_new_and_creates_none() {
         let dir = tempfile::tempdir().expect("a directory");
-        let path = dir.path().join("root.seed");
-        let settings = Settings {
-            seed: Some(path.clone()),
-            ..settings(None)
-        };
-        let refused = settings.root().expect_err("no seed");
+        let path = dir.path().join("key");
+        let refused = read(&path).expect_err("no key");
         assert_eq!(
             refused.to_string(),
             format!(
-                "no root seed at `{}`; create one with `locket seed`",
+                "no key at `{}`; create one with `locket new`",
                 path.display()
             )
         );

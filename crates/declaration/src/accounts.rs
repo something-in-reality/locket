@@ -1,4 +1,4 @@
-//! [`services`], the owner's accounts in `services/`.
+//! [`accounts`], the owner's accounts in `accounts/`.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -7,7 +7,7 @@ use identity::{Root, Seed};
 use nix::FileSystemObject;
 use nix::Platform;
 use provision::google_cloud::{self, Architecture, Port, Protocol};
-use provision::{Provider, SERVICES};
+use provision::{ACCOUNTS, Provider};
 use secrecy::SecretString;
 
 use crate::declaration::Declaration;
@@ -16,12 +16,12 @@ use crate::host::{Host, Machine};
 use crate::secret::{DEFAULT, Secret, TOKEN};
 use crate::tree;
 
-/// Reads the accounts `services/` declares in the declaration `infrastructure`, less what its
+/// Reads the accounts `accounts/` declares in the declaration `infrastructure`, less what its
 /// ignore files exclude, and opens each provider's client.
 ///
 /// Each provider's directory holds its token, `token.secret`, opened under `root`, and its
 /// accounts, each a directory of `default.toml` and one `<name>.toml` per resource. A declaration
-/// without `services/` declares no account. A provider whose token cannot be opened as text is
+/// without `accounts/` declares no account. A provider whose token cannot be opened as text is
 /// held with why.
 ///
 /// The cloud hosts of `cluster` declare their Google Cloud projects' resources, each project read
@@ -31,21 +31,21 @@ use crate::tree;
 /// # Errors
 ///
 /// - [`Error::Io`] or [`Error::Ignore`] if the declaration cannot be read.
-/// - [`Error::Declared`] if `services/` holds what its layout does not name.
+/// - [`Error::Declared`] if `accounts/` holds what its layout does not name.
 /// - [`Error::Provision`] if an account breaks its provider's grammar or a cloud host names an
 ///   undeclared project.
-pub fn services<'a>(
+pub fn accounts<'a>(
     infrastructure: impl AsRef<Path>,
     root: &Seed<Root>,
     cluster: Option<&Declaration>,
     images: Option<&'a dyn provision::Images>,
 ) -> Result<provision::Accounts<'a>> {
     let directory = tree::directory(infrastructure)?;
-    let dir = Path::new(SERVICES);
+    let dir = Path::new(ACCOUNTS);
     let refused = |path: &Path| {
         Error::declared(format!(
-            "unexpected `{}`: expected `{SERVICES}/<provider>/{TOKEN}` and \
-             `{SERVICES}/<provider>/<account>/{DEFAULT}.toml` with `<name>.toml` beside it",
+            "unexpected `{}`: expected `{ACCOUNTS}/<provider>/{TOKEN}` and \
+             `{ACCOUNTS}/<provider>/<account>/{DEFAULT}.toml` with `<name>.toml` beside it",
             path.display()
         ))
     };
@@ -63,7 +63,7 @@ pub fn services<'a>(
             };
             if provider.parse::<Provider>().is_err() {
                 return Err(Error::declared(format!(
-                    "unknown provider `{provider}` in `{SERVICES}/`"
+                    "unknown provider `{provider}` in `{ACCOUNTS}/`"
                 )));
             }
             for (name, object) in entries {

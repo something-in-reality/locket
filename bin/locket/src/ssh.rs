@@ -1,21 +1,22 @@
-//! `locket ssh <HOST> [-- <COMMAND>...]`: OpenSSH's `ssh` to a host, a NixOS host or a Mac,
-//! whose sshd logs in its primary user alone; and `locket proxy <host>`, the `ProxyCommand` its
-//! connection runs through.
+//! `locket ssh [USER@][LOCKET/]HOST [-- <COMMAND>...]`: OpenSSH's `ssh` to a host, a NixOS host
+//! or a Mac, whose sshd logs in its primary user alone; and `locket proxy`, the `ProxyCommand`
+//! its connection runs through.
 //!
-//! `locket ssh` finds the cluster as each reaching verb does ([`Settings::source`]) and writes
-//! the client's configuration to `~/.ssh/locket/<cluster>/` for the target, for the NixOS hosts
-//! the declaration declares when it runs in one, and for each host the configuration holds
-//! already. Each host's keys derive from the root seed by the cluster's name and the host's, so
-//! `locket ssh` reaches nothing but the target. It then replaces itself with the `ssh` of
-//! locket's closure reading the configuration. Each `ssh` opens a connection of its own through
-//! `proxy`, whose errors reach the terminal. Plain `ssh` reads the same configuration through
-//! `Include ~/.ssh/locket/*/config` in `~/.ssh/config`. `proxy` reads the cluster's name and
-//! pinned identity alone: the host's id derives from the root seed by the cluster's name and the
+//! `locket ssh` finds the locket that declares the host ([`Settings::locket_of`]) when it runs
+//! among a locket's files, else this machine's membership, and writes the client's
+//! configuration to `~/.ssh/locket/<locket>/` for the target, for the NixOS hosts the locket
+//! declares when it runs among its files, and for each host the configuration holds already.
+//! Each host's keys derive from the key by the locket's name and the host's, so `locket ssh`
+//! reaches nothing but the target. It then replaces itself with the `ssh` of locket's closure
+//! reading the configuration. Each `ssh` opens a connection of its own through `proxy`, whose
+//! errors reach the terminal. Plain `ssh` reads the same configuration through
+//! `Include ~/.ssh/locket/*/config` in `~/.ssh/config`. `proxy` reads the locket's name and
+//! pinned identity alone: the host's id derives from the key by the locket's name and the
 //! host's, and the endpoint binds on the relay the identity pins.
 //!
-//! In a declaration `locket ssh` refuses a host the cluster does not declare, and root on
-//! a Mac. From a machine's membership the connection answers both: a name that is no host's
-//! fails to connect, and a Mac's sshd refuses root.
+//! Among a locket's files `locket ssh` refuses a host the locket does not declare, and root on a
+//! Mac. From a machine's membership the connection answers both: a name that is no host's fails
+//! to connect, and a Mac's sshd refuses root.
 
 use std::collections::BTreeSet;
 use std::convert::Infallible;
@@ -30,21 +31,21 @@ use identity::{Name, Root, Seed};
 use tokio::net::UnixStream;
 
 use crate::cluster::Reach;
-use crate::settings::{self, Settings, Source};
+use crate::settings::{self, HostRef, Settings, Source};
 
-/// The host and the user `locket ssh` names: `HOST` or `USER@HOST`.
+/// The host and the user `locket ssh` names: `[USER@][LOCKET/]HOST`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Target {
     /// The user, when named; ssh's own default, the local user, otherwise.
     pub(crate) user: Option<String>,
-    /// The host.
-    pub(crate) host: Name,
+    /// The host, and its locket when named.
+    pub(crate) host: HostRef,
 }
 
 impl FromStr for Target {
     type Err = anyhow::Error;
 
-    /// Parses `HOST` or `USER@HOST`.
+    /// Parses `[USER@][LOCKET/]HOST`.
     fn from_str(text: &str) -> Result<Self> {
         let (user, host) = match text.split_once('@') {
             Some(("", _)) => bail!("invalid target: missing user before `@`"),
@@ -58,68 +59,66 @@ impl FromStr for Target {
     }
 }
 
-/// Writes the client's configuration for the target, and for the NixOS hosts the infrastructure
-/// directory declares when the cluster is found in one, then replaces this process with `ssh` to
-/// the target, running `command` there, or the user's login shell when it is empty. Returns only
-/// the reason `ssh` failed to start.
+/// Writes the client's configuration for the target, and for the NixOS hosts its locket declares
+/// when it runs among the locket's files, then replaces this process with `ssh` to the target,
+/// running `command` there, or the user's login shell when it is empty. Returns only the reason
+/// `ssh` failed to start.
 pub(crate) fn run(settings: &Settings, target: Target, command: &[String]) -> Result<Infallible> {
-    let source = settings.source()?;
-    let root = settings.root()?;
-    let (membership, hosts, infrastructure) = match source {
-        Source::Directory {
-            infrastructure,
-            file,
-            ..
-        } => {
+    let source = match settings::nearest(&settings.start(Path::new("."))?) {
+        Some(top) => {
+            let (name, file) = settings.locket_of(&top, &target.host)?;
+            Source::Files { top, name, file }
+        }
+        None => settings.source(target.host.locket.as_ref())?,
+    };
+    let root = settings::root()?;
+    let key = settings::key()?;
+    let host = &target.host.host;
+    let (membership, hosts, top) = match source {
+        Source::Files { top, file, .. } => {
             let declaration = settings::open(&file, &root)?;
-            declaration.host(&target.host)?;
+            declaration.host(host)?;
             let nixos = declaration
                 .hosts()
                 .filter(|host| host.class() == Class::Nixos)
                 .map(|host| host.name().clone())
                 .collect();
             let hosts = reached(&target, nixos)?;
-            (declaration.membership(), hosts, Some(infrastructure))
+            (declaration.membership(), hosts, Some(top))
         }
         Source::Membership(membership) => {
-            let hosts = BTreeSet::from([target.host.clone()]);
+            let hosts = BTreeSet::from([host.clone()]);
             (membership, hosts, None)
         }
     };
-    let client = client(
-        settings,
-        &root,
-        membership.name(),
-        hosts,
-        infrastructure.as_deref(),
-    )?;
+    let client = client(&root, &key, membership.name(), hosts, top.as_deref())?;
     let destination = match &target.user {
-        Some(user) => format!("{user}@{}", target.host),
-        None => target.host.to_string(),
+        Some(user) => format!("{user}@{host}"),
+        None => host.to_string(),
     };
     let error = client.ssh(&destination, command)?.exec();
     Err(error).context("failed to run ssh")
 }
 
-/// Writes the client's configuration of the cluster `name` under `root` to
-/// `~/.ssh/locket/<name>/` for `hosts`, each reached through `locket proxy` with the
-/// declaration `infrastructure` when the cluster was found in one, and returns the client.
+/// Writes the client's configuration of the locket `name` under `root`, the key at `key`, to
+/// `~/.ssh/locket/<name>/` for `hosts`, each reached through `locket proxy` with the locket's
+/// directory `top` when it was found among its files, and returns the client.
 ///
 /// # Errors
 ///
-/// The home, this locket or the root seed failing to be found, and the configuration failing
-/// to write.
+/// The home, this locket or the key failing to be found, and the configuration failing to
+/// write.
 pub(crate) fn client(
-    settings: &Settings,
     root: &Seed<Root>,
+    key: &Path,
     name: &Name,
     hosts: impl IntoIterator<Item = Name>,
-    infrastructure: Option<&Path>,
+    top: Option<&Path>,
 ) -> Result<ssh::Client> {
     let cluster = root.child(name);
     let keys = |host: &Name| ssh::Keys::from(&cluster.child(host));
     let directory = directory(name)?;
-    let proxy = proxy_command(infrastructure, &settings.seed()?, name)?;
+    let proxy = proxy_command(top, key, name)?;
     ssh::Client::write(&directory, &proxy, hosts, keys).with_context(|| {
         format!(
             "failed to write the ssh configuration to `{}`",
@@ -136,19 +135,25 @@ pub(crate) fn client(
 ///
 /// The target naming root on a host outside `nixos`.
 fn reached(target: &Target, mut nixos: BTreeSet<Name>) -> Result<BTreeSet<Name>> {
-    if !nixos.contains(&target.host) && target.user.as_deref() == Some("root") {
-        bail!("user `root` not permitted on host `{}`", target.host);
+    let host = &target.host.host;
+    if !nixos.contains(host) && target.user.as_deref() == Some("root") {
+        bail!("user `root` not permitted on host `{host}`");
     }
-    nixos.insert(target.host.clone());
+    nixos.insert(host.clone());
     Ok(nixos)
 }
 
 /// Joins this process's standard streams to a connection to `host`'s sshd: the `ProxyCommand` of
-/// the configuration [`run`] writes. Reads the root seed and
-/// the cluster's name and pinned identity, and derives the host's id. Returns once either side
-/// has ended its stream, as the host does when its sshd exits, and closes the endpoint.
-pub(crate) async fn proxy(settings: &Settings, host: &Name) -> Result<()> {
-    let reach = Reach::open(settings).await?;
+/// the configuration [`run`] writes. Reads the key at `key` and the name and pinned identity of
+/// locket `locket`, and derives the host's id. Returns once either side has ended its stream, as
+/// the host does when its sshd exits, and closes the endpoint.
+pub(crate) async fn proxy(
+    settings: &Settings,
+    key: &Path,
+    locket: &Name,
+    host: &Name,
+) -> Result<()> {
+    let reach = Reach::at(&settings::read(key)?, &settings.source(Some(locket))?).await?;
     let input = threaded(io::stdin()).context("failed to read standard input")?;
     let id = reach.host(host);
     let proxied = reach
@@ -172,19 +177,19 @@ fn threaded(mut input: impl io::Read + Send + 'static) -> io::Result<UnixStream>
     UnixStream::from_std(reader)
 }
 
-/// Returns the directory of the cluster `name`'s client configuration: `~/.ssh/locket/<name>`.
+/// Returns the directory of the locket `name`'s client configuration: `~/.ssh/locket/<name>`.
 fn directory(name: &Name) -> Result<PathBuf> {
     let home = std::env::home_dir().context("home directory not found")?;
     Ok(home.join(".ssh").join("locket").join(name.as_str()))
 }
 
-/// Returns the `ProxyCommand` of the cluster `name`: this `locket`, with the root seed `seed` by
-/// absolute path, and the declaration `infrastructure` by absolute path with the
-/// cluster's name when `locket ssh` found the cluster there, running `proxy` for the host ssh names as
-/// `%n`. Without a directory, `proxy` finds the cluster by this machine's membership. On a Mac,
-/// a guest of the Mac is reached through its hypervisor first ([`direct`]).
-fn proxy_command(infrastructure: Option<&Path>, seed: &Path, name: &Name) -> Result<String> {
-    let proxy = proxy_words(infrastructure, seed, name)?;
+/// Returns the `ProxyCommand` of the locket `name`: this `locket`, with the locket's directory
+/// `top` by absolute path when `locket ssh` found the locket there, running `proxy` with the key
+/// `key` by absolute path for the locket and the host ssh names as `%n`. Without a directory,
+/// `proxy` finds the locket by this machine's membership. On a Mac, a guest of the Mac is
+/// reached through its hypervisor first ([`direct`]).
+fn proxy_command(top: Option<&Path>, key: &Path, name: &Name) -> Result<String> {
+    let proxy = proxy_words(top, key, name)?;
     if !cfg!(target_os = "macos") {
         return Ok(proxy);
     }
@@ -209,20 +214,20 @@ fn direct(hypervisor: &Path, proxy: &str) -> Result<String> {
     Ok(shlex::try_join(["/bin/sh", "-c", &script])?)
 }
 
-/// Returns `locket proxy %n` as [`proxy_command`] states it.
-fn proxy_words(infrastructure: Option<&Path>, seed: &Path, name: &Name) -> Result<String> {
+/// Returns `locket proxy --key <key> <name> %n` as [`proxy_command`] states it.
+fn proxy_words(top: Option<&Path>, key: &Path, name: &Name) -> Result<String> {
     let program = std::env::current_exe().context("failed to find the path of this locket")?;
-    let seed = fs_err::canonicalize(seed)?;
+    let key = fs_err::canonicalize(key)?;
     let mut words = vec![text(&program)?.to_owned()];
-    if let Some(infrastructure) = infrastructure {
-        let infrastructure = fs_err::canonicalize(infrastructure)?;
-        words.extend(["-C".to_owned(), text(&infrastructure)?.to_owned()]);
-        words.extend(["--cluster".to_owned(), name.to_string()]);
+    if let Some(top) = top {
+        let top = fs_err::canonicalize(top)?;
+        words.extend(["-C".to_owned(), text(&top)?.to_owned()]);
     }
     words.extend([
-        "--seed".to_owned(),
-        text(&seed)?.to_owned(),
         "proxy".to_owned(),
+        "--key".to_owned(),
+        text(&key)?.to_owned(),
+        name.to_string(),
     ]);
     Ok(format!(
         "{} %n",
@@ -243,11 +248,14 @@ mod tests {
     #[test]
     fn a_target_is_a_host_with_an_optional_user() {
         let target: Target = "dev-3".parse().expect("a target");
-        assert_eq!((target.user, target.host.as_str()), (None, "dev-3"));
-        let target: Target = "dyl@dev-3".parse().expect("a target");
         assert_eq!(
-            (target.user.as_deref(), target.host.as_str()),
-            (Some("dyl"), "dev-3")
+            (target.user, target.host.to_string()),
+            (None, "dev-3".into())
+        );
+        let target: Target = "dyl@work/dev-3".parse().expect("a target");
+        assert_eq!(
+            (target.user.as_deref(), target.host.to_string()),
+            (Some("dyl"), "work/dev-3".into())
         );
         assert!("@dev-3".parse::<Target>().is_err());
         assert!("dyl@".parse::<Target>().is_err());
@@ -322,37 +330,28 @@ mod tests {
         assert_eq!(read.expect("the input to its end"), b"end");
     }
 
-    // The proxy names this locket, the seed by absolute path, and ssh's `%n`; with the
-    // declaration `locket ssh` found the cluster in, that directory by absolute path and the
-    // cluster; without one, nothing more, and proxy finds the cluster by the machine's membership.
+    // The proxy names this locket, the key by absolute path, the locket and ssh's `%n`; with
+    // the directory `locket ssh` found the locket in, that directory by absolute path; without
+    // one, nothing more, and proxy finds the locket by the machine's membership.
     #[test]
     fn proxy_command_carries_the_settings() {
         let dir = tempfile::tempdir().expect("a directory");
-        let seed = dir.path().join("root.seed");
-        std::fs::write(&seed, "").expect("a seed file");
+        let key = dir.path().join("key");
+        std::fs::write(&key, "").expect("a key file");
         let name: Name = "dev".parse().expect("a name");
-        let infrastructure = fs_err::canonicalize(dir.path()).expect("the directory");
-        let infrastructure = infrastructure.to_str().expect("UTF-8");
-        let seed_path = fs_err::canonicalize(&seed).expect("the seed");
-        let seed_path = seed_path.to_str().expect("UTF-8");
+        let top = fs_err::canonicalize(dir.path()).expect("the directory");
+        let top = top.to_str().expect("UTF-8");
+        let key_path = fs_err::canonicalize(&key).expect("the key");
+        let key_path = key_path.to_str().expect("UTF-8");
         let words = |directory: Option<&Path>| {
-            let command = proxy_words(directory, &seed, &name).expect("a command");
+            let command = proxy_words(directory, &key, &name).expect("a command");
             shlex::split(&command).expect("shell words")
         };
         assert_eq!(
             words(Some(dir.path()))[1..],
-            [
-                "-C",
-                infrastructure,
-                "--cluster",
-                "dev",
-                "--seed",
-                seed_path,
-                "proxy",
-                "%n",
-            ]
+            ["-C", top, "proxy", "--key", key_path, "dev", "%n"]
         );
-        assert_eq!(words(None)[1..], ["--seed", seed_path, "proxy", "%n"]);
+        assert_eq!(words(None)[1..], ["proxy", "--key", key_path, "dev", "%n"]);
     }
 
     // On a Mac the command is one shell script: the hypervisor's `connect` for a guest whose

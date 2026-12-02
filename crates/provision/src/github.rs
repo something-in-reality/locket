@@ -1,15 +1,15 @@
 //! `github`: the organizations, memberships, repositories and deploy keys of an owner.
 //!
-//! An account is an owner, a user or an organization, `services/github/<login>/`. Its
+//! An account is an owner, a user or an organization, `accounts/github/<login>/`. Its
 //! `default.toml` holds the organization's settings, its members and the settings every
 //! repository of the owner shares; each other `<name>.toml` is the repository `<name>`, its own
 //! settings over the shared ones, and its deploy keys. The provider's token,
-//! `services/github/token.secret`, is a personal access token that reaches every owner; GitHub
+//! `accounts/github/token.secret`, is a personal access token that reaches every owner; GitHub
 //! says whether an owner is the token's user or an organization. A field the declaration leaves
 //! out is GitHub's.
 //!
 //! ```toml
-//! # services/github/012-dev/default.toml
+//! # accounts/github/012-dev/default.toml
 //! [organization]
 //! blog = "012.dev"
 //!
@@ -19,7 +19,7 @@
 //! [repository]
 //! visibility = "private"
 //!
-//! # services/github/012-dev/website.toml
+//! # accounts/github/012-dev/website.toml
 //! description = "012.dev"
 //!
 //! [deploy-keys."deploy"]

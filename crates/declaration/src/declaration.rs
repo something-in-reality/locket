@@ -1,7 +1,7 @@
-//! [`Declaration`], a cluster's declaration resolved onto every host.
+//! [`Declaration`], a locket resolved onto every host.
 
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use identity::{Credential, Id, Name, Names, Root, Sealed, Seed};
 use nix::{FileSystemObject, FlakeRef};
@@ -17,9 +17,9 @@ use crate::membership::{Membership, Pinned};
 use crate::secret::Secret;
 use crate::tree::Imports;
 
-/// A cluster's declaration, resolved onto every host, with the directory it sits in.
+/// A locket, resolved onto every host, with the directory it sits in.
 ///
-/// A `Declaration` exists only if the declaration parses, its tree walks and every host composes.
+/// A `Declaration` exists only if the locket's file parses, its tree walks and every host composes.
 /// Each [`Host`] holds what it composes, each secret rekeyed under the host's seed. A darwin host
 /// may hold `log` and `object` but not `builder`. The log's seed is sealed to the host that holds
 /// `log`.
@@ -31,7 +31,7 @@ use crate::tree::Imports;
 /// use declaration::Declaration;
 ///
 /// let root = Seed::<Root>::read("root.seed")?;
-/// let declaration = Declaration::open("declaration/clusters/dev.toml", &root)?;
+/// let declaration = Declaration::open("infrastructure/locket.toml", &root)?;
 /// for host in declaration.hosts() {
 ///     println!("{} ({}): {} files", host.name(), host.platform(), host.files().len());
 /// }
@@ -40,6 +40,7 @@ use crate::tree::Imports;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Declaration {
     name: Name,
+    file: PathBuf,
     cluster: Pinned,
     nixpkgs: FlakeRef,
     nix_darwin: Option<FlakeRef>,
@@ -51,8 +52,8 @@ pub struct Declaration {
 }
 
 impl Declaration {
-    /// Reads the cluster at `path`, `<declaration>/clusters/<name>.toml`, and its declaration's
-    /// directory, and resolves every host under `root`.
+    /// Reads the locket at `path`, `locket.toml` or `chain/<name>.toml`, and its directory, and
+    /// resolves every host under `root`.
     ///
     /// Every id derives from `root` and the declaration. Each secret a host reads is opened under
     /// `root` and sealed under the host's seed; sealing is deterministic, so an unchanged secret
@@ -91,7 +92,7 @@ impl Declaration {
             .keys()
             .map(|name| (name.clone(), cluster.child(name).id()))
             .collect();
-        let declared = &document.cluster;
+        let declared = &document.locket;
         let pinned = Pinned::derive(&cluster, declared.relay.clone());
         Ok(Declaration {
             log: cluster.seal_log(document.roles.log()),
@@ -100,16 +101,24 @@ impl Declaration {
             locket: declared.locket.clone(),
             topology: Topology::new(ids, document.roles.clone())?,
             name: manifest.name,
+            file: manifest.file,
             cluster: pinned,
             hosts,
             directory: manifest.directory,
         })
     }
 
-    /// Returns the cluster's name.
+    /// Returns the locket's name.
     #[must_use]
     pub fn name(&self) -> &Name {
         &self.name
+    }
+
+    /// Returns the locket's file, `locket.toml` or `chain/<name>.toml`, relative to the top of
+    /// its directory.
+    #[must_use]
+    pub fn file(&self) -> &Path {
+        &self.file
     }
 
     /// Returns the cluster's id.
@@ -124,20 +133,20 @@ impl Declaration {
         Membership::new(self.name.clone(), self.cluster.clone())
     }
 
-    /// Returns `[cluster] nixpkgs`: the flake reference of the nixpkgs the hosts build from.
+    /// Returns `[locket] nixpkgs`: the flake reference of the nixpkgs the hosts build from.
     #[must_use]
     pub fn nixpkgs(&self) -> &FlakeRef {
         &self.nixpkgs
     }
 
-    /// Returns `[cluster] nix-darwin`: the flake reference of the nix-darwin the darwin hosts
+    /// Returns `[locket] nix-darwin`: the flake reference of the nix-darwin the darwin hosts
     /// compose with, stated by a cluster with a darwin host.
     #[must_use]
     pub fn nix_darwin(&self) -> Option<&FlakeRef> {
         self.nix_darwin.as_ref()
     }
 
-    /// Returns `[cluster] locket`: where locket's commits are fetched from, without a revision.
+    /// Returns `[locket] locket`: where locket's commits are fetched from, without a revision.
     #[must_use]
     pub fn locket(&self) -> &FlakeRef {
         &self.locket
@@ -176,7 +185,7 @@ impl Declaration {
     /// [`Error::UnknownHost`] if the cluster declares no such host.
     pub fn host(&self, name: &Name) -> Result<&Host> {
         self.hosts.get(name).ok_or_else(|| Error::UnknownHost {
-            cluster: self.name.clone(),
+            locket: self.name.clone(),
             host: name.clone(),
         })
     }

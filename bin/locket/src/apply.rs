@@ -1,8 +1,8 @@
-//! `locket plan` and `locket apply`: two independent sections, the machines and the services,
+//! `locket diff` and `locket deploy`: two independent sections, the machines and the services,
 //! each planned and printed; `apply` then publishes each, asking nothing. A failure of one section
 //! is reported and the other runs on, and the exit status says whether either failed.
 //!
-//! The services section ([`Services`]) needs the root seed and `services/` alone: it plans what
+//! The services section ([`Services`]) needs the root seed and `accounts/` alone: it plans what
 //! each account holds against its declaration and makes the changes, before the machines' are
 //! published.
 //!
@@ -28,7 +28,7 @@
 //!   nothing has been heard for [`QUIET`]. It waits for each host the plan names changed or new,
 //!   and each unchanged host that runs another system than its own as the plan is read. A Mac
 //!   other than this one whose process has yet to report is left, its line naming
-//!   `locket apply` on it.
+//!   `locket deploy` on it.
 //!
 //! Standard output holds each section's heading, one [`Line`] per host, resource and event,
 //! the plan's totals in words, the [`Live`] lines of work in progress, and under `apply` one line
@@ -42,7 +42,7 @@ use std::time::Duration;
 
 use anstream::{eprintln, print, println};
 use anyhow::{Context as _, Result, anyhow, bail};
-use declaration::{CLUSTERS, Class, MEMBERSHIP, Membership};
+use declaration::{Class, MEMBERSHIP, Membership};
 use futures_util::future::{join_all, select_ok, try_join_all};
 use futures_util::{StreamExt as _, TryStreamExt as _, stream};
 use identity::{EndpointId, Host, Id, Name, RelayUrl, Root, Seed};
@@ -52,7 +52,7 @@ use log::{Log, Record};
 use nix::{Daemon, Derivation, System};
 use object::Store;
 use protocol::fold::Ref;
-use protocol::{Build, Change, Closure, Declaration, Diagnostic, Folds, Outcome, Version};
+use protocol::{Build, Change, Closure, Declaration, Diagnostic, Folds, Outcome};
 use tokio::sync::oneshot;
 
 use build::{Evaluate, SystemConfiguration};
@@ -64,7 +64,6 @@ use crate::darwin::{self, Mac};
 use crate::layout::{self, Count, Layout, Mark};
 use crate::live::Live;
 use crate::report::{self, Against, Diagnostics, Followed, Machines, Report, Summary};
-use crate::seed::{self, Seeding};
 use crate::settings::{self, Settings};
 use crate::ssh;
 
@@ -98,52 +97,55 @@ pub(crate) enum Verb {
     Apply,
 }
 
-impl From<Verb> for Seeding {
-    /// Returns what a missing root seed becomes: created by `apply`, refused by `plan`.
-    fn from(verb: Verb) -> Seeding {
-        match verb {
-            Verb::Plan => Seeding::Refuse,
-            Verb::Apply => Seeding::Create,
+/// The file a run writes when it changes: the lock of the locket's flake inputs, at `path`,
+/// which the locket's directory names `name`, with its bytes before the run.
+#[derive(Debug)]
+struct Written {
+    path: PathBuf,
+    name: PathBuf,
+    before: Option<Vec<u8>>,
+}
+
+impl Written {
+    /// Returns the lock of the locket whose file is `file`, in the directory `top`, as it is.
+    fn new(top: &Path, file: &Path) -> Self {
+        let path = declaration::lock(file);
+        Written {
+            name: path.strip_prefix(top).unwrap_or(&path).to_owned(),
+            before: fs_err::read(&path).ok(),
+            path,
         }
+    }
+
+    /// Returns `diff`'s closing line: the lock when its bytes changed, or `None` when the run
+    /// wrote none.
+    fn wrote(&self) -> Option<String> {
+        let after = fs_err::read(&self.path).ok();
+        (self.before != after).then(|| format!("wrote {}", self.name.display()))
     }
 }
 
-/// The file a run writes when it changes: the cluster's lock of its flake inputs,
-/// `clusters/<name>.lock`.
-type Written = Option<(PathBuf, Option<Vec<u8>>)>;
-
-/// Returns the bytes of the file at `lock`, `None` when it is absent.
-fn written(lock: &Path) -> Option<Vec<u8>> {
-    fs_err::read(lock).ok()
-}
-
-/// Returns `plan`'s closing line: the lock at `lock` when its bytes differ between `before` and
-/// `after`, or `None` when it wrote none.
-fn wrote(lock: &Path, before: &Option<Vec<u8>>, after: &Option<Vec<u8>>) -> Option<String> {
-    let name = lock.file_name()?.to_string_lossy();
-    (before != after).then(|| format!("wrote {CLUSTERS}/{name}"))
-}
-
-/// Runs `verb` over the declaration `settings` names: reads the root seed, or under
-/// [`Verb::Apply`] creates it for a cluster yet to be locked ([`seed::root`]); plans both
-/// sections at once, prints them, and under [`Verb::Apply`] publishes each. An
-/// declaration that declares no cluster has an empty machines section. Returns the
-/// run's exit code: a failure unless both sections succeed.
+/// Runs `verb` over locket `locket`, or the only one, in the directory `settings` finds: reads
+/// the key at `key`, plans both sections at once, prints them, and under [`Verb::Apply`] publishes each.
+/// A chain that holds no locket has an empty machines section. Returns the run's exit code: a
+/// failure unless both sections succeed.
 ///
 /// # Errors
 ///
-/// The declaration or the cluster failing to be found, and the root seed failing
-/// to read or create, which both sections need.
-pub(crate) async fn run(settings: &Settings, verb: Verb) -> Result<ExitCode> {
-    let infrastructure = settings.infrastructure()?;
+/// The locket failing to be found, and the key failing to read, which both sections need.
+pub(crate) async fn run(
+    settings: &Settings,
+    key: &Path,
+    locket: Option<Name>,
+    verb: Verb,
+) -> Result<ExitCode> {
+    let infrastructure = settings.top()?;
     let layout = Layout::stdout();
-    let declared = settings.declared(&infrastructure)?;
-    let written = declared.as_ref().map(|(name, _)| {
-        let lock = declaration::lock(&infrastructure, name);
-        let before = written(&lock);
-        (lock, before)
-    });
-    let root = seed::root(settings, declared.as_ref(), verb.into())?;
+    let declared = settings.declared(&infrastructure, locket.as_ref())?;
+    let written = declared
+        .as_ref()
+        .map(|(_, file)| Written::new(&infrastructure, file));
+    let root = settings::read(key)?;
     let live = Live::new(&layout);
     let services = || Services::plan(&infrastructure, &root, None, &layout, &live);
     let (cluster, mut daemon) = match open(declared.as_ref(), &root).await {
@@ -158,19 +160,13 @@ pub(crate) async fn run(settings: &Settings, verb: Verb) -> Result<ExitCode> {
     let applied = cluster.close_after(async {
         let flake = build::Flake::new(&mut daemon, &cluster.declaration, &infrastructure)
             .await
-            .context("failed to lock the cluster's flake and add it to the store");
+            .context("failed to lock the locket's flake and add it to the store");
         let declaration = &cluster.declaration;
         let nixos = declaration
             .hosts()
             .filter(|host| host.class() == Class::Nixos)
             .map(|host| host.name().clone());
-        let client = ssh::client(
-            settings,
-            &root,
-            declaration.name(),
-            nixos,
-            Some(&infrastructure),
-        );
+        let client = ssh::client(&root, key, declaration.name(), nixos, Some(&infrastructure));
         let (flake, client) = match (flake, client) {
             (Ok(flake), Ok(client)) => (flake, client),
             (Err(error), _) | (_, Err(error)) => {
@@ -238,23 +234,11 @@ async fn open(
     Ok(Some((cluster, daemon)))
 }
 
-/// The first release whose hosts move the log: its leader keeps its system until it has handed
-/// the log over, and the host named for it follows the log before leading it.
-const MOVES: Version = Version::new(1, 2, 0);
-
-/// Returns the release both hosts of a move of the log run at least: [`MOVES`], or this build's
-/// version when that is older, as a build outside the flake's, `0.0.0`, is.
-fn moves() -> Version {
-    let built = Version::parse(identity::VERSION).expect("the release version is a semver");
-    built.min(MOVES)
-}
-
-/// Refuses `declared`, the topology the declaration gives its hosts, when it names another host
-/// for the log than the newest `Declaration` of `folds`, a log that answers, and either host has
-/// no `Status` in the log, or reports a locket older than `release`: a host that has reported
-/// runs a process, which follows the log before it leads it, and a release that moves the log
-/// keeps it on its leader until it is handed over. A log without a `Declaration` refuses nothing.
-fn kept(folds: &Ref<'_>, declared: &protocol::Topology, release: &Version) -> Result<()> {
+/// Refuses `declared`, the topology the locket gives its hosts, when it names another host for
+/// the log than the newest `Declaration` of `folds`, a log that answers, and either host has no
+/// `Status` in the log: a host that has reported runs a process, which follows the log before it
+/// leads it and keeps it until it is handed over. A log without a `Declaration` refuses nothing.
+fn kept(folds: &Ref<'_>, declared: &protocol::Topology) -> Result<()> {
     let Some(newest) = folds.declaration() else {
         return Ok(());
     };
@@ -268,18 +252,10 @@ fn kept(folds: &Ref<'_>, declared: &protocol::Topology, release: &Version) -> Re
         (named, declared.hosts().get(named)),
     ];
     for (host, id) in hosts {
-        let Some(status) = id.and_then(|id| folds.statuses().get(*id)) else {
+        if id.and_then(|id| folds.statuses().get(*id)).is_none() {
             bail!(
-                "host `{host}` has not reported to the log; apply with the log left on `{held}` \
-                 first, so `{host}` joins, then move the log to it in the next apply"
-            );
-        };
-        let running = &status.payload.locket;
-        if running < release {
-            bail!(
-                "host `{host}` runs locket {running}; moving the log takes {release} or later on \
-                 `{held}` and `{named}`: apply with the log left on `{held}` first, so `{host}` \
-                 runs this release"
+                "host `{host}` has not reported to the log; deploy with the log left on `{held}` \
+                 first, so `{host}` joins, then move the log to it in the next deploy"
             );
         }
     }
@@ -304,9 +280,9 @@ fn building(holding: &protocol::Topology, assigned: &BTreeMap<Name, Name>) -> Re
             .collect();
         bail!(
             "host `{builder}` builds the systems of {} but runs no system with the `builder` \
-             role, so nothing would build them: apply first with `{builder}` in `builder` after \
+             role, so nothing would build them: deploy first with `{builder}` in `builder` after \
              a builder of its platform that runs the role, which builds `{builder}`'s system \
-             with it, then apply this declaration",
+             with it, then deploy this locket",
             built.join(", ")
         );
     }
@@ -359,14 +335,14 @@ fn reported<T>(
 async fn sections(
     machines: Result<Option<(Plan, Context<'_>)>>,
     services: Result<Services<'_>>,
-    written: &Written,
+    written: &Option<Written>,
     verb: Verb,
     layout: Layout,
     live: &Live,
 ) -> ExitCode {
     let mut failed = BTreeSet::new();
     let machines = reported("machines", machines, &mut failed);
-    let services = reported("services", services, &mut failed);
+    let services = reported("accounts", services, &mut failed);
     let sections = machines
         .as_ref()
         .map(|machines| machines.as_ref().map(|(plan, _)| plan.section()));
@@ -378,14 +354,11 @@ async fn sections(
         report::plans(sections.as_ref().map(Option::as_ref), resources, &layout)
     );
     if services.as_ref().is_some_and(Services::failed) {
-        failed.insert("services");
+        failed.insert("accounts");
     }
     let machines = machines.flatten();
     if verb == Verb::Plan {
-        if let Some(line) = written
-            .as_ref()
-            .and_then(|(lock, before)| wrote(lock, before, &self::written(lock)))
-        {
+        if let Some(line) = written.as_ref().and_then(Written::wrote) {
             eprintln!("{line}");
         }
         return if failed.is_empty() {
@@ -398,7 +371,7 @@ async fn sections(
     let mut summary = Summary::default();
     if let Some(services) = services {
         let published = services.publish(&layout, live).await;
-        let published = reported("services", published, &mut failed);
+        let published = reported("accounts", published, &mut failed);
         summary.changes = published.unwrap_or_default();
     }
     let code = match machines {
@@ -584,7 +557,7 @@ impl<'a> Context<'a> {
             None => Against::Nothing,
         };
         if let Some(folds) = &folded {
-            kept(&folds.borrow(), declaration.topology(), &moves())?;
+            kept(&folds.borrow(), declaration.topology())?;
             if let Some(newest) = folds.borrow().declaration() {
                 let assigned = declaration
                     .hosts()
@@ -715,7 +688,7 @@ impl Plan {
                 create::guest(mac, guest, daemon).await?;
             }
         }
-        // A credential unchecked is the plan's line already; the next apply checks it.
+        // A credential unchecked is the plan's line already; the next deploy checks it.
         let differs = plan
             .credentials
             .iter()
@@ -724,7 +697,7 @@ impl Plan {
             match credentials.write(host).await {
                 Ok(()) => eprintln!("wrote host `{host}`'s credential; its process restarts"),
                 Err(error) => eprintln!(
-                    "host `{host}`'s credential not written: {error:#}; the next apply writes it"
+                    "host `{host}`'s credential not written: {error:#}; the next deploy writes it"
                 ),
             }
         }
@@ -761,12 +734,12 @@ struct Created<'a> {
 
 impl Created<'_> {
     /// Appends the plan's `Declaration`, serving its closures until an object host holds them or
-    /// [`HOLD`] passes, then follows the cluster until `interrupt` ends, if it does first,
+    /// [`HOLD`] passes, then follows the locket until `interrupt` ends, if it does first,
     /// printing each host's line laid out for `layout` ([`report::follow`]). Returns the section's
     /// exit code, of the hosts' records alone, with the count of how each host ended: success
     /// when every host runs its system, failure when one failed, [`UNFINISHED`] when the follow
     /// ended with hosts on their way, and [`INTERRUPTED`]. A darwin host other than this Mac whose
-    /// process has yet to report is left, its line naming `locket apply` on it.
+    /// process has yet to report is left, its line naming `locket deploy` on it.
     ///
     /// # Errors
     ///
@@ -836,7 +809,7 @@ impl Created<'_> {
         let mut writer = log.writer().after(planned);
         let appended = writer.append(record).await.map_err(|error| match error {
             log::Error::Conflict { .. } => {
-                anyhow!("declaration superseded by another apply; run `locket plan` again")
+                anyhow!("superseded by another deploy; run `locket diff` again")
             }
             error if error.is_timeout() => anyhow::Error::from(error).context(format!(
                 "timed out waiting for log host `{log_host}` to confirm the declaration; check \
@@ -854,7 +827,7 @@ impl Created<'_> {
             }
             Err(error) => live.print(&format!(
                 "no object host seen holding the systems: {error:#}; hosts fetch them from this \
-                 machine while apply follows them"
+                 machine while deploy follows them"
             )),
         }
 
@@ -1034,25 +1007,24 @@ pub(crate) mod tests {
         assert_eq!(exit_code(None), ExitCode::from(130));
     }
 
-    // `plan`'s closing line names the lock it wrote, and is absent when it wrote none.
+    // `diff`'s closing line names the lock it wrote, beside the locket's file, and is absent
+    // when it wrote none.
     #[test]
-    fn plan_names_the_lock_it_wrote() {
+    fn diff_names_the_lock_it_wrote() {
         let dir = tempfile::tempdir().expect("a directory");
-        let lock = dir.path().join("dev.lock");
-        let before = written(&lock);
-        assert_eq!(wrote(&lock, &before, &written(&lock)), None);
-        fs_err::write(&lock, "{}").expect("a lock");
-        assert_eq!(
-            wrote(&lock, &before, &written(&lock)).as_deref(),
-            Some("wrote clusters/dev.lock")
-        );
+        let file = dir.path().join("chain/dev.toml");
+        let written = Written::new(dir.path(), &file);
+        assert_eq!(written.wrote(), None);
+        fs_err::create_dir(dir.path().join("chain")).expect("chain/");
+        fs_err::write(dir.path().join("chain/dev.lock"), "{}").expect("a lock");
+        assert_eq!(written.wrote().as_deref(), Some("wrote chain/dev.lock"));
     }
 
-    // A declaration that moves a log that answers is refused while either host has no `Status`
-    // or reports a locket older than the release that moves logs; the same log host, a log
-    // without a declaration, and a move between hosts of that release refuse nothing.
+    // A declaration that moves a log that answers is refused while either host has no `Status`;
+    // the same log host, a log without a declaration, and a move between hosts that both
+    // reported refuse nothing.
     #[test]
-    fn a_move_of_the_log_takes_both_hosts_reporting_a_release_that_moves_it() {
+    fn a_move_of_the_log_takes_both_hosts_reporting() {
         let newest = record(4, PROCESS, declaration(&[("a", 1)]));
         let roles = |log: &str| {
             protocol::Roles::new(name(log), vec![name("a")], vec![name("a")]).expect("the roles")
@@ -1066,13 +1038,10 @@ pub(crate) mod tests {
             topology("a").expect("a topology"),
             topology("b").expect("a topology"),
         );
-        let release = MOVES;
-        let reported = |locket: &[(&str, &str)]| {
+        let reported = |reporting: &[&str]| {
             let mut statuses = Statuses::default();
-            for (offset, (host, version)) in (5..).zip(locket) {
-                let mut reported = status(offset, host, 1, Ok(()));
-                reported.payload.locket = Version::parse(version).expect("a version");
-                statuses.insert(reported);
+            for (offset, host) in (5..).zip(reporting) {
+                statuses.insert(status(offset, host, 1, Ok(())));
             }
             Folds::new(
                 watch::channel(Some(newest.clone())).1,
@@ -1081,11 +1050,6 @@ pub(crate) mod tests {
                 watch::channel(Progresses::default()).1,
             )
         };
-        let refusal = |folds: &Folds| {
-            kept(&folds.borrow(), &moved_to_b, &release)
-                .expect_err("the move refused")
-                .to_string()
-        };
 
         let empty = Folds::new(
             watch::channel(None).1,
@@ -1093,27 +1057,18 @@ pub(crate) mod tests {
             watch::channel(Statuses::default()).1,
             watch::channel(Progresses::default()).1,
         );
-        assert!(kept(&empty.borrow(), &moved_to_b, &release).is_ok());
-        let unreported = reported(&[(A, "1.2.0")]);
-        assert!(kept(&unreported.borrow(), &kept_at_a, &release).is_ok());
+        assert!(kept(&empty.borrow(), &moved_to_b).is_ok());
+        let unreported = reported(&[A]);
+        assert!(kept(&unreported.borrow(), &kept_at_a).is_ok());
         assert_eq!(
-            refusal(&unreported),
-            "host `b` has not reported to the log; apply with the log left on `a` first, so `b` \
-             joins, then move the log to it in the next apply"
+            kept(&unreported.borrow(), &moved_to_b)
+                .expect_err("the move refused")
+                .to_string(),
+            "host `b` has not reported to the log; deploy with the log left on `a` first, so `b` \
+             joins, then move the log to it in the next deploy"
         );
-        assert_eq!(
-            refusal(&reported(&[(A, "1.1.0"), (B, "1.2.0")])),
-            "host `a` runs locket 1.1.0; moving the log takes 1.2.0 or later on `a` and `b`: \
-             apply with the log left on `a` first, so `a` runs this release"
-        );
-        assert_eq!(
-            refusal(&reported(&[(A, "1.2.1"), (B, "1.1.3")])),
-            "host `b` runs locket 1.1.3; moving the log takes 1.2.0 or later on `a` and `b`: \
-             apply with the log left on `a` first, so `b` runs this release"
-        );
-        let both = reported(&[(A, "1.2.0"), (B, "1.3.0")]);
-        assert!(kept(&both.borrow(), &moved_to_b, &release).is_ok());
-        assert!(moves() <= MOVES);
+        let both = reported(&[A, B]);
+        assert!(kept(&both.borrow(), &moved_to_b).is_ok());
     }
 
     // A declaration whose relay differs from what this machine's membership of the same cluster
@@ -1136,7 +1091,7 @@ pub(crate) mod tests {
         assert_eq!(
             moved.to_string(),
             "relay n0's differs from `https://relay.example.org/`, which this machine's \
-             membership pins at `/etc/locket/cluster.toml`; moving the relay is not built"
+             membership pins at `/etc/locket/membership.toml`; moving the relay is not built"
         );
     }
 
@@ -1730,29 +1685,29 @@ pub(crate) mod tests {
         );
     }
 
-    // A declaration that declares no cluster has an empty machines section: `plan`
-    // and `apply` plan the services alone and succeed; a provider they cannot read fails the
-    // run.
+    // A chain that holds no locket has an empty machines section: `diff` and `deploy` plan the
+    // accounts alone and succeed; a provider they cannot read fails the run.
     #[tokio::test]
-    async fn no_cluster_declared_is_an_empty_machines_section() {
+    async fn an_empty_chain_is_an_empty_machines_section() {
         let infrastructure = tempfile::tempdir().expect("a directory");
-        fs_err::create_dir_all(infrastructure.path().join("services")).expect("services/");
-        let seed = infrastructure.path().join("seed");
+        fs_err::create_dir_all(infrastructure.path().join("chain")).expect("chain/");
+        fs_err::create_dir_all(infrastructure.path().join("accounts")).expect("accounts/");
+        let key = infrastructure.path().join("key");
         let hex: String = (0u8..32).map(|byte| format!("{byte:02x}")).collect();
-        fs_err::write(&seed, hex).expect("the known-answer seed");
+        fs_err::write(&key, hex).expect("the known-answer key");
         let settings = Settings {
             directory: Some(infrastructure.path().to_owned()),
-            cluster: None,
-            seed: Some(seed),
         };
         for verb in [Verb::Plan, Verb::Apply] {
-            let code = run(&settings, verb).await.expect("a run");
+            let code = run(&settings, &key, None, verb).await.expect("a run");
             assert_eq!(code, ExitCode::SUCCESS, "{verb:?}");
         }
-        let zone = infrastructure.path().join("services/cloudflare/012.dev");
+        let zone = infrastructure.path().join("accounts/cloudflare/012.dev");
         fs_err::create_dir_all(&zone).expect("an account");
         fs_err::write(zone.join("default.toml"), "").expect("its settings");
-        let code = run(&settings, Verb::Apply).await.expect("a run");
+        let code = run(&settings, &key, None, Verb::Apply)
+            .await
+            .expect("a run");
         assert_eq!(code, ExitCode::FAILURE);
     }
 }

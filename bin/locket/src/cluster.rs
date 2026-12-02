@@ -16,7 +16,7 @@ use log::{Log, Offset, Record, Undecoded};
 use protocol::admission::Client;
 use protocol::{Declaration, Relay};
 
-use crate::settings::{Settings, Source};
+use crate::settings::{self, Settings, Source};
 
 /// How long a closing endpoint waits for its connections to drain. A connection's close frame
 /// leaves as the endpoint closes and its peer answers none; iroh then holds the endpoint through
@@ -34,18 +34,17 @@ pub(crate) struct Reach {
 }
 
 impl Reach {
-    /// Finds the cluster as [`Settings::source`] does, then reads the root seed and binds as
-    /// [`Reach::new`] binds, admitting no host.
+    /// Finds the only locket, or the one chosen, as [`Settings::source`] does, then reads the
+    /// key and binds as [`Reach::new`] binds, admitting no host.
     pub(crate) async fn open(settings: &Settings) -> Result<Reach> {
-        Reach::at(settings, &settings.source()?).await
+        Reach::at(&settings::root()?, &settings.source(None)?).await
     }
 
-    /// Reads the root seed and binds as [`Reach::open`] does, for the cluster at `source`.
-    pub(crate) async fn at(settings: &Settings, source: &Source) -> Result<Reach> {
-        let root = settings.root()?;
-        let membership = source.membership(&root)?;
+    /// Binds as [`Reach::open`] does, for the locket at `source` under the key `root`.
+    pub(crate) async fn at(root: &Seed<Root>, source: &Source) -> Result<Reach> {
+        let membership = source.membership(root)?;
         let endpoint = endpoint(&membership);
-        Reach::new(&membership, &root, [], endpoint).await
+        Reach::new(&membership, root, [], endpoint).await
     }
 
     /// Holds `membership`'s identity to the cluster seed `root` derives, and binds `endpoint`,

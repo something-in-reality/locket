@@ -221,8 +221,8 @@ pub struct Cloud {
 }
 
 impl Cloud {
-    /// Returns the project: an account of `services/google-cloud/`, its own or
-    /// `[cluster] project`.
+    /// Returns the project: an account of `accounts/google-cloud/`, its own or
+    /// `[locket] project`.
     #[must_use]
     pub(crate) fn project(&self) -> &str {
         self.project.as_deref().unwrap_or_default()

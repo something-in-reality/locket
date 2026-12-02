@@ -47,7 +47,7 @@ impl Format for Metadata {
 ///
 /// # Examples
 ///
-/// `locket apply` serves the closure of a system's derivation from memory until an object host
+/// `locket deploy` serves the closure of a system's derivation from memory until an object host
 /// holds it:
 ///
 /// ```no_run

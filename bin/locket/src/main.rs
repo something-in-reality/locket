@@ -1,35 +1,33 @@
-//! locket: the command that declares, publishes and reaches a cluster, and each host's process.
+//! locket: the command that runs a locket's hosts and accounts, and each host's process.
 //!
-//! `main` parses the command line and dispatches to one verb, each a module with one `run`. A verb
-//! declares or reaches, as [`GROUPS`] states: a declaring verb reads the declaration, and a
-//! reaching verb the cluster's name and identity alone, from the declaration or this machine's
-//! membership. The verbs share what they reach the cluster with: the
-//! [`Settings`] the command line names, through which every verb finds its cluster and the root
-//! seed, and `cluster::Reach`: this process's endpoint, which the cluster's key admits to each
-//! host, and through it the cluster's log. `locket daemon` is a host's process: on Linux, the
-//! one systemd runs on a NixOS host; on a Mac, the one launchd runs (`darwin::serve`); the crate
-//! `daemon` holds both.
+//! `main` parses the command line and dispatches to one command, each a module with one `run`.
+//! The help lists the commands a person runs; `locket help --all` adds the plumbing, the
+//! commands a host's units run. Every command finds its locket and the key through
+//! [`Settings`], and reaches the locket through `cluster::Reach`: this process's endpoint, which
+//! the locket's key admits to each host, and through it the locket's log. `locket daemon` is a
+//! host's process: on Linux, the one systemd runs on a NixOS host; on a Mac, the one launchd
+//! runs (`darwin::serve`); the crate `daemon` holds both.
 
 mod apply;
-mod build;
 mod cluster;
 mod create;
 mod credentials;
 mod darwin;
+mod image;
 mod layout;
 mod live;
+mod new;
 mod read;
 mod report;
 mod seal;
-mod seed;
 mod settings;
 mod ssh;
 mod status;
 mod terminal;
 mod update;
 
-use std::fmt::Write as _;
 use std::io;
+use std::path::PathBuf;
 use std::process::ExitCode;
 
 use ::build::InputName;
@@ -39,7 +37,7 @@ use clap_complete::CompleteEnv;
 use identity::Name;
 
 use crate::apply::Verb;
-use crate::settings::Settings;
+use crate::settings::{HostRef, Settings};
 use crate::ssh::Target;
 
 /// The styles of the help and of clap's errors.
@@ -62,52 +60,36 @@ impl std::fmt::Display for Error {
     }
 }
 
-/// The verbs the help lists, under where each runs from.
-const GROUPS: [(&str, &[&str]); 3] = [
-    (
-        "On the declaration",
-        &["plan", "apply", "update", "build", "seal"],
-    ),
-    (
-        "On the cluster, from the declaration or any machine of it",
-        &["status", "ssh", "log"],
-    ),
-    ("Anywhere", &["seed"]),
-];
+/// Where the help sends its reader for the commands it does not list.
+const PLUMBING: &str = "See 'locket help --all' for the commands hosts run.";
 
-/// How the declaration is found, which the help states after the options.
-const DIRECTORY: &str = "\
-The declaration is the nearest directory, from the current one up, that holds
-clusters/ or services/. A cluster is the file clusters/<NAME>.toml.
-
-locket <command> --help says more of each command.";
-
-/// Where a verb's help sends its reader for the options every verb takes.
+/// Where a command's help sends its reader for the options every command takes.
 const OPTIONS: &str = "locket --help lists the options every command takes.";
 
-/// The marks and examples of a plan.
-const PLAN: &str = "\
-Changes nothing.
+/// What `deploy` does and prints.
+const DEPLOY: &str = "\
+Does what diff shows and asks nothing: an account in accounts/ is held to its
+files, so what it holds and they do not name is removed. Follows each host until
+it runs its new system.
 
 Examples:
-  locket plan
-  locket --cluster prod plan   one of several clusters
-
-Marks:
-  + new   ~ change   - removal   = unchanged";
-
-/// What `apply` does and prints.
-const APPLY: &str = "\
-Does what plan shows and asks nothing: an account named in services/ is held to the
-declaration, so what it holds and the declaration does not name is removed. Follows each host
-until it runs its new system.
-
-Examples:
-  locket apply
-  locket -C ~/declaration apply   from another directory
+  locket deploy
+  locket deploy work                   one locket of a chain
+  locket -C ~/infrastructure deploy    from another directory
 
 Marks:
   ✓ done   ✗ failed   · left as it is   … in progress";
+
+/// The marks and examples of `diff`.
+const DIFF: &str = "\
+Changes nothing.
+
+Examples:
+  locket diff
+  locket diff work   one locket of a chain
+
+Marks:
+  + new   ~ change   - removal   = unchanged";
 
 /// The examples of `status`.
 const STATUS: &str = "\
@@ -116,30 +98,64 @@ its age running or its stage while it changes.
 
 Examples:
   locket status
-  locket --cluster prod status";
-
-/// The examples of `update`.
-const UPDATE: &str = "\
-Writes the lock file only; apply changes the hosts.
-
-Examples:
-  locket update            every input
-  locket update nixpkgs    one input
-  locket update locket    the locket the hosts run";
+  locket status work --watch";
 
 /// The examples of `ssh`.
 const SSH: &str = "\
 Examples:
   locket ssh dev                         a login shell
   locket ssh dev -- systemctl status     one command
-  locket ssh root@dev -- journalctl -f   as another user";
+  locket ssh root@dev -- journalctl -f   as another user
+  locket ssh work/dev                    host dev of locket work";
+
+/// What `new` writes.
+const NEW: &str = "\
+Outside a locket, writes locket.toml here for locket NAME, by default this
+directory's name, and creates the key when there is none: ~/.config/locket/key,
+or the file LOCKET_KEY names. It never replaces a key: every locket's keys derive
+from it, so back it up.
+
+In a chain, writes chain/NAME.toml. `locket new chain` makes the locket here a
+chain: it moves locket.toml to chain/<name>.toml, and nothing else changes.
+
+Examples:
+  locket new
+  locket new chain
+  locket new work";
+
+/// How `seal` reads the secret.
+const SEAL: &str = "\
+At a terminal, asks for the secret without echoing it and takes it on Enter.
+Otherwise reads standard input to its end, which is how a multi-line secret is
+sealed. Writes the secret, sealed, at PATH; deploy opens it on each host that
+reads it. A secret is sealed with its path, so a moved one is sealed again with
+--from.
+
+Examples:
+  locket seal users/dyl/home/.netrc.secret                      at the prompt
+  locket seal modules/backup/home/key.secret < key.pem          from a file
+  locket seal users/dyl/home/.netrc.secret --from modules/net/home/.netrc.secret";
+
+/// The examples of `update`.
+const UPDATE: &str = "\
+Writes the lock file only; deploy changes the hosts.
+
+Examples:
+  locket update            every input
+  locket update nixpkgs    one input";
+
+/// What `image` writes.
+const IMAGE: &str = "\
+Writes HOST.raw in the current directory: the disk a NixOS host on a machine
+of its own boots from. deploy creates the others: a Mac, run on it; a guest,
+run on its hypervisor; a cloud host's instance.";
 
 /// The topics and examples of `log`.
 const LOG: &str = "\
 Prints one record per line: offset, time, author, payload.
 
 Topics:
-  declaration   what apply declared
+  declaration   what deploy declared
   deploy        the system each host was told to run
   status        what each host reported
   diagnostic    the journal of locket's units on each host
@@ -148,32 +164,7 @@ Examples:
   locket log status
   locket log diagnostic --follow";
 
-/// What `build` writes.
-const BUILD: &str = "\
-Writes HOST.raw in the current directory: the disk a NixOS host on a machine
-of its own boots from. apply creates the others: a Mac, run on it; a guest,
-run on its hypervisor; a cloud host's instance.";
-
-/// The examples of `seal`.
-const SEAL: &str = "\
-Reads the secret from standard input and writes it, sealed, at PATH in the
-declaration. apply opens it on each host that reads it. A secret is sealed
-with its path, so a moved one is sealed again with --from.
-
-Examples:
-  locket seal modules/backup/home/password.secret < password.txt
-  locket seal modules/backup/home/password.secret --from users/dyl/home/password.secret";
-
-/// What `seed` writes.
-const SEED: &str = "\
-Writes ~/.config/locket/seed, or the file --seed or LOCKET_SEED names.
-Every key of a cluster derives from the seed. Refuses to replace a seed already
-there.
-
-Example:
-  locket seed";
-
-/// Run your NixOS machines, your Mac and your service accounts from one declared directory
+/// Run your machines and accounts
 #[derive(Debug, Parser)]
 #[command(
     name = "locket",
@@ -181,7 +172,7 @@ Example:
     styles = STYLES,
     arg_required_else_help = true,
     disable_help_subcommand = true,
-    after_help = DIRECTORY
+    after_help = PLUMBING
 )]
 struct Arguments {
     #[command(flatten)]
@@ -190,24 +181,26 @@ struct Arguments {
     command: Command,
 }
 
-/// The verbs, in the order the help lists them.
+/// The commands, in the order the help lists them, then the plumbing.
 #[derive(Debug, Subcommand)]
 enum Command {
-    /// Show what apply would change
-    #[command(after_help = PLAN)]
-    Plan,
-    /// Make your machines and services match the declaration
-    #[command(after_help = APPLY)]
-    Apply,
-    /// Update the cluster's flake inputs
-    #[command(after_help = UPDATE)]
-    Update {
-        /// Inputs to update [default: all]
-        input: Vec<InputName>,
+    /// Deploy the locket
+    #[command(after_help = DEPLOY)]
+    Deploy {
+        /// Locket to deploy [default: the only one]
+        locket: Option<Name>,
     },
-    /// Show what each host is and the system it runs
+    /// Show what would change
+    #[command(after_help = DIFF)]
+    Diff {
+        /// Locket to compare [default: the only one]
+        locket: Option<Name>,
+    },
+    /// Show hosts
     #[command(after_help = STATUS)]
     Status {
+        /// Locket to show [default: the only one]
+        locket: Option<Name>,
         /// Redraw the table as records arrive, until interrupted
         #[arg(long)]
         watch: bool,
@@ -215,18 +208,45 @@ enum Command {
         #[arg(long)]
         long: bool,
     },
-    /// Run a command or open a shell on a host
+    /// Connect to a host
     #[command(after_help = SSH)]
     Ssh {
-        /// Host to connect to; USER@HOST logs in as USER, HOST as you
+        /// Host to connect to: [USER@][LOCKET/]HOST; the locket where several declare HOST
         #[arg(value_name = "HOST")]
         host: Target,
         /// Command to run [default: a login shell]
         #[arg(last = true)]
         command: Vec<String>,
     },
-    /// Print the cluster's log
-    #[command(after_help = LOG)]
+    /// Start a locket or a chain
+    #[command(after_help = NEW)]
+    New {
+        /// Name of the locket, or `chain`
+        name: Option<Name>,
+    },
+    /// Seal a secret
+    #[command(after_help = SEAL)]
+    Seal {
+        /// Path of the secret, ending in .secret
+        path: ::declaration::Secret,
+        /// Seal the secret at OLD as PATH, and remove OLD, instead of reading the secret
+        #[arg(long, value_name = "OLD")]
+        from: Option<::declaration::Secret>,
+    },
+    /// Update pinned inputs
+    #[command(after_help = UPDATE)]
+    Update {
+        /// Inputs to update [default: all]
+        input: Vec<InputName>,
+    },
+    /// Build a host's disk image
+    #[command(after_help = IMAGE)]
+    Image {
+        /// Host to build: [LOCKET/]HOST
+        host: HostRef,
+    },
+    /// Print the locket's log
+    #[command(hide = true, after_help = LOG)]
     Log {
         /// Topic to print, listed below
         #[arg(hide_possible_values = true)]
@@ -235,75 +255,46 @@ enum Command {
         #[arg(long)]
         follow: bool,
     },
-    /// Build a host's disk image
-    #[command(after_help = BUILD)]
-    Build {
-        /// Host to build
-        host: Name,
-    },
-    /// Seal standard input into a secret of the declaration
-    #[command(after_help = SEAL)]
-    Seal {
-        /// Path of the secret in the declaration, ending in .secret
-        path: ::declaration::Secret,
-        /// Seal the secret at OLD as PATH, and remove OLD, instead of reading standard input
-        #[arg(long, value_name = "OLD")]
-        from: Option<::declaration::Secret>,
-    },
-    /// Create the root seed
-    #[command(after_help = SEED)]
-    Seed,
-    /// The ProxyCommand locket ssh configures: standard streams to a host's sshd
+    /// Join the standard streams to a host's sshd, as `locket ssh`'s ProxyCommand
     #[command(hide = true)]
     Proxy {
+        /// The key
+        #[arg(long, value_name = "PATH")]
+        key: PathBuf,
+        /// The locket
+        locket: Name,
         /// The host
         host: Name,
+    },
+    /// Print the help of locket or of a command
+    #[command(hide = true)]
+    Help {
+        /// List every command, the plumbing among them
+        #[arg(long)]
+        all: bool,
+        /// Command to print the help of
+        command: Option<String>,
     },
     #[command(flatten)]
     Daemon(daemon::Command),
 }
 
-/// Returns locket's command line: its help lists the verbs under [`GROUPS`], and a verb's help
-/// lists the verb's own options, the options of every verb being on locket's.
+/// Returns locket's command line: a command's help lists the command's own options, the options
+/// of every command being on locket's.
 fn command() -> clap::Command {
     let command = Arguments::command();
-    let (header, literal) = (STYLES.get_header(), STYLES.get_literal());
-    let width = GROUPS
-        .iter()
-        .flat_map(|(_, verbs)| verbs.iter())
-        .map(|verb| verb.len())
-        .max()
-        .unwrap_or_default();
-    let mut verbs = String::new();
-    for (heading, names) in GROUPS {
-        let _ = writeln!(verbs, "{header}{heading}:{header:#}");
-        for name in names {
-            let about = command
-                .find_subcommand(name)
-                .and_then(clap::Command::get_about)
-                .map(ToString::to_string)
-                .unwrap_or_default();
-            let _ = writeln!(verbs, "  {literal}{name:width$}{literal:#}  {about}");
-        }
-        verbs.push('\n');
-    }
     let globals: Vec<clap::Arg> = command
         .get_arguments()
         .filter(|argument| argument.is_global_set())
         .map(|argument| argument.clone().hide(true))
         .collect();
-    command
-        .mut_subcommands(|verb| {
-            let after = match verb.get_after_help() {
-                Some(after) => format!("{after}\n\n{OPTIONS}"),
-                None => OPTIONS.to_owned(),
-            };
-            verb.args(&globals).after_help(after)
-        })
-        .help_template(format!(
-            "{{about}}\n\n{{usage-heading}} {{usage}}\n\n{verbs}{header}Options:{header:#}\n\
-             {{options}}{{after-help}}"
-        ))
+    command.mut_subcommands(|command| {
+        let after = match command.get_after_help() {
+            Some(after) => format!("{after}\n\n{OPTIONS}"),
+            None => OPTIONS.to_owned(),
+        };
+        command.args(&globals).after_help(after)
+    })
 }
 
 /// Parses `line` as locket's command line.
@@ -317,14 +308,22 @@ where
     Arguments::from_arg_matches(&matches).map_err(|error| error.format(&mut command))
 }
 
+/// Returns the help `locket help --all` prints: every command, the plumbing among them.
+fn every_command() -> clap::Command {
+    command()
+        .mut_subcommands(|command| command.hide(false))
+        .after_help(None::<&str>)
+}
+
 #[tokio::main]
 async fn main() -> ExitCode {
     // `COMPLETE=<shell> locket` prints the shell's completion script; a shell that sources it
     // runs locket with `COMPLETE` set to complete a line.
     CompleteEnv::with_factory(command).complete();
     let arguments = parse(std::env::args_os()).unwrap_or_else(|error| error.exit());
-    // The daemon's events reach the journal through its own subscriber; a verb's reach standard
-    // error when `RUST_LOG` turns them on, and its errors the terminal through `run`'s result.
+    // The daemon's events reach the journal through its own subscriber; a command's reach
+    // standard error when `RUST_LOG` turns them on, and its errors the terminal through `run`'s
+    // result.
     if !matches!(arguments.command, Command::Daemon(_)) {
         let filter = tracing_subscriber::EnvFilter::builder()
             .with_default_directive(tracing_subscriber::filter::LevelFilter::OFF.into())
@@ -344,20 +343,36 @@ async fn main() -> ExitCode {
     }
 }
 
-/// Runs the verb `arguments` names, and returns the process's exit code.
+/// Runs the command `arguments` names, and returns the process's exit code.
 async fn run(arguments: Arguments) -> anyhow::Result<ExitCode> {
     let settings = &arguments.settings;
     match arguments.command {
-        Command::Plan => return apply::run(settings, Verb::Plan).await,
-        Command::Apply => return apply::run(settings, Verb::Apply).await,
-        Command::Update { input } => update::run(settings, input).await?,
-        Command::Status { watch, long } => status::run(settings, watch, long).await?,
+        Command::Deploy { locket } => {
+            return apply::run(settings, &settings::key()?, locket, Verb::Apply).await;
+        }
+        Command::Diff { locket } => {
+            return apply::run(settings, &settings::key()?, locket, Verb::Plan).await;
+        }
+        Command::Status {
+            locket,
+            watch,
+            long,
+        } => status::run(settings, locket.as_ref(), watch, long).await?,
         Command::Ssh { host, command } => match ssh::run(settings, host, &command)? {},
-        Command::Log { topic, follow } => read::run(settings, topic, follow).await?,
-        Command::Build { host } => build::run(settings, &host).await?,
+        Command::New { name } => new::run(settings, name)?,
         Command::Seal { path, from } => seal::run(settings, &path, from.as_ref())?,
-        Command::Seed => seed::run(settings)?,
-        Command::Proxy { host } => ssh::proxy(settings, &host).await?,
+        Command::Update { input } => update::run(settings, input).await?,
+        Command::Image { host } => image::run(settings, &host).await?,
+        Command::Log { topic, follow } => read::run(settings, topic, follow).await?,
+        Command::Proxy { key, locket, host } => ssh::proxy(settings, &key, &locket, &host).await?,
+        Command::Help { all: true, .. } => every_command().print_help()?,
+        Command::Help {
+            command: Some(name),
+            ..
+        } => parse(["locket", &name, "--help"])
+            .map(drop)
+            .unwrap_or_else(|error| error.exit()),
+        Command::Help { .. } => command().print_help()?,
         #[cfg(target_os = "linux")]
         Command::Daemon(command) => command.run().await?,
         #[cfg(target_os = "macos")]
@@ -389,43 +404,41 @@ mod tests {
         parse(line).expect("the line parses").command
     }
 
-    // Each verb the help can list is in one group, and each grouped verb exists.
+    // The help lists the commands a person runs, in their order, under one heading, and points
+    // to `help --all`, which lists the plumbing too.
     #[test]
-    fn groups_hold_each_listed_verb_once() {
-        let mut grouped: Vec<&str> = GROUPS
-            .iter()
-            .flat_map(|(_, verbs)| verbs.iter().copied())
+    fn help_lists_the_commands_and_help_all_the_plumbing() {
+        let help = super::command().render_help().to_string();
+        let listed: Vec<&str> = help
+            .lines()
+            .skip_while(|line| *line != "Commands:")
+            .skip(1)
+            .take_while(|line| !line.is_empty())
+            .filter_map(|line| line.split_whitespace().next())
             .collect();
-        grouped.sort_unstable();
-        let command = super::command();
-        let mut listed: Vec<&str> = command
-            .get_subcommands()
-            .filter(|verb| !verb.is_hide_set())
-            .map(clap::Command::get_name)
-            .collect();
-        listed.sort_unstable();
-        assert_eq!(grouped, listed);
+        assert_eq!(
+            listed,
+            [
+                "deploy", "diff", "status", "ssh", "new", "seal", "update", "image"
+            ]
+        );
+        assert!(help.trim_end().ends_with(PLUMBING), "{help}");
+        assert!(help.contains("-C <DIR>"), "{help}");
+        let every = every_command().render_help().to_string();
+        for plumbing in ["log", "daemon", "proxy", "help"] {
+            assert!(
+                every.contains(&format!("  {plumbing} ")),
+                "{plumbing}: {every}"
+            );
+        }
+        assert!(!every.contains(PLUMBING), "{every}");
     }
 
-    // A verb takes each option of every verb, before or after its name, and its help lists its own.
+    // A command takes `-C`, before or after its name, and its help lists its own options.
     #[test]
-    fn verb_takes_the_options_of_every_verb() {
-        let before = parse(&[
-            "-C",
-            "/infrastructure",
-            "--cluster",
-            "development",
-            "status",
-        ])
-        .expect("before");
-        let after = parse(&[
-            "status",
-            "-C",
-            "/infrastructure",
-            "--cluster",
-            "development",
-        ])
-        .expect("after");
+    fn command_takes_the_options_of_every_command() {
+        let before = parse(&["-C", "/infrastructure", "status"]).expect("before");
+        let after = parse(&["status", "-C", "/infrastructure"]).expect("after");
         assert_eq!(before.settings, after.settings);
         assert_eq!(
             before.settings.directory.as_deref(),
@@ -436,10 +449,16 @@ mod tests {
             .expect("log")
             .render_help()
             .to_string();
-        assert!(
-            help.contains("--follow") && !help.contains("--seed"),
-            "{help}"
-        );
+        assert!(help.contains("--follow"), "{help}");
+        for retired in [
+            &["--directory", "/infrastructure", "status"][..],
+            &["--seed", "/seed", "status"],
+            &["--cluster", "dev", "status"],
+            &["--locket", "dev", "status"],
+            &["--declaration", "/d", "status"],
+        ] {
+            assert!(parse(retired).is_err(), "{retired:?}");
+        }
     }
 
     #[test]
@@ -447,10 +466,10 @@ mod tests {
         super::command().debug_assert();
     }
 
-    // No verb prints the help and exits as clap does for a missing command.
+    // No command prints the help and exits as clap does for a missing command.
     #[test]
-    fn no_verb_prints_the_help() {
-        let refused = parse(&[]).expect_err("no verb");
+    fn no_command_prints_the_help() {
+        let refused = parse(&[]).expect_err("no command");
         assert_eq!(
             refused.kind(),
             clap::error::ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand
@@ -458,29 +477,42 @@ mod tests {
     }
 
     #[test]
-    fn plan_apply_and_status_take_nothing() {
-        assert!(matches!(command(&["plan"]), Command::Plan));
-        assert!(matches!(command(&["apply"]), Command::Apply));
+    fn deploy_diff_and_status_take_a_locket() {
+        assert!(matches!(
+            command(&["deploy"]),
+            Command::Deploy { locket: None }
+        ));
+        assert!(matches!(
+            command(&["diff", "work"]),
+            Command::Diff { locket: Some(locket) } if locket.as_str() == "work"
+        ));
         assert!(matches!(
             command(&["status"]),
             Command::Status {
+                locket: None,
                 watch: false,
                 long: false
             }
         ));
         assert!(matches!(
-            command(&["status", "--watch", "--long"]),
+            command(&["status", "work", "--watch", "--long"]),
             Command::Status {
+                locket: Some(_),
                 watch: true,
                 long: true
             }
         ));
         for refused in [
-            &["apply", "--yes"][..],
-            &["apply", "--dry-run"],
-            &["apply", "--update"],
-            &["apply", "dev"],
-            &["plan", "dev"],
+            &["deploy", "--yes"][..],
+            &["deploy", "--dry-run"],
+            &["deploy", "--update"],
+            &["deploy", "a", "b"],
+            &["diff", "Dev_3"],
+            &["apply"],
+            &["plan"],
+            &["build", "dev"],
+            &["seed"],
+            &["init"],
         ] {
             assert!(parse(refused).is_err(), "{refused:?}");
         }
@@ -506,34 +538,30 @@ mod tests {
     }
 
     #[test]
-    fn settings_precede_or_follow_the_verb() {
-        let arguments =
-            parse(&["--seed", "/seed", "plan", "-C", "/infrastructure"]).expect("a line");
+    fn image_takes_a_host_and_its_locket() {
+        let Command::Image { host } = command(&["image", "dev-3"]) else {
+            panic!("expected image");
+        };
+        assert_eq!(host.to_string(), "dev-3");
+        let Command::Image { host } = command(&["image", "work/dev-3"]) else {
+            panic!("expected image");
+        };
         assert_eq!(
-            arguments.settings.seed.as_deref(),
-            Some(std::path::Path::new("/seed"))
+            (host.locket.as_ref().map(Name::as_str), host.host.as_str()),
+            (Some("work"), "dev-3")
         );
-        assert_eq!(
-            arguments.settings.directory.as_deref(),
-            Some(std::path::Path::new("/infrastructure"))
-        );
-        let arguments =
-            parse(&["status", "--directory", "here", "--cluster", "dev"]).expect("a line");
-        assert_eq!(
-            arguments.settings.cluster.as_ref().map(Name::as_str),
-            Some("dev")
-        );
-        assert!(parse(&["--infrastructure", "/infrastructure", "plan"]).is_err());
+        assert!(parse(&["image"]).is_err());
+        assert!(parse(&["image", "Dev_3"]).is_err());
     }
 
     #[test]
-    fn build_takes_a_host_name() {
-        let Command::Build { host } = command(&["build", "dev-3"]) else {
-            panic!("expected build");
-        };
-        assert_eq!(host.as_str(), "dev-3");
-        assert!(parse(&["build"]).is_err());
-        assert!(parse(&["build", "Dev_3"]).is_err());
+    fn new_takes_a_name_or_chain() {
+        assert!(matches!(command(&["new"]), Command::New { name: None }));
+        assert!(matches!(
+            command(&["new", "chain"]),
+            Command::New { name: Some(name) } if name.as_str() == "chain"
+        ));
+        assert!(parse(&["new", "a", "b"]).is_err());
     }
 
     #[test]
@@ -547,8 +575,8 @@ mod tests {
             panic!("expected ssh");
         };
         assert_eq!(
-            (target.user.as_deref(), target.host.as_str()),
-            (None, "dev-3")
+            (target.user.as_deref(), target.host.to_string()),
+            (None, "dev-3".to_owned())
         );
         assert!(argv.is_empty());
 
@@ -560,8 +588,8 @@ mod tests {
             panic!("expected ssh");
         };
         assert_eq!(
-            (target.user.as_deref(), target.host.as_str()),
-            (Some("root"), "dev-3")
+            (target.user.as_deref(), target.host.to_string()),
+            (Some("root"), "dev-3".to_owned())
         );
         assert_eq!(argv, ["ls", "-l", "--all"]);
 
@@ -610,12 +638,17 @@ mod tests {
     }
 
     #[test]
-    fn proxy_takes_a_host_name() {
-        let Command::Proxy { host } = command(&["proxy", "dev-3"]) else {
+    fn proxy_takes_the_key_the_locket_and_a_host() {
+        let Command::Proxy { key, locket, host } =
+            command(&["proxy", "--key", "/k", "dev", "dev-3"])
+        else {
             panic!("expected proxy");
         };
-        assert_eq!(host.as_str(), "dev-3");
-        assert!(parse(&["proxy"]).is_err());
+        assert_eq!(
+            (key.as_path(), locket.as_str(), host.as_str()),
+            (std::path::Path::new("/k"), "dev", "dev-3")
+        );
+        assert!(parse(&["proxy", "dev", "dev-3"]).is_err());
     }
 
     // On a Mac, `daemon` takes the darwin host's name, the process's configuration and the
@@ -644,11 +677,5 @@ mod tests {
         assert_eq!(secrets, std::path::Path::new("/s"));
         assert!(parse(&["daemon"]).is_err());
         assert!(parse(&line[..4]).is_err());
-    }
-
-    #[test]
-    fn seed_takes_nothing() {
-        assert!(matches!(command(&["seed"]), Command::Seed));
-        assert!(parse(&["seed", "new"]).is_err());
     }
 }

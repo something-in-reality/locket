@@ -414,7 +414,7 @@ fn an_unread_provider_or_account_is_named_once_and_plans_nothing() {
     ])
     .expect("the declaration");
     let missing = Failure::Refused(String::from(
-        "secret `services/cloudflare/token.secret` not found",
+        "secret `accounts/cloudflare/token.secret` not found",
     ));
     let refused = Failure::Refused(String::from("404: Not Found"));
     let github = BTreeMap::from([
@@ -510,7 +510,7 @@ fn a_declaration_refuses_what_its_grammar_forbids() {
                 provider: "google",
                 ..resend.clone()
             },
-            "unknown provider `google` under `services/`: expected `cloudflare`, `github`, \
+            "unknown provider `google` under `accounts/`: expected `cloudflare`, `github`, \
              `resend`, `google-workspace` or `google-cloud`",
         ),
         (
@@ -518,14 +518,14 @@ fn a_declaration_refuses_what_its_grammar_forbids() {
                 default: "regions = \"x\"",
                 ..resend.clone()
             },
-            "failed to parse `services/resend/012.dev/default.toml`",
+            "failed to parse `accounts/resend/012.dev/default.toml`",
         ),
         (
             Source {
                 files: BTreeMap::from([("other", "region = \"x\"")]),
                 ..resend.clone()
             },
-            "unsupported file `services/resend/012.dev/other.toml`",
+            "unsupported file `accounts/resend/012.dev/other.toml`",
         ),
         (
             Source {

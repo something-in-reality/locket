@@ -1,7 +1,7 @@
 //! `resend`: a sending domain, verified.
 //!
-//! An account is a sending domain, `services/resend/<domain>/`, whose `default.toml` holds the
-//! domain's fields. The provider's token, `services/resend/token.secret`, is an API key with
+//! An account is a sending domain, `accounts/resend/<domain>/`, whose `default.toml` holds the
+//! domain's fields. The provider's token, `accounts/resend/token.secret`, is an API key with
 //! full access. A domain's region is fixed at its creation, so a change of it replaces the
 //! domain. A domain is held to `verified`, which `partially_verified` and `partially_failed`
 //! also meet: Resend holds a domain it sends from in either while one of its sending records, or
@@ -21,7 +21,7 @@
 //! wait Resend states, and after a lost or failed answer as its method allows.
 //!
 //! ```toml
-//! # services/resend/012.dev/default.toml
+//! # accounts/resend/012.dev/default.toml
 //! region = "ap-northeast-1"
 //! ```
 

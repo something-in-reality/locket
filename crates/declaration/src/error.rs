@@ -24,7 +24,7 @@ pub enum Error {
         /// Where the grammar was left.
         source: toml::de::Error,
     },
-    /// An account of `services/` breaks its provider's grammar.
+    /// An account of `accounts/` breaks its provider's grammar.
     #[error(transparent)]
     Provision(#[from] provision::Error),
     /// The text is not a value of the kind expected.
@@ -46,11 +46,11 @@ pub enum Error {
         /// What its imports break.
         source: Box<Error>,
     },
-    /// The cluster declares no host of this name.
-    #[error("unknown host `{host}` in cluster `{cluster}`")]
+    /// The locket declares no host of this name.
+    #[error("unknown host `{host}` in locket `{locket}`")]
     UnknownHost {
-        /// The cluster.
-        cluster: Name,
+        /// The locket.
+        locket: Name,
         /// The host asked for.
         host: Name,
     },
@@ -62,15 +62,15 @@ pub enum Error {
         /// What the decoding refused.
         source: identity::Error,
     },
-    /// The root given derives another cluster id than a host's membership names: the cluster was
-    /// created under another root.
+    /// The root given derives another locket id than a host's membership names: the locket was
+    /// created under another key.
     #[error(
-        "mismatched root seed: it derives cluster id {derived}, the cluster's is {locked}; pass the seed the cluster was created with by `--seed`"
+        "mismatched key: it derives locket id {derived}, the locket's is {locked}; set `LOCKET_KEY` to the key the locket was created with"
     )]
     Root {
-        /// The cluster id the membership names.
+        /// The locket id the membership names.
         locked: Id<Cluster>,
-        /// The cluster id the root given derives.
+        /// The locket id the key given derives.
         derived: Id<Cluster>,
     },
     /// A key or a seal failed in `identity`.

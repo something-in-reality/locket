@@ -60,7 +60,7 @@ const IMAGE: &str = "config.system.build.image";
 ///
 /// # Examples
 ///
-/// `locket apply`: each host's system, evaluated to its derivation.
+/// `locket deploy`: each host's system, evaluated to its derivation.
 ///
 /// ```no_run
 /// use std::path::Path;
@@ -259,7 +259,7 @@ async fn state_versions(
         newest.insert(class, version);
     }
     Err(Error::StateVersion {
-        cluster: declaration.name().clone(),
+        file: declaration.file().to_owned(),
         hosts: missing
             .into_iter()
             .map(|host| (host.name().clone(), newest[&host.class()].clone()))
@@ -306,6 +306,6 @@ pub(crate) mod tests {
 
     /// Opens declaration's fixture under the known-answer root.
     pub(crate) fn fixture_declaration() -> Declaration {
-        Declaration::open(fixture().join("clusters/dev.toml"), &known_root()).expect("the fixture")
+        Declaration::open(fixture().join("chain/dev.toml"), &known_root()).expect("the fixture")
     }
 }

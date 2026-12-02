@@ -6,7 +6,7 @@
 # its `--config`, whose fields beyond the managed files' owners and paths are
 # protocol::process::Process's; nixos/configuration.nix and darwin/configuration.nix add each
 # class's own. Its name is the hostname, its platform nixpkgs.hostPlatform, and its membership
-# /etc/locket/cluster.toml, which locket's reach commands read. services.locket.package is the
+# /etc/locket/membership.toml, which locket's reach commands read. services.locket.package is the
 # locket the host carries, by default the one that evaluated it.
 { self }:
 {
@@ -119,8 +119,8 @@ in
     nixpkgs.hostPlatform = cfg.platform;
     networking.hostName = lib.mkIf (cfg.name != null) cfg.name;
     environment.systemPackages = [ config.services.locket.package ];
-    environment.etc."locket/cluster.toml" = lib.mkIf (cfg.membership != null) {
-      source = (pkgs.formats.toml { }).generate "cluster.toml" cfg.membership;
+    environment.etc."locket/membership.toml" = lib.mkIf (cfg.membership != null) {
+      source = (pkgs.formats.toml { }).generate "membership.toml" cfg.membership;
     };
   };
 }

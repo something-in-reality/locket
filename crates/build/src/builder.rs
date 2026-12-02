@@ -67,7 +67,7 @@ mod tests {
     /// Opens the declaration of `cluster`, the text of a cluster's file that imports nothing.
     fn declared(cluster: &str) -> Declaration {
         let declaration = tempfile::tempdir().expect("a directory");
-        let dir = declaration.path().join("clusters");
+        let dir = declaration.path().join("chain");
         fs::create_dir_all(&dir).expect("the clusters' directory");
         let file = dir.join("dev.toml");
         fs::write(&file, cluster).expect("the cluster's file");
@@ -79,7 +79,7 @@ mod tests {
     fn with(roles: &str) -> Declaration {
         declared(&format!(
             r#"
-            [cluster]
+            [locket]
             nixpkgs = "github:NixOS/nixpkgs/nixos-unstable"
             nix-darwin = "github:nix-darwin/nix-darwin"
             locket = "github:something-in-reality/locket"
@@ -146,7 +146,7 @@ mod tests {
     fn own_image(host: &str, roles: &str) -> bool {
         let declaration = declared(&format!(
             r#"
-            [cluster]
+            [locket]
             nixpkgs = "github:NixOS/nixpkgs/nixos-unstable"
             nix-darwin = "github:nix-darwin/nix-darwin"
             locket = "github:something-in-reality/locket"

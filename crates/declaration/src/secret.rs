@@ -1,4 +1,4 @@
-//! [`Secret`], a secret sealed under the root seed at its source.
+//! [`Secret`], a secret sealed under the key at its source.
 
 use std::fmt;
 use std::path::{Component, Path};
@@ -7,7 +7,7 @@ use std::str::FromStr;
 use identity::{Format as _, Name, Root, Sealed, Seed, UserName};
 use nix::FileSystemObject;
 use protocol::process::SecretName;
-use provision::SERVICES;
+use provision::ACCOUNTS;
 use zeroize::Zeroizing;
 
 use crate::error::{Error, Result};
@@ -20,7 +20,7 @@ pub(crate) const SUFFIX: &str = ".secret";
 const GRAMMAR: &str = "a sealed managed file, \
      `modules/<module>/…/home/…/<file>.secret` or `users/<user>/…/home/…/<file>.secret`, a \
      module's named secret, `modules/<module>/…/secrets/<name>.secret`, or a provider's token, \
-     `services/<provider>/token.secret`";
+     `accounts/<provider>/token.secret`";
 
 /// A provider's sealed token, within the provider's directory.
 pub(crate) const TOKEN: &str = "token.secret";
@@ -36,10 +36,10 @@ pub(crate) fn sealed_stem(name: &str) -> Option<&str> {
 
 /// A secret: the declaration-relative path of a sealed file, in a `home/` tree below
 /// `modules/<module>` or `users/<user>`, directly in a `secrets/` tree below `modules/<module>`,
-/// or a provider's token, `services/<provider>/token.secret`.
+/// or a provider's token, `accounts/<provider>/token.secret`.
 ///
 /// The file holds the secret sealed under the root seed with the path as associated data. A host
-/// reads the first two kinds; `locket apply` alone opens the third.
+/// reads the first two kinds; `locket deploy` alone opens the third.
 ///
 /// # Examples
 ///
@@ -78,9 +78,9 @@ impl Secret {
         Ok(())
     }
 
-    /// Returns the token of `provider`, `services/<provider>/token.secret`.
+    /// Returns the token of `provider`, `accounts/<provider>/token.secret`.
     pub(crate) fn token(provider: impl fmt::Display) -> Self {
-        Secret(format!("{SERVICES}/{provider}/{TOKEN}"))
+        Secret(format!("{ACCOUNTS}/{provider}/{TOKEN}"))
     }
 
     /// Opens the secret's file within `infrastructure`, the declaration's tree, under `root`, as
@@ -124,13 +124,13 @@ impl Secret {
             source,
         })?;
         root.open(&[self.0.as_bytes()], &sealed).map_err(|_| {
-            let seed = match root.path() {
-                Some(seed) => format!("the root seed at `{}`", seed.display()),
-                None => String::from("this root seed"),
+            let key = match root.path() {
+                Some(key) => format!("the key at `{}`", key.display()),
+                None => String::from("this key"),
             };
             Error::declared(format!(
-                "failed to open secret `{}` with {seed}; pass the seed it was sealed under with \
-                 `--seed` or `LOCKET_SEED`",
+                "failed to open secret `{}` with {key}; set `LOCKET_KEY` to the key it was sealed \
+                 under",
                 path.display()
             ))
         })
@@ -158,7 +158,7 @@ impl TryFrom<&Path> for Secret {
             })
             .collect::<Option<Vec<&str>>>()
             .ok_or_else(refused)?;
-        if let [SERVICES, provider, file] = names.as_slice() {
+        if let [ACCOUNTS, provider, file] = names.as_slice() {
             return if provider.parse::<Name>().is_ok() && *file == TOKEN {
                 Ok(Secret(names.join("/")))
             } else {
@@ -213,10 +213,10 @@ impl fmt::Display for Secret {
 mod tests {
     use super::*;
 
-    // A secret sealed under another root seed is refused naming the seed it was opened under,
-    // and the refusal asks for the seed it was sealed under, never for sealing it again.
+    // A secret sealed under another key is refused naming the key it was opened under, and the
+    // refusal asks for the key it was sealed under, never for sealing it again.
     #[test]
-    fn a_secret_of_another_seed_names_the_seed_it_fails_under() {
+    fn a_secret_of_another_key_names_the_key_it_fails_under() {
         let directory = tempfile::tempdir().expect("a directory");
         let seed = directory.path().join("seed");
         fs_err::write(&seed, "07".repeat(32)).expect("the seed");
@@ -232,13 +232,10 @@ mod tests {
             .expect_err("another seed")
             .to_string();
         assert!(
-            refusal.contains(&format!("the root seed at `{}`", seed.display())),
+            refusal.contains(&format!("the key at `{}`", seed.display())),
             "{refusal}"
         );
-        assert!(
-            refusal.contains("the seed it was sealed under"),
-            "{refusal}"
-        );
+        assert!(refusal.contains("the key it was sealed under"), "{refusal}");
         assert!(!refusal.contains("locket seal"), "{refusal}");
     }
 
@@ -252,7 +249,7 @@ mod tests {
             "modules/mail/secrets/relay-key.secret",
             "modules/shell/zsh/secrets/history-key.secret",
             "modules/mail/home/secrets/relay-key.secret",
-            "services/cloudflare/token.secret",
+            "accounts/cloudflare/token.secret",
         ] {
             let secret: Secret = source.parse().expect(source);
             assert_eq!(secret.to_string(), source);
@@ -261,7 +258,7 @@ mod tests {
             "users/dyl/home/.netrc",
             "users/dyl/home/.secret",
             "users/dyl/.netrc.secret",
-            "clusters/dev/home/.netrc.secret",
+            "chain/dev/home/.netrc.secret",
             "users/Dyl/home/.netrc.secret",
             "modules/a_b/home/token.secret",
             "modules/base/root/token.secret",
@@ -272,14 +269,14 @@ mod tests {
             "/users/dyl/home/.netrc.secret",
             "users/dyl/home/../home/.netrc.secret",
             "./users/dyl/home/.netrc.secret",
-            "clusters/dev/root/token.secret",
-            "services/cloudflare/012.secret",
-            "services/cloudflare/token.toml",
-            "services/Cloudflare/token.secret",
-            "services/cloudflare/012/token.secret",
-            "services/token.secret",
+            "chain/dev/root/token.secret",
+            "accounts/cloudflare/012.secret",
+            "accounts/cloudflare/token.toml",
+            "accounts/Cloudflare/token.secret",
+            "accounts/cloudflare/012/token.secret",
+            "accounts/token.secret",
             "providers/cloudflare/token.secret",
-            "accounts/google/token.secret",
+            "services/google/token.secret",
             "users/dyl/secrets/relay-key.secret",
             "modules/mail/secrets/keys/relay-key.secret",
             "modules/mail/secrets/home.secret",

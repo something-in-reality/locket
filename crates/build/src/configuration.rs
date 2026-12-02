@@ -19,7 +19,7 @@ use crate::builder;
 pub const GUESTS: &str = "/var/lib/locket/guests";
 
 /// Returns the path of the disk the guest `name` boots from on its hypervisor: the image
-/// `locket build <guest>` writes there, and the path the hypervisor's configuration names for the
+/// `locket image <guest>` writes there, and the path the hypervisor's configuration names for the
 /// guest's service.
 #[must_use]
 pub fn disk(name: &Name) -> PathBuf {
@@ -354,7 +354,7 @@ mod tests {
     fn a_cloud_hosts_configuration_names_its_ports() {
         let declaration = tempfile::tempdir().expect("a directory");
         copy(&fixture(), declaration.path());
-        let file = declaration.path().join("clusters/dev.toml");
+        let file = declaration.path().join("chain/dev.toml");
         let manifest = fs::read_to_string(&file).expect("the cluster's file");
         let plain = "[hosts.dev-5]\nsystem        = \"aarch64-linux\"\n";
         let cloud = "[hosts.dev-5]\nsystem = { project = \"acme-infra\", zone = \"us-central1-a\", \
@@ -383,7 +383,7 @@ mod tests {
     fn a_guest_with_nested_virtualization_and_sound_renders_them_on_its_hypervisor() {
         let declaration = tempfile::tempdir().expect("a directory");
         copy(&fixture(), declaration.path());
-        let file = declaration.path().join("clusters/dev.toml");
+        let file = declaration.path().join("chain/dev.toml");
         let manifest = fs::read_to_string(&file).expect("the cluster's file");
         let shares = "shares = [\"code\", \".config/locket\"] }";
         assert!(

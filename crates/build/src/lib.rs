@@ -3,7 +3,7 @@
 //! The chain runs [`declaration::Declaration`] → [`Flake`] → [`nix::Derivation`] → [`nix::System`]
 //! or [`Image`], each value made only by the step before it. A host's system is a [`nix::System`]
 //! for either class, NixOS or darwin. [`Flake::new`] derives the cluster's `flake.nix` from the
-//! inputs `[cluster]` and the modules its hosts import state, has nix lock it into `flake.lock`
+//! inputs `[locket]` and the modules its hosts import state, has nix lock it into `flake.lock`
 //! beside `cluster.toml`, and adds the
 //! declaration the declaration was read with and the flake to the store, each a
 //! [`nix::Tree`]. [`update`] locks again the inputs an [`Update`] names and returns each input that
@@ -25,12 +25,12 @@
 //! its ESP sits, and [`Image::stamp`] copies it with a host's credential; [`volume`] writes the
 //! volume that carries a credential to a disk holding none, as a cloud host's second disk.
 //!
-//! `locket apply` and `locket build` evaluate through one [`Flake`], so a system's derivation
+//! `locket deploy` and `locket image` evaluate through one [`Flake`], so a system's derivation
 //! is the same whichever of them evaluates it.
 //!
 //! # Examples
 //!
-//! `locket build <host>`: a new machine's image, stamped with its credential.
+//! `locket image <host>`: a new machine's image, stamped with its credential.
 //!
 //! ```no_run
 //! use build::Flake;

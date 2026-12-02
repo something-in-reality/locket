@@ -1,4 +1,4 @@
-//! [`Declaration`]: the owner's accounts, read from `services/<provider>/<account>/`, and the
+//! [`Declaration`]: the owner's accounts, read from `accounts/<provider>/<account>/`, and the
 //! resources they declare.
 
 use std::collections::BTreeMap;
@@ -14,13 +14,13 @@ use crate::resource::{Kind, Provider, Resource};
 use crate::{cloudflare, github, google_cloud, google_workspace, resend};
 
 /// The directory of the owner's accounts, at the declaration's root.
-pub const SERVICES: &str = "services";
+pub const ACCOUNTS: &str = "accounts";
 
-/// One account as the declaration holds it, `services/<provider>/<account>/`: its provider's
+/// One account as the declaration holds it, `accounts/<provider>/<account>/`: its provider's
 /// directory name, its own, and the text of its files.
 #[derive(Debug, Clone)]
 pub struct Source<'a> {
-    /// The directory under `services/`: the provider's name.
+    /// The directory under `accounts/`: the provider's name.
     pub provider: &'a str,
     /// The directory under the provider's: the account's name.
     pub account: &'a str,
@@ -33,16 +33,16 @@ pub struct Source<'a> {
 /// An account's files, parsed as its provider's grammar.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum File {
-    /// `services/cloudflare/<zone>/`: a zone and its groups of records; or
-    /// `services/cloudflare/<account-id>/`: the Cloudflare account and its R2 buckets.
+    /// `accounts/cloudflare/<zone>/`: a zone and its groups of records; or
+    /// `accounts/cloudflare/<account-id>/`: the Cloudflare account and its R2 buckets.
     Cloudflare(cloudflare::Directory),
-    /// `services/github/<login>/`: an owner and its repositories.
+    /// `accounts/github/<login>/`: an owner and its repositories.
     Github(github::Owner),
-    /// `services/resend/<domain>/`: a sending domain.
+    /// `accounts/resend/<domain>/`: a sending domain.
     Resend(resend::Domain),
-    /// `services/google-workspace/<domain>/`: a Workspace domain, its users and its groups.
+    /// `accounts/google-workspace/<domain>/`: a Workspace domain, its users and its groups.
     GoogleWorkspace(google_workspace::Domain),
-    /// `services/google-cloud/<project>/`: a project, whose resources the cluster's hosts
+    /// `accounts/google-cloud/<project>/`: a project, whose resources the cluster's hosts
     /// declare.
     GoogleCloud(google_cloud::Project),
 }
@@ -192,7 +192,7 @@ impl Declaration {
     ///
     /// # Errors
     ///
-    /// [`Error::Declared`] when a host names a project `services/google-cloud/` does not declare,
+    /// [`Error::Declared`] when a host names a project `accounts/google-cloud/` does not declare,
     /// or a name of its objects is one Compute or Cloud Storage refuses
     /// ([`google_cloud::Cluster::refused`]).
     pub fn with_hosts(
@@ -207,7 +207,7 @@ impl Declaration {
             if !self.accounts.contains_key(&account) {
                 return Err(Error::declared(format!(
                     "unknown project `{project}` of host `{name}`: declare it as \
-                     `{SERVICES}/google-cloud/{project}/default.toml`"
+                     `{ACCOUNTS}/google-cloud/{project}/default.toml`"
                 )));
             }
             projects.entry(project.clone()).or_default().push(host);
@@ -241,12 +241,12 @@ impl Declaration {
         for source in accounts {
             let provider = source.provider.parse::<Provider>().map_err(|_| {
                 Error::declared(format!(
-                    "unknown provider `{}` under `{SERVICES}/`: expected `cloudflare`, `github`, \
+                    "unknown provider `{}` under `{ACCOUNTS}/`: expected `cloudflare`, `github`, \
                      `resend`, `google-workspace` or `google-cloud`",
                     source.provider
                 ))
             })?;
-            let dir = format!("{SERVICES}/{provider}/{}", source.account);
+            let dir = format!("{ACCOUNTS}/{provider}/{}", source.account);
             if !labels(source.account) {
                 return Err(Error::declared(format!(
                     "invalid account `{}` of {provider}: must be lower-case DNS labels joined by \

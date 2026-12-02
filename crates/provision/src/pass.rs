@@ -39,7 +39,7 @@ use crate::{github, google_workspace, resend};
 async fn bounded<T>(limit: Duration, call: impl Future<Output = Call<T>>) -> Call<T> {
     tokio::time::timeout(limit, call).await.unwrap_or_else(|_| {
         Err(Failure::Unknown(format!(
-            "timed out after {}; plan again to read what the provider holds",
+            "timed out after {}; diff again to read what the provider holds",
             jiff::fmt::friendly::SpanPrinter::new().unsigned_duration_to_string(&limit)
         )))
     })
@@ -134,7 +134,7 @@ fn client<'a>(
     images: Option<&'a dyn Images>,
 ) -> Call<Box<dyn DynProvider + 'a>> {
     let unread = || {
-        let unread = "not read: its resources derive from the cluster's hosts";
+        let unread = "not read: its resources derive from the locket's hosts";
         Failure::Refused(String::from(unread))
     };
     if let File::GoogleCloud(google_cloud::Project { cluster: None }) = file {

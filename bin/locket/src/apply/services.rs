@@ -1,4 +1,4 @@
-//! [`Services`]: the services section of `apply`, which needs the root seed and `services/`, and
+//! [`Services`]: the services section of `apply`, which needs the root seed and `accounts/`, and
 //! for a Google Cloud project the cluster's cloud hosts, which declare its resources, with their
 //! boot disks ([`Disks`]). It reads what each account holds, prints under each account's heading
 //! what is new, what changes and what is removed, with each note of the plan, and makes the
@@ -10,7 +10,7 @@ use std::path::Path;
 
 use anyhow::{Context as _, Result, bail};
 use identity::{Root, Seed};
-use provision::{Accounts, Change, Entry, Outcome, Provider, Resource, SERVICES, Subject};
+use provision::{Accounts, Change, Entry, Outcome, Provider, Resource, ACCOUNTS, Subject};
 
 use crate::create::Disks;
 use crate::layout::{Count, Detail, Heading, Layout, Line, Mark, Name, Table};
@@ -24,7 +24,7 @@ pub(super) struct Services<'a> {
 }
 
 impl<'a> Services<'a> {
-    /// Reads the accounts `services/` declares in the declaration `infrastructure`,
+    /// Reads the accounts `accounts/` declares in the declaration `infrastructure`,
     /// each provider's token opened under `root`, a Google Cloud project's resources declared by
     /// the cloud hosts of `cluster` and their disks given by `disks`, and plans them against what
     /// each account holds. Without a cluster, no project is read. Refuses the plan when it fails
@@ -34,8 +34,8 @@ impl<'a> Services<'a> {
     ///
     /// # Errors
     ///
-    /// `services/` failing to read, an account's files breaking their provider's grammar, a
-    /// cloud host naming a project `services/` does not declare, and a cloud host's instance the
+    /// `accounts/` failing to read, an account's files breaking their provider's grammar, a
+    /// cloud host naming a project `accounts/` does not declare, and a cloud host's instance the
     /// plan fails.
     pub(super) async fn plan(
         infrastructure: &Path,
@@ -49,10 +49,10 @@ impl<'a> Services<'a> {
             None => (None, None),
         };
         let accounts =
-            declaration::services(infrastructure, root, declared, images).with_context(|| {
+            declaration::accounts(infrastructure, root, declared, images).with_context(|| {
                 format!(
                     "failed to read `{}`",
-                    infrastructure.join(SERVICES).display()
+                    infrastructure.join(ACCOUNTS).display()
                 )
             })?;
         let plan = accounts.plan_with(reading(&accounts, layout, live)).await;
@@ -167,7 +167,7 @@ impl<'a> Services<'a> {
     }
 
     /// Returns the section laid out for `layout`: each account's heading and lines, a blank line
-    /// between them, or `services  <count> unchanged` when no account has a line; then each
+    /// between them, or `accounts  <count> unchanged` when no account has a line; then each
     /// provider's note. Nothing when no account is declared.
     pub(super) fn render(&self, layout: &Layout) -> String {
         if self.plan.entries().is_empty() && self.plan.unread().is_empty() {
@@ -183,7 +183,7 @@ impl<'a> Services<'a> {
             let unchanged = self.count().of(Mark::Unchanged);
             return format!(
                 "{}  {unchanged} unchanged\n{providers}",
-                Heading("services")
+                Heading("accounts")
             );
         }
         let accounts: Vec<String> = accounts
@@ -480,7 +480,7 @@ pub(super) mod tests {
         assert_eq!(name(&bot).plain(), "bot management");
     }
 
-    // The section reads `services/` with no cluster beside it: two Cloudflare zones whose
+    // The section reads `accounts/` with no cluster beside it: two Cloudflare zones whose
     // provider's token is missing are one failed line under the provider; a GitHub owner's lines
     // stand together under its heading, what is new, what changes with the fields that differ,
     // and what is undeclared with what it holds.
@@ -488,7 +488,7 @@ pub(super) mod tests {
     async fn the_plan_is_printed_per_account() {
         let infrastructure = tempfile::tempdir().expect("a directory");
         for account in ["cloudflare/012.dev", "cloudflare/cover.dev"] {
-            let dir = infrastructure.path().join("services").join(account);
+            let dir = infrastructure.path().join("accounts").join(account);
             fs_err::create_dir_all(&dir).expect("the account");
             fs_err::write(dir.join("default.toml"), "").expect("its settings");
         }
@@ -508,8 +508,8 @@ pub(super) mod tests {
         assert_eq!(
             plain(&unread.render(&Layout::default())),
             "cloudflare\n  \
-             ✗ secret `services/cloudflare/token.secret` not found; seal it with \
-             `locket seal services/cloudflare/token.secret`\n"
+             ✗ secret `accounts/cloudflare/token.secret` not found; seal it with \
+             `locket seal accounts/cloudflare/token.secret`\n"
         );
 
         let declaration = Declaration::new([Source {
@@ -538,7 +538,7 @@ pub(super) mod tests {
             (
                 Provider::Cloudflare,
                 Err(Failure::Refused(String::from(
-                    "secret `services/cloudflare/token.secret` not found",
+                    "secret `accounts/cloudflare/token.secret` not found",
                 ))),
             ),
             (
@@ -556,7 +556,7 @@ pub(super) mod tests {
         assert_eq!(
             plain(&services.render(&Layout::default())),
             "cloudflare\n  \
-             ✗ secret `services/cloudflare/token.secret` not found\n\
+             ✗ secret `accounts/cloudflare/token.secret` not found\n\
              \n\
              github · 012-dev\n  \
              + repository notes    description Notes\n  \
@@ -654,11 +654,11 @@ pub(super) mod tests {
         };
         assert_eq!(
             plain(&services(&[]).render(&Layout::default())),
-            "services  1 unchanged\n"
+            "accounts  1 unchanged\n"
         );
         assert_eq!(
             plain(&services(&["[].topics"]).render(&Layout::default())),
-            "services  1 unchanged\n  · github returns fields locket does not read: [].topics\n"
+            "accounts  1 unchanged\n  · github returns fields locket does not read: [].topics\n"
         );
     }
 
@@ -926,7 +926,7 @@ pub(super) mod tests {
         services.imaged().expect("nothing fails");
         let why = "cannot give the image of host `forge`: project `acme-infra` keeps no \
                    `home-0c1n8wqpamqvbxd2fbm1nh0yzynvl2fb` of cluster `home`, and nix on this \
-                   machine builds no aarch64-linux; run `apply` on a machine that builds \
+                   machine builds no aarch64-linux; run `deploy` on a machine that builds \
                    aarch64-linux, or give this one a builder for it";
         let instance = Kind::GoogleCloud(google_cloud::Kind::Instance {
             host: String::from("forge"),

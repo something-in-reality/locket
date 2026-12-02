@@ -1,4 +1,4 @@
-//! [`Manifest`], a cluster's file parsed and validated.
+//! [`Manifest`], a locket's file parsed and validated, and where a locket's files are.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -13,62 +13,89 @@ use crate::host::{Class, Declared, Machine, StateVersion};
 use crate::tree::{self, Imports, ModuleName};
 use identity::UserName;
 
-/// The directory a declaration holds its clusters in: a cluster is `<declaration>/clusters/<name>.toml`.
-pub const CLUSTERS: &str = "clusters";
+/// The file of a single locket, at the top of its directory.
+pub const LOCKET: &str = "locket.toml";
 
-/// The extension of a cluster's file, which its owner writes.
+/// The directory of a chain's lockets, at the top of its directory: a locket is
+/// `chain/<name>.toml`. It is no locket's name.
+pub const CHAIN: &str = "chain";
+
+/// The extension of a locket's file, which its owner writes.
 const MANIFEST: &str = "toml";
 
-/// The extension of the file that locks a cluster's flake inputs, which locket writes.
+/// The extension of the file that locks a locket's flake inputs, which locket writes beside the
+/// locket's file.
 const LOCK: &str = "lock";
 
-/// Returns the path of cluster `name`'s file in `declaration`: `clusters/<name>.toml`.
-#[must_use]
-pub fn manifest(declaration: &Path, name: &Name) -> PathBuf {
-    declaration
-        .join(CLUSTERS)
-        .join(format!("{name}.{MANIFEST}"))
+/// Returns the lockets of the directory `top`, by name: its `locket.toml`, named as it states, or
+/// each `chain/<name>.toml`; none when `top` holds neither.
+///
+/// # Errors
+///
+/// [`Error::Io`] when `chain/` or `locket.toml` fails to read, [`Error::Toml`] when `locket.toml`
+/// breaks the grammar, and [`Error::Declared`] when a locket's name is invalid.
+pub fn lockets(top: &Path) -> Result<BTreeMap<Name, PathBuf>> {
+    let single = top.join(LOCKET);
+    if single.is_file() {
+        let (name, _) = Manifest::read(&single)?;
+        return Ok(BTreeMap::from([(name, single)]));
+    }
+    let entries = match fs_err::read_dir(top.join(CHAIN)) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(BTreeMap::new()),
+        entries => entries?,
+    };
+    let mut lockets = BTreeMap::new();
+    for entry in entries {
+        let path = entry?.path();
+        if path.is_file() && path.extension().is_some_and(|e| e == MANIFEST) {
+            let (name, _) = locate(&path, None)?;
+            lockets.insert(name, path);
+        }
+    }
+    Ok(lockets)
 }
 
-/// Returns the path of cluster `name`'s flake lock in `declaration`: `clusters/<name>.lock`.
+/// Returns the path of the lock of the locket whose file is `file`: beside it, as `<stem>.lock`.
 #[must_use]
-pub fn lock(declaration: &Path, name: &Name) -> PathBuf {
-    declaration.join(CLUSTERS).join(format!("{name}.{LOCK}"))
+pub fn lock(file: &Path) -> PathBuf {
+    file.with_extension(LOCK)
 }
 
-/// Returns each host the cluster file at `path`, `<declaration>/clusters/<name>.toml`, declares.
+/// Returns each host the locket file at `path`, `locket.toml` or `chain/<name>.toml`, declares.
 /// Reads the one file, validated as [`Declaration::open`](crate::Declaration::open) validates it;
 /// no import is walked and no secret opened.
 ///
 /// # Errors
 ///
-/// [`Error::Io`] when the file fails to read, [`Error::Declared`] when the path is no cluster's or
-/// the declaration's relations fail to hold, and [`Error::Toml`] when the document breaks the
+/// [`Error::Io`] when the file fails to read, [`Error::Declared`] when the path is no locket's or
+/// the locket's relations fail to hold, and [`Error::Toml`] when the document breaks the
 /// grammar.
 pub fn hosts(path: impl AsRef<Path>) -> Result<BTreeMap<Name, Declared>> {
     Ok(Manifest::read(path.as_ref())?.1.hosts)
 }
 
-/// A cluster's file, `clusters/<name>.toml`, parsed and validated, with the declaration's
-/// directory as [`directory`](crate::directory) reads it.
+/// A locket's file, `locket.toml` or `chain/<name>.toml`, parsed and validated, with the
+/// directory it sits in as [`directory`](crate::directory) reads it.
 ///
-/// [`Manifest::lock`] resolves it into a [`Declaration`](crate::Declaration).
+/// [`Manifest::resolve`] resolves it into a [`Declaration`](crate::Declaration).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Manifest {
-    /// The cluster's name: its file's stem.
+    /// The locket's name.
     pub(crate) name: Name,
-    /// `clusters/<name>.toml`, parsed.
+    /// The locket's file, relative to the top of its directory.
+    pub(crate) file: PathBuf,
+    /// The locket's file, parsed.
     pub(crate) document: Document,
-    /// The declaration's directory, less what its ignore files exclude.
+    /// The locket's directory, less what its ignore files exclude.
     pub(crate) directory: FileSystemObject,
 }
 
-/// `clusters/<name>.toml` as written: `[cluster]`, `[roles]`, `[defaults]`, and
-/// `[hosts.<name>]` for each host.
+/// A locket's file as written: `[locket]`, `[roles]`, `[defaults]`, and `[hosts.<name>]` for
+/// each host.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Document {
-    pub(crate) cluster: Cluster,
+    pub(crate) locket: Locket,
     pub(crate) roles: Roles,
     /// What every host takes, ahead of what it lists.
     #[serde(default)]
@@ -115,17 +142,19 @@ impl StateVersions {
     }
 }
 
-/// `[cluster]`: what holds for the whole cluster.
+/// `[locket]`: what holds for the whole locket.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
-pub(crate) struct Cluster {
+pub(crate) struct Locket {
+    /// The locket's name: stated by `locket.toml`, and by a file of `chain/` as its stem.
+    pub(crate) name: Option<Name>,
     /// The flake reference of the nixpkgs the hosts build from.
     pub(crate) nixpkgs: FlakeRef,
     /// The flake reference of the nix-darwin the darwin hosts compose with.
     pub(crate) nix_darwin: Option<FlakeRef>,
     /// The flake reference locket's commits are fetched from, without a revision.
     pub(crate) locket: FlakeRef,
-    /// The URL of the relay the cluster's endpoints use, or n0's relays if absent.
+    /// The URL of the relay the locket's endpoints use, or n0's relays if absent.
     pub(crate) relay: Option<RelayUrl>,
     /// The Google Cloud project of every cloud host that states none of its own.
     pub(crate) project: Option<String>,
@@ -195,9 +224,9 @@ impl Document {
             .hosts
             .iter()
             .find(|(name, _)| Class::from(self.platform(name)) == Class::Darwin);
-        if let (None, Some((host, _))) = (&self.cluster.nix_darwin, darwin) {
+        if let (None, Some((host, _))) = (&self.locket.nix_darwin, darwin) {
             return Err(Error::declared(format!(
-                "missing `nix-darwin` in `[cluster]` for Mac `{host}`"
+                "missing `nix-darwin` in `[locket]` for Mac `{host}`"
             )));
         }
         for (host, declared) in &self.hosts {
@@ -216,8 +245,8 @@ impl Document {
         Ok(())
     }
 
-    /// Parses `text`, the cluster's file read at `path`, gives each cloud host that states no
-    /// project `[cluster] project`, applies `[defaults]` to each host, and checks its relations.
+    /// Parses `text`, the locket's file read at `path`, gives each cloud host that states no
+    /// project `[locket] project`, applies `[defaults]` to each host, and checks its relations.
     fn parse(text: &str, path: &Path) -> Result<Self> {
         let mut document: Document = toml::from_str(text).map_err(|source| Error::Toml {
             path: path.to_owned(),
@@ -227,7 +256,7 @@ impl Document {
             if let Machine::Cloud(cloud) = &mut declared.machine
                 && cloud.project.is_none()
             {
-                let project = document.cluster.project.clone().ok_or_else(|| {
+                let project = document.locket.project.clone().ok_or_else(|| {
                     Error::declared(format!(
                         "missing `project` of cloud host `{host}`: state it in its `system`, or \
                          for every cloud host as `[cluster] project`"
@@ -261,64 +290,79 @@ impl Document {
     }
 }
 
-/// Returns the cluster's name and the declaration's directory from `path`,
-/// `<declaration>/clusters/<name>.toml`.
-fn locate(path: &Path) -> Result<(Name, PathBuf)> {
-    let invalid = |why: &str| {
-        Error::declared(format!(
-            "invalid cluster file `{}`: expected `{CLUSTERS}/<NAME>.{MANIFEST}`{why}",
-            path.display()
-        ))
-    };
-    let declaration = path
+/// Returns the locket's name and the top of its directory from `path`, `<top>/locket.toml`, whose
+/// `[locket] name` is `stated`, or `<top>/chain/<name>.toml`, which states no other name. No
+/// locket is named [`CHAIN`].
+fn locate(path: &Path, stated: Option<&Name>) -> Result<(Name, PathBuf)> {
+    let invalid =
+        |why: String| Error::declared(format!("invalid locket file `{}`: {why}", path.display()));
+    let (name, top) = if path.file_name().is_some_and(|name| name == LOCKET) {
+        let name = stated.ok_or_else(|| invalid(String::from("missing `name` in `[locket]`")))?;
+        (name.clone(), path.parent())
+    } else if path
         .parent()
-        .filter(|parent| parent.file_name().is_some_and(|name| name == CLUSTERS))
-        .and_then(Path::parent)
-        .ok_or_else(|| invalid(""))?;
-    if path
-        .extension()
-        .is_none_or(|extension| extension != MANIFEST)
+        .and_then(Path::file_name)
+        .is_some_and(|name| name == CHAIN)
+        && path
+            .extension()
+            .is_some_and(|extension| extension == MANIFEST)
     {
-        return Err(invalid(""));
+        let stem = path
+            .file_stem()
+            .and_then(|stem| stem.to_str())
+            .unwrap_or_default();
+        let name: Name = stem.parse().map_err(|error| invalid(format!("{error}")))?;
+        if let Some(stated) = stated.filter(|stated| **stated != name) {
+            return Err(invalid(format!(
+                "mismatched name `{stated}`: a locket of `{CHAIN}/` is named by its file"
+            )));
+        }
+        (name, path.parent().and_then(Path::parent))
+    } else {
+        return Err(invalid(format!(
+            "expected `{LOCKET}` or `{CHAIN}/<NAME>.{MANIFEST}`"
+        )));
+    };
+    if name.as_str() == CHAIN {
+        return Err(invalid(format!("reserved name `{CHAIN}`")));
     }
-    let name = path
-        .file_stem()
-        .and_then(|name| name.to_str())
-        .unwrap_or_default()
-        .parse()
-        .map_err(|error| invalid(&format!(": {error}")))?;
-    Ok((name, declaration.to_owned()))
+    let top = top.ok_or_else(|| invalid(String::from("no parent directory")))?;
+    Ok((name, top.to_owned()))
 }
 
 impl Manifest {
-    /// Reads the cluster file at `path`, `<declaration>/clusters/<name>.toml`, without the
-    /// declaration's directory, and returns the cluster's name and parsed file.
+    /// Reads the locket file at `path`, `locket.toml` or `chain/<name>.toml`, without its
+    /// directory, and returns the locket's name and parsed file.
     ///
     /// # Errors
     ///
     /// [`Error::Io`] if the file cannot be read, [`Error::Toml`] if it breaks the grammar, and
-    /// [`Error::Declared`] if the path is not a cluster's or a relation fails.
+    /// [`Error::Declared`] if the path or the name is not a locket's or a relation fails.
     pub(crate) fn read(path: &Path) -> Result<(Name, Document)> {
-        let (name, _) = locate(path)?;
         let document = Document::parse(&fs_err::read_to_string(path)?, path)?;
+        let (name, _) = locate(path, document.locket.name.as_ref())?;
         Ok((name, document))
     }
 
-    /// Reads the cluster at `path`, `<declaration>/clusters/<name>.toml`, and the declaration's
-    /// directory.
+    /// Reads the locket at `path`, `locket.toml` or `chain/<name>.toml`, and its directory.
     ///
     /// # Errors
     ///
     /// [`Error::Io`] or [`Error::Ignore`] if the directory or file cannot be read,
-    /// [`Error::Toml`] if the file breaks the grammar, and [`Error::Declared`] if the declaration
-    /// does not resolve.
+    /// [`Error::Toml`] if the file breaks the grammar, and [`Error::Declared`] if the locket does
+    /// not resolve.
     pub(crate) fn open(path: impl AsRef<Path>) -> Result<Self> {
         let path = fs_err::canonicalize(path.as_ref())?;
-        let (name, declaration) = locate(&path)?;
-        let (_, document) = Manifest::read(&path)?;
+        let document = Document::parse(&fs_err::read_to_string(&path)?, &path)?;
+        let (name, top) = locate(&path, document.locket.name.as_ref())?;
+        let file = path
+            .strip_prefix(&top)
+            .expect("a locket's file is below the top of its directory")
+            .to_owned();
         Ok(Manifest {
-            directory: tree::directory(&declaration)?,
+            directory: tree::directory(&top)?,
             name,
+            file,
             document,
         })
     }
@@ -346,7 +390,7 @@ mod tests {
     use crate::host::Description;
 
     fn parse(text: &str) -> Result<Document> {
-        Document::parse(text, Path::new("clusters/dev.toml"))
+        Document::parse(text, Path::new("chain/dev.toml"))
     }
 
     // A refusal and its causes, as `tracing` renders one.
@@ -361,7 +405,7 @@ mod tests {
     fn with(roles: &str) -> String {
         format!(
             r#"
-            [cluster]
+            [locket]
             nixpkgs = "github:NixOS/nixpkgs/nixos-unstable"
             locket = "github:something-in-reality/locket"
             [roles]
@@ -448,7 +492,7 @@ mod tests {
             .expect_err("no nix-darwin"),
         );
         assert!(
-            refusal.contains("missing `nix-darwin` in `[cluster]`") && refusal.contains("`laptop`"),
+            refusal.contains("missing `nix-darwin` in `[locket]`") && refusal.contains("`laptop`"),
             "{refusal}"
         );
     }
@@ -840,17 +884,17 @@ mod tests {
         }
     }
 
-    // `[cluster] relay` is a URL, and a declaration without the key declares no relay.
+    // `[locket] relay` is a URL, and a declaration without the key declares no relay.
     #[test]
     fn relay_is_an_optional_url() {
         let base = with("log = \"a\"");
-        assert_eq!(parse(&base).expect("the declaration").cluster.relay, None);
+        assert_eq!(parse(&base).expect("the declaration").locket.relay, None);
         let text = base.replacen(
             "[roles]",
             "relay = \"https://relay.example.org\"\n[roles]",
             1,
         );
-        let relay = parse(&text).expect("the declaration").cluster.relay;
+        let relay = parse(&text).expect("the declaration").locket.relay;
         let relay = relay.as_ref().map(|relay| relay.as_str());
         assert_eq!(relay, Some("https://relay.example.org/"));
     }

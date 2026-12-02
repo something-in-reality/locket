@@ -31,7 +31,7 @@ let
   program = "${home}/Applications/Hypervisor.app/Contents/MacOS/hypervisor";
 
   # The guests' directory: each guest's own, `<name>/`, which holds `disk.raw`, written by
-  # `locket apply` on the Mac as the primary user, and what the hypervisor keeps of the guest;
+  # `locket deploy` on the Mac as the primary user, and what the hypervisor keeps of the guest;
   # and each guest's configuration, `<name>.toml`.
   guests = dirOf (dirOf (lib.head cfg.guests).image);
   directory = guest: dirOf guest.image;
@@ -90,7 +90,7 @@ in
 
     system.activationScripts.extraActivation.text = ''
       # The directory above the guests' is root's, mode 0711; the guests' directory and each
-      # guest's own are the primary user's, mode 0700, so `locket apply` creates a guest as that
+      # guest's own are the primary user's, mode 0700, so `locket deploy` creates a guest as that
       # user; each configuration replaces the last in one rename.
       install -d -m 0711 -o root -g wheel ${lib.escapeShellArg (dirOf guests)}
       install -d -m 0700 -o ${lib.escapeShellArg user} -g staff ${lib.escapeShellArg guests}

@@ -44,6 +44,8 @@ object.workspace = true
 protocol.workspace = true
 # The services `apply` plans and changes.
 provision.workspace = true
+# The secret `seal` asks for at a terminal, read without echo.
+rpassword.workspace = true
 # The host name of the Mac `apply` runs on, which names its darwin host.
 rustix = { workspace = true, features = ["system"] }
 # The fields and values of a planned resource.
