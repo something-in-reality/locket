@@ -132,9 +132,10 @@ fn texts(notes: &[Record<Note>]) -> Vec<&str> {
 
 // A writer appends; a fold resolves once it has folded the history, skipping a record of a newer
 // version, and follows each live record; a fold of the log after a record folds the records
-// after it; an append dropped once its payload is sent leaves the
-// next append's answer its own; and the log's own host writes in process, as its own endpoint.
-#[tokio::test(flavor = "multi_thread")]
+// after it; an append dropped once its payload is sent leaves the next append's answer its own,
+// the dropped payload stored or not, before or after it; and the log's own host writes in
+// process, as its own endpoint.
+#[tokio::test]
 async fn fold_resolves_after_the_history_and_follows_appends() {
     let (writer, reader) = (key(2), key(3));
     let writer_id = writer.public();
@@ -183,19 +184,29 @@ async fn fold_resolves_after_the_history_and_follows_appends() {
     let dropped = notes.append(&Note("dropped".into())).now_or_never();
     assert!(
         dropped.is_none(),
-        "an append answered within its first poll"
+        "an append answered within its first poll: {dropped:?}"
     );
     let four = notes.append(&Note("four".into())).await.expect("an append");
     let stored = reached(&mut folded, "the fourth note", |notes| {
-        notes.last().is_some_and(|note| note.offset == four)
+        notes.iter().any(|note| note.offset == four)
     })
     .await;
-    assert_eq!(stored.last().map(|note| &note.payload.0[..]), Some("four"));
+    let fourth = stored.iter().find(|note| note.offset == four);
+    assert_eq!(fourth.map(|note| &note.payload.0[..]), Some("four"));
 
     let later = reading.after(two).fold(Vec::<Record<Note>>::push).await;
-    let later = later.expect("the fold");
-    assert_eq!(texts(&later.borrow()), texts(&stored)[2..]);
-    assert_eq!(later.borrow().first().map(|note| note.offset), Some(three));
+    let later = later.expect("the fold").borrow().clone();
+    let last = later.last().expect("a record after the second").offset;
+    let stored = reached(&mut folded, "the later fold's records", |notes| {
+        notes.iter().any(|note| note.offset == last)
+    })
+    .await;
+    let after: Vec<_> = stored
+        .into_iter()
+        .filter(|note| two < note.offset && note.offset <= last)
+        .collect();
+    assert_eq!(texts(&later), texts(&after));
+    assert_eq!(later.first().map(|note| note.offset), Some(three));
 
     let local = server
         .client(router.endpoint())
@@ -207,8 +218,11 @@ async fn fold_resolves_after_the_history_and_follows_appends() {
         notes.iter().any(|note| note.offset == local)
     })
     .await;
-    let note = stored.last().expect("a note");
-    assert_eq!((note.author, &note.payload.0[..]), (host_id, "local"));
+    let note = stored.iter().find(|note| note.offset == local);
+    assert_eq!(
+        note.map(|note| (note.author, &note.payload.0[..])),
+        Some((host_id, "local"))
+    );
 
     router.shutdown().await.expect("the router stops");
 }
