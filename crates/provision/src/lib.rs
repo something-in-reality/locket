@@ -11,7 +11,7 @@
 //! their deploy keys; a Resend domain; a Google Workspace domain's administrator, and its users
 //! and groups. A Google Cloud project declares nothing of its own: the locket's cloud hosts
 //! declare its resources ([`Declaration::with_hosts`]), an instance per host with its network,
-//! address and firewall rule, each marked the cluster's, so a project holds several clusters.
+//! address and firewall rule, each marked the locket's, so a project holds several lockets.
 //!
 //! [`Declaration`] holds the accounts and the resources they declare. [`Declaration::open`] takes
 //! each provider's token, which `declaration` opens under the root seed, into [`Accounts`], with

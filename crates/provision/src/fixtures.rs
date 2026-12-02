@@ -13,7 +13,7 @@ use crate::{Declaration, Source};
 /// The Google Cloud project of the tests.
 pub(crate) const PROJECT: &str = "acme-infra";
 
-/// The cluster of the tests' cloud hosts, `dev`.
+/// The locket of the tests' cloud hosts, `dev`.
 pub(crate) fn dev() -> Cluster {
     Cluster {
         name: String::from("dev"),
@@ -21,7 +21,7 @@ pub(crate) fn dev() -> Cluster {
     }
 }
 
-/// Another cluster in the tests' project, `ops`.
+/// Another locket in the tests' project, `ops`.
 pub(crate) fn ops() -> Cluster {
     Cluster {
         name: String::from("ops"),

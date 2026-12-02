@@ -1,8 +1,8 @@
 //! The staging of an instance's images, as Compute Engine imports a disk: a disk, extended to
 //! whole GiB, as `disk.raw` in a gzipped tar of GNU format, uploaded to the bucket
-//! `<project>-<cluster>-<host>` in the host's region by Cloud Storage's resumable upload, and
-//! imported as an image; the image the cluster keeps for the instances that boot it; what the
-//! project holds of either that is the cluster's; and their deletion, of the cluster's alone.
+//! `<project>-<locket>-<host>` in the host's region by Cloud Storage's resumable upload, and
+//! imported as an image; the image the locket keeps for the instances that boot it; what the
+//! project holds of either that is the locket's; and their deletion, of the locket's alone.
 //!
 //! The bucket's calls go through Cloud Storage's JSON API over locket's client, each carrying the
 //! service account's token; the image's through Compute's SDK.
@@ -60,7 +60,7 @@ struct Bucket {
 
 impl Answer for Bucket {}
 
-/// Returns whether `image`, one of the cluster's, is one it keeps for new instances: a bootable
+/// Returns whether `image`, one of the locket's, is one it keeps for new instances: a bootable
 /// image, of an architecture, where a volume's has none.
 fn kept(image: &Image) -> bool {
     image.architecture.is_some()
@@ -93,7 +93,7 @@ impl Client<'_> {
         format!("{}{path}", self.storage)
     }
 
-    /// Returns each image of the cluster's the project holds.
+    /// Returns each image of the locket's the project holds.
     pub(super) async fn images(&self) -> Call<Vec<Image>> {
         let mut pages = self
             .sdk()
@@ -110,7 +110,7 @@ impl Client<'_> {
         Ok(images)
     }
 
-    /// Returns each staging bucket of the cluster's the project holds, by the host it stages.
+    /// Returns each staging bucket of the locket's the project holds, by the host it stages.
     async fn buckets(&self) -> Call<BTreeMap<String, String>> {
         let query = [
             ("project", self.project.clone()),
@@ -126,7 +126,7 @@ impl Client<'_> {
             .collect())
     }
 
-    /// Lists what the cluster's interrupted creations staged, among `images`, the cluster's
+    /// Lists what the locket's interrupted creations staged, among `images`, the locket's
     /// images: each image of a volume, and each staging bucket, one entry per host.
     pub(super) async fn staged(&self, images: &[Image]) -> Call<Vec<Listed>> {
         let mut staged: BTreeMap<String, (Option<String>, Option<String>)> = BTreeMap::new();
@@ -153,9 +153,9 @@ impl Client<'_> {
     }
 
     /// Returns the link of the image the instance of `host` boots, of `architecture`, whose disk
-    /// is `gib` GiB: the one the cluster keeps under its name `<cluster>-<digest>`, or else that
+    /// is `gib` GiB: the one the locket keeps under its name `<locket>-<digest>`, or else that
     /// image imported from its disk, which `images` gives, staged as the instance's in `region`,
-    /// and every other image the cluster keeps of `architecture` deleted. One creation at a time
+    /// and every other image the locket keeps of `architecture` deleted. One creation at a time
     /// takes it, so two instances of one image import it once.
     pub(super) async fn boot_image(
         &self,
@@ -202,7 +202,7 @@ impl Client<'_> {
         Ok(link)
     }
 
-    /// Deletes each image the cluster keeps for new instances.
+    /// Deletes each image the locket keeps for new instances.
     pub(super) async fn delete_cached(&self) -> Call<()> {
         for image in self.images().await?.iter().filter(|image| kept(image)) {
             if let Some(name) = image.name.as_deref() {
@@ -212,7 +212,7 @@ impl Client<'_> {
         Ok(())
     }
 
-    /// Deletes the image `name`, one of the cluster's, when held.
+    /// Deletes the image `name`, one of the locket's, when held.
     async fn delete_image(&self, name: &str) -> Call<()> {
         let delete = self
             .sdk()
@@ -224,9 +224,9 @@ impl Client<'_> {
         self.done(delete.poller()).await.or_else(absent)
     }
 
-    /// Stages `disk` as the image `image` of the cluster's, through the bucket of the instance
+    /// Stages `disk` as the image `image` of the locket's, through the bucket of the instance
     /// of `host` in `region`, which a disk of `gib` GiB takes: archives it, uploads it to a new
-    /// bucket, labelled the cluster's and the host's, imports it, and returns the image's link. An
+    /// bucket, labelled the locket's and the host's, imports it, and returns the image's link. An
     /// image of an `architecture` boots, under UEFI with gVNIC; an image of none is a volume's.
     pub(super) async fn stage(
         &self,
@@ -351,7 +351,7 @@ impl Client<'_> {
     }
 
     /// Deletes what the creation of the instance of `host` staged: its volume's image, its upload
-    /// and its bucket, each when the project holds it as the cluster's.
+    /// and its bucket, each when the project holds it as the locket's.
     pub(super) async fn unstage(&self, host: &str) -> Call<()> {
         let name = self.cluster.named(host);
         let images = self.images().await?;

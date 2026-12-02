@@ -25,7 +25,7 @@ use crate::tree;
 /// held with why.
 ///
 /// The cloud hosts of `cluster` declare their Google Cloud projects' resources, each project read
-/// as the cluster's alone, with `images`, if given, as their disks; without a cluster, no project
+/// as the locket's alone, with `images`, if given, as their disks; without a locket, no project
 /// is read.
 ///
 /// # Errors

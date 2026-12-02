@@ -2,7 +2,7 @@
 //! each planned and printed; `deploy` then publishes each, asking nothing. A failure of one section
 //! is reported and the other runs on, and the exit status says whether either failed.
 //!
-//! The services section ([`Services`]) needs the root seed and `accounts/` alone: it plans what
+//! The accounts section ([`Services`]) needs the root seed and `accounts/` alone: it plans what
 //! each account holds against its declaration and makes the changes, before the machines' are
 //! published.
 //!
@@ -265,7 +265,7 @@ fn kept(folds: &Ref<'_>, declared: &protocol::Topology) -> Result<()> {
 /// Refuses `assigned`, each host with the builder the declaration assigns its system, when a
 /// builder held no `builder` role in `holding`, the topology of the log's newest `Declaration`,
 /// that names it: the system it runs lacks the role, so nothing builds what it is assigned. A
-/// builder new to the cluster boots its own image, which carries the role, or the base image and
+/// builder new to the locket boots its own image, which carries the role, or the base image and
 /// then a system with the role from another builder (`build::boots_own_image`).
 fn building(holding: &protocol::Topology, assigned: &BTreeMap<Name, Name>) -> Result<()> {
     let roles = holding.roles();
@@ -421,7 +421,7 @@ struct Plan {
     /// [`SystemConfiguration::changes`].
     changes: BTreeMap<Name, Vec<String>>,
     /// What each NixOS host but those this `deploy` creates, the guests this Mac creates and the
-    /// cloud hosts the services section creates, holds of its credential
+    /// cloud hosts the accounts section creates, holds of its credential
     /// ([`Credentials::check`]).
     credentials: BTreeMap<Name, Held>,
 }
@@ -477,7 +477,7 @@ impl<'a> Context<'a> {
     /// log, then adds the closure of each host whose system the log's newest `Declaration` does
     /// not name to a store in memory through `daemon`, finds the guests of `mac`, this Mac, whose
     /// disk is absent, and checks the credential of each NixOS host but those and the cloud hosts
-    /// `created` gives, whose instances the services section creates ([`Credentials::check`]);
+    /// `created` gives, whose instances the accounts section creates ([`Credentials::check`]);
     /// returns the plan decided and what acting on it takes.
     ///
     /// # Errors

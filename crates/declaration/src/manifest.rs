@@ -257,7 +257,7 @@ impl Document {
                 let project = document.locket.project.clone().ok_or_else(|| {
                     Error::declared(format!(
                         "missing `project` of cloud host `{host}`: state it in its `system`, or \
-                         for every cloud host as `[cluster] project`"
+                         for every cloud host as `[locket] project`"
                     ))
                 })?;
                 cloud.project = Some(project);
@@ -765,7 +765,7 @@ mod tests {
         assert_eq!(kinds, ["macOS", "aarch64-linux", "laptop", "GCP"]);
     }
 
-    // A cloud host states its project, or takes `[cluster] project`; one that states neither is
+    // A cloud host states its project, or takes `[locket] project`; one that states neither is
     // refused by name.
     #[test]
     fn a_cloud_host_takes_the_clusters_project() {

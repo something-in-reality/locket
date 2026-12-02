@@ -1,4 +1,4 @@
-//! [`Services`]: the services section of `deploy`, which needs the root seed and `accounts/`, and
+//! [`Services`]: the accounts section of `deploy`, which needs the root seed and `accounts/`, and
 //! for a Google Cloud project the locket's cloud hosts, which declare its resources, with their
 //! boot disks ([`Disks`]). It reads what each account holds, prints under each account's heading
 //! what is new, what changes and what is removed, with each note of the plan, and makes the
@@ -10,13 +10,13 @@ use std::path::Path;
 
 use anyhow::{Context as _, Result, bail};
 use identity::{Root, Seed};
-use provision::{Accounts, Change, Entry, Outcome, Provider, Resource, ACCOUNTS, Subject};
+use provision::{ACCOUNTS, Accounts, Change, Entry, Outcome, Provider, Resource, Subject};
 
 use crate::create::Disks;
 use crate::layout::{Count, Detail, Heading, Layout, Line, Mark, Name, Table};
 use crate::live::{Bar, Live};
 
-/// The services section's plan: the accounts, and what each holds against its declaration.
+/// The accounts section's plan: the accounts, and what each holds against its declaration.
 #[derive(Debug)]
 pub(super) struct Services<'a> {
     accounts: Accounts<'a>,
@@ -27,7 +27,7 @@ impl<'a> Services<'a> {
     /// Reads the accounts `accounts/` declares in the declaration `infrastructure`,
     /// each provider's token opened under `root`, a Google Cloud project's resources declared by
     /// the cloud hosts of `cluster` and their disks given by `disks`, and plans them against what
-    /// each account holds. Without a cluster, no project is read. Refuses the plan when it fails
+    /// each account holds. Without a locket, no project is read. Refuses the plan when it fails
     /// the instance of a cloud host, as the project does when it keeps no image the host boots
     /// and this machine cannot build one ([`Disks::unbuildable`]), so nothing is made in its
     /// project.
@@ -925,7 +925,7 @@ pub(super) mod tests {
         assert_eq!(services.created(), BTreeSet::from([forge]));
         services.imaged().expect("nothing fails");
         let why = "cannot give the image of host `forge`: project `acme-infra` keeps no \
-                   `home-0c1n8wqpamqvbxd2fbm1nh0yzynvl2fb` of cluster `home`, and nix on this \
+                   `home-0c1n8wqpamqvbxd2fbm1nh0yzynvl2fb` of locket `home`, and nix on this \
                    machine builds no aarch64-linux; run `deploy` on a machine that builds \
                    aarch64-linux, or give this one a builder for it";
         let instance = Kind::GoogleCloud(google_cloud::Kind::Instance {

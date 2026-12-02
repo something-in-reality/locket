@@ -141,7 +141,7 @@ fn held_instance(status: &str, machine_type: &str) -> Json {
 }
 
 // A host declares its address in its region, a firewall rule of its ports sorted, tagged with
-// its instance's name `<cluster>-<host>`, and its instance; the cluster's network goes with its
+// its instance's name `<locket>-<host>`, and its instance; the locket's network goes with its
 // hosts. Each is keyed by the host it is of.
 #[test]
 fn a_host_declares_its_address_firewall_rule_and_instance() {
@@ -168,7 +168,7 @@ fn a_host_declares_its_address_firewall_rule_and_instance() {
     assert!(declared(Vec::new()).resources().is_empty());
 }
 
-// A host names a declared project; its cluster's name starts with a lower-case letter, as a
+// A host names a declared project; its locket's name starts with a lower-case letter, as a
 // Compute name does; and each name of its objects, the longest its volume's disk, its kept image
 // and its staging bucket, fits in 63 characters.
 #[test]
@@ -214,7 +214,7 @@ fn a_host_names_a_declared_project_and_names_compute_takes() {
     assert_eq!(
         named("dev", &longest),
         Err(format!(
-            "invalid cloud host `{longest}` of cluster `dev` in project `acme-infra`: its \
+            "invalid cloud host `{longest}` of locket `dev` in project `acme-infra`: its \
              staging bucket `acme-infra-dev-{longest}` is longer than 63 characters"
         ))
     );
@@ -226,7 +226,7 @@ fn a_host_names_a_declared_project_and_names_compute_takes() {
     assert_eq!(
         named("012", "forge"),
         Err(String::from(
-            "invalid cluster `012` of cloud host `forge`: Compute Engine names its objects \
+            "invalid locket `012` of cloud host `forge`: Compute Engine names its objects \
              `012-…`, and a name starts with a lower-case letter"
         ))
     );
@@ -342,14 +342,14 @@ async fn a_project_is_read_only_with_the_clusters_hosts() {
     );
 }
 
-/// The address `name` in `us-central1` of the cluster of `mark`, or of none.
+/// The address `name` in `us-central1` of the locket of `mark`, or of none.
 fn held_address(name: &str, mark: Option<&str>) -> Json {
     json!({ "name": name, "description": mark, "address": "203.0.113.7",
             "addressType": "EXTERNAL", "networkTier": "PREMIUM",
             "region": format!("https://www.googleapis.com/compute/v1/projects/{PROJECT}/regions/us-central1") })
 }
 
-/// The firewall rule `name` of the cluster of `mark`, or of none.
+/// The firewall rule `name` of the locket of `mark`, or of none.
 fn held_firewall(name: &str, mark: Option<&str>) -> Json {
     json!({ "name": name, "description": mark, "direction": "INGRESS",
             "allowed": [
@@ -359,7 +359,7 @@ fn held_firewall(name: &str, mark: Option<&str>) -> Json {
             "sourceRanges": ["0.0.0.0/0"], "targetTags": [name] })
 }
 
-/// The instance `name` of the cluster of `mark`, or of none, as [`held_instance`] answers
+/// The instance `name` of the locket of `mark`, or of none, as [`held_instance`] answers
 /// `dev-forge`.
 fn held_named(name: &str, mark: Option<&str>) -> Json {
     let mut instance = held_instance("RUNNING", "c4a-standard-4");
@@ -369,7 +369,7 @@ fn held_named(name: &str, mark: Option<&str>) -> Json {
     instance
 }
 
-/// Mounts the lists of the project, which holds the objects of two clusters, `dev` and `ops`,
+/// Mounts the lists of the project, which holds the objects of two lockets, `dev` and `ops`,
 /// each with its network, its host `forge`'s address, firewall rule and instance, and a kept
 /// image; what an interrupted creation of `dev`'s host `old` left, its volume's image and its
 /// bucket, and of its host `gone` a bucket; a bucket an interrupted creation of `ops`'s host
@@ -498,7 +498,7 @@ async fn listed_by(cluster: Cluster) -> Vec<String> {
         .collect()
 }
 
-// Two clusters in one project each read their own objects alone, by the mark each carries and
+// Two lockets in one project each read their own objects alone, by the mark each carries and
 // not by its name: `dev` lists its network and its host's address, firewall rule and instance,
 // each as the plan compares it, and what its interrupted creations staged, an image and a bucket
 // of one host as one; its kept image is not staging. Neither lists the other's objects, an
@@ -782,11 +782,11 @@ async fn imports(server: &MockServer) -> Vec<Json> {
 
 // The first instance of an image imports it: its machine type's architecture is checked, its
 // address read, no leftover staging found, the image's disk archived into a new bucket of its
-// region, labelled the cluster's, by a resumable upload and imported as an ARM64, UEFI and gVNIC
-// image the cluster keeps as `dev-<digest>`, the image it kept before of the same architecture
+// region, labelled the locket's, by a resumable upload and imported as an ARM64, UEFI and gVNIC
+// image the locket keeps as `dev-<digest>`, the image it kept before of the same architecture
 // deleted and one of another kept; then the host's credential volume is staged the same way as
-// an image of no architecture, the instance made from both on the cluster's network and the
-// address, each marked the cluster's, and the staging deleted.
+// an image of no architecture, the instance made from both on the locket's network and the
+// address, each marked the locket's, and the staging deleted.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_first_instance_of_an_image_imports_it() {
     let server = MockServer::start().await;
@@ -864,7 +864,7 @@ async fn the_first_instance_of_an_image_imports_it() {
     );
 }
 
-// An instance of an image the cluster keeps takes it: nothing of the image is built, uploaded or
+// An instance of an image the locket keeps takes it: nothing of the image is built, uploaded or
 // imported, and the host's volume alone is staged.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_second_instance_takes_the_kept_image() {
@@ -902,9 +902,9 @@ async fn a_second_instance_takes_the_kept_image() {
 }
 
 // A read fails the instance of a host the project does not hold when this machine cannot give
-// its image and the cluster keeps none of it, so the plan refuses it before anything is made;
-// an image the cluster keeps, or one this machine gives, fails nothing. Another cluster's image
-// of the same digest is not the cluster's.
+// its image and the locket keeps none of it, so the plan refuses it before anything is made;
+// an image the locket keeps, or one this machine gives, fails nothing. Another locket's image
+// of the same digest is not the locket's.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_read_fails_an_instance_whose_image_cannot_be_given() {
     let new = Kind::Instance {
@@ -913,7 +913,7 @@ async fn a_read_fails_an_instance_whose_image_cannot_be_given() {
     let held = Kind::Instance {
         host: String::from("forge"),
     };
-    let why = "nix on this machine builds no aarch64-linux; run `apply` on a machine that builds \
+    let why = "nix on this machine builds no aarch64-linux; run `deploy` on a machine that builds \
                aarch64-linux, or give this one a builder for it";
     for (cluster, digest, unavailable, fails) in [
         (dev(), OTHER, Some(why), true),
@@ -944,7 +944,7 @@ async fn a_read_fails_an_instance_whose_image_cannot_be_given() {
             .collect();
         let refused = format!(
             "refused: cannot give the image of host `new`: project `acme-infra` keeps no \
-             `dev-{OTHER}` of cluster `dev`, and {why}"
+             `dev-{OTHER}` of locket `dev`, and {why}"
         );
         let expected = if fails {
             vec![(String::from("instance/new"), refused)]
@@ -984,8 +984,8 @@ async fn an_operation_that_ends_with_an_error_fails_with_it() {
     );
 }
 
-// The cluster's network's deletion deletes the images the cluster keeps for new instances, and
-// no other: not another cluster's, nor one of no cluster's, nor the cluster's volume's.
+// The locket's network's deletion deletes the images the locket keeps for new instances, and
+// no other: not another locket's, nor one of no cluster's, nor the locket's volume's.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_networks_deletion_deletes_the_clusters_kept_images() {
     let server = MockServer::start().await;
@@ -1175,7 +1175,7 @@ async fn an_instance_is_resized_with_its_machine_stopped() {
     );
 }
 
-// The cluster's network is created as declared and marked the cluster's; a firewall rule's
+// The locket's network is created as declared and marked the locket's; a firewall rule's
 // ports are sent grouped by protocol; an object Compute does not hold is absent, and its other
 // errors keep their status.
 #[tokio::test(flavor = "multi_thread")]

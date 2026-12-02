@@ -186,9 +186,9 @@ pub struct Declaration {
 }
 
 impl Declaration {
-    /// Returns the declaration with `cluster` and `hosts`, the cluster's cloud hosts, given to
-    /// each project, and their resources: in each project the cluster's network, and each host's
-    /// address, firewall rule and instance. Each project is read as the cluster's alone.
+    /// Returns the declaration with `cluster` and `hosts`, the locket's cloud hosts, given to
+    /// each project, and their resources: in each project the locket's network, and each host's
+    /// address, firewall rule and instance. Each project is read as the locket's alone.
     ///
     /// # Errors
     ///

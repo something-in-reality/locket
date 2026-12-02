@@ -5,7 +5,7 @@
 //! Hosts `a` (the log, an object store and the builder), `b` (no role) and `m` (darwin, so it
 //! builds its own system, as a Mac does) are each a [`Node`]. A NixOS host starts on the image
 //! [`build::boots_own_image`] gives it, `a` on its own system and `b` on the base system, which
-//! names no host ([`base`]); `m` starts on the base system too, as a Mac's first `apply` switches
+//! names no host ([`base`]); `m` starts on the base system too, as a Mac's first `deploy` switches
 //! it: a machine, its directory, a
 //! [`Store`] served on a socket in it, and loopback ports of its own ([`Port`]), found through one
 //! [`MemoryLookup`] with relays disabled. Each process of a machine is
@@ -914,7 +914,7 @@ impl Fixture {
         self.planned(&[]).await.map(|(changes, _)| changes)
     }
 
-    /// Plans the declaration, as `diff` does with the services section creating the cloud hosts
+    /// Plans the declaration, as `diff` does with the accounts section creating the cloud hosts
     /// `created`, and returns each host's change and the hosts whose credential it checked, or
     /// the refusal.
     async fn planned(

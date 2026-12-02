@@ -41,7 +41,7 @@ pub(crate) fn emulated_systems(declaration: &Declaration, builder: &Host) -> BTr
 }
 
 /// Returns whether a new machine for `host` boots its own image, which carries its whole system,
-/// rather than the base image of its platform: whether the cluster cannot deliver its system
+/// rather than the base image of its platform: whether the locket cannot deliver its system
 /// once it boots. The base image delivers a host's system when the log answers it, as one held by
 /// another host does, and a builder other than the host builds the system. So a host boots its
 /// own image when it holds the log, and when no builder but itself builds its system; that is the
@@ -148,7 +148,6 @@ mod tests {
             [locket]
             nixpkgs = "github:NixOS/nixpkgs/nixos-unstable"
             nix-darwin = "github:nix-darwin/nix-darwin"
-            locket = "github:something-in-reality/locket"
             [roles]
             {roles}
             [hosts.a]

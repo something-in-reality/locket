@@ -193,9 +193,9 @@ async fn a_hosts_address_and_firewall_rule_are_created_in_order() {
     );
 }
 
-// A project whose hosts of the cluster were all removed holds each of their objects undeclared,
+// A project whose hosts of the locket were all removed holds each of their objects undeclared,
 // each removed: the instance is deleted first, then its firewall rule and address, then the
-// cluster's network, with the images the cluster keeps. Another cluster's network, instance,
+// cluster's network, with the images the locket keeps. Another locket's network, instance,
 // address, firewall rule and kept image in the same project, and an object of no cluster, are
 // neither listed nor deleted.
 #[tokio::test(flavor = "multi_thread")]

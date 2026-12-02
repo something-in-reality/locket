@@ -133,7 +133,7 @@ impl provision::Images for Disks<'_> {
                 let digest = self.image(declared).await?.out_path().digest();
                 let unavailable = self.unbuildable(&name).await?.map(|platform| {
                     format!(
-                        "nix on this machine builds no {platform}; run `apply` on a machine that \
+                        "nix on this machine builds no {platform}; run `deploy` on a machine that \
                          builds {platform}, or give this one a builder for it"
                     )
                 });
