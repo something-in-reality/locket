@@ -1,9 +1,9 @@
-//! What `locket apply` plans and reports.
+//! What `locket deploy` plans and reports.
 //!
 //! [`Declaration::plan`] gives each host's [`Change`] from the newest `Declaration` to the one
-//! `apply` appends; [`Ref::awaits`] the hosts `apply` then waits for; [`Declaration::heard`] the
+//! `deploy` appends; [`Ref::awaits`] the hosts `deploy` then waits for; [`Declaration::heard`] the
 //! hosts whose diagnostics it hears. [`Ref::phase`] reads a host's [`Phase`] from the
-//! folds, and an [`Outcome`] combines the phases of the hosts `apply` waits for.
+//! folds, and an [`Outcome`] combines the phases of the hosts `deploy` waits for.
 
 use std::fmt;
 
@@ -14,7 +14,7 @@ use crate::declaration::{Build, Declaration};
 use crate::fold::Ref;
 
 /// How a host's system changes from the newest `Declaration` the log holds to the one
-/// `locket apply` appends.
+/// `locket deploy` appends.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Change {
     /// The host's system is the one the log's declaration names.
@@ -107,9 +107,9 @@ pub enum Failure {
 }
 
 impl Ref<'_> {
-    /// Returns whether `locket apply` waits for `host`, whose plan names `system` with `change`.
+    /// Returns whether `locket deploy` waits for `host`, whose plan names `system` with `change`.
     ///
-    /// `apply` waits for a host that changes or is new, and for an unchanged host unless its
+    /// `deploy` waits for a host that changes or is new, and for an unchanged host unless its
     /// newest successful `Status` names `system`.
     #[must_use]
     pub fn awaits(&self, host: Id<Host>, change: Change, system: &System) -> bool {
@@ -175,7 +175,7 @@ impl Phase {
     }
 }
 
-/// The combined phase of the hosts `locket apply` waits for.
+/// The combined phase of the hosts `locket deploy` waits for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Outcome {
     /// Every host runs its system.

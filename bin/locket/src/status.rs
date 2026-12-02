@@ -464,7 +464,7 @@ mod tests {
 
     /// The table of the hosts of `declaration()`, with the log of `deploys`, `statuses` and
     /// `progresses`, as
-    /// plain lines; `declared` is the cluster file's hosts.
+    /// plain lines; `declared` is the locket file's hosts.
     fn printed(
         (deploys, statuses, progresses): (&Deploys, &Statuses, &Progresses),
         declared: Option<&BTreeMap<Name, Declared>>,
