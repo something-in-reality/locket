@@ -183,9 +183,13 @@ def typed(name: str, line: str, shown: str) -> str:
 
 def sample(guest: str) -> str:
     """Starts listing each `nix` process on `guest` once a second, as root, and returns the name
-    `spawn` knows the listing by. The host's daemon runs as `nix-daemon` and its switch's profile
-    as `nix-env`, so the list holds an evaluation alone."""
-    listing = "command -v pgrep > /dev/null || exit 3; while :; do pgrep -a -x nix; sleep 1; done"
+    `spawn` knows the listing by. The host's daemon runs as `nix-daemon`, its switch's profile as
+    `nix-env`, and the daemon's build hook as `nix __build-remote`, which the listing leaves out,
+    so the list holds an evaluation alone."""
+    listing = (
+        "command -v pgrep > /dev/null || exit 3; "
+        "while :; do pgrep -a -x nix | grep -v -F ' __build-remote '; sleep 1; done"
+    )
     spawn(f"nix-{guest}", f"{BELMONT} ssh root@{guest} -- sh -c {shlex.quote(listing)}")
     return f"nix-{guest}"
 
