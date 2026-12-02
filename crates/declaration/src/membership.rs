@@ -42,7 +42,7 @@ impl Pinned {
     /// # Errors
     ///
     /// [`Error::Root`] if `cluster` derives another id, as when the root seed is not the one the
-    /// cluster was created under.
+    /// locket was created under.
     pub fn verify(&self, cluster: &Seed<Cluster>) -> Result<()> {
         let derived = cluster.id();
         if derived == self.id {
@@ -184,11 +184,11 @@ relay = "https://relay.example.org/"
         }
     }
 
-    // A machine with no membership file belongs to no cluster; a file holds its membership.
+    // A machine with no membership file belongs to no locket; a file holds its membership.
     #[test]
     fn missing_file_is_no_membership() {
         let dir = tempfile::tempdir().expect("a directory");
-        let path = dir.path().join("cluster.toml");
+        let path = dir.path().join("membership.toml");
         assert_eq!(Membership::read(&path).expect("no file"), None);
         fs_err::write(&path, DOCUMENT).expect("a membership file");
         assert_eq!(

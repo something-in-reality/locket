@@ -123,7 +123,7 @@ struct Row {
 }
 
 /// Returns the row of the host `name`, whose id is `id`, from `folds` and `progresses`; `entry` is
-/// what the local cluster file declares of it.
+/// what the local locket's file declares of it.
 fn row(
     name: &Name,
     id: Id<Host>,
@@ -244,7 +244,7 @@ fn lines(rows: &[Row], long: bool) -> Vec<String> {
 
 /// Returns the rows of the hosts of the newest `Declaration` in `folds`, with `progresses`;
 /// `declared` is the local
-/// cluster file's hosts, and `nodename` this machine's host name.
+/// locket's file's hosts, and `nodename` this machine's host name.
 fn rows(
     folds: &Ref<'_>,
     progresses: &Progresses,

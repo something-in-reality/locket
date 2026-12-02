@@ -100,7 +100,7 @@ struct State {
 }
 
 impl Admission {
-    /// Returns the admission of a host in cluster `cluster`.
+    /// Returns the admission of a host of the locket `cluster`.
     #[must_use]
     pub fn new(cluster: Id<Cluster>) -> Self {
         Admission(Arc::new(State {
@@ -404,7 +404,7 @@ impl Shared {
         };
         presented
             .await
-            .inspect_err(|error| debug!(%host, error = %Report::new(&**error), "presenting the cluster key's signature"))
+            .inspect_err(|error| debug!(%host, error = %Report::new(&**error), "presenting the locket key's signature"))
             .ok()
     }
 }

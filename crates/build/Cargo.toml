@@ -23,9 +23,9 @@ serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 # The host's configuration nix reads with `builtins.fromTOML`, and the modules whose inputs the
-# cluster's flake holds.
+# locket's flake holds.
 toml.workspace = true
-# The scratch directory the cluster's flake is locked in.
+# The scratch directory the locket's flake is locked in.
 tempfile.workspace = true
 
 [dev-dependencies]

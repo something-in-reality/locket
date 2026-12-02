@@ -17,7 +17,7 @@ use crate::seed::Seed;
 /// A host's identity at boot.
 ///
 /// A credential holds what a host needs before it can read the log: its seed, its names, the
-/// cluster's and log's ids, and the relay. Only the root seed mints one. It is unchanged when the
+/// locket's and log's ids, and the relay. Only the root seed mints one. It is unchanged when the
 /// log moves to another host.
 ///
 /// A credential is trusted as read, as an SSH host key is: whoever can write a host's ESP holds

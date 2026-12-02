@@ -125,7 +125,7 @@ impl Declaration {
 
 /// Returns the client of `account`, declared as `file`, with its provider's `token`, or why the
 /// token failed, and for a Google Cloud project `images`, as its locket's. A Google Cloud project
-/// whose cluster and hosts [`Declaration::with_hosts`] has not given is not read, whatever its
+/// whose locket and hosts [`Declaration::with_hosts`] has not given is not read, whatever its
 /// token.
 fn client<'a>(
     file: &File,

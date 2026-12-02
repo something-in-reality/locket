@@ -23,7 +23,7 @@
 //! | `~/Library/Application Support/locket/blobs/`, on an object host | the blob store | the closures the folds name for the host |
 //! | `~/Library/Application Support/locket/ssh/` | ssh's server | the host's seed and users |
 //! | the opened secrets, below `~/Library/Application Support/locket/secrets` | the process, at its start | the closure's rekeyed secrets and the host's seed |
-//! | `~/Library/Caches/locket/<cluster>/switch.log` | a switch | the last switch's output |
+//! | `~/Library/Caches/locket/<locket>/switch.log` | a switch | the last switch's output |
 //! | the system profile | a switch | the system switched to |
 
 mod switch;
@@ -51,7 +51,7 @@ const STATE: &str = "Library/Application Support/locket";
 const CACHE: &str = "Library/Caches/locket";
 
 /// Returns the cache directory of the locket `cluster` on this Mac, of this process's user:
-/// `~/Library/Caches/locket/<cluster>`, with the home resolved. It holds the output of the
+/// `~/Library/Caches/locket/<locket>`, with the home resolved. It holds the output of the
 /// Mac's switches, and what `locket deploy` keeps there.
 ///
 /// # Errors

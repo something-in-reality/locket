@@ -49,7 +49,7 @@ impl Reach {
 
     /// Holds `membership`'s identity to the locket seed `root` derives, and binds `endpoint`,
     /// the locket's ([`endpoint`]), under a fresh key, which presents the signature of the
-    /// cluster's key to each host before connecting to it, and admits `hosts`.
+    /// locket's key to each host before connecting to it, and admits `hosts`.
     ///
     /// # Errors
     ///

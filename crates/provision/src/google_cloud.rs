@@ -1,5 +1,5 @@
 //! `google_cloud`: a Compute Engine project's machines, one instance per cloud host of the
-//! cluster, with the network, address and firewall rule each needs.
+//! locket, with the network, address and firewall rule each needs.
 //!
 //! An account is a project, `accounts/google-cloud/<project>/`, whose `default.toml` is empty: a
 //! project declares nothing of its own. Its resources derive from the locket's hosts that name
@@ -614,7 +614,7 @@ fn allowed<'a>(ports: impl IntoIterator<Item = &'a Port>) -> Json {
 }
 
 /// Returns the resources `hosts`, of `cluster`, declare in `project`, with their fields: the
-/// cluster's network, when one names it, and each host's address, firewall rule and instance.
+/// locket's network, when one names it, and each host's address, firewall rule and instance.
 ///
 /// # Errors
 ///

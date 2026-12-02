@@ -20,9 +20,9 @@ use crate::inputs::{self, Directory};
 /// The expression whose attribute `nixos` or `darwin` is the newest state version that class's
 /// module system states in the locket's flake: nixpkgs' release, and nix-darwin's
 /// `system.maxStateVersion`.
-const STATE_VERSION: &str = r#"{ cluster }:
+const STATE_VERSION: &str = r#"{ locket }:
   let
-    inherit (builtins.getFlake cluster) inputs;
+    inherit (builtins.getFlake locket) inputs;
     lib = import "${inputs.nixpkgs}/lib";
   in
   {
@@ -295,7 +295,7 @@ async fn state_versions(
     let mut newest = BTreeMap::new();
     for class in classes {
         let version: StateVersion = Expression::new(STATE_VERSION)
-            .argstr("cluster", flake)
+            .argstr("locket", flake)
             .value(class.as_str())
             .await?;
         newest.insert(class, version);

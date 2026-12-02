@@ -52,7 +52,7 @@ pub enum Cluster {}
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Host {}
 
-/// The log's seed, one per cluster ([`Seed::log`](crate::Seed::log)).
+/// The log's seed, one per locket ([`Seed::log`](crate::Seed::log)).
 ///
 /// Its endpoint key binds the endpoint the log is served on, so its id names the log whichever
 /// host serves it.

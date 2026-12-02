@@ -16,7 +16,7 @@
 //! once the cursor of the one before is saved, so an entry is appended once however long the disk
 //! stays full and however often the process restarts meanwhile. The line that says forwarding
 //! has stopped is also appended as a `Diagnostic` of its own, which needs no cursor, so the
-//! cluster reads why this host's journal has gone quiet; a restart while the cursor still fails
+//! locket reads why this host's journal has gone quiet; a restart while the cursor still fails
 //! to save appends it again.
 //! An entry longer than [`ENTRY`] is skipped and logged in its place. Forwarding logs nothing
 //! else per entry, and neither does the log's server per append, so the topic holds what locket

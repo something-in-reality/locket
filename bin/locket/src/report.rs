@@ -490,7 +490,7 @@ impl Machines<'_> {
 }
 
 /// Returns the plans laid out for `layout`, a blank line between them: `machines`, or that no
-/// cluster is declared, then `services`, the services' section laid out and its count; each
+/// locket is declared, then `services`, the accounts' section laid out and its count; each
 /// `None` when its section failed. Their totals in words close them.
 pub(crate) fn plans(
     machines: Option<Option<&Machines<'_>>>,

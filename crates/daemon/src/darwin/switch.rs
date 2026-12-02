@@ -1,6 +1,6 @@
 //! A Mac's switch to a nix-darwin system: what `darwin-rebuild switch` runs, as root through
 //! `sudo` ([`System::switch_commands`]), its output written to a file in the user's cache
-//! directory, `~/Library/Caches/locket/<cluster>/switch.log`.
+//! directory, `~/Library/Caches/locket/<locket>/switch.log`.
 //!
 //! A switch holds the output file's lock, `flock`'s, for as long as its commands run: the lock is
 //! of the open file the commands write to, so it is held until the last of them exits, whatever
@@ -36,7 +36,7 @@ const LINES: usize = 25;
 const POLL: Duration = Duration::from_secs(1);
 
 /// Returns the file the output of a Mac's switch for the locket `cluster` is written to, below
-/// the home as `~/<path>`: `~/Library/Caches/locket/<cluster>/switch.log`.
+/// the home as `~/<path>`: `~/Library/Caches/locket/<locket>/switch.log`.
 fn output(cluster: &Name) -> PathBuf {
     Path::new("~")
         .join(CACHE)
@@ -78,7 +78,7 @@ pub fn authorize() -> Result<()> {
 
 /// Switches this Mac to `system`, a system of the locket `cluster` its store holds: once no
 /// other switch runs, sets the system profile to it, then runs its `activate`, as root, their
-/// output written to `~/Library/Caches/locket/<cluster>/switch.log` in place of the switch's
+/// output written to `~/Library/Caches/locket/<locket>/switch.log` in place of the switch's
 /// before. The sudoers rule the system installs lets the Mac's primary user run both without a
 /// password; before the first activation, [`authorize`] has sudo hold the user's.
 ///

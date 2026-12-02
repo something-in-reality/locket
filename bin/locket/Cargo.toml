@@ -12,16 +12,16 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
-# What `plan`, `apply`, `update` and `status` print, styled where standard output is a terminal.
+# What `diff`, `deploy`, `update` and `status` print, styled where standard output is a terminal.
 anstream = { workspace = true, features = ["auto"] }
 anstyle.workspace = true
 anyhow.workspace = true
-# The image a new machine boots, and the systems `apply` evaluates.
+# The image a new machine boots, and the systems `deploy` evaluates.
 build.workspace = true
 clap.workspace = true
 # Shell completions, through `COMPLETE=<shell> locket`.
 clap_complete.workspace = true
-# The closure of each host's derivation, which `apply` adds to its store and a record names.
+# The closure of each host's derivation, which `deploy` adds to its store and a record names.
 closure.workspace = true
 # `locket daemon` and `locket switch`: each NixOS host's process.
 daemon.workspace = true
@@ -29,24 +29,24 @@ declaration.workspace = true
 fs-err.workspace = true
 futures-util.workspace = true
 identity.workspace = true
-# The live lines `apply` redraws while hosts build and switch.
+# The live lines `deploy` redraws while hosts build and switch.
 indicatif.workspace = true
 iroh.workspace = true
 # The one form a duration prints in, jiff's friendly format.
 jiff.workspace = true
-# The temporary tag that holds each closure `apply` adds until a store tags it.
+# The temporary tag that holds each closure `deploy` adds until a store tags it.
 iroh-blobs.workspace = true
 # The log's client.
 log.workspace = true
 nix.workspace = true
-# The store `apply` serves each host's derivation closure from, in memory.
+# The store `deploy` serves each host's derivation closure from, in memory.
 object.workspace = true
 protocol.workspace = true
-# The services `apply` plans and changes.
+# The accounts `deploy` plans and changes.
 provision.workspace = true
 # The secret `seal` asks for at a terminal, read without echo.
 rpassword.workspace = true
-# The host name of the Mac `apply` runs on, which names its darwin host.
+# The host name of the Mac `deploy` runs on, which names its darwin host.
 rustix = { workspace = true, features = ["system"] }
 # The fields and values of a planned resource.
 serde_json.workspace = true
@@ -54,8 +54,8 @@ serde_json.workspace = true
 shlex.workspace = true
 # ssh to a host over iroh.
 ssh.workspace = true
-# The out-link that roots an image or a darwin system while `build` and `apply` use it, and the
-# stamped images `apply` creates machines from.
+# The out-link that roots an image or a darwin system while `build` and `deploy` use it, and the
+# stamped images `deploy` creates machines from.
 tempfile.workspace = true
 # `Closed`, standard output's reader leaving.
 thiserror.workspace = true
@@ -78,19 +78,19 @@ tracing-subscriber.workspace = true
 zeroize.workspace = true
 
 [dev-dependencies]
-# `test-utils`: the hosts of the in-process cluster, each a process on a platform of the test's.
+# `test-utils`: the hosts of the in-process locket, each a process on a platform of the test's.
 daemon = { workspace = true, features = ["test-utils"] }
-# The text of the cluster's derivation fixture's hash, and of a root seed.
+# The text of the derivation fixture's hash, and of a root seed.
 hex.workspace = true
 # `test-utils`: the derivations and systems of the tests, and the stores of the in-process
-# cluster.
+# locket.
 nix = { workspace = true, features = ["test-utils"] }
 # `test-utils`: folds of fixed values.
 protocol = { workspace = true, features = ["test-utils"] }
-# What the in-process cluster's evaluation writes a system as.
+# What the in-process locket's evaluation writes a system as.
 serde.workspace = true
 toml.workspace = true
-# The user the in-process cluster's hosts carry: this process's.
+# The user the in-process locket's hosts carry: this process's.
 uzers.workspace = true
 # The daemon of a test store, served over a child's standard streams.
 tokio = { workspace = true, features = ["process", "test-util"] }
