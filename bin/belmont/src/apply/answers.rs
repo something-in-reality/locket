@@ -31,18 +31,18 @@ impl Plan {
         ))
     }
 
-    /// Asks the plan's question at the terminal, when it has one, and returns the answered plan.
-    /// A question declined or without a terminal to answer it leaves the machines as they are:
+    /// Asks the plan's question at the terminal, when it has one, and returns the answered plan;
+    /// `yes` answers it without asking. A question declined or without a terminal to answer it leaves the machines as they are:
     /// the Mac's line, laid out for `layout`, says so, and the result is `None`.
     ///
     /// # Errors
     ///
     /// The terminal failing to read.
-    pub(super) fn ask(self, layout: &Layout) -> Result<Option<Answers>> {
+    pub(super) fn ask(self, layout: &Layout, yes: bool) -> Result<Option<Answers>> {
         let Some(question) = self.question() else {
             return Ok(Some(Answers { plan: self }));
         };
-        let answer = terminal::ask(&question)?;
+        let answer = terminal::ask(&question, yes)?;
         if answer == Answer::Yes {
             return Ok(Some(Answers { plan: self }));
         }

@@ -237,19 +237,19 @@ impl<'a> Services<'a> {
 
     /// Asks each question of the plan once at the terminal: whether to remove each undeclared
     /// resource, to replace each resource that needs it, and to make each change that destroys or
-    /// discloses something. A question declined or without a terminal leaves its resource as it
+    /// discloses something; `yes` answers each without asking. A question declined or without a terminal leaves its resource as it
     /// is held, and its line, laid out for `layout`, says so.
     ///
     /// # Errors
     ///
     /// The terminal failing to read.
-    pub(super) fn ask(self, layout: &Layout) -> Result<Agreed<'a>> {
+    pub(super) fn ask(self, layout: &Layout, yes: bool) -> Result<Agreed<'a>> {
         let table = self.table(layout);
         let mut agreed = BTreeSet::new();
         let mut left = Vec::new();
         for question in self.plan.questions() {
             let resource = question.resource();
-            let why = match terminal::ask(&asked(&question))? {
+            let why = match terminal::ask(&asked(&question), yes)? {
                 Answer::Yes => {
                     agreed.insert(resource.clone());
                     continue;
@@ -750,17 +750,8 @@ pub(super) mod tests {
         );
     }
 
-    // Without a terminal nobody answers: each question leaves its resource as held and agrees
-    // to nothing.
-    #[test]
-    fn a_question_nobody_answered_agrees_to_nothing() {
-        let declaration = Declaration::new([Source {
-            provider: "github",
-            account: "012-dev",
-            default: "",
-            files: BTreeMap::new(),
-        }])
-        .expect("the declaration");
+    // A plan with one question: whether to remove a repository the declaration does not hold.
+    fn removal(declaration: &Declaration) -> Services<'_> {
         let old = Listed {
             kind: Kind::Github(github::Kind::Repository { name: "old".into() }),
             id: "23".into(),
@@ -773,14 +764,46 @@ pub(super) mod tests {
                 Ok(vec![old].into()),
             )])),
         )]);
-        let services = Services {
+        Services {
             accounts: declaration.open(|_| Err(io::Error::other("unread")), None),
             plan: provision::Plan::new(declaration.resources(), &held),
-        };
+        }
+    }
+
+    fn declared_account() -> Declaration {
+        Declaration::new([Source {
+            provider: "github",
+            account: "012-dev",
+            default: "",
+            files: BTreeMap::new(),
+        }])
+        .expect("the declaration")
+    }
+
+    // Without a terminal nobody answers: each question leaves its resource as held and agrees
+    // to nothing.
+    #[test]
+    fn a_question_nobody_answered_agrees_to_nothing() {
+        let declaration = declared_account();
+        let services = removal(&declaration);
         assert_eq!(services.questions().count(), 1);
         assert!(!terminal::is_terminal(), "the test runs without a terminal");
-        let agreed = services.ask(&Layout::default()).expect("the answers");
+        let agreed = services
+            .ask(&Layout::default(), false)
+            .expect("the answers");
         assert!(agreed.agreed.is_empty(), "{:?}", agreed.agreed);
+    }
+
+    // `--yes` agrees to each question without a terminal.
+    #[test]
+    fn yes_agrees_to_a_removal_without_a_terminal() {
+        let declaration = declared_account();
+        assert!(!terminal::is_terminal(), "the test runs without a terminal");
+        let agreed = removal(&declaration)
+            .ask(&Layout::default(), true)
+            .expect("the answers");
+        assert_eq!(agreed.agreed.len(), 1, "{:?}", agreed.agreed);
+        assert!(agreed.left.is_empty());
     }
 
     // A resource whose plan failed, as a name two held objects share, fails the section, so

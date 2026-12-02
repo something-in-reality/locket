@@ -891,7 +891,7 @@ impl Fixture {
                 .map(|(host, _, change, _)| (host.to_string(), change))
                 .collect();
             let answers = plan
-                .ask(&layout)
+                .ask(&layout, false)
                 .expect("no terminal asked")
                 .expect("no question");
             let created = answers

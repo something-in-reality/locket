@@ -6,7 +6,7 @@ use std::io::{self, IsTerminal as _};
 /// The answer to a question [`ask`] asks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Answer {
-    /// Yes, at the terminal.
+    /// Yes, at the terminal or by `--yes`.
     Yes,
     /// Anything but yes, at the terminal.
     No,
@@ -28,8 +28,13 @@ pub(crate) fn line(prompt: &str) -> io::Result<String> {
 }
 
 /// Asks `question` at the terminal with `[y/N]`: yes when the answer starts with `y` or `Y`, and
-/// [`Answer::Unasked`] when standard input is no terminal.
-pub(crate) fn ask(question: &str) -> io::Result<Answer> {
+/// [`Answer::Unasked`] when standard input is no terminal. With `yes`, writes the question marked
+/// as answered by `--yes` and returns [`Answer::Yes`], at a terminal or not.
+pub(crate) fn ask(question: &str, yes: bool) -> io::Result<Answer> {
+    if yes {
+        eprintln!("{question}? [y/N] y (--yes)");
+        return Ok(Answer::Yes);
+    }
     if !is_terminal() {
         return Ok(Answer::Unasked);
     }

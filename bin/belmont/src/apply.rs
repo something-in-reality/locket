@@ -95,8 +95,8 @@ const INTERRUPTED: u8 = 130;
 pub(crate) enum Verb {
     /// Print the plans, and change nothing.
     Plan,
-    /// Print, ask and publish the plans.
-    Apply,
+    /// Print, ask and publish the plans; `yes` answers each question without asking.
+    Apply { yes: bool },
 }
 
 impl From<Verb> for Seeding {
@@ -104,7 +104,7 @@ impl From<Verb> for Seeding {
     fn from(verb: Verb) -> Seeding {
         match verb {
             Verb::Plan => Seeding::Refuse,
-            Verb::Apply => Seeding::Create,
+            Verb::Apply { .. } => Seeding::Create,
         }
     }
 }
@@ -373,13 +373,16 @@ async fn sections(
         };
     }
     println!();
+    let Verb::Apply { yes } = verb else {
+        unreachable!("`plan` returned above")
+    };
     let machines = machines.and_then(|(plan, context)| {
-        reported("machines", plan.ask(&layout), &mut failed)
+        reported("machines", plan.ask(&layout, yes), &mut failed)
             .flatten()
             .map(|answers| (answers, context))
     });
     let services =
-        services.and_then(|services| reported("services", services.ask(&layout), &mut failed));
+        services.and_then(|services| reported("services", services.ask(&layout, yes), &mut failed));
     let mut summary = Summary::default();
     if let Some(services) = services {
         let published = services.publish(&layout, live).await;
@@ -1647,14 +1650,16 @@ pub(crate) mod tests {
             cluster: None,
             seed: Some(seed),
         };
-        for verb in [Verb::Plan, Verb::Apply] {
+        for verb in [Verb::Plan, Verb::Apply { yes: false }] {
             let code = run(&settings, verb).await.expect("a run");
             assert_eq!(code, ExitCode::SUCCESS, "{verb:?}");
         }
         let zone = infrastructure.path().join("services/cloudflare/012.dev");
         fs_err::create_dir_all(&zone).expect("an account");
         fs_err::write(zone.join("default.toml"), "").expect("its settings");
-        let code = run(&settings, Verb::Apply).await.expect("a run");
+        let code = run(&settings, Verb::Apply { yes: false })
+            .await
+            .expect("a run");
         assert_eq!(code, ExitCode::FAILURE);
     }
 }

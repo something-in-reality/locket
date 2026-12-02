@@ -49,7 +49,8 @@ the current one up, that holds `clusters/` or `services/`. `status`, `ssh` and `
 cluster, from the declaration or from any machine of it. `seed` runs anywhere.
 
 `plan` marks each line `+` new, `~` change, `-` removal, `=` unchanged, `?` asked before `apply`
-does it. `apply` asks before a change it cannot undo and, without a terminal, leaves it undone.
+does it. `apply` asks before a change it cannot undo and, without a terminal, leaves it undone; `apply --yes`
+answers every question yes and prints each as it answers.
 `log` takes the topics `declaration`, `deploy`, `status` and `diagnostic`.
 
 ### Options
