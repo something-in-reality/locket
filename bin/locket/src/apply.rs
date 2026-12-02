@@ -85,6 +85,9 @@ pub(crate) const QUIET: Duration = Duration::from_mins(10);
 /// The exit code of an `apply` an interrupt ended: 128 and `SIGINT`.
 const INTERRUPTED: u8 = 130;
 
+/// The exit code of an `apply` that ended with hosts still on their way: `EX_TEMPFAIL`.
+const UNFINISHED: u8 = 75;
+
 /// The verb [`run`] runs: `plan`, which prints the plans, or `apply`, which prints and publishes
 /// them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -525,7 +528,17 @@ impl<'a> Context<'a> {
             evaluated.try_collect::<Vec<_>>().await
         };
         let folding = async {
-            let folded = Folds::fold(&log).await.ok();
+            let folded = match Folds::fold(&log).await {
+                Ok(folds) => Some(folds),
+                // The plan is read against nothing; its first line says the log did not answer.
+                Err(error) if error.is_timeout() => None,
+                Err(error) => {
+                    let error = anyhow::Error::from(error);
+                    return Err(
+                        error.context(format!("failed to read the log of host `{log_host}`"))
+                    );
+                }
+            };
             if folded.is_some() {
                 warn_skipped(&log, &log_host).await?;
             }
@@ -662,17 +675,16 @@ impl Plan {
                 create::guest(mac, guest, daemon).await?;
             }
         }
-        for (host, held) in &plan.credentials {
-            let written = match held {
-                Held::Same => continue,
-                Held::Differs => credentials.write(host).await,
-                Held::Unreached(why) => Err(anyhow!("{why}")),
-            };
-            match written {
+        // A credential unchecked is the plan's line already; the next apply checks it.
+        let differs = plan
+            .credentials
+            .iter()
+            .filter(|(_, held)| **held == Held::Differs);
+        for (host, _) in differs {
+            match credentials.write(host).await {
                 Ok(()) => eprintln!("wrote host `{host}`'s credential; its process restarts"),
                 Err(error) => eprintln!(
-                    "{} credential of host `{host}`: {error:#}; the next apply checks it again",
-                    crate::Error
+                    "host `{host}`'s credential not written: {error:#}; the next apply writes it"
                 ),
             }
         }
@@ -708,16 +720,18 @@ struct Created<'a> {
 }
 
 impl Created<'_> {
-    /// Appends the plan's `Declaration`, serving its closures until an object host holds them,
-    /// then follows the cluster until `interrupt` ends, if it does first, printing each host's
-    /// line laid out for `layout` ([`report::follow`]), and returns the section's exit code with
-    /// the count of how each host ended. A darwin host other than this
-    /// Mac whose process has yet to report is left, its line naming `locket apply` on it.
+    /// Appends the plan's `Declaration`, serving its closures until an object host holds them or
+    /// [`HOLD`] passes, then follows the cluster until `interrupt` ends, if it does first,
+    /// printing each host's line laid out for `layout` ([`report::follow`]). Returns the section's
+    /// exit code, of the hosts' records alone, with the count of how each host ended: success
+    /// when every host runs its system, failure when one failed, [`UNFINISHED`] when the follow
+    /// ended with hosts on their way, and [`INTERRUPTED`]. A darwin host other than this Mac whose
+    /// process has yet to report is left, its line naming `locket apply` on it.
     ///
     /// # Errors
     ///
     /// No object host reachable or a closure failing to add, with nothing appended; the append
-    /// refused; and, with the declaration standing, no object host taking the closures.
+    /// refused; and the log failing to answer the follow.
     async fn publish(
         self,
         layout: &Layout,
@@ -792,10 +806,17 @@ impl Created<'_> {
         })?;
         tracing::info!(%appended, "appended the declaration");
 
-        let object_host = hold(&store, &object_hosts, &closures)
-            .await
-            .context("failed to deliver the published systems")?;
-        tracing::info!(%object_host, closures = closures.len(), "an object host holds the closures");
+        // A delivery not seen is no failure: the hosts fetch from this process's store while the
+        // follow runs, and their records decide the outcome.
+        match hold(&store, &object_hosts, &closures).await {
+            Ok(object_host) => {
+                tracing::info!(%object_host, closures = closures.len(), "an object host holds the closures");
+            }
+            Err(error) => live.print(&format!(
+                "no object host seen holding the systems: {error:#}; hosts fetch them from this \
+                 machine while apply follows them"
+            )),
+        }
 
         let insert = move |diagnostics: &mut Diagnostics, record: Record<Diagnostic>| {
             if authors.contains(&record.author) {
@@ -811,15 +832,22 @@ impl Created<'_> {
         let followed = Followed { folds, diagnostics };
         let outcome = report::follow(&mut report, live, table, layout, followed, interrupt).await?;
         drop(held);
+        // The outcome is the records'; a router that fails to stop changes none of them.
         router.shutdown().await.ok();
-        let code = match outcome {
-            None => ExitCode::from(INTERRUPTED),
-            Some(Outcome::Failed) => ExitCode::FAILURE,
-            Some(_) => ExitCode::SUCCESS,
-        };
+        let code = exit_code(outcome);
         // A Mac left for its own `apply` is counted as pending.
         let left = unreported.iter().map(|_| Mark::Working);
         Ok((code, report.marks().chain(left).collect()))
+    }
+}
+
+/// Returns the exit code of a follow that ended with `outcome`, or `None` after an interrupt.
+fn exit_code(outcome: Option<Outcome>) -> ExitCode {
+    match outcome {
+        None => ExitCode::from(INTERRUPTED),
+        Some(Outcome::Failed) => ExitCode::FAILURE,
+        Some(Outcome::Converging) => ExitCode::from(UNFINISHED),
+        Some(Outcome::Converged) => ExitCode::SUCCESS,
     }
 }
 
@@ -922,6 +950,16 @@ pub(crate) mod tests {
     use tokio::sync::watch;
 
     use super::*;
+
+    // A follow's end decides the code: every host running is success, a failure is failure,
+    // hosts still on their way are unfinished, and an interrupt is 128 and `SIGINT`.
+    #[test]
+    fn exit_code_is_the_records_outcome() {
+        assert_eq!(exit_code(Some(Outcome::Converged)), ExitCode::SUCCESS);
+        assert_eq!(exit_code(Some(Outcome::Failed)), ExitCode::FAILURE);
+        assert_eq!(exit_code(Some(Outcome::Converging)), ExitCode::from(75));
+        assert_eq!(exit_code(None), ExitCode::from(130));
+    }
 
     // `plan`'s closing line names the lock it wrote, and is absent when it wrote none.
     #[test]

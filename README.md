@@ -49,7 +49,9 @@ the current one up, that holds `clusters/` or `services/`. `status`, `ssh` and `
 cluster, from the declaration or from any machine of it. `seed` runs anywhere.
 
 `plan` marks each line `+` new, `~` change, `-` removal, `=` unchanged.
-`apply` does what `plan` shows and asks nothing.
+`apply` does what `plan` shows and asks nothing. It exits 0 when every host runs its system, 1
+when something failed, 75 when it stopped following with hosts still on their way (`locket
+status` follows them), and 130 when interrupted.
 `status` prints a line per host: `>` on this machine, a mark (`✓` runs the declared system, `◐`
 changing, `✗` failed, `○` never reported: `not created` for a guest or cloud host, else `not
 reported`), the host, where it runs (`macOS`, the Mac a guest runs on, `GCP`, or the platform), its
