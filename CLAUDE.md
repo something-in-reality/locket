@@ -22,7 +22,7 @@ log's folds.
 In dependency order:
 
 ```
-crates/identity/     seeds, ids, names, sealing, the credential, the persisted Format, the version
+crates/identity/     seeds, ids, names, sealing, the credential, the persisted Format, the version, Report
 crates/ssh/          OpenSSH over a stream: keys a seed derives, sshd per connection, ssh's configuration
 crates/nix/          the nix daemon's protocol, evaluation, flakes, profiles, a Mac's switch
 crates/log/          the log's client (writer and fold) and its server on fjall
@@ -158,8 +158,23 @@ purpose: a host's journal cursor and a switch's trial, and the mode of a log's s
 - Types: parse, don't validate; standard traits (`FromStr`, `Display`, `From`, `TryFrom`) over
   bespoke methods.
 - Formats: TOML for configuration, postcard on the wire and at rest, JSON where nix speaks it.
-- Errors: one `thiserror` enum per library crate; messages lowercase, one line, the thing named in
-  backticks.
+- Errors: a library returns its crate's `thiserror` enum; a variant exists where a caller acts
+  differently, states one condition in one sentence on the variant, and carries the specific
+  cause as fields and `#[source]`, never as an error's text. `# Errors` names variants.
+- Messages: lowercase, no trailing punctuation, the thing in backticks, this layer's failure only:
+  never the source's text (the chain prints it), never a join of a list that may be empty.
+- Transience is `is_transient()` on each error, an exhaustive match delegating to its sources;
+  retries, log levels, records and exit codes read nothing else.
+- `anyhow` in `bin/belmont` and `daemon` only, `.context` naming the operation and its subject.
+  A terminal shows `{:?}` (the message, then `Caused by:`); one line (journal, table, record) shows
+  the chain joined, `{:#}` or `identity::Report`; a library logs a handled error as
+  `%Report::new(&error)`.
+- An expected condition is a plan line or a warning, never `error:`. A timeout or a lost
+  observation is unknown, not failed: once the `Declaration` is appended, records decide.
+- An error is dropped only where its absence is the meaning, said in a comment; a cleanup's error
+  never replaces the primary one; an answer carrying an error in-band is checked before use.
+- Exit codes: 0 converged, 1 failed, 2 usage, 75 unfinished (transient, or hosts pending), 130
+  interrupted. Panics are `expect("<the invariant>")`, never on input.
 - Versions: the release version is one line in `nix/workspace.nix`; the crates are `0.0.0`. A
   persisted form that changes bumps `nix/schema.nix`.
 - Conventional commits; a breaking change carries `!`. No attribution trailers.
