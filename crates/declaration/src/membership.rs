@@ -91,7 +91,7 @@ impl Membership {
     /// # Errors
     ///
     /// [`Error::Io`], [`Error::Toml`] and [`Error::Declared`] as
-    /// [`Declaration::open`](crate::Declaration::open) reads the file.
+    /// [`Locket::open`](crate::Locket::open) reads the file.
     pub fn open(manifest: impl AsRef<Path>, root: &Seed<Root>) -> Result<Self> {
         let (name, document) = Manifest::read(manifest.as_ref())?;
         let cluster = root.child(&name);

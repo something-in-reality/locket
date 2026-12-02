@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
 use anyhow::{Context as _, Result, anyhow, bail};
-use declaration::{CHAIN, Declaration, LOCKET, MEMBERSHIP, Membership};
+use declaration::{CHAIN, LOCKET, Locket, MEMBERSHIP, Membership};
 use identity::{Name, Root, Seed};
 
 use crate::terminal;
@@ -178,7 +178,7 @@ impl Settings {
         &self,
         root: &Seed<Root>,
         name: Option<&Name>,
-    ) -> Result<(PathBuf, Declaration)> {
+    ) -> Result<(PathBuf, Locket)> {
         let top = self.top()?;
         let (_, file) = self.locket(&top, name)?;
         Ok((top, open(&file, root)?))
@@ -288,8 +288,8 @@ pub(crate) fn root() -> Result<Seed<Root>> {
 }
 
 /// Opens the locket in `file` under `root`.
-pub(crate) fn open(file: &Path, root: &Seed<Root>) -> Result<Declaration> {
-    Declaration::open(file, root)
+pub(crate) fn open(file: &Path, root: &Seed<Root>) -> Result<Locket> {
+    Locket::open(file, root)
         .with_context(|| format!("failed to read the locket in `{}`", file.display()))
 }
 

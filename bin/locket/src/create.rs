@@ -50,7 +50,7 @@ impl<'a> Disks<'a> {
     }
 
     /// Returns the locket's declaration.
-    pub(crate) fn declaration(&self) -> &'a declaration::Declaration {
+    pub(crate) fn declaration(&self) -> &'a declaration::Locket {
         self.flake.declaration()
     }
 

@@ -18,7 +18,7 @@
 //! root seed the Mac holds.
 
 use anyhow::{Context as _, Result};
-use declaration::{Class, Declaration};
+use declaration::{Class, Locket};
 use identity::Name;
 use nix::{Daemon, Derivation, System};
 
@@ -27,7 +27,7 @@ use crate::live::Bar;
 
 /// This Mac as a darwin host the locket declares, and the disks it writes its guests.
 pub(crate) struct Mac<'a> {
-    declaration: &'a Declaration,
+    declaration: &'a Locket,
     host: &'a declaration::Host,
     disks: &'a Disks<'a>,
     /// Whether the Mac's host name names the host.
@@ -155,7 +155,7 @@ pub(crate) async fn serve(
 
 /// Returns the darwin host of `declaration` that `nodename` names, or, when it names none, the
 /// one darwin host declared.
-fn host_of<'a>(declaration: &'a Declaration, nodename: &str) -> Option<&'a declaration::Host> {
+fn host_of<'a>(declaration: &'a Locket, nodename: &str) -> Option<&'a declaration::Host> {
     let darwin = || {
         declaration
             .hosts()

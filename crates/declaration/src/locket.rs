@@ -1,4 +1,4 @@
-//! [`Declaration`], a locket resolved onto every host.
+//! [`Locket`], a locket resolved onto every host.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -19,7 +19,7 @@ use crate::tree::Imports;
 
 /// A locket, resolved onto every host, with the directory it sits in.
 ///
-/// A `Declaration` exists only if the locket's file parses, its tree walks and every host composes.
+/// A `Locket` exists only if the locket's file parses, its tree walks and every host composes.
 /// Each [`Host`] holds what it composes, and every secret of the locket rekeyed under the host's
 /// seed, of which its configuration names those it opens. A darwin host
 /// may hold `log` and `object` but not `builder`. The log's seed is sealed to the host that holds
@@ -29,17 +29,17 @@ use crate::tree::Imports;
 ///
 /// ```no_run
 /// use identity::{Root, Seed};
-/// use declaration::Declaration;
+/// use declaration::Locket;
 ///
 /// let root = Seed::<Root>::read("root.seed")?;
-/// let declaration = Declaration::open("infrastructure/locket.toml", &root)?;
+/// let declaration = Locket::open("infrastructure/locket.toml", &root)?;
 /// for host in declaration.hosts() {
 ///     println!("{} ({}): {} files", host.name(), host.platform(), host.files().len());
 /// }
 /// # Ok::<(), declaration::Error>(())
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Declaration {
+pub struct Locket {
     name: Name,
     file: PathBuf,
     cluster: Pinned,
@@ -52,7 +52,7 @@ pub struct Declaration {
     directory: FileSystemObject,
 }
 
-impl Declaration {
+impl Locket {
     /// Reads the locket at `path`, `locket.toml` or `chain/<name>.toml`, and its directory, and
     /// resolves every host under `root`.
     ///
@@ -67,7 +67,7 @@ impl Declaration {
     /// - [`Error::Declared`] if the declaration does not resolve: the path is not a locket's, a
     ///   relation fails, an import does not walk, a host does not compose, or a secret does not
     ///   open under `root`.
-    pub fn open(path: impl AsRef<Path>, root: &Seed<Root>) -> Result<Declaration> {
+    pub fn open(path: impl AsRef<Path>, root: &Seed<Root>) -> Result<Locket> {
         Manifest::open(path)?.resolve(root)
     }
 
@@ -96,7 +96,7 @@ impl Declaration {
             .collect();
         let declared = &document.locket;
         let pinned = Pinned::derive(&cluster, declared.relay.clone());
-        Ok(Declaration {
+        Ok(Locket {
             log: cluster.seal_log(document.roles.log()),
             nixpkgs: declared.nixpkgs.clone(),
             nix_darwin: declared.nix_darwin.clone(),
@@ -227,10 +227,10 @@ impl Declaration {
 }
 
 impl Manifest {
-    /// Resolves every host under `root`, as [`Declaration::open`] describes.
-    pub(crate) fn resolve(self, root: &Seed<Root>) -> Result<Declaration> {
+    /// Resolves every host under `root`, as [`Locket::open`] describes.
+    pub(crate) fn resolve(self, root: &Seed<Root>) -> Result<Locket> {
         let imports = self.walk()?;
-        Declaration::new(self, root, &imports)
+        Locket::new(self, root, &imports)
     }
 
     /// Resolves every host from the walked `imports`, with each of `secrets` it may read

@@ -27,8 +27,8 @@ the log's folds.
 | account | A provider account the lockets hold: a DNS zone, a cloud project. |
 | key | The one secret a person holds, `~/.config/locket/key` or `LOCKET_KEY`; every locket's keys derive from it. |
 
-In the code, `Declaration` is a locket resolved onto its hosts, and `Seed<Root>`, `Seed<Locket>`
-and `Seed<Host>` are the key and its derivations.
+In the code, `declaration::Locket` is a locket resolved onto its hosts, `Declaration` the log's
+record of one, and `Seed<Root>`, `Seed<Locket>` and `Seed<Host>` the key and its derivations.
 
 ## Layout
 

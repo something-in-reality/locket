@@ -1,6 +1,6 @@
 //! build: a locket in the store becomes each host's system, and a system becomes a disk.
 //!
-//! The chain runs [`declaration::Declaration`] → [`Flake`] → [`nix::Derivation`] → [`nix::System`]
+//! The chain runs [`declaration::Locket`] → [`Flake`] → [`nix::Derivation`] → [`nix::System`]
 //! or [`Image`], each value made only by the step before it. A host's system is a [`nix::System`]
 //! for either class, NixOS or darwin. [`Flake::new`] derives the locket's `flake.nix` from the
 //! inputs `[locket]` and the modules its hosts import state, with the running locket's own source

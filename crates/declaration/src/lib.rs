@@ -6,7 +6,7 @@
 //! users. Its identity derives from the root seed and the file. Reading spawns no process: it
 //! parses the file, walks the declaration's directory, and seals under the root seed.
 //!
-//! - [`Declaration::open`] derives every id and resolves every [`Host`] of either [`Class`]: its
+//! - [`Locket::open`] derives every id and resolves every [`Host`] of either [`Class`]: its
 //!   modules, the [`protocol::process::File`]s it manages, the secrets it may read ([`Readable`]),
 //!   each rekeyed for it, its users and its machine. A darwin host builds and activates its
 //!   own system.
@@ -20,27 +20,27 @@
 //!
 //! ```no_run
 //! use identity::{Root, Seed};
-//! use declaration::Declaration;
+//! use declaration::Locket;
 //!
 //! let root = Seed::<Root>::read("root.seed")?;
-//! let declaration = Declaration::open("infrastructure/locket.toml", &root)?;
+//! let declaration = Locket::open("infrastructure/locket.toml", &root)?;
 //! # Ok::<(), declaration::Error>(())
 //! ```
 
 mod accounts;
-mod declaration;
 mod error;
 mod file;
 mod host;
+mod locket;
 mod manifest;
 mod membership;
 mod secret;
 mod tree;
 
 pub use accounts::{Hosts, Previous, accounts};
-pub use declaration::Declaration;
 pub use error::{Error, Result};
 pub use host::{Class, Cloud, Declared, Guest, Host, Machine, StateVersion};
+pub use locket::Locket;
 pub use manifest::{CHAIN, LOCKET, hosts, lock, lockets};
 pub use membership::{MEMBERSHIP, Membership, Pinned};
 pub use provision::google_cloud::Zone;

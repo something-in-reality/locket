@@ -12,7 +12,7 @@ use std::fmt;
 use std::path::Path;
 use std::str::FromStr;
 
-use declaration::Declaration;
+use declaration::Locket;
 use nix::{Expression, FileSystemObject, FlakeRef, LockFile};
 
 use crate::error::{Error, Result};
@@ -326,11 +326,7 @@ struct Modules<'a> {
 /// stated with two references, [`Error::Nix`] when a module fails to evaluate or nix fails to lock
 /// the flake, as it does for a name `update` holds that is no input, [`Error::Lock`] when
 /// the lock fails to parse, and [`Error::Io`] when a file fails to read or write.
-async fn lock(
-    declaration: &Declaration,
-    infrastructure: &Path,
-    update: &Update,
-) -> Result<Directory> {
+async fn lock(declaration: &Locket, infrastructure: &Path, update: &Update) -> Result<Directory> {
     let infrastructure = fs_err::canonicalize(infrastructure)?;
     let kept = infrastructure.join(declaration::lock(declaration.file()));
     let modules: BTreeSet<&str> = declaration
@@ -445,7 +441,7 @@ async fn lock(
 ///
 /// Each error of [`lock`].
 pub async fn update(
-    declaration: &Declaration,
+    declaration: &Locket,
     infrastructure: &Path,
     update: &Update,
 ) -> Result<Vec<Moved>> {
@@ -479,7 +475,7 @@ pub async fn update(
 /// # Errors
 ///
 /// Each error of [`lock`].
-pub(crate) async fn locked(declaration: &Declaration, infrastructure: &Path) -> Result<Directory> {
+pub(crate) async fn locked(declaration: &Locket, infrastructure: &Path) -> Result<Directory> {
     lock(declaration, infrastructure, &Update::default()).await
 }
 
@@ -501,7 +497,7 @@ mod tests {
         let infrastructure = tempfile::tempdir().expect("a directory");
         copy(&fixture(), infrastructure.path());
         let cluster = infrastructure.path().join("chain/dev.toml");
-        let open = || Declaration::open(&cluster, &known_root()).expect("the fixture");
+        let open = || Locket::open(&cluster, &known_root()).expect("the fixture");
         let declaration = open();
         let locked = lock(&declaration, infrastructure.path(), &Update::default())
             .await
@@ -543,9 +539,8 @@ mod tests {
             "{ inputs.alt = \"github:example/alt\"; }\n",
         )
         .expect("a .nix file");
-        let declaration =
-            Declaration::open(infrastructure.path().join("chain/dev.toml"), &known_root())
-                .expect("the fixture");
+        let declaration = Locket::open(infrastructure.path().join("chain/dev.toml"), &known_root())
+            .expect("the fixture");
         let refusal = lock(&declaration, infrastructure.path(), &Update::default())
             .await
             .expect_err("one input of two references");

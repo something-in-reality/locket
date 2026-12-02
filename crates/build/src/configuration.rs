@@ -7,7 +7,7 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-use declaration::{Declaration, Host, Machine, Membership, Readable, StateVersion};
+use declaration::{Host, Locket, Machine, Membership, Readable, StateVersion};
 use identity::{Name, UserName};
 use nix::Platform;
 use protocol::process::{File, Process, RekeyedSecret, Secrets};
@@ -126,7 +126,7 @@ struct Hypervisor {
 /// `lib.compose` adds: its users, the roles it holds, and on the log's host, the log's
 /// credential.
 #[must_use]
-pub fn process(declaration: &Declaration, host: &Host) -> Process {
+pub fn process(declaration: &Locket, host: &Host) -> Process {
     let roles = declaration.topology().roles();
     Process {
         users: host.users().to_vec(),
@@ -151,11 +151,7 @@ impl Configuration {
     /// Returns the configuration of `host`, a host of `declaration` of state version
     /// `state_version`: what its imports compose, its process, which opens its secrets, and of
     /// its class, on a NixOS host the hypervisor it runs on, and on a darwin host its guests.
-    pub(crate) fn host(
-        declaration: &Declaration,
-        host: &Host,
-        state_version: StateVersion,
-    ) -> Self {
+    pub(crate) fn host(declaration: &Locket, host: &Host, state_version: StateVersion) -> Self {
         let shares = |guest: &declaration::Guest| guest.shares().map(str::to_owned).collect();
         let process = process(declaration, host);
         let class = match host.class() {
@@ -326,7 +322,7 @@ mod tests {
             1,
         );
         fs::write(&file, nested).expect("the file");
-        let declaration = Declaration::open(&file, &known_root()).expect("the edited fixture");
+        let declaration = Locket::open(&file, &known_root()).expect("the edited fixture");
         let laptop = declaration
             .host(&"laptop".parse().expect("a name"))
             .expect("the host");

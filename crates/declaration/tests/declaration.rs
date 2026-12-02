@@ -7,7 +7,7 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 
-use declaration::{Class, Declaration, Error, Hosts, Machine, Membership, Secret, StateVersion};
+use declaration::{Class, Error, Hosts, Locket, Machine, Membership, Secret, StateVersion};
 use identity::{Name, Root, Seed, UserName};
 use nix::FileSystemObject;
 use protocol::Role;
@@ -109,8 +109,8 @@ fn fixture_copy() -> tempfile::TempDir {
 }
 
 /// Opens the locket of the declaration `dir` under the known-answer root.
-fn open(dir: &Path) -> declaration::Result<Declaration> {
-    Declaration::open(dir.join(MANIFEST), &known_root())
+fn open(dir: &Path) -> declaration::Result<Locket> {
+    Locket::open(dir.join(MANIFEST), &known_root())
 }
 
 // The committed secrets are what authoring writes from the tree under the known-answer root, byte
@@ -351,7 +351,7 @@ fn declaration_refuses_each_broken_relation() {
 
 /// Every secret rekeyed for each of the fixture's hosts, with the host and the plaintext it
 /// seals.
-fn rekeyed(declaration: &Declaration) -> Vec<(Name, RekeyedSecret, Vec<u8>)> {
+fn rekeyed(declaration: &Locket) -> Vec<(Name, RekeyedSecret, Vec<u8>)> {
     let plaintext = |source: &str| {
         SECRETS
             .iter()

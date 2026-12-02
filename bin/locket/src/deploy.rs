@@ -233,7 +233,7 @@ pub(crate) async fn run(
 async fn open(
     declared: Option<&(Name, PathBuf)>,
     root: &Seed<Root>,
-) -> Result<Option<(declaration::Declaration, Reach, Daemon)>> {
+) -> Result<Option<(declaration::Locket, Reach, Daemon)>> {
     let Some((_, dir)) = declared else {
         return Ok(None);
     };
@@ -541,7 +541,7 @@ impl Plan {
 /// this Mac as its darwin host, the hosts' credentials, and the log's folds when the log answered
 /// the plan.
 struct Context<'a> {
-    declaration: &'a declaration::Declaration,
+    declaration: &'a declaration::Locket,
     reach: &'a Reach,
     credentials: &'a Credentials<'a>,
     daemon: &'a mut Daemon,
@@ -571,7 +571,7 @@ impl<'a> Context<'a> {
         reason = "the plan's inputs, each from another part of `run`"
     )]
     async fn new(
-        declaration: &'a declaration::Declaration,
+        declaration: &'a declaration::Locket,
         reach: &'a Reach,
         evaluate: &impl Evaluate,
         mac: Option<Mac<'a>>,
@@ -856,7 +856,7 @@ impl Plan {
 /// derivations whose closures are not, and the log's folds.
 struct Created<'a> {
     plan: Plan,
-    declaration: &'a declaration::Declaration,
+    declaration: &'a declaration::Locket,
     reach: &'a Reach,
     daemon: &'a mut Daemon,
     store: Store,
@@ -1050,7 +1050,7 @@ async fn hold(
 /// Returns each object host that answers on the object store's protocol within
 /// [`log::ANSWER`], by name.
 async fn reachable(
-    declaration: &declaration::Declaration,
+    declaration: &declaration::Locket,
     reach: &Reach,
 ) -> Result<Vec<(Name, EndpointId)>> {
     let topology = declaration.topology();

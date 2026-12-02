@@ -11,7 +11,7 @@ use std::process::Stdio;
 use std::time::Duration;
 
 use anyhow::{Context as _, Result, bail};
-use declaration::{Class, Declaration};
+use declaration::{Class, Locket};
 use futures_util::future;
 use identity::{Name, Root, Seed};
 use tokio::io::AsyncWriteExt as _;
@@ -40,7 +40,7 @@ type Remote = Box<dyn Fn(&Name, &[String]) -> Result<std::process::Command> + Se
 /// The credentials of a declaration's NixOS hosts, under the root seed, and how each host is
 /// reached.
 pub(crate) struct Credentials<'a> {
-    declaration: &'a Declaration,
+    declaration: &'a Locket,
     root: &'a Seed<Root>,
     remote: Remote,
     path: String,
@@ -49,11 +49,7 @@ pub(crate) struct Credentials<'a> {
 impl<'a> Credentials<'a> {
     /// Returns the credentials of `declaration`'s NixOS hosts under `root`, each host reached as
     /// root through `client`.
-    pub(crate) fn new(
-        declaration: &'a Declaration,
-        root: &'a Seed<Root>,
-        client: ssh::Client,
-    ) -> Self {
+    pub(crate) fn new(declaration: &'a Locket, root: &'a Seed<Root>, client: ssh::Client) -> Self {
         let remote =
             move |host: &Name, argv: &[String]| Ok(client.ssh(&format!("root@{host}"), argv)?);
         Credentials {
@@ -67,7 +63,7 @@ impl<'a> Credentials<'a> {
     /// Returns the credentials of `declaration`'s NixOS hosts under `root`, which each host
     /// answers it holds: a locket whose hosts are not reached over ssh.
     #[cfg(test)]
-    pub(crate) fn held(declaration: &'a Declaration, root: &'a Seed<Root>) -> Self {
+    pub(crate) fn held(declaration: &'a Locket, root: &'a Seed<Root>) -> Self {
         let remote = |_: &Name, _: &[String]| {
             let mut command = std::process::Command::new("sh");
             command.args(["-c", "cat > /dev/null"]);
@@ -176,7 +172,7 @@ mod tests {
 
     /// Opens, under `root`, a declaration in `dir` of two NixOS hosts, `a` and `b`, and a Mac
     /// that holds the log.
-    fn declaration(dir: &Path, root: &Seed<Root>) -> Declaration {
+    fn declaration(dir: &Path, root: &Seed<Root>) -> Locket {
         let clusters = dir.join("chain");
         fs_err::create_dir_all(&clusters).expect("the clusters' directory");
         let file = clusters.join("dev.toml");
@@ -196,7 +192,7 @@ mod tests {
             system = "aarch64-darwin"
         "#;
         fs_err::write(&file, text).expect("the cluster's file");
-        Declaration::open(&file, root).expect("the declaration")
+        Locket::open(&file, root).expect("the declaration")
     }
 
     // A host whose credential differs is told so, and once it has written the derived one, which

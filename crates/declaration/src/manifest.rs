@@ -62,7 +62,7 @@ pub fn lock(file: &Path) -> PathBuf {
 }
 
 /// Returns each host the locket file at `path`, `locket.toml` or `chain/<name>.toml`, declares.
-/// Reads the one file, validated as [`Declaration::open`](crate::Declaration::open) validates it;
+/// Reads the one file, validated as [`Locket::open`](crate::Locket::open) validates it;
 /// no import is walked and no secret opened.
 ///
 /// # Errors
@@ -77,7 +77,7 @@ pub fn hosts(path: impl AsRef<Path>) -> Result<BTreeMap<Name, Declared>> {
 /// A locket's file, `locket.toml` or `chain/<name>.toml`, parsed and validated, with the
 /// directory it sits in as [`directory`](crate::directory) reads it.
 ///
-/// [`Manifest::resolve`] resolves it into a [`Declaration`](crate::Declaration).
+/// [`Manifest::resolve`] resolves it into a [`Locket`](crate::Locket).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Manifest {
     /// The locket's name.

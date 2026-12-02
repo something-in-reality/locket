@@ -3,7 +3,7 @@
 
 use std::collections::BTreeSet;
 
-use declaration::{Class, Declaration, Host};
+use declaration::{Class, Host, Locket};
 use nix::Platform;
 
 /// Returns the builder that builds `host`'s system among `declaration`'s builders: for a NixOS
@@ -11,7 +11,7 @@ use nix::Platform;
 /// it under emulation. `None` for a darwin host, which builds its own system, and when the locket
 /// has no builder.
 #[must_use]
-pub fn builder<'a>(declaration: &'a Declaration, host: &Host) -> Option<&'a Host> {
+pub fn builder<'a>(declaration: &'a Locket, host: &Host) -> Option<&'a Host> {
     if host.class() == Class::Darwin {
         return None;
     }
@@ -29,7 +29,7 @@ pub fn builder<'a>(declaration: &'a Declaration, host: &Host) -> Option<&'a Host
 
 /// Returns the platforms `builder` builds for under emulation: those of the NixOS hosts it builds
 /// other than its own, NixOS's `boot.binfmt.emulatedSystems`.
-pub(crate) fn emulated_systems(declaration: &Declaration, builder: &Host) -> BTreeSet<Platform> {
+pub(crate) fn emulated_systems(declaration: &Locket, builder: &Host) -> BTreeSet<Platform> {
     declaration
         .hosts()
         .filter(|host| host.class() == Class::Nixos && host.platform() != builder.platform())
@@ -47,7 +47,7 @@ pub(crate) fn emulated_systems(declaration: &Declaration, builder: &Host) -> BTr
 /// own image when it holds the log, and when no builder but itself builds its system; that is the
 /// bootstrap, and every other host boots the base image and converges from it.
 #[must_use]
-pub fn boots_own_image(declaration: &Declaration, host: &Host) -> bool {
+pub fn boots_own_image(declaration: &Locket, host: &Host) -> bool {
     let log = declaration.topology().roles().log() == host.name();
     log || builder(declaration, host).is_none_or(|builder| builder.name() == host.name())
 }
@@ -65,18 +65,18 @@ mod tests {
     }
 
     /// Opens the declaration of `cluster`, the text of a locket's file that imports nothing.
-    fn declared(cluster: &str) -> Declaration {
+    fn declared(cluster: &str) -> Locket {
         let declaration = tempfile::tempdir().expect("a directory");
         let dir = declaration.path().join("chain");
         fs::create_dir_all(&dir).expect("the clusters' directory");
         let file = dir.join("dev.toml");
         fs::write(&file, cluster).expect("the cluster's file");
-        Declaration::open(&file, &known_root()).expect("the declaration")
+        Locket::open(&file, &known_root()).expect("the declaration")
     }
 
     // A declaration with `roles` and three NixOS hosts, `a` on aarch64, `b` and `c` on x86_64,
     // and a darwin host `laptop` on aarch64.
-    fn with(roles: &str) -> Declaration {
+    fn with(roles: &str) -> Locket {
         declared(&format!(
             r#"
             [locket]

@@ -81,7 +81,7 @@ impl Reach {
     ///
     /// As [`Reach::new`].
     pub(crate) async fn declared(
-        declaration: &declaration::Declaration,
+        declaration: &declaration::Locket,
         root: &Seed<Root>,
         endpoint: Builder,
     ) -> Result<Reach> {

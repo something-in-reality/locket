@@ -13,9 +13,9 @@ use provision::resend::Key;
 use provision::{ACCOUNTS, Keys, Provider, Requirements};
 use secrecy::SecretString;
 
-use crate::declaration::Declaration;
 use crate::error::{Error, Result};
 use crate::host::{Host, Machine};
+use crate::locket::Locket;
 use crate::secret::{DEFAULT, Secret, TOKEN};
 use crate::tree;
 
@@ -30,11 +30,7 @@ pub enum Hosts<'a> {
     Unevaluated,
     /// A locket, with what each of its hosts requires of the accounts, by name, and the Resend
     /// domains each host's previous system sent from, each with its key rekeyed for the host.
-    Evaluated(
-        &'a Declaration,
-        &'a BTreeMap<Name, Requirements>,
-        &'a Previous,
-    ),
+    Evaluated(&'a Locket, &'a BTreeMap<Name, Requirements>, &'a Previous),
 }
 
 /// The Resend domains each host's previous system sent from, by host, each with the key it was
@@ -174,7 +170,7 @@ pub fn accounts<'a>(
 /// text.
 fn keys(
     root: &Seed<Root>,
-    locket: &Declaration,
+    locket: &Locket,
     requirements: &BTreeMap<Name, Requirements>,
     previous: &Previous,
 ) -> Result<Keys> {

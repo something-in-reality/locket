@@ -101,7 +101,7 @@ impl Composed {
     /// users read, as `lib.compose` keeps those `locket.secrets` names ([`Composed::named`]) of
     /// the ones each user may read: `token` on every host and `greeting` on a host that lists the
     /// module `reader`.
-    fn of(declaration: &declaration::Declaration, host: &declaration::Host) -> Composed {
+    fn of(declaration: &declaration::Locket, host: &declaration::Host) -> Composed {
         let mut composed = Composed {
             host: host.name().to_string(),
             modules: host.modules().to_vec(),
@@ -157,7 +157,7 @@ impl Composed {
 /// The locket's evaluation as `deploy` runs it: each host's system, instantiated into the
 /// store of the process that evaluates.
 struct Evaluation<'a> {
-    declaration: &'a declaration::Declaration,
+    declaration: &'a declaration::Locket,
     store: &'a Store,
 }
 
@@ -873,7 +873,7 @@ impl Fixture {
     }
 
     /// Opens the declaration.
-    fn declaration(&self) -> declaration::Declaration {
+    fn declaration(&self) -> declaration::Locket {
         open(&self.declared(), &self.root())
     }
 
@@ -1211,7 +1211,7 @@ fn write(declared: &Path, log: &str, modules: &BTreeMap<String, Vec<String>>, us
 }
 
 /// Opens the declaration in `declared` under `root`.
-fn open(declared: &Path, root: &Seed<Root>) -> declaration::Declaration {
+fn open(declared: &Path, root: &Seed<Root>) -> declaration::Locket {
     let path = declared.join("chain").join(format!("{CLUSTER}.toml"));
     settings::open(&path, root).expect("the declaration")
 }

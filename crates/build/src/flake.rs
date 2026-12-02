@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::path::Path;
 
-use declaration::{Class, Declaration, Host, StateVersion};
+use declaration::{Class, Host, Locket, StateVersion};
 use identity::Name;
 use nix::{
     Daemon, Derivation, Expression, FileSystemObject, FlakeRef, Output, Platform, System, Tree,
@@ -78,7 +78,7 @@ pub struct SecretRequirements {
     pub named: BTreeSet<SecretName>,
 }
 
-/// A locket's flake ready to evaluate: the [`Declaration`] it borrows, the infrastructure
+/// A locket's flake ready to evaluate: the [`Locket`] it borrows, the infrastructure
 /// directory it was read from as a tree in the store, the locket's `flake.nix` and `flake.lock` as
 /// a tree of their own, and that tree with each host's configuration and the reference to the
 /// declaration tree, each pinned by its NAR hash, and each host's state version as
@@ -101,7 +101,7 @@ pub struct SecretRequirements {
 /// use build::{Evaluate as _, Flake};
 /// use nix::Daemon;
 ///
-/// # async fn evaluate(declaration: declaration::Declaration) -> build::Result<()> {
+/// # async fn evaluate(declaration: declaration::Locket) -> build::Result<()> {
 /// let mut daemon = Daemon::connect(Daemon::SOCKET).await?;
 /// let infrastructure = Path::new("infrastructure");
 /// let flake = Flake::new(&mut daemon, &declaration, infrastructure).await?;
@@ -114,7 +114,7 @@ pub struct SecretRequirements {
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Flake<'a> {
-    declaration: &'a Declaration,
+    declaration: &'a Locket,
     flake: Tree,
     systems: Tree,
     state_versions: BTreeMap<Name, StateVersion>,
@@ -135,7 +135,7 @@ impl<'a> Flake<'a> {
     /// [`Error::StateVersion`] when a host states no `state-version`.
     pub async fn new(
         daemon: &mut Daemon,
-        declaration: &'a Declaration,
+        declaration: &'a Locket,
         infrastructure: &Path,
     ) -> Result<Self> {
         let locked = inputs::locked(declaration, infrastructure).await?;
@@ -153,7 +153,7 @@ impl<'a> Flake<'a> {
 
     /// Returns the locket's declaration.
     #[must_use]
-    pub fn declaration(&self) -> &'a Declaration {
+    pub fn declaration(&self) -> &'a Locket {
         self.declaration
     }
 
@@ -251,7 +251,7 @@ impl Evaluate for Flake<'_> {
 fn systems(
     locked: Directory,
     infrastructure: &Tree,
-    declaration: &Declaration,
+    declaration: &Locket,
     state_versions: &BTreeMap<Name, StateVersion>,
 ) -> FileSystemObject {
     let file = |text: String| FileSystemObject::Regular {
@@ -292,7 +292,7 @@ fn base(platform: Platform, state_version: &StateVersion) -> String {
 /// locket takes; the locket's owner states it, as the release of a host already installed
 /// is the one it was first installed with.
 async fn state_versions(
-    declaration: &Declaration,
+    declaration: &Locket,
     flake: &FlakeRef,
 ) -> Result<BTreeMap<Name, StateVersion>> {
     let stated: BTreeMap<Name, StateVersion> = declaration
@@ -362,7 +362,7 @@ pub(crate) mod tests {
     }
 
     /// Opens declaration's fixture under the known-answer root.
-    pub(crate) fn fixture_declaration() -> Declaration {
-        Declaration::open(fixture().join("chain/dev.toml"), &known_root()).expect("the fixture")
+    pub(crate) fn fixture_declaration() -> Locket {
+        Locket::open(fixture().join("chain/dev.toml"), &known_root()).expect("the fixture")
     }
 }
