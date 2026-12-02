@@ -1,14 +1,15 @@
 # locket
 
-Run your NixOS machines, your Mac and your service accounts from one declared directory.
+Run your machines and accounts: NixOS hosts, your Mac and your provider accounts, kept in a locket
+and opened by one key.
 
-You keep four things: a seed (one secret file every key is computed from), a declaration (a
+You keep four things: the key (one secret file every other key is derived from), the locket (a
 directory of text files in git), its lock file, and your data. Keys, systems, builds and running
 state are derived from those four, so each can be erased and rebuilt.
 
 ```sh
-locket plan        # show what would change
-locket apply       # make the machines and accounts match the declaration
+locket diff        # show what would change
+locket deploy      # make the machines and accounts match the locket
 locket status      # what each host is and runs
 locket ssh dev     # a shell on a host, reached by name
 ```
@@ -22,10 +23,11 @@ nix run github:something-in-reality/locket -- --help    # try it
 nix profile add github:something-in-reality/locket      # keep it on your PATH
 ```
 
-Create the root seed once, and back it up: every key is computed from it.
+Start a locket in an empty directory. The first `locket new` also creates the key; back it up:
+every locket's keys are derived from it.
 
 ```sh
-locket seed        # writes ~/.config/locket/seed
+locket new         # writes locket.toml, and ~/.config/locket/key if there is none
 ```
 
 ## Commands
@@ -34,31 +36,31 @@ locket seed        # writes ~/.config/locket/seed
 
 | Command | Purpose | Example |
 |---|---|---|
-| `plan` | Show what `apply` would change; changes nothing | `locket plan` |
-| `apply` | Make the machines and services match the declaration | `locket apply` |
-| `update [INPUT]...` | Update the cluster's flake inputs; writes the lock file only | `locket update nixpkgs` |
-| `build <HOST>` | Build the disk image a machine of its own boots, written to `HOST.raw` | `locket build server` |
-| `seal <PATH>` | Seal standard input into a `.secret` file at PATH; `--from OLD` re-seals a moved one | `locket seal modules/backup/home/password.secret < password.txt` |
-| `status` | Show what each host is and the system it runs | `locket status` |
-| `ssh <HOST> [-- <COMMAND>...]` | Run a command or open a shell on a host; `USER@HOST` logs in as USER | `locket ssh root@dev -- journalctl -f` |
-| `log <TOPIC>` | Print the cluster's log, one record per line | `locket log diagnostic --follow` |
-| `seed` | Create the root seed | `locket seed` |
+| `deploy [LOCKET]` | Make the machines and accounts match the locket | `locket deploy` |
+| `diff [LOCKET]` | Show what `deploy` would change; changes nothing | `locket diff` |
+| `status [LOCKET]` | Show what each host is and the system it runs | `locket status --watch` |
+| `ssh <HOST> [-- <COMMAND>...]` | Run a command or open a shell on a host; `USER@HOST` logs in as USER, `LOCKET/HOST` names a host of a chain | `locket ssh root@dev -- journalctl -f` |
+| `new [NAME]` | Start a locket, make it a chain (`new chain`), or add a locket to a chain | `locket new` |
+| `seal <PATH>` | Seal a secret into a `.secret` file at PATH; `--from OLD` seals a moved one again | `locket seal users/alice/home/.netrc.secret` |
+| `update [INPUT]...` | Update the locket's pinned inputs; writes the lock file only | `locket update nixpkgs` |
+| `image <HOST>` | Build the disk image a machine of its own boots, written to `HOST.raw` | `locket image server` |
 
-`plan`, `apply`, `update`, `build` and `seal` run on the declaration: the nearest directory, from
-the current one up, that holds `clusters/` or `services/`. `status`, `ssh` and `log` run on the
-cluster, from the declaration or from any machine of it. `seed` runs anywhere.
+The one option, `-C <DIR>`, runs a command as if started in DIR. A command runs on the nearest
+locket, from the current directory up: a `locket.toml`, or a `chain/` of several. In a chain,
+`deploy`, `diff` and `status` take the locket's name; a command that needs one and is not given
+it asks at a terminal. `status`, `ssh` and `log` also run on any host of a locket, with no files.
 
-`plan` marks each line `+` new, `~` change, `-` removal, `=` unchanged.
-`apply` does what `plan` shows and asks nothing. It exits 0 when every host runs its system, 1
+`diff` marks each line `+` new, `~` change, `-` removal, `=` unchanged.
+`deploy` does what `diff` shows and asks nothing. It exits 0 when every host runs its system, 1
 when something failed, 75 when it stopped following with hosts still on their way (`locket
 status` follows them), and 130 when interrupted.
 `status` prints a line per host: `>` on this machine, a mark (`✓` runs the declared system, `◐`
 changing, `✗` failed, `○` never reported: `not created` for a guest or cloud host, else `not
 reported`), the host, where it runs (`macOS`, the Mac a guest runs on, `GCP`, or the platform), its
 roles, and its state: the age of its status, or a bar of the stages build, fetch, switch and
-confirm. Where it runs is read from the cluster file, so it is
-left out beyond a declaration. `--long` adds each host's system and `description` beneath it, and
-`--watch` redraws the table as records arrive.
+confirm. Where it runs is read from the locket's file, so it is left out on a host with no files.
+`--long` adds each host's system and `description` beneath it, and `--watch` redraws the table as
+records arrive.
 
 ```
   ✓ laptop   macOS    log, object   2h
@@ -68,51 +70,46 @@ left out beyond a declaration. `--long` adds each host's system and `description
   ○ new      GCP                    not created
 ```
 
-`log` takes the topics `declaration`, `deploy`, `status` and `diagnostic`.
+`seal` asks for the secret without echoing it when run at a terminal, and otherwise reads
+standard input to its end, which is how a multi-line secret is sealed.
 
-### Options
+`locket help --all` also lists the commands hosts and units run, such as `log`, which prints the
+locket's log one record per line (`locket log diagnostic --follow`).
 
-These apply to every command.
+The key is `~/.config/locket/key`, or the file `LOCKET_KEY` names.
 
-| Option | Meaning |
-|---|---|
-| `-C, --directory <DIR>` | Run as if started in DIR |
-| `--cluster <NAME>` | The cluster of `clusters/<NAME>.toml`, when `clusters/` holds several |
-| `--seed <PATH>` | Root seed; env `LOCKET_SEED`; default `~/.config/locket/seed` |
-| `-h, --help` | Print help |
-| `-V, --version` | Print version |
-
-## A declaration
+## A locket
 
 ```
-declaration/
-├── clusters/home.toml             # what you write: inputs, roles, hosts
-├── clusters/home.lock             # what locket pins: the flake's inputs
+infrastructure/
+├── locket.toml                    # what you write: name, inputs, roles, hosts
+├── locket.lock                    # what locket pins: the flake's inputs
 ├── modules/shell/default.nix      # a module a host lists, or every host takes
 ├── users/alice/default.nix        # a user a host lists
-└── services/github/acme/          # an account at an outside service
+└── accounts/github/acme/          # an account at a provider
 ```
 
-`clusters/<name>.toml` names:
+`locket.toml` names:
 
-- the inputs;
+- `[locket]`: the locket's `name`, `nixpkgs`, with a Mac `nix-darwin`, and the Google Cloud
+  `project` of every cloud host that states none;
 - the roles: `log` one host, `object` a set, `builder` a list of NixOS hosts. A Mac may hold `log`
   and `object`. Moving `log` to an existing host hands the log over to it;
 - `[defaults]`: the modules and users every host takes, and the `state-version` of each class of
   host that states none (`{ nixos = "27.05", darwin = 6 }`);
-- the hosts. A host has its `system`, an optional one-line `description`, its `modules` and `users`
-  after the defaults, and, if the defaults state none for its class, the `state-version` of the release it was first installed
-  with. Its `system` is its platform, or the table of the Mac it runs on as a guest
-  (`hypervisor`, `memory`, `disk`, optional `shares`, `nested-virtualization` and `sound`) or of
-  the Google Cloud project it runs in.
+- the hosts. A host has its `system`, an optional one-line `description`, its `modules` and
+  `users` after the defaults, and, if the defaults state none for its class, the `state-version`
+  of the release it was first installed with. Its `system` is its platform, or the table of the
+  Mac it runs on as a guest (`hypervisor`, `memory`, `disk`, optional `shares`,
+  `nested-virtualization` and `sound`) or of the Google Cloud project it runs in.
 
-Several clusters share `modules/`, `users/` and `services/`. Here a Mac and a NixOS guest on it:
+Here a Mac and a NixOS guest on it:
 
 ```toml
-[cluster]
+[locket]
+name       = "home"
 nixpkgs    = "github:NixOS/nixpkgs/nixos-unstable"
 nix-darwin = "github:nix-darwin/nix-darwin"
-locket    = "github:something-in-reality/locket"
 
 [defaults]
 modules       = ["shell"]
@@ -132,6 +129,11 @@ system = { hypervisor = "laptop", memory = "8GiB", disk = "64GiB" }
 users  = ["alice"]
 ```
 
+A chain is several lockets under one key. `locket new chain` makes the locket a chain by moving
+`locket.toml` to `chain/<name>.toml`, and `locket new <NAME>` then adds `chain/<NAME>.toml`. A
+file of `chain/` is named by its file name, and the lockets share `modules/`, `users/` and
+`accounts/`. Nothing derived from a locket's name changes when it joins a chain.
+
 Each `.nix` file is `{ inputs?; nixos?; darwin?; }`. A module, `modules/shell/default.nix`:
 
 ```nix
@@ -144,34 +146,33 @@ Each `.nix` file is `{ inputs?; nixos?; darwin?; }`. A module, `modules/shell/de
 A `home/` directory beside it holds files placed in each user's home, and a module's
 `secrets/<name>.secret` a named secret a service reads: on NixOS,
 `locket.secrets.<service> = [ "<name>" ]` gives it to the service as a credential. A file ending
-in `.secret` is sealed under the root seed; `locket seal` writes one.
+in `.secret` is sealed under the key; `locket seal` writes one.
 
 Accounts at Cloudflare, GitHub, Resend, Google Workspace and Google Cloud live in
-`services/<provider>/<account>/`, one file per resource, beside the provider's sealed token.
-`apply` reads what each account holds, then creates, updates and removes: an account named
-there is held to the declaration, so what it holds and the declaration does not name is removed.
-`plan` shows each removal before `apply` makes it. One repository of the GitHub organisation
-`acme`:
+`accounts/<provider>/<account>/`, one file per resource, beside the provider's sealed token.
+`deploy` reads what each account holds, then creates, updates and removes: an account named
+there is held to its files, so what it holds and the files do not name is removed. `diff` shows
+each removal before `deploy` makes it. One repository of the GitHub organisation `acme`:
 
 ```toml
-# services/github/acme/website.toml
+# accounts/github/acme/website.toml
 description = "The website"
 visibility  = "public"
 has_wiki    = false
 ```
 
 A cloud host runs on a Compute Engine instance of the Google Cloud project it names, which
-`services/google-cloud/<project>/` declares with an empty `default.toml`. `apply` creates the
+`accounts/google-cloud/<project>/` declares with an empty `default.toml`. `deploy` creates the
 instance from the base image of its platform, which the project keeps once the first instance
 imports it, with its credential on a small second disk, and an address and a firewall rule
-opening its `ports`, which any NixOS host may state. The host then joins the cluster and
+opening its `ports`, which any NixOS host may state. The host then joins the locket and
 receives its system. Its platform is its machine type's. Each object is named
-`<cluster>-<host>` and marked as the cluster's, so one project holds several clusters, each
-seeing its own objects alone. `[cluster] project` names the project of every cloud host that
+`<locket>-<host>` and marked as the locket's, so one project holds several lockets, each
+seeing its own objects alone. `[locket] project` names the project of every cloud host that
 states none:
 
 ```toml
-[cluster]
+[locket]
 project = "acme-infra"
 
 [hosts.forge]
@@ -181,11 +182,12 @@ ports  = ["443/tcp"]
 
 ## How it works
 
-`locket apply` publishes each host's system to a log, builders build what it names for the
-NixOS hosts, a Mac builds its own, and each host runs `locket daemon` and switches itself.
-`locket ssh` is OpenSSH's `ssh` to any host: over the hypervisor's channel from a Mac to its
-own guest, over iroh otherwise. [CLAUDE.md](CLAUDE.md) holds the design, the code
-map and the invariants.
+`locket deploy` publishes each host's system to a log, builders build what it names for the
+NixOS hosts, a Mac builds its own, and each host runs `locket daemon` and switches itself. The
+hosts run the `locket` that deployed them: its own source is the locket's input, so upgrading is
+installing a new `locket` and deploying. `locket ssh` is OpenSSH's `ssh` to any host: over the
+hypervisor's channel from a Mac to its own guest, over iroh otherwise. [CLAUDE.md](CLAUDE.md)
+holds the design, the code map and the invariants.
 
 ## Inspired by
 
@@ -194,15 +196,15 @@ locket builds towards den and wasmCloud, on NixOS and Nix.
 - **NixOS and Nix**: a machine is a function of its configuration.
 - **den**: a feature written once, as a module that configures every class of host it touches.
 - **wasmCloud**: programs as stateless WebAssembly components.
-- **OpenTofu**: show the plan, then apply it, through each account's own API.
+- **OpenTofu**: show the diff, then deploy it, through each account's own API.
 
 ## Where it is going
 
-One loop (declare, plan, apply, converge, observe) covers one more kind of thing at each stage.
+One loop (declare, diff, deploy, converge, observe) covers one more kind of thing at each stage.
 
 1. **Machines**, today: hosts, guests, cloud hosts, modules, users, secrets, `ssh` and provider
    accounts.
-2. **Data**: your records and files live in the cluster's log and object store, and follow you
+2. **Data**: your records and files live in the locket's log and object store, and follow you
    across machines as configuration does.
 3. **Apps**: a program is a pure function from records to records, run by wasmtime, with
    adapters carrying the outside world in and out.
@@ -217,12 +219,13 @@ package build.
 
 ## Stability
 
-From 1.0 these keep their form within a major version: the command line above; the declaration
-(`clusters/<name>.toml`, a module's `{ inputs?; nixos?; darwin?; }`, `home/`, `secrets/`, `.secret`,
-`services/`); every persisted form (a later 1.x reads what an earlier one wrote; a new form is a
-new version of its format); a host's membership at `/etc/locket/cluster.toml`; the ssh
-configuration under `~/.ssh/locket/`. The crates' Rust interfaces, the Nix modules' internal
-options and the wording of `plan`'s lines may change.
+From 1.0 these keep their form within a major version: the command line above; the locket's
+files (`locket.toml`, `chain/<name>.toml`, a module's `{ inputs?; nixos?; darwin?; }`, `home/`,
+`secrets/`, `.secret`, `accounts/`); the key at `~/.config/locket/key`; every persisted form (a later 1.x
+reads what an earlier one wrote; a new form is a new version of its format); a host's membership
+at `/etc/locket/membership.toml`; the ssh configuration under `~/.ssh/locket/`. The crates' Rust
+interfaces, the Nix modules' internal options, the commands `locket help --all` adds and the
+wording of `diff`'s lines may change.
 
 ## License
 

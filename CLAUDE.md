@@ -1,21 +1,34 @@
 # Locket
 
-Run NixOS machines, a Mac and service accounts from one declared directory. `README.md` is for
-users; this file is the design and the rules for working here. Behaviour lives in rustdoc
+Run your machines and accounts: NixOS hosts, a Mac and provider accounts, kept in a locket and
+opened by one key. `README.md` is for users; this file is the design and the rules for working here. Behaviour lives in rustdoc
 (`cargo doc --no-deps --workspace`); a fact a test pins is stated by that test. Update a line here
 when a change makes it false.
 
 ## Intent
 
-One seed owns one person's infrastructure. Three measures decide a design, in order:
+One key owns one person's lockets. Three measures decide a design, in order:
 
 1. It fits in one head. A change that adds a concept removes one where it can.
 2. A part can be changed alone. Each crate has a deep interface and its own tests.
 3. It reads like what it stands on: nix's, NixOS's, iroh's, systemd's, OpenSSH's and Rust's names
    and shapes, used as their maintainers intend.
 
-State is derived: a system is a function of the declaration, a host of the log, a decision of the
-log's folds.
+State is derived: a system is a function of the locket's files, a host of the log, a decision of
+the log's folds.
+
+## Vocabulary
+
+| Word | Meaning |
+|---|---|
+| locket | Hosts that share one log, and the file that states them. |
+| host | A machine in a locket. |
+| chain | Several lockets under one key, one file each in `chain/`. |
+| account | A provider account the lockets hold: a DNS zone, a cloud project. |
+| key | The one secret a person holds, `~/.config/locket/key` or `LOCKET_KEY`; every locket's keys derive from it. |
+
+In the code, `Declaration` is a locket resolved onto its hosts, and `Seed<Root>`, `Seed<Cluster>`
+and `Seed<Host>` are the key and its derivations.
 
 ## Layout
 
@@ -30,46 +43,61 @@ crates/object/       the blob store over iroh-blobs: fetch, per-consumer tags, p
 crates/protocol/     the records, the topology, admission, the relay preset, the folds and decisions
 crates/provision/    accounts/: the accounts, the plan, each provider, cloud hosts
 crates/closure/      a nix closure as a hash sequence: added from nix's store, installed into it
-crates/declaration/  the cluster file, the tree walk, secrets, accounts/
-crates/build/        the cluster's flake, evaluation, each host's configuration, images and disks
+crates/declaration/  the locket's file, the tree walk, secrets, accounts/
+crates/build/        the locket's flake, evaluation, each host's configuration, images and disks
 crates/daemon/       `locket daemon`: one process over a platform, systemd's or launchd's, and its switch
-bin/locket/         the verbs: apply's pipeline, how a machine is created, a host's line, the settings
+bin/locket/          the commands: deploy's pipeline, discovery, how a machine is created, a host's line, the settings
 nix/                 lib.compose, options.locket, the NixOS and darwin modules, the package
 ```
 
-The declaration locket runs lives in `~/code/infrastructure`, a separate repository.
+The lockets this locket deploys live in `~/code/infrastructure`, a separate repository.
 
 ## The model
 
-- **Declaration.** `clusters/<name>.toml` names the inputs, the roles (`log` one host, `object` a
+- **Layout.** A locket is `locket.toml`, which states its `name`, or a file `chain/<name>.toml`,
+  named by its stem; `chain` is no locket's name. `accounts/`, `modules/` and `users/` sit beside
+  it and are shared by a chain's lockets. `locket` finds the nearest `locket.toml` or `chain/`
+  from the current directory or `-C`; a command that runs on a host with no files reads
+  `/etc/locket/membership.toml`. `locket new` writes `locket.toml`, `new chain` moves it to
+  `chain/<name>.toml`, and nothing derived from the name changes.
+- **The locket's file.** `[locket]` names `nixpkgs`, `nix-darwin`, `relay` and the `project`
+  of every cloud host that states none; the file also
+  holds the roles (`log` one host, `object` a
   set, `builder` a list of NixOS hosts; a Mac may hold `log` and `object`), `[defaults]` (modules,
   users and a `state-version` per class of host), and the hosts, each with `system`, `description`,
   `modules`, `users`, `state-version` and `ports`. A host's `system` is its platform, or the table of the Mac
   (`hypervisor`) or Google Cloud project it runs in. Each `.nix` file is `{ inputs?; nixos?;
   darwin?; }`; `home/` holds files placed in each user's home, and a module's
   `secrets/<name>.secret` a named secret, which units read; each `.secret` file is sealed under
-  the root seed, and a host holds each name once. `declaration` is the one reader; `build`
-  evaluates each host through the generated flake, whose lock is `clusters/<name>.lock`. `locket`
-  is an input of that flake; its `lib.schema` (`nix/schema.nix`) must match the applying
-  locket's.
-- **Identity.** `Seed<Root>` → `Seed<Cluster>` → `Seed<Host>`, BLAKE3 derivations by name; a
-  seed's id is the public half of its endpoint key. `Seed<Cluster>` also derives `Seed<Log>`, apart
-  from any host, sealed to the host that holds `log`; its id names the log. A NixOS host's
-  credential (`/boot/locket`) holds its seed, the cluster's names and id, the log's id and the
-  relay; a Mac derives its own from the root seed. `apply` holds each NixOS host's credential to
-  the derived one over `locket ssh root@<host>`: one that differs is rewritten and the host's
-  process restarted (`plan` shows `~ <host>` with `credential`); an unreachable host is listed and
-  checked by the next `apply`. A host admits the hosts the newest `Declaration` names and any
-  `locket` the cluster's key signed.
+  the key, and a host holds each name once. `declaration` is the one reader; `build` evaluates each host through the generated flake,
+  whose lock sits beside the locket's file, `locket.lock` or `chain/<name>.lock`.
+- **The tool deploys itself.** The generated flake's input `locket` is the running binary's own
+  source: the package is built with `LOCKET_SOURCE`, the `path:` reference of this flake's source
+  in the store, which the binary references and so keeps in its closure
+  (`build::inputs::source`; a cargo build names its own checkout). The configurations, the
+  records and the hosts' processes are therefore of the deploying binary's commit, and the lock
+  follows the binary. No input pins locket and no schema number is compared: one commit writes
+  the flake and composes it. Upgrading is installing a new `locket` and deploying.
+- **Identity.** `Seed<Root>` (the key) → `Seed<Cluster>` (a locket's, by its name) →
+  `Seed<Host>`, BLAKE3 derivations by name under fixed context strings that keep the word
+  `belmont`: changing one changes every id and unseals nothing. A seed's id is the public half of
+  its endpoint key. `Seed<Cluster>` also derives `Seed<Log>`, apart from any host, sealed to the
+  host that holds `log`; its id names the log. A NixOS host's
+  credential (`/boot/locket`) holds its seed, the locket's names and id, the log's id and the
+  relay; a Mac derives its own from the key. `deploy` holds each NixOS host's credential to the
+  derived one over `locket ssh root@<host>`: one that differs is rewritten and the host's process
+  restarted (`diff` shows `~ <host>` with `credential`); an unreachable host is listed and checked
+  by the next `deploy`. A host admits the hosts the newest `Declaration` names and any `locket`
+  the locket's key signed.
 - **Hosts.** Every host runs `locket daemon`, one process over its service manager (systemd on
   NixOS, launchd on a Mac), which follows the log, switches the host and reports what it runs.
-  Each kind of machine comes to exist one way (`bin/locket/src/create.rs`): a Mac by `apply` on
-  it; a machine of its own from the image `locket build` writes; a guest by
-  `apply` on its Mac, run by the hypervisor (an input of locket's flake); a cloud host by
-  `apply`'s services section, in the project its `system` or `[cluster] project` names. A cloud
+  Each kind of machine comes to exist one way (`bin/locket/src/create.rs`):
+  a Mac by `deploy` on it; a machine of its own from the image `locket image` writes; a guest by
+  `deploy` on its Mac, run by the hypervisor (an input of locket's flake); a cloud host by
+  `deploy`'s accounts section, in the project its `system` or `[locket] project` names. A cloud
   host holding `builder` needs about 8 GB of memory, to build locket.
 - **Images.** A new NixOS host boots the base image of its platform and state version, which
-  composes no host and is the same for every host of them, whenever the cluster can then deliver
+  composes no host and is the same for every host of them, whenever the locket can then deliver
   its system: when the log answers it, because another host holds the log, and a builder other
   than the host builds its system. It boots, reaches the log, is admitted once a `Declaration`
   names it, installs its system and switches, as from any system to the next. Only the bootstrap
@@ -78,16 +106,16 @@ The declaration locket runs lives in `~/code/infrastructure`, a separate reposit
   is given one: `Image::stamp` writes it into the ESP of a guest's or a machine of its own's disk;
   otherwise a NixOS host's system takes it at boot, when `/boot/locket` is absent, from the file
   `locket` of a FAT volume labelled `locket` (`build::volume`), writes it to `/boot/locket` and
-  removes it from the volume. A cloud host's instance boots its image, which the cluster keeps in
-  the project as `<cluster>-<digest>` for every instance of it, imported by the first creation
-  that needs it from the machine running `apply`, and the volume as a second disk; the machine
-  running `apply` refuses an image the project lacks and it cannot build before it changes the
-  project. Every object locket makes in a Google Cloud project is named `<cluster>-<host>` (the
-  network `<cluster>`) and belongs to one cluster by a mark carrying the cluster's id, its
-  `description` (a staging bucket's labels); a read lists the cluster's marked objects alone, so a
-  project holds several clusters and an object without the mark is never changed. A
-  machine of its own can take its credential the same way from a USB stick formatted FAT,
-  labelled `locket`, holding the credential as `locket`.
+  removes it from the volume. A cloud host's instance boots its image, which the locket keeps in
+  the project as `<locket>-<digest>` for every instance of it, imported by the first creation
+  that needs it from the machine running `deploy`, and the volume as a second disk; the machine
+  running `deploy` refuses an image the project lacks and it cannot build before it changes the
+  project. Every object locket makes in a Google Cloud project is named `<locket>-<host>` (the
+  network `<locket>`) and belongs to one locket by a mark carrying the locket's id, its
+  `description` (a staging bucket's labels); a read lists the locket's marked objects alone, so a
+  project holds several lockets and an object without the mark is never changed. A machine of its
+  own can take its credential the same way from a USB stick formatted FAT, labelled `locket`,
+  holding the credential as `locket`.
 - **The log.** One totally ordered store of records, each under a topic, written one way
   (`Writer::append`, conditional on the topic's newest when asked) and read one way
   (`Log::fold`). Appends are at least once, so every fold is idempotent. Records: `Declaration`
@@ -117,9 +145,9 @@ The declaration locket runs lives in `~/code/infrastructure`, a separate reposit
   - The follower leads from the marker in the same process, at the same id and offsets, binding
     the log's key before it acknowledges. A holder keeps its system until it has handed over
     (`Ref::next`).
-  - `plan` and `apply` refuse to move a log that answers unless both hosts have a `Status` from a
-    release that moves logs.
-- **Deploy by pull.** `apply` plans, creates absent machines, then publishes, asking nothing: it
+  - `diff` and `deploy` refuse to move a log that answers unless both hosts have reported a
+    `Status`.
+- **Deploy by pull.** `deploy` plans, creates absent machines, then publishes, asking nothing: it
   appends the `Declaration` and serves each derivation's closure until an object host holds it. A builder installs the derivation closure, builds, appends a `Deploy`. A host
   installs its system's closure, switches, appends a `Status`. A Mac has no builder: it builds its
   own. A closure is one iroh-blobs hash sequence, verified by BLAKE3. Each appends a `Progress`
@@ -141,17 +169,22 @@ The declaration locket runs lives in `~/code/infrastructure`, a separate reposit
 - **SSH.** OpenSSH's `ssh` through one `ProxyCommand`; each connection is one `sshd -i` with keys
   the host's seed derives. From a Mac to its own guest over `hypervisor connect`; otherwise over
   iroh through `locket proxy`.
-- **Services.** `accounts/<provider>/<account>/`, one file per resource beside the provider's
-  sealed token. An account named in `accounts/` is held to the declaration, so `plan` is where a
-  removal is seen before it happens. `apply` reads what each account holds and creates, updates,
+- **Accounts.** `accounts/<provider>/<account>/`, one file per resource beside the provider's
+  sealed token. An account named in `accounts/` is held to its files, so `diff` is where a
+  removal is seen before it happens. `deploy` reads what each account holds and creates, updates,
   replaces and removes, asking nothing. Each kind states its rules once as a `kind::Info`; each
   provider implements `Provider`.
 
-Not built: recovering a log whose named host is gone for good; moving the log between hosts that
-do not both run a release that moves logs, or to a host the same `apply` creates; replication of
-the log beyond one follower during a move; trial activation on macOS; tunables; compaction of the
-`progress` topic, whose superseded records the log keeps. Stored on
-purpose: a host's journal cursor and a switch's trial, and the mode of a log's store.
+- **Commands.** `deploy`, `diff`, `status`, `ssh`, `new`, `seal`, `update` and `image`, flat,
+  with `-C <DIR>` the one option, take a locket as an argument where one is needed (`ssh` as
+  `<locket>/<host>` when a host's name is not unique on the chain). The plumbing a unit or host
+  runs (`log`, `proxy`, `daemon`, `switch`, `sshd`) is hidden and listed by `locket help --all`.
+
+Not built: deploying every locket of a chain in one command; a locket key handed to someone who
+runs one locket; recovering a log whose named host is gone for good; moving the log to a host the
+same `deploy` creates; replication of the log beyond one follower during a move; trial activation
+on macOS; tunables; compaction of the `progress` topic, whose superseded records the log keeps.
+Stored on purpose: a host's journal cursor and a switch's trial, and the mode of a log's store.
 
 ## Invariants
 
@@ -177,14 +210,15 @@ purpose: a host's journal cursor and a switch's trial, and the mode of a log's s
 ## Working here
 
 - Tools load through direnv. While writing, `cargo check -p <crate>` and `cargo test -p <crate>`;
-  the workspace's log crate is `-p log@0.0.0`. Build rules on dev: `~/.cache/BUILD.md` (each
-  worktree its own build directory; at most two cargo builds at once).
-- The rapid gate, before every merge: `nix run .#test` (fmt, clippy, the tests in the dev profile
+  the workspace's log crate is `-p log@0.0.0`.
+- Heavy builds run through `on-build <command>` on the build machine; on dev use `-j4`, and only
+  when the load is under 9.
+- The rapid gate, before every merge: `on-build nix run .#test` (fmt, clippy, the tests in the dev profile
   on the warm build directory; `-- --ignore-default-filter` adds the compile-fail tests).
 - Tests are in-process Rust. Design them so the suite runs in seconds; test behaviour that will
   stay, not code likely to be replaced. No VM tests.
-- The cluster is tested in one process, on Linux and macOS and in the build sandbox:
-  `bin/locket/src/apply/cluster.rs` runs `apply`'s steps against hosts that each run
+- A locket is tested in one process, on Linux and macOS and in the build sandbox:
+  `bin/locket/src/apply/cluster.rs` runs `deploy`'s steps against hosts that each run
   `daemon::test_utils::serve` on a `Platform` of the test's, over a `nix::test_utils::Store` (nix's
   worker protocol, in memory) and iroh on loopback. The real machines alone show NixOS's switch,
   trial and boot counting, a Mac's launchd and switch, `locket ssh` sessions, relays and direct
@@ -231,14 +265,14 @@ purpose: a host's journal cursor and a switch's trial, and the mode of a log's s
 - Exit codes: 0 converged, 1 failed, 2 usage, 75 unfinished (transient, or hosts pending), 130
   interrupted. Panics are `expect("<the invariant>")`, never on input.
 - Versions: the release version is one line in `nix/workspace.nix`; the crates are `0.0.0`. A
-  persisted form that changes bumps `nix/schema.nix`.
+  persisted form that changes bumps its `identity::Format` version.
 - Conventional commits; a breaking change carries `!`. No attribution trailers.
 
 ## Release
 
-1. The rapid gate, `nix run .#test`, then the build gate, `nix flake check`: the package, every
+1. The rapid gate, `on-build nix run .#test`, then the build gate, `on-build nix flake check`: the package, every
    test with the compile-fail tests and doctests, and the module evaluations, in the sandbox.
 2. Bump `version` in `nix/workspace.nix`, add the release to `CHANGELOG.md`, commit `chore:
    release <version>`, tag `v<version>`, push both.
-3. In `~/code/infrastructure`: `locket update locket`, `locket plan`, `locket apply`, commit
-   `clusters/<name>.lock`.
+3. In `~/code/infrastructure`: install the release's `locket`, then `locket diff` and
+   `locket deploy`, and commit the lock it wrote.
