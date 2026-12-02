@@ -72,6 +72,7 @@ use serde::Deserialize;
 use serde_json::{Value as Json, json};
 use tokio::sync::OnceCell;
 
+use crate::Error;
 use crate::google;
 use crate::http::{self, Call, Failure};
 use crate::kind::{self, Effects, Info, Step};
@@ -381,13 +382,20 @@ impl Zone {
 }
 
 impl FromStr for Zone {
-    type Err = String;
+    type Err = Error;
 
     /// Reads `<region>-<letter>`: a region of lower-case words joined by `-`, ending in a digit,
     /// and one lower-case letter.
-    fn from_str(text: &str) -> Result<Zone, String> {
-        let refused =
-            || format!("invalid zone `{text}`: expected `<region>-<letter>`, as `us-central1-a`");
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Declared`] for any other text.
+    fn from_str(text: &str) -> Result<Zone, Error> {
+        let refused = || {
+            Error::declared(format!(
+                "invalid zone `{text}`: expected `<region>-<letter>`, as `us-central1-a`"
+            ))
+        };
         let (region, letter) = text.rsplit_once('-').ok_or_else(refused)?;
         let lower = |part: &str| {
             !part.is_empty()
@@ -408,9 +416,9 @@ impl FromStr for Zone {
 }
 
 impl TryFrom<String> for Zone {
-    type Error = String;
+    type Error = Error;
 
-    fn try_from(text: String) -> Result<Zone, String> {
+    fn try_from(text: String) -> Result<Zone, Error> {
         text.parse()
     }
 }
@@ -482,11 +490,19 @@ impl Port {
 }
 
 impl FromStr for Port {
-    type Err = String;
+    type Err = Error;
 
-    fn from_str(text: &str) -> Result<Port, String> {
-        let refused =
-            || format!("invalid port `{text}`: expected `<port>[-<port>]/<tcp|udp>`, as `443/tcp`");
+    /// Reads `<port>[-<port>]/<tcp|udp>`.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Declared`] for any other text.
+    fn from_str(text: &str) -> Result<Port, Error> {
+        let refused = || {
+            Error::declared(format!(
+                "invalid port `{text}`: expected `<port>[-<port>]/<tcp|udp>`, as `443/tcp`"
+            ))
+        };
         let (ports, protocol) = text.split_once('/').ok_or_else(refused)?;
         let protocol: Protocol = protocol.parse().map_err(|_| refused())?;
         let number = |text: &str| text.parse::<u16>().ok().filter(|port| *port > 0);
@@ -506,9 +522,9 @@ impl FromStr for Port {
 }
 
 impl TryFrom<String> for Port {
-    type Error = String;
+    type Error = Error;
 
-    fn try_from(text: String) -> Result<Port, String> {
+    fn try_from(text: String) -> Result<Port, Error> {
         text.parse()
     }
 }
@@ -602,7 +618,7 @@ fn allowed<'a>(ports: impl IntoIterator<Item = &'a Port>) -> Json {
 ///
 /// # Errors
 ///
-/// [`Error::Declared`](crate::Error::Declared) when a host's names are refused
+/// [`Error::Declared`] when a host's names are refused
 /// ([`Cluster::refused`]).
 pub(crate) fn resources(
     cluster: &Cluster,
@@ -615,7 +631,7 @@ pub(crate) fn resources(
     let mut resources = Vec::new();
     for host in hosts {
         if let Some(refused) = cluster.refused(project, &host.name) {
-            return Err(crate::Error::declared(refused));
+            return Err(Error::declared(refused));
         }
         let name = cluster.named(&host.name);
         resources.push((
