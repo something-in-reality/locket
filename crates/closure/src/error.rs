@@ -5,6 +5,7 @@
 use identity::EndpointId;
 use iroh::endpoint::ConnectError;
 use iroh_blobs::get::GetError;
+use iroh_blobs::get::fsm::DecodeError;
 use protocol::Closure;
 
 /// The result of a `closure` operation.
@@ -63,19 +64,28 @@ pub enum Error {
 }
 
 impl Error {
-    /// Returns whether the operation that failed is worth trying again as it is: a provider was
-    /// unreachable or none is named, or the nix daemon's connection failed. A store that refused,
-    /// a provider that was reached and lacks the closure, and a closure that fails to read or to
-    /// install are not.
+    /// Returns whether the operation that failed is worth trying again as it is: whether the
+    /// closure may be there later. A `Declaration` lands before an object host holds the closures
+    /// it names, as the store pulls, so a closure not there yet is no failure: a provider
+    /// unreachable or none named, a provider that does not hold a blob or whose stream ends, a
+    /// NAR whose source fails mid-stream, and the nix daemon's connection failing are transient.
+    /// A blob that fails its BLAKE3 verification, a closure that departs from its layout, a store
+    /// that refused and a path the nix daemon refused are not.
     #[must_use]
     pub fn is_transient(&self) -> bool {
         match self {
             Error::Connect { .. } | Error::NoProvider { .. } => true,
-            Error::Fetch { .. } | Error::Metadata { .. } | Error::Layout { .. } => false,
+            Error::Fetch { source, .. } => !matches!(
+                **source,
+                GetError::Decode {
+                    source: DecodeError::ParentHashMismatch { .. }
+                        | DecodeError::LeafHashMismatch { .. },
+                    ..
+                }
+            ),
+            Error::Metadata { .. } | Error::Layout { .. } => false,
             Error::Object(error) => !matches!(error, object::Error::Store(_)),
-            Error::Nix(error) => {
-                !matches!(error, nix::Error::Refused { .. } | nix::Error::Source(_))
-            }
+            Error::Nix(error) => !matches!(error, nix::Error::Refused { .. }),
         }
     }
 }
