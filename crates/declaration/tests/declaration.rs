@@ -962,8 +962,8 @@ async fn unread_beside(dir: &Path, hosts: Hosts<'_>) -> Vec<String> {
 // A cloud host resolves with its instance, and once evaluated declares its project's resources
 // beside the accounts of `accounts/`, its firewall rule admitting the ports its system's
 // firewall admits: a project its hosts name is read, here unread for its missing token; without
-// the locket, or with one not evaluated, it is not read; a host naming a project `accounts/`
-// does not declare is refused.
+// the locket, or with one not evaluated, it is not read; a cloud host without requirements, and
+// one naming a project `accounts/` does not declare, are refused.
 #[tokio::test(flavor = "multi_thread")]
 async fn cloud_hosts_declare_their_projects_resources() {
     let dir = fixture_copy();
@@ -1012,6 +1012,19 @@ async fn cloud_hosts_declare_their_projects_resources() {
         );
     }
 
+    let refused = declaration::accounts(
+        dir.path(),
+        &known_root(),
+        Hosts::Evaluated(&declaration, &BTreeMap::new(), &BTreeMap::new()),
+        None,
+    )
+    .expect_err("a cloud host without requirements");
+    assert!(
+        chain(&refused).contains("cloud host `forge` has no requirements evaluated"),
+        "{}",
+        chain(&refused)
+    );
+
     rewrite(dir.path(), MANIFEST, |text| {
         text.replace("acme-infra", "other-project")
     });
@@ -1019,7 +1032,7 @@ async fn cloud_hosts_declare_their_projects_resources() {
     let refused = declaration::accounts(
         dir.path(),
         &known_root(),
-        Hosts::Evaluated(&declaration, &BTreeMap::new(), &BTreeMap::new()),
+        Hosts::Evaluated(&declaration, &requirements, &BTreeMap::new()),
         None,
     )
     .expect_err("an undeclared project");

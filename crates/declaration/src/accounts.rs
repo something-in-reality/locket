@@ -139,14 +139,21 @@ pub fn accounts<'a>(
                 name: declared.name().to_string(),
                 id: declared.id().to_z32(),
             };
-            let cloud_hosts = declared.hosts().filter_map(|host| {
-                let ports = requirements
-                    .get(host.name())
-                    .map(|required| &required.ports);
-                cloud(host, ports.into_iter().flatten().copied())
-            });
+            let cloud_hosts = declared
+                .hosts()
+                .filter(|host| matches!(host.machine(), Machine::Cloud(_)))
+                .map(|host| {
+                    let required = requirements.get(host.name()).ok_or_else(|| {
+                        Error::declared(format!(
+                            "cloud host `{}` has no requirements evaluated",
+                            host.name()
+                        ))
+                    })?;
+                    Ok(cloud(host, required.ports.iter().copied()))
+                })
+                .collect::<Result<Vec<_>>>()?;
             declaration = declaration
-                .with_hosts(&owner, cloud_hosts)?
+                .with_hosts(&owner, cloud_hosts.into_iter().flatten())?
                 .with_requirements(
                     &owner,
                     requirements,
