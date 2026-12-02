@@ -64,8 +64,9 @@ impl Error {
     /// Returns whether the operation may succeed if retried as it is.
     ///
     /// A failure to reach or transfer a closure is transient: a `Declaration` lands before an
-    /// object host holds its closures. A refusal, by the blob store or nix, and a wrong closure,
-    /// whose blob fails verification or which departs from its layout, are not.
+    /// object host holds its closures. A wrong closure, whose blob fails verification or which
+    /// departs from its layout, is not. The blob store's and nix's failures are as
+    /// [`object::Error::is_transient`] and [`nix::Error::is_transient`] say.
     #[must_use]
     pub fn is_transient(&self) -> bool {
         match self {
@@ -79,8 +80,8 @@ impl Error {
                 }
             ),
             Error::Metadata { .. } | Error::Layout { .. } => false,
-            Error::Object(error) => !matches!(error, object::Error::Store(_)),
-            Error::Nix(error) => !matches!(error, nix::Error::Refused { .. }),
+            Error::Object(error) => error.is_transient(),
+            Error::Nix(error) => error.is_transient(),
         }
     }
 }
@@ -94,5 +95,30 @@ impl From<iroh_blobs::api::RequestError> for Error {
 impl From<iroh_blobs::api::ExportBaoError> for Error {
     fn from(error: iroh_blobs::api::ExportBaoError) -> Self {
         Error::Object(error.into())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use iroh_blobs::{Hash, HashAndFormat};
+
+    use super::*;
+
+    // The blob store's and nix's failures are classified where they are defined: a disk without
+    // room and a refusal stand, a broken connection to the daemon is retried.
+    #[test]
+    fn classification_delegates_to_the_source() {
+        let full = object::Error::Full {
+            content: HashAndFormat::raw(Hash::new(b"closure")),
+            needed: 2,
+            available: 1,
+        };
+        assert!(!Error::Object(full).is_transient());
+        let refused = nix::Error::Refused {
+            message: String::from("path is not valid"),
+        };
+        assert!(!Error::Nix(refused).is_transient());
+        let lost = std::io::Error::from(std::io::ErrorKind::ConnectionReset);
+        assert!(Error::Nix(nix::Error::Daemon(lost)).is_transient());
     }
 }

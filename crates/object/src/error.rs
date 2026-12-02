@@ -83,6 +83,27 @@ pub enum Error {
     },
 }
 
+impl Error {
+    /// Returns whether the operation may succeed if retried as it is.
+    ///
+    /// A provider not reached, or not serving the content yet, is transient: the content may be
+    /// served later. A failure of this host's own store or disk, a disk without room, and a bad
+    /// prefix stand until someone changes them.
+    #[must_use]
+    pub fn is_transient(&self) -> bool {
+        match self {
+            Error::Connect { .. }
+            | Error::Unserved { .. }
+            | Error::Fetch { .. }
+            | Error::Observe { .. }
+            | Error::NoProvider { .. } => true,
+            Error::Store(_) | Error::Prefix { .. } | Error::Full { .. } | Error::Disk { .. } => {
+                false
+            }
+        }
+    }
+}
+
 impl From<iroh_blobs::api::RequestError> for Error {
     fn from(error: iroh_blobs::api::RequestError) -> Self {
         Error::Store(error.into())
