@@ -791,7 +791,7 @@ fn relay_is_the_one_the_declaration_names() {
         .expect("a credential");
     assert_eq!(
         (
-            declaration.membership().cluster().relay(),
+            declaration.membership().locket().relay(),
             credential.relay()
         ),
         (None, None)
@@ -815,7 +815,7 @@ fn relay_is_the_one_the_declaration_names() {
     let relay = credential.relay().map(|relay| relay.as_str());
     assert_eq!(relay, Some("https://relay.example.org/"));
     assert_eq!(
-        declaration.membership().cluster().relay(),
+        declaration.membership().locket().relay(),
         credential.relay()
     );
     let membership =

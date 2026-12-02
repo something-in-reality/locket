@@ -78,6 +78,6 @@ roles = []
 [membership]
 name = "dev"
 
-[membership.cluster]
+[membership.locket]
 id = "208de09e6948c8f7d7bfe39eec074c41ccb4e248aead2e7b68c5a4923bb4d80b"
 log = "faeb64af5f1ca46a1dd03b87b0493da8a7b5b29d04f81cc060c0420134ce758b"

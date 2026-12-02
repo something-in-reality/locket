@@ -15,7 +15,7 @@ pub const MEMBERSHIP: &str = "/etc/locket/membership.toml";
 
 /// A locket's public identity: its id, the log's id, and its relay if it declares one.
 ///
-/// It is the `[cluster]` table of a host's [`Membership`]. With it a verb reaches a host by name:
+/// It is the `[locket]` table of a host's [`Membership`]. With it a verb reaches a host by name:
 /// the host's id derives from the locket's seed, which [`Pinned::verify`] holds to the id, and its
 /// endpoint binds on [`Pinned::relay`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -70,19 +70,19 @@ impl Pinned {
 
 /// The locket a machine belongs to: its name and [`Pinned`] identity, all public.
 ///
-/// Each host's system installs it at [`MEMBERSHIP`] as TOML: `name`, and the `[cluster]` table.
+/// Each host's system installs it at [`MEMBERSHIP`] as TOML: `name`, and the `[locket]` table.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Membership {
     name: Name,
-    cluster: Pinned,
+    locket: Pinned,
 }
 
 impl Membership {
-    /// Returns the membership of the locket `name`, pinned as `cluster`.
+    /// Returns the membership of the locket `name`, pinned as `locket`.
     #[must_use]
-    pub fn new(name: Name, cluster: Pinned) -> Self {
-        Membership { name, cluster }
+    pub fn new(name: Name, locket: Pinned) -> Self {
+        Membership { name, locket }
     }
 
     /// Returns the membership of the locket declared at `manifest`, `locket.toml` or
@@ -94,8 +94,8 @@ impl Membership {
     /// [`Locket::open`](crate::Locket::open) reads the file.
     pub fn open(manifest: impl AsRef<Path>, root: &Seed<Root>) -> Result<Self> {
         let (name, document) = Manifest::read(manifest.as_ref())?;
-        let cluster = root.child(&name);
-        let pinned = Pinned::derive(&cluster, document.locket.relay);
+        let locket = root.child(&name);
+        let pinned = Pinned::derive(&locket, document.locket.relay);
         Ok(Membership::new(name, pinned))
     }
 
@@ -126,8 +126,8 @@ impl Membership {
 
     /// Returns the locket's pinned identity.
     #[must_use]
-    pub fn cluster(&self) -> &Pinned {
-        &self.cluster
+    pub fn locket(&self) -> &Pinned {
+        &self.locket
     }
 }
 
@@ -153,30 +153,30 @@ mod tests {
 
     const DOCUMENT: &str = r#"name = "dev"
 
-[cluster]
+[locket]
 id = "208de09e6948c8f7d7bfe39eec074c41ccb4e248aead2e7b68c5a4923bb4d80b"
 log = "493b2d3b6138015f623f49d18125ff29d7c4bf9a16ed8ddf1277e75ef7a28716"
 relay = "https://relay.example.org/"
 "#;
 
-    // The membership reads its name and the `[cluster]` table of its identity, and refuses
+    // The membership reads its name and the `[locket]` table of its identity, and refuses
     // a key its grammar does not name.
     #[test]
     fn membership_reads_the_name_and_the_pinned_identity() {
         let membership: Membership = DOCUMENT.parse().expect("a membership");
         assert_eq!(membership.name().as_str(), "dev");
-        let cluster = membership.cluster();
+        let locket = membership.locket();
         assert_eq!(
-            cluster.log().to_string(),
+            locket.log().to_string(),
             "493b2d3b6138015f623f49d18125ff29d7c4bf9a16ed8ddf1277e75ef7a28716"
         );
         assert_eq!(
-            cluster.relay().map(|relay| relay.as_str()),
+            locket.relay().map(|relay| relay.as_str()),
             Some("https://relay.example.org/")
         );
         assert_eq!(toml::to_string(&membership).expect("a document"), DOCUMENT);
         for edited in [
-            DOCUMENT.replacen("[cluster]", "[cluster]\nname = \"dev\"", 1),
+            DOCUMENT.replacen("[locket]", "[locket]\nname = \"dev\"", 1),
             format!("version = 1\n{DOCUMENT}"),
         ] {
             let refusal = edited.parse::<Membership>().expect_err(&edited);

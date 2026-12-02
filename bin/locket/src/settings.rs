@@ -463,7 +463,7 @@ pub(crate) mod tests {
     /// A membership of the locket `dev`.
     const MEMBERSHIP_OF_DEV: &str = r#"name = "dev"
 
-[cluster]
+[locket]
 id = "208de09e6948c8f7d7bfe39eec074c41ccb4e248aead2e7b68c5a4923bb4d80b"
 log = "493b2d3b6138015f623f49d18125ff29d7c4bf9a16ed8ddf1277e75ef7a28716"
 "#;
@@ -499,7 +499,7 @@ log = "493b2d3b6138015f623f49d18125ff29d7c4bf9a16ed8ddf1277e75ef7a28716"
         let root = Seed::<Root>::generate();
         let derived = found.membership(&root).expect("the derived membership");
         assert_eq!(derived.name(), &name("dev"));
-        assert_eq!(derived.cluster().log(), root.child(&name("dev")).log().id());
+        assert_eq!(derived.locket().log(), root.child(&name("dev")).log().id());
 
         let found = here
             .source_from(outside.path(), &membership, None)

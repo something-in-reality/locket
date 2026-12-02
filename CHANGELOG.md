@@ -23,6 +23,8 @@ installed again or moved by hand.
 - A locket is `locket.toml`, which states its `name` in `[locket]`, or `chain/<name>.toml` in a
   chain of several; it was `clusters/<name>.toml`. The table `[cluster]` is `[locket]`, and the
   lock sits beside the file, `locket.lock` or `chain/<name>.lock`.
+- A host's membership, `/etc/locket/membership.toml`, holds its identity as `[locket]`; it was
+  `[cluster]`. A host reads the new table once it runs a system of this release.
 - The project of every cloud host that states none is `[defaults] project`, beside the other
   defaults; `[locket]` holds no `project`.
 - `services/` is `accounts/`. A secret's path is part of its seal, so each provider's token is

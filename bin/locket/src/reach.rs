@@ -61,7 +61,7 @@ impl Reach {
         hosts: impl IntoIterator<Item = Id<Host>>,
         endpoint: Builder,
     ) -> Result<Reach> {
-        let pinned = membership.cluster();
+        let pinned = membership.locket();
         let locket = root.child(membership.name());
         pinned.verify(&locket)?;
         let client = Client::bind(endpoint, &locket, hosts.into_iter().map(EndpointId::from))
@@ -118,7 +118,7 @@ impl Reach {
 /// Returns the builder of a process's endpoint in the locket `membership` pins: on the relay it
 /// pins, or n0's ([`Relay`]).
 pub(crate) fn endpoint(membership: &Membership) -> Builder {
-    Endpoint::builder(Relay::from(membership.cluster().relay().cloned()))
+    Endpoint::builder(Relay::from(membership.locket().relay().cloned()))
 }
 
 /// The newest record of the `declaration` topic that this locket skips, with why, while no

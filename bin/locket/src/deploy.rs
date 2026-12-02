@@ -307,13 +307,13 @@ fn building(holding: &protocol::Topology, assigned: &BTreeMap<Name, Name>) -> Re
 }
 
 /// Refuses `declared`, the membership the declaration gives its hosts, when `installed`, this
-/// machine's membership, is of the same cluster and pins another relay: moving the relay is not
-/// built. A machine of no cluster holds nothing.
+/// machine's membership, is of the same locket and pins another relay: moving the relay is not
+/// built. A machine of no locket holds nothing.
 fn held(installed: Option<&Membership>, declared: &Membership) -> Result<()> {
     let Some(installed) = installed.filter(|installed| installed.name() == declared.name()) else {
         return Ok(());
     };
-    let (installed, declared) = (installed.cluster(), declared.cluster());
+    let (installed, declared) = (installed.locket(), declared.locket());
     if installed.relay() != declared.relay() {
         let relay = |relay: Option<&RelayUrl>| {
             relay.map_or(String::from("n0's"), |relay| format!("`{relay}`"))
@@ -1201,13 +1201,13 @@ pub(crate) mod tests {
         assert!(kept(&both.borrow(), &moved_to_b).is_ok());
     }
 
-    // A declaration whose relay differs from what this machine's membership of the same cluster
+    // A declaration whose relay differs from what this machine's membership of the same locket
     // pins is refused; one whose log's id differs, as a membership written while the log's id was
-    // its host's, is not; a machine of no cluster, or of another, is not held.
+    // its host's, is not; a machine of no locket, or of another, is not held.
     #[test]
     fn a_declaration_that_moves_the_relay_is_refused() {
         let membership = |name: &str, log: &str, relay: &str| -> Membership {
-            format!("name = \"{name}\"\n[cluster]\nid = \"{OLD}\"\nlog = \"{log}\"\n{relay}")
+            format!("name = \"{name}\"\n[locket]\nid = \"{OLD}\"\nlog = \"{log}\"\n{relay}")
                 .parse()
                 .expect("a membership")
         };

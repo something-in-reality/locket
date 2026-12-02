@@ -143,7 +143,7 @@ pub(crate) async fn serve(
 
     let root = crate::settings::root()?;
     let membership = settings.source(None)?.membership(&root)?;
-    let pinned = membership.cluster();
+    let pinned = membership.locket();
     pinned.verify(&root.child(membership.name()))?;
     let names = Names {
         locket: membership.name().clone(),
