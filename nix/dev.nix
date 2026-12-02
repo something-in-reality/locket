@@ -21,6 +21,10 @@
         };
         packages = [ pkgs.cargo-nextest ];
         env.BELMONT_OPENSSH = openssh;
+        # One cargo build directory for every worktree.
+        shellHook = ''
+          export CARGO_BUILD_BUILD_DIR="$HOME/.cache/belmont/build"
+        '';
       };
 
       treefmt = {
