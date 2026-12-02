@@ -70,19 +70,21 @@ in
     # The host's credential where the disk it booted carries none at /boot/locket: taken from the
     # file `locket` of the FAT volume labelled `locket`, a second disk of a Compute Engine
     # instance or a USB stick on a machine of its own, written to /boot/locket, and overwritten
-    # and removed from the volume. A stamped disk never runs it.
+    # and removed from the volume. It waits for the volume only while /boot/locket is absent; at
+    # every boot it removes from a volume present the copy of the credential /boot/locket holds,
+    # which a boot that ended between the two steps left there.
     systemd.services.locket-credential = {
       description = "locket's credential from the volume labelled locket";
       wantedBy = [ "locket.service" ];
       before = [ "locket.service" ];
       requires = [ "boot.mount" ];
       after = [ "boot.mount" ];
-      unitConfig.ConditionPathExists = "!/boot/locket";
       restartIfChanged = false;
       path = [
         config.systemd.package
         pkgs.util-linux
         pkgs.coreutils
+        pkgs.diffutils
       ];
       serviceConfig = {
         Type = "oneshot";
@@ -90,14 +92,22 @@ in
       };
       script = ''
         volume=/dev/disk/by-label/locket
-        udevadm wait --timeout=120 "$volume"
+        if [ ! -e /boot/locket ]; then
+          udevadm wait --timeout=120 "$volume"
+        elif [ ! -e "$volume" ]; then
+          exit 0
+        fi
         mkdir /tmp/volume
         mount -t vfat -o umask=0077 "$volume" /tmp/volume
-        cp /tmp/volume/locket /boot/locket.new
-        sync /boot/locket.new
-        mv /boot/locket.new /boot/locket
-        sync /boot
-        shred --remove /tmp/volume/locket
+        if [ ! -e /boot/locket ]; then
+          cp /tmp/volume/locket /boot/locket.new
+          sync /boot/locket.new
+          mv /boot/locket.new /boot/locket
+          sync /boot
+        fi
+        if cmp -s /tmp/volume/locket /boot/locket; then
+          shred --remove /tmp/volume/locket
+        fi
         umount /tmp/volume
       '';
     };
