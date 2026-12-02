@@ -1,6 +1,4 @@
-//! The crate's error: the blob store refusing, a provider unreachable or failing to serve a
-//! closure's blobs, a list of providers without one to dial, nix's daemon refusing a path, and a
-//! closure departing from its layout.
+//! The crate's [`Error`].
 
 use identity::EndpointId;
 use iroh::endpoint::ConnectError;
@@ -35,14 +33,13 @@ pub enum Error {
         /// What the transfer refused.
         source: Box<GetError>,
     },
-    /// A closure has no provider to stream from: the list is empty or names only the caller's
-    /// own endpoint.
+    /// A closure has no provider other than the caller.
     #[error("no provider for build `{closure}` besides this endpoint")]
     NoProvider {
         /// The closure.
         closure: Closure,
     },
-    /// nix refused.
+    /// A nix error.
     #[error(transparent)]
     Nix(#[from] nix::Error),
     /// A closure's metadata fails to decode.
@@ -53,7 +50,7 @@ pub enum Error {
         /// What the decoding refused.
         source: Box<identity::Error>,
     },
-    /// A closure departs from its layout: its metadata, then one NAR per path.
+    /// A closure's hash sequence is not its metadata followed by one NAR per path.
     #[error("invalid build `{closure}`: expected its metadata and one NAR per path, found {found}")]
     Layout {
         /// The closure.
@@ -64,13 +61,11 @@ pub enum Error {
 }
 
 impl Error {
-    /// Returns whether the operation that failed is worth trying again as it is: whether the
-    /// closure may be there later. A `Declaration` lands before an object host holds the closures
-    /// it names, as the store pulls, so a closure not there yet is no failure: a provider
-    /// unreachable or none named, a provider that does not hold a blob or whose stream ends, a
-    /// NAR whose source fails mid-stream, and the nix daemon's connection failing are transient.
-    /// A blob that fails its BLAKE3 verification, a closure that departs from its layout, a store
-    /// that refused and a path the nix daemon refused are not.
+    /// Returns whether the operation may succeed if retried as it is.
+    ///
+    /// A failure to reach or transfer a closure is transient: a `Declaration` lands before an
+    /// object host holds its closures. A refusal, by the blob store or nix, and a wrong closure,
+    /// whose blob fails verification or which departs from its layout, are not.
     #[must_use]
     pub fn is_transient(&self) -> bool {
         match self {

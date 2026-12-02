@@ -1,4 +1,4 @@
-//! A closure of a store path in the blob store, added from nix's store and installed into it.
+//! A store path's closure in the blob store: [`add`] and [`install`].
 
 use std::future;
 use std::io;
@@ -26,8 +26,7 @@ use crate::error::{Error, Result};
 /// The length of the pipe a NAR crosses from the daemon into the blob store.
 const PIPE: usize = 64 * 1024;
 
-/// A closure's first blob: what the store records of each of its paths, each after the paths it
-/// refers to.
+/// A closure's first blob: the [`PathInfo`] of each path, each after its references.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct Metadata(Vec<PathInfo>);
 
@@ -35,17 +34,15 @@ impl Format for Metadata {
     const NAME: &'static str = "a closure's metadata";
 }
 
-/// Adds the closure of `store_path` to `store` from the store `daemon` holds: its metadata, then
-/// each path's NAR, as each streams from the daemon, then the hash sequence over them all. Returns
-/// the closure and the temporary tag that holds it.
+/// Adds the closure of `store_path` from `daemon`'s store to `store`, returning the closure and a
+/// temporary tag that holds it.
 ///
-/// Equal closures add as equal hash sequences. The closure stays while the tag lives, or while a
-/// tag of `store` names it.
+/// Equal closures add as equal hash sequences. The closure stays while the tag lives or a tag of
+/// `store` names it.
 ///
 /// # Errors
 ///
-/// [`Error::Nix`] when the daemon fails to read the closure, and [`Error::Object`] when the store
-/// fails to take a blob.
+/// [`Error::Nix`] if the daemon fails, and [`Error::Object`] if the store refuses a blob.
 ///
 /// # Examples
 ///
@@ -92,36 +89,28 @@ pub async fn add(
     Ok((Closure::from(*held.hash().as_bytes()), held))
 }
 
-/// Returns `closure` as iroh-blobs' content: its hash, read as a hash sequence, which is how a
-/// blob store tags, fetches and awaits one.
+/// Returns `closure` as iroh-blobs content, a hash sequence, by which a blob store tags, fetches
+/// and awaits it.
 #[must_use]
 pub fn content(closure: Closure) -> HashAndFormat {
     HashAndFormat::hash_seq(Hash::from_bytes(closure.into()))
 }
 
-/// Adds `closure` to the store `daemon` holds: its metadata, then each path the store lacks from
-/// its NAR, in the metadata's order. `endpoint`'s own id is left out of `providers`.
+/// Adds `closure` to `daemon`'s store: each path the store lacks, from its NAR, in order.
 ///
-/// With `store`, the host's blob store, the closure is fetched into it from `providers` when
-/// it lacks any of it ([`Store::fetch`]), and installed from its blobs, in process, held by a
-/// temporary tag from before the fetch until its last path is in nix's store, so the
-/// collector takes no blob of it meanwhile. Without a blob store, or when `store` fails to
-/// fetch the closure or to read a blob of it, the paths still lacking are streamed from the
-/// first of `providers` that serves them, each dialled with `endpoint`.
+/// With `store`, the host's blob store, the closure is fetched into it from `providers`
+/// ([`Store::fetch`]) and installed from its blobs, held by a temporary tag until its last path is
+/// in nix's store. Otherwise, or if the blob store fails, the missing paths stream from the first
+/// of `providers` that serves them, dialled with `endpoint`; `endpoint`'s own id is skipped.
 ///
-/// Each path is a temporary root of `daemon`'s connection from before the store is asked for
-/// it, so the garbage collector keeps every path a later path refers to. BLAKE3 verifies
-/// every blob against the closure's hash as it arrives, and the daemon holds each NAR to the
-/// hash and size the metadata records, so a path enters the store only whole. A provider that
-/// fails part way leaves the paths it added and the connection to the daemon ready, and the
-/// next provider adds the rest.
+/// A path enters the store only whole: BLAKE3 verifies each blob as it arrives, and the daemon
+/// checks each NAR against the metadata. Each path is a temporary root from before it is
+/// requested, so the garbage collector keeps every path a later one refers to. A provider that
+/// fails part way leaves its paths added, and the next adds the rest.
 ///
 /// # Errors
 ///
-/// The last provider's refusal: [`Error::Connect`] when it is unreachable, [`Error::Fetch`]
-/// when it fails to serve a blob, [`Error::Metadata`] and [`Error::Layout`] when the closure
-/// departs from its layout, and [`Error::Nix`] when the daemon refuses a path.
-/// [`Error::NoProvider`] when `providers` holds no id but `endpoint`'s.
+/// The last provider's error, and [`Error::NoProvider`] if `providers` names none but `endpoint`.
 ///
 /// # Examples
 ///
@@ -189,8 +178,7 @@ pub async fn install(
     Err(refusal.unwrap_or(Error::NoProvider { closure }))
 }
 
-/// Adds `closure` to the store `daemon` holds from `blobs`: its metadata, then the NAR of each
-/// path the store lacks, in the metadata's order.
+/// Adds `closure` to `daemon`'s store from `blobs`: each path the store lacks, in order.
 async fn install_from(closure: Closure, blobs: &impl Source, daemon: &mut Daemon) -> Result<()> {
     let sequence = blobs.bytes(Hash::from_bytes(closure.into())).await?;
     let (metadata, nars) = layout(closure, sequence)?;
@@ -220,11 +208,11 @@ async fn install_from(closure: Closure, blobs: &impl Source, daemon: &mut Daemon
     Ok(())
 }
 
-/// Returns the hashes of `sequence`, `closure`'s hash sequence: its metadata's, then each NAR's.
+/// Returns the hashes of `closure`'s hash sequence `sequence`: its metadata's, then each NAR's.
 ///
 /// # Errors
 ///
-/// [`Error::Layout`] when `sequence` holds other than whole hashes, or none.
+/// [`Error::Layout`] if `sequence` is not a non-empty sequence of hashes.
 fn layout(closure: Closure, sequence: Bytes) -> Result<(Hash, Vec<Hash>)> {
     let refused = |found: &str| Error::Layout {
         closure,
@@ -239,13 +227,12 @@ fn layout(closure: Closure, sequence: Bytes) -> Result<(Hash, Vec<Hash>)> {
     Ok((metadata, hashes.collect()))
 }
 
-/// Where an installation reads a closure's blobs: a provider over a connection, or the host's own
-/// blob store in process.
+/// Where an installation reads a closure's blobs: a provider, or the host's own blob store.
 trait Source {
     /// Returns the blob `hash` whole.
     async fn bytes(&self, hash: Hash) -> Result<Bytes>;
 
-    /// Returns the blob `hash` as a reader of its bytes.
+    /// Returns a reader of the blob `hash`.
     fn reader(&self, hash: Hash) -> impl AsyncRead + Unpin;
 }
 
@@ -259,7 +246,7 @@ impl Source for Store {
     }
 }
 
-/// A provider's blobs of `closure` over a connection to it, each chunk verified as it arrives.
+/// A provider's blobs of `closure`, each chunk verified as it arrives.
 struct Provider {
     closure: Closure,
     provider: EndpointId,
