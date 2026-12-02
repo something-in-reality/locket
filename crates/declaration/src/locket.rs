@@ -42,7 +42,7 @@ use crate::tree::Imports;
 pub struct Locket {
     name: Name,
     file: PathBuf,
-    cluster: Pinned,
+    locket: Pinned,
     nixpkgs: FlakeRef,
     nix_darwin: Option<FlakeRef>,
     topology: Topology,
@@ -74,7 +74,7 @@ impl Locket {
     /// Returns the locket `manifest` declares, pinned as `lock`, with every host resolved from
     /// the walked `imports` under `root`.
     fn new(manifest: Manifest, root: &Seed<Root>, imports: &Imports) -> Result<Self> {
-        let cluster = root.child(&manifest.name);
+        let locket = root.child(&manifest.name);
         let secrets = secret::secrets(&manifest.directory)?;
         let mut plaintexts: BTreeMap<String, Zeroizing<Vec<u8>>> = BTreeMap::new();
         let hosts = manifest.hosts(imports, &secrets, |host, source, associated_data| {
@@ -82,7 +82,7 @@ impl Locket {
                 let opened = source.parse::<Secret>()?.open(root, &manifest.directory)?;
                 plaintexts.insert(source.to_owned(), opened);
             }
-            let seed = cluster.child(host);
+            let seed = locket.child(host);
             Ok(RekeyedSecret {
                 sealed: seed.seal(&associated_data.map(str::as_bytes), &plaintexts[source]),
                 associated_data: associated_data.map(str::to_owned),
@@ -92,18 +92,18 @@ impl Locket {
         let ids = document
             .hosts
             .keys()
-            .map(|name| (name.clone(), cluster.child(name).id()))
+            .map(|name| (name.clone(), locket.child(name).id()))
             .collect();
         let declared = &document.locket;
-        let pinned = Pinned::derive(&cluster, declared.relay.clone());
+        let pinned = Pinned::derive(&locket, declared.relay.clone());
         Ok(Locket {
-            log: cluster.seal_log(document.roles.log()),
+            log: locket.seal_log(document.roles.log()),
             nixpkgs: declared.nixpkgs.clone(),
             nix_darwin: declared.nix_darwin.clone(),
             topology: Topology::new(ids, document.roles.clone())?,
             name: manifest.name,
             file: manifest.file,
-            cluster: pinned,
+            locket: pinned,
             hosts,
             secrets,
             directory: manifest.directory,
@@ -126,13 +126,13 @@ impl Locket {
     /// Returns the locket's id.
     #[must_use]
     pub fn id(&self) -> Id<identity::Locket> {
-        self.cluster.id
+        self.locket.id
     }
 
     /// Returns the [`Membership`](crate::Membership) each of the locket's hosts holds.
     #[must_use]
     pub fn membership(&self) -> Membership {
-        Membership::new(self.name.clone(), self.cluster.clone())
+        Membership::new(self.name.clone(), self.locket.clone())
     }
 
     /// Returns `[locket] nixpkgs`: the flake reference of the nixpkgs the hosts build from.
@@ -217,12 +217,12 @@ impl Locket {
                 host.name
             )));
         }
-        self.cluster.verify(&root.child(&self.name))?;
+        self.locket.verify(&root.child(&self.name))?;
         let names = Names {
             locket: self.name.clone(),
             host: host.name.clone(),
         };
-        Ok(Credential::new(root, names, self.cluster.relay.clone()))
+        Ok(Credential::new(root, names, self.locket.relay.clone()))
     }
 }
 

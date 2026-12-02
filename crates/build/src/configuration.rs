@@ -243,7 +243,7 @@ mod tests {
     use super::*;
     use crate::flake::tests::{copy, fixture, fixture_declaration, known_root};
 
-    /// The renderings of declaration's fixture cluster.
+    /// The renderings of declaration's fixture locket.
     fn renderings() -> PathBuf {
         [env!("CARGO_MANIFEST_DIR"), "tests", "configuration"]
             .iter()
@@ -281,7 +281,7 @@ mod tests {
             .expect("the declaration states the host's state version")
     }
 
-    // Each host of declaration's fixture cluster, of both classes, renders its committed
+    // Each host of declaration's fixture locket, of both classes, renders its committed
     // configuration with the state version the declaration states, and so does the base system.
     // Each host's `membership` table reads back as the locket's membership, which its system
     // installs as declaration::MEMBERSHIP.
@@ -310,7 +310,7 @@ mod tests {
         let declaration = tempfile::tempdir().expect("a directory");
         copy(&fixture(), declaration.path());
         let file = declaration.path().join("chain/dev.toml");
-        let manifest = fs::read_to_string(&file).expect("the cluster's file");
+        let manifest = fs::read_to_string(&file).expect("the locket's file");
         let shares = "shares = [\"code\", \".config/locket\"] }";
         assert!(
             manifest.contains(shares),

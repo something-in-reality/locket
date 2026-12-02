@@ -156,7 +156,7 @@ fn committed_fixture_is_what_authoring_writes() {
     }
 }
 
-// A second reading of an unchanged cluster writes nothing and resolves to the same declaration:
+// A second reading of an unchanged locket writes nothing and resolves to the same declaration:
 // every host's configuration, its rekeyed secrets included, is equal.
 #[test]
 fn reading_again_writes_nothing_new() {
@@ -376,24 +376,24 @@ fn rekeyed(declaration: &Locket) -> Vec<(Name, RekeyedSecret, Vec<u8>)> {
 #[test]
 fn rekeyed_secret_opens_at_its_host_and_associated_data_alone() {
     let declaration = open(&fixture()).expect("the fixture");
-    let cluster = known_root().child(&name("dev"));
+    let locket = known_root().child(&name("dev"));
     let rekeyed = rekeyed(&declaration);
     assert_eq!(rekeyed.len(), 10, "{rekeyed:?}");
     for (host, secret, plaintext) in &rekeyed {
         let [source, destination] = &secret.associated_data;
         let associated_data = [source.as_bytes(), destination.as_bytes()];
-        let opened = cluster
+        let opened = locket
             .child(host)
             .open(&associated_data, &secret.sealed)
             .expect("its own secret opens");
         assert_eq!(*opened, *plaintext, "{host}: {source}");
         for other in ["dev-3", "local-server", "laptop"].map(name) {
             if &other != host {
-                let refused = cluster.child(&other).open(&associated_data, &secret.sealed);
+                let refused = locket.child(&other).open(&associated_data, &secret.sealed);
                 assert!(refused.is_err(), "{source} opened for {other}");
             }
         }
-        let refused = cluster
+        let refused = locket
             .child(host)
             .open(&[source.as_bytes(), b"/elsewhere"], &secret.sealed);
         assert!(refused.is_err(), "{source} opened at /elsewhere");
@@ -706,8 +706,8 @@ fn topology_is_the_known_answer() {
     let read: protocol::Topology = toml::from_str(&committed).expect("the topology reads back");
     assert_eq!(&read, topology);
 
-    let cluster = known_root().child(&name("dev"));
-    let id = |host: &str| cluster.child(&name(host)).id();
+    let locket = known_root().child(&name("dev"));
+    let id = |host: &str| locket.child(&name(host)).id();
     assert_eq!(
         topology
             .hosts()
@@ -758,17 +758,17 @@ fn credential_is_minted_under_the_lock_root() {
     let host = declaration.host(&name("dev-3")).expect("the host");
     let credential = declaration.credential(&root, host).expect("a credential");
     assert_eq!(credential.locket(), declaration.id());
-    let cluster = root.child(&name("dev"));
-    assert_eq!(credential.seed().id(), cluster.child(&name("dev-3")).id());
-    assert_eq!(credential.log(), cluster.log().id());
+    let locket = root.child(&name("dev"));
+    assert_eq!(credential.seed().id(), locket.child(&name("dev-3")).id());
+    assert_eq!(credential.log(), locket.log().id());
     let log = host.name();
     assert_eq!(
-        cluster
+        locket
             .child(log)
             .open_log(declaration.log())
             .expect("the log host's")
             .id(),
-        cluster.log().id()
+        locket.log().id()
     );
     let refusal = declaration
         .credential(&Seed::<Root>::generate(), host)
@@ -860,7 +860,7 @@ fn services_refused(case: &str, edit: impl FnOnce(&Path)) -> Error {
 }
 
 // The accounts are read from `accounts/` at the declaration's root, which holds no
-// cluster: a provider whose token is missing is unread once, whatever its count of accounts, naming
+// locket: a provider whose token is missing is unread once, whatever its count of accounts, naming
 // the token to seal; a declaration without `accounts/` declares nothing. A file under a provider
 // other than its token, an account without `default.toml`, a file of an account other than TOML,
 // and a directory naming no provider are refused.

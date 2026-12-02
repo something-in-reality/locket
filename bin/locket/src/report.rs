@@ -445,7 +445,7 @@ impl Against {
 /// read against, and each host's line.
 #[derive(Debug)]
 pub(crate) struct Machines<'a> {
-    pub(crate) cluster: &'a Name,
+    pub(crate) locket: &'a Name,
     pub(crate) log: &'a Name,
     pub(crate) against: &'a Against,
     pub(crate) lines: Vec<Line>,
@@ -469,7 +469,7 @@ impl Machines<'_> {
             Against::Newest(None) => String::new(),
             Against::Newest(Some(newest)) => format!(" · {}", layout.time(newest.time)),
         };
-        format!("{}  {}{against}", Heading("machines"), self.cluster)
+        format!("{}  {}{against}", Heading("machines"), self.locket)
     }
 
     /// Returns the section's count: the mark of each host's line.

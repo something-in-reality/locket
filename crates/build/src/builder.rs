@@ -64,13 +64,13 @@ mod tests {
         text.parse().expect("a name")
     }
 
-    /// Opens the declaration of `cluster`, the text of a locket's file that imports nothing.
-    fn declared(cluster: &str) -> Locket {
+    /// Opens the declaration of `locket`, the text of a locket's file that imports nothing.
+    fn declared(locket: &str) -> Locket {
         let declaration = tempfile::tempdir().expect("a directory");
         let dir = declaration.path().join("chain");
         fs::create_dir_all(&dir).expect("the clusters' directory");
         let file = dir.join("dev.toml");
-        fs::write(&file, cluster).expect("the cluster's file");
+        fs::write(&file, locket).expect("the locket's file");
         Locket::open(&file, &known_root()).expect("the declaration")
     }
 

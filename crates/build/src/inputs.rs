@@ -57,13 +57,13 @@ pub(crate) fn source() -> FlakeRef {
 const OUTPUTS: &str = r#"  outputs =
     inputs:
     let
-      cluster = builtins.removeAttrs inputs [ "self" ];
+      locketInputs = builtins.removeAttrs inputs [ "self" ];
       infrastructure = builtins.fetchTree (builtins.readFile ./infrastructure);
       systems =
         directory:
         builtins.mapAttrs (
           name: _:
-          inputs.locket.lib.compose (builtins.fromTOML (builtins.readFile (directory + "/${name}"))) infrastructure cluster
+          inputs.locket.lib.compose (builtins.fromTOML (builtins.readFile (directory + "/${name}"))) infrastructure locketInputs
         ) (builtins.readDir directory);
     in
     {
@@ -201,11 +201,11 @@ pub(crate) struct Inputs {
 }
 
 impl Inputs {
-    /// Returns the flake of the locket inputs `cluster`, in their order, and the modules'
+    /// Returns the flake of the locket's inputs `locket_inputs`, in their order, and the modules'
     /// inputs `modules`, each by name, with the follows `lock` shows each input declares. An
     /// input `lock` lacks follows none.
     fn new(
-        cluster: impl IntoIterator<Item = (InputName, FlakeRef)>,
+        locket_inputs: impl IntoIterator<Item = (InputName, FlakeRef)>,
         modules: impl IntoIterator<Item = (InputName, FlakeRef)>,
         lock: Option<&LockFile>,
     ) -> Self {
@@ -228,7 +228,7 @@ impl Inputs {
         };
         let mut inputs = Vec::new();
         let mut followed = Vec::new();
-        for (name, reference) in cluster {
+        for (name, reference) in locket_inputs {
             inputs.push(input(name.clone(), reference, followed.as_slice()));
             followed.push(name);
         }
@@ -342,7 +342,7 @@ async fn lock(declaration: &Locket, infrastructure: &Path, update: &Update) -> R
         .await?;
 
     let named = |name: &str, reference: &FlakeRef| (InputName(name.to_owned()), reference.clone());
-    let cluster: Vec<(InputName, FlakeRef)> =
+    let locket_inputs: Vec<(InputName, FlakeRef)> =
         [Some(named(InputName::NIXPKGS, declaration.nixpkgs()))]
             .into_iter()
             .chain([declaration
@@ -353,7 +353,7 @@ async fn lock(declaration: &Locket, infrastructure: &Path, update: &Update) -> R
             .collect();
     // Each input with where it is stated, as a mismatch names it.
     let manifest = format!("in `{}`", declaration.file().display());
-    let mut declared: BTreeMap<InputName, (FlakeRef, String)> = cluster
+    let mut declared: BTreeMap<InputName, (FlakeRef, String)> = locket_inputs
         .iter()
         .map(|(name, reference)| {
             let stated = if name.as_str() == InputName::LOCKET {
@@ -400,7 +400,7 @@ async fn lock(declaration: &Locket, infrastructure: &Path, update: &Update) -> R
         fs_err::write(&lock_path, bytes)?;
     }
     let flake = |lock: Option<&LockFile>| {
-        Inputs::new(cluster.iter().cloned(), modules.clone(), lock).to_string()
+        Inputs::new(locket_inputs.iter().cloned(), modules.clone(), lock).to_string()
     };
     let mut text = flake(read_lock(&lock_path)?.as_ref());
     fs_err::write(&path, &text)?;
@@ -496,8 +496,8 @@ mod tests {
     async fn flake_holds_the_inputs_the_modules_state() {
         let infrastructure = tempfile::tempdir().expect("a directory");
         copy(&fixture(), infrastructure.path());
-        let cluster = infrastructure.path().join("chain/dev.toml");
-        let open = || Locket::open(&cluster, &known_root()).expect("the fixture");
+        let locket = infrastructure.path().join("chain/dev.toml");
+        let open = || Locket::open(&locket, &known_root()).expect("the fixture");
         let declaration = open();
         let locked = lock(&declaration, infrastructure.path(), &Update::default())
             .await
@@ -518,14 +518,14 @@ mod tests {
             .join(declaration::lock(declaration.file()));
         assert!(kept.is_file(), "{}", kept.display());
 
-        let text_of = fs::read_to_string(&cluster).expect("the cluster's file");
+        let text_of = fs::read_to_string(&locket).expect("the locket's file");
         let edited = text_of.replacen(
             "modules       = [\"darwin\", \"laptop\", \"apps\", \"shell\"]",
             "modules       = [\"darwin\", \"laptop\", \"shell\"]",
             1,
         );
         assert_ne!(edited, text_of);
-        fs::write(&cluster, edited).expect("the cluster's file");
+        fs::write(&locket, edited).expect("the locket's file");
         let locked = lock(&open(), infrastructure.path(), &Update::default())
             .await
             .expect("the flake");
@@ -587,7 +587,7 @@ mod tests {
     // follows any; an input the lock lacks follows none.
     #[test]
     fn flake_follows_the_clusters_inputs_each_input_declares() {
-        let cluster = [
+        let locket_inputs = [
             input("nixpkgs", "github:NixOS/nixpkgs/nixos-unstable"),
             input("nix-darwin", "github:nix-darwin/nix-darwin"),
             input("locket", "path:/nix/store/x-source?narHash=sha256-A="),
@@ -609,9 +609,9 @@ mod tests {
             }"#,
         )
         .expect("a lock file");
-        let unlocked = Inputs::new(cluster.clone(), modules.clone(), None);
+        let unlocked = Inputs::new(locket_inputs.clone(), modules.clone(), None);
         assert!(unlocked.inputs.iter().all(|input| input.follows.is_empty()));
-        let flake = Inputs::new(cluster, modules, Some(&lock));
+        let flake = Inputs::new(locket_inputs, modules, Some(&lock));
         assert_eq!(
             flake.to_string(),
             r#"# Written by `locket` from the locket's file and the inputs its modules state.

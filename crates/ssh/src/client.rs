@@ -49,9 +49,9 @@ const ALIVE: u32 = 15;
 /// use identity::{Name, Root, Seed};
 ///
 /// # fn run(root: &Seed<Root>) -> ssh::Result<()> {
-/// let cluster = root.child(&"dev".parse().expect("a name"));
+/// let locket = root.child(&"dev".parse().expect("a name"));
 /// let name: Name = "dev-3".parse().expect("a name");
-/// let keys = |host: &Name| ssh::Keys::from(&cluster.child(host));
+/// let keys = |host: &Name| ssh::Keys::from(&locket.child(host));
 /// let proxy = "locket -C /srv/lockets proxy --key /root/.config/locket/key dev %n";
 /// let client = ssh::Client::write("/root/.ssh/locket/dev", proxy, [name], keys)?;
 /// let status = client.ssh("root@dev-3", &["uname".to_owned(), "-a".to_owned()])?.status()?;
@@ -230,8 +230,8 @@ mod tests {
     // newest proxy; each word of a command is quoted.
     #[test]
     fn write_holds_each_hosts_files_and_ssh_quotes_the_command() {
-        let cluster = Seed::<Root>::generate().child(&"dev".parse().expect("a name"));
-        let keys = |name: &Name| Keys::from(&cluster.child(name));
+        let locket = Seed::<Root>::generate().child(&"dev".parse().expect("a name"));
+        let keys = |name: &Name| Keys::from(&locket.child(name));
         let [dev, laptop]: [Name; 2] =
             ["dev-3", "laptop"].map(|name| name.parse().expect("a name"));
         let directory = tempfile::tempdir().expect("a directory");

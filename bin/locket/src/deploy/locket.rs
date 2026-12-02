@@ -1048,7 +1048,7 @@ impl Fixture {
     /// Waits until every host the newest `Declaration` names runs the system it names, and
     /// opens the secret every host reads.
     async fn converged(&self) {
-        self.until("the cluster to converge", |folds| {
+        self.until("the locket to converge", |folds| {
             let Some(newest) = folds.declaration() else {
                 return false;
             };
@@ -1207,7 +1207,7 @@ fn write(declared: &Path, log: &str, modules: &BTreeMap<String, Vec<String>>, us
     }
     let clusters = declared.join("chain");
     fs_err::create_dir_all(&clusters).expect("the clusters");
-    fs_err::write(clusters.join(format!("{CLUSTER}.toml")), file).expect("the cluster");
+    fs_err::write(clusters.join(format!("{CLUSTER}.toml")), file).expect("the locket");
 }
 
 /// Opens the declaration in `declared` under `root`.

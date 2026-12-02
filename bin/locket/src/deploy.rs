@@ -432,7 +432,7 @@ async fn sections(
 #[derive(Debug)]
 struct Plan {
     /// The locket's name.
-    cluster: Name,
+    locket: Name,
     /// The name of the log's host.
     log: Name,
     against: Against,
@@ -479,7 +479,7 @@ impl Plan {
         let unread = self.unread.iter().map(|secret| {
             format!(
                 "note: secret `{secret}` is read by no host of locket `{}`",
-                self.cluster
+                self.locket
             )
         });
         missing.chain(unread)
@@ -528,7 +528,7 @@ impl Plan {
             })
             .collect();
         Machines {
-            cluster: &self.cluster,
+            locket: &self.locket,
             log: &self.log,
             against: &self.against,
             lines,
@@ -554,7 +554,7 @@ struct Context<'a> {
 }
 
 impl<'a> Context<'a> {
-    /// Evaluates every host of `cluster` through `evaluate`, the locket's flake, and folds the
+    /// Evaluates every host of `locket` through `evaluate`, the locket's flake, and folds the
     /// log, and sends what each host requires of the accounts through `requires`; then adds the
     /// closure of each host whose system the log's newest `Declaration` does not name to a store
     /// in memory through `daemon`, finds the guests of `mac`, this Mac, whose disk is absent, and
@@ -740,7 +740,7 @@ impl<'a> Context<'a> {
             }
         }
         let plan = Plan {
-            cluster: declaration.name().clone(),
+            locket: declaration.name().clone(),
             log: log_host,
             against,
             record,
@@ -1397,11 +1397,11 @@ pub(crate) mod tests {
         Declaration::new(topology, builds).expect("a declaration")
     }
 
-    /// The plan of `declared` against `against`, in cluster `dev` whose log `a` holds, with no
+    /// The plan of `declared` against `against`, in locket `dev` whose log `a` holds, with no
     /// Mac, guest or resource.
     fn plan(declared: &[(&str, u8)], against: Against) -> Plan {
         Plan {
-            cluster: name("dev"),
+            locket: name("dev"),
             log: name("a"),
             against,
             record: declaration(declared),

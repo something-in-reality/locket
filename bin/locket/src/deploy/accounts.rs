@@ -497,7 +497,7 @@ pub(super) mod tests {
         assert_eq!(name(&bot).plain(), "bot management");
     }
 
-    // The section reads `accounts/` with no cluster beside it: two Cloudflare zones whose
+    // The section reads `accounts/` with no locket beside it: two Cloudflare zones whose
     // provider's token is missing are one failed line under the provider; a GitHub owner's lines
     // stand together under its heading, what is new, what changes with the fields that differ,
     // and what is undeclared with what it holds.
@@ -604,7 +604,7 @@ pub(super) mod tests {
             },
         ])
         .expect("the accounts");
-        let cluster = google_cloud::Locket {
+        let locket = google_cloud::Locket {
             name: String::from("dev"),
             id: String::from("8ejkmcpqxot1uwisza345h769ybndrfg8ejkmcpqxot1uwisza34"),
         };
@@ -618,7 +618,7 @@ pub(super) mod tests {
             ports: Vec::new(),
         };
         let declaration = declaration
-            .with_hosts(&cluster, [mail])
+            .with_hosts(&locket, [mail])
             .expect("the cloud host");
         let module: provision::Requirements = serde_json::from_value(json!({
             "names": ["mail.example.com"],
@@ -639,7 +639,7 @@ pub(super) mod tests {
             let required = required.into_iter().collect();
             declaration
                 .clone()
-                .with_requirements(&cluster, &required, &provision::Keys::default())
+                .with_requirements(&locket, &required, &provision::Keys::default())
                 .expect("the requirements")
         };
         let project = |address: Option<&str>| -> Vec<Listed> {
@@ -667,7 +667,7 @@ pub(super) mod tests {
                 })
                 .collect()
         };
-        let mark = format!("locket {} mail", cluster.id);
+        let mark = format!("locket {} mail", locket.id);
         let marked = |r#type: &str, content: &str, extra: Json| {
             let mut fields = fields(json!({
                 "content": content, "ttl": 1, "proxied": false, "comment": mark,
@@ -711,7 +711,7 @@ pub(super) mod tests {
                 accounts: declaration.open(|_| Err(io::Error::other("unread")), None),
                 plan: declaration.plan(held),
             };
-            plain(&accounts.render(&Layout::default())).replace(&cluster.id, "<id>")
+            plain(&accounts.render(&Layout::default())).replace(&locket.id, "<id>")
         };
 
         let gaining = held(Vec::new(), project(Some("203.0.113.7")));

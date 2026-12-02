@@ -304,8 +304,8 @@ mod tests {
     // path that leaves its directory.
     #[test]
     fn process_reads_its_rendering_and_refuses_an_unknown_field() {
-        let cluster = Seed::<identity::Root>::generate().child(&"dev".parse().expect("a name"));
-        let seed = cluster.child(&"dev-3".parse().expect("a name"));
+        let locket = Seed::<identity::Root>::generate().child(&"dev".parse().expect("a name"));
+        let seed = locket.child(&"dev-3".parse().expect("a name"));
         let process = Process {
             users: vec!["dyl".parse::<UserName>().expect("a user name")],
             secrets: Secrets {
@@ -327,7 +327,7 @@ mod tests {
                 users: BTreeMap::new(),
             },
             roles: BTreeSet::from([Role::Log, Role::Object, Role::Builder]),
-            log: Some(cluster.seal_log(&"dev-3".parse().expect("a name"))),
+            log: Some(locket.seal_log(&"dev-3".parse().expect("a name"))),
         };
         let rendered = toml::to_string(&process).expect("a table");
         assert!(
@@ -338,7 +338,7 @@ mod tests {
         let log = process.log.as_ref().expect("the log's seed");
         assert_eq!(
             seed.open_log(log).expect("the log's seed").id(),
-            cluster.log().id()
+            locket.log().id()
         );
         for (from, to) in [
             ("users = ", "modules = []\nusers = "),

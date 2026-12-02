@@ -191,7 +191,7 @@ mod tests {
             [hosts.laptop]
             system = "aarch64-darwin"
         "#;
-        fs_err::write(&file, text).expect("the cluster's file");
+        fs_err::write(&file, text).expect("the locket's file");
         Locket::open(&file, root).expect("the declaration")
     }
 

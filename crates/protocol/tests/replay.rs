@@ -571,9 +571,9 @@ fn outcome_replays_to_the_known_answer() {
 fn writers_replay_to_the_known_answer() {
     let replay = Replay::read();
     assert!(!replay.writes.is_empty());
-    let cluster: Id<Locket> = CLUSTER.parse().expect("an id");
+    let locket: Id<Locket> = CLUSTER.parse().expect("an id");
     for case in &replay.writes {
-        let admission = Admission::new(cluster);
+        let admission = Admission::new(locket);
         admission.set_folds(replay.folds(case.at).folds());
         let writes = admission.writes(&case.endpoint, &case.topic);
         assert_eq!(writes, case.writes, "{case:?}");
