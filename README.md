@@ -170,7 +170,7 @@ A user's secret is readable by that user alone; a service's by root, which hands
 service. `diff` lists each secret a host's services read with its source, and notes a user
 without a file `locket.secrets` names and a secret file no host reads.
 
-Accounts at Cloudflare, GitHub, Resend, Google Workspace and Google Cloud live in
+Accounts at Cloudflare, GitHub, Resend and Google Cloud live in
 `accounts/<provider>/<account>/`, one file per resource, beside the provider's sealed token.
 `deploy` reads what each account holds, then creates, updates and removes: an account named
 there is held to its files, so what it holds and the files do not name is removed. `diff` shows
