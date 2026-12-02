@@ -11,7 +11,7 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 use super::{Accounts, Clients, pass, words};
 use crate::Declaration;
 use crate::fixtures::{PROJECT, compute, declared, dev, done, mark, ops};
-use crate::google_cloud::{self, Architecture, Client, Cluster, Host};
+use crate::google_cloud::{self, Architecture, Client, Host, Locket};
 use crate::resource::Provider;
 
 /// The project's account of `declaration`, against Compute and Cloud Storage at `server`.
@@ -35,7 +35,7 @@ fn accounts(declaration: &Declaration, server: &MockServer) -> Accounts<'static>
 }
 
 /// Mounts what the project holds, read `reads` times: the networks of `dev` and of `ops`, and
-/// one of no cluster's; of `dev`'s host `forge` the instance alone, or with its address and
+/// one of no locket's; of `dev`'s host `forge` the instance alone, or with its address and
 /// firewall rule when `whole`; of `ops`'s host `forge` its address, firewall rule, instance and
 /// a kept image; and an instance locket made before it marked its objects.
 async fn serve(server: &MockServer, whole: bool, reads: u64) {
@@ -105,10 +105,10 @@ async fn serve(server: &MockServer, whole: bool, reads: u64) {
         .await;
 }
 
-/// Returns the image `cluster` keeps, as Compute lists it.
-fn kept(cluster: &Cluster) -> Json {
-    json!({ "name": format!("{}-0c1n8wqpamqvbxd2fbm1nh0yzynvl2fb", cluster.name),
-            "description": mark(cluster), "architecture": "ARM64", "status": "READY" })
+/// Returns the image `locket` keeps, as Compute lists it.
+fn kept(locket: &Locket) -> Json {
+    json!({ "name": format!("{}-0c1n8wqpamqvbxd2fbm1nh0yzynvl2fb", locket.name),
+            "description": mark(locket), "architecture": "ARM64", "status": "READY" })
 }
 
 /// The host `forge`, as the instance the project holds.
@@ -195,11 +195,11 @@ async fn a_hosts_address_and_firewall_rule_are_created_in_order() {
 
 // A project whose hosts of the locket were all removed holds each of their objects undeclared,
 // each removed: the instance is deleted first, then its firewall rule and address, then the
-// cluster's network, with the images the locket keeps. Another locket's network, instance,
-// address, firewall rule and kept image in the same project, and an object of no cluster, are
+// locket's network, with the images the locket keeps. Another locket's network, instance,
+// address, firewall rule and kept image in the same project, and an object of no locket, are
 // neither listed nor deleted.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_removed_clusters_objects_are_deleted_and_no_others() {
+async fn a_removed_lockets_objects_are_deleted_and_no_others() {
     let server = MockServer::start().await;
     serve(&server, true, 2).await;
     for deleted in [

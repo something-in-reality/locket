@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use serde_json::{Value as Json, json};
 use wiremock::ResponseTemplate;
 
-use crate::google_cloud::{Cluster, Host};
+use crate::google_cloud::{Host, Locket};
 use crate::plan::Fields;
 use crate::{Declaration, Source};
 
@@ -14,24 +14,24 @@ use crate::{Declaration, Source};
 pub(crate) const PROJECT: &str = "acme-infra";
 
 /// The locket of the tests' cloud hosts, `dev`.
-pub(crate) fn dev() -> Cluster {
-    Cluster {
+pub(crate) fn dev() -> Locket {
+    Locket {
         name: String::from("dev"),
         id: String::from("8ejkmcpqxot1uwisza345h769ybndrfg8ejkmcpqxot1uwisza34"),
     }
 }
 
 /// Another locket in the tests' project, `ops`.
-pub(crate) fn ops() -> Cluster {
-    Cluster {
+pub(crate) fn ops() -> Locket {
+    Locket {
         name: String::from("ops"),
         id: String::from("ybndrfg8ejkmcpqxot1uwisza345h769ybndrfg8ejkmcpqxot1u"),
     }
 }
 
-/// Returns the description that marks an object as `cluster`'s.
-pub(crate) fn mark(cluster: &Cluster) -> String {
-    format!("locket {}", cluster.id)
+/// Returns the description that marks an object as `locket`'s.
+pub(crate) fn mark(locket: &Locket) -> String {
+    format!("locket {}", locket.id)
 }
 
 /// Returns the fields `value`, an object, holds.

@@ -7,7 +7,7 @@
 //! them, as when the locket fails to read, a project is not read. The provider's token,
 //! `accounts/google-cloud/token.secret`, is a service account's key as JSON.
 //!
-//! Every object locket makes in a project belongs to one locket ([`Cluster`]): its
+//! Every object locket makes in a project belongs to one locket ([`Locket`]): its
 //! `description` is `locket <id>`, the locket's id in iroh's z-base-32 form, and a staging
 //! bucket, which has no description, carries the id as its label `locket-cluster` and its host as
 //! `locket-host`. A read lists only this locket's objects, decided by that mark and never by a
@@ -17,7 +17,7 @@
 //! external premium address in the host's region, a firewall rule that admits from anywhere the
 //! host's [`Port`]s, and the instance, on that network and address, tagged by its name, with no
 //! service account and no metadata. A locket whose names Compute or Cloud Storage would refuse
-//! is refused when its hosts are given ([`Cluster::refused`]).
+//! is refused when its hosts are given ([`Locket::refused`]).
 //!
 //! An instance boots the image [`Images`] gives for its host, the base image of its platform for
 //! every host but the bootstrap's, which carries no credential and is shared by the locket's
@@ -88,7 +88,7 @@ mod tests;
 const MARK: &str = "locket ";
 
 /// The labels of a staging bucket: the locket's id, and the host it stages.
-const CLUSTER_LABEL: &str = "locket-cluster";
+const LOCKET_LABEL: &str = "locket-cluster";
 const HOST_LABEL: &str = "locket-host";
 
 /// The device name of an instance's volume, and the label of the volume's filesystem.
@@ -275,20 +275,20 @@ impl fmt::Display for Kind {
 pub(crate) struct Project {
     /// The locket and its hosts in the project; `None` before they are given.
     #[serde(skip)]
-    pub(crate) cluster: Option<(Cluster, Vec<Host>)>,
+    pub(crate) locket: Option<(Locket, Vec<Host>)>,
 }
 
 /// The locket a project's objects belong to: its name, which names them, and its id in iroh's
 /// z-base-32 form, which marks them.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Cluster {
+pub struct Locket {
     /// The locket's name.
     pub name: String,
     /// The locket's id, in iroh's z-base-32 form: 52 lower-case letters and digits.
     pub id: String,
 }
 
-impl Cluster {
+impl Locket {
     /// Returns the description that marks an object as the locket's: `locket <id>`.
     fn mark(&self) -> String {
         format!("{MARK}{}", self.id)
@@ -301,7 +301,7 @@ impl Cluster {
 
     /// Returns whether a bucket of `labels` is the locket's.
     fn labels(&self, labels: &BTreeMap<String, String>) -> bool {
-        labels.get(CLUSTER_LABEL) == Some(&self.id)
+        labels.get(LOCKET_LABEL) == Some(&self.id)
     }
 
     /// Returns the name of `host`'s address, firewall rule, instance, boot disk and volume's
@@ -340,16 +340,16 @@ impl Cluster {
     /// characters.
     #[must_use]
     pub fn refused(&self, project: &str, host: &str) -> Option<String> {
-        let cluster = &self.name;
-        if !cluster.starts_with(|c: char| c.is_ascii_lowercase()) {
+        let locket = &self.name;
+        if !locket.starts_with(|c: char| c.is_ascii_lowercase()) {
             return Some(format!(
-                "invalid locket `{cluster}` of cloud host `{host}`: Compute Engine names its \
-                 objects `{cluster}-…`, and a name starts with a lower-case letter"
+                "invalid locket `{locket}` of cloud host `{host}`: Compute Engine names its \
+                 objects `{locket}-…`, and a name starts with a lower-case letter"
             ));
         }
         if let Some(other) = host.strip_suffix("-volume") {
             return Some(format!(
-                "invalid cloud host `{host}` of locket `{cluster}`: its boot disk `{}` is the \
+                "invalid cloud host `{host}` of locket `{locket}`: its boot disk `{}` is the \
                  name of the volume's disk of a host `{other}`",
                 self.named(host)
             ));
@@ -362,7 +362,7 @@ impl Cluster {
         ];
         let (what, name) = names.into_iter().find(|(_, name)| name.len() > LONGEST)?;
         Some(format!(
-            "invalid cloud host `{host}` of locket `{cluster}` in project `{project}`: its \
+            "invalid cloud host `{host}` of locket `{locket}` in project `{project}`: its \
              {what} `{name}` is longer than {LONGEST} characters"
         ))
     }
@@ -613,15 +613,15 @@ fn allowed<'a>(ports: impl IntoIterator<Item = &'a Port>) -> Json {
     Json::from(allowed)
 }
 
-/// Returns the resources `hosts`, of `cluster`, declare in `project`, with their fields: the
+/// Returns the resources `hosts`, of `locket`, declare in `project`, with their fields: the
 /// locket's network, when one names it, and each host's address, firewall rule and instance.
 ///
 /// # Errors
 ///
 /// [`Error::Declared`] when a host's names are refused
-/// ([`Cluster::refused`]).
+/// ([`Locket::refused`]).
 pub(crate) fn resources(
-    cluster: &Cluster,
+    locket: &Locket,
     project: &str,
     hosts: &[Host],
 ) -> crate::Result<Vec<(Kind, Fields<Json>)>> {
@@ -630,10 +630,10 @@ pub(crate) fn resources(
     };
     let mut resources = Vec::new();
     for host in hosts {
-        if let Some(refused) = cluster.refused(project, &host.name) {
+        if let Some(refused) = locket.refused(project, &host.name) {
             return Err(Error::declared(refused));
         }
-        let name = cluster.named(&host.name);
+        let name = locket.named(&host.name);
         resources.push((
             Kind::Address {
                 region: host.zone.region().to_owned(),
@@ -743,7 +743,7 @@ struct Sdk {
 /// HTTP client, and the source of its hosts' disks, when given.
 pub(crate) struct Client<'a> {
     project: String,
-    cluster: Cluster,
+    locket: Locket,
     credentials: Credentials,
     compute: String,
     storage: String,
@@ -756,7 +756,7 @@ impl fmt::Debug for Client<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("google_cloud::Client")
             .field("project", &self.project)
-            .field("cluster", &self.cluster.name)
+            .field("locket", &self.locket.name)
             .finish_non_exhaustive()
     }
 }
@@ -776,7 +776,7 @@ macro_rules! built {
 }
 
 impl<'a> Client<'a> {
-    /// Returns the client of `cluster`'s objects in `project`, authenticated by the service
+    /// Returns the client of `locket`'s objects in `project`, authenticated by the service
     /// account key `key`, whose hosts' disks `images` gives, when given.
     ///
     /// # Errors
@@ -784,7 +784,7 @@ impl<'a> Client<'a> {
     /// [`google::refused`] when `key` is not a service account's key as JSON.
     pub(crate) fn new(
         project: &str,
-        cluster: Cluster,
+        locket: Locket,
         key: &str,
         images: Option<&'a dyn Images>,
     ) -> Call<Client<'a>> {
@@ -797,19 +797,19 @@ impl<'a> Client<'a> {
             })?;
         Ok(Client::at(
             project,
-            cluster,
+            locket,
             credentials,
             (COMPUTE, STORAGE),
             images,
         ))
     }
 
-    /// Returns the client of `cluster`'s objects in `project` with `credentials`, against Compute
+    /// Returns the client of `locket`'s objects in `project` with `credentials`, against Compute
     /// at `compute` and Cloud Storage at `storage`, whose hosts' disks `images` gives, when given.
     /// The SDK's HTTP client takes rustls's default provider, which this installs as ring.
     pub(crate) fn at(
         project: &str,
-        cluster: Cluster,
+        locket: Locket,
         credentials: Credentials,
         (compute, storage): (&str, &str),
         images: Option<&'a dyn Images>,
@@ -817,7 +817,7 @@ impl<'a> Client<'a> {
         http::install_ring();
         Client {
             project: project.to_owned(),
-            cluster,
+            locket,
             credentials,
             compute: compute.to_owned(),
             storage: storage.to_owned(),
@@ -860,7 +860,7 @@ impl<'a> Client<'a> {
             listed.extend(
                 page.items
                     .into_iter()
-                    .filter(|held| self.cluster.owns(held.description.as_deref()))
+                    .filter(|held| self.locket.owns(held.description.as_deref()))
                     .map(network),
             );
         }
@@ -949,7 +949,7 @@ impl<'a> Client<'a> {
     /// project or imports it ([`Client::boot_image`]), stages its host's credential volume,
     /// creates it from both, and deletes what was staged, also when the creation fails.
     async fn create_instance(&self, host: &str, fields: &Fields<Json>) -> Call<Listed> {
-        let name = &self.cluster.named(host);
+        let name = &self.locket.named(host);
         let text = |field: &str| {
             fields
                 .get(field)
@@ -1004,7 +1004,7 @@ impl<'a> Client<'a> {
             let volume = self
                 .stage(name, host, region(zone), volume, None, smallest)
                 .await?;
-            let mark = self.cluster.mark();
+            let mark = self.locket.mark();
             let disk_type = format!("zones/{zone}/diskTypes/{disk_type}");
             let size = |gib: u64| i64::try_from(gib).unwrap_or(i64::MAX);
             let body = Instance::new()
@@ -1028,7 +1028,7 @@ impl<'a> Client<'a> {
                         .set_device_name(VOLUME)
                         .set_initialize_params(
                             AttachedDiskInitializeParams::new()
-                                .set_disk_name(self.cluster.volume(host))
+                                .set_disk_name(self.locket.volume(host))
                                 .set_description(&mark)
                                 .set_disk_size_gb(size(smallest))
                                 .set_disk_type(&disk_type)
@@ -1036,7 +1036,7 @@ impl<'a> Client<'a> {
                         ),
                 ])
                 .set_network_interfaces([NetworkInterface::new()
-                    .set_network(format!("global/networks/{}", self.cluster.name))
+                    .set_network(format!("global/networks/{}", self.locket.name))
                     .set_nic_type(model::network_interface::NicType::Gvnic)
                     .set_access_configs([AccessConfig::new()
                         .set_name("external")
@@ -1145,10 +1145,10 @@ impl Client<'_> {
     /// Returns the host the object `name` of `description` is of, when the locket's mark says
     /// it is the locket's.
     fn owned(&self, name: Option<&str>, description: Option<&str>) -> Option<String> {
-        if !self.cluster.owns(description) {
+        if !self.locket.owns(description) {
             return None;
         }
-        self.cluster.host(name?).map(str::to_owned)
+        self.locket.host(name?).map(str::to_owned)
     }
 
     /// Returns the address as the plan holds it, when it is the locket's, with its IP address.
@@ -1293,12 +1293,12 @@ impl Provider for Client<'_> {
                         continue;
                     }
                 };
-                let name = self.cluster.kept(&image.digest);
+                let name = self.locket.kept(&image.digest);
                 if let Some(why) = image.unavailable.filter(|_| !kept(&name)) {
                     let refused = format!(
                         "cannot give the image of host `{host}`: project `{}` keeps no `{name}` \
                          of locket `{}`, and {why}",
-                        self.project, self.cluster.name
+                        self.project, self.locket.name
                     );
                     failed.push((kind, Failure::Refused(refused)));
                 }
@@ -1314,10 +1314,10 @@ impl Provider for Client<'_> {
     async fn create(&self, kind: &Kind, fields: &Fields<Json>) -> Call<Listed> {
         let sdk = self.sdk().await?;
         let project = &self.project;
-        let mark = self.cluster.mark();
+        let mark = self.locket.mark();
         match kind {
             Kind::Network => {
-                let name = &self.cluster.name;
+                let name = &self.locket.name;
                 let body = Network::new()
                     .set_name(name)
                     .set_description(mark)
@@ -1329,7 +1329,7 @@ impl Provider for Client<'_> {
                 Ok(network(called(held.send().await)?))
             }
             Kind::Address { region, host } => {
-                let name = &self.cluster.named(host);
+                let name = &self.locket.named(host);
                 let body = Address::new()
                     .set_name(name)
                     .set_description(mark)
@@ -1353,11 +1353,11 @@ impl Provider for Client<'_> {
                 })
             }
             Kind::Firewall { host } => {
-                let name = &self.cluster.named(host);
+                let name = &self.locket.named(host);
                 let body = rule(fields)?
                     .set_name(name)
                     .set_description(mark)
-                    .set_network(format!("global/networks/{}", self.cluster.name))
+                    .set_network(format!("global/networks/{}", self.locket.name))
                     .set_direction(model::firewall::Direction::Ingress);
                 let insert = sdk.firewalls.insert().set_project(project).set_body(body);
                 self.done(insert.poller()).await?;

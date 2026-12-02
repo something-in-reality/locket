@@ -24,7 +24,7 @@ use crate::tree;
 /// without `accounts/` declares no account. A provider whose token cannot be opened as text is
 /// held with why.
 ///
-/// The cloud hosts of `cluster` declare their Google Cloud projects' resources, each project read
+/// The cloud hosts of `locket` declare their Google Cloud projects' resources, each project read
 /// as the locket's alone, with `images`, if given, as their disks; without a locket, no project
 /// is read.
 ///
@@ -37,7 +37,7 @@ use crate::tree;
 pub fn accounts<'a>(
     infrastructure: impl AsRef<Path>,
     root: &Seed<Root>,
-    cluster: Option<&Declaration>,
+    locket: Option<&Declaration>,
     images: Option<&'a dyn provision::Images>,
 ) -> Result<provision::Accounts<'a>> {
     let directory = tree::directory(infrastructure)?;
@@ -106,12 +106,12 @@ pub fn accounts<'a>(
         }
     }
     let mut declaration = provision::Declaration::new(accounts)?;
-    if let Some(cluster) = cluster {
-        let owner = google_cloud::Cluster {
-            name: cluster.name().to_string(),
-            id: cluster.id().to_z32(),
+    if let Some(locket) = locket {
+        let owner = google_cloud::Locket {
+            name: locket.name().to_string(),
+            id: locket.id().to_z32(),
         };
-        declaration = declaration.with_hosts(&owner, cluster.hosts().filter_map(cloud))?;
+        declaration = declaration.with_hosts(&owner, locket.hosts().filter_map(cloud))?;
     }
     Ok(declaration.open(|provider| token(&directory, root, provider), images))
 }

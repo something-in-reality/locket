@@ -849,7 +849,7 @@ pub(super) mod tests {
             files: BTreeMap::new(),
         }])
         .and_then(|declaration| {
-            let home = google_cloud::Cluster {
+            let home = google_cloud::Locket {
                 name: String::from("home"),
                 id: String::from("8ejkmcpqxot1uwisza345h769ybndrfg8ejkmcpqxot1uwisza34"),
             };

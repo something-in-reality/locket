@@ -137,7 +137,7 @@ fn client<'a>(
         let unread = "not read: its resources derive from the locket's hosts";
         Failure::Refused(String::from(unread))
     };
-    if let File::GoogleCloud(google_cloud::Project { cluster: None }) = file {
+    if let File::GoogleCloud(google_cloud::Project { locket: None }) = file {
         return Err(unread());
     }
     let text = token.map_err(Clone::clone)?.expose_secret();
@@ -146,9 +146,9 @@ fn client<'a>(
         File::Cloudflare(directory) => directory.client(account, bearer()),
         File::Github(_) => Box::new(github::Client::new(account, bearer())),
         File::Resend(_) => Box::new(resend::Client::new(account, bearer())),
-        File::GoogleCloud(google_cloud::Project { cluster }) => {
-            let (cluster, _) = cluster.clone().ok_or_else(unread)?;
-            Box::new(google_cloud::Client::new(account, cluster, text, images)?)
+        File::GoogleCloud(google_cloud::Project { locket }) => {
+            let (locket, _) = locket.clone().ok_or_else(unread)?;
+            Box::new(google_cloud::Client::new(account, locket, text, images)?)
         }
     })
 }

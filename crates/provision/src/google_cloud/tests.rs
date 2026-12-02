@@ -84,16 +84,16 @@ fn client<'a>(server: &MockServer, images: Option<&'a dyn Images>) -> Client<'a>
     client_of(server, dev(), images)
 }
 
-/// The client of `cluster`'s objects in the project against `server`, with no credentials.
+/// The client of `locket`'s objects in the project against `server`, with no credentials.
 fn client_of<'a>(
     server: &MockServer,
-    cluster: Cluster,
+    locket: Locket,
     images: Option<&'a dyn Images>,
 ) -> Client<'a> {
     let storage = format!("{}/", server.uri());
     Client::at(
         PROJECT,
-        cluster,
+        locket,
         anonymous::Builder::new().build(),
         (&server.uri(), &storage),
         images,
@@ -189,9 +189,9 @@ fn a_host_names_a_declared_project_and_names_compute_takes() {
         "unknown project `other-project` of host `forge`: declare it as \
          `accounts/google-cloud/other-project/default.toml`"
     );
-    let named = |cluster: &str, host: &str| {
-        let cluster = Cluster {
-            name: cluster.to_owned(),
+    let named = |locket: &str, host: &str| {
+        let locket = Locket {
+            name: locket.to_owned(),
             ..dev()
         };
         let host = Host {
@@ -200,7 +200,7 @@ fn a_host_names_a_declared_project_and_names_compute_takes() {
         };
         Declaration::new([project.clone()])
             .expect("the project")
-            .with_hosts(&cluster, [host])
+            .with_hosts(&locket, [host])
             .map(drop)
             .map_err(|refused| refused.to_string())
     };
@@ -222,10 +222,10 @@ fn a_host_names_a_declared_project_and_names_compute_takes() {
              `dev-forge-volume` is the name of the volume's disk of a host `forge`"
         ))
     );
-    let cluster = "c".repeat(31);
+    let locket = "c".repeat(31);
     assert!(
-        named(&cluster, "forge").is_err_and(|refused| refused.contains("its kept image `cccc")),
-        "a cluster of 31 characters keeps no image of a 63-character name"
+        named(&locket, "forge").is_err_and(|refused| refused.contains("its kept image `cccc")),
+        "a locket of 31 characters keeps no image of a 63-character name"
     );
     assert_eq!(
         named("012", "forge"),
@@ -316,7 +316,7 @@ fn an_instance_changes_in_place_or_is_replaced_as_compute_allows() {
 
 // Without the locket's hosts, a project is not read; with them, its token is opened.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_project_is_read_only_with_the_clusters_hosts() {
+async fn a_project_is_read_only_with_the_lockets_hosts() {
     let project = Source {
         provider: "google-cloud",
         account: PROJECT,
@@ -461,7 +461,7 @@ async fn serve_lists(server: &MockServer) {
         .expect(1)
         .mount(server)
         .await;
-    let bucket = |name: &str, cluster: &Cluster, host: &str| json!({ "name": name, "labels": { "locket-cluster": cluster.id, "locket-host": host } });
+    let bucket = |name: &str, locket: &Locket, host: &str| json!({ "name": name, "labels": { "locket-cluster": locket.id, "locket-host": host } });
     Mock::given(method("GET"))
         .and(path("/storage/v1/b"))
         .and(query_param("project", PROJECT))
@@ -479,12 +479,12 @@ async fn serve_lists(server: &MockServer) {
         .await;
 }
 
-/// Returns the lines of what `cluster`'s read of the project lists: each listed object's kind,
+/// Returns the lines of what `locket`'s read of the project lists: each listed object's kind,
 /// id and fields.
-async fn listed_by(cluster: Cluster) -> Vec<String> {
+async fn listed_by(locket: Locket) -> Vec<String> {
     let server = MockServer::start().await;
     serve_lists(&server).await;
-    let listing = client_of(&server, cluster, None)
+    let listing = client_of(&server, locket, None)
         .read(&[])
         .await
         .expect("a read");
@@ -508,7 +508,7 @@ async fn listed_by(cluster: Cluster) -> Vec<String> {
 // of one host as one; its kept image is not staging. Neither lists the other's objects, an
 // object `dev-…` of the other's, or an object of none.
 #[tokio::test(flavor = "multi_thread")]
-async fn each_cluster_reads_its_own_objects() {
+async fn each_locket_reads_its_own_objects() {
     assert_eq!(
         listed_by(dev()).await,
         [
@@ -926,7 +926,7 @@ async fn a_read_fails_an_instance_whose_image_cannot_be_given() {
     };
     let why = "nix on this machine builds no aarch64-linux; run `deploy` on a machine that builds \
                aarch64-linux, or give this one a builder for it";
-    for (cluster, digest, unavailable, fails) in [
+    for (locket, digest, unavailable, fails) in [
         (dev(), OTHER, Some(why), true),
         (dev(), DIGEST, Some(why), false),
         (dev(), OTHER, None, false),
@@ -938,8 +938,8 @@ async fn a_read_fails_an_instance_whose_image_cannot_be_given() {
             unavailable,
             ..Disks::of(digest)
         };
-        let name = cluster.name.clone();
-        let listing = client_of(&server, cluster, Some(&disks))
+        let name = locket.name.clone();
+        let listing = client_of(&server, locket, Some(&disks))
             .read(&[&new, &held])
             .await
             .expect("a read");
@@ -1019,9 +1019,9 @@ async fn an_operation_that_ends_with_an_error_fails_with_it() {
 }
 
 // The locket's network's deletion deletes the images the locket keeps for new instances, and
-// no other: not another locket's, nor one of no cluster's, nor the locket's volume's.
+// no other: not another locket's, nor one of no locket's, nor the locket's volume's.
 #[tokio::test(flavor = "multi_thread")]
-async fn the_networks_deletion_deletes_the_clusters_kept_images() {
+async fn the_networks_deletion_deletes_the_lockets_kept_images() {
     let server = MockServer::start().await;
     Mock::given(method("DELETE"))
         .and(path(compute("global/networks/dev")))

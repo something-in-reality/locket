@@ -22,7 +22,7 @@ use serde::Deserialize;
 use serde_json::{Value as Json, json};
 use tokio::io::{AsyncReadExt as _, AsyncSeekExt as _};
 
-use super::{BootImage, CLUSTER_LABEL, Client, HOST_LABEL, Images, Kind, called};
+use super::{BootImage, Client, HOST_LABEL, Images, Kind, LOCKET_LABEL, called};
 use crate::google;
 use crate::http::{self, Answer, Api, Call, Failed, Failure, Pace};
 use crate::plan::{Fields, Listed};
@@ -106,7 +106,7 @@ impl Client<'_> {
         let mut images = Vec::new();
         while let Some(page) = pages.next().await {
             let page = called(page)?.items.into_iter();
-            images.extend(page.filter(|image| self.cluster.owns(image.description.as_deref())));
+            images.extend(page.filter(|image| self.locket.owns(image.description.as_deref())));
         }
         Ok(images)
     }
@@ -115,14 +115,14 @@ impl Client<'_> {
     async fn buckets(&self) -> Call<BTreeMap<String, String>> {
         let query = [
             ("project", self.project.clone()),
-            ("prefix", format!("{}-{}-", self.project, self.cluster.name)),
+            ("prefix", format!("{}-{}-", self.project, self.locket.name)),
         ];
         let request = self.http.get(self.url("storage/v1/b")).query(&query);
         let request = self.authorized(request).await?;
         let (buckets, _): (Vec<Bucket>, _) = google::list::<Storage, _>(request).await?;
         Ok(buckets
             .into_iter()
-            .filter(|bucket| self.cluster.labels(&bucket.labels))
+            .filter(|bucket| self.locket.labels(&bucket.labels))
             .filter_map(|bucket| Some((bucket.labels.get(HOST_LABEL)?.clone(), bucket.name)))
             .collect())
     }
@@ -165,7 +165,7 @@ impl Client<'_> {
         gib: u64,
     ) -> Call<String> {
         let BootImage { digest, .. } = images.image(host).await?;
-        let image = self.cluster.kept(&digest);
+        let image = self.locket.kept(&digest);
         let link = format!("projects/{}/global/images/{image}", self.project);
         let held = self.images().await?;
         let ready =
@@ -240,11 +240,11 @@ impl Client<'_> {
         let (archive, length) = tokio::task::spawn_blocking(move || archived(disk, gib))
             .await
             .map_err(|error| Failure::Unknown(format!("failed to archive the disk: {error}")))??;
-        let bucket = self.cluster.bucket(&self.project, host);
+        let bucket = self.locket.bucket(&self.project, host);
         let body = json!({
             "name": bucket,
             "location": region,
-            "labels": { CLUSTER_LABEL: self.cluster.id, HOST_LABEL: host },
+            "labels": { LOCKET_LABEL: self.locket.id, HOST_LABEL: host },
             "storageClass": "STANDARD",
             "iamConfiguration": { "uniformBucketLevelAccess": { "enabled": true } },
         });
@@ -259,7 +259,7 @@ impl Client<'_> {
         self.upload(&bucket, archive, length).await?;
         let mut body = Image::new()
             .set_name(image)
-            .set_description(self.cluster.mark())
+            .set_description(self.locket.mark())
             .set_raw_disk(
                 model::image::RawDisk::new()
                     .set_source(format!("https://storage.googleapis.com/{bucket}/{OBJECT}")),
@@ -356,7 +356,7 @@ impl Client<'_> {
     /// locket names `<locket>-<host>`, its upload and its bucket, each when the project holds it
     /// as the locket's.
     pub(super) async fn unstage(&self, host: &str) -> Call<()> {
-        let name = self.cluster.named(host);
+        let name = self.locket.named(host);
         let images = self.images().await?;
         let volume = images
             .iter()

@@ -172,7 +172,7 @@ pub struct Declaration {
 }
 
 impl Declaration {
-    /// Returns the declaration with `cluster` and `hosts`, the locket's cloud hosts, given to
+    /// Returns the declaration with `locket` and `hosts`, the locket's cloud hosts, given to
     /// each project, and their resources: in each project the locket's network, and each host's
     /// address, firewall rule and instance. Each project is read as the locket's alone.
     ///
@@ -180,10 +180,10 @@ impl Declaration {
     ///
     /// [`Error::Declared`] when a host names a project `accounts/google-cloud/` does not declare,
     /// or a name of its objects is one Compute or Cloud Storage refuses
-    /// ([`google_cloud::Cluster::refused`]).
+    /// ([`google_cloud::Locket::refused`]).
     pub fn with_hosts(
         mut self,
-        cluster: &google_cloud::Cluster,
+        locket: &google_cloud::Locket,
         hosts: impl IntoIterator<Item = google_cloud::Host>,
     ) -> Result<Declaration> {
         let mut projects: BTreeMap<String, Vec<google_cloud::Host>> = BTreeMap::new();
@@ -201,14 +201,14 @@ impl Declaration {
         for ((_, project), file) in &mut self.accounts {
             if let File::GoogleCloud(declared) = file {
                 let hosts = projects.remove(project).unwrap_or_default();
-                for (kind, fields) in google_cloud::resources(cluster, project, &hosts)? {
+                for (kind, fields) in google_cloud::resources(locket, project, &hosts)? {
                     let resource = Resource {
                         account: project.clone(),
                         kind: Kind::GoogleCloud(kind),
                     };
                     insert(&mut self.resources, resource, fields)?;
                 }
-                declared.cluster = Some((cluster.clone(), hosts));
+                declared.locket = Some((locket.clone(), hosts));
             }
         }
         Ok(self)
