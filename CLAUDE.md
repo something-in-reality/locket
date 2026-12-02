@@ -183,6 +183,18 @@ The lockets this locket deploys live in `~/code/infrastructure`, a separate repo
   removal is seen before it happens. `deploy` reads what each account holds and creates, updates,
   replaces and removes, asking nothing. Each kind states its rules once as a `kind::Info`; each
   provider implements `Provider`.
+- **Requirements.** A NixOS host's modules state what it needs of the accounts (`locket.names`,
+  `locket.dns`, `locket.resend`, and the ports `networking.firewall` admits), which compose reads
+  into `locket.requirements.accounts`, and `Declaration::with_requirements` derives the
+  resources: the cloud host's firewall rule, each record in the zone that contains it, marked by
+  its comment `locket <id> <host>`, and each Resend domain as an account managed with the sealed
+  key its `key` names. A zone's client reads its unmarked records and the locket's own, so other
+  lockets' records stay theirs; a file record that becomes derived is marked by an update. A
+  record that waits on another resource (an address, a Resend domain) is `Change::Pending` on it
+  and the pass makes it in a second round. Nothing is stored: the configuration of the system the
+  log's newest `Declaration` names for each host holds its Resend domains with their keys rekeyed
+  for it, and a domain no host states any longer is removed with that key. No zone or Resend
+  account is read when a host fails to evaluate.
 - **Commands.** `deploy`, `diff`, `status`, `ssh`, `new`, `seal`, `update` and `image`, flat,
   with `-C <DIR>` the one option, take a locket as an argument where one is needed (`ssh` as
   `<locket>/<host>` when a host's name is not unique on the chain). The plumbing a unit or host
@@ -191,7 +203,9 @@ The lockets this locket deploys live in `~/code/infrastructure`, a separate repo
 Not built: deploying every locket of a chain in one command; a locket key handed to someone who
 runs one locket; recovering a log whose named host is gone for good; moving the log to a host the
 same `deploy` creates; replication of the log beyond one follower during a move; trial activation
-on macOS; tunables; compaction of the `progress` topic, whose superseded records the log keeps.
+on macOS; tunables; compaction of the `progress` topic, whose superseded records the log keeps;
+catching a record two lockets of a chain both derive; removing a Resend domain whose host's
+previous system the machine running `deploy` does not hold or whose key no longer opens.
 Stored on purpose: a host's journal cursor and a switch's trial, and the mode of a log's store.
 
 ## Invariants

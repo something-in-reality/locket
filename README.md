@@ -170,8 +170,8 @@ A user's secret is readable by that user alone; a service's by root, which hands
 service. `diff` lists each secret a host's services read with its source, and notes a user
 without a file `locket.secrets` names and a secret file no host reads.
 
-Accounts at Cloudflare, GitHub, Resend and Google Cloud live in
-`accounts/<provider>/<account>/`, one file per resource, beside the provider's sealed token.
+Accounts at Cloudflare, GitHub and Google Cloud live in `accounts/<provider>/<account>/`, one
+file per resource, beside the provider's sealed token.
 `deploy` reads what each account holds, then creates, updates and removes: an account named
 there is held to its files, so what it holds and the files do not name is removed. `diff` shows
 each removal before `deploy` makes it. One repository of the GitHub organisation `acme`:
@@ -200,6 +200,46 @@ project = "acme-infra"
 [hosts.forge]
 system = { zone = "us-central1-a", machine-type = "c4a-standard-4", disk = "100GiB" }
 ```
+
+A NixOS module also states what its host needs from the accounts, and `deploy` derives it: the
+names the host answers to, the records its zones hold, the ports the cloud firewall admits and
+the Resend domains it sends from. Listing the module on a host adds them; removing it removes
+them. A mail module:
+
+```nix
+# modules/mail/default.nix, beside secrets/resend-key.secret
+{
+  nixos = {
+    networking.firewall.allowedTCPPorts = [ 25 465 ];  # the cloud host's firewall rule
+    locket.names = [ "mail.example.com" ];              # A records of the host's address
+    locket.dns."example.com" = [
+      { type = "MX"; content = "mail.example.com"; priority = 10; }
+      { type = "TXT"; name = "_dmarc"; content = "v=DMARC1; p=quarantine"; }
+    ];
+    locket.resend."example.com" = { region = "eu-west-1"; key = "resend-key"; };
+    systemd.services.mail.secrets.resend-key = "sealed";
+  };
+}
+```
+
+Each record lands in the Cloudflare zone of `accounts/cloudflare/<zone>/` that contains it,
+beside the zone's own files, marked by its comment as the locket's and the host's. `diff` names
+the host each record comes from; on a new host the address records are pending until `deploy`
+reserves its address, and a Resend domain's records until Resend creates the domain, and the
+same `deploy` makes them:
+
+```
+cloudflare · example.com
+  + dns record A mail.example.com  proxied false · ttl 1
+                                   from mail
+                                   known once google-cloud/acme-infra/address/us-central1/mail exists
+  + dns record MX example.com      content mail.example.com · priority 10 · proxied false · ttl 1
+                                   from mail
+```
+
+A name belongs to one host, and a record to one source: two hosts, a host and a zone's file, or
+one host twice fail `deploy`, naming both. Two lockets of a chain each read only their own marked
+records, so a record both declare is not caught.
 
 ## How it works
 

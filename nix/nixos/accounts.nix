@@ -83,12 +83,14 @@ in
             `deploy`. Definitions from several modules merge.
 
             Each record joins the records of its zone's files, marked as the locket's and the
-            host's by its comment, `locket <id> <host>`: a zone is held to its files and to its
-            locket's hosts, and records another locket of a chain marks are left to it. One
-            record from two sources, two hosts, a host and a zone's file, or one host twice,
-            fails `deploy`, naming both; one locket's `deploy` does not see another's records,
-            so a record two lockets of a chain declare is not caught. `locket diff` lists each
-            record with the host it comes from, and removing it removes the record.
+            host's by its comment, `locket <id> <host>`, which Cloudflare holds to 100
+            characters, so a host whose name is over 40 characters fails `deploy`. A zone is held
+            to its files and to its locket's hosts, and records another locket of a chain marks
+            are left to it. One record from two sources, two hosts, a host and a zone's file, or
+            one host twice, fails `deploy`, naming both; one locket's `deploy` does not see
+            another's records, so a record two lockets of a chain declare is not caught.
+            `locket diff` lists each record with the host it comes from, and removing it removes
+            the record.
           '';
         };
         resend = mkOption {
