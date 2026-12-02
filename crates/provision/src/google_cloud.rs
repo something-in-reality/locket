@@ -561,6 +561,31 @@ fn failure(error: &SdkError) -> Failure {
     }
 }
 
+/// Returns the failure `operation` ended with, when it did: Compute ends an operation `DONE` with
+/// its errors in the operation itself, each `<code>: <message>`, under the HTTP status the
+/// request would have answered, as [`Failure::answered`] reads it.
+fn ended(operation: &model::Operation) -> Option<Failure> {
+    let errors = operation.error.iter().flat_map(|error| &error.errors);
+    let mut messages: Vec<String> = errors
+        .map(|error| {
+            let code = error.code.as_deref().unwrap_or("UNKNOWN");
+            format!("{code}: {}", error.message.as_deref().unwrap_or_default())
+        })
+        .collect();
+    if messages.is_empty() {
+        messages.extend(operation.http_error_message.clone());
+    }
+    let status = operation.http_error_status_code;
+    if messages.is_empty() && status.is_none_or(|status| status < 400) {
+        return None;
+    }
+    let message = messages.join("; ");
+    Some(match status.and_then(|status| u16::try_from(status).ok()) {
+        Some(status) => Failure::answered(status, format!("{status}: {message}")),
+        None => Failure::Refused(message),
+    })
+}
+
 /// Returns the SDK call's outcome as a [`Call`].
 fn called<T>(outcome: Result<T, SdkError>) -> Call<T> {
     outcome.map_err(|error| failure(&error))
@@ -746,12 +771,14 @@ impl<'a> Client<'a> {
         Ok(listed)
     }
 
-    /// Waits for `operation`'s poller to its end.
+    /// Waits for `operation`'s poller to its end, and fails with the error the operation ended
+    /// with ([`ended`]).
     async fn done<P>(&self, poller: P) -> Call<()>
     where
         P: google_cloud_lro::Poller<model::Operation, model::Operation>,
     {
-        called(poller.until_done().await).map(drop)
+        let operation = called(poller.until_done().await)?;
+        ended(&operation).map_or(Ok(()), Err)
     }
 
     /// Returns the instance `name` in `zone` as held.

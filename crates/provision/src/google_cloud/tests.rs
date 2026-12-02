@@ -832,6 +832,35 @@ async fn objects_are_created_and_errors_classified() {
     ));
 }
 
+// An operation Compute ends `DONE` with an error fails its step with the error's code and
+// message, under the status the request would have answered.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_operation_that_ends_with_an_error_fails_with_it() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path(compute("global/networks")))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "kind": "compute#operation", "id": "1", "name": "operation-1", "status": "DONE",
+            "httpErrorStatusCode": 403, "httpErrorMessage": "FORBIDDEN",
+            "error": { "errors": [{
+                "code": "QUOTA_EXCEEDED",
+                "message": "Quota 'CPUS_ALL_REGIONS' exceeded. Limit: 12.0 globally.",
+            }] },
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let failed = client(&server, None)
+        .create(&Kind::Network, &Fields::new())
+        .await;
+    assert_eq!(
+        failed,
+        Err(Failure::Refused(String::from(
+            "403: QUOTA_EXCEEDED: Quota 'CPUS_ALL_REGIONS' exceeded. Limit: 12.0 globally."
+        )))
+    );
+}
+
 // An upload resumes from where Cloud Storage says it holds the bytes to.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_upload_resumes_from_what_storage_holds() {
