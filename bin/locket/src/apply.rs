@@ -227,9 +227,12 @@ async fn open(
     let declaration = settings::open(dir, root)?;
     let installed = Membership::read(MEMBERSHIP)?;
     held(installed.as_ref(), &declaration.membership())?;
-    let daemon = Daemon::connect(Daemon::SOCKET)
-        .await
-        .context("failed to connect to the local nix daemon")?;
+    let daemon = Daemon::connect(Daemon::SOCKET).await.with_context(|| {
+        format!(
+            "failed to connect to the nix daemon at `{}`",
+            Daemon::SOCKET
+        )
+    })?;
     let endpoint = crate::cluster::endpoint(&declaration.membership());
     let cluster = Cluster::new(declaration, root, endpoint).await?;
     Ok(Some((cluster, daemon)))
