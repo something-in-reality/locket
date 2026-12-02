@@ -4,6 +4,7 @@
 //! Each fold's `insert` is idempotent: a record delivered twice folds as once. Each decision reads
 //! the folds alone, and time only from records.
 
+use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 
 use identity::{EndpointId, Host, Id};
@@ -52,10 +53,14 @@ impl Deploys {
             deploys.declaration = declaration;
             deploys.authors.clear();
         }
-        let author = record.author;
-        let held = deploys.authors.entry(author).or_insert(record.clone());
-        if held.offset < record.offset {
-            *held = record;
+        match deploys.authors.entry(record.author) {
+            Entry::Vacant(vacant) => {
+                vacant.insert(record);
+            }
+            Entry::Occupied(mut held) if held.get().offset < record.offset => {
+                held.insert(record);
+            }
+            Entry::Occupied(_) => {}
         }
     }
 
@@ -172,12 +177,14 @@ impl Progresses {
             progress.declaration = declaration;
             progress.authors.clear();
         }
-        let held = progress
-            .authors
-            .entry(record.author)
-            .or_insert(record.clone());
-        if furthest(held) < furthest(&record) {
-            *held = record;
+        match progress.authors.entry(record.author) {
+            Entry::Vacant(vacant) => {
+                vacant.insert(record);
+            }
+            Entry::Occupied(mut held) if furthest(held.get()) < furthest(&record) => {
+                held.insert(record);
+            }
+            Entry::Occupied(_) => {}
         }
     }
 
@@ -277,9 +284,11 @@ impl Folds {
     ///
     /// The errors of [`Log::fold`].
     pub async fn fold(log: &Log) -> log::Result<Self> {
-        let declarations = log.fold(Declaration::newest).await?;
-        let deploys = log.fold(Deploys::insert).await?;
-        let statuses = log.fold(Statuses::insert).await?;
+        let (declarations, deploys, statuses) = tokio::try_join!(
+            log.fold(Declaration::newest),
+            log.fold(Deploys::insert),
+            log.fold(Statuses::insert),
+        )?;
         Ok(Folds::new(declarations, deploys, statuses))
     }
 
