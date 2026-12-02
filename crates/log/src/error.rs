@@ -29,7 +29,7 @@ pub enum Error {
     },
     /// The log did not answer within its bound. An append that ends so may still be stored.
     #[error(
-        "the log timed out after {}",
+        "no answer from the log on topic `{topic}` within {}",
         jiff::fmt::friendly::SpanPrinter::new().unsigned_duration_to_string(.bound)
     )]
     TimedOut {
@@ -71,6 +71,21 @@ pub enum Error {
 }
 
 impl Error {
+    /// Returns whether the operation may succeed if retried as it is: the log did not answer.
+    /// A refusal, a conflict and the store's failures stand.
+    #[must_use]
+    pub fn is_transient(&self) -> bool {
+        match self {
+            Error::TimedOut { .. } => true,
+            Error::Refused { .. } | Error::Conflict { .. } => false,
+            #[cfg(feature = "server")]
+            Error::Store(_)
+            | Error::Layout { .. }
+            | Error::Unwritable { .. }
+            | Error::Entry { .. } => false,
+        }
+    }
+
     /// Returns whether the log answered nothing within its bound: [`Error::TimedOut`].
     #[must_use]
     pub fn is_timeout(&self) -> bool {
