@@ -34,7 +34,7 @@ let
         type = types.nullOr types.str;
         default = null;
         example = "dkim";
-        description = "Of a TXT record, in place of `content`: the name of an Ed25519 signing key a service of the host reads (`systemd.services.<unit>.secrets.<name> = \"ed25519\"`), whose public key the record holds as `v=DKIM1; k=ed25519; p=<base64>` (RFC 8463). The service signs with the key at `%d/<name>`.";
+        description = "Of a TXT record, in place of `content`: the name of an Ed25519 signing key a service of the host reads (`systemd.services.<unit>.secrets.<name> = \"ed25519\"`), whose public key the record holds as `v=DKIM1; k=ed25519; p=<base64>` (RFC 8463). The service signs with the key at `%d/<name>`. Large receivers may not verify Ed25519 signatures, so a domain normally signs with an RSA key as well, a sealed secret and a `content` record.";
       };
       priority = mkOption {
         type = types.nullOr (types.ints.between 0 65535);
@@ -145,6 +145,9 @@ in
             in the system the log's newest declaration names for the host, whose closure holds
             the key rekeyed for the host: where the machine running `deploy` holds no such
             system, or the key does not open, the domain is not seen and stays at Resend.
+
+            A Resend domain carries no mark of the locket that declares it, so two lockets that
+            share one Resend team remove each other's domains.
           '';
         };
       };

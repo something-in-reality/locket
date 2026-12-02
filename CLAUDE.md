@@ -207,7 +207,8 @@ runs one locket; recovering a log whose named host is gone for good; moving the 
 same `deploy` creates; replication of the log beyond one follower during a move; trial activation
 on macOS; tunables; compaction of the `progress` topic, whose superseded records the log keeps;
 catching a record two lockets of a chain both derive; removing a Resend domain whose host's
-previous system the machine running `deploy` does not hold or whose key no longer opens.
+previous system the machine running `deploy` does not hold or whose key no longer opens; a mark
+on a Resend domain, so two lockets sharing one Resend team remove each other's domains.
 Stored on purpose: a host's journal cursor and a switch's trial, and the mode of a log's store.
 
 ## Invariants
@@ -262,8 +263,8 @@ Stored on purpose: a host's journal cursor and a switch's trial, and the mode of
   for a caller, and no token is passed by hand or per command.
 - A provider account changes only through its files under `accounts/` and `deploy`; `diff` reads
   its state. No provider CLI, dashboard or one-off API call changes or inspects what the locket
-  holds. An account's token is used by `deploy` on the machine that runs it and is never placed on
-  a host.
+  holds. An account's token under `accounts/` is never placed on a host; a module's own sealed
+  secret may also be what `deploy` uses for a provider resource the module declares (Resend).
 - A value one account requires of another, such as the DNS records a mail provider asks of a zone,
   is derived by the tool, not copied by a person; where that is not built, `diff` prints the value
   in full.

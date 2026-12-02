@@ -243,7 +243,8 @@ cloudflare · example.com
 
 A name belongs to one host, and a record to one source: two hosts, a host and a zone's file, or
 one host twice fail `deploy`, naming both. Two lockets of a chain each read only their own marked
-records, so a record both declare is not caught.
+records, so a record both declare is not caught. A Resend domain carries no mark, so two lockets
+that share one Resend team remove each other's domains.
 
 ## How it works
 
