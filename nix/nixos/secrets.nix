@@ -29,7 +29,7 @@ let
       # Sealing is AES-SIV under the host's seed, deterministic, so a secret's sealed bytes
       # change exactly when its plaintext does; a derived secret changes with the seed alone.
       restartTriggers = lib.mapAttrsToList (
-        name: _: config.locket.process.secrets.services.${name}.sealed
+        name: _: config.locket.process.secrets.services.${name}.sealed.sealed
       ) (lib.filterAttrs (_: kind: kind == "sealed") secrets);
       serviceConfig.LoadCredential = lib.mapAttrsToList (name: _: "${name}:${link}/${name}") secrets;
     };
