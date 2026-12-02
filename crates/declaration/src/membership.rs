@@ -6,7 +6,7 @@ use std::io;
 use std::path::Path;
 use std::str::FromStr;
 
-use identity::{Cluster, Host, Id, Name, RelayUrl, Root, Seed};
+use identity::{Cluster, Id, Log, Name, RelayUrl, Root, Seed};
 use serde::{Deserialize, Serialize};
 
 use crate::error::{Error, Result};
@@ -15,7 +15,7 @@ use crate::manifest::Manifest;
 /// The path each host's system installs its membership at, on both classes.
 pub const MEMBERSHIP: &str = "/etc/belmont/cluster.toml";
 
-/// A cluster's identity: its id, the id of the log's host, and its relay when it declares one.
+/// A cluster's identity: its id, the log's id, and its relay when it declares one.
 /// The `[cluster]` table of a host's [`Membership`]. Each derives from the cluster's seed and the
 /// declaration, so a verb reaches a host by its name with it alone: the host's id derives from the
 /// cluster's seed, which [`Pinned::verify`] holds to the id, and its endpoint binds on
@@ -24,18 +24,17 @@ pub const MEMBERSHIP: &str = "/etc/belmont/cluster.toml";
 #[serde(deny_unknown_fields)]
 pub struct Pinned {
     pub(crate) id: Id<Cluster>,
-    pub(crate) log: Id<Host>,
+    pub(crate) log: Id<Log>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) relay: Option<RelayUrl>,
 }
 
 impl Pinned {
-    /// Returns the identity of the cluster whose seed is `cluster`, whose log is the host `log`
-    /// and whose relay is `relay`.
-    pub(crate) fn derive(cluster: &Seed<Cluster>, log: &Name, relay: Option<RelayUrl>) -> Self {
+    /// Returns the identity of the cluster whose seed is `cluster` and whose relay is `relay`.
+    pub(crate) fn derive(cluster: &Seed<Cluster>, relay: Option<RelayUrl>) -> Self {
         Pinned {
             id: cluster.id(),
-            log: cluster.child(log).id(),
+            log: cluster.log().id(),
             relay,
         }
     }
@@ -58,9 +57,9 @@ impl Pinned {
         }
     }
 
-    /// Returns the id of the log's host.
+    /// Returns the log's id, whose endpoint the host that holds the log binds.
     #[must_use]
-    pub fn log(&self) -> Id<Host> {
+    pub fn log(&self) -> Id<Log> {
         self.log
     }
 
@@ -98,7 +97,7 @@ impl Membership {
     pub fn open(manifest: impl AsRef<Path>, root: &Seed<Root>) -> Result<Self> {
         let (name, document) = Manifest::read(manifest.as_ref())?;
         let cluster = root.child(&name);
-        let pinned = Pinned::derive(&cluster, document.roles.log(), document.cluster.relay);
+        let pinned = Pinned::derive(&cluster, document.cluster.relay);
         Ok(Membership::new(name, pinned))
     }
 

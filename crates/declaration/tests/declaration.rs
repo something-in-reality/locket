@@ -297,7 +297,7 @@ fn cases() -> Vec<Case> {
             "missing `nix-darwin` in `[cluster]` for Mac `laptop`",
         ),
         edited(
-            "a role on a darwin host",
+            "a builder on a darwin host",
             MANIFEST,
             BUILDER,
             "builder = [\"dev-3\", \"local-server\", \"laptop\"]",
@@ -701,7 +701,8 @@ fn ignored_secret_is_never_rekeyed() {
     }
 }
 
-// A host's credential carries its cluster's id and the log's host's, and only the root the lock
+// A host's credential carries its cluster's id and the log's, the log's seed is sealed to the log's
+// host, and only the root the lock
 // was authored under mints one.
 #[test]
 fn credential_is_minted_under_the_lock_root() {
@@ -712,7 +713,16 @@ fn credential_is_minted_under_the_lock_root() {
     assert_eq!(credential.cluster(), declaration.id());
     let cluster = root.child(&name("dev"));
     assert_eq!(credential.seed().id(), cluster.child(&name("dev-3")).id());
-    assert_eq!(credential.log(), cluster.child(&name("dev-3")).id());
+    assert_eq!(credential.log(), cluster.log().id());
+    let log = host.name();
+    assert_eq!(
+        cluster
+            .child(log)
+            .open_log(declaration.log())
+            .expect("the log host's")
+            .id(),
+        cluster.log().id()
+    );
     let refusal = declaration
         .credential(&Seed::<Root>::generate(), host)
         .expect_err("another root");

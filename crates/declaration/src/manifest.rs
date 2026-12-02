@@ -146,13 +146,15 @@ impl Document {
                 )));
             }
         }
-        if let Some((role, host)) = self
+        // A Mac builds its own system alone, so it builds for no other host.
+        if let Some(host) = self
             .roles
+            .builder()
             .iter()
-            .find(|(_, host)| Class::from(self.platform(host)) == Class::Darwin)
+            .find(|host| Class::from(self.platform(host)) == Class::Darwin)
         {
             return Err(Error::declared(format!(
-                "role `{role}` not permitted on Mac `{host}`"
+                "role `builder` not permitted on Mac `{host}`"
             )));
         }
         let darwin = self
@@ -362,23 +364,23 @@ mod tests {
         ) + "[hosts.laptop]\nsystem = \"aarch64-darwin\"\n"
     }
 
-    // A darwin host holds no role, and its system decides its class.
+    // A darwin host holds the log and a blob store but builds for no other host, and its system
+    // decides its class.
     #[test]
-    fn darwin_host_holds_no_role() {
+    fn darwin_host_holds_no_builder() {
         let document =
             parse(&with_darwin("log = \"a\"\nbuilder = [\"a\"]")).expect("the declaration");
         assert_eq!(document.platform(&name("laptop")), Platform::Aarch64Darwin);
-        for roles in [
-            "log = \"laptop\"",
-            "log = \"a\"\nobject = [\"laptop\"]",
-            "log = \"a\"\nbuilder = [\"a\", \"laptop\"]",
-        ] {
-            let refusal = chain(&parse(&with_darwin(roles)).expect_err(roles));
-            assert!(
-                refusal.contains("not permitted on Mac `laptop`"),
-                "{roles}: {refusal}"
-            );
-        }
+        let roles = "log = \"laptop\"\nobject = [\"laptop\"]\nbuilder = [\"a\"]";
+        let document = parse(&with_darwin(roles)).expect("the log and an object host on a Mac");
+        let held = document.roles.held(&name("laptop")).collect::<Vec<_>>();
+        assert_eq!(held, [Role::Log, Role::Object]);
+        let roles = "log = \"a\"\nbuilder = [\"a\", \"laptop\"]";
+        let refusal = chain(&parse(&with_darwin(roles)).expect_err(roles));
+        assert!(
+            refusal.contains("role `builder` not permitted on Mac `laptop`"),
+            "{refusal}"
+        );
         let refusal = chain(
             &parse(&with_darwin("log = \"a\"").replacen(
                 "nix-darwin = \"github:nix-darwin/nix-darwin\"\n",

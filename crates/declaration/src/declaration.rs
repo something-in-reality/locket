@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use identity::{Credential, Id, Name, Names, Root, Seed};
+use identity::{Credential, Id, Name, Names, Root, Sealed, Seed};
 use nix::{FileSystemObject, FlakeRef};
 use protocol::Topology;
 use protocol::process::{File, RekeyedSecret};
@@ -23,8 +23,9 @@ use crate::tree::Imports;
 ///
 /// A `Declaration` exists only if the declaration parses, its tree walks and every host composes.
 /// Each [`Host`], of either class, holds what it composes and each secret it reads as a secret
-/// rekeyed under the host's seed. The topology names every host by its id; its roles name NixOS
-/// hosts alone. [`Declaration::open`] returns one.
+/// rekeyed under the host's seed. The topology names every host by its id; a darwin host holds
+/// `log` and `object` but no `builder`. The log's seed is sealed to the host that holds `log`.
+/// [`Declaration::open`] returns one.
 ///
 /// # Examples
 ///
@@ -48,6 +49,7 @@ pub struct Declaration {
     belmont: FlakeRef,
     topology: Topology,
     hosts: BTreeMap<Name, Host>,
+    log: Sealed,
     directory: FileSystemObject,
 }
 
@@ -57,7 +59,7 @@ impl Declaration {
     /// cluster with every host resolved.
     ///
     /// Every id derives from `root` and the declaration: the cluster's, each host's, and the
-    /// log's host. Each secret a host reads is opened under `root` and sealed under the host's
+    /// log's, which the cluster's seed derives whichever host holds the log. Each secret a host reads is opened under `root` and sealed under the host's
     /// seed as the host resolves; sealing is deterministic, so an unchanged secret seals to
     /// unchanged bytes.
     ///
@@ -95,8 +97,9 @@ impl Declaration {
             .map(|name| (name.clone(), cluster.child(name).id()))
             .collect();
         let declared = &document.cluster;
-        let pinned = Pinned::derive(&cluster, document.roles.log(), declared.relay.clone());
+        let pinned = Pinned::derive(&cluster, declared.relay.clone());
         Ok(Declaration {
+            log: cluster.seal_log(document.roles.log()),
             nixpkgs: declared.nixpkgs.clone(),
             nix_darwin: declared.nix_darwin.clone(),
             belmont: declared.belmont.clone(),
@@ -146,6 +149,13 @@ impl Declaration {
         &self.belmont
     }
 
+    /// Returns the log's seed sealed to the host that holds `log`, which its process opens to
+    /// serve the log.
+    #[must_use]
+    pub fn log(&self) -> &Sealed {
+        &self.log
+    }
+
     /// Returns every host, of both classes, in the order of their names: the hosts the topology
     /// names.
     pub fn hosts(&self) -> impl Iterator<Item = &Host> {
@@ -192,7 +202,7 @@ impl Declaration {
         &self.directory
     }
 
-    /// Mints the credential the NixOS host `host` boots with, under `root`, naming the log's host
+    /// Mints the credential the NixOS host `host` boots with, under `root`, naming the log's id
     /// and the relay the cluster declares.
     ///
     /// # Errors
@@ -211,12 +221,7 @@ impl Declaration {
             cluster: self.name.clone(),
             host: host.name.clone(),
         };
-        Ok(Credential::new(
-            root,
-            names,
-            self.cluster.log,
-            self.cluster.relay.clone(),
-        ))
+        Ok(Credential::new(root, names, self.cluster.relay.clone()))
     }
 }
 
