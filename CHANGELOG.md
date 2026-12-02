@@ -1,5 +1,49 @@
 # Changelog
 
+## 1.0.0
+
+belmont is now locket, at github:something-in-reality/locket. This release changes what belmont
+1.1.1 read and wrote; nothing reads belmont's paths, units or lock files, so a running host is
+installed again or moved by hand.
+
+### Breaking
+
+- The command is `locket`, and everything named `belmont` is named `locket`: the flake, the Nix
+  options (`locket.*`), the unit and launchd job, `/var/lib/locket`, the credential
+  `/boot/locket`, the ssh configuration under `~/.ssh/locket/`. A host's membership is
+  `/etc/locket/membership.toml`.
+- The commands are `deploy` (was `apply`), `diff` (was `plan`), `status`, `ssh`, `new`, `seal`,
+  `update` and `image` (was `build`). `new` replaces `seed`. `log` and the commands hosts run are
+  listed by `locket help --all`.
+- The one option is `-C <DIR>`. `--cluster` is gone: `deploy`, `diff` and `status` take the
+  locket's name as an argument, and `ssh` takes `<locket>/<host>` when a host's name is not unique.
+  `--seed` is gone.
+- The key is `~/.config/locket/key`, or the file `LOCKET_KEY` names; it was
+  `~/.config/belmont/seed` and `BELMONT_SEED`. Its contents are unchanged: move the file.
+- A locket is `locket.toml`, which states its `name` in `[locket]`, or `chain/<name>.toml` in a
+  chain of several; it was `clusters/<name>.toml`. The table `[cluster]` is `[locket]`, and the
+  lock sits beside the file, `locket.lock` or `chain/<name>.lock`.
+- `services/` is `accounts/`. A provider's token is sealed with its path, so seal each token
+  again at its new path: `locket seal accounts/<provider>/token.secret`.
+- `[locket]` names no locket input. The hosts run the locket built from the same source as the
+  `locket` that deploys them, and the schema number and `update belmont` are gone: upgrading is
+  installing a new `locket` and deploying.
+
+### Added
+
+- `locket new` starts a locket here and creates the key when there is none, never replacing one.
+  `locket new chain` makes a locket a chain by moving `locket.toml` to `chain/<name>.toml`, and in
+  a chain `locket new <NAME>` adds a locket. `chain` is a reserved name.
+- `locket seal` at a terminal asks for the secret without echoing it; otherwise it reads standard
+  input to its end, as before.
+- Outside a locket a command says so: `not in a locket: no locket.toml or chain/ here or above;
+  run locket new`.
+
+### Unchanged
+
+- Every host's keys and ids, the log's id, and every secret sealed under `modules/` or `users/`:
+  they derive from the key and the locket's name as before.
+
 ## 1.1.1
 
 ### Fixed
