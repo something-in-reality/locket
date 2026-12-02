@@ -42,7 +42,7 @@ The declaration belmont runs lives in `~/code/infrastructure`, a separate reposi
 ## The model
 
 - **Declaration.** `clusters/<name>.toml` names the inputs, the roles (`log` one host, `object` a
-  set, `builder` a list), `[defaults]`, and the hosts, each with `system`, `modules`, `users`,
+  set, `builder` a list of NixOS hosts; a Mac may hold `log` and `object`), `[defaults]`, and the hosts, each with `system`, `modules`, `users`,
   `state-version` and `ports`. A host's `system` is its platform, or the table of the Mac
   (`hypervisor`) or Google Cloud project it runs in. Each `.nix` file is `{ inputs?; nixos?;
   darwin?; }`; `home/` holds files placed in each user's home, `.secret` files sealed under the
@@ -50,8 +50,14 @@ The declaration belmont runs lives in `~/code/infrastructure`, a separate reposi
   flake, whose lock is `clusters/<name>.lock`. `belmont` is an input of that flake; its
   `lib.schema` (`nix/schema.nix`) must match the applying belmont's.
 - **Identity.** `Seed<Root>` → `Seed<Cluster>` → `Seed<Host>`, BLAKE3 derivations by name; a
-  seed's id is the public half of its endpoint key. A host admits the hosts the newest
-  `Declaration` names and any `belmont` the cluster's key signed.
+  seed's id is the public half of its endpoint key. `Seed<Cluster>` also derives `Seed<Log>`, apart
+  from any host, sealed to the host that holds `log`; its id names the log. A NixOS host's
+  credential (`/boot/belmont`) holds its seed, the cluster's names and id, the log's id and the
+  relay; a Mac derives its own from the root seed. `apply` holds each NixOS host's credential to
+  the derived one over `belmont ssh root@<host>`: one that differs is rewritten and the host's
+  process restarted (`plan` shows `~ <host>` with `credential`); an unreachable host is listed and
+  checked by the next `apply`. A host admits the hosts the newest `Declaration` names and any
+  `belmont` the cluster's key signed.
 - **Hosts.** Every host runs `belmont daemon`, one process over its service manager (systemd on
   NixOS, launchd on a Mac), which follows the log, opens the host's secrets, switches the host and
   reports what it runs. Each kind of machine comes to exist one way (`bin/belmont/src/create.rs`):
@@ -64,7 +70,10 @@ The declaration belmont runs lives in `~/code/infrastructure`, a separate reposi
   host's derivation, closure and builder), `Deploy` (a build's result), `Status` (what a host runs
   or failed to switch to), `Diagnostic` (a journal entry). Every decision is a method of
   `protocol::fold::Ref` and reads time only from records, so a log replays to the same decisions.
-  Every persisted value is an `identity::Format`: a version, then postcard.
+  The log's host binds a second endpoint under `Seed<Log>`'s key, serving admission and the log:
+  iroh authenticates the key it dials, so the id names the log, not a host, and the process that
+  orders its appends can change without a credential changing. Moving `log` starts the log empty
+  on its new host. Every persisted value is an `identity::Format`: a version, then postcard.
 - **Deploy by pull.** `apply` plans, asks every question once, creates absent machines, then
   publishes: it appends the `Declaration` and serves each derivation's closure until an object
   host holds it. A builder installs the derivation closure, builds, appends a `Deploy`. A host
@@ -84,7 +93,7 @@ The declaration belmont runs lives in `~/code/infrastructure`, a separate reposi
   a removal, a replacement and a change that destroys, discloses or grants is asked by name. Each
   kind states its rules once as a `kind::Info`; each provider implements `Provider`.
 
-Not built: moving the log; replication of the log; trial activation on macOS; tunables. Stored on
+Not built: carrying the log's records to its new host; replication of the log; trial activation on macOS; tunables. Stored on
 purpose: a host's journal cursor and a switch's trial.
 
 ## Invariants
