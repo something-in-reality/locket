@@ -436,14 +436,14 @@ impl Payload for Model {
     const TOPIC: &'static str = "model";
 }
 
-// A signed process writes a topic beyond the hosts' own records through the log of a host that
-// has read no declaration, and none of the hosts' own.
+// A signed process writes a topic beyond the hosts' own records through the log, on the endpoint
+// its seed's key binds, of a host that has read no declaration, and none of the hosts' own.
 #[tokio::test(flavor = "multi_thread")]
 async fn signed_process_writes_through_a_log_that_has_read_no_declaration() {
     let (cluster, _) = clusters();
     let lookup = MemoryLookup::new();
-    let server_key = SecretKey::from_bytes(&[1; 32]);
-    let server = host_id(&server_key);
+    let server_key = cluster.log().endpoint_key();
+    let server = cluster.log().id();
     let admission = Admission::new(cluster.id());
 
     let state = tempfile::tempdir().expect("a directory");

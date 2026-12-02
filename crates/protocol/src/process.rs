@@ -16,7 +16,7 @@ use crate::error::Error;
 use crate::topology::Role;
 
 /// What a host's process reads of its host: the users ssh runs as, the managed files whose
-/// secrets it opens, and the roles the host holds.
+/// secrets it opens, the roles the host holds, and on the log's host the log's sealed seed.
 ///
 /// `FromStr` reads it from TOML, and serde writes it as a table of the host's configuration.
 ///
@@ -39,6 +39,10 @@ pub struct Process {
     pub files: Vec<File>,
     /// The roles the host holds.
     pub roles: BTreeSet<Role>,
+    /// The log's seed sealed to the host ([`identity::Seed::seal_log`]), on the host that holds
+    /// [`Role::Log`] alone: the process serves the log on the endpoint the seed's key binds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub log: Option<Sealed>,
 }
 
 impl FromStr for Process {
@@ -203,9 +207,8 @@ mod tests {
     // path that leaves its directory.
     #[test]
     fn process_reads_its_rendering_and_refuses_an_unknown_field() {
-        let seed = Seed::<identity::Root>::generate()
-            .child(&"dev".parse().expect("a name"))
-            .child(&"dev-3".parse().expect("a name"));
+        let cluster = Seed::<identity::Root>::generate().child(&"dev".parse().expect("a name"));
+        let seed = cluster.child(&"dev-3".parse().expect("a name"));
         let associated_data = ["token.secret".to_owned(), "~/.config/token".to_owned()];
         let process = Process {
             users: vec!["dyl".parse::<UserName>().expect("a user name")],
@@ -217,14 +220,20 @@ mod tests {
                     associated_data,
                 }),
             }],
-            roles: BTreeSet::from([Role::Object, Role::Builder]),
+            roles: BTreeSet::from([Role::Log, Role::Object, Role::Builder]),
+            log: Some(cluster.seal_log(&"dev-3".parse().expect("a name"))),
         };
         let rendered = toml::to_string(&process).expect("a table");
         assert!(
-            rendered.contains("roles = [\"object\", \"builder\"]"),
+            rendered.contains("roles = [\"log\", \"object\", \"builder\"]"),
             "{rendered}"
         );
         assert_eq!(rendered.parse::<Process>().expect("the rendering"), process);
+        let log = process.log.as_ref().expect("the log's seed");
+        assert_eq!(
+            seed.open_log(log).expect("the log's seed").id(),
+            cluster.log().id()
+        );
         for (from, to) in [
             ("users = ", "modules = []\nusers = "),
             ("\".config/token\"", "\".config/../token\""),

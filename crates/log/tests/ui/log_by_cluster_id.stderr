@@ -2,14 +2,14 @@ error[E0308]: mismatched types
  --> tests/ui/log_by_cluster_id.rs:5:29
   |
 5 |     log::Log::new(endpoint, cluster)
-  |     -------------           ^^^^^^^ expected `Id<Host>`, found `Id<Cluster>`
+  |     -------------           ^^^^^^^ expected `Id<Log>`, found `Id<Cluster>`
   |     |
   |     arguments to this function are incorrect
   |
-  = note: expected struct `Id<Host>`
+  = note: expected struct `Id<identity::Log>`
              found struct `Id<Cluster>`
 note: associated function defined here
  --> src/client.rs
   |
-  |     pub fn new(endpoint: Endpoint, log: Id<Host>) -> Log {
+  |     pub fn new(endpoint: Endpoint, log: Id<identity::Log>) -> Log {
   |            ^^^

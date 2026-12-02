@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use futures_util::FutureExt as _;
-use identity::{EndpointId, Format, Host, Id, SecretKey};
+use identity::{EndpointId, Format, Id, SecretKey};
 use iroh::address_lookup::memory::MemoryLookup;
 use iroh::endpoint::presets;
 use iroh::protocol::Router;
@@ -69,8 +69,8 @@ fn key(seed: u8) -> SecretKey {
     SecretKey::from_bytes(&[seed; 32])
 }
 
-/// Returns the id of the host whose endpoint binds the key of `seed`, read as a lock file holds it.
-fn log_host(seed: u8) -> Id<Host> {
+/// Returns the id of the log whose endpoint binds the key of `seed`, read as a membership holds it.
+fn log_host(seed: u8) -> Id<identity::Log> {
     key(seed).public().to_string().parse().expect("an id")
 }
 

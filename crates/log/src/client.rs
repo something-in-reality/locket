@@ -21,7 +21,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use backon::{BackoffBuilder as _, ExponentialBackoff, ExponentialBuilder};
-use identity::{EndpointId, Host, Id};
+use identity::{EndpointId, Id};
 use iroh::Endpoint;
 use irpc::channel::mpsc;
 use tokio::sync::watch;
@@ -58,7 +58,7 @@ const BACKOFF: ExponentialBuilder = ExponentialBuilder::new()
 /// A builder appends a record, and a host keeps the topic folded:
 ///
 /// ```no_run
-/// use identity::{Format, Host, Id};
+/// use identity::{Format, Id};
 /// use iroh::Endpoint;
 /// use log::{Log, Payload, Record};
 /// use serde::{Deserialize, Serialize};
@@ -74,7 +74,7 @@ const BACKOFF: ExponentialBuilder = ExponentialBuilder::new()
 ///     const TOPIC: &'static str = "note";
 /// }
 ///
-/// # async fn run(endpoint: Endpoint, id: Id<Host>) -> log::Result<()> {
+/// # async fn run(endpoint: Endpoint, id: Id<identity::Log>) -> log::Result<()> {
 /// let log = Log::new(endpoint, id);
 /// let offset = log.writer::<Note>().append(&Note("hello".into())).await?;
 /// let mut notes = log.fold(Vec::<Record<Note>>::push).await?;
@@ -102,14 +102,14 @@ pub enum Reachability {
 }
 
 impl Log {
-    /// Returns the client of the log server on the host `log`, dialled with `endpoint`.
+    /// Returns the client of the log `log`, dialled with `endpoint` at its endpoint, which the host that serves it binds.
     #[must_use]
-    pub fn new(endpoint: Endpoint, log: Id<Host>) -> Log {
+    pub fn new(endpoint: Endpoint, log: Id<identity::Log>) -> Log {
         let log = EndpointId::from(log);
         Log::from_client(irpc::Client::iroh(endpoint, log, ALPN), log)
     }
 
-    /// Returns the log reached through `client`, the log of the host `log`, read from its first
+    /// Returns the log reached through `client`, the log at the endpoint `log`, read from its first
     /// record, with its waits bounded by [`ANSWER`].
     pub(crate) fn from_client(client: irpc::Client<Protocol>, log: EndpointId) -> Log {
         Log {
