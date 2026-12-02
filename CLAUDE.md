@@ -74,10 +74,23 @@ The declaration belmont runs lives in `~/code/infrastructure`, a separate reposi
   `protocol::fold::Ref` and reads time only from records, so a log replays to the same decisions.
   The log's host binds a second endpoint under `Seed<Log>`'s key, serving admission and the log:
   iroh authenticates the key it dials, so the id names the log, not a host, and the process that
-  orders its appends can change without a credential changing. `plan` and `apply` refuse a
-  declaration naming another log host than the newest `Declaration` of a log that answers; a log
-  that does not answer, or holds no `Declaration`, refuses nothing, and starts empty on the host
-  declared. Every persisted value is an `identity::Format`: a version, then postcard.
+  orders its appends can change without a credential changing. The log is served by the host its
+  newest `Declaration` names; a host named follows the log into its own store until the previous
+  holder ends it, then serves it, as Kafka moves a partition's leader. A store leads, is a replica,
+  or has ended (`log::server::Mode`, in the store's meta keyspace). Converge creates a named host's
+  store as a replica before it switches to the system carrying the log's seed. A process holding
+  the seed starts by one rule (`daemon::seat::start`): an absent store bootstraps; any other store
+  asks the log's id first; opened, follow to the marker then serve; refused, plain; unanswered, a
+  replica waits, an ended holder serves the stream to the named host only, a primary serves. A
+  follower folds its own store, so its `Status` for the `Declaration` naming it proves it holds
+  that record; once the log holds it (`Ref::successor`), the holder ends the log on its store in
+  the batch that stops its appends, sends the remaining records and the end marker, and once
+  acknowledged becomes a replica and its process ends, starting again plain; unacknowledged for
+  `log::ANSWER`, its process ends and the rule decides again. The follower leads from the marker
+  in the same process, at the same id and offsets, binding the log's key before it acknowledges.
+  A holder keeps its system until it has handed over (`Ref::next`). `plan` and `apply` refuse a
+  move of a log that answers unless both hosts have a `Status` in the log from a release that
+  moves logs. Every persisted value is an `identity::Format`: a version, then postcard.
 - **Deploy by pull.** `apply` plans, asks every question once, creates absent machines, then
   publishes: it appends the `Declaration` and serves each derivation's closure until an object
   host holds it. A builder installs the derivation closure, builds, appends a `Deploy`. A host
@@ -97,8 +110,10 @@ The declaration belmont runs lives in `~/code/infrastructure`, a separate reposi
   a removal, a replacement and a change that destroys, discloses or grants is asked by name. Each
   kind states its rules once as a `kind::Info`; each provider implements `Provider`.
 
-Not built: moving a log that answers; replication of the log; trial activation on macOS;
-tunables. Stored on purpose: a host's journal cursor and a switch's trial.
+Not built: recovering a log whose named host is gone for good; moving the log between hosts that
+do not both run a release that moves logs, or to a host the same `apply` creates; replication of
+the log beyond one follower during a move; trial activation on macOS; tunables. Stored on
+purpose: a host's journal cursor and a switch's trial, and the mode of a log's store.
 
 ## Invariants
 

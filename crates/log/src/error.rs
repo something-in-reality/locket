@@ -57,6 +57,15 @@ pub enum Error {
         /// What it holds.
         found: String,
     },
+    /// The store refuses a write in its mode: an append to a replica or to a log that has ended
+    /// on it, a leader's record out of order or into a store that is no replica, or a change of
+    /// mode its mode does not take.
+    #[cfg(feature = "server")]
+    #[error("the store refuses the write: {reason}")]
+    Unwritable {
+        /// Why.
+        reason: String,
+    },
     /// A stored entry fails to decode.
     #[cfg(feature = "server")]
     #[error("failed to decode the stored record at offset {offset}")]

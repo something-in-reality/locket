@@ -289,16 +289,18 @@ fn converge(folded: &Folded, switch: &[Switch], missing: &[Missing]) {
     let folds = held.borrow();
     for case in switch {
         let running = nix::test_utils::system(case.running.clone());
-        let next = folds.next(case.host, &running).map(|(system, source)| {
-            let closure = match source {
-                Source::Closure(closure) => Some(closure),
-                Source::Build(build) => {
-                    assert_eq!(build.system(), system, "{case:?}");
-                    None
-                }
-            };
-            (system.store_path().clone(), closure)
-        });
+        let next = folds
+            .next(case.host, &running, false)
+            .map(|(system, source)| {
+                let closure = match source {
+                    Source::Closure(closure) => Some(closure),
+                    Source::Build(build) => {
+                        assert_eq!(build.system(), system, "{case:?}");
+                        None
+                    }
+                };
+                (system.store_path().clone(), closure)
+            });
         let expected = case.system.clone().map(|system| (system, case.closure));
         assert_eq!(next, expected, "{case:?}");
     }

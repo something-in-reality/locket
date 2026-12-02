@@ -46,7 +46,7 @@ const BUFFER: usize = 64;
 pub const ANSWER: Duration = Duration::from_secs(30);
 
 /// The waits before each reconnect: from 100 ms, doubling up to 30 s, without end.
-const BACKOFF: ExponentialBuilder = ExponentialBuilder::new()
+pub(crate) const BACKOFF: ExponentialBuilder = ExponentialBuilder::new()
     .with_min_delay(Duration::from_millis(100))
     .with_max_delay(Duration::from_secs(30))
     .without_max_times();
@@ -86,6 +86,7 @@ const BACKOFF: ExponentialBuilder = ExponentialBuilder::new()
 #[derive(Debug, Clone)]
 pub struct Log {
     client: irpc::Client<Protocol>,
+    reads: irpc::Client<Protocol>,
     from: Offset,
     timeout: Option<Duration>,
     outage: Arc<Outage>,
@@ -113,6 +114,7 @@ impl Log {
     /// record, with its waits bounded by [`ANSWER`].
     pub(crate) fn from_client(client: irpc::Client<Protocol>, log: EndpointId) -> Log {
         Log {
+            reads: client.clone(),
             client,
             from: Offset::default(),
             timeout: Some(ANSWER),
@@ -139,6 +141,16 @@ impl Log {
     pub fn timeout(&self, timeout: Option<Duration>) -> Log {
         Log {
             timeout,
+            ..self.clone()
+        }
+    }
+
+    /// Returns the log that appends as this one does and folds through `replica`, a client of a
+    /// store that follows this log, so its folds hold what that store holds.
+    #[must_use]
+    pub fn reading_from(&self, replica: &Log) -> Log {
+        Log {
+            reads: replica.reads.clone(),
             ..self.clone()
         }
     }
@@ -464,7 +476,7 @@ impl Subscription {
     /// subscribes on its first receive.
     fn new(log: &Log, topic: &'static str) -> Self {
         Subscription {
-            client: log.client.clone(),
+            client: log.reads.clone(),
             timeout: log.timeout,
             outage: Arc::clone(&log.outage),
             topic,

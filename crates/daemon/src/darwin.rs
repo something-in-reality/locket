@@ -19,7 +19,7 @@
 //!
 //! | Path | Written by | A function of |
 //! |---|---|---|
-//! | `~/Library/Application Support/belmont/log/`, on the log's host | the log's server | nothing: it is the source |
+//! | `~/Library/Application Support/belmont/log/`, on a host named for the log | the log's server, and converge before a switch that gives the Mac the log's seed | nothing on the leader: it is the source; on a follower, the leader's store |
 //! | `~/Library/Application Support/belmont/blobs/`, on an object host | the blob store | the closures the folds name for the host |
 //! | `~/Library/Application Support/belmont/ssh/` | ssh's server | the host's seed and users |
 //! | the opened secrets, below `~/Library/Application Support/belmont/secrets` | the process, at its start | the closure's rekeyed secrets and the host's seed |
@@ -115,7 +115,7 @@ impl Platform for Launchd {
     /// Appends the `Status` of the system the Mac runs, read once no switch runs
     /// ([`switch::running`]), so a switch a process before this one started, which outlives it,
     /// is waited for; and returns that system.
-    async fn report(&mut self, reporter: &mut Reporter<'_>) -> Result<System> {
+    async fn report(&self, reporter: &mut Reporter<'_>) -> Result<System> {
         let running = switch::running(&self.cluster).await?;
         reporter
             .append(&Status::new(running.clone(), Ok(())))
@@ -125,7 +125,7 @@ impl Platform for Launchd {
 
     /// Switches the Mac to `system` ([`switch`]), and returns inside `Ok` the failure the host's
     /// `Status` records: the switch's error, or the Mac running another system once it ended.
-    async fn switch(&mut self, system: &System) -> Result<Result<(), String>> {
+    async fn switch(&self, system: &System) -> Result<Result<(), String>> {
         if let Err(error) = switch(&self.cluster, system).await {
             return Ok(Err(format!("{error:#}")));
         }

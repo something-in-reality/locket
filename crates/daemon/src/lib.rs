@@ -5,7 +5,8 @@
 //! `protocol::admission::Admission` is also the endpoint's hook; ssh, OpenSSH's `sshd -i` on each
 //! of its streams; and the blob store on the hosts whose roles name it. The log's host binds the
 //! log's endpoint as well, under the key of the log's seed, and serves admission and the log there,
-//! so the log is reached by its own id whichever host holds it. It
+//! so the log is reached by its own id whichever host holds it; a host the newest `Declaration`
+//! names for the log follows it into its own store until its leader hands it over (`seat`). It
 //! opens the host's secrets, and runs its tasks in one set: converge on every host, the task that
 //! keeps the blob store's tags beside a blob store, the builder on a builder, and on NixOS the
 //! journal's forwarder. Each task decides from the log's folds through `protocol`'s pure
@@ -34,7 +35,7 @@
 //!
 //! | Path | Written by | A function of |
 //! |---|---|---|
-//! | `log/` in the state directory | the log's server | nothing: it is the source |
+//! | `log/` in the state directory | the log's server, and converge before a switch that gives the host the log's seed | nothing on the leader: it is the source; on a follower, the leader's store |
 //! | `blobs/` | the blob store | the closures the folds name for the host |
 //! | `builder/systems/<host>` | the builder | the hosts the newest `Declaration` assigns it |
 //! | `journal-cursor` | the forwarder | the journal: the last entry the log answered for |
@@ -50,6 +51,7 @@
 pub mod darwin;
 mod install;
 mod platform;
+mod seat;
 mod secrets;
 mod serve;
 #[cfg(target_os = "linux")]

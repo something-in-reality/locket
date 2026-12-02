@@ -22,7 +22,11 @@
 //! The `server` feature serves the log: [`server::Server`] is an iroh protocol handler that lets
 //! every endpoint its host admits read every topic, and stores an append when the function it is
 //! given answers that the append's author writes its topic. It stores each topic in a fjall
-//! keyspace and holds every record, and [`server::Server::client`] reaches it in process.
+//! keyspace and holds every record, and [`server::Server::client`] reaches it in process. A
+//! server's store leads the log or follows it: [`server::Server::follow`] copies every record of
+//! a leader into the store at its offset, and [`server::Server::hand_over`] ends the log on the
+//! leader's store and makes its follower the leader, which [`Log::reading_from`] folds through
+//! while it follows.
 
 mod client;
 mod error;

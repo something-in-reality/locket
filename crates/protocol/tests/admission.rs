@@ -190,7 +190,8 @@ fn declaration(server: Id<Host>, dev: Id<Host>) -> Record<Declaration> {
 // the hosts' own records, as it does while the fold is set and has yet to read one, as after the
 // log's host restarts. Once the fold holds one, its declared hosts are admitted and write their
 // own records, an undeclared endpoint is closed, and a signed process is admitted beside them. A
-// signed process writes none of the hosts' own records, and a host writes no other topic.
+// signed process writes none of the hosts' own records, and a host writes no other topic. The host
+// named for the log alone follows it.
 #[tokio::test(flavor = "multi_thread")]
 async fn hosts_are_admitted_by_the_declaration_and_processes_by_signature() {
     let (cluster, _) = clusters();
@@ -252,6 +253,10 @@ async fn hosts_are_admitted_by_the_declaration_and_processes_by_signature() {
     }
     for topic in hosts {
         assert!(!admission.writes(&process, topic), "{topic}");
+    }
+    assert!(admission.follows(&host), "the host named for the log");
+    for endpoint in [dev, process, stranger.id()] {
+        assert!(!admission.follows(&endpoint), "{endpoint}");
     }
 
     router.shutdown().await.expect("the router stops");

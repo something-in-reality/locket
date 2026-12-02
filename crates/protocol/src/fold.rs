@@ -315,16 +315,41 @@ impl Ref<'_> {
         self.statuses.failure(host, &system, self.tried(host)?)
     }
 
+    /// Returns the host the newest `Declaration` names for the log.
+    #[must_use]
+    pub fn log(&self) -> Option<Id<Host>> {
+        let topology = self.declaration()?.payload.topology();
+        topology.hosts().get(topology.roles().log()).copied()
+    }
+
+    /// Returns the host `holder`, which leads the log, hands it over to: the host the newest
+    /// `Declaration` names for the log, when that is another host and its newest successful
+    /// `Status` names the system the declaration names for it. That host's process folds its own
+    /// copy of the log, so the `Status` is appended once the copy holds the `Declaration`.
+    #[must_use]
+    pub fn successor(&self, holder: Id<Host>) -> Option<Id<Host>> {
+        let named = self.log().filter(|named| *named != holder)?;
+        let system = self.declaration()?.payload.build(named)?.system();
+        let running = self.running(named)?;
+        (running.payload.system == system).then_some(named)
+    }
+
     /// Returns the system `host` moves to from `from`, the system it has committed, and where
     /// that system comes from: the system the newest `Declaration` names for `host`, when that is
-    /// another system and the switch to it has not failed since ([`Ref::failure`]). A build the
+    /// another system and the switch to it has not failed since ([`Ref::failure`]). A host that
+    /// `leads` the log moves to no system while the newest `Declaration` names another host for
+    /// the log: that system lacks the log's seed, and the host keeps it until it has handed the
+    /// log over. A build the
     /// declaration assigns a builder comes as the closure of its successful `Deploy`
     /// ([`Ref::deploy`]), and is not due before it; a build it assigns none, as a Mac's, is built
     /// by the host itself. A newer `Deploy`, or for a host that builds its own system a newer
     /// `Declaration`, therefore tries a failed system again, and a host that runs its target
     /// without having committed it, as one whose switch was cut short, switches to it again.
     #[must_use]
-    pub fn next(&self, host: Id<Host>, from: &System) -> Option<(System, Source)> {
+    pub fn next(&self, host: Id<Host>, from: &System, leads: bool) -> Option<(System, Source)> {
+        if leads && self.log() != Some(host) {
+            return None;
+        }
         let build = self.declaration()?.payload.build(host)?;
         let system = build.system();
         if system == *from || self.failure(host).is_some() {
@@ -485,11 +510,11 @@ mod tests {
         let held = folds(&declaration, &deploys, &statuses);
         let folded = held.borrow();
         let build = declaration.payload.builds()[&laptop()].clone();
-        let next = folded.next(laptop(), &toplevel(1));
+        let next = folded.next(laptop(), &toplevel(1), false);
         assert_eq!(next, Some((toplevel(2), Source::Build(build))));
-        assert_eq!(folded.next(laptop(), &toplevel(2)), None);
+        assert_eq!(folded.next(laptop(), &toplevel(2), false), None);
         assert_eq!(folded.progress(laptop()), Some(Progress::Pending));
-        assert_eq!(folded.next(host(1), &toplevel(1)), None);
+        assert_eq!(folded.next(host(1), &toplevel(1), false), None);
 
         statuses.insert(status(5, 2, None));
         let held = folds(&declaration, &deploys, &statuses);
@@ -510,7 +535,7 @@ mod tests {
         statuses.insert(status(5, 2, Some("failed to activate")));
         let held = folds(&first, &deploys, &statuses);
         let folded = held.borrow();
-        assert_eq!(folded.next(laptop(), &toplevel(1)), None);
+        assert_eq!(folded.next(laptop(), &toplevel(1), false), None);
         assert!(!folded.missing(laptop(), &failed));
         let failure = Failure::Switch("failed to activate".to_owned());
         assert_eq!(folded.progress(laptop()), Some(Progress::Failed(failure)));
@@ -518,9 +543,46 @@ mod tests {
         let second = declaration(6, 2);
         let held = folds(&second, &deploys, &statuses);
         let folded = held.borrow();
-        assert!(folded.next(laptop(), &toplevel(1)).is_some());
+        assert!(folded.next(laptop(), &toplevel(1), false).is_some());
         assert!(folded.missing(laptop(), &failed));
         assert_eq!(folded.progress(laptop()), Some(Progress::Pending));
+    }
+
+    // A host that leads the log keeps its system while the newest declaration names another host
+    // for the log, and hands the log over once that host runs the system the declaration names
+    // for it.
+    #[test]
+    fn leader_keeps_its_system_until_the_named_host_runs_its_own() {
+        let mut moved = declaration(4, 2);
+        let name = |text: &str| text.parse().expect("a name");
+        let roles = Roles::new(name("laptop"), vec![name("server")], vec![name("server")]);
+        let hosts = BTreeMap::from([(name("server"), host(1)), (name("laptop"), laptop())]);
+        let topology = Topology::new(hosts, roles.expect("the roles")).expect("a topology");
+        moved.payload =
+            Declaration::new(topology, moved.payload.builds().clone()).expect("a declaration");
+        let (deploys, mut statuses) = (Deploys::default(), Statuses::default());
+        statuses.insert(status(1, 1, None));
+        let held = folds(&declaration(4, 2), &deploys, &statuses);
+        let folded = held.borrow();
+        assert_eq!(folded.log(), Some(host(1)));
+        assert_eq!(folded.successor(host(1)), None);
+        assert!(folded.next(laptop(), &toplevel(1), false).is_some());
+        assert_eq!(folded.next(laptop(), &toplevel(1), true), None);
+        drop(folded);
+
+        let held = folds(&moved, &deploys, &statuses);
+        let folded = held.borrow();
+        assert_eq!(folded.log(), Some(laptop()));
+        assert!(folded.next(laptop(), &toplevel(1), true).is_some());
+        assert!(folded.next(laptop(), &toplevel(1), false).is_some());
+        assert_eq!(folded.successor(host(1)), None);
+        assert_eq!(folded.successor(laptop()), None);
+
+        statuses.insert(status(5, 2, None));
+        let held = folds(&moved, &deploys, &statuses);
+        let folded = held.borrow();
+        assert_eq!(folded.successor(host(1)), Some(laptop()));
+        assert_eq!(folded.successor(laptop()), None);
     }
 
     // Without a declaration, nothing is due: no system to move to, nothing unbuilt or tagged, no
@@ -532,7 +594,7 @@ mod tests {
         let (_statused, statuses) = watch::channel(Statuses::default());
         let held = Folds::new(declarations, deploys, statuses);
         let folded = held.borrow();
-        assert_eq!(folded.next(laptop(), &toplevel(1)), None);
+        assert_eq!(folded.next(laptop(), &toplevel(1), false), None);
         assert!(folded.unbuilt(host(1)).is_empty());
         assert!(folded.tags(host(1)).is_empty());
         assert_eq!(folded.progress(laptop()), None);

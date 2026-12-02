@@ -32,7 +32,7 @@ const BACKOFF: Duration = Duration::from_secs(15);
     not(feature = "test-utils"),
     expect(unreachable_pub, reason = "exported under `test-utils`")
 )]
-pub trait Platform: Send + 'static {
+pub trait Platform: Send + Sync + 'static {
     /// Returns the process's state directory.
     fn state(&self) -> &Path;
 
@@ -54,10 +54,7 @@ pub trait Platform: Send + 'static {
     /// # Errors
     ///
     /// The machine failing to read, and an append failing.
-    fn report(
-        &mut self,
-        reporter: &mut Reporter<'_>,
-    ) -> impl Future<Output = Result<System>> + Send;
+    fn report(&self, reporter: &mut Reporter<'_>) -> impl Future<Output = Result<System>> + Send;
 
     /// Switches the machine to `system`, which the store holds, and returns once the switch has
     /// ended. Returns inside `Ok` the failure the machine's `Status` records, where the switch
@@ -67,10 +64,7 @@ pub trait Platform: Send + 'static {
     /// # Errors
     ///
     /// Any other failure, which fails the reconcile.
-    fn switch(
-        &mut self,
-        system: &System,
-    ) -> impl Future<Output = Result<Result<(), String>>> + Send;
+    fn switch(&self, system: &System) -> impl Future<Output = Result<Result<(), String>>> + Send;
 
     /// Binds `bound`, one of the process's endpoints, on `relay`, its builder completed by
     /// `configure`, once for each attempt: the host's on the hosts' port ([`Relay::host`]), the

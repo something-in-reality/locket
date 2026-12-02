@@ -530,3 +530,164 @@ async fn appends_emit_no_event_the_journal_receives() {
     assert_eq!(events.load(Ordering::SeqCst), before);
     router.shutdown().await.expect("the router stops");
 }
+
+/// A payload of a second topic, so a follower reads records of several topics in offset order.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct Mark(u32);
+
+impl Format for Mark {
+    const NAME: &'static str = "a mark";
+}
+
+impl Payload for Mark {
+    const TOPIC: &'static str = "mark";
+}
+
+/// Returns every record of [`Note`]'s and [`Mark`]'s topics `log` holds, each as its offset,
+/// time, author and payload's bytes, in offset order.
+async fn every(log: &Log) -> Vec<Record<Vec<u8>>> {
+    let notes = log
+        .fold(Vec::<Record<Note>>::push)
+        .await
+        .expect("the notes");
+    let marks = log
+        .fold(Vec::<Record<Mark>>::push)
+        .await
+        .expect("the marks");
+    let mut records: Vec<Record<Vec<u8>>> = notes
+        .borrow()
+        .iter()
+        .map(|record| Record {
+            offset: record.offset,
+            time: record.time,
+            author: record.author,
+            payload: record.payload.encode(),
+        })
+        .chain(marks.borrow().iter().map(|record| Record {
+            offset: record.offset,
+            time: record.time,
+            author: record.author,
+            payload: record.payload.encode(),
+        }))
+        .collect();
+    records.sort_by_key(|record| record.offset);
+    records
+}
+
+// A log moves from its leader to its follower: the follower copies every record of every topic
+// at its offset, with its time and author, then each live record; the leader ends the log once
+// the follower has read every record, and takes no append after; the follower leads from the
+// end marker, and once its server binds the log's key, a writer and a fold of the leader carry on
+// against it from their offsets. The former leader's store is a replica, and an endpoint outside
+// the followers is refused.
+#[tokio::test(flavor = "multi_thread")]
+async fn log_moves_to_its_follower_with_every_record_at_its_offset() {
+    let lookup = MemoryLookup::new();
+    let (first, second) = (
+        tempfile::tempdir().expect("a directory"),
+        tempfile::tempdir().expect("a directory"),
+    );
+    let (writer_key, follower_key) = (key(2), key(3));
+    let writer_id = writer_key.public();
+    let follower_id = follower_key.public();
+    let leader = Server::open(first.path(), |_, _| true)
+        .expect("the store")
+        .follows(move |endpoint| *endpoint == follower_id);
+    let host = endpoint(key(1), &lookup).await;
+    lookup.add_endpoint_info(host.addr());
+    let router = Router::builder(host)
+        .accept(log::ALPN, leader.clone())
+        .spawn();
+    let log = Log::new(endpoint(writer_key, &lookup).await, log_host(1));
+    let mut notes = log.writer::<Note>();
+    let mut marks = log.writer::<Mark>();
+    for index in 0..300 {
+        notes
+            .append(&Note(index.to_string()))
+            .await
+            .expect("an append");
+        if index % 3 == 0 {
+            marks.append(&Mark(index)).await.expect("an append");
+        }
+    }
+    let mut folded = log.fold(Vec::<Record<Note>>::push).await.expect("the fold");
+
+    let follower_endpoint = endpoint(follower_key, &lookup).await;
+    lookup.add_endpoint_info(follower_endpoint.addr());
+    let outsider = endpoint(key(4), &lookup).await;
+    assert_eq!(
+        log::server::ask(&outsider, log_host(1), log::ANSWER).await,
+        log::server::Asked::Refused
+    );
+    assert_eq!(
+        log::server::ask(&follower_endpoint, log_host(1), log::ANSWER).await,
+        log::server::Asked::Opened
+    );
+    Server::create_replica(second.path()).expect("the replica");
+    let follower = Server::open(second.path(), |_, _| true).expect("the replica's store");
+    assert_eq!(follower.mode(), log::server::Mode::Replica);
+    let following = {
+        let (follower, endpoint) = (follower.clone(), follower_endpoint.clone());
+        tokio::spawn(async move {
+            let ended = follower.follow(&endpoint, log_host(1)).await?;
+            ended.acknowledge().await;
+            Ok::<_, Error>(())
+        })
+    };
+    let replica = Log::new(follower_endpoint.clone(), log_host(1))
+        .reading_from(&follower.client(&follower_endpoint));
+    let live = notes.append(&Note("live".into())).await.expect("an append");
+    let mut copied = replica
+        .fold(Vec::<Record<Note>>::push)
+        .await
+        .expect("the replica's fold");
+    copied
+        .wait_for(|copied| copied.last().is_some_and(|last| last.offset == live))
+        .await
+        .expect("the live record copied");
+
+    let acknowledged = leader.hand_over(log::ANSWER).await.expect("the handover");
+    assert!(acknowledged);
+    following
+        .await
+        .expect("the follower's task")
+        .expect("the follow");
+    assert_eq!(leader.mode(), log::server::Mode::Replica);
+    assert_eq!(follower.mode(), log::server::Mode::Leader);
+    let refused = tokio::time::timeout(
+        std::time::Duration::from_millis(500),
+        leader
+            .client(&outsider)
+            .writer::<Note>()
+            .append(&Note("late".into())),
+    )
+    .await;
+    assert!(!matches!(refused, Ok(Ok(_))), "{refused:?}");
+    let held = every(&log).await;
+    assert_eq!(every(&follower.client(&follower_endpoint)).await, held);
+    assert!(held.iter().all(|record| record.author == writer_id));
+
+    router.shutdown().await.expect("the router stops");
+    let moved = endpoint(key(1), &lookup).await;
+    lookup.add_endpoint_info(moved.addr());
+    let router = Router::builder(moved)
+        .accept(log::ALPN, follower.clone())
+        .spawn();
+    let after = notes
+        .append(&Note("after".into()))
+        .await
+        .expect("an append");
+    assert_eq!(
+        u64::from(after),
+        u64::try_from(held.len()).expect("a count")
+    );
+    let notes_after = folded
+        .wait_for(|notes| notes.last().is_some_and(|last| last.offset == after))
+        .await
+        .expect("the fold carries on")
+        .clone();
+    let offsets: Vec<Offset> = notes_after.iter().map(|note| note.offset).collect();
+    assert!(offsets.is_sorted());
+    assert_eq!(notes_after.len(), 302);
+    router.shutdown().await.expect("the router stops");
+}

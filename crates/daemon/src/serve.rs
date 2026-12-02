@@ -3,22 +3,24 @@
 
 use std::convert::Infallible;
 use std::path::Path;
+use std::sync::Arc;
 
 use anyhow::{Context as _, Result, bail};
 use identity::Credential;
 use iroh::protocol::Router;
 use log::Log;
-use log::server::Server;
 use object::Store;
 use protocol::admission::{self, Admission};
 use protocol::process::Process;
 use protocol::{Folds, Relay, Role};
+use tokio::sync::watch;
 use tokio::task::JoinSet;
 use tracing::info;
 use tracing_subscriber::EnvFilter;
 
 use crate::install::Installer;
 use crate::platform::{Bound, Platform};
+use crate::seat::Seat;
 use crate::secrets;
 use crate::tasks::backoff::Backoff;
 use crate::tasks::{blobs, builder, converge};
@@ -46,16 +48,20 @@ pub(crate) fn filter() -> EnvFilter {
 }
 
 /// Runs the host `credential` names on `platform` until its service manager stops the process
-/// ([`Platform::stop`]) or a task fails or panics, then shuts the router down, which closes the
-/// blob store.
+/// ([`Platform::stop`]), a task fails or panics, or the host hands the log over, then shuts the
+/// router down, which closes the blob store.
 ///
 /// The process reads `config`, what its system states of the host ([`Process`]), binds the
 /// host's endpoint on the relay its credential holds, or n0's ([`Platform::bind`]), with its
 /// [`Admission`] as the hook, serves on one router admission, ssh,
 /// whose sshd reads the files it writes below `ssh` in the platform's state directory and logs in
-/// the host's users, and the blob store when its roles name it. On the log's host it opens the
-/// log's seed its configuration carries, binds the log's endpoint under the seed's key on any
-/// port, with the same hook, and serves admission and the log there. It opens its secrets
+/// the host's users, and the blob store when its roles name it. On a host whose configuration
+/// carries the log's sealed seed it opens the seed and takes the log's [`Seat`]: it leads the
+/// log, binding the log's endpoint under the seed's key on any port, with the same hook, and
+/// serving admission and the log there; follows it into its own store, folding that store, until
+/// the leader ends it, then leads it; or neither. A leader hands the log over once the host the
+/// newest `Declaration` names for it runs its system, and the process then ends, so its service
+/// manager starts it again. It opens its secrets
 /// below the link `secrets` ([`secrets::open`]), and tells its service manager it is ready. It
 /// then folds the `declaration`, `deploy` and `status` topics, waiting for the log without bound,
 /// hands the folds to its admission, and runs the platform's diagnostics and converge, on a host
@@ -82,6 +88,7 @@ pub async fn serve(
             config.display()
         )
     })?;
+    let platform = Arc::new(platform);
     let state = platform.state().to_owned();
     let host = credential.seed().id();
     let admission = Admission::new(credential.cluster());
@@ -97,36 +104,22 @@ pub async fn serve(
         .context("failed to bind the host endpoint")?;
     let mut router = Router::builder(endpoint.clone()).accept(admission::ALPN, admission.clone());
 
-    let served = match &process.log {
+    let seat = match &process.log {
         Some(sealed) => {
             let seed = credential
                 .seed()
                 .open_log(sealed)
                 .context("failed to open the log's seed")?;
-            let writes = admission.clone();
-            let server = Server::open(state.join("log"), move |author, topic| {
-                writes.writes(author, topic)
-            })?;
             let relay = Relay::from(credential.relay().cloned());
-            let (key, hooks) = (seed.endpoint_key(), admission.clone());
-            let endpoint = platform
-                .bind(Bound::Log, relay, move |builder| {
-                    builder.secret_key(key.clone()).hooks(hooks.clone())
-                })
-                .await
-                .context("failed to bind the log's endpoint")?;
-            let router = Router::builder(endpoint)
-                .accept(admission::ALPN, admission.clone())
-                .accept(log::ALPN, server.clone())
-                .spawn();
-            Some((server, router))
+            Some(Seat::open(&state, seed, &endpoint, &admission, relay).await?)
         }
         None => None,
     };
-    let log = served.as_ref().map_or_else(
+    let log = seat.as_ref().map_or_else(
         || Log::new(endpoint.clone(), credential.log()),
-        |(server, _)| server.client(&endpoint),
+        |seat| seat.client(&endpoint),
     );
+    let (leads, leading) = watch::channel(seat.as_ref().is_some_and(Seat::leads));
 
     let store = if process.roles.contains(&Role::Object) || process.roles.contains(&Role::Builder) {
         let store = Store::open(state.join("blobs"), &endpoint).await?;
@@ -157,14 +150,13 @@ pub async fn serve(
 
         let mut tasks: JoinSet<Result<Infallible>> = JoinSet::new();
         platform.diagnostics(&mut tasks, &log, &folds);
-        if let Some((server, _)) = &served {
-            let server = server.clone();
-            tasks.spawn(async move {
-                server.closed().await;
-                bail!("log store stopped writing after a failed commit")
-            });
-        }
-        let converge = converge::Converge::new(host, &log, installer.clone(), platform);
+        let converge = converge::Converge::new(
+            host,
+            &log,
+            installer.clone(),
+            Arc::clone(&platform),
+            leading,
+        );
         tasks.spawn(converge.run(folds.clone(), reloads, Backoff::new(first)));
         if let Some(store) = &store {
             let tags = blobs::Tags::new(store.clone(), host);
@@ -175,22 +167,32 @@ pub async fn serve(
         {
             let builder =
                 builder::Builder::new(host, &state, store.clone(), &log, installer.clone())?;
-            tasks.spawn(builder.run(folds, Backoff::new(first)));
+            tasks.spawn(builder.run(folds.clone(), Backoff::new(first)));
         }
-        match tasks.join_next().await.context("no task running")? {
-            Ok(ended) => ended,
-            Err(panicked) => Err(panicked.into()),
+        let seated = async {
+            let Some(seat) = &seat else {
+                return std::future::pending().await;
+            };
+            let running = seat.run(&*platform, folds, host, &leads);
+            tokio::select! {
+                ran = running => ran,
+                () = seat.closed() => bail!("log store stopped writing after a failed commit"),
+            }
+        };
+        tokio::select! {
+            joined = tasks.join_next() => match joined.context("no task running")? {
+                Ok(ended) => ended.map(|never| match never {}),
+                Err(panicked) => Err(panicked.into()),
+            },
+            seated = seated => seated,
         }
     };
     let result = tokio::select! {
         () = stop => Ok(()),
-        ended = tasks => ended.map(|never| match never {}),
+        ended = tasks => ended,
     };
-    if let Some((_, router)) = served {
-        router
-            .shutdown()
-            .await
-            .context("failed to stop the log's router")?;
+    if let Some(seat) = &seat {
+        seat.shutdown().await?;
     }
     router
         .shutdown()

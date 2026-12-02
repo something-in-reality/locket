@@ -28,6 +28,7 @@ use std::convert::Infallible;
 use std::hash::{BuildHasher as _, Hasher as _, RandomState};
 use std::net::{Ipv4Addr, SocketAddr, UdpSocket};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
 use std::time::Duration;
@@ -39,6 +40,7 @@ use iroh::address_lookup::EndpointInfo;
 use iroh::address_lookup::memory::MemoryLookup;
 use iroh::endpoint::{Builder, presets};
 use iroh::{Endpoint, RelayMode};
+use log::server::{Asked, Mode, Server};
 use log::{Payload, Record};
 use nix::test_utils::Store;
 use protocol::Relay;
@@ -166,6 +168,7 @@ struct Machine {
     lookup: MemoryLookup,
     bound: Arc<Mutex<Vec<EndpointInfo>>>,
     control: Arc<watch::Sender<Run>>,
+    pause: Arc<AtomicBool>,
 }
 
 impl Machine {
@@ -188,7 +191,7 @@ impl Platform for Machine {
     fn diagnostics(&self, _: &mut JoinSet<Result<Infallible>>, _: &Log, _: &Folds) {}
 
     /// Appends the `Status` of the system the machine runs, as a Mac's does.
-    async fn report(&mut self, reporter: &mut Reporter<'_>) -> Result<System> {
+    async fn report(&self, reporter: &mut Reporter<'_>) -> Result<System> {
         let running = Machine::running(&self.dir);
         reporter
             .append(&protocol::Status::new(running.clone(), Ok(())))
@@ -197,9 +200,9 @@ impl Platform for Machine {
     }
 
     /// Points the machine's link at `system`, and has the service manager start the process
-    /// again when the system's process differs from the running one's; a system that lists
-    /// `broken` fails to switch.
-    async fn switch(&mut self, system: &System) -> Result<Result<(), String>> {
+    /// again when the system's process differs from the running one's, or stop it once when the
+    /// test paused the machine's next restart; a system that lists `broken` fails to switch.
+    async fn switch(&self, system: &System) -> Result<Result<(), String>> {
         let target = Composed::read(&self.store, system);
         if target.lists("broken") {
             return Ok(Err(format!(
@@ -209,7 +212,9 @@ impl Platform for Machine {
         let running = Composed::read(&self.store, &Machine::running(&self.dir));
         fs_err::write(self.dir.join("current"), system.to_string())?;
         if running.process != target.process {
-            self.control.send_replace(Run::Restart);
+            let paused = self.pause.swap(false, Ordering::SeqCst);
+            self.control
+                .send_replace(if paused { Run::Stopped } else { Run::Restart });
         }
         Ok(Ok(()))
     }
@@ -353,9 +358,37 @@ impl<S: Subscriber> Layer<S> for Warnings {
     }
 }
 
+/// The message of the event a machine's process crashes at, once, while the test has set one.
+#[derive(Debug, Clone, Default)]
+struct Crash(Arc<Mutex<Option<&'static str>>>);
+
+impl<S: Subscriber> Layer<S> for Crash {
+    /// Panics at the event whose message is the one set, which unwinds the process's thread as a
+    /// kill ends a process.
+    fn on_event(&self, event: &Event<'_>, _: Layered<'_, S>) {
+        struct Message(String);
+        impl Visit for Message {
+            fn record_debug(&mut self, field: &Field, value: &dyn std::fmt::Debug) {
+                if field.name() == "message" {
+                    self.0 = format!("{value:?}");
+                }
+            }
+        }
+        let mut message = Message(String::new());
+        event.record(&mut message);
+        let mut armed = lock(&self.0);
+        if armed.is_some_and(|crash| message.0 == crash) {
+            armed.take();
+            drop(armed);
+            panic!("the process crashes at `{}`", message.0);
+        }
+    }
+}
+
 /// Returns the subscriber of a thread: its events at `warn` and above into `warnings`, and to
-/// standard error those `RUST_LOG` names, each under the thread's name.
-fn subscriber(warnings: &Warnings) -> impl Subscriber + Send + Sync {
+/// standard error those `RUST_LOG` names, each under the thread's name; a process's thread
+/// crashes at the event `crash` names.
+fn subscriber(warnings: &Warnings, crash: Option<&Crash>) -> impl Subscriber + Send + Sync {
     let printed = tracing_subscriber::fmt::layer()
         .with_writer(std::io::stderr)
         .with_ansi(false)
@@ -363,16 +396,20 @@ fn subscriber(warnings: &Warnings) -> impl Subscriber + Send + Sync {
         .with_filter(EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("off")));
     tracing_subscriber::registry()
         .with(warnings.clone().with_filter(EnvFilter::new(EVENTS)))
+        .with(crash.cloned())
         .with(printed)
 }
 
 /// A node, one machine: its thread, its directory, its store, its service manager, whether its
-/// process serves, and its warnings.
+/// next restart waits for the test, the event its process crashes at, whether its process serves,
+/// and its warnings.
 struct Node {
     id: Id<Host>,
     dir: PathBuf,
     store: Store,
     control: Arc<watch::Sender<Run>>,
+    pause: Arc<AtomicBool>,
+    crash: Crash,
     up: watch::Receiver<Up>,
     warnings: Warnings,
     thread: Option<JoinHandle<()>>,
@@ -401,13 +438,17 @@ impl Node {
         let (serving, up) = watch::channel(Up::default());
         let (stored, store) = std::sync::mpsc::channel();
         let warnings = Warnings::default();
+        let pause = Arc::new(AtomicBool::new(false));
+        let crash = Crash::default();
         let name = identity.names.host.to_string();
         let machine = {
             let (dir, control, warnings) = (dir.to_owned(), Arc::clone(&control), warnings.clone());
-            let lookup = lookup.clone();
+            let (lookup, pause, crash) = (lookup.clone(), Arc::clone(&pause), crash.clone());
             move || {
-                let _default = tracing::subscriber::set_default(subscriber(&warnings));
-                let machine = run(identity, dir, lookup, control, serving, stored, warnings);
+                let _default = tracing::subscriber::set_default(subscriber(&warnings, None));
+                let machine = run(
+                    identity, dir, lookup, control, pause, crash, serving, stored, warnings,
+                );
                 runtime().block_on(machine);
             }
         };
@@ -420,6 +461,8 @@ impl Node {
             dir: dir.to_owned(),
             store: store.recv().expect("the machine's store"),
             control,
+            pause,
+            crash,
             up,
             warnings,
             thread: Some(thread),
@@ -427,21 +470,45 @@ impl Node {
     }
 
     /// Starts the process, and returns once it serves.
-    async fn start(&mut self) {
+    async fn start(&self) {
         self.control.send_replace(Run::Serving);
         self.up
+            .clone()
             .wait_for(|up| up.serving)
             .await
             .expect("the machine");
     }
 
     /// Stops the process, and returns once it has stopped.
-    async fn stop(&mut self) {
+    async fn stop(&self) {
         self.control.send_replace(Run::Stopped);
         self.up
+            .clone()
             .wait_for(|up| !up.serving)
             .await
             .expect("the machine");
+    }
+
+    /// Has the machine's next switch that starts the process again stop it instead, and wait
+    /// for the test to start it.
+    fn pause_next_restart(&self) {
+        self.pause.store(true, Ordering::SeqCst);
+    }
+
+    /// Has the process crash at the next event whose message is `message`, as a process killed
+    /// at that point of its work.
+    fn crash_at(&self, message: &'static str) {
+        *lock(&self.crash.0) = Some(message);
+    }
+
+    /// Returns whether the process crashed at the event [`Node::crash_at`] named.
+    fn crashed(&self) -> bool {
+        lock(&self.crash.0).is_none()
+    }
+
+    /// Returns whether the process serves.
+    fn serving(&self) -> bool {
+        self.up.borrow().serving
     }
 
     /// Returns the system the machine runs.
@@ -472,7 +539,7 @@ impl Node {
 
     /// Stops the process, empties its state directory of all but the log and the blob store,
     /// and starts it again.
-    async fn wipe(&mut self) {
+    async fn wipe(&self) {
         self.stop().await;
         for entry in fs_err::read_dir(self.dir.join("state")).expect("the state directory") {
             let path = entry.expect("an entry").path();
@@ -517,14 +584,19 @@ fn runtime() -> tokio::runtime::Runtime {
 }
 
 /// Runs a machine: serves its store, sends it on `stored`, then runs its process each time
-/// `control` asks, on a thread and a runtime of its own, its warnings into `warnings`, telling
-/// `serving` whether it serves, until `control` says the machine is gone. A process that fails
-/// starts again after [`BACKOFF`], as systemd's `Restart=` does.
+/// `control` asks, on a thread and a runtime of its own, its warnings into `warnings`, crashing
+/// at the event `crash` names, its next restart paused while `pause` holds, telling `serving`
+/// whether it serves, until `control` says the machine is gone. A process that fails or crashes
+/// starts again after [`BACKOFF`], and one that exits starts again at once, as systemd's
+/// `Restart=always` does.
+#[expect(clippy::too_many_arguments, reason = "a machine's parts, each its own")]
 async fn run(
     identity: Identity,
     dir: PathBuf,
     lookup: MemoryLookup,
     control: Arc<watch::Sender<Run>>,
+    pause: Arc<AtomicBool>,
+    crash: Crash,
     serving: watch::Sender<Up>,
     stored: std::sync::mpsc::Sender<Store>,
     warnings: Warnings,
@@ -559,6 +631,7 @@ async fn run(
             lookup: lookup.clone(),
             bound: Arc::clone(&bound),
             control: Arc::clone(&control),
+            pause: Arc::clone(&pause),
         };
         serving.send_modify(|up| {
             up.serving = true;
@@ -567,9 +640,10 @@ async fn run(
         let (ended, exited) = oneshot::channel();
         let secrets = dir.join("secrets");
         let process = {
-            let warnings = warnings.clone();
+            let (warnings, crash) = (warnings.clone(), crash.clone());
             move || {
-                let _default = tracing::subscriber::set_default(subscriber(&warnings));
+                let _default =
+                    tracing::subscriber::set_default(subscriber(&warnings, Some(&crash)));
                 let runtime = runtime();
                 let served = runtime.block_on(serve(machine, credential, &config, &secrets));
                 // Every task the process spawned ends with its runtime, as with its exit.
@@ -581,7 +655,9 @@ async fn run(
             .name(identity.names.host.to_string())
             .spawn(process)
             .expect("the process's thread");
-        let served = exited.await.expect("the process's result");
+        let served = exited
+            .await
+            .unwrap_or_else(|_| Err(anyhow!("the process crashed")));
         address.hold().await;
         log.hold().await;
         // Each endpoint the process bound is found no more, unless another process bound its
@@ -1039,7 +1115,7 @@ fn open(declared: &Path, root: &Seed<Root>) -> declaration::Declaration {
 /// Runs `scenario` on a fixture, `apply`'s warnings and the test's own kept.
 async fn scenario<F: Future<Output = ()>>(scenario: impl FnOnce(Fixture) -> F) {
     let warnings = Warnings::default();
-    let _default = tracing::subscriber::set_default(subscriber(&warnings));
+    let _default = tracing::subscriber::set_default(subscriber(&warnings, None));
     let fixture = Fixture::new(&warnings).await;
     scenario(fixture).await;
 }
@@ -1441,31 +1517,183 @@ async fn interruption() {
     .await;
 }
 
-// A declaration that moves the log from `a`, whose log answers, to `b` is refused before anything
-// is appended or switched: the log holds what it held, and every host runs the system it ran,
-// `a` serving the log.
+/// Returns how the log's id answers the test's reader as a follower, within a second.
+async fn asked(fixture: &Fixture) -> Asked {
+    let log = fixture
+        .root()
+        .child(&CLUSTER.parse().expect("a name"))
+        .log()
+        .id();
+    log::server::ask(fixture.reader.endpoint(), log, Duration::from_secs(1)).await
+}
+
+/// Returns the mode of the log's store of `host`, whose process is stopped.
+fn mode(fixture: &Fixture, host: &str) -> Mode {
+    let dir = fixture.hosts[host].dir.join("state").join("log");
+    Server::open(dir, |_, _| true).expect("the store").mode()
+}
+
+/// The `Declaration`s, `Deploy`s and `Status`es a log holds.
+#[derive(Debug, PartialEq)]
+struct Held {
+    declarations: Vec<Record<Declaration>>,
+    deploys: Vec<Record<protocol::Deploy>>,
+    statuses: Vec<Record<protocol::Status>>,
+}
+
+impl Held {
+    /// Returns every `Declaration`, `Deploy` and `Status` the log of `fixture` holds.
+    async fn read(fixture: &Fixture) -> Held {
+        Held {
+            declarations: fixture.records().await,
+            deploys: fixture.records().await,
+            statuses: fixture.records().await,
+        }
+    }
+
+    /// Requires `after` to hold every record this holds, each at its offset, with its time and
+    /// author.
+    fn kept_in(&self, after: &Held) {
+        assert!(after.declarations.starts_with(&self.declarations));
+        assert!(after.deploys.starts_with(&self.deploys));
+        assert!(after.statuses.starts_with(&self.statuses));
+    }
+}
+
+/// Requires `b` to lead the log and `a` to run without the log's seed: `b`'s system carries it,
+/// and the log answers with `a` stopped, holding every record of `before`; `a`'s store follows
+/// `b`'s log. `a` starts again.
+async fn moved_to_b(fixture: &Fixture, before: &Held) {
+    fixture.converged().await;
+    assert!(fixture.running("a").process.log.is_none());
+    assert!(fixture.running("b").process.log.is_some());
+    fixture.hosts["a"].stop().await;
+    before.kept_in(&Held::read(fixture).await);
+    assert_eq!(mode(fixture, "a"), Mode::Replica);
+    fixture.hosts["a"].start().await;
+}
+
+// A declaration that names `b` for the log moves it there in one `apply`: `b` follows `a`'s log
+// into its own store, `a` keeps its system until it has handed the log over, and `b` leads it
+// from the end marker; every record is on `b` at its offset, every host reports on `b`'s log, and
+// a second `apply` publishes through it.
 #[tokio::test]
-async fn moving_a_log_that_answers() {
+async fn moving_the_log() {
     scenario(|mut fixture| async move {
         fixture.apply().await;
         fixture.converged().await;
-        let declarations = fixture.records::<Declaration>().await;
-        let statuses = fixture.records::<protocol::Status>().await;
-        let running: Vec<System> = fixture.hosts.values().map(Node::running).collect();
+        let before = Held::read(&fixture).await;
         fixture.move_log("b");
-        let refused = fixture.plan().await.expect_err("the move refused");
-        assert_eq!(
-            refused.to_string(),
-            "log is held by host `a`; moving a log that answers is not built"
-        );
-        settle().await;
-        assert_eq!(fixture.records::<Declaration>().await, declarations);
-        assert_eq!(fixture.records::<protocol::Status>().await, statuses);
-        let after: Vec<System> = fixture.hosts.values().map(Node::running).collect();
-        assert_eq!(after, running);
-        assert!(fixture.running("a").process.log.is_some());
-        assert!(fixture.running("b").process.log.is_none());
+        let applied = fixture.apply().await;
+        assert_eq!(applied.code, ExitCode::SUCCESS);
+        assert_eq!(applied.planned(Change::Changes), BTreeSet::from(["a", "b"]));
+        moved_to_b(&fixture, &before).await;
+        fixture.declare("b", &["reader", "extra"]);
+        let applied = fixture.apply().await;
+        assert_eq!(applied.code, ExitCode::SUCCESS);
+        fixture.converged().await;
+        assert!(fixture.running("b").lists("extra"));
         fixture.quiet(&[]);
+    })
+    .await;
+}
+
+// A move to `b` while `b` is down changes nothing: `a` keeps the log and its system, across a
+// restart of its own, and `apply` waits until interrupted. Once `b` comes up, the move completes.
+#[tokio::test]
+async fn moving_the_log_to_a_host_that_is_down() {
+    scenario(|mut fixture| async move {
+        fixture.apply().await;
+        fixture.converged().await;
+        let before = Held::read(&fixture).await;
+        let system = fixture.hosts["a"].running();
+        fixture.hosts["b"].stop().await;
+        fixture.move_log("b");
+        let applied = fixture.apply_until(async {
+            settle().await;
+            Ok(())
+        });
+        assert_eq!(applied.await.code, ExitCode::from(130));
+        for restarted in [false, true] {
+            if restarted {
+                fixture.hosts["a"].stop().await;
+                fixture.hosts["a"].start().await;
+            }
+            settle().await;
+            assert_eq!(
+                fixture.hosts["a"].running(),
+                system,
+                "restarted: {restarted}"
+            );
+            assert_eq!(fixture.records::<Declaration>().await.len(), 2);
+        }
+        fixture.hosts["b"].start().await;
+        moved_to_b(&fixture, &before).await;
+        fixture.quiet(&[]);
+    })
+    .await;
+}
+
+// `a` is down when `b` first starts on the system that gives it the log's seed: `b`'s store,
+// which its process made a replica before switching, waits for the log, so nothing serves it,
+// across a restart of `b`; once `a` returns, `b` follows it and the move completes.
+#[tokio::test]
+async fn moving_the_log_while_its_leader_is_down() {
+    scenario(|mut fixture| async move {
+        fixture.apply().await;
+        fixture.converged().await;
+        let before = Held::read(&fixture).await;
+        fixture.hosts["b"].pause_next_restart();
+        fixture.move_log("b");
+        let (interrupt, interrupted) = oneshot::channel();
+        let applied = fixture.apply_until(async move {
+            interrupted.await.ok();
+            Ok(())
+        });
+        let moved = async {
+            eventually("b to switch to the system with the log's seed", || {
+                !fixture.hosts["b"].serving() && fixture.running("b").process.log.is_some()
+            })
+            .await;
+            fixture.hosts["a"].stop().await;
+            for _ in 0..2 {
+                fixture.hosts["b"].start().await;
+                settle().await;
+                assert_eq!(asked(&fixture).await, Asked::Unanswered);
+                fixture.hosts["b"].stop().await;
+            }
+            assert_eq!(mode(&fixture, "b"), Mode::Replica);
+            fixture.hosts["b"].start().await;
+            fixture.hosts["a"].start().await;
+            interrupt.send(()).ok();
+        };
+        let (applied, ()) = tokio::join!(applied, moved);
+        assert_eq!(applied.code, ExitCode::from(130));
+        moved_to_b(&fixture, &before).await;
+        fixture.quiet(&[]);
+    })
+    .await;
+}
+
+// `b` crashes once it leads from the end marker and before it acknowledges it: `a`, whose log has
+// ended, serves it to `b` alone and takes no append; `b` starts again, follows `a` to the marker,
+// acknowledges it again, and leads, and `a` hands the log over.
+#[tokio::test]
+async fn follower_crashes_before_it_acknowledges_the_end() {
+    scenario(|mut fixture| async move {
+        fixture.apply().await;
+        fixture.converged().await;
+        let before = Held::read(&fixture).await;
+        fixture.hosts["b"].crash_at("the log ends on its leader here; leading from it");
+        fixture.move_log("b");
+        let applied = fixture.apply().await;
+        assert_eq!(applied.code, ExitCode::SUCCESS);
+        moved_to_b(&fixture, &before).await;
+        assert!(fixture.hosts["b"].crashed());
+        fixture.quiet(&[
+            ("b", "the process crashed"),
+            ("b", "Endpoint dropped without calling `Endpoint::close`"),
+        ]);
     })
     .await;
 }

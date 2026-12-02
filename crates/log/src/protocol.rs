@@ -1,6 +1,7 @@
 //! The log's wire protocol, irpc over an iroh connection: a writer's stream of appends to one
 //! topic, each authorized as it arrives and each optionally conditional on the topic's newest
-//! record, and a subscription to one topic from an offset.
+//! record, a subscription to one topic from an offset, and a follower's stream of every record
+//! from an offset, which the leader ends with its end marker.
 
 use irpc::channel::mpsc;
 use irpc::rpc_requests;
@@ -34,6 +35,17 @@ pub(crate) enum Protocol {
         from: Offset,
         /// The id of the log the subscriber followed.
         log: Option<u128>,
+    },
+    /// Follows the log from `from`: the log answers with [`Followed::Opened`], or
+    /// [`Followed::Refused`] when the follower is outside the log's followers, then sends every
+    /// record of every topic from `from` in offset order and each as it is stored. Once the log
+    /// has ended on its store, it sends [`Followed::End`] after its last record, and the
+    /// follower answers with the end once it leads from it. A store failure ends the stream.
+    #[rpc(tx = mpsc::Sender<Followed>, rx = mpsc::Receiver<Offset>)]
+    #[wrap(Follow)]
+    Follow {
+        /// The first offset the follower reads.
+        from: Offset,
     },
 }
 
@@ -73,4 +85,18 @@ pub(crate) enum Item {
     Record(Record<Vec<u8>>),
     /// Every record that existed when the subscription opened has been sent; live records follow.
     Live,
+}
+
+/// What a follower's stream carries.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) enum Followed {
+    /// The stream follows the log of this id.
+    Opened(u128),
+    /// The stream is refused, for the reason given.
+    Refused(String),
+    /// A record of the topic named, its payload encoded.
+    Record(String, Record<Vec<u8>>),
+    /// The log has ended on its leader's store at this offset, after the last record sent: the
+    /// follower leads from it.
+    End(Offset),
 }

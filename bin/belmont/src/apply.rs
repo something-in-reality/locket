@@ -53,7 +53,8 @@ use iroh_blobs::api::TempTag;
 use log::{Log, Record};
 use nix::{Daemon, Derivation, System};
 use object::Store;
-use protocol::{Build, Change, Closure, Declaration, Diagnostic, Folds, Outcome};
+use protocol::fold::Ref;
+use protocol::{Build, Change, Closure, Declaration, Diagnostic, Folds, Outcome, Version};
 use tokio::sync::oneshot;
 
 use build::{Evaluate, SystemConfiguration};
@@ -235,17 +236,50 @@ async fn open(
     Ok(Some((cluster, daemon)))
 }
 
-/// Refuses `declared`, the topology the declaration gives its hosts, when `newest`, the newest
-/// `Declaration` of a log that answered, names another host of the log: moving a log that answers
-/// is not built, as its host would stop serving it before the new host reads the record that
-/// makes it the log's. A log that did not answer or holds no `Declaration` refuses nothing.
-fn kept(newest: Option<&Declaration>, declared: &protocol::Topology) -> Result<()> {
-    let Some(newest) = newest else {
+/// The first release whose hosts move the log: its leader keeps its system until it has handed
+/// the log over, and the host named for it follows the log before leading it.
+const MOVES: Version = Version::new(1, 2, 0);
+
+/// Returns the release both hosts of a move of the log run at least: [`MOVES`], or this build's
+/// version when that is older, as a build outside the flake's, `0.0.0`, is.
+fn moves() -> Version {
+    let built = Version::parse(identity::VERSION).expect("the release version is a semver");
+    built.min(MOVES)
+}
+
+/// Refuses `declared`, the topology the declaration gives its hosts, when it names another host
+/// for the log than the newest `Declaration` of `folds`, a log that answers, and either host has
+/// no `Status` in the log, or reports a belmont older than `release`: a host that has reported
+/// runs a process, which follows the log before it leads it, and a release that moves the log
+/// keeps it on its leader until it is handed over. A log without a `Declaration` refuses nothing.
+fn kept(folds: &Ref<'_>, declared: &protocol::Topology, release: &Version) -> Result<()> {
+    let Some(newest) = folds.declaration() else {
         return Ok(());
     };
-    let held = newest.topology().roles().log();
-    if held != declared.roles().log() {
-        bail!("log is held by host `{held}`; moving a log that answers is not built");
+    let holding = newest.payload.topology();
+    let (held, named) = (holding.roles().log(), declared.roles().log());
+    if held == named {
+        return Ok(());
+    }
+    let hosts = [
+        (held, holding.hosts().get(held)),
+        (named, declared.hosts().get(named)),
+    ];
+    for (host, id) in hosts {
+        let Some(status) = id.and_then(|id| folds.statuses().get(*id)) else {
+            bail!(
+                "host `{host}` has not reported to the log; apply with the log left on `{held}` \
+                 first, so `{host}` joins, then move the log to it in the next apply"
+            );
+        };
+        let running = &status.payload.belmont;
+        if running < release {
+            bail!(
+                "host `{host}` runs belmont {running}; moving the log takes {release} or later on \
+                 `{held}` and `{named}`: apply with the log left on `{held}` first, so `{host}` \
+                 runs this release"
+            );
+        }
     }
     Ok(())
 }
@@ -517,8 +551,10 @@ impl<'a> Context<'a> {
             Some(folds) => Against::Newest(folds.borrow().declaration().cloned()),
             None => Against::Nothing,
         };
+        if let Some(folds) = &folded {
+            kept(&folds.borrow(), declaration.topology(), &moves())?;
+        }
         let newest = against.newest().map(|newest| &newest.payload);
-        kept(newest, declaration.topology())?;
         // A host whose system the newest declaration names keeps that build's closure, which the
         // object hosts hold; the closure of any other is added to the store, in order, through
         // the one daemon.
@@ -911,11 +947,12 @@ pub(crate) mod tests {
         );
     }
 
-    // The log's newest `Declaration` naming another log host refuses the declaration; the same
-    // log host, or a log that did not answer, refuses nothing.
+    // A declaration that moves a log that answers is refused while either host has no `Status`
+    // or reports a belmont older than the release that moves logs; the same log host, a log
+    // without a declaration, and a move between hosts of that release refuse nothing.
     #[test]
-    fn a_declaration_that_moves_a_log_that_answers_is_refused() {
-        let newest = declaration(&[("a", 1)]);
+    fn a_move_of_the_log_takes_both_hosts_reporting_a_release_that_moves_it() {
+        let newest = record(4, PROCESS, declaration(&[("a", 1)]));
         let roles = |log: &str| {
             protocol::Roles::new(name(log), vec![name("a")], vec![name("a")]).expect("the roles")
         };
@@ -924,15 +961,56 @@ pub(crate) mod tests {
             .map(|(host, text)| (name(host), id(text)))
             .collect();
         let topology = |log: &str| protocol::Topology::new(hosts.clone(), roles(log));
-        let kept_at_a = topology("a").expect("a topology");
-        let moved_to_b = topology("b").expect("a topology");
-        assert!(kept(Some(&newest), &kept_at_a).is_ok());
-        assert!(kept(None, &moved_to_b).is_ok());
-        let refused = kept(Some(&newest), &moved_to_b).expect_err("the log moved");
-        assert_eq!(
-            refused.to_string(),
-            "log is held by host `a`; moving a log that answers is not built"
+        let (kept_at_a, moved_to_b) = (
+            topology("a").expect("a topology"),
+            topology("b").expect("a topology"),
         );
+        let release = MOVES;
+        let reported = |belmont: &[(&str, &str)]| {
+            let mut statuses = Statuses::default();
+            for (offset, (host, version)) in (5..).zip(belmont) {
+                let mut reported = status(offset, host, 1, Ok(()));
+                reported.payload.belmont = Version::parse(version).expect("a version");
+                statuses.insert(reported);
+            }
+            Folds::new(
+                watch::channel(Some(newest.clone())).1,
+                watch::channel(Deploys::default()).1,
+                watch::channel(statuses).1,
+            )
+        };
+        let refusal = |folds: &Folds| {
+            kept(&folds.borrow(), &moved_to_b, &release)
+                .expect_err("the move refused")
+                .to_string()
+        };
+
+        let empty = Folds::new(
+            watch::channel(None).1,
+            watch::channel(Deploys::default()).1,
+            watch::channel(Statuses::default()).1,
+        );
+        assert!(kept(&empty.borrow(), &moved_to_b, &release).is_ok());
+        let unreported = reported(&[(A, "1.2.0")]);
+        assert!(kept(&unreported.borrow(), &kept_at_a, &release).is_ok());
+        assert_eq!(
+            refusal(&unreported),
+            "host `b` has not reported to the log; apply with the log left on `a` first, so `b` \
+             joins, then move the log to it in the next apply"
+        );
+        assert_eq!(
+            refusal(&reported(&[(A, "1.1.0"), (B, "1.2.0")])),
+            "host `a` runs belmont 1.1.0; moving the log takes 1.2.0 or later on `a` and `b`: \
+             apply with the log left on `a` first, so `a` runs this release"
+        );
+        assert_eq!(
+            refusal(&reported(&[(A, "1.2.1"), (B, "1.1.3")])),
+            "host `b` runs belmont 1.1.3; moving the log takes 1.2.0 or later on `a` and `b`: \
+             apply with the log left on `a` first, so `b` runs this release"
+        );
+        let both = reported(&[(A, "1.2.0"), (B, "1.3.0")]);
+        assert!(kept(&both.borrow(), &moved_to_b, &release).is_ok());
+        assert!(moves() <= MOVES);
     }
 
     // A declaration whose relay differs from what this machine's membership of the same cluster

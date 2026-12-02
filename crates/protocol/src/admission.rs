@@ -63,7 +63,7 @@ type Connections = Arc<Mutex<BTreeMap<EndpointId, usize>>>;
 ///
 /// It answers every question of who may do what on the host: the endpoint's hook admits an
 /// endpoint (`Admission::admits`), and the log's server asks whether an author writes a topic
-/// ([`Admission::writes`]). It is the endpoint's [`EndpointHooks`] and the
+/// ([`Admission::writes`]) and whether an endpoint follows the log ([`Admission::follows`]). It is the endpoint's [`EndpointHooks`] and the
 /// [`ProtocolHandler`] of [`ALPN`]. Clones share one state.
 ///
 /// Before the folds are set, and while they hold no `Declaration`, the host admits
@@ -147,6 +147,18 @@ impl Admission {
                 Some(Writers::Hosts) => host.is_some(),
                 None => self.is_signed(author),
             }
+        })
+    }
+
+    /// Returns whether `endpoint` follows the log: it is the host the newest `Declaration` names
+    /// for the log.
+    #[must_use]
+    pub fn follows(&self, endpoint: &EndpointId) -> bool {
+        self.topology(|topology| {
+            topology.is_some_and(|t| {
+                let named = t.hosts().get(t.roles().log());
+                t.host(endpoint).is_some_and(|host| Some(&host) == named)
+            })
         })
     }
 

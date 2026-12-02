@@ -112,7 +112,7 @@ impl Platform for Systemd {
     /// ([`Systemd::confirm`]). While a switch runs, waits for it to end, which its reload of the
     /// process otherwise cuts short, and observes again. Then appends the `Status` of the system
     /// the host runs once the host has committed it.
-    async fn report(&mut self, reporter: &mut Reporter<'_>) -> Result<System> {
+    async fn report(&self, reporter: &mut Reporter<'_>) -> Result<System> {
         loop {
             let switching = self.launcher.running().await?;
             let (observed, bytes) = self.observe(switching)?;
@@ -147,7 +147,7 @@ impl Platform for Systemd {
     ///
     /// The switch failing to start, and ending without a trial, as one that fails to record it on
     /// a full disk does, which activated nothing and which the reconcile's backoff starts again.
-    async fn switch(&mut self, system: &System) -> Result<Result<(), String>> {
+    async fn switch(&self, system: &System) -> Result<Result<(), String>> {
         self.launcher.start(system).await?;
         while self.launcher.running().await? {
             tokio::time::sleep(POLL).await;
@@ -532,7 +532,7 @@ mod tests {
 
         /// Returns the system this host moves to from `committed` ([`Ref::next`]).
         fn target(&self, folds: &Folds, committed: &System) -> Option<System> {
-            let next = folds.borrow().next(self.host, committed);
+            let next = folds.borrow().next(self.host, committed, false);
             next.map(|(system, _)| system)
         }
     }

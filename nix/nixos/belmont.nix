@@ -65,7 +65,8 @@ in
         StateDirectory = "belmont";
         # The seed the host's endpoint key derives from.
         LoadCredential = "belmont:/boot/belmont";
-        Restart = "on-failure";
+        # The process also ends once it has handed the log over, and starts again without it.
+        Restart = "always";
         RestartSec = "5s";
       };
     };

@@ -12,40 +12,54 @@
 //! `Declaration`.
 
 use std::convert::Infallible;
+use std::sync::Arc;
 
 use anyhow::Result;
 use futures_util::{Stream, StreamExt as _};
 use identity::{EndpointId, Host, Id};
+use log::server::Server;
 use log::{Log, Writer};
 use protocol::{Folds, Source, Status};
+use tokio::sync::watch;
 use tracing::{info, warn};
 
 use super::backoff::{Backoff, Reconcile};
 use super::report;
 use crate::install::{self, Installer};
 use crate::platform::{Platform, Reporter};
+use crate::seat::LOG;
 
 /// The converge task: this host, its writer of `Status`, the log, how it installs a closure and
-/// builds a system, and its platform.
+/// builds a system, its platform, and whether the process leads the log.
 #[derive(Debug)]
 pub(crate) struct Converge<P> {
     host: Id<Host>,
     writer: Writer<Status>,
     log: Log,
     installer: Installer,
-    platform: P,
+    platform: Arc<P>,
+    leads: watch::Receiver<bool>,
 }
 
 impl<P: Platform> Converge<P> {
-    /// Returns the converge task of `host`, appending to `log`, installing with `installer`, and
-    /// reading and switching the machine through `platform`.
-    pub(crate) fn new(host: Id<Host>, log: &Log, installer: Installer, platform: P) -> Self {
+    /// Returns the converge task of `host`, appending to `log`, installing with `installer`,
+    /// reading and switching the machine through `platform`, and keeping the system while
+    /// `leads` holds that the process leads the log and the newest `Declaration` names another
+    /// host for it ([`protocol::fold::Ref::next`]).
+    pub(crate) fn new(
+        host: Id<Host>,
+        log: &Log,
+        installer: Installer,
+        platform: Arc<P>,
+        leads: watch::Receiver<bool>,
+    ) -> Self {
         Converge {
             host,
             writer: log.writer(),
             log: log.clone(),
             installer,
             platform,
+            leads,
         }
     }
 
@@ -99,7 +113,8 @@ impl<P: Platform> Reconcile for Converge<P> {
                 log: &self.log,
             };
             let committed = self.platform.report(&mut reporter).await?;
-            let Some((system, source)) = folds.borrow().next(self.host, &committed) else {
+            let leads = *self.leads.borrow();
+            let Some((system, source)) = folds.borrow().next(self.host, &committed, leads) else {
                 return Ok(());
             };
             let mut daemon = self.installer.daemon().await?;
@@ -137,6 +152,9 @@ impl<P: Platform> Reconcile for Converge<P> {
             };
             let switched = match ready {
                 Ok(ready) => {
+                    if folds.borrow().log() == Some(self.host) {
+                        Server::create_replica(self.platform.state().join(LOG))?;
+                    }
                     info!(system = %ready, "switching");
                     self.platform.switch(&ready).await?
                 }
