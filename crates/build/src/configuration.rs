@@ -175,10 +175,12 @@ impl Configuration {
             .cloned()
             .partition(|file| matches!(file.content, Content::Secret(_)));
         let shares = |guest: &declaration::Guest| guest.shares().map(str::to_owned).collect();
+        let roles = declaration.topology().roles();
         let process = Process {
             users: host.users().to_vec(),
             files: secrets,
-            roles: declaration.topology().roles().held(host.name()).collect(),
+            roles: roles.held(host.name()).collect(),
+            log: (roles.log() == host.name()).then(|| declaration.log().clone()),
         };
         let class = match host.class() {
             declaration::Class::Nixos => Class::Nixos {

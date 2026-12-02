@@ -38,5 +38,5 @@ name = "test"
 
 [membership.cluster]
 id = "42eaf408259ec6e1f1beb61226f8d3ee4a9d312b6d803d33a2e1052f35bc8b2d"
-log = "2457f689b2856d4f8e956b4bfbe0a1bb26c32bee5e2312793c5f9ad796112212"
+log = "83765a00dba46f2087712a3f1e8c1a4986d5b1d0ebf5c2cb87933cdda3ff0f6d"
 relay = "http://192.168.1.5:3340/"
