@@ -224,11 +224,9 @@ Stored on purpose: a host's journal cursor and a switch's trial, and the mode of
 
 - Tools load through direnv. While writing, `cargo check -p <crate>` and `cargo test -p <crate>`;
   the workspace's log crate is `-p log@0.0.0`.
-- Heavy builds run through `on-build <command>` on the build machine; on dev use `-j4`, and only
-  when the load is under 9.
-- The rapid gate, before every merge: `on-build nix run .#test` (fmt, clippy, the tests in the
-  dev profile on the warm build directory; `-- --ignore-default-filter` adds the compile-fail
-  tests).
+- The rapid gate, before every merge, built on the host `build`: `nix build --eval-store auto
+  --store ssh-ng://build --no-link -L .#checks.aarch64-linux.{treefmt,clippy,tests}`.
+- The build gate, every check on `build`: `nix flake check --eval-store auto --store ssh-ng://build`.
 - Tests are in-process Rust. Design them so the suite runs in seconds; test behaviour that will
   stay, not code likely to be replaced. No VM tests.
 - A locket is tested in one process, on Linux and macOS and in the build sandbox:
@@ -285,9 +283,8 @@ Stored on purpose: a host's journal cursor and a switch's trial, and the mode of
 
 ## Release
 
-1. The rapid gate, `on-build nix run .#test`, then the build gate, `on-build nix flake check`:
-   the package, every test with the compile-fail tests and doctests, and the module evaluations,
-   in the sandbox.
+1. The rapid gate, then the build gate (above): the package, clippy, every test with the
+   compile-fail tests and doctests, and the module evaluations, in the sandbox.
 2. Bump `version` in `nix/workspace.nix`, add the release to `CHANGELOG.md`, commit `chore:
    release <version>`, tag `v<version>`, push both.
 3. In `~/code/infrastructure`: install the release's `locket`, then `locket diff` and

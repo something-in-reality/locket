@@ -1,6 +1,6 @@
-# The checks `nix flake check` builds, the build gate: the package and the workspace's tests,
-# through crane, the formatting, and the evaluations of the modules and of the systems they
-# compose. Clippy is the rapid gate's (`nix run .#test`).
+# The checks `nix flake check` builds, the build gate: the package, clippy and the workspace's
+# tests, through crane, the formatting, and the evaluations of the modules and of the systems they
+# compose.
 { inputs, self, ... }:
 {
   perSystem =
@@ -32,6 +32,13 @@
     {
       checks = {
         inherit (config.packages) locket;
+        # Clippy on every target, its warnings denied.
+        clippy = craneLib.cargoClippy (
+          args
+          // {
+            cargoClippyExtraArgs = "--all-targets -- --deny warnings";
+          }
+        );
         # Every test of the workspace, the compile-fail tests among them, then its doctests, which
         # reuse the libraries the tests built.
         tests = craneLib.cargoNextest (
