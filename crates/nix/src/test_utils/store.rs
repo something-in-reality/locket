@@ -120,6 +120,8 @@ impl Store {
             nar_hash: NarHash::from(<[u8; 32]>::from(Sha256::digest(&nar))),
             nar_size: nar.len() as u64,
             references,
+            ca: None,
+            signatures: BTreeSet::new(),
         };
         self.lock()
             .insert(path_info, nar)
@@ -225,6 +227,8 @@ impl Paths {
                     nar_hash: NarHash::from(<[u8; 32]>::from(Sha256::digest(&nar))),
                     nar_size: nar.len() as u64,
                     references: BTreeSet::new(),
+                    ca: None,
+                    signatures: BTreeSet::new(),
                 };
                 self.insert(path_info, nar)?;
                 self.built.push(recipe.out);
@@ -319,8 +323,13 @@ async fn connection(stream: UnixStream, paths: &Mutex<Paths>) -> Result<()> {
                         .number(0)
                         .number(info.nar_size)
                         .number(0)
-                        .strings::<[&str; 0]>([])
-                        .bytes(""),
+                        .strings(&info.signatures)
+                        .bytes(
+                            info.ca
+                                .as_ref()
+                                .map(ToString::to_string)
+                                .unwrap_or_default(),
+                        ),
                 };
                 answer.write(&mut stream).await?;
             }
@@ -349,8 +358,8 @@ async fn connection(stream: UnixStream, paths: &Mutex<Paths>) -> Result<()> {
                 wire::number(&mut stream).await?;
                 let nar_size = wire::number(&mut stream).await?;
                 wire::number(&mut stream).await?;
-                wire::strings(&mut stream).await?;
-                wire::bytes(&mut stream).await?;
+                let signatures = wire::strings(&mut stream).await?;
+                let ca = wire::string(&mut stream).await?;
                 wire::number(&mut stream).await?;
                 wire::number(&mut stream).await?;
                 let nar = frames(&mut stream).await?;
@@ -364,6 +373,8 @@ async fn connection(stream: UnixStream, paths: &Mutex<Paths>) -> Result<()> {
                         nar_hash: NarHash::from(<[u8; 32]>::from(Sha256::digest(&nar))),
                         nar_size,
                         references: references.collect::<Result<_>>()?,
+                        ca: (!ca.is_empty()).then(|| ca.parse()).transpose()?,
+                        signatures: signatures.into_iter().collect(),
                     };
                     let mut paths = lock();
                     let inserted = paths.insert(path_info, nar);

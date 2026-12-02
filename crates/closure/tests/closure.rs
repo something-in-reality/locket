@@ -65,6 +65,7 @@ async fn referrer(daemon: &mut Daemon) -> StorePath {
             .parse()
             .expect("a store path"),
         references: BTreeSet::from([referred.store_path]),
+        ca: None,
         ..contents
     };
     let added = daemon.add_to_store_nar(&referrer, nar.as_slice()).await;
@@ -154,6 +155,52 @@ async fn closure_installs_from_an_object_host() {
 
     builder_router.shutdown().await.expect("the router stops");
     object_router.shutdown().await.expect("the router stops");
+}
+
+// A source installed from a closure keeps the content address its store records, and a path
+// without one keeps none, so the installing store copies each on as nix copies a source.
+#[tokio::test(flavor = "multi_thread")]
+async fn installed_paths_keep_their_content_address() {
+    let (_built, built) = directory();
+    let mut builder_daemon = daemon(&built).await;
+    let store_path = referrer(&mut builder_daemon).await;
+    let path_infos = store_path
+        .closure(&mut builder_daemon)
+        .await
+        .expect("the closure");
+    let addressed = |path_infos: &[PathInfo]| -> Vec<bool> {
+        path_infos.iter().map(|info| info.ca.is_some()).collect()
+    };
+    assert_eq!(
+        addressed(&path_infos),
+        [true, false],
+        "a source, then its referrer"
+    );
+
+    let lookup = MemoryLookup::new();
+    let builder = endpoint(1, &lookup).await;
+    let builder_store = Store::memory(&builder);
+    let (closure, _held) = closure::add(&builder_store, &store_path, &mut builder_daemon)
+        .await
+        .expect("the closure");
+    let builder_router = Router::builder(builder.clone())
+        .accept(object::ALPN, builder_store.clone())
+        .spawn();
+
+    let (_installed, installed) = directory();
+    let mut host_daemon = daemon(&installed).await;
+    let host = endpoint(2, &lookup).await;
+    closure::install(closure, None, &host, [builder.id()], &mut host_daemon)
+        .await
+        .expect("the closure installed");
+    let mut copied = Vec::new();
+    for path_info in &path_infos {
+        let queried = host_daemon.query_path_info(&path_info.store_path).await;
+        copied.push(queried.expect("the query").expect("the path"));
+    }
+    assert_eq!(copied, path_infos);
+
+    builder_router.shutdown().await.expect("the router stops");
 }
 
 // An on-disk store whose files of a closure are gone still reports the closure whole; installing

@@ -124,6 +124,8 @@ async fn closure_carries_between_stores_referred_paths_first() {
         nar_hash: NarHash::from(<[u8; 32]>::from(Sha256::digest(&nar))),
         nar_size: nar.len() as u64,
         references: BTreeSet::from([tree.store_path().clone()]),
+        ca: None,
+        signatures: BTreeSet::new(),
     };
     from.daemon
         .add_to_store_nar(&referrer, nar.as_slice())
@@ -161,6 +163,8 @@ async fn nar_other_than_described_is_refused() {
         nar_hash: NarHash::from([0; 32]),
         nar_size: 8,
         references: BTreeSet::new(),
+        ca: None,
+        signatures: BTreeSet::new(),
     };
     let refusal = store
         .daemon

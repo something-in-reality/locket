@@ -330,7 +330,8 @@ impl Daemon {
     /// Adds the path `path_info` describes to the store from its NAR, `nar`, which the daemon
     /// checks against `path_info`. A path the store holds already is left as it is.
     ///
-    /// The path carries no signature, so only a trusted client, such as root, may add it.
+    /// The daemon takes the path's content address and signatures as given, without checking a
+    /// signature, so only a trusted client, such as root, may add it.
     ///
     /// # Errors
     ///
@@ -354,8 +355,14 @@ impl Daemon {
             .number(0) // registrationTime, which the daemon stamps
             .number(path_info.nar_size) // narSize
             .number(0) // ultimate
-            .strings::<[&str; 0]>([]) // sigs
-            .bytes("") // ca
+            .strings(&path_info.signatures) // sigs
+            .bytes(
+                path_info
+                    .ca
+                    .as_ref()
+                    .map(ToString::to_string)
+                    .unwrap_or_default(),
+            ) // ca
             .number(0) // repair
             .number(1); // dontCheckSigs
         operation!(self, |stream| framed(&mut stream, request, nar).await)
@@ -513,13 +520,16 @@ async fn path_info(
     wire::number(reader).await?;
     let nar_size = wire::number(reader).await?;
     wire::number(reader).await?;
-    wire::strings(reader).await?;
-    wire::bytes(reader).await?;
+    let signatures = wire::strings(reader).await?.into_iter().collect();
+    let ca = wire::string(reader).await?;
+    let ca = (!ca.is_empty()).then(|| ca.parse()).transpose()?;
     Ok(PathInfo {
         store_path,
         nar_hash,
         nar_size,
         references,
+        ca,
+        signatures,
     })
 }
 
@@ -682,6 +692,8 @@ mod tests {
             nar_hash: NarHash::from([0; 32]),
             nar_size: 4,
             references: BTreeSet::new(),
+            ca: None,
+            signatures: BTreeSet::new(),
         };
         let (mut daemon, _server) = daemon(
             Request::default()

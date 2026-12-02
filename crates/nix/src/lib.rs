@@ -87,7 +87,7 @@ pub use file_system_object::FileSystemObject;
 pub use flake_ref::FlakeRef;
 pub use lock_file::LockFile;
 pub use nar_hash::NarHash;
-pub use path_info::PathInfo;
+pub use path_info::{ContentAddress, PathInfo};
 pub use platform::Platform;
 pub use profile::Profile;
 pub use store_path::{Short, StorePath};

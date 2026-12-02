@@ -32,6 +32,7 @@ struct Metadata(Vec<PathInfo>);
 
 impl Format for Metadata {
     const NAME: &'static str = "a closure's metadata";
+    const VERSION: u32 = 2;
 }
 
 /// Adds the closure of `store_path` from `daemon`'s store to `store`, returning the closure and a
@@ -283,12 +284,16 @@ mod tests {
 
     use super::*;
 
+    const CA: &str = "fixed:r:sha256:1b8m03r63zqhnjf7l5wnldhh7c134ap5vpj0850ymkq1iyzicy5s";
+    const SIGNATURE: &str = "cache.nixos.org-1:c2lnbmF0dXJl";
+
     fn store_path(text: &str) -> StorePath {
         text.parse().expect("a store path")
     }
 
     // The metadata blob is the version, then postcard's encoding of each path's info: the path,
-    // the NAR hash in SRI, the NAR size, and the references.
+    // the NAR hash in SRI, the NAR size, the references, the content address, if any, and the
+    // signatures.
     #[test]
     fn metadata_is_the_known_answer() {
         let glibc = store_path("/nix/store/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb-glibc");
@@ -299,22 +304,32 @@ mod tests {
                 nar_hash: NarHash::from([1; 32]),
                 nar_size: 300,
                 references: BTreeSet::new(),
+                ca: Some(CA.parse().expect("a content address")),
+                signatures: BTreeSet::from([SIGNATURE.to_owned()]),
             },
             PathInfo {
                 store_path: hello.clone(),
                 nar_hash: NarHash::from([2; 32]),
                 nar_size: 8,
                 references: BTreeSet::from([glibc.clone(), hello.clone()]),
+                ca: None,
+                signatures: BTreeSet::new(),
             },
         ]);
         let string = |text: &str| format!("{:02x}{}", text.len(), hex::encode(text));
         let known = format!(
-            "00\
+            "01\
              02\
              {glibc}{one}ac02\
              00\
+             01{ca}\
+             01{signature}\
              {hello}{two}08\
-             02{aaaa}{bbbb}",
+             02{aaaa}{bbbb}\
+             00\
+             00",
+            ca = string(CA),
+            signature = string(SIGNATURE),
             glibc = string(&glibc.to_string()),
             hello = string(&hello.to_string()),
             one = string(&NarHash::from([1; 32]).to_string()),
