@@ -54,6 +54,7 @@ use log::{Log, Record};
 use nix::{Daemon, Derivation, System};
 use object::Store;
 use protocol::{Build, Change, Closure, Declaration, Diagnostic, Folds, Outcome};
+use tokio::sync::oneshot;
 
 use build::{Evaluate, SystemConfiguration};
 
@@ -186,23 +187,27 @@ pub(crate) async fn run(settings: &Settings, verb: Verb) -> Result<ExitCode> {
                  it is"
             );
         }
+        let (creates, created) = oneshot::channel();
+        let services = async {
+            let disks = Some((&cluster.declaration, &disks));
+            let services = Services::plan(&infrastructure, &root, disks, &layout, &live).await;
+            let cloud = services.as_ref().map(Services::created);
+            creates.send(cloud.unwrap_or_default()).ok();
+            services
+        };
+        let created = async { created.await.unwrap_or_default() };
         let (machines, services) = tokio::join!(
             Context::new(
                 &cluster,
                 &flake,
                 mac,
                 &credentials,
+                created,
                 &mut daemon,
                 &layout,
                 &live
             ),
-            Services::plan(
-                &infrastructure,
-                &root,
-                Some((&cluster.declaration, &disks)),
-                &layout,
-                &live
-            )
+            services
         );
         sections(machines.map(Some), services, &written, verb, layout, &live).await
     });
@@ -393,7 +398,8 @@ struct Plan {
     /// What changes on each host whose system changes, where both systems' configurations read:
     /// [`SystemConfiguration::changes`].
     changes: BTreeMap<Name, Vec<String>>,
-    /// What each NixOS host but the guests this Mac creates holds of its credential
+    /// What each NixOS host but those this `apply` creates, the guests this Mac creates and the
+    /// cloud hosts the services section creates, holds of its credential
     /// ([`Credentials::check`]).
     credentials: BTreeMap<Name, Held>,
 }
@@ -441,18 +447,24 @@ impl<'a> Context<'a> {
     /// Evaluates every host of `cluster` through `evaluate`, the cluster's flake, and folds the
     /// log, then adds the closure of each host whose system the log's newest `Declaration` does
     /// not name to a store in memory through `daemon`, finds the guests of `mac`, this Mac, whose
-    /// disk is absent, and checks each other NixOS host's credential ([`Credentials::check`]);
+    /// disk is absent, and checks the credential of each NixOS host but those and the cloud hosts
+    /// `created` gives, whose instances the services section creates ([`Credentials::check`]);
     /// returns the plan decided and what acting on it takes.
     ///
     /// # Errors
     ///
     /// A host failing to evaluate or its closure failing to add, and the log refusing the fold of
     /// skipped declarations.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the plan's inputs, each from another part of `run`"
+    )]
     async fn new(
         cluster: &'a Cluster,
         evaluate: &impl Evaluate,
         mac: Option<Mac<'a>>,
         credentials: &'a Credentials<'a>,
+        created: impl Future<Output = BTreeSet<Name>>,
         daemon: &'a mut Daemon,
         layout: &Layout,
         live: &Live,
@@ -473,7 +485,6 @@ impl<'a> Context<'a> {
             .filter(|guest| !build::disk(guest.name()).exists())
             .map(|guest| guest.name().clone())
             .collect();
-        let created: Vec<Name> = guests.iter().cloned().collect();
         // Hosts evaluate at once, and the log folds and the credentials are checked beside them.
         let evaluating = async {
             let evaluated = stream::iter(ids)
@@ -497,7 +508,10 @@ impl<'a> Context<'a> {
             }
             Ok::<_, anyhow::Error>(folded)
         };
-        let checking = async { Ok(credentials.check(&created).await) };
+        let checking = async {
+            let created: Vec<Name> = guests.iter().cloned().chain(created.await).collect();
+            Ok(credentials.check(&created).await)
+        };
         let (evaluated, folded, checked) = tokio::try_join!(evaluating, folding, checking)?;
         let against = match &folded {
             Some(folds) => Against::Newest(folds.borrow().declaration().cloned()),

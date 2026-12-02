@@ -564,7 +564,7 @@ async fn run(
             up.serving = true;
             up.starts += 1;
         });
-        let (ended, exited) = tokio::sync::oneshot::channel();
+        let (ended, exited) = oneshot::channel();
         let secrets = dir.join("secrets");
         let process = {
             let warnings = warnings.clone();
@@ -800,6 +800,7 @@ impl Fixture {
                 &evaluation,
                 None,
                 &credentials,
+                std::future::ready(BTreeSet::new()),
                 &mut daemon,
                 &layout,
                 &live,
@@ -839,6 +840,20 @@ impl Fixture {
 
     /// Plans the declaration, as `plan` does, and returns each host's change, or the refusal.
     async fn plan(&self) -> Result<BTreeMap<String, Change>> {
+        self.planned(&[]).await.map(|(changes, _)| changes)
+    }
+
+    /// Plans the declaration, as `plan` does with the services section creating the cloud hosts
+    /// `created`, and returns each host's change and the hosts whose credential it checked, or
+    /// the refusal.
+    async fn planned(
+        &self,
+        created: &[&str],
+    ) -> Result<(BTreeMap<String, Change>, BTreeSet<String>)> {
+        let created: BTreeSet<Name> = created
+            .iter()
+            .map(|host| host.parse().expect("a name"))
+            .collect();
         let declaration = self.declaration();
         let root = self.root();
         let endpoint = loopback(&self.lookup, (Ipv4Addr::LOCALHOST, 0).into());
@@ -861,6 +876,7 @@ impl Fixture {
                 &evaluation,
                 None,
                 &credentials,
+                std::future::ready(created),
                 &mut daemon,
                 &layout,
                 &live,
@@ -868,9 +884,11 @@ impl Fixture {
             .await?;
             let newest = plan.against.newest().map(|newest| &newest.payload);
             let changes = plan.record.plan(newest).into_iter();
-            Ok(changes
+            let changes = changes
                 .map(|(host, _, change, _)| (host.to_string(), change))
-                .collect())
+                .collect();
+            let checked = plan.credentials.keys().map(Name::to_string).collect();
+            Ok((changes, checked))
         });
         let planned = planned.await;
         // `close_after` bounds the close by `DRAIN`; the test waits for it, so the endpoint
@@ -1072,6 +1090,23 @@ async fn publish() {
             "{planned:?}"
         );
         assert_eq!(fixture.records::<Declaration>().await.len(), 1);
+        fixture.quiet(&[]);
+    })
+    .await;
+}
+
+// A host this `apply` creates, as the services section creates a cloud host's instance, is not
+// asked for its credential, which its new image holds; every other NixOS host is.
+#[tokio::test]
+async fn created_hosts_are_not_credential_checked() {
+    scenario(|fixture| async move {
+        let (_, checked) = fixture.planned(&["b"]).await.expect("the plan");
+        assert_eq!(checked, BTreeSet::from([String::from("a")]));
+        let (_, checked) = fixture.planned(&[]).await.expect("the plan");
+        assert_eq!(
+            checked,
+            BTreeSet::from([String::from("a"), String::from("b")])
+        );
         fixture.quiet(&[]);
     })
     .await;

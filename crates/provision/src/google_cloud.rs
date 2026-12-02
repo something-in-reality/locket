@@ -140,6 +140,17 @@ pub enum Kind {
     },
 }
 
+impl Kind {
+    /// Returns the cloud host whose instance this is: an instance's name without `belmont-`.
+    #[must_use]
+    pub fn host(&self) -> Option<&str> {
+        match self {
+            Kind::Instance { name } => host(name),
+            _ => None,
+        }
+    }
+}
+
 impl kind::Kind for Kind {
     fn info(&self) -> &'static Info {
         const NETWORK: Info = Info {

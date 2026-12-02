@@ -69,6 +69,23 @@ impl<'a> Services<'a> {
         Ok(Services { accounts, plan })
     }
 
+    /// Returns the cloud hosts whose instance the plan creates: each instance not held.
+    pub(super) fn created(&self) -> BTreeSet<identity::Name> {
+        self.instances(|change| matches!(change, Change::Create(_)))
+    }
+
+    /// Returns the cloud hosts whose instance's change `changes` holds of.
+    fn instances(&self, changes: impl Fn(&Change) -> bool) -> BTreeSet<identity::Name> {
+        let entries = self.plan.entries().iter();
+        entries
+            .filter(|entry| changes(&entry.change))
+            .filter_map(|entry| match &entry.resource.kind {
+                provision::Kind::GoogleCloud(kind) => kind.host()?.parse().ok(),
+                _ => None,
+            })
+            .collect()
+    }
+
     /// Returns the lines of each account, by its heading, `<provider> · <account>`: each
     /// resource that is new, changes, is undeclared or failed, with its notes, ordered by mark
     /// and name; why a provider or an account could not be read; and each note of an account, or
@@ -846,11 +863,9 @@ pub(super) mod tests {
         );
     }
 
-    // A Google Cloud project's resources, which its cloud hosts declare, are laid out under the
-    // project's heading as every kind: a new host's address, firewall rule and instance with
-    // their fields, and what an interrupted creation staged with its question.
-    #[test]
-    fn a_projects_cloud_hosts_are_laid_out_as_every_kind() {
+    /// The services of the project `acme-infra`, whose one cloud host, `forge`, declares its
+    /// address, firewall rule, instance and the network, against `held`.
+    fn acme(held: Vec<Listed>) -> Services<'static> {
         let declaration = Declaration::new([Source {
             provider: "google-cloud",
             account: "acme-infra",
@@ -869,6 +884,24 @@ pub(super) mod tests {
             }])
         })
         .expect("the declaration");
+        let held = Held::from([(
+            Provider::GoogleCloud,
+            Ok(BTreeMap::from([(
+                String::from("acme-infra"),
+                Ok(held.into()),
+            )])),
+        )]);
+        Services {
+            accounts: declaration.open(|_| Err(io::Error::other("unread")), None),
+            plan: provision::Plan::new(declaration.resources(), &held),
+        }
+    }
+
+    // A Google Cloud project's resources, which its cloud hosts declare, are laid out under the
+    // project's heading as every kind: a new host's address, firewall rule and instance with
+    // their fields, and what an interrupted creation staged with its question.
+    #[test]
+    fn a_projects_cloud_hosts_are_laid_out_as_every_kind() {
         let network = Listed {
             kind: Kind::GoogleCloud(google_cloud::Kind::Network),
             id: String::from("belmont"),
@@ -881,17 +914,7 @@ pub(super) mod tests {
             id: String::from("belmont-old"),
             fields: fields(json!({ "image": true, "bucket": null })),
         };
-        let held = Held::from([(
-            Provider::GoogleCloud,
-            Ok(BTreeMap::from([(
-                String::from("acme-infra"),
-                Ok(vec![network, staging].into()),
-            )])),
-        )]);
-        let services = Services {
-            accounts: declaration.open(|_| Err(io::Error::other("unread")), None),
-            plan: provision::Plan::new(declaration.resources(), &held),
-        };
+        let services = acme(vec![network, staging]);
         assert_eq!(
             plain(&services.render(&Layout::default())),
             "google-cloud · acme-infra\n  \
