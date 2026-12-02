@@ -1,40 +1,140 @@
 # Belmont
 
-A declarative, minimal-state build and app infrastructure.
+Run NixOS machines, a Mac and service accounts from one declared directory. `README.md` is for
+users; this file is the design and the rules for working here. Behaviour lives in rustdoc
+(`cargo doc --no-deps --workspace`); a fact a test pins is stated by that test. Update a line here
+when a change makes it false.
+
+## Intent
+
+One seed owns one person's infrastructure. Three measures decide a design, in order:
+
+1. It fits in one head. A change that adds a concept removes one where it can.
+2. A part can be changed alone. Each crate has a deep interface and its own tests.
+3. It reads like what it stands on: nix's, NixOS's, iroh's, systemd's, OpenSSH's and Rust's names
+   and shapes, used as their maintainers intend.
+
+State is derived: a system is a function of the declaration, a host of the log, a decision of the
+log's folds.
 
 ## Layout
 
-- `crates/` in dependency order: `identity`, `ssh`, `nix`, `log`, `object`, `protocol`,
-  `provision`, `closure`, `declaration`, `build`, `daemon`. `bin/belmont` is the one program.
-- `nix/`: `lib.compose`, the NixOS and darwin modules, the package (`workspace.nix`), the cluster
-  test.
-- `README.md` says what belmont is; `ARCHITECTURE.md` holds the model and the invariants. Keep
-  both short; update a line there when a change makes it false.
-- The declaration belmont runs lives in `~/code/infrastructure`, a separate repository.
+In dependency order:
+
+```
+crates/identity/     seeds, ids, names, sealing, the credential, the persisted Format, the version
+crates/ssh/          OpenSSH over a stream: keys a seed derives, sshd per connection, ssh's configuration
+crates/nix/          the nix daemon's protocol, evaluation, flakes, profiles, a Mac's switch
+crates/log/          the log's client (writer and fold) and its server on fjall
+crates/object/       the blob store over iroh-blobs: fetch, per-consumer tags, pull only
+crates/protocol/     the records, the topology, admission, the relay preset, the folds and decisions
+crates/provision/    services/: the accounts, the plan and its questions, each provider, cloud hosts
+crates/closure/      a nix closure as a hash sequence: added from nix's store, installed into it
+crates/declaration/  the cluster file, the tree walk, secrets, services/
+crates/build/        the cluster's flake, evaluation, each host's configuration, images and disks
+crates/daemon/       `belmont daemon`: one process over a platform, systemd's or launchd's, and its switch
+bin/belmont/         the verbs: apply's pipeline, how a machine is created, a host's line, the settings
+nix/                 lib.compose, options.belmont, the NixOS and darwin modules, the package
+```
+
+The declaration belmont runs lives in `~/code/infrastructure`, a separate repository.
+
+## The model
+
+- **Declaration.** `clusters/<name>.toml` names the inputs, the roles (`log` one host, `object` a
+  set, `builder` a list), `[defaults]`, and the hosts, each with `system`, `modules`, `users`,
+  `state-version` and `ports`. A host's `system` is its platform, or the table of the Mac
+  (`hypervisor`) or Google Cloud project it runs in. Each `.nix` file is `{ inputs?; nixos?;
+  darwin?; }`; `home/` holds files placed in each user's home, `.secret` files sealed under the
+  root seed. `declaration` is the one reader; `build` evaluates each host through the generated
+  flake, whose lock is `clusters/<name>.lock`. `belmont` is an input of that flake; its
+  `lib.schema` (`nix/schema.nix`) must match the applying belmont's.
+- **Identity.** `Seed<Root>` → `Seed<Cluster>` → `Seed<Host>`, BLAKE3 derivations by name; a
+  seed's id is the public half of its endpoint key. A host admits the hosts the newest
+  `Declaration` names and any `belmont` the cluster's key signed.
+- **Hosts.** Every host runs `belmont daemon`, one process over its service manager (systemd on
+  NixOS, launchd on a Mac), which follows the log, opens the host's secrets, switches the host and
+  reports what it runs. Each kind of machine comes to exist one way (`bin/belmont/src/create.rs`):
+  a Mac by `apply` on it; a machine of its own from the image `belmont build` writes; a guest by
+  `apply` on its Mac, run by the hypervisor (an input of belmont's flake); a cloud host by
+  `apply`'s services section.
+- **The log.** One totally ordered store of records, each under a topic. One way to write,
+  `Writer::append`, conditional on the topic's newest when asked; one way to read, `Log::fold`.
+  Appends are at least once, so every fold is idempotent. Records: `Declaration` (topology, each
+  host's derivation, closure and builder), `Deploy` (a build's result), `Status` (what a host runs
+  or failed to switch to), `Diagnostic` (a journal entry). Every decision is a method of
+  `protocol::fold::Ref` and reads time only from records, so a log replays to the same decisions.
+  Every persisted value is an `identity::Format`: a version, then postcard.
+- **Deploy by pull.** `apply` plans, asks every question once, creates absent machines, then
+  publishes: it appends the `Declaration` and serves each derivation's closure until an object
+  host holds it. A builder installs the derivation closure, builds, appends a `Deploy`. A host
+  installs its system's closure, switches, appends a `Status`. A Mac has no builder: it builds its
+  own. A closure is one iroh-blobs hash sequence, verified by BLAKE3.
+- **The switch.** `belmont switch`, a transient systemd unit, records its trial, activates as
+  `switch-to-configuration test`, and commits the profile and boot entry once the process has
+  folded the log while running the target; otherwise it reactivates the previous system and the
+  host appends a failed `Status`. systemd-boot's boot counting covers a system that fails at boot.
+  A Mac switches through `darwin-rebuild`'s commands, with no trial, in a process group of its own
+  holding the lock of its output.
+- **SSH.** OpenSSH's `ssh` through one `ProxyCommand`; each connection is one `sshd -i` with keys
+  the host's seed derives. From a Mac to its own guest over `hypervisor connect`; otherwise over
+  iroh through `belmont proxy`.
+- **Services.** `services/<provider>/<account>/`, one file per resource beside the provider's
+  sealed token. `apply` reads what each account holds and creates, updates or lists as undeclared;
+  a removal, a replacement and a change that destroys, discloses or grants is asked by name. Each
+  kind states its rules once as a `kind::Info`; each provider implements `Provider`.
+
+Not built: moving the log; replication of the log; trial activation on macOS; tunables. Stored on
+purpose: a host's journal cursor and a switch's trial.
+
+## Invariants
+
+| Invariant | Held by |
+|---|---|
+| Decisions are pure | `crates/protocol/clippy.toml` refuses `now()`; `protocol/tests/replay.rs` |
+| Illegal states do not compile | `crates/*/tests/ui`, held by `trybuild` |
+| A persisted value has one encoding | `protocol/tests/golden.rs` and each format's known-answer test |
+| Failures are records | the log client's and the daemon's tests |
+| Derived, not stored | the builder's out-link test |
+
+## Where the next thing goes
+
+- A place a host runs: a variant of `declaration::Machine`, and its row in `bin/belmont/src/create.rs`.
+- A kind of host: a class in `nix/compose.nix`, and a `Platform` in `daemon`.
+- A record: a `log::Payload` with its topic, its writers in `protocol`'s `Writers::of`, its
+  decisions on `protocol::fold::Ref`.
+- A provider: a module of `provision` implementing `Provider`, each kind with its `Info`.
 
 ## Working here
 
-- Tools load through direnv. Check a change with `cargo fmt --check`, `cargo clippy -p <crate>
-  --all-targets -- --deny warnings` and `cargo test -p <crate>`; the workspace's own log crate is
-  `-p log@0.0.0`.
-- macOS-only code compiles on the Mac, in the dev shell: `belmont ssh laptop -- sh -c 'cd <path> &&
-  nix develop -c cargo check -p daemon -p belmont --all-targets'`.
-- On dev, run one build at a time.
-- Never run a locally built `belmont apply` in `~/code/infrastructure`; measure in a scratch
-  `git clone` of it.
+- Tools load through direnv. While writing, `cargo check -p <crate>` and `cargo test -p <crate>`;
+  the workspace's log crate is `-p log@0.0.0`. Build rules on dev: `~/.cache/BUILD.md` (each
+  worktree its own build directory; at most two cargo builds at once).
+- Tests are in-process Rust. Design them so the suite runs in seconds; test behaviour that will
+  stay, not code likely to be replaced. No VM tests.
+- macOS-only code compiles on the Mac, in a Mac-local clone: `belmont ssh laptop -- sh -c 'cd
+  <clone> && nix develop -c cargo check -p daemon -p belmont --all-targets'`.
+- Never run a locally built `belmont apply` in `~/code/infrastructure`; measure in a scratch clone.
 - Never read or print a seed, token, key or `*.secret` file.
 
 ## Conventions
 
-- Comments state what the code does. Errors are lowercase, one line, the thing named in backticks.
-- A persisted form that changes bumps `nix/schema.nix`.
-- Conventional commits; a breaking change carries `!`.
+- Writing follows Rust RFC and std rustdoc idioms. Comments state what the code does: concise,
+  technical, affirmative; never history or alternatives.
+- Types: parse, don't validate; standard traits (`FromStr`, `Display`, `From`, `TryFrom`) over
+  bespoke methods.
+- Formats: TOML for configuration, postcard on the wire and at rest, JSON where nix speaks it.
+- Errors: one `thiserror` enum per library crate; messages lowercase, one line, the thing named in
+  backticks.
+- Versions: the release version is one line in `nix/workspace.nix`; the crates are `0.0.0`. A
+  persisted form that changes bumps `nix/schema.nix`.
+- Conventional commits; a breaking change carries `!`. No attribution trailers.
 
 ## Release
 
-1. `cargo fmt --check`, clippy and tests for the workspace, then `nix flake check`; for a change
-   to how a host is created, switched or reached, `nix build .#belmont.tests.cluster` as well.
-2. Bump `version` in `nix/workspace.nix`, commit `chore: release <version>`, push, tag
-   `green-<sha>`.
-3. In `~/code/infrastructure`: `belmont update belmont`, `belmont plan`, `belmont apply`, and
-   commit `clusters/<name>.lock`.
+1. `cargo fmt --check`, clippy with warnings denied and the tests for the workspace, then `nix
+   flake check`.
+2. Bump `version` in `nix/workspace.nix`, add the release to `CHANGELOG.md`, commit `chore:
+   release <version>`, tag `v<version>`, push both.
+3. In `~/code/infrastructure`: `belmont update belmont`, `belmont plan`, `belmont apply`, commit
+   `clusters/<name>.lock`.

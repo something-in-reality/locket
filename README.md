@@ -148,7 +148,7 @@ ports  = ["443/tcp"]
 `belmont apply` publishes each host's system to a log, builders build what it names for the
 NixOS hosts, a Mac builds its own, and each host runs `belmont daemon` and switches itself.
 `belmont ssh` is OpenSSH's `ssh` to any host: over the hypervisor's channel from a Mac to its
-own guest, over iroh otherwise. [ARCHITECTURE.md](ARCHITECTURE.md) holds the design, the code
+own guest, over iroh otherwise. [CLAUDE.md](CLAUDE.md) holds the design, the code
 map and the invariants.
 
 ## Inspired by
