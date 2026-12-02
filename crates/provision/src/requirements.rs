@@ -151,48 +151,46 @@ impl Derived {
                 ))));
             }
         };
-        let resolved = listed.and_then(|listed| match &self.from {
+        let resolved = listed.map_or(Ok(None), |listed| match &self.from {
             From::Address { name, .. } => {
                 let address = listed
                     .fields
-                    .get("address")?
-                    .as_str()?
-                    .parse::<IpAddr>()
-                    .ok()?;
-                let r#type = if address.is_ipv4() {
-                    Type::A
-                } else {
-                    Type::Aaaa
-                };
-                let declared = cloudflare::Record::derived(r#type, name, address.to_string(), None);
-                Some(vec![declared])
+                    .get("address")
+                    .and_then(Json::as_str)
+                    .and_then(|address| address.parse::<IpAddr>().ok());
+                Ok(address.map(|address| {
+                    let r#type = if address.is_ipv4() {
+                        Type::A
+                    } else {
+                        Type::Aaaa
+                    };
+                    vec![cloudflare::Record::derived(
+                        r#type,
+                        name,
+                        address.to_string(),
+                        None,
+                    )]
+                }))
             }
             From::Resend { domain, region, .. } => {
                 let held = listed.fields.get("region").and_then(Json::as_str);
                 if held != Some(region.to_string().as_str()) {
-                    return None;
+                    return Ok(None);
                 }
-                resend::records(listed)?
+                let Some(records) = resend::records(listed) else {
+                    return Ok(None);
+                };
+                records
                     .into_iter()
-                    .map(|record| {
-                        let r#type = serde_json::from_value(Json::from(record.r#type)).ok()?;
-                        let name = match record.name.as_str() {
-                            "" | "@" => domain.clone(),
-                            name if name.parse::<Domain>().ok()?.within(domain.as_str()) => {
-                                name.parse().ok()?
-                            }
-                            name => domain.join(Some(&name.parse().ok()?)),
-                        };
-                        Some(cloudflare::Record::derived(
-                            r#type,
-                            &name,
-                            record.value,
-                            record.priority,
-                        ))
-                    })
-                    .collect()
+                    .map(|record| resend_record(domain, record))
+                    .collect::<Result<Vec<_>, _>>()
+                    .map(Some)
             }
         });
+        let resolved = match resolved {
+            Ok(resolved) => resolved,
+            Err(why) => return unresolved(why),
+        };
         match resolved {
             Some(records) => records
                 .iter()
@@ -209,6 +207,37 @@ impl Derived {
             None => unresolved(Unresolved::Awaits(at.clone())),
         }
     }
+}
+
+/// Returns the record Resend lists as `record` for `domain`, its name relative to the domain, or
+/// why it is not one locket reads: a type or a name a Cloudflare record cannot hold.
+fn resend_record(
+    domain: &Domain,
+    record: resend::Record,
+) -> Result<cloudflare::Record, Unresolved> {
+    let refused = |record: &resend::Record| {
+        Unresolved::Failed(Failure::Refused(format!(
+            "unsupported record `{} {}` Resend requires of `{domain}`",
+            record.r#type, record.name
+        )))
+    };
+    let Ok(r#type) = serde_json::from_value(Json::from(record.r#type.clone())) else {
+        return Err(refused(&record));
+    };
+    let name = match record.name.as_str() {
+        "" | "@" => domain.clone(),
+        name => match name.parse::<Domain>() {
+            Ok(name) if name.within(domain.as_str()) => name,
+            Ok(name) => domain.join(Some(&name)),
+            Err(_) => return Err(refused(&record)),
+        },
+    };
+    Ok(cloudflare::Record::derived(
+        r#type,
+        &name,
+        record.value,
+        record.priority,
+    ))
 }
 
 /// Returns what `held` lists as `at`, none when it does not list it, or why its read failed.
@@ -892,8 +921,9 @@ mod tests {
 
     // A Resend domain a host sends from is an account managed with its key, and the zone that
     // contains it holds the records Resend requires of it, marked as the host's: pending on the
-    // domain until Resend holds it in its region, then each record its read lists. A domain a
-    // host's previous system sent from and no host states declares nothing, so it is removed.
+    // domain until Resend holds it in its region, then each record its read lists, or failed,
+    // naming it, when one is a record locket does not read. A domain a host's previous system
+    // sent from and no host states declares nothing, so it is removed.
     #[test]
     fn a_resend_domain_derives_its_account_and_records() {
         let key = |text: &str| resend::Key(secrecy::SecretString::from(text.to_owned()));
@@ -981,7 +1011,7 @@ mod tests {
             ),
         };
         assert_eq!(
-            lines(Ok(Listing::from(vec![domain]))),
+            lines(Ok(Listing::from(vec![domain.clone()]))),
             [
                 "cloudflare/example.com/dns_record/A/www.example.com new content: 192.0.2.1, \
                  proxied: false, ttl: 1",
@@ -990,6 +1020,25 @@ mod tests {
                  proxied: false, ttl: 1",
                 "cloudflare/example.com/dns_record/TXT/resend._domainkey.example.com new \
                  comment: locket <id> mail, content: p=MIGf, proxied: false, ttl: 1",
+            ][..]
+        );
+        let unread = Listed {
+            fields: given(
+                json!({ "region": "ap-northeast-1", "status": "pending", "records": [
+                { "type": "SRV", "name": "_sip._tcp", "value": "10 5 5060 sip.example.com" },
+            ] }),
+            ),
+            ..domain
+        };
+        assert_eq!(
+            lines(Ok(Listing::from(vec![unread])))[1..],
+            [
+                "cloudflare/example.com/dns_record/MX/send.example.com failed unsupported record \
+                 `SRV _sip._tcp` Resend requires of `example.com`",
+                "cloudflare/example.com/dns_record/TXT/resend._domainkey.example.com failed \
+                 unsupported record `SRV _sip._tcp` Resend requires of `example.com`",
+                "cloudflare/example.com/dns_record/TXT/send.example.com failed unsupported \
+                 record `SRV _sip._tcp` Resend requires of `example.com`",
             ][..]
         );
 
