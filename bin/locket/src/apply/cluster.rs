@@ -49,7 +49,7 @@ use log::{Payload, Record};
 use nix::test_utils::Store;
 use protocol::fold::Ref;
 use protocol::process::{Process, SecretName};
-use protocol::{Counts, Relay, Stage};
+use protocol::{Counts, Progresses, Relay, Stage};
 use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
 use tokio::task::JoinSet;
@@ -1022,6 +1022,24 @@ impl Fixture {
             .expect("the folds");
     }
 
+    /// Waits until the log's folds and its `progress` fold hold `holds`, which `what` names.
+    async fn progressed(&self, what: &str, mut holds: impl FnMut(&Ref<'_>, &Progresses) -> bool) {
+        let mut folds = self.folds().await;
+        let (log, _) = self.reader.log();
+        let mut progresses = log.fold(Progresses::insert).await.expect("the fold");
+        let waited = async {
+            while !holds(&folds.borrow(), &progresses.borrow_and_update()) {
+                tokio::select! {
+                    changed = folds.changed() => changed.expect("the folds"),
+                    changed = progresses.changed() => changed.expect("the fold"),
+                }
+            }
+        };
+        tokio::time::timeout(WAIT, waited)
+            .await
+            .unwrap_or_else(|_| panic!("timed out waiting for {what}"));
+    }
+
     /// Waits until every host the newest `Declaration` names runs the system it names, and
     /// opens the secret every host reads.
     async fn converged(&self) {
@@ -1105,8 +1123,8 @@ impl Fixture {
     async fn stopped(&self, host: &str, stage: Stage) {
         let id = self.hosts[host].id;
         let what = format!("{host}'s progress to stop at {stage}");
-        self.until(&what, |folds| {
-            let progress = folds.progress(id);
+        self.progressed(&what, |folds, progresses| {
+            let progress = folds.progress(progresses, id);
             progress.is_some_and(|progress| progress.payload.stage == stage)
         })
         .await;
@@ -1388,11 +1406,11 @@ async fn converge() {
             "{m_progress:?}"
         );
         fixture
-            .until("no progress outstanding", |folds| {
+            .progressed("no progress outstanding", |folds, progresses| {
                 fixture
                     .hosts
                     .values()
-                    .all(|host| folds.progress(host.id).is_none())
+                    .all(|host| folds.progress(progresses, host.id).is_none())
             })
             .await;
         fixture.quiet(&[]);

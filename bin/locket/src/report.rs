@@ -515,7 +515,7 @@ pub(crate) fn plans(
 
 #[cfg(test)]
 mod tests {
-    use protocol::{Deploy, Deploys, Progresses, Status, Statuses};
+    use protocol::{Deploy, Deploys, Status, Statuses};
 
     use super::*;
     use crate::apply::tests::{
@@ -559,7 +559,6 @@ mod tests {
                 watch::channel(Some(self.declaration.clone())).1,
                 watch::channel(self.deploys.clone()).1,
                 watch::channel(self.statuses.clone()).1,
-                watch::channel(Progresses::default()).1,
             )
         }
 
@@ -706,10 +705,9 @@ mod tests {
         let (_declarations, declarations) = watch::channel(Some(recorded.declaration.clone()));
         let (_deploys, deploys) = watch::channel(recorded.deploys.clone());
         let (_statuses, statuses) = watch::channel(recorded.statuses.clone());
-        let (_progresses, progresses) = watch::channel(Progresses::default());
         let (logged, diagnostics) = watch::channel(Diagnostics::new());
         let followed = Followed {
-            folds: Folds::new(declarations, deploys, statuses, progresses),
+            folds: Folds::new(declarations, deploys, statuses),
             diagnostics,
         };
         let started = Instant::now();

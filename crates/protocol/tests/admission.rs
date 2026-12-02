@@ -15,8 +15,8 @@ use log::server::Server;
 use log::{Log, Offset, Payload, Record};
 use protocol::admission::{self, Admission, Client};
 use protocol::{
-    Declaration, Declarations, Deploy, Deploys, Diagnostic, Folds, Progress, Progresses, Roles,
-    Status, Statuses, Topology,
+    Declaration, Declarations, Deploy, Deploys, Diagnostic, Folds, Progress, Roles, Status,
+    Statuses, Topology,
 };
 use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
@@ -48,12 +48,7 @@ const LOOPBACK: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0)
 fn folds(declarations: Declarations) -> Folds {
     let deploys = watch::channel(Deploys::default()).1;
     let statuses = watch::channel(Statuses::default()).1;
-    Folds::new(
-        declarations,
-        deploys,
-        statuses,
-        watch::channel(Progresses::default()).1,
-    )
+    Folds::new(declarations, deploys, statuses)
 }
 
 /// Returns a builder of an endpoint bound at `bind` alone, a loopback address, with relays

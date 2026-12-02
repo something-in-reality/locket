@@ -299,7 +299,6 @@ mod tests {
         watch::Sender<Option<Record<protocol::Declaration>>>,
         watch::Sender<protocol::Deploys>,
         watch::Sender<protocol::Statuses>,
-        watch::Sender<protocol::Progresses>,
     );
 
     /// Returns the folds of an empty log, and their senders, which keep them open.
@@ -307,9 +306,8 @@ mod tests {
         let (declared, declarations) = watch::channel(None);
         let (deployed, deploys) = watch::channel(protocol::Deploys::default());
         let (statused, statuses) = watch::channel(protocol::Statuses::default());
-        let (progressed, progresses) = watch::channel(protocol::Progresses::default());
-        let folds = Folds::new(declarations, deploys, statuses, progresses);
-        ((declared, deployed, statused, progressed), folds)
+        let folds = Folds::new(declarations, deploys, statuses);
+        ((declared, deployed, statused), folds)
     }
 
     // An entry of the host process, as `journalctl --output=json` wrote it on a NixOS host, reads
@@ -614,7 +612,7 @@ mod tests {
 
         let matches = [format!("SYSLOG_IDENTIFIER={identifier}")];
         let journal = Journal::new(matches, state.path().join("cursor"), &log);
-        let ((declared, _deployed, _statused, _progressed), folds) = folds();
+        let ((declared, _deployed, _statused), folds) = folds();
         let forwarding = tokio::spawn(journal.run(folds));
         let mut folded = log
             .fold(Vec::<Record<Diagnostic>>::push)

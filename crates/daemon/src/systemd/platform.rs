@@ -573,8 +573,13 @@ mod tests {
             Some(confirmed),
             "the confirmation is a record the switch reads"
         );
-        let confirming = folds.wait_for(|folds| {
-            let progress = folds.progress(host.host);
+        let log = host.log();
+        let mut progresses = log
+            .fold(protocol::Progresses::insert)
+            .await
+            .expect("the fold");
+        let confirming = progresses.wait_for(|progresses| {
+            let progress = folds.borrow().progress(progresses, host.host);
             progress.is_some_and(|progress| progress.payload.stage == protocol::Stage::Confirm)
         });
         tokio::time::timeout(log::ANSWER, confirming)

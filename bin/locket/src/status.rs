@@ -17,7 +17,7 @@ use declaration::{Declared, Machine};
 use identity::{EndpointId, Host, Id, Name};
 use jiff::Timestamp;
 use protocol::fold::Ref;
-use protocol::{Counts, Failure, Folds, Phase, Roles, Stage};
+use protocol::{Counts, Failure, Folds, Phase, Progresses, Stage};
 use tokio::time::sleep;
 
 use crate::cluster::{Reach, warn_skipped};
@@ -122,19 +122,19 @@ struct Row {
     system: String,
 }
 
-/// Returns the row of the host `name`, whose id is `id`, from `folds`; `entry` is what the local
-/// cluster file declares of it, and `roles` the locket's.
+/// Returns the row of the host `name`, whose id is `id`, from `folds` and `progresses`; `entry` is
+/// what the local cluster file declares of it.
 fn row(
     name: &Name,
     id: Id<Host>,
     here: bool,
     entry: Option<&Declared>,
-    roles: &Roles,
     folds: &Ref<'_>,
+    progresses: &Progresses,
     now: Timestamp,
 ) -> Row {
     let running = folds.running(id);
-    let record = folds.progress(id);
+    let record = folds.progress(progresses, id);
     let progress = record.map(|record| &record.payload);
     let reported = |least: Stage| match progress {
         Some(progress) if progress.stage >= least => (progress.stage, progress.counts),
@@ -194,7 +194,14 @@ fn row(
         .map(|system| version(name, &system));
     let description = entry.and_then(Declared::description).map(str::to_owned);
     let long: Vec<String> = system.into_iter().chain(description).collect();
-    let held: Vec<String> = roles.held(name).map(|role| role.to_string()).collect();
+    let roles = folds
+        .declaration()
+        .map(|newest| newest.payload.topology().roles());
+    let held: Vec<String> = roles
+        .into_iter()
+        .flat_map(|roles| roles.held(name))
+        .map(|role| role.to_string())
+        .collect();
     Row {
         here,
         mark,
@@ -235,10 +242,12 @@ fn lines(rows: &[Row], long: bool) -> Vec<String> {
     lines
 }
 
-/// Returns the rows of the hosts of the newest `Declaration` in `folds`; `declared` is the local
+/// Returns the rows of the hosts of the newest `Declaration` in `folds`, with `progresses`;
+/// `declared` is the local
 /// cluster file's hosts, and `nodename` this machine's host name.
 fn rows(
     folds: &Ref<'_>,
+    progresses: &Progresses,
     declared: Option<&BTreeMap<Name, Declared>>,
     nodename: &str,
     now: Timestamp,
@@ -252,7 +261,7 @@ fn rows(
         .map(|(name, &id)| {
             let entry = declared.and_then(|declared| declared.get(name));
             let here = darwin::names(nodename, name);
-            row(name, id, here, entry, topology.roles(), folds, now)
+            row(name, id, here, entry, folds, progresses, now)
         })
         .collect()
 }
@@ -281,11 +290,13 @@ pub(crate) async fn run(
         .close_after(async {
             let (log, id) = cluster.log();
             let host = format!("failed to read the log at `{id}`");
-            let mut folds = Folds::fold(&log).await.context(host)?;
+            let mut folds = Folds::fold(&log).await.context(host.clone())?;
+            let mut progresses = log.fold(Progresses::insert).await.context(host)?;
             warn_skipped(&log, id).await?;
-            let table = |folds: &Folds| {
+            let table = |folds: &Folds, progresses: &Progresses| {
                 let rows = rows(
                     &folds.borrow(),
+                    progresses,
                     declared.as_ref(),
                     &nodename,
                     Timestamp::now(),
@@ -293,7 +304,7 @@ pub(crate) async fn run(
                 lines(&rows, long)
             };
             if !watch {
-                let text: String = table(&folds)
+                let text: String = table(&folds, &progresses.borrow())
                     .iter()
                     .map(|line| line.to_owned() + "\n")
                     .collect();
@@ -307,9 +318,12 @@ pub(crate) async fn run(
             let interrupt = tokio::signal::ctrl_c();
             tokio::pin!(interrupt);
             loop {
-                block.show(table(&folds));
+                block.show(table(&folds, &progresses.borrow_and_update()));
                 tokio::select! {
                     changed = folds.changed() => {
+                        changed.map_err(|_| anyhow::anyhow!("log connection closed"))?;
+                    }
+                    changed = progresses.changed() => {
                         changed.map_err(|_| anyhow::anyhow!("log connection closed"))?;
                     }
                     () = sleep(REFRESH) => {}
@@ -357,18 +371,12 @@ mod tests {
         }
     }
 
-    /// Returns the folds holding `declaration`, `deploys`, `statuses` and `progresses`.
-    fn folds(
-        declaration: &Record<Declaration>,
-        deploys: &Deploys,
-        statuses: &Statuses,
-        progresses: &Progresses,
-    ) -> Folds {
+    /// Returns the folds holding `declaration`, `deploys` and `statuses`.
+    fn folds(declaration: &Record<Declaration>, deploys: &Deploys, statuses: &Statuses) -> Folds {
         Folds::new(
             watch::channel(Some(declaration.clone())).1,
             watch::channel(deploys.clone()).1,
             watch::channel(statuses.clone()).1,
-            watch::channel(progresses.clone()).1,
         )
     }
 
@@ -474,9 +482,9 @@ mod tests {
         long: bool,
     ) -> Vec<String> {
         let declaration = declaration();
-        let held = folds(&declaration, deploys, statuses, progresses);
+        let held = folds(&declaration, deploys, statuses);
         let now = NOW.parse().expect("a time");
-        let rows = rows(&held.borrow(), declared, "dev-3.local", now);
+        let rows = rows(&held.borrow(), progresses, declared, "dev-3.local", now);
         lines(&rows, long)
             .iter()
             .map(|line| anstream::adapter::strip_str(line).to_string())

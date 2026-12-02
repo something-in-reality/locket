@@ -262,7 +262,7 @@ mod tests {
     use log::server::Server;
     use log::{Log, Offset, Payload as _, Record};
     use nix::{Derivation, StorePath};
-    use protocol::{Build, Deploys, Progresses, Roles, Statuses, Topology};
+    use protocol::{Build, Deploys, Roles, Statuses, Topology};
     use tokio::sync::watch;
 
     use super::*;
@@ -473,8 +473,7 @@ mod tests {
         let (_declared, declarations) = watch::channel(Some(declaration.clone()));
         let (_reported, statuses) = watch::channel(Statuses::default());
         let deploys = log.fold(Deploys::insert).await.expect("the fold");
-        let (_progressed, progresses) = watch::channel(Progresses::default());
-        let mut folds = Folds::new(declarations, deploys, statuses, progresses);
+        let mut folds = Folds::new(declarations, deploys, statuses);
         let unbuilt = |folds: &Folds| folds.borrow().unbuilt(builder).len();
         assert_eq!(unbuilt(&folds), 1);
 
@@ -561,8 +560,7 @@ mod tests {
         .expect("a builder");
         let deploys = log.fold(Deploys::insert).await.expect("the fold");
         let statuses = log.fold(Statuses::insert).await.expect("the fold");
-        let (_progressed, progresses) = watch::channel(Progresses::default());
-        let mut folds = Folds::new(declarations, deploys, statuses, progresses);
+        let mut folds = Folds::new(declarations, deploys, statuses);
 
         let superseding = async {
             tokio::time::sleep(Duration::from_secs(2)).await;
@@ -715,8 +713,7 @@ mod tests {
             .expect("the deploys");
         let deploys = log.fold(Deploys::insert).await.expect("the fold");
         let statuses = log.fold(Statuses::insert).await.expect("the fold");
-        let (_progressed, progresses) = watch::channel(Progresses::default());
-        let mut folds = Folds::new(declarations, deploys, statuses, progresses);
+        let mut folds = Folds::new(declarations, deploys, statuses);
 
         task.reconcile_through(&mut folds, &mut builder_store.daemon)
             .await

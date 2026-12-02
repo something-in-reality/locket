@@ -1039,7 +1039,7 @@ pub(crate) mod tests {
     use log::Offset;
     use nix::StorePath;
     use protocol::process::{RekeyedSecret, SecretName, Secrets};
-    use protocol::{Deploy, Deploys, Progresses, Status, Statuses};
+    use protocol::{Deploy, Deploys, Status, Statuses};
     use tokio::sync::watch;
 
     use super::*;
@@ -1127,7 +1127,6 @@ pub(crate) mod tests {
                 watch::channel(Some(newest.clone())).1,
                 watch::channel(Deploys::default()).1,
                 watch::channel(statuses).1,
-                watch::channel(Progresses::default()).1,
             )
         };
 
@@ -1135,7 +1134,6 @@ pub(crate) mod tests {
             watch::channel(None).1,
             watch::channel(Deploys::default()).1,
             watch::channel(Statuses::default()).1,
-            watch::channel(Progresses::default()).1,
         );
         assert!(kept(&empty.borrow(), &moved_to_b).is_ok());
         let unreported = reported(&[A]);
@@ -1672,7 +1670,6 @@ pub(crate) mod tests {
                 watch::channel(Some(declared.clone())).1,
                 watch::channel(deploys.clone()).1,
                 watch::channel(statuses.clone()).1,
-                watch::channel(Progresses::default()).1,
             );
             let line = report::line(&name("b"), id(B), &folds.borrow(), &layout);
             printed += &(hosts.line(&line) + "\n");

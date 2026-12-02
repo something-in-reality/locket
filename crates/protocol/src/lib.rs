@@ -14,7 +14,8 @@
 //! - [`admission`]: who reaches a host's endpoint and what they may do there.
 //! - [`Relay`]: the relay preset every endpoint of a locket is built with.
 //! - [`process::Process`]: the configuration a host's process reads from its closure.
-//! - [`Folds`]: the folds of the `declaration`, `deploy`, `status` and `progress` topics.
+//! - [`Folds`]: the folds of the `declaration`, `deploy` and `status` topics; [`Progresses`], the
+//!   `progress` topic's, apart, since it decides nothing.
 //! - The decisions: methods of [`fold::Ref`] and of a `Declaration`, among them what
 //!   `locket deploy` plans and reports, a host's [`Change`] and [`Phase`], their [`Outcome`],
 //!   and how far its way has come. They read time only from records, so a log replays to the

@@ -114,7 +114,7 @@ mod tests {
     use iroh_blobs::api::Tag;
     use iroh_blobs::hashseq::HashSeq;
     use iroh_blobs::{BlobFormat, Hash, HashAndFormat};
-    use protocol::{Deploys, Progresses, Statuses};
+    use protocol::{Deploys, Statuses};
     use tokio::sync::watch;
     use tokio::time::Instant;
 
@@ -220,8 +220,7 @@ mod tests {
         let (_declared, declarations) = watch::channel(None);
         let (_deployed, deploys) = watch::channel(Deploys::default());
         let (_reported, statuses) = watch::channel(Statuses::default());
-        let (_progressed, progresses) = watch::channel(Progresses::default());
-        let mut folds = Folds::new(declarations, deploys, statuses, progresses);
+        let mut folds = Folds::new(declarations, deploys, statuses);
         tags.reconcile(&mut folds).await.expect("the reconcile");
 
         let mut names = Vec::new();

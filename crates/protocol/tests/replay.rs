@@ -284,7 +284,6 @@ impl Folded {
             watch::channel(self.declaration.clone()).1,
             watch::channel(self.deploys.clone()).1,
             watch::channel(self.statuses.clone()).1,
-            watch::channel(self.progresses.clone()).1,
         )
     }
 }
@@ -590,7 +589,8 @@ fn progress_replays_to_the_known_answer() {
     let replay = Replay::read();
     assert!(!replay.progressed.is_empty());
     for case in &replay.progressed {
-        let held = replay.folds(case.at).folds();
+        let folded = replay.folds(case.at);
+        let held = folded.folds();
         let folds = held.borrow();
         let declaration = folds.declaration().expect("a declaration");
         let hosts = declaration.payload.topology().hosts();
@@ -598,7 +598,7 @@ fn progress_replays_to_the_known_answer() {
             .host
             .iter()
             .map(|expected| {
-                let progress = folds.progress(hosts[&expected.host]);
+                let progress = folds.progress(&folded.progresses, hosts[&expected.host]);
                 HostProgress {
                     host: expected.host.clone(),
                     offset: progress.map(|record| u64::from(record.offset)),
