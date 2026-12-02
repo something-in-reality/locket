@@ -70,11 +70,10 @@
       "locked": {
         "lastModified": 1796178820,
         "narHash": "sha256-RHGVL21mnbZCkTZa8kwdBcRNLWmvKoJ7yogf1psxnUY=",
-        "ref": "refs/heads/main",
+        "owner": "something-in-reality",
+        "repo": "hypervisor",
         "rev": "d14e9bf8429a69aa31ea1b60f61be6acda94445a",
-        "revCount": 106,
-        "type": "git",
-        "url": "file:///home/dyl/code/hypervisor"
+        "type": "github"
       },
       "original": {
         "owner": "something-in-reality",
