@@ -35,6 +35,9 @@ use crate::prefix::Prefix;
 /// How often an on-disk store collects the blobs nothing holds.
 const COLLECT: Duration = Duration::from_hours(1);
 
+/// How long [`Store::await_completion`] waits between dials of a peer whose connection was lost.
+const REDIAL: Duration = Duration::from_secs(1);
+
 /// The requests the store serves: iroh-blobs' defaults, which refuse a push, and observe requests,
 /// which [`Store::await_completion`] makes of a peer. Every mode sends no event.
 const EVENTS: EventMask = EventMask {
@@ -305,13 +308,15 @@ impl Store {
     /// [`await_completion`](iroh_blobs::api::blobs::ObserveProgress::await_completion), of a
     /// peer's blobs. A hash sequence's hashes are read from this store.
     ///
-    /// The future stays pending while `peer` lacks a blob; the caller bounds it.
+    /// The future stays pending while `peer` lacks a blob, and a connection to `peer` that is
+    /// lost, as when its process restarts, is dialled again every [`REDIAL`] until `peer`
+    /// answers, and the observation starts over on it; the caller bounds it.
     ///
     /// # Errors
     ///
     /// [`Error::Store`] when this store lacks the hash sequence `content` names or holds other
-    /// than whole hashes there, [`Error::Connect`] when `peer` is unreachable, and
-    /// [`Error::Observe`] when an observation fails.
+    /// than whole hashes there, [`Error::Connect`] when `peer` is unreachable at the first dial,
+    /// and [`Error::Observe`] when an observation fails on a connection that stays open.
     pub async fn await_completion(
         &self,
         content: impl Into<HashAndFormat>,
@@ -322,7 +327,7 @@ impl Store {
         if content.format.is_hash_seq() {
             blobs.extend(self.sequence(content.hash).await?);
         }
-        let connection =
+        let mut connection =
             self.endpoint
                 .connect(peer, ALPN)
                 .await
@@ -331,18 +336,34 @@ impl Store {
                     source,
                 })?;
         let remote = self.remote();
-        try_join_all(
-            blobs
-                .into_iter()
-                .map(|blob| held(remote, connection.clone(), blob)),
-        )
-        .await
-        .map_err(|source| Error::Observe {
-            content,
-            provider: peer,
-            source,
-        })?;
-        Ok(())
+        loop {
+            let observed = blobs
+                .iter()
+                .map(|blob| held(remote, connection.clone(), *blob));
+            let Err(source) = try_join_all(observed).await else {
+                return Ok(());
+            };
+            let Some(lost) = connection.close_reason() else {
+                return Err(Error::Observe {
+                    content,
+                    provider: peer,
+                    source,
+                });
+            };
+            debug!(%peer, %lost, "the connection was lost; dialling again");
+            connection = self.redial(peer).await;
+        }
+    }
+
+    /// Returns a connection to `peer`, dialled every [`REDIAL`] until it answers.
+    async fn redial(&self, peer: EndpointId) -> Connection {
+        loop {
+            match self.endpoint.connect(peer, ALPN).await {
+                Ok(connection) => return connection,
+                Err(error) => debug!(%peer, %error, "failed to dial again"),
+            }
+            tokio::time::sleep(REDIAL).await;
+        }
     }
 
     /// Returns what the store holds of `content`.

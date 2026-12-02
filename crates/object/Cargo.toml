@@ -19,6 +19,8 @@ irpc.workspace = true
 # The free space of the disk a fetch writes onto.
 rustix.workspace = true
 thiserror.workspace = true
+# The wait between dials of a peer whose connection was lost.
+tokio = { workspace = true, features = ["time"] }
 
 # The providers a fetch fails over, at `debug`.
 tracing.workspace = true

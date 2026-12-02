@@ -133,6 +133,60 @@ async fn file_moves_between_stores_and_outlives_its_publisher() {
     ProtocolHandler::shutdown(&keeper_store).await;
 }
 
+// An observation outlives its peer's restart: the keeper's process stops while it lacks the
+// file, and the keeper comes back under the same key, fetches the file, and the publisher's
+// observation, which dials it again, completes.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_observation_outlives_its_peers_restart() {
+    let lookup = MemoryLookup::new();
+    let publisher = endpoint(1, &lookup).await;
+    let publisher_store = Store::memory(&publisher);
+    let held = publisher_store
+        .add_bytes(generate(3, 1 << 20))
+        .temp_tag()
+        .await
+        .expect("the file added");
+    let file = held.hash();
+    let publisher_router = Router::builder(publisher.clone())
+        .accept(object::ALPN, publisher_store.clone())
+        .spawn();
+
+    let keeper = endpoint(2, &lookup).await;
+    let keeper_router = Router::builder(keeper.clone())
+        .accept(object::ALPN, Store::memory(&keeper))
+        .spawn();
+    let observed = tokio::spawn({
+        let (store, keeper) = (publisher_store.clone(), keeper.id());
+        async move { store.await_completion(file, keeper).await }
+    });
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(!observed.is_finished(), "observed before the fetch");
+    keeper_router.shutdown().await.expect("the router stops");
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(
+        !observed.is_finished(),
+        "the observation ended with its peer"
+    );
+
+    let keeper = endpoint(2, &lookup).await;
+    let keeper_store = Store::memory(&keeper);
+    let keeper_router = Router::builder(keeper.clone())
+        .accept(object::ALPN, keeper_store.clone())
+        .spawn();
+    keeper_store
+        .fetch(file, [publisher.id()])
+        .await
+        .expect("the file fetched");
+    tokio::time::timeout(Duration::from_secs(30), observed)
+        .await
+        .expect("observed in time")
+        .expect("the observation runs")
+        .expect("the restarted keeper holds the file");
+    drop(held);
+    keeper_router.shutdown().await.expect("the router stops");
+    publisher_router.shutdown().await.expect("the router stops");
+}
+
 // Content a store lacks has no provider when the list names its own endpoint alone, and the
 // store dials nothing.
 #[tokio::test(flavor = "multi_thread")]
