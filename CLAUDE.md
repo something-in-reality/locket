@@ -1,9 +1,9 @@
 # Locket
 
 Run your machines and accounts: NixOS hosts, a Mac and provider accounts, kept in a locket and
-opened by one key. `README.md` is for users; this file is the design and the rules for working here. Behaviour lives in rustdoc
-(`cargo doc --no-deps --workspace`); a fact a test pins is stated by that test. Update a line here
-when a change makes it false.
+opened by one key. `README.md` is for users; this file is the design and the rules for working
+here. Behaviour lives in rustdoc (`cargo doc --no-deps --workspace`); a fact a test pins is stated
+by that test. Update a line here when a change makes it false.
 
 ## Intent
 
@@ -60,17 +60,17 @@ The lockets this locket deploys live in `~/code/infrastructure`, a separate repo
   from the current directory or `-C`; a command that runs on a host with no files reads
   `/etc/locket/membership.toml`. `locket new` writes `locket.toml`, `new chain` moves it to
   `chain/<name>.toml`, and nothing derived from the name changes.
-- **The locket's file.** `[locket]` names `nixpkgs`, `nix-darwin`, `relay` and the `project`
-  of every cloud host that states none; the file also
-  holds the roles (`log` one host, `object` a
-  set, `builder` a list of NixOS hosts; a Mac may hold `log` and `object`), `[defaults]` (modules,
-  users and a `state-version` per class of host), and the hosts, each with `system`, `description`,
-  `modules`, `users`, `state-version` and `ports`. A host's `system` is its platform, or the table of the Mac
-  (`hypervisor`) or Google Cloud project it runs in. Each `.nix` file is `{ inputs?; nixos?;
-  darwin?; }`; `home/` holds files placed in each user's home, and a module's
-  `secrets/<name>.secret` a named secret, which units read; each `.secret` file is sealed under
-  the key, and a host holds each name once. `declaration` is the one reader; `build` evaluates each host through the generated flake,
-  whose lock sits beside the locket's file, `locket.lock` or `chain/<name>.lock`.
+- **The locket's file.** `[locket]` names `nixpkgs`, `nix-darwin`, `relay` and the `project` of
+  every cloud host that states none; the file also holds the roles (`log` one host, `object` a
+  set, `builder` a list of NixOS hosts; a Mac may hold `log` and `object`), `[defaults]`
+  (modules, users and a `state-version` per class of host), and the hosts, each with `system`,
+  `description`, `modules`, `users`, `state-version` and `ports`. A host's `system` is its
+  platform, or the table of the Mac (`hypervisor`) or Google Cloud project it runs in. Each
+  `.nix` file is `{ inputs?; nixos?; darwin?; }`; `home/` holds files placed in each user's home,
+  and a module's `secrets/<name>.secret` a named secret, which units read; each `.secret` file is
+  sealed under the key, and a host holds each name once. `declaration` is the one reader; `build`
+  evaluates each host through the generated flake, whose lock sits beside the locket's file,
+  `locket.lock` or `chain/<name>.lock`.
 - **The tool deploys itself.** The generated flake's input `locket` is the running binary's own
   source: the package is built with `LOCKET_SOURCE`, the `path:` reference of this flake's source
   in the store, which the binary references and so keeps in its closure
@@ -148,10 +148,11 @@ The lockets this locket deploys live in `~/code/infrastructure`, a separate repo
   - `diff` and `deploy` refuse to move a log that answers unless both hosts have reported a
     `Status`.
 - **Deploy by pull.** `deploy` plans, creates absent machines, then publishes, asking nothing: it
-  appends the `Declaration` and serves each derivation's closure until an object host holds it. A builder installs the derivation closure, builds, appends a `Deploy`. A host
-  installs its system's closure, switches, appends a `Status`. A Mac has no builder: it builds its
-  own. A closure is one iroh-blobs hash sequence, verified by BLAKE3. Each appends a `Progress`
-  as its stage changes and at coarse steps within one, best-effort through one task per process
+  appends the `Declaration` and serves each derivation's closure until an object host holds it.
+  A builder installs the derivation closure, builds, appends a `Deploy`. A host installs its
+  system's closure, switches, appends a `Status`. A Mac has no builder: it builds its own. A
+  closure is one iroh-blobs hash sequence, verified by BLAKE3. Each appends a `Progress` as its
+  stage changes and at coarse steps within one, best-effort through one task per process
   (`daemon`'s `tasks::progress`), so an append never delays or fails a deployment; `status` shows
   the furthest toward the newest `Declaration` until the host's `Status` names its system.
 - **Secrets.** On NixOS the oneshot `locket-secrets.service` alone opens the host's secrets, on
@@ -174,7 +175,6 @@ The lockets this locket deploys live in `~/code/infrastructure`, a separate repo
   removal is seen before it happens. `deploy` reads what each account holds and creates, updates,
   replaces and removes, asking nothing. Each kind states its rules once as a `kind::Info`; each
   provider implements `Provider`.
-
 - **Commands.** `deploy`, `diff`, `status`, `ssh`, `new`, `seal`, `update` and `image`, flat,
   with `-C <DIR>` the one option, take a locket as an argument where one is needed (`ssh` as
   `<locket>/<host>` when a host's name is not unique on the chain). The plumbing a unit or host
@@ -213,8 +213,9 @@ Stored on purpose: a host's journal cursor and a switch's trial, and the mode of
   the workspace's log crate is `-p log@0.0.0`.
 - Heavy builds run through `on-build <command>` on the build machine; on dev use `-j4`, and only
   when the load is under 9.
-- The rapid gate, before every merge: `on-build nix run .#test` (fmt, clippy, the tests in the dev profile
-  on the warm build directory; `-- --ignore-default-filter` adds the compile-fail tests).
+- The rapid gate, before every merge: `on-build nix run .#test` (fmt, clippy, the tests in the
+  dev profile on the warm build directory; `-- --ignore-default-filter` adds the compile-fail
+  tests).
 - Tests are in-process Rust. Design them so the suite runs in seconds; test behaviour that will
   stay, not code likely to be replaced. No VM tests.
 - A locket is tested in one process, on Linux and macOS and in the build sandbox:
@@ -270,8 +271,9 @@ Stored on purpose: a host's journal cursor and a switch's trial, and the mode of
 
 ## Release
 
-1. The rapid gate, `on-build nix run .#test`, then the build gate, `on-build nix flake check`: the package, every
-   test with the compile-fail tests and doctests, and the module evaluations, in the sandbox.
+1. The rapid gate, `on-build nix run .#test`, then the build gate, `on-build nix flake check`:
+   the package, every test with the compile-fail tests and doctests, and the module evaluations,
+   in the sandbox.
 2. Bump `version` in `nix/workspace.nix`, add the release to `CHANGELOG.md`, commit `chore:
    release <version>`, tag `v<version>`, push both.
 3. In `~/code/infrastructure`: install the release's `locket`, then `locket diff` and

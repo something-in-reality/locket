@@ -457,8 +457,8 @@ mod tests {
     // `with` and a darwin host `laptop` on aarch64, with the nix-darwin that composes it.
     fn with_darwin(roles: &str) -> String {
         with(roles).replacen(
-            "locket =",
-            "nix-darwin = \"github:nix-darwin/nix-darwin\"\n            locket =",
+            "[roles]",
+            "nix-darwin = \"github:nix-darwin/nix-darwin\"\n            [roles]",
             1,
         ) + "[hosts.laptop]\nsystem = \"aarch64-darwin\"\n"
     }
