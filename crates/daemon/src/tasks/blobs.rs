@@ -119,7 +119,7 @@ mod tests {
     use tokio::time::Instant;
 
     use super::*;
-    use crate::tasks::backoff::transient;
+    use crate::tasks::transient;
 
     /// Binds an endpoint under the key of `seed` on loopback alone, finding others through
     /// `lookup`.

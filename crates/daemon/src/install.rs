@@ -84,14 +84,14 @@ impl Installer {
     /// Installs the closure of `build`'s derivation from `providers` unless the store holds its
     /// system, and builds the system, rooted at `out_link`. Returns inside `Ok` the failure a
     /// record holds, a builder's `Deploy` or a Mac's `Status`: nix reporting the build failed, the
-    /// build outlasting [`BUILD`], or the derivation's closure failing to install for good, as a
-    /// blob that fails its verification does ([`closure::Error::is_transient`]).
+    /// build outlasting [`BUILD`], or the derivation's closure failing to install for good: a
+    /// failure that is not [`transient`](tasks::transient).
     ///
     /// # Errors
     ///
-    /// Any other failure, which fails the reconcile: an installation that [`retries`], the daemon
-    /// refusing an operation or its connection breaking, its answer outlasting [`DAEMON`], and the
-    /// out-link failing to write.
+    /// Any other failure, which fails the reconcile: an installation that is
+    /// [`transient`](tasks::transient), the daemon refusing an operation or its connection
+    /// breaking, its answer outlasting [`DAEMON`], and the out-link failing to write.
     pub(crate) async fn build(
         &self,
         build: &Build,
@@ -115,7 +115,7 @@ impl Installer {
                 .await;
             match installed {
                 Ok(()) => {}
-                Err(error) if retries(&error) => return Err(error),
+                Err(error) if tasks::transient(&error) => return Err(error),
                 Err(error) => return Ok(Err(format!("{error:#}"))),
             }
         }
@@ -139,13 +139,4 @@ pub(crate) fn providers(declaration: &Record<Declaration>) -> Vec<EndpointId> {
     let providers = declaration.payload.topology().providers();
     let providers = providers.into_iter().map(EndpointId::from);
     providers.chain([declaration.author]).collect()
-}
-
-/// Returns whether an installation that failed with `error` is tried again as it is: a
-/// transient [`closure::Error`], or the installation outlasting its bound. Any other failure
-/// stands until the closure is published again.
-fn retries(error: &anyhow::Error) -> bool {
-    error
-        .downcast_ref::<closure::Error>()
-        .is_none_or(closure::Error::is_transient)
 }

@@ -8,11 +8,10 @@
 //! at an out-link in the state directory, adds the system's closure to the blob store, and appends
 //! a `Deploy` ([`Installer::build`]). A build nix reports failed, or one that outlasts its bound,
 //! appends a `Deploy` holding nix's error, which names the failed derivations and the lines that
-//! carry why, as the build ends. So does a derivation's closure that fails to install for good
-//! ([`closure::Error::is_transient`]), and a built system the blob store fails to take. Any other
-//! failure, of the nix daemon, which includes its refusing an operation and its stopping
-//! mid-build, of a closure not there yet, or of the log, fails the reconcile, so it runs again
-//! after a backoff. A `Deploy` the log fails to take is kept and appended by the next reconcile,
+//! carry why, as the build ends. So does a derivation's closure that fails to install, or a built
+//! system that fails to add to the blob store, when the failure is not
+//! [`transient`](super::transient). Any other failure fails the reconcile, so it runs again after
+//! a backoff. A `Deploy` the log fails to take is kept and appended by the next reconcile,
 //! before anything is built: a build runs once for its record.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -21,7 +20,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use anyhow::{Context as _, Result};
-use identity::{Host, Id};
+use identity::{Host, Id, Report};
 use iroh_blobs::api::TempTag;
 use log::{Log, Record, Writer};
 use nix::{Daemon, System};
@@ -138,7 +137,8 @@ impl Builder {
                         info!(%host, %system, "built");
                         Ok(closure)
                     }
-                    Err(error @ closure::Error::Object(_)) => {
+                    Err(error) if !error.is_transient() => {
+                        let error = Report::new(&error);
                         warn!(%host, %system, %error, "failed to add the built system to the blob store");
                         Err(format!(
                             "failed to add `{system}` to the blob store: {error}"

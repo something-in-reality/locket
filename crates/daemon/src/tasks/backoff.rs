@@ -12,6 +12,8 @@ use tracing::{debug, warn};
 
 use protocol::Folds;
 
+use super::transient;
+
 /// A task's reconcile on the folds, which [`Backoff::run`] drives. The returned future is `Send`,
 /// so a task driven by [`Backoff::run`] is spawned on the runtime.
 pub(crate) trait Reconcile: Send {
@@ -50,7 +52,7 @@ impl Backoff {
 
     /// Runs `task`'s reconcile over `folds`, then again each time the next is due: once the folds
     /// change after a reconcile that succeeded, which resets the backoff, and after the backoff's
-    /// next wait after one that failed, whose failure is logged ([`transient`]).
+    /// next wait after one that failed, whose failure is logged, at `debug` when [`transient`] and at `warn` otherwise.
     ///
     /// # Errors
     ///
@@ -88,14 +90,4 @@ impl Backoff {
             }
         }
     }
-}
-
-/// Returns whether `error`, a failure a reconcile retries, is a transient [`closure::Error`]
-/// ([`closure::Error::is_transient`]), which is logged at `debug`; any other failure is logged at
-/// `warn`.
-pub(crate) fn transient(error: &anyhow::Error) -> bool {
-    error
-        .chain()
-        .filter_map(|cause| cause.downcast_ref::<closure::Error>())
-        .any(closure::Error::is_transient)
 }

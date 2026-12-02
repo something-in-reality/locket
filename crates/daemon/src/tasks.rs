@@ -1,8 +1,8 @@
 //! The tasks that reconcile on the log's folds: [`converge`] on every host, [`blobs`] beside a
 //! blob store, and [`builder`] on a builder; and what they share: each task's reconcile on the
 //! [`Folds`] ([`backoff::Reconcile`]) and its driver ([`backoff::Backoff::run`]), the nix
-//! daemon's connection, a host's `Status` appended when the log is missing it ([`report`]), and
-//! the wait for a record a task appended.
+//! daemon's connection, a host's `Status` appended when the log is missing it ([`report`]), the
+//! wait for a record a task appended, and whether a failure is tried again ([`transient`]).
 
 pub(crate) mod backoff;
 pub(crate) mod blobs;
@@ -33,6 +33,29 @@ pub(crate) async fn daemon(socket: &Path) -> Result<Daemon> {
         .await
         .with_context(|| format!("timed out connecting to the nix daemon after {DAEMON:?}"))?;
     Ok(connected?)
+}
+
+/// Returns whether `error` may succeed if retried as it is, as the outermost cause in its chain
+/// that classifies itself says: a [`closure::Error`], [`object::Error`], [`nix::Error`] or
+/// [`log::Error`] by its `is_transient`, and a timeout as transient. A failure no cause
+/// classifies stands.
+pub(crate) fn transient(error: &anyhow::Error) -> bool {
+    error
+        .chain()
+        .find_map(|cause| {
+            if let Some(error) = cause.downcast_ref::<closure::Error>() {
+                Some(error.is_transient())
+            } else if let Some(error) = cause.downcast_ref::<object::Error>() {
+                Some(error.is_transient())
+            } else if let Some(error) = cause.downcast_ref::<nix::Error>() {
+                Some(error.is_transient())
+            } else if let Some(error) = cause.downcast_ref::<log::Error>() {
+                Some(error.is_transient())
+            } else {
+                cause.is::<tokio::time::error::Elapsed>().then_some(true)
+            }
+        })
+        .unwrap_or(false)
 }
 
 /// Appends `status` with `writer`, `host`'s, when the log is missing it
@@ -72,4 +95,32 @@ async fn folded(folds: &mut Folds, holds: impl FnMut(&Ref<'_>) -> bool) -> Resul
         .context("timed out waiting for the appended record")?
         .context("log stream ended")?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io;
+
+    use super::*;
+
+    // The outermost cause that classifies itself decides, through any context; a timeout is
+    // transient, and a failure nothing classifies stands.
+    #[tokio::test]
+    async fn transience_is_the_classified_causes() {
+        let lost = nix::Error::Daemon(io::Error::from(io::ErrorKind::ConnectionReset));
+        let lost = anyhow::Error::from(closure::Error::Nix(lost)).context("installing");
+        assert!(transient(&lost));
+        let refused = nix::Error::Refused {
+            message: String::from("path is not valid"),
+        };
+        assert!(!transient(
+            &anyhow::Error::from(refused).context("installing")
+        ));
+        let elapsed = tokio::time::timeout(Duration::ZERO, std::future::pending::<()>())
+            .await
+            .context("timed out")
+            .expect_err("a pending future outlasts no time");
+        assert!(transient(&elapsed));
+        assert!(!transient(&anyhow::anyhow!("unclassified")));
+    }
 }
