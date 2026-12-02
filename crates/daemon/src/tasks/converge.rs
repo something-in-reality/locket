@@ -105,10 +105,11 @@ impl<P: Platform> Reconcile for Converge<P> {
     /// An installation or a build ends, and the reconcile with it, once the newest `Declaration`
     /// names its system for no host (`Declaration::names`); a switch runs to its end.
     async fn reconcile(&mut self, folds: &mut Folds) -> Result<()> {
-        let Some(declaration) = folds.borrow().declaration().cloned() else {
-            return Ok(());
-        };
-        if declaration.payload.topology().name(self.host).is_none() {
+        let named = folds.borrow().declaration().is_some_and(|newest| {
+            let topology = newest.payload.topology();
+            topology.name(self.host).is_some()
+        });
+        if !named {
             return Ok(());
         }
         loop {
@@ -121,15 +122,16 @@ impl<P: Platform> Reconcile for Converge<P> {
             };
             let committed = self.platform.report(&mut reporter).await?;
             let leads = *self.leads.borrow();
+            // The system, its source and the providers to fetch it from are one declaration's.
             let next = {
                 let folds = folds.borrow();
-                let newest = folds.declaration().map(|newest| newest.offset);
+                let newest = folds.declaration().cloned();
                 folds.next(self.host, &committed, leads).zip(newest)
             };
-            let Some(((system, source), newest)) = next else {
+            let Some(((system, source), declaration)) = next else {
                 return Ok(());
             };
-            let mut reports = self.progress.reports(self.host, newest);
+            let mut reports = self.progress.reports(self.host, declaration.offset);
             let mut daemon = self.installer.daemon().await?;
             // The build's out-link, which roots the system until the switch.
             let link = tempfile::tempdir()?;
