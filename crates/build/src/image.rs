@@ -65,7 +65,7 @@ struct Partition {
 /// let image = flake
 ///     .boot_image(host)
 ///     .await?
-///     .build(daemon, &dir.join("base"))
+///     .build(daemon, &dir.join("base"), |_| {})
 ///     .await?;
 /// let disk = dir.join("disk.raw");
 /// tokio::task::spawn_blocking(move || image.stamp(&credential, disk)).await??;

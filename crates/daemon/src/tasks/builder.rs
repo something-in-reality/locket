@@ -4,15 +4,16 @@
 //! A reconcile keeps the out-link of each host the newest `Declaration` assigns this builder and
 //! removes every other, so the out-links are a function of that record, and then builds what
 //! [`protocol::fold::Ref::unbuilt`] names for this builder. For each host it installs the
-//! derivation's closure unless the store holds the system already, builds the derivation rooted
-//! at an out-link in the state directory, adds the system's closure to the blob store, and appends
-//! a `Deploy` ([`Installer::build`]). A build nix reports failed, or one that outlasts its bound,
+//! derivation's closure unless the store holds the system already, builds the derivation rooted at
+//! an out-link in the state directory, adds the system's closure to the blob store, and appends a
+//! `Deploy` ([`Installer::build`]), reporting the build and its derivations built as a `Progress`
+//! of the host whose system it is. A build nix reports failed, or one that outlasts its bound,
 //! appends a `Deploy` holding nix's error, which names the failed derivations and the lines that
 //! carry why, as the build ends. So does a derivation's closure that fails to install, or a built
 //! system that fails to add to the blob store, when the failure is not
-//! [`transient`](super::transient). Any other failure fails the reconcile, so it runs again after
-//! a backoff. A `Deploy` the log fails to take is kept and appended by the next reconcile,
-//! before anything is built: a build runs once for its record.
+//! [`transient`](super::transient). Any other failure fails the reconcile, so it runs again after a
+//! backoff. A `Deploy` the log fails to take is kept and appended by the next reconcile, before
+//! anything is built: a build runs once for its record.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::convert::Infallible;
@@ -26,25 +27,27 @@ use log::{Log, Record, Writer};
 use nix::{Daemon, System};
 use object::Store;
 use protocol::fold::Ref;
-use protocol::{Closure, Declaration, Deploy, Folds};
+use protocol::{Closure, Declaration, Deploy, Folds, Stage};
 use tracing::{info, warn};
 
 use super::backoff::{Backoff, Reconcile};
 use super::folded;
+use super::progress::Appender;
 use crate::install::{self, Installer};
 
 /// The longest a built system's closure takes to enter the blob store.
 const ADD: Duration = Duration::from_hours(2);
 
 /// A builder: its host, its directory, the blob store its closures enter, its writer of `Deploy`,
-/// the temporary tag holding each host's newest closure until the store tags it, and each
-/// `Deploy` the log is yet to take.
+/// its appender of `Progress`, the temporary tag holding each host's newest closure until the store
+/// tags it, and each `Deploy` the log is yet to take.
 #[derive(Debug)]
 pub(crate) struct Builder {
     host: Id<Host>,
     dir: PathBuf,
     store: Store,
     writer: Writer<Deploy>,
+    progress: Appender,
     tags: BTreeMap<Id<Host>, TempTag>,
     pending: BTreeMap<Id<Host>, Deploy>,
     installer: Installer,
@@ -52,7 +55,8 @@ pub(crate) struct Builder {
 
 impl Builder {
     /// Returns the builder `host`, keeping its out-links below `state`, adding closures to `store`,
-    /// appending to `log`, and installing derivations with `installer`.
+    /// appending to `log` and its `Progress` to `progress`, and installing derivations with
+    /// `installer`.
     ///
     /// # Errors
     ///
@@ -62,6 +66,7 @@ impl Builder {
         state: &Path,
         store: Store,
         log: &Log,
+        progress: Appender,
         installer: Installer,
     ) -> Result<Builder> {
         let dir = state.join("builder");
@@ -71,6 +76,7 @@ impl Builder {
             dir,
             store,
             writer: log.writer(),
+            progress,
             tags: BTreeMap::new(),
             pending: BTreeMap::new(),
             installer,
@@ -121,7 +127,12 @@ impl Builder {
         let providers = install::providers(&declaration);
         for (host, build) in unbuilt {
             let out_link = self.dir.join("systems").join(host.to_string());
-            let built = self.installer.build(&build, &providers, daemon, &out_link);
+            let mut reports = self.progress.reports(host, declaration.offset);
+            reports.stage(Stage::Build);
+            let building = |builds| reports.building(builds);
+            let built = self
+                .installer
+                .build(&build, &providers, daemon, &out_link, building);
             let system = build.system();
             let built = tokio::select! {
                 built = built => built?,
@@ -251,7 +262,7 @@ mod tests {
     use log::server::Server;
     use log::{Log, Offset, Payload as _, Record};
     use nix::{Derivation, StorePath};
-    use protocol::{Build, Deploys, Roles, Statuses, Topology};
+    use protocol::{Build, Deploys, Progresses, Roles, Statuses, Topology};
     use tokio::sync::watch;
 
     use super::*;
@@ -369,7 +380,15 @@ mod tests {
             Some(store.clone()),
             Path::new(Daemon::SOCKET),
         );
-        let task = Builder::new(builder, state.path(), store, &log, installer).expect("a builder");
+        let task = Builder::new(
+            builder,
+            state.path(),
+            store,
+            &log,
+            Appender::spawn(&log),
+            installer,
+        )
+        .expect("a builder");
         let systems = state.path().join("builder/systems");
         let linked = || -> BTreeSet<String> {
             let entries = fs_err::read_dir(&systems).expect("the out-links");
@@ -442,12 +461,20 @@ mod tests {
             Some(store.clone()),
             Path::new(Daemon::SOCKET),
         );
-        let mut task =
-            Builder::new(builder, state.path(), store, &log, installer).expect("a builder");
+        let mut task = Builder::new(
+            builder,
+            state.path(),
+            store,
+            &log,
+            Appender::spawn(&log),
+            installer,
+        )
+        .expect("a builder");
         let (_declared, declarations) = watch::channel(Some(declaration.clone()));
         let (_reported, statuses) = watch::channel(Statuses::default());
         let deploys = log.fold(Deploys::insert).await.expect("the fold");
-        let mut folds = Folds::new(declarations, deploys, statuses);
+        let (_progressed, progresses) = watch::channel(Progresses::default());
+        let mut folds = Folds::new(declarations, deploys, statuses, progresses);
         let unbuilt = |folds: &Folds| folds.borrow().unbuilt(builder).len();
         assert_eq!(unbuilt(&folds), 1);
 
@@ -523,11 +550,19 @@ mod tests {
             Some(store.clone()),
             Path::new(Daemon::SOCKET),
         );
-        let mut task =
-            Builder::new(builder, state.path(), store, &log, installer).expect("a builder");
+        let mut task = Builder::new(
+            builder,
+            state.path(),
+            store,
+            &log,
+            Appender::spawn(&log),
+            installer,
+        )
+        .expect("a builder");
         let deploys = log.fold(Deploys::insert).await.expect("the fold");
         let statuses = log.fold(Statuses::insert).await.expect("the fold");
-        let mut folds = Folds::new(declarations, deploys, statuses);
+        let (_progressed, progresses) = watch::channel(Progresses::default());
+        let mut folds = Folds::new(declarations, deploys, statuses, progresses);
 
         let superseding = async {
             tokio::time::sleep(Duration::from_secs(2)).await;
@@ -569,7 +604,11 @@ mod tests {
             .await;
         let out_link = tempfile::tempdir().expect("a directory");
         in_store
-            .build(&mut builder_store.daemon, &out_link.path().join("held"))
+            .build(
+                &mut builder_store.daemon,
+                &out_link.path().join("held"),
+                |_| {},
+            )
             .await
             .expect("the held system");
 
@@ -660,8 +699,15 @@ mod tests {
             Some(store.clone()),
             Path::new(Daemon::SOCKET),
         );
-        let mut task =
-            Builder::new(builder, state.path(), store, &log, installer).expect("a builder");
+        let mut task = Builder::new(
+            builder,
+            state.path(),
+            store,
+            &log,
+            Appender::spawn(&log),
+            installer,
+        )
+        .expect("a builder");
         authorized.store(true, Ordering::SeqCst);
         let mut records = log
             .fold(Vec::<Record<Deploy>>::push)
@@ -669,7 +715,8 @@ mod tests {
             .expect("the deploys");
         let deploys = log.fold(Deploys::insert).await.expect("the fold");
         let statuses = log.fold(Statuses::insert).await.expect("the fold");
-        let mut folds = Folds::new(declarations, deploys, statuses);
+        let (_progressed, progresses) = watch::channel(Progresses::default());
+        let mut folds = Folds::new(declarations, deploys, statuses, progresses);
 
         task.reconcile_through(&mut folds, &mut builder_store.daemon)
             .await

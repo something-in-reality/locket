@@ -1,9 +1,10 @@
 //! `locket status`: one line per host the newest declaration names, in columns: a margin that
 //! marks this machine, the host's [`Mark`], its name, where it runs, its roles, and its state.
 //! A host that runs the declared system shows the age of its `Status`; one on its way shows a
-//! [`changing`] bar of the four [`Stage`]s; one that failed shows the bar and its error; one that
-//! never reported shows why. `--long` adds the system and the description under each host, and
-//! `--watch` redraws the table as records arrive.
+//! [`changing`] bar of the four [`Stage`]s at the stage and counts its `Progress` reports; one
+//! that failed shows the bar stopped at the failed stage and its error; one that never reported
+//! shows why. `--long` adds the system and the description under each host, and `--watch` redraws
+//! the table as records arrive.
 
 use std::collections::BTreeMap;
 use std::fmt::{self, Display, Write as _};
@@ -13,10 +14,10 @@ use std::time::Duration;
 use anstyle::{AnsiColor, Style};
 use anyhow::{Context as _, Result};
 use declaration::{Declared, Machine};
-use identity::{Host, Id, Name};
+use identity::{EndpointId, Host, Id, Name};
 use jiff::Timestamp;
 use protocol::fold::Ref;
-use protocol::{Failure, Folds, Progress, Roles};
+use protocol::{Counts, Failure, Folds, Phase, Roles, Stage};
 use tokio::time::sleep;
 
 use crate::cluster::{Reach, warn_skipped};
@@ -64,76 +65,6 @@ impl Display for Mark {
     }
 }
 
-/// The stages of a host's way to a new system, in order.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-enum Stage {
-    Build,
-    Fetch,
-    Switch,
-    Confirm,
-}
-
-impl Stage {
-    /// Every stage, in order.
-    const ALL: [Stage; 4] = [Stage::Build, Stage::Fetch, Stage::Switch, Stage::Confirm];
-}
-
-impl Display for Stage {
-    /// Writes the stage's word.
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
-            Stage::Build => "build",
-            Stage::Fetch => "fetch",
-            Stage::Switch => "switch",
-            Stage::Confirm => "confirm",
-        })
-    }
-}
-
-/// How much of a stage's work is done: `done` of `total`, in `unit`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Counts {
-    done: u64,
-    total: u64,
-    unit: Unit,
-}
-
-/// What a [`Counts`] counts.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(not(test), expect(dead_code, reason = "no record carries counts yet"))]
-enum Unit {
-    /// Bytes, written in binary units with one decimal: `1.2 / 2.9 GiB`.
-    Bytes,
-    /// Things without a unit of their own: `14 / 112`.
-    Items,
-}
-
-impl Display for Counts {
-    /// Writes `<done> / <total>`, with the unit of bytes after both.
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self.unit {
-            Unit::Items => write!(f, "{} / {}", self.done, self.total),
-            Unit::Bytes => {
-                const UNITS: [&str; 5] = ["B", "KiB", "MiB", "GiB", "TiB"];
-                let power = (0..UNITS.len() - 1)
-                    .take_while(|power| self.total >> (10 * (power + 1)) > 0)
-                    .count();
-                let scaled = |bytes: u64| {
-                    let scale = 1_u64 << (10 * power);
-                    format!("{:.1}", bytes as f64 / scale as f64)
-                };
-                write!(
-                    f,
-                    "{} / {} {}",
-                    scaled(self.done),
-                    scaled(self.total),
-                    UNITS[power]
-                )
-            }
-        }
-    }
-}
-
 /// Returns the bar of four segments, one per [`Stage`]: those before `stage` full and green,
 /// `stage`'s filled to `fraction` of it, none when `fraction` is unknown, in yellow or in red
 /// when it `failed`, and those after it empty and dimmed.
@@ -158,9 +89,10 @@ fn bar(stage: Stage, fraction: Option<f32>, failed: bool) -> String {
     segments.join(" ")
 }
 
-/// Returns the state of a host changing: the [`bar`] at `stage` and `fraction`, then the stage's
-/// word, then `counts` when they are known.
-fn changing(stage: Stage, fraction: Option<f32>, counts: Option<Counts>) -> String {
+/// Returns the state of a host changing: the [`bar`] at `stage`, filled to the fraction of
+/// `counts`, then the stage's word, then `counts` when they are known.
+fn changing(stage: Stage, counts: Option<Counts>) -> String {
+    let fraction = counts.as_ref().and_then(Counts::fraction);
     let word = counts.map_or_else(|| stage.to_string(), |counts| format!("{stage}  {counts}"));
     format!("{}  {word}", bar(stage, fraction, false))
 }
@@ -202,27 +134,45 @@ fn row(
     now: Timestamp,
 ) -> Row {
     let running = folds.running(id);
-    let (mark, state) = match folds.progress(id) {
-        Some(Progress::Running) => {
+    let record = folds.progress(id);
+    let progress = record.map(|record| &record.payload);
+    let reported = |least: Stage| match progress {
+        Some(progress) if progress.stage >= least => (progress.stage, progress.counts),
+        _ => (least, None),
+    };
+    let (mark, state) = match folds.phase(id) {
+        Some(Phase::Running) => {
             let since = running.map_or_else(String::new, |record| age(record.time, now));
             (Mark::Running, since)
         }
-        Some(Progress::Built) => (Mark::Changing, changing(Stage::Fetch, None, None)),
-        Some(Progress::Failed(failure)) => {
-            let (stage, cause) = match &failure {
+        Some(Phase::Built) => {
+            let (stage, counts) = reported(Stage::Fetch);
+            (Mark::Changing, changing(stage, counts))
+        }
+        Some(Phase::Failed(failure)) => {
+            let (failed, cause) = match &failure {
                 Failure::Build(cause) => (Stage::Build, cause),
                 Failure::Switch(cause) => (Stage::Switch, cause),
             };
+            // A switch fails at the stage the host reported; a build at the one its builder did.
+            let stopped = record.filter(|record| {
+                matches!(failure, Failure::Build(_)) || record.author == EndpointId::from(id)
+            });
+            let (stage, counts) = stopped.map_or((failed, None), |record| {
+                (record.payload.stage, record.payload.counts)
+            });
+            let fraction = counts.as_ref().and_then(Counts::fraction);
             let cause = cause.lines().next().unwrap_or_default();
             (
                 Mark::Failed,
-                format!("{}  error: {cause}", bar(stage, None, true)),
+                format!("{}  error: {cause}", bar(stage, fraction, true)),
             )
         }
-        Some(Progress::Pending) if running.is_some() => {
-            (Mark::Changing, changing(Stage::Build, None, None))
+        Some(Phase::Pending) if running.is_some() => {
+            let (stage, counts) = reported(Stage::Build);
+            (Mark::Changing, changing(stage, counts))
         }
-        Some(Progress::Pending) => {
+        Some(Phase::Pending) => {
             let machine = entry.map(Declared::machine);
             let created = matches!(machine, Some(Machine::Guest(_) | Machine::Cloud(_)));
             let state = if created {
@@ -307,10 +257,10 @@ fn rows(
         .collect()
 }
 
-/// Folds the `declaration`, `deploy` and `status` topics, and prints the table of the hosts the
-/// newest declaration names, once, or with `watch` redrawn as records arrive until interrupted.
-/// Where it runs and each description come from the declaration's cluster file, when `status`
-/// runs in a declaration.
+/// Folds the `declaration`, `deploy`, `status` and `progress` topics, and prints the table of the
+/// hosts the newest declaration names, once, or with `watch` redrawn as records arrive until
+/// interrupted. Where it runs and each description come from the declaration's cluster file, when
+/// `status` runs in a declaration.
 pub(crate) async fn run(settings: &Settings, watch: bool, long: bool) -> Result<()> {
     let source = settings.source()?;
     let declared = match &source {
@@ -372,7 +322,8 @@ mod tests {
     use log::{Offset, Record};
     use nix::System;
     use protocol::{
-        Build, Closure, Declaration, Deploy, Deploys, Roles, Status, Statuses, Topology,
+        Build, Closure, Declaration, Deploy, Deploys, Progress, Progresses, Roles, Status,
+        Statuses, Topology,
     };
     use tokio::sync::watch;
 
@@ -398,12 +349,18 @@ mod tests {
         }
     }
 
-    /// Returns the folds holding `declaration`, `deploys` and `statuses`.
-    fn folds(declaration: &Record<Declaration>, deploys: &Deploys, statuses: &Statuses) -> Folds {
+    /// Returns the folds holding `declaration`, `deploys`, `statuses` and `progresses`.
+    fn folds(
+        declaration: &Record<Declaration>,
+        deploys: &Deploys,
+        statuses: &Statuses,
+        progresses: &Progresses,
+    ) -> Folds {
         Folds::new(
             watch::channel(Some(declaration.clone())).1,
             watch::channel(deploys.clone()).1,
             watch::channel(statuses.clone()).1,
+            watch::channel(progresses.clone()).1,
         )
     }
 
@@ -501,16 +458,16 @@ mod tests {
         declaration::hosts(&file).expect("the hosts")
     }
 
-    /// The table of the hosts of `declaration()`, with the log of `deploys` and `statuses`, as
+    /// The table of the hosts of `declaration()`, with the log of `deploys`, `statuses` and
+    /// `progresses`, as
     /// plain lines; `declared` is the cluster file's hosts.
     fn printed(
-        deploys: &Deploys,
-        statuses: &Statuses,
+        (deploys, statuses, progresses): (&Deploys, &Statuses, &Progresses),
         declared: Option<&BTreeMap<Name, Declared>>,
         long: bool,
     ) -> Vec<String> {
         let declaration = declaration();
-        let held = folds(&declaration, deploys, statuses);
+        let held = folds(&declaration, deploys, statuses, progresses);
         let now = NOW.parse().expect("a time");
         let rows = rows(&held.borrow(), declared, "dev-3.local", now);
         lines(&rows, long)
@@ -543,7 +500,11 @@ mod tests {
         let (deploys, statuses) = log();
         let declared = declared();
         assert_eq!(
-            printed(&deploys, &statuses, Some(&declared), false),
+            printed(
+                (&deploys, &statuses, &Progresses::default()),
+                Some(&declared),
+                false
+            ),
             [
                 "> ✗ dev-3    laptop                        ━━━━ ━━━━ ──── ────  error: activation failed",
                 "  ○ dev-5    GCP                           not created",
@@ -553,14 +514,17 @@ mod tests {
         );
     }
 
-    // A host that has a `Status` and no `Deploy` for the declared system is building it; one
-    // whose `Deploy` is built has it to fetch; one whose build failed shows the build's error.
+    // A host on its way shows the stage and counts of its furthest `Progress` toward the newest
+    // declaration, from its builder or itself: building before its `Deploy`, and fetching at
+    // least once it is built; a `Progress` toward an older declaration is ignored, and a host
+    // running its system shows its age. A failed build stops the bar at the builder's stage, and
+    // a failed switch at the host's own.
     #[test]
-    fn a_host_on_its_way_shows_its_stage() {
+    fn a_host_on_its_way_shows_its_stage_and_counts() {
         let mut statuses = Statuses::default();
         statuses.insert(record(2, 2, DEV_3, status(ONE, Ok(()))));
-        let state = |deploys: &Deploys| {
-            let table = printed(deploys, &statuses, None, false);
+        let state = |deploys: &Deploys, statuses: &Statuses, progresses: &Progresses| {
+            let table = printed((deploys, statuses, progresses), None, false);
             table[0]
                 .split_once("dev-3")
                 .expect("a host")
@@ -568,18 +532,70 @@ mod tests {
                 .trim()
                 .to_owned()
         };
-        let mut deploys = Deploys::default();
-        assert_eq!(state(&deploys), "──── ──── ──── ────  build");
-        deploys.insert(record(5, 5, SERVER, deploy(DEV_3, 4, Ok(()))));
-        assert_eq!(state(&deploys), "━━━━ ──── ──── ────  fetch");
+        let progress = |stage, counts| Progress {
+            host: id(DEV_3),
+            declaration: Offset::from(4),
+            stage,
+            counts,
+        };
+        let (mut deploys, mut progresses) = (Deploys::default(), Progresses::default());
+        assert_eq!(
+            state(&deploys, &statuses, &progresses),
+            "──── ──── ──── ────  build"
+        );
+        let stale = Progress {
+            declaration: Offset::from(1),
+            ..progress(Stage::Switch, None)
+        };
+        progresses.insert(record(3, 3, DEV_3, stale));
+        assert_eq!(
+            state(&deploys, &statuses, &progresses),
+            "──── ──── ──── ────  build"
+        );
+        let building = progress(Stage::Build, Some(Counts::derivations(14, 112)));
+        progresses.insert(record(6, 6, SERVER, building));
+        assert_eq!(
+            state(&deploys, &statuses, &progresses),
+            "━─── ──── ──── ────  build  14 / 112"
+        );
         let mut failed = Deploys::default();
         failed.insert(record(
-            5,
-            5,
+            7,
+            7,
             SERVER,
             deploy(DEV_3, 4, Err("no space\nleft")),
         ));
-        assert_eq!(state(&failed), "──── ──── ──── ────  error: no space");
+        assert_eq!(
+            state(&failed, &statuses, &progresses),
+            "━─── ──── ──── ────  error: no space"
+        );
+        deploys.insert(record(7, 7, SERVER, deploy(DEV_3, 4, Ok(()))));
+        assert_eq!(
+            state(&deploys, &statuses, &progresses),
+            "━━━━ ──── ──── ────  fetch"
+        );
+        let fetching = Counts::bytes(1_288_490_189, 3_113_851_290);
+        progresses.insert(record(8, 8, DEV_3, progress(Stage::Fetch, Some(fetching))));
+        assert_eq!(
+            state(&deploys, &statuses, &progresses),
+            "━━━━ ━━── ──── ────  fetch  1.2 / 2.9 GiB"
+        );
+        for (offset, stage, expected) in [
+            (9, Stage::Switch, "━━━━ ━━━━ ──── ────  switch"),
+            (10, Stage::Confirm, "━━━━ ━━━━ ━━━━ ────  confirm"),
+        ] {
+            progresses.insert(record(offset, 9, DEV_3, progress(stage, None)));
+            assert_eq!(state(&deploys, &statuses, &progresses), expected);
+        }
+        let mut unconfirmed = statuses.clone();
+        let failure = status(TWO, Err("trial not confirmed"));
+        unconfirmed.insert(record(11, 10, DEV_3, failure));
+        assert_eq!(
+            state(&deploys, &unconfirmed, &progresses),
+            "━━━━ ━━━━ ━━━━ ────  error: trial not confirmed"
+        );
+        statuses.insert(record(11, 10, DEV_3, status(TWO, Ok(()))));
+        assert_eq!(state(&deploys, &statuses, &progresses), "2m");
     }
 
     // Without the cluster file the column of where a host runs is left out and the rest prints;
@@ -587,10 +603,14 @@ mod tests {
     #[test]
     fn the_cluster_file_adds_where_a_host_runs_and_its_description() {
         let (deploys, statuses) = log();
-        let bare = printed(&deploys, &statuses, None, false);
+        let bare = printed((&deploys, &statuses, &Progresses::default()), None, false);
         assert_eq!(bare[2], "  ✓ server   log, builder   6m");
         let declared = declared();
-        let long = printed(&deploys, &statuses, Some(&declared), true);
+        let long = printed(
+            (&deploys, &statuses, &Progresses::default()),
+            Some(&declared),
+            true,
+        );
         assert_eq!(long.len(), 7);
         assert_eq!(
             long[4..6],
@@ -630,7 +650,7 @@ mod tests {
                 "mail",
                 "GCP",
                 "",
-                changing(Stage::Switch, None, None),
+                changing(Stage::Switch, None),
             ),
             row(
                 false,
@@ -671,26 +691,18 @@ mod tests {
         for (stage, fraction, expected) in cases {
             assert_eq!(plain(bar(stage, fraction, false)), expected);
         }
-        let counts = Counts {
-            done: 14,
-            total: 112,
-            unit: Unit::Items,
-        };
+        let counts = Counts::derivations(14, 112);
         assert_eq!(
-            plain(changing(Stage::Build, Some(0.125), Some(counts))),
+            plain(changing(Stage::Build, Some(counts))),
             "━─── ──── ──── ────  build  14 / 112"
         );
-        let counts = Counts {
-            done: 1_288_490_189,
-            total: 3_113_851_290,
-            unit: Unit::Bytes,
-        };
+        let counts = Counts::bytes(0, 0);
         assert_eq!(
-            plain(changing(Stage::Fetch, None, Some(counts))),
-            "━━━━ ──── ──── ────  fetch  1.2 / 2.9 GiB"
+            plain(changing(Stage::Fetch, Some(counts))),
+            "━━━━ ──── ──── ────  fetch  0.0 / 0.0 B"
         );
         assert_eq!(
-            plain(changing(Stage::Switch, None, None)),
+            plain(changing(Stage::Switch, None)),
             "━━━━ ━━━━ ──── ────  switch"
         );
     }

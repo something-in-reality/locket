@@ -1,221 +1,154 @@
-//! What `locket apply` plans and reports.
-//!
-//! [`Declaration::plan`] gives each host's [`Change`] from the newest `Declaration` to the one
-//! `apply` appends; [`Ref::awaits`] the hosts `apply` then waits for; [`Declaration::heard`] the
-//! hosts whose diagnostics it hears. [`Ref::progress`] reads a host's [`Progress`] from the
-//! folds, and an [`Outcome`] combines the progress of the hosts `apply` waits for.
+//! [`Progress`], a report of how far a host's way to a declared system has come.
 
 use std::fmt;
 
-use identity::{Host, Id, Name};
-use nix::System;
+use identity::{Format, Host, Id};
+use log::{Offset, Payload};
+use serde::{Deserialize, Serialize};
 
-use crate::declaration::{Build, Declaration};
-use crate::fold::Ref;
-
-/// How a host's system changes from the newest `Declaration` the log holds to the one
-/// `locket apply` appends.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Change {
-    /// The host's system is the one the log's declaration names.
-    Unchanged,
-    /// The host's system is another than the one the log's declaration names.
-    Changes,
-    /// The log's declaration names no system for the host.
-    New,
-    /// The log's declaration names a system for a host the declaration no longer names.
-    Removed,
+/// How far a host's way to the system a `Declaration` names for it has come: the host, the offset
+/// of the `Declaration`, the [`Stage`], and the stage's [`Counts`] when its work is counted.
+///
+/// The host's builder reports the build, and a host without one its own; the host reports the
+/// fetch, the switch and the confirmation. Each appends one when its stage changes and at coarse
+/// steps within a stage, best-effort: a deployment never waits for one.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Progress {
+    /// The host whose system it is.
+    pub host: Id<Host>,
+    /// The offset of the `Declaration` the host is moving toward.
+    pub declaration: Offset,
+    /// The stage under way.
+    pub stage: Stage,
+    /// How much of the stage's work is done, when it is counted.
+    pub counts: Option<Counts>,
 }
 
-impl fmt::Display for Change {
-    /// Writes the change as one word: `unchanged`, `changes`, `new` or `removed`.
+/// A stage of a host's way to a new system, in order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub enum Stage {
+    /// Building the system from its derivation: derivations built, as nix's `Builds` activity
+    /// counts them.
+    Build,
+    /// Fetching the system's closure into nix's store: bytes of its NARs held.
+    Fetch,
+    /// Activating the system.
+    Switch,
+    /// Waiting for the host's process to reach the log while it runs the system, which confirms
+    /// the switch.
+    Confirm,
+}
+
+impl Stage {
+    /// Every stage, in order.
+    pub const ALL: [Stage; 4] = [Stage::Build, Stage::Fetch, Stage::Switch, Stage::Confirm];
+}
+
+/// How much of a stage's work is done: `done` of `total`, in `unit`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Counts {
+    /// The work done.
+    pub done: u64,
+    /// The work in all, done included.
+    pub total: u64,
+    /// What the counts count.
+    pub unit: Unit,
+}
+
+/// What [`Counts`] count.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Unit {
+    /// Derivations built.
+    Derivations,
+    /// Bytes.
+    Bytes,
+}
+
+impl Counts {
+    /// Returns `done` of `total` derivations.
+    #[must_use]
+    pub fn derivations(done: u64, total: u64) -> Self {
+        Counts {
+            done,
+            total,
+            unit: Unit::Derivations,
+        }
+    }
+
+    /// Returns `done` of `total` bytes.
+    #[must_use]
+    pub fn bytes(done: u64, total: u64) -> Self {
+        Counts {
+            done,
+            total,
+            unit: Unit::Bytes,
+        }
+    }
+
+    /// Returns the fraction of the work done, or `None` when there is none in all.
+    #[must_use]
+    pub fn fraction(&self) -> Option<f32> {
+        (self.total > 0).then(|| (self.done as f64 / self.total as f64) as f32)
+    }
+}
+
+impl Format for Progress {
+    const NAME: &'static str = "a progress";
+}
+
+impl Payload for Progress {
+    const TOPIC: &'static str = "progress";
+}
+
+impl fmt::Display for Stage {
+    /// Writes the stage as one word: `build`, `fetch`, `switch` or `confirm`.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.pad(match self {
-            Change::Unchanged => "unchanged",
-            Change::Changes => "changes",
-            Change::New => "new",
-            Change::Removed => "removed",
+            Stage::Build => "build",
+            Stage::Fetch => "fetch",
+            Stage::Switch => "switch",
+            Stage::Confirm => "confirm",
         })
     }
 }
 
-impl Declaration {
-    /// Returns the plan of this declaration against `newest`, the log's newest, in the order of
-    /// the hosts' names.
-    ///
-    /// Each host this declaration builds for appears with its name, system and [`Change`]; each
-    /// host only `newest` builds for appears as removed, with `newest`'s system.
-    #[must_use]
-    pub fn plan(&self, newest: Option<&Declaration>) -> Vec<(Name, Id<Host>, Change, System)> {
-        let held = |host| newest.and_then(|newest| newest.build(host));
-        let mut plan: Vec<_> = self
-            .systems()
-            .map(|(name, host, system)| {
-                let change = match held(host).map(Build::system) {
-                    None => Change::New,
-                    Some(held) if held == system => Change::Unchanged,
-                    Some(_) => Change::Changes,
-                };
-                (name.clone(), host, change, system)
-            })
-            .collect();
-        let removed = newest.into_iter().flat_map(Declaration::systems);
-        let removed = removed.filter(|(_, host, _)| self.build(*host).is_none());
-        plan.extend(
-            removed.map(|(name, host, system)| (name.clone(), host, Change::Removed, system)),
-        );
-        plan.sort_by(|one, two| one.0.cmp(&two.0));
-        plan
-    }
-
-    /// Returns each host this declaration builds for, by name, with its id and system.
-    fn systems(&self) -> impl Iterator<Item = (&Name, Id<Host>, System)> {
-        let hosts = self.topology().hosts().iter();
-        hosts.filter_map(|(name, &host)| Some((name, host, self.build(host)?.system())))
-    }
-
-    /// Returns the hosts whose records report `host`'s progress: the host and its builder.
-    pub fn heard(&self, host: Id<Host>) -> impl Iterator<Item = Id<Host>> {
-        std::iter::once(host).chain(self.builder(host))
-    }
-}
-
-/// How far a host has come toward the system the `Declaration` at an offset names for it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Progress {
-    /// Neither a build for the declaration nor a switch to the system is reported.
-    Pending,
-    /// The host's builder reported the system built for the declaration.
-    Built,
-    /// The host reports it runs the system.
-    Running,
-    /// The build or the switch failed, with the error its record holds.
-    Failed(Failure),
-}
-
-/// What failed on the way to a host's system, and the error its record holds.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Failure {
-    /// The build, as the builder's `Deploy` reports it.
-    Build(String),
-    /// The switch, as the host's `Status` reports it.
-    Switch(String),
-}
-
-impl Ref<'_> {
-    /// Returns whether `locket apply` waits for `host`, whose plan names `system` with `change`.
-    ///
-    /// `apply` waits for a host that changes or is new, and for an unchanged host unless its
-    /// newest successful `Status` names `system`.
-    #[must_use]
-    pub fn awaits(&self, host: Id<Host>, change: Change, system: &System) -> bool {
-        match change {
-            Change::Removed => false,
-            Change::Unchanged => self
-                .running(host)
-                .is_none_or(|status| status.payload.system != *system),
-            Change::Changes | Change::New => true,
-        }
-    }
-
-    /// Returns whether `host` builds its own system, as a Mac does, and has appended no `Status`.
-    ///
-    /// Nothing builds or switches such a host until its process runs.
-    #[must_use]
-    pub fn unreported(&self, host: Id<Host>) -> bool {
-        let build = self
-            .declaration()
-            .and_then(|newest| newest.payload.build(host));
-        let builds_itself = build.is_some_and(|build| build.builder.is_none());
-        builds_itself && self.statuses().get(host).is_none()
-    }
-
-    /// Returns how far `host` has come toward the system the newest `Declaration` names for it,
-    /// or `None` if it names none.
-    ///
-    /// The first that holds decides:
-    ///
-    /// 1. [`Progress::Running`] if its newest successful `Status` names the system.
-    /// 2. [`Progress::Failed`] if its switch failed ([`Ref::failure`]).
-    /// 3. [`Progress::Built`] or [`Progress::Failed`] as its `Deploy` reports ([`Ref::deploy`]).
-    /// 4. [`Progress::Pending`] otherwise, as for a host that builds its own system.
-    #[must_use]
-    pub fn progress(&self, host: Id<Host>) -> Option<Progress> {
-        let system = self.declaration()?.payload.build(host)?.system();
-        if self
-            .running(host)
-            .is_some_and(|status| status.payload.system == system)
-        {
-            return Some(Progress::Running);
-        }
-        let failed = self.failure(host).map(|failure| &failure.payload.result);
-        if let Some(Err(error)) = failed {
-            return Some(Progress::Failed(Failure::Switch(error.clone())));
-        }
-        let deploy = self.deploy(host);
-        Some(
-            match deploy.map(|deploy| deploy.payload.result.as_ref().err()) {
-                Some(None) => Progress::Built,
-                Some(Some(error)) => Progress::Failed(Failure::Build(error.clone())),
-                None => Progress::Pending,
-            },
-        )
-    }
-}
-
-impl Progress {
-    /// Returns whether the progress is final: running or failed.
-    #[must_use]
-    pub fn is_final(&self) -> bool {
-        matches!(self, Progress::Running | Progress::Failed(_))
-    }
-}
-
-/// The combined progress of the hosts `locket apply` waits for.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Outcome {
-    /// Every host runs its system.
-    Converged,
-    /// Some host neither runs its system nor failed, and none failed.
-    Converging,
-    /// A build or a switch failed.
-    Failed,
-}
-
-impl<'a> FromIterator<&'a Progress> for Outcome {
-    /// Returns `Failed` if any host failed, `Converged` if every host runs its system, and
-    /// `Converging` otherwise.
-    fn from_iter<I: IntoIterator<Item = &'a Progress>>(progress: I) -> Self {
-        let mut outcome = Outcome::Converged;
-        for progress in progress {
-            match progress {
-                Progress::Failed(_) => return Outcome::Failed,
-                Progress::Running => {}
-                Progress::Pending | Progress::Built => outcome = Outcome::Converging,
+impl fmt::Display for Counts {
+    /// Writes `<done> / <total>`: derivations as numbers, `14 / 112`; bytes in the binary unit of
+    /// the total with one decimal, the unit after both, `1.2 / 2.9 GiB`.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.unit {
+            Unit::Derivations => write!(f, "{} / {}", self.done, self.total),
+            Unit::Bytes => {
+                const UNITS: [&str; 5] = ["B", "KiB", "MiB", "GiB", "TiB"];
+                let power = (0..UNITS.len() - 1)
+                    .take_while(|power| self.total >> (10 * (power + 1)) > 0)
+                    .count();
+                let scale = (1_u64 << (10 * power)) as f64;
+                let scaled = |bytes: u64| bytes as f64 / scale;
+                write!(
+                    f,
+                    "{:.1} / {:.1} {}",
+                    scaled(self.done),
+                    scaled(self.total),
+                    UNITS[power]
+                )
             }
         }
-        outcome
     }
 }
 
 impl fmt::Display for Progress {
-    /// Writes the progress as one word: `pending`, `built`, `running` or `failed`.
+    /// Writes `<host> toward declaration <offset>: <stage>`, then the counts when known:
+    /// `… : fetch 1.2 / 2.9 GiB`.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.pad(match self {
-            Progress::Pending => "pending",
-            Progress::Built => "built",
-            Progress::Running => "running",
-            Progress::Failed(_) => "failed",
-        })
-    }
-}
-
-impl fmt::Display for Failure {
-    /// Writes `build: <error>` or `switch: <error>`.
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Failure::Build(error) => write!(f, "build: {error}"),
-            Failure::Switch(error) => write!(f, "switch: {error}"),
+        write!(
+            f,
+            "{} toward declaration {}: {}",
+            self.host, self.declaration, self.stage
+        )?;
+        match &self.counts {
+            Some(counts) => write!(f, " {counts}"),
+            None => Ok(()),
         }
     }
 }

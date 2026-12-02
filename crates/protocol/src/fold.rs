@@ -1,5 +1,5 @@
-//! [`Folds`] of the `declaration`, `deploy` and `status` topics, and [`Ref`], whose methods are
-//! the decisions.
+//! [`Folds`] of the `declaration`, `deploy`, `status` and `progress` topics, and [`Ref`], whose
+//! methods are the decisions.
 //!
 //! Each fold's `insert` is idempotent: a record delivered twice folds as once. Each decision reads
 //! the folds alone, and time only from records.
@@ -14,6 +14,7 @@ use tokio::sync::watch;
 use crate::closure::Closure;
 use crate::declaration::{Build, Declaration, Declarations};
 use crate::deploy::Deploy;
+use crate::progress::{Progress, Stage};
 use crate::status::Status;
 use crate::topology::Role;
 
@@ -132,6 +133,77 @@ impl Statuses {
     }
 }
 
+/// The `progress` topic folded per host: for the newest declaration any of the host's `Progress`
+/// names, the furthest `Progress` of each author, by endpoint id: the one at the latest stage, and
+/// of those the newest.
+///
+/// A `Progress` naming an older declaration than the one held, or an offset at or after its own,
+/// changes nothing. An author's furthest stands while a record of an earlier stage arrives after
+/// it, as one appended late or a stage tried again.
+#[derive(Debug, Clone, Default)]
+pub struct Progresses(BTreeMap<Id<Host>, HostProgress>);
+
+/// One host's `Progress` for one declaration, by author.
+#[derive(Debug, Clone)]
+struct HostProgress {
+    declaration: Offset,
+    authors: BTreeMap<EndpointId, Record<Progress>>,
+}
+
+impl Progresses {
+    /// Folds `record` in, keyed by the host it reports on.
+    pub fn insert(&mut self, record: Record<Progress>) {
+        let declaration = record.payload.declaration;
+        if declaration >= record.offset {
+            return;
+        }
+        let progress = self
+            .0
+            .entry(record.payload.host)
+            .or_insert_with(|| HostProgress {
+                declaration,
+                authors: BTreeMap::new(),
+            });
+        if declaration < progress.declaration {
+            return;
+        }
+        if declaration > progress.declaration {
+            progress.declaration = declaration;
+            progress.authors.clear();
+        }
+        let held = progress
+            .authors
+            .entry(record.author)
+            .or_insert(record.clone());
+        if furthest(held) < furthest(&record) {
+            *held = record;
+        }
+    }
+
+    /// Returns `host`'s furthest `Progress` for `declaration` from the host or the builder it
+    /// assigns `host`.
+    #[must_use]
+    pub fn get(
+        &self,
+        declaration: &Record<Declaration>,
+        host: Id<Host>,
+    ) -> Option<&Record<Progress>> {
+        let build = declaration.payload.build(host)?;
+        let progress = self.0.get(&host)?;
+        if progress.declaration != declaration.offset {
+            return None;
+        }
+        let authors = std::iter::once(host).chain(build.builder);
+        let held = authors.filter_map(|author| progress.authors.get(&EndpointId::from(author)));
+        held.max_by_key(|record| furthest(record))
+    }
+}
+
+/// Returns the order of `record` among one host's `Progress`: by stage, then by offset.
+fn furthest(record: &Record<Progress>) -> (Stage, Offset) {
+    (record.payload.stage, record.offset)
+}
+
 /// Where the system a host moves to comes from ([`Ref::next`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Source {
@@ -141,8 +213,8 @@ pub enum Source {
     Build(Build),
 }
 
-/// The folds of the `declaration`, `deploy` and `status` topics, kept current by the log's
-/// client.
+/// The folds of the `declaration`, `deploy`, `status` and `progress` topics, kept current by the
+/// log's client.
 ///
 /// Every decision reads them through [`Folds::borrow`]. Clones share the folds.
 ///
@@ -156,7 +228,7 @@ pub enum Source {
 /// # async fn read(log: Log, host: Id<Host>) -> log::Result<()> {
 /// let mut folds = Folds::fold(&log).await?;
 /// folds.wait_for(|folds| folds.running(host).is_some()).await.ok();
-/// let progress = folds.borrow().progress(host);
+/// let phase = folds.borrow().phase(host);
 /// # Ok(())
 /// # }
 /// ```
@@ -165,24 +237,29 @@ pub struct Folds {
     declarations: Declarations,
     deploys: watch::Receiver<Deploys>,
     statuses: watch::Receiver<Statuses>,
+    progresses: watch::Receiver<Progresses>,
 }
 
 impl Folds {
-    /// Returns the folds `declarations`, `deploys` and `statuses`, each from [`Log::fold`].
+    /// Returns the folds `declarations`, `deploys`, `statuses` and `progresses`, each from
+    /// [`Log::fold`].
     #[must_use]
     pub fn new(
         declarations: Declarations,
         deploys: watch::Receiver<Deploys>,
         statuses: watch::Receiver<Statuses>,
+        progresses: watch::Receiver<Progresses>,
     ) -> Self {
         Folds {
             declarations,
             deploys,
             statuses,
+            progresses,
         }
     }
 
-    /// Folds the `declaration`, `deploy` and `status` topics of `log` ([`Log::fold`]).
+    /// Folds the `declaration`, `deploy`, `status` and `progress` topics of `log`
+    /// ([`Log::fold`]).
     ///
     /// # Errors
     ///
@@ -191,7 +268,8 @@ impl Folds {
         let declarations = log.fold(Declaration::newest).await?;
         let deploys = log.fold(Deploys::insert).await?;
         let statuses = log.fold(Statuses::insert).await?;
-        Ok(Folds::new(declarations, deploys, statuses))
+        let progresses = log.fold(Progresses::insert).await?;
+        Ok(Folds::new(declarations, deploys, statuses, progresses))
     }
 
     /// Returns the folds as they stand, as [`watch::Receiver::borrow`] does.
@@ -203,6 +281,7 @@ impl Folds {
             declaration: self.declarations.borrow(),
             deploys: self.deploys.borrow(),
             statuses: self.statuses.borrow(),
+            progresses: self.progresses.borrow(),
         }
     }
 
@@ -216,6 +295,7 @@ impl Folds {
             changed = self.declarations.changed() => changed,
             changed = self.deploys.changed() => changed,
             changed = self.statuses.changed() => changed,
+            changed = self.progresses.changed() => changed,
         }
     }
 
@@ -256,6 +336,7 @@ pub struct Ref<'a> {
     declaration: watch::Ref<'a, Option<Record<Declaration>>>,
     deploys: watch::Ref<'a, Deploys>,
     statuses: watch::Ref<'a, Statuses>,
+    progresses: watch::Ref<'a, Progresses>,
 }
 
 impl Ref<'_> {
@@ -281,6 +362,23 @@ impl Ref<'_> {
     #[must_use]
     pub fn deploy(&self, host: Id<Host>) -> Option<&Record<Deploy>> {
         self.deploys.get(self.declaration()?, host)
+    }
+
+    /// Returns how far `host`'s way to the system the newest `Declaration` names for it has come:
+    /// the furthest `Progress` toward that declaration from the host or its builder
+    /// ([`Progresses::get`]), until the host's newest successful `Status` names the system.
+    ///
+    /// A `Progress` toward an older declaration is ignored. A failed build or switch leaves the
+    /// `Progress` of the stage it stopped at.
+    #[must_use]
+    pub fn progress(&self, host: Id<Host>) -> Option<&Record<Progress>> {
+        let declaration = self.declaration()?;
+        let system = declaration.payload.build(host)?.system();
+        let runs = self.running(host);
+        if runs.is_some_and(|status| status.payload.system == system) {
+            return None;
+        }
+        self.progresses.get(declaration, host)
     }
 
     /// Returns `host`'s newest successful `Status`: the system it runs.
@@ -433,7 +531,7 @@ mod tests {
     use nix::test_utils::{derivation, system};
 
     use super::*;
-    use crate::progress::{Failure, Progress};
+    use crate::plan::{Failure, Phase};
     use crate::topology::{Roles, Topology};
 
     /// The id of the host whose endpoint key is 32 bytes of `seed`.
@@ -490,12 +588,13 @@ mod tests {
         }
     }
 
-    /// Returns the folds holding `declaration`, `deploys` and `statuses`.
+    /// Returns the folds holding `declaration`, `deploys` and `statuses`, and no `Progress`.
     fn folds(declaration: &Record<Declaration>, deploys: &Deploys, statuses: &Statuses) -> Folds {
         Folds::new(
             watch::channel(Some(declaration.clone())).1,
             watch::channel(deploys.clone()).1,
             watch::channel(statuses.clone()).1,
+            watch::channel(Progresses::default()).1,
         )
     }
 
@@ -512,12 +611,12 @@ mod tests {
         let next = folded.next(laptop(), &toplevel(1), false);
         assert_eq!(next, Some((toplevel(2), Source::Build(build))));
         assert_eq!(folded.next(laptop(), &toplevel(2), false), None);
-        assert_eq!(folded.progress(laptop()), Some(Progress::Pending));
+        assert_eq!(folded.phase(laptop()), Some(Phase::Pending));
         assert_eq!(folded.next(host(1), &toplevel(1), false), None);
 
         statuses.insert(status(5, 2, None));
         let held = folds(&declaration, &deploys, &statuses);
-        assert_eq!(held.borrow().progress(laptop()), Some(Progress::Running));
+        assert_eq!(held.borrow().phase(laptop()), Some(Phase::Running));
     }
 
     // A switch that failed after the declaration holds until the next declaration, which tries
@@ -537,14 +636,14 @@ mod tests {
         assert_eq!(folded.next(laptop(), &toplevel(1), false), None);
         assert!(!folded.missing(laptop(), &failed));
         let failure = Failure::Switch("failed to activate".to_owned());
-        assert_eq!(folded.progress(laptop()), Some(Progress::Failed(failure)));
+        assert_eq!(folded.phase(laptop()), Some(Phase::Failed(failure)));
 
         let second = declaration(6, 2);
         let held = folds(&second, &deploys, &statuses);
         let folded = held.borrow();
         assert!(folded.next(laptop(), &toplevel(1), false).is_some());
         assert!(folded.missing(laptop(), &failed));
-        assert_eq!(folded.progress(laptop()), Some(Progress::Pending));
+        assert_eq!(folded.phase(laptop()), Some(Phase::Pending));
     }
 
     // A host that leads the log keeps its system while the newest declaration names another host
@@ -591,12 +690,14 @@ mod tests {
         let (_declared, declarations) = watch::channel(None);
         let (_deployed, deploys) = watch::channel(Deploys::default());
         let (_statused, statuses) = watch::channel(Statuses::default());
-        let held = Folds::new(declarations, deploys, statuses);
+        let (_progressed, progresses) = watch::channel(Progresses::default());
+        let held = Folds::new(declarations, deploys, statuses, progresses);
         let folded = held.borrow();
         assert_eq!(folded.next(laptop(), &toplevel(1), false), None);
         assert!(folded.unbuilt(host(1)).is_empty());
         assert!(folded.tags(host(1)).is_empty());
-        assert_eq!(folded.progress(laptop()), None);
+        assert_eq!(folded.phase(laptop()), None);
+        assert!(folded.progress(laptop()).is_none());
         assert!(folded.missing(laptop(), &Status::new(toplevel(1), Ok(()))));
     }
 
@@ -606,7 +707,8 @@ mod tests {
         let (declared, declarations) = watch::channel(None);
         let (deployed, deploys) = watch::channel(Deploys::default());
         let (statused, statuses) = watch::channel(Statuses::default());
-        let mut held = Folds::new(declarations, deploys, statuses);
+        let (progressed, progresses) = watch::channel(Progresses::default());
+        let mut held = Folds::new(declarations, deploys, statuses, progresses);
         let reported = tokio::spawn(async move {
             let mut more = Statuses::default();
             more.insert(status(1, 1, None));
@@ -617,7 +719,7 @@ mod tests {
             .await
             .expect("the status");
         let (declared, deployed) = reported.await.expect("the sender");
-        drop((declared, deployed));
+        drop((declared, deployed, progressed));
         assert!(held.changed().await.is_err());
     }
 }

@@ -46,9 +46,9 @@ use iroh::{Endpoint, RelayMode};
 use log::server::{Asked, Mode, Server};
 use log::{Payload, Record};
 use nix::test_utils::Store;
-use protocol::Relay;
 use protocol::fold::Ref;
 use protocol::process::Process;
+use protocol::{Counts, Relay, Stage};
 use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
 use tokio::task::JoinSet;
@@ -796,7 +796,7 @@ impl Fixture {
                     .await
                     .expect("a's store");
                 derivation
-                    .build(&mut daemon, &host_dir.join("image"))
+                    .build(&mut daemon, &host_dir.join("image"), |_| {})
                     .await
                     .expect("a's own system")
             } else {
@@ -1037,6 +1037,49 @@ impl Fixture {
             .collect()
     }
 
+    /// Returns each `Progress` of `host`'s way to the system the newest `Declaration` names for it,
+    /// in the log's order, once `holds` of them, which `what` names.
+    async fn progress(
+        &self,
+        host: &str,
+        what: &str,
+        holds: impl Fn(&[Record<protocol::Progress>]) -> bool,
+    ) -> Vec<Record<protocol::Progress>> {
+        let id = self.hosts[host].id;
+        let newest = self.records::<Declaration>().await;
+        let newest = newest.last().expect("a declaration").offset;
+        let waited = async {
+            loop {
+                let records = self.records::<protocol::Progress>().await;
+                let progress: Vec<_> = records
+                    .into_iter()
+                    .filter(|record| {
+                        record.payload.host == id && record.payload.declaration == newest
+                    })
+                    .collect();
+                if holds(&progress) {
+                    return progress;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        };
+        tokio::time::timeout(WAIT, waited)
+            .await
+            .unwrap_or_else(|_| panic!("timed out waiting for {what}"))
+    }
+
+    /// Waits until the furthest `Progress` of `host`'s way to its declared system stopped at
+    /// `stage` ([`Ref::progress`]).
+    async fn stopped(&self, host: &str, stage: Stage) {
+        let id = self.hosts[host].id;
+        let what = format!("{host}'s progress to stop at {stage}");
+        self.until(&what, |folds| {
+            let progress = folds.progress(id);
+            progress.is_some_and(|progress| progress.payload.stage == stage)
+        })
+        .await;
+    }
+
     /// Takes every warning each host and `apply` logged, and requires each to be one of
     /// `expected`: a host's name and a part of the warning.
     fn quiet(&self, expected: &[(&str, &str)]) {
@@ -1230,6 +1273,10 @@ async fn created_hosts_are_not_credential_checked() {
 // `a`'s blob store and builds nothing; `m` installs its derivation and builds its own. Each
 // host's `Status` names the system it runs, `b` opens the secret of its module, and the log
 // holds a `Status` of each host, a `Deploy` of each host `a` builds, and the one `Declaration`.
+// `b`'s progress goes through the build, with its derivation built, and the fetch, and `m`'s
+// through its own build and no fetch, each author's in stage order; none is outstanding once the hosts run
+// their systems. A host's process starts again as it switches, which may drop a progress still
+// queued.
 #[tokio::test]
 async fn converge() {
     scenario(|fixture| async move {
@@ -1276,6 +1323,49 @@ async fn converge() {
             deployed,
             BTreeSet::from([fixture.hosts["a"].id, fixture.hosts["b"].id])
         );
+        // Each author's stages in the log's order, which holds them in order, then every stage.
+        let stages = |progress: &[Record<protocol::Progress>]| -> BTreeSet<Stage> {
+            let authors: BTreeSet<_> = progress.iter().map(|record| record.author).collect();
+            for author in authors {
+                let authored = progress.iter().filter(|record| record.author == author);
+                let stages: Vec<Stage> = authored.map(|record| record.payload.stage).collect();
+                assert!(stages.is_sorted(), "{progress:?}");
+            }
+            progress.iter().map(|record| record.payload.stage).collect()
+        };
+        let counted = |record: &Record<protocol::Progress>| {
+            let counts = record.payload.counts;
+            let built = counts.is_some_and(|counts| counts == Counts::derivations(1, 1));
+            record.payload.stage == Stage::Build && built
+        };
+        let fetched = |progress: &[Record<protocol::Progress>]| {
+            let fetches =
+                |record: &Record<protocol::Progress>| record.payload.stage == Stage::Fetch;
+            progress.iter().any(counted) && progress.iter().any(fetches)
+        };
+        let b_progress = fixture.progress("b", "b's build and fetch", fetched).await;
+        let b_stages = stages(&b_progress);
+        assert!(
+            b_stages.is_superset(&BTreeSet::from([Stage::Build, Stage::Fetch])),
+            "{b_progress:?}"
+        );
+        let built = |progress: &[Record<protocol::Progress>]| {
+            let builds = |record: &Record<protocol::Progress>| record.payload.stage == Stage::Build;
+            progress.iter().any(builds)
+        };
+        let m_progress = fixture.progress("m", "m's build", built).await;
+        assert!(
+            !stages(&m_progress).contains(&Stage::Fetch),
+            "{m_progress:?}"
+        );
+        fixture
+            .until("no progress outstanding", |folds| {
+                fixture
+                    .hosts
+                    .values()
+                    .all(|host| folds.progress(host.id).is_none())
+            })
+            .await;
         fixture.quiet(&[]);
     })
     .await;
@@ -1333,9 +1423,9 @@ async fn secret() {
 }
 
 // A system that fails to build: `a`'s build for `b` appends a failed `Deploy`, and `m`, which
-// builds its own, appends a failed `Status`, once; `apply` exits 1, and `b` and `m` keep the
-// systems they ran. The failure stands until the next `Declaration`: the repaired declaration
-// converges.
+// builds its own, appends a failed `Status`, once; `apply` exits 1, `b` and `m` keep the systems
+// they ran, and each one's progress stops at the build. The failure stands until the next
+// `Declaration`: the repaired declaration converges.
 #[tokio::test]
 async fn failed_build() {
     scenario(|mut fixture| async move {
@@ -1373,6 +1463,8 @@ async fn failed_build() {
         settle().await;
         let unbuildable = fixture.declared_system("m").await;
         assert_eq!(failed(&fixture.statuses("m").await, &unbuildable), 1);
+        fixture.stopped("b", Stage::Build).await;
+        fixture.stopped("m", Stage::Build).await;
         assert_eq!(fixture.hosts["b"].running(), b);
         assert_eq!(fixture.hosts["m"].running(), m);
         fixture.declare("b", &["reader"]);
@@ -1385,9 +1477,9 @@ async fn failed_build() {
     .await;
 }
 
-// A system that fails to switch: `b` appends one failed `Status` and keeps the system it ran,
-// `apply` exits 1, and the failure is not tried again while its declaration is the newest. The
-// repaired declaration converges.
+// A system that fails to switch: `b` appends one failed `Status` and keeps the system it ran, its
+// progress stopped at the switch, `apply` exits 1, and the failure is not tried again while its
+// declaration is the newest. The repaired declaration converges.
 #[tokio::test]
 async fn failed_switch() {
     scenario(|mut fixture| async move {
@@ -1401,6 +1493,7 @@ async fn failed_switch() {
         settle().await;
         let broken = fixture.declared_system("b").await;
         assert_eq!(failed(&fixture.statuses("b").await, &broken), 1);
+        fixture.stopped("b", Stage::Switch).await;
         assert_eq!(fixture.hosts["b"].running(), good);
         fixture.declare("b", &["reader"]);
         let applied = fixture.apply().await;

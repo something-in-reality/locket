@@ -92,7 +92,8 @@ async fn endpoint(seed: u8, lookup: &MemoryLookup) -> Endpoint {
 
 // The closure of a path holds it and the path it refers to; the object host tags it, then
 // fetches it from the builder; and the closure installs into an empty store with every path the
-// builder's store records, the referred path first.
+// builder's store records, the referred path first, its progress rising from none of the closure's
+// NAR size to all of it.
 #[tokio::test(flavor = "multi_thread")]
 async fn closure_installs_from_an_object_host() {
     let (_built, built) = directory();
@@ -139,9 +140,23 @@ async fn closure_installs_from_an_object_host() {
     let (_installed, installed) = directory();
     let mut host_daemon = daemon(&installed).await;
     let host = endpoint(3, &lookup).await;
-    closure::install(closure, None, &host, [object.id()], &mut host_daemon)
-        .await
-        .expect("the closure installed");
+    let mut reported = Vec::new();
+    let progress = |held, total| reported.push((held, total));
+    closure::install(
+        closure,
+        None,
+        &host,
+        [object.id()],
+        &mut host_daemon,
+        progress,
+    )
+    .await
+    .expect("the closure installed");
+    let total: u64 = path_infos.iter().map(|path_info| path_info.nar_size).sum();
+    assert_eq!(reported.first(), Some(&(0, total)));
+    assert_eq!(reported.last(), Some(&(total, total)));
+    assert!(reported.is_sorted(), "{reported:?}");
+    assert!(reported.iter().all(|(_, of)| *of == total), "{reported:?}");
     for path_info in &path_infos {
         let copied = host_daemon
             .query_path_info(&path_info.store_path)
@@ -149,9 +164,16 @@ async fn closure_installs_from_an_object_host() {
             .expect("the query");
         assert_eq!(copied.as_ref(), Some(path_info));
     }
-    closure::install(closure, None, &host, [object.id()], &mut host_daemon)
-        .await
-        .expect("an installed closure installs again");
+    closure::install(
+        closure,
+        None,
+        &host,
+        [object.id()],
+        &mut host_daemon,
+        |_, _| {},
+    )
+    .await
+    .expect("an installed closure installs again");
 
     builder_router.shutdown().await.expect("the router stops");
     object_router.shutdown().await.expect("the router stops");
@@ -190,9 +212,16 @@ async fn installed_paths_keep_their_content_address() {
     let (_installed, installed) = directory();
     let mut host_daemon = daemon(&installed).await;
     let host = endpoint(2, &lookup).await;
-    closure::install(closure, None, &host, [builder.id()], &mut host_daemon)
-        .await
-        .expect("the closure installed");
+    closure::install(
+        closure,
+        None,
+        &host,
+        [builder.id()],
+        &mut host_daemon,
+        |_, _| {},
+    )
+    .await
+    .expect("the closure installed");
     let mut copied = Vec::new();
     for path_info in &path_infos {
         let queried = host_daemon.query_path_info(&path_info.store_path).await;
@@ -265,6 +294,7 @@ async fn closure_installs_from_a_provider_when_the_store_fails_to_read_it() {
         &object,
         [builder.id()],
         &mut object_daemon,
+        |_, _| {},
     );
     tokio::time::timeout(Duration::from_secs(60), install)
         .await
@@ -329,7 +359,15 @@ async fn closure_installs_from_the_next_provider_after_one_fails_part_way() {
 
     let (_installed, installed) = directory();
     let mut host_daemon = daemon(&installed).await;
-    let alone = closure::install(closure, None, &host, [part.id()], &mut host_daemon).await;
+    let alone = closure::install(
+        closure,
+        None,
+        &host,
+        [part.id()],
+        &mut host_daemon,
+        |_, _| {},
+    )
+    .await;
     assert!(matches!(alone, Err(Error::Nix(_))), "{alone:?}");
     let first = host_daemon
         .query_path_info(&path_infos[0].store_path)
@@ -345,6 +383,7 @@ async fn closure_installs_from_the_next_provider_after_one_fails_part_way() {
         &host,
         [part.id(), whole.id()],
         &mut host_daemon,
+        |_, _| {},
     )
     .await
     .expect("the closure installed from the second provider");
@@ -424,6 +463,7 @@ async fn closure_moves_by_pull_from_memory() {
         &object,
         [process.id()],
         &mut object_daemon,
+        |_, _| {},
     )
     .await
     .expect("the closure installed from the object host's store");
@@ -442,6 +482,7 @@ async fn closure_moves_by_pull_from_memory() {
         &host,
         [host.id(), object.id()],
         &mut host_daemon,
+        |_, _| {},
     )
     .await
     .expect("the closure installed from the object host");
@@ -451,7 +492,15 @@ async fn closure_moves_by_pull_from_memory() {
         .expect("the query");
     assert_eq!(copied.as_ref(), Some(&path_info));
 
-    let installed = closure::install(closure, None, &host, [host.id()], &mut host_daemon).await;
+    let installed = closure::install(
+        closure,
+        None,
+        &host,
+        [host.id()],
+        &mut host_daemon,
+        |_, _| {},
+    )
+    .await;
     assert!(
         matches!(installed, Err(Error::NoProvider { .. })),
         "{installed:?}"

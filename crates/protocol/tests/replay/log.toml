@@ -273,6 +273,104 @@ author = "493b2d3b6138015f623f49d18125ff29d7c4bf9a16ed8ddf1277e75ef7a28716"
 system = "/nix/store/22222222222222222222222222222222-nixos-system-dev-3-26.11"
 error = "activation failed"
 
+# The third declaration's progress. server builds its own system, fetches it, and reports a build
+# late, after the fetch; dev-1, which is no builder of server's, reports server confirming. dev-1
+# reports a fetch toward the second declaration and a build toward a declaration at an offset
+# after its own. dev-3 switches and fails, as offset 22 records. laptop builds its own system,
+# switches, and runs it.
+
+[[progress]]
+offset = 23
+time = "2026-11-03T08:20:00Z"
+author = "6a35dfdf21c63fe1292e01d2ac3ddc9174b6f7a456bead63d2c4f848189c6d4b"
+host = "6a35dfdf21c63fe1292e01d2ac3ddc9174b6f7a456bead63d2c4f848189c6d4b"
+declaration = 19
+stage = "build"
+counts = { done = 3, total = 10, unit = "derivations" }
+
+[[progress]]
+offset = 24
+time = "2026-11-03T08:21:00Z"
+author = "9f0d2e549fc723b164b3c05c01a596407725b4ba9090fed7e96c1650be296f93"
+host = "9f0d2e549fc723b164b3c05c01a596407725b4ba9090fed7e96c1650be296f93"
+declaration = 11
+stage = "fetch"
+counts = { done = 0, total = 1024, unit = "bytes" }
+
+[[progress]]
+offset = 25
+time = "2026-11-03T08:22:00Z"
+author = "6a35dfdf21c63fe1292e01d2ac3ddc9174b6f7a456bead63d2c4f848189c6d4b"
+host = "6a35dfdf21c63fe1292e01d2ac3ddc9174b6f7a456bead63d2c4f848189c6d4b"
+declaration = 19
+stage = "build"
+counts = { done = 10, total = 10, unit = "derivations" }
+
+[[progress]]
+offset = 26
+time = "2026-11-03T08:23:00Z"
+author = "6a35dfdf21c63fe1292e01d2ac3ddc9174b6f7a456bead63d2c4f848189c6d4b"
+host = "6a35dfdf21c63fe1292e01d2ac3ddc9174b6f7a456bead63d2c4f848189c6d4b"
+declaration = 19
+stage = "fetch"
+counts = { done = 1073741824, total = 2147483648, unit = "bytes" }
+
+[[progress]]
+offset = 27
+time = "2026-11-03T08:24:00Z"
+author = "6a35dfdf21c63fe1292e01d2ac3ddc9174b6f7a456bead63d2c4f848189c6d4b"
+host = "6a35dfdf21c63fe1292e01d2ac3ddc9174b6f7a456bead63d2c4f848189c6d4b"
+declaration = 19
+stage = "build"
+counts = { done = 10, total = 10, unit = "derivations" }
+
+[[progress]]
+offset = 28
+time = "2026-11-03T08:25:00Z"
+author = "493b2d3b6138015f623f49d18125ff29d7c4bf9a16ed8ddf1277e75ef7a28716"
+host = "493b2d3b6138015f623f49d18125ff29d7c4bf9a16ed8ddf1277e75ef7a28716"
+declaration = 19
+stage = "switch"
+
+[[progress]]
+offset = 29
+time = "2026-11-03T08:26:00Z"
+author = "9f0d2e549fc723b164b3c05c01a596407725b4ba9090fed7e96c1650be296f93"
+host = "6a35dfdf21c63fe1292e01d2ac3ddc9174b6f7a456bead63d2c4f848189c6d4b"
+declaration = 19
+stage = "confirm"
+
+[[progress]]
+offset = 30
+time = "2026-11-03T08:27:00Z"
+author = "330e4b32bb0bed5b85fc62cf0ab5ef03b0d9c8b5ca02510d1913a248d0cca3fa"
+host = "330e4b32bb0bed5b85fc62cf0ab5ef03b0d9c8b5ca02510d1913a248d0cca3fa"
+declaration = 19
+stage = "build"
+counts = { done = 1, total = 4, unit = "derivations" }
+
+[[progress]]
+offset = 31
+time = "2026-11-03T08:28:00Z"
+author = "330e4b32bb0bed5b85fc62cf0ab5ef03b0d9c8b5ca02510d1913a248d0cca3fa"
+host = "330e4b32bb0bed5b85fc62cf0ab5ef03b0d9c8b5ca02510d1913a248d0cca3fa"
+declaration = 19
+stage = "switch"
+
+[[progress]]
+offset = 32
+time = "2026-11-03T08:29:00Z"
+author = "9f0d2e549fc723b164b3c05c01a596407725b4ba9090fed7e96c1650be296f93"
+host = "9f0d2e549fc723b164b3c05c01a596407725b4ba9090fed7e96c1650be296f93"
+declaration = 40
+stage = "build"
+
+[[status]]
+offset = 33
+time = "2026-11-03T08:30:00Z"
+author = "330e4b32bb0bed5b85fc62cf0ab5ef03b0d9c8b5ca02510d1913a248d0cca3fa"
+system = "/nix/store/llllllllllllllllllllllllllllllll-darwin-system-26.11"
+
 # The decisions over the log up to offset 18, the end of the second declaration's records.
 #
 [decisions]
@@ -381,26 +479,26 @@ closures = []
 
 # Each host the newest declaration names, by the offsets of its Deploy for that declaration, its
 # newest successful Status, and its failed switch to its target since that Deploy, and by its
-# progress toward its target: dev-1's build failed; dev-3 runs its first system, and its switch
+# phase toward its target: dev-1's build failed; dev-3 runs its first system, and its switch
 # to the second failed; server's system is built, and it runs its first. dev-2 is gone.
 [[decisions.host]]
 host = "dev-1"
 deployed = 13
 running = 9
-progress = "build: builder for nixos-system-dev-1-26.11 failed with exit code 1"
+phase = "build: builder for nixos-system-dev-1-26.11 failed with exit code 1"
 
 [[decisions.host]]
 host = "dev-3"
 deployed = 12
 running = 7
 failure = 14
-progress = "switch: activation failed"
+phase = "switch: activation failed"
 
 [[decisions.host]]
 host = "server"
 deployed = 15
 running = 8
-progress = "built"
+phase = "built"
 
 # What the second declaration's topology decides: dev-2 is no host of it.
 [decisions.topology]
@@ -725,3 +823,82 @@ outcome = "Failed"
 at = 20
 hosts = ["dev-3"]
 outcome = "Converging"
+
+# How far each host's way to the system the third declaration names has come, after the record at
+# `at`: the offset of the `Progress` that tells it, or none. A Progress toward another declaration,
+# from an author other than the host and its builder, or of an earlier stage than one held, tells
+# nothing; a host that runs its system has none.
+
+[[progressed]]
+at = 23
+
+[[progressed.host]]
+host = "server"
+offset = 23
+
+[[progressed.host]]
+host = "dev-1"
+
+[[progressed.host]]
+host = "dev-3"
+
+[[progressed.host]]
+host = "laptop"
+
+[[progressed]]
+at = 24
+
+[[progressed.host]]
+host = "dev-1"
+
+[[progressed]]
+at = 26
+
+[[progressed.host]]
+host = "server"
+offset = 26
+
+[[progressed]]
+at = 27
+
+[[progressed.host]]
+host = "server"
+offset = 26
+
+[[progressed]]
+at = 29
+
+[[progressed.host]]
+host = "server"
+offset = 26
+
+[[progressed.host]]
+host = "dev-3"
+offset = 28
+
+[[progressed]]
+at = 31
+
+[[progressed.host]]
+host = "laptop"
+offset = 31
+
+[[progressed]]
+at = 32
+
+[[progressed.host]]
+host = "dev-1"
+
+[[progressed]]
+at = 33
+
+[[progressed.host]]
+host = "laptop"
+
+[[progressed.host]]
+host = "server"
+offset = 26
+
+[[progressed.host]]
+host = "dev-3"
+offset = 28

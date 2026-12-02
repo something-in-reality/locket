@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::daemon::Daemon;
 use crate::error::{Error, Result};
+use crate::log::Builds;
 use crate::store_path::StorePath;
 
 /// The output of a derivation that locket builds.
@@ -80,7 +81,7 @@ impl<T: Output> Derivation<T> {
     }
 
     /// Realises the `out` output in `daemon`'s store, roots it at `out_link`, and returns it as a
-    /// `T`.
+    /// `T`, calling `builds` with each progress of the realisation's [`Builds`].
     ///
     /// The store must hold the `.drv` file's closure; an output already
     /// [`built`](Derivation::built) is not rebuilt. The link atomically replaces what `out_link`
@@ -91,9 +92,16 @@ impl<T: Output> Derivation<T> {
     /// The errors of every [`Daemon`] operation, [`Error::Build`] if the build fails,
     /// [`Error::Io`] if the link cannot be written, and the errors of
     /// [`Output::from_derivation`].
-    pub async fn build(&self, daemon: &mut Daemon, out_link: &Path) -> Result<T, T::Error> {
+    pub async fn build(
+        &self,
+        daemon: &mut Daemon,
+        out_link: &Path,
+        builds: impl FnMut(Builds),
+    ) -> Result<T, T::Error> {
         if !self.built(daemon).await? {
-            daemon.build_paths_with_results(&self.drv_path, OUT).await?;
+            daemon
+                .build_paths_with_results(&self.drv_path, OUT, builds)
+                .await?;
         }
         let out_link = link(out_link, &self.out_path).map_err(|source| Error::Io {
             action: "write link",

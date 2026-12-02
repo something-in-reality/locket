@@ -90,7 +90,9 @@ The declaration locket runs lives in `~/code/infrastructure`, a separate reposit
   (`Writer::append`, conditional on the topic's newest when asked) and read one way
   (`Log::fold`). Appends are at least once, so every fold is idempotent. Records: `Declaration`
   (topology, each host's derivation, closure and builder), `Deploy` (a build's result), `Status`
-  (what a host runs or failed to switch to), `Diagnostic` (a journal entry). Every decision is a
+  (what a host runs or failed to switch to), `Diagnostic` (a journal entry), `Progress` (a stage
+  of a host's way to its system, build, fetch, switch or confirm, with its counts: derivations
+  built as nix's `Builds` activity reports them, bytes of the closure held). Every decision is a
   method of `protocol::fold::Ref` and reads time only from records, so a log replays to the same
   decisions. Every persisted value is an `identity::Format`: a version, then postcard.
 - **Moving the log.** The log's host binds a second endpoint under `Seed<Log>`'s key, serving
@@ -118,7 +120,10 @@ The declaration locket runs lives in `~/code/infrastructure`, a separate reposit
 - **Deploy by pull.** `apply` plans, creates absent machines, then publishes, asking nothing: it
   appends the `Declaration` and serves each derivation's closure until an object host holds it. A builder installs the derivation closure, builds, appends a `Deploy`. A host
   installs its system's closure, switches, appends a `Status`. A Mac has no builder: it builds its
-  own. A closure is one iroh-blobs hash sequence, verified by BLAKE3.
+  own. A closure is one iroh-blobs hash sequence, verified by BLAKE3. Each appends a `Progress`
+  as its stage changes and at coarse steps within one, best-effort through one task per process
+  (`daemon`'s `tasks::progress`), so an append never delays or fails a deployment; `status` shows
+  the furthest toward the newest `Declaration` until the host's `Status` names its system.
 - **The switch.** `locket switch`, a transient systemd unit, records its trial, activates as
   `switch-to-configuration test`, and commits the profile and boot entry once the process has
   folded the log while running the target; otherwise it reactivates the previous system and the
@@ -136,7 +141,8 @@ The declaration locket runs lives in `~/code/infrastructure`, a separate reposit
 
 Not built: recovering a log whose named host is gone for good; moving the log between hosts that
 do not both run a release that moves logs, or to a host the same `apply` creates; replication of
-the log beyond one follower during a move; trial activation on macOS; tunables. Stored on
+the log beyond one follower during a move; trial activation on macOS; tunables; compaction of the
+`progress` topic, whose superseded records the log keeps. Stored on
 purpose: a host's journal cursor and a switch's trial, and the mode of a log's store.
 
 ## Invariants

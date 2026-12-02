@@ -7,9 +7,10 @@
 //! then reads the system the host moves to from it ([`protocol::fold::Ref::next`]): when there is
 //! one, it installs the system's closure, which the host's builder built, or builds the system
 //! itself when the declaration assigns it no builder, as a Mac's; and switches to it
-//! ([`Platform::switch`]). A build or a switch that fails appends a failed `Status`, which stands
-//! until the next `Deploy` of its system, or for a system the host builds, the next
-//! `Declaration`.
+//! ([`Platform::switch`]), reporting each stage and its counts as a `Progress`
+//! ([`Reports`](super::progress::Reports)). A build or a switch that fails appends a failed
+//! `Status`, which stands until the next `Deploy` of its system, or for a system the host builds,
+//! the next `Declaration`.
 
 use std::convert::Infallible;
 use std::sync::Arc;
@@ -19,22 +20,25 @@ use futures_util::{Stream, StreamExt as _};
 use identity::{EndpointId, Host, Id};
 use log::server::Server;
 use log::{Log, Writer};
-use protocol::{Folds, Source, Status};
+use protocol::{Folds, Source, Stage, Status};
 use tokio::sync::watch;
 use tracing::{info, warn};
 
 use super::backoff::{Backoff, Reconcile};
+use super::progress::Appender;
 use super::report;
 use crate::install::{self, Installer};
 use crate::platform::{Platform, Reporter};
 use crate::seat::LOG;
 
-/// The converge task: this host, its writer of `Status`, the log, how it installs a closure and
-/// builds a system, its platform, and whether the process leads the log.
+/// The converge task: this host, its writer of `Status`, its appender of `Progress`, the log, how
+/// it installs a closure and builds a system, its platform, and whether the process leads the
+/// log.
 #[derive(Debug)]
 pub(crate) struct Converge<P> {
     host: Id<Host>,
     writer: Writer<Status>,
+    progress: Appender,
     log: Log,
     installer: Installer,
     platform: Arc<P>,
@@ -42,13 +46,14 @@ pub(crate) struct Converge<P> {
 }
 
 impl<P: Platform> Converge<P> {
-    /// Returns the converge task of `host`, appending to `log`, installing with `installer`,
-    /// reading and switching the machine through `platform`, and keeping the system while
-    /// `leads` holds that the process leads the log and the newest `Declaration` names another
-    /// host for it ([`protocol::fold::Ref::next`]).
+    /// Returns the converge task of `host`, appending to `log` and its `Progress` to `progress`,
+    /// installing with `installer`, reading and switching the machine through `platform`, and
+    /// keeping the system while `leads` holds that the process leads the log and the newest
+    /// `Declaration` names another host for it ([`protocol::fold::Ref::next`]).
     pub(crate) fn new(
         host: Id<Host>,
         log: &Log,
+        progress: Appender,
         installer: Installer,
         platform: Arc<P>,
         leads: watch::Receiver<bool>,
@@ -56,6 +61,7 @@ impl<P: Platform> Converge<P> {
         Converge {
             host,
             writer: log.writer(),
+            progress,
             log: log.clone(),
             installer,
             platform,
@@ -111,12 +117,19 @@ impl<P: Platform> Reconcile for Converge<P> {
                 writer: &mut self.writer,
                 folds,
                 log: &self.log,
+                progress: &self.progress,
             };
             let committed = self.platform.report(&mut reporter).await?;
             let leads = *self.leads.borrow();
-            let Some((system, source)) = folds.borrow().next(self.host, &committed, leads) else {
+            let next = {
+                let folds = folds.borrow();
+                let newest = folds.declaration().map(|newest| newest.offset);
+                folds.next(self.host, &committed, leads).zip(newest)
+            };
+            let Some(((system, source), newest)) = next else {
                 return Ok(());
             };
+            let mut reports = self.progress.reports(self.host, newest);
             let mut daemon = self.installer.daemon().await?;
             // The build's out-link, which roots the system until the switch.
             let link = tempfile::tempdir()?;
@@ -127,8 +140,10 @@ impl<P: Platform> Reconcile for Converge<P> {
                         let providers = providers.into_iter().map(EndpointId::from).collect();
                         let installer = &self.installer;
                         let store_path = system.store_path();
+                        reports.stage(Stage::Fetch);
+                        let fetching = |held, total| reports.fetching(held, total);
                         installer
-                            .install(store_path, closure, providers, &mut daemon)
+                            .install(store_path, closure, providers, &mut daemon, fetching)
                             .await?;
                         Ok(Ok(system.clone()))
                     }
@@ -136,9 +151,11 @@ impl<P: Platform> Reconcile for Converge<P> {
                         info!(%system, "building");
                         let providers = install::providers(&declaration);
                         let out_link = link.path().join("system");
+                        reports.stage(Stage::Build);
+                        let building = |builds| reports.building(builds);
+                        let installer = &self.installer;
                         let built =
-                            self.installer
-                                .build(&build, &providers, &mut daemon, &out_link);
+                            installer.build(&build, &providers, &mut daemon, &out_link, building);
                         built.await
                     }
                 }
@@ -156,6 +173,7 @@ impl<P: Platform> Reconcile for Converge<P> {
                         Server::create_replica(self.platform.state().join(LOG))?;
                     }
                     info!(system = %ready, "switching");
+                    reports.stage(Stage::Switch);
                     self.platform.switch(&ready).await?
                 }
                 Err(error) => Err(error),

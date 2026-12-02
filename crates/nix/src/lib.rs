@@ -50,7 +50,7 @@
 //! .await?;
 //! if deployed.as_ref() != Some(derivation.out_path()) {
 //!     let mut daemon = Daemon::connect(Daemon::SOCKET).await?;
-//!     derivation.build(&mut daemon, Path::new("result")).await?;
+//!     derivation.build(&mut daemon, Path::new("result"), |_| {}).await?;
 //! }
 //! # Ok(())
 //! # }
@@ -86,6 +86,7 @@ pub use expression::Expression;
 pub use file_system_object::FileSystemObject;
 pub use flake_ref::FlakeRef;
 pub use lock_file::LockFile;
+pub use log::Builds;
 pub use nar_hash::NarHash;
 pub use path_info::{ContentAddress, PathInfo};
 pub use platform::Platform;

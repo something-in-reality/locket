@@ -113,7 +113,7 @@ impl<'a> Mac<'a> {
         bar.phase("building");
         let link = tempfile::tempdir()?;
         let system = derivation
-            .build(daemon, &link.path().join("system"))
+            .build(daemon, &link.path().join("system"), |_| {})
             .await
             .with_context(|| {
                 format!("failed to build the system of host `{}`", self.host.name())

@@ -8,7 +8,8 @@
 //! - A message is an event at its own level.
 //! - Any other line is an event carrying the line.
 //!
-//! A [`Log`] keeps what a failure reports.
+//! A [`Log`] keeps what a failure reports, and reads [`Builds`] from the `Builds` activity's
+//! progress.
 
 use std::collections::{HashMap, VecDeque};
 use std::fmt;
@@ -116,6 +117,24 @@ impl From<u64> for ResultType {
     }
 }
 
+/// The progress of nix's `Builds` activity, the derivations one realisation builds, as nix's
+/// worker reports it: `done` of `expected` built, `running` and `failed`.
+///
+/// `expected` counts every derivation the realisation builds, `done` included: it grows as the
+/// worker finds more to build, and counts a build that just finished twice until the worker
+/// retires its goal, so the last report of a realisation of one derivation is `1` of `2`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Builds {
+    /// The derivations built.
+    pub done: u64,
+    /// The derivations to build in all.
+    pub expected: u64,
+    /// The derivations building.
+    pub running: u64,
+    /// The derivations that failed to build.
+    pub failed: u64,
+}
+
 /// A field of a result: an integer or a string.
 #[derive(Clone, PartialEq, Eq, Deserialize)]
 #[serde(untagged)]
@@ -174,8 +193,8 @@ macro_rules! span_at {
 pub(crate) struct Log {
     /// The operation's span, parent of nix's root activities.
     root: Span,
-    /// The span of each running activity.
-    activities: HashMap<u64, Span>,
+    /// The type and span of each running activity.
+    activities: HashMap<u64, (ActivityType, Span)>,
     /// nix's error messages and other programs' lines, in order, stripped of styling.
     reported: Vec<String>,
     /// The last [`CAUSES`] build log lines naming an error or a signal.
@@ -213,7 +232,9 @@ impl Log {
     fn line(&mut self, line: &str) {
         match line.parse::<Event>() {
             Ok(Event::Unknown) => trace!(parent: &self.root, "{line}"),
-            Ok(event) => self.event(event),
+            Ok(event) => {
+                self.event(event);
+            }
             Err(_) => {
                 info!(parent: &self.root, "{line}");
                 self.reported.push(line.to_owned());
@@ -221,8 +242,9 @@ impl Log {
         }
     }
 
-    /// Maps one event onto `tracing`.
-    pub(crate) fn event(&mut self, event: Event) {
+    /// Maps one event onto `tracing`, and returns the `Builds` activity's progress when the event
+    /// reports it.
+    pub(crate) fn event(&mut self, event: Event) -> Option<Builds> {
         match event {
             Event::Start {
                 id,
@@ -231,19 +253,46 @@ impl Log {
                 kind,
                 text,
             } => {
-                let parent = self.activities.get(&parent).unwrap_or(&self.root);
+                let parent = self
+                    .activities
+                    .get(&parent)
+                    .map_or(&self.root, |(_, span)| span);
                 let activity: &'static str = kind.into();
                 let span = span_at!(level, parent: parent, "nix", activity, text);
                 if kind == ActivityType::Build {
                     info!(parent: &span, "{text}");
                 }
-                self.activities.insert(id, span);
+                self.activities.insert(id, (kind, span));
             }
             Event::Stop { id } => {
                 self.activities.remove(&id);
             }
             Event::Result { id, kind, fields } => {
-                let span = self.activities.get(&id).unwrap_or(&self.root);
+                let (activity, span) = self
+                    .activities
+                    .get(&id)
+                    .map_or((ActivityType::Unknown, &self.root), |(activity, span)| {
+                        (*activity, span)
+                    });
+                if let (
+                    ActivityType::Builds,
+                    ResultType::Progress,
+                    [
+                        Field::Integer(done),
+                        Field::Integer(expected),
+                        Field::Integer(running),
+                        Field::Integer(failed),
+                    ],
+                ) = (activity, kind, fields.as_slice())
+                {
+                    trace!(parent: span, done, expected, running, failed, "builds");
+                    return Some(Builds {
+                        done: *done,
+                        expected: *expected,
+                        running: *running,
+                        failed: *failed,
+                    });
+                }
                 if let (
                     ResultType::BuildLogLine | ResultType::PostBuildLogLine,
                     [Field::Text(line)],
@@ -270,6 +319,7 @@ impl Log {
             }
             Event::Unknown => {}
         }
+        None
     }
 }
 

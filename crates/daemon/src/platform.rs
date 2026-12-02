@@ -13,10 +13,11 @@ use iroh::Endpoint;
 use iroh::endpoint::Builder;
 use log::{Log, Writer};
 use nix::{Daemon, System};
-use protocol::{Folds, Relay, Status};
+use protocol::{Build, Folds, Relay, Stage, Status};
 use tokio::signal::unix::{SignalKind, signal};
 use tokio::task::JoinSet;
 
+use crate::tasks::progress::Appender;
 use crate::tasks::report;
 
 /// The first wait after a failed reconcile, which doubles up to an hour.
@@ -136,7 +137,7 @@ pub enum Bound {
     Log,
 }
 
-/// What a platform appends a host's `Status` with, and the log it reads.
+/// What a platform appends a host's `Status` and `Progress` with, and the log it reads.
 #[derive(Debug)]
 #[cfg_attr(
     not(feature = "test-utils"),
@@ -155,6 +156,8 @@ pub struct Reporter<'a> {
         expect(dead_code, reason = "a Mac's switch has no trial to confirm")
     )]
     pub(crate) log: &'a Log,
+    /// The host's appender of `Progress`.
+    pub(crate) progress: &'a Appender,
 }
 
 impl Reporter<'_> {
@@ -170,5 +173,23 @@ impl Reporter<'_> {
     )]
     pub async fn append(&mut self, status: &Status) -> Result<()> {
         report(self.host, self.writer, self.folds, status).await
+    }
+
+    /// Reports that the host confirms its switch to `system`, as a `Progress` toward the newest
+    /// `Declaration` when it names `system` for the host.
+    #[cfg_attr(
+        not(target_os = "linux"),
+        expect(dead_code, reason = "a Mac's switch has no trial to confirm")
+    )]
+    pub(crate) fn confirming(&self, system: &System) {
+        let folds = self.folds.borrow();
+        let Some(newest) = folds.declaration() else {
+            return;
+        };
+        let build = newest.payload.builds().get(&self.host);
+        if build.map(Build::system).as_ref() == Some(system) {
+            let mut reports = self.progress.reports(self.host, newest.offset);
+            reports.stage(Stage::Confirm);
+        }
     }
 }

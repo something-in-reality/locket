@@ -15,8 +15,8 @@ use log::server::Server;
 use log::{Log, Offset, Payload, Record};
 use protocol::admission::{self, Admission, Client};
 use protocol::{
-    Declaration, Declarations, Deploy, Deploys, Diagnostic, Folds, Roles, Status, Statuses,
-    Topology,
+    Declaration, Declarations, Deploy, Deploys, Diagnostic, Folds, Progress, Progresses, Roles,
+    Status, Statuses, Topology,
 };
 use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
@@ -47,7 +47,13 @@ const LOOPBACK: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0)
 /// Returns the folds of a log whose declaration fold is `declarations`.
 fn folds(declarations: Declarations) -> Folds {
     let deploys = watch::channel(Deploys::default()).1;
-    Folds::new(declarations, deploys, watch::channel(Statuses::default()).1)
+    let statuses = watch::channel(Statuses::default()).1;
+    Folds::new(
+        declarations,
+        deploys,
+        statuses,
+        watch::channel(Progresses::default()).1,
+    )
 }
 
 /// Returns a builder of an endpoint bound at `bind` alone, a loopback address, with relays
@@ -220,7 +226,12 @@ async fn hosts_are_admitted_by_the_declaration_and_processes_by_signature() {
     );
     assert!(reaches(client.endpoint(), host).await, "a signed process");
     let signed = [Declaration::TOPIC, "model"];
-    let hosts = [Status::TOPIC, Deploy::TOPIC, Diagnostic::TOPIC];
+    let hosts = [
+        Status::TOPIC,
+        Deploy::TOPIC,
+        Diagnostic::TOPIC,
+        Progress::TOPIC,
+    ];
     for topic in signed {
         assert!(admission.writes(&process, topic), "{topic}");
         assert!(!admission.writes(&host, topic), "{topic}");
@@ -244,6 +255,7 @@ async fn hosts_are_admitted_by_the_declaration_and_processes_by_signature() {
     assert!(reaches(client.endpoint(), host).await, "a signed process");
     let dev = EndpointId::from(dev);
     assert!(admission.writes(&dev, Status::TOPIC));
+    assert!(admission.writes(&dev, Progress::TOPIC));
     assert!(!admission.writes(&dev, Deploy::TOPIC));
     assert!(admission.writes(&host, Deploy::TOPIC));
     assert!(!admission.writes(&dev, Declaration::TOPIC));

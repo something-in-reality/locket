@@ -20,7 +20,7 @@ use identity::{EndpointId, Host, Id, Name};
 use log::{Offset, Record};
 use nix::System;
 use protocol::fold::Ref;
-use protocol::{Change, Declaration, Diagnostic, Folds, Outcome, Progress};
+use protocol::{Change, Declaration, Diagnostic, Folds, Outcome, Phase};
 use tokio::sync::watch;
 use tokio::time::{Instant, sleep_until};
 
@@ -128,12 +128,12 @@ impl From<Change> for Mark {
     }
 }
 
-impl From<&Progress> for Mark {
-    fn from(progress: &Progress) -> Mark {
-        match progress {
-            Progress::Pending | Progress::Built => Mark::Working,
-            Progress::Running => Mark::Done,
-            Progress::Failed(_) => Mark::Failed,
+impl From<&Phase> for Mark {
+    fn from(phase: &Phase) -> Mark {
+        match phase {
+            Phase::Pending | Phase::Built => Mark::Working,
+            Phase::Running => Mark::Done,
+            Phase::Failed(_) => Mark::Failed,
         }
     }
 }
@@ -204,14 +204,14 @@ pub(crate) fn line(name: &Name, host: Id<Host>, folds: &Ref<'_>, layout: &Layout
     if folds.unreported(host) {
         return unreported(name);
     }
-    let line = match folds.progress(host) {
-        Some(progress) => {
-            let line = Line::new((&progress).into(), name.as_str().into());
-            match progress {
-                Progress::Pending => line.with(Detail::text("building")),
-                Progress::Built => line.with(Detail::text("switching")),
-                Progress::Running => line,
-                Progress::Failed(failure) => line.with(Detail::Text(failure.to_string())),
+    let line = match folds.phase(host) {
+        Some(phase) => {
+            let line = Line::new((&phase).into(), name.as_str().into());
+            match phase {
+                Phase::Pending => line.with(Detail::text("building")),
+                Phase::Built => line.with(Detail::text("switching")),
+                Phase::Running => line,
+                Phase::Failed(failure) => line.with(Detail::Text(failure.to_string())),
             }
         }
         None => {
@@ -236,12 +236,12 @@ pub(crate) struct Report {
     hosts: BTreeMap<Name, Waited>,
 }
 
-/// A host `apply` waits for: its id, its builder, and the progress last printed.
+/// A host `apply` waits for: its id, its builder, and the phase last printed.
 #[derive(Debug)]
 struct Waited {
     id: Id<Host>,
     builder: Option<Id<Host>>,
-    progress: Progress,
+    phase: Phase,
 }
 
 impl Report {
@@ -252,15 +252,8 @@ impl Report {
         hosts: impl Iterator<Item = (Name, Id<Host>, Option<Id<Host>>)>,
     ) -> Report {
         let hosts = hosts.map(|(host, id, builder)| {
-            let progress = Progress::Pending;
-            (
-                host,
-                Waited {
-                    id,
-                    builder,
-                    progress,
-                },
-            )
+            let phase = Phase::Pending;
+            (host, Waited { id, builder, phase })
         });
         Report {
             declaration,
@@ -278,15 +271,15 @@ impl Report {
         }
         let mut lines = Vec::new();
         for (host, waited) in &mut self.hosts {
-            if waited.progress.is_final() {
+            if waited.phase.is_final() {
                 continue;
             }
-            let Some(progress) = folds.progress(waited.id) else {
+            let Some(phase) = folds.phase(waited.id) else {
                 continue;
             };
-            if pending || progress != waited.progress {
+            if pending || phase != waited.phase {
                 lines.push((host.clone(), line(host, waited.id, folds, layout)));
-                waited.progress = progress;
+                waited.phase = phase;
             }
         }
         lines
@@ -297,8 +290,8 @@ impl Report {
     /// each store path named by its name alone.
     fn step(&self, host: &Name, diagnostics: &Diagnostics) -> Option<String> {
         let waited = self.hosts.get(host)?;
-        let author = match waited.progress {
-            Progress::Pending => waited.builder.unwrap_or(waited.id),
+        let author = match waited.phase {
+            Phase::Pending => waited.builder.unwrap_or(waited.id),
             _ => waited.id,
         };
         let newest = diagnostics.get(&EndpointId::from(author))?;
@@ -306,14 +299,14 @@ impl Report {
         Some(line.split(' ').map(stored).collect::<Vec<_>>().join(" "))
     }
 
-    /// Returns the mark of each host's progress.
+    /// Returns the mark of each host's phase.
     pub(crate) fn marks(&self) -> impl Iterator<Item = Mark> + '_ {
-        self.hosts.values().map(|waited| (&waited.progress).into())
+        self.hosts.values().map(|waited| (&waited.phase).into())
     }
 
     /// Returns how the report's hosts stand together.
     fn outcome(&self) -> Outcome {
-        self.hosts.values().map(|waited| &waited.progress).collect()
+        self.hosts.values().map(|waited| &waited.phase).collect()
     }
 }
 
@@ -522,7 +515,7 @@ pub(crate) fn plans(
 
 #[cfg(test)]
 mod tests {
-    use protocol::{Deploy, Deploys, Status, Statuses};
+    use protocol::{Deploy, Deploys, Progresses, Status, Statuses};
 
     use super::*;
     use crate::apply::tests::{
@@ -566,6 +559,7 @@ mod tests {
                 watch::channel(Some(self.declaration.clone())).1,
                 watch::channel(self.deploys.clone()).1,
                 watch::channel(self.statuses.clone()).1,
+                watch::channel(Progresses::default()).1,
             )
         }
 
@@ -712,9 +706,10 @@ mod tests {
         let (_declarations, declarations) = watch::channel(Some(recorded.declaration.clone()));
         let (_deploys, deploys) = watch::channel(recorded.deploys.clone());
         let (_statuses, statuses) = watch::channel(recorded.statuses.clone());
+        let (_progresses, progresses) = watch::channel(Progresses::default());
         let (logged, diagnostics) = watch::channel(Diagnostics::new());
         let followed = Followed {
-            folds: Folds::new(declarations, deploys, statuses),
+            folds: Folds::new(declarations, deploys, statuses, progresses),
             diagnostics,
         };
         let started = Instant::now();

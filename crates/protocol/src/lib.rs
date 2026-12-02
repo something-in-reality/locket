@@ -6,17 +6,19 @@
 //! - Records, each a `log::Payload` on its own topic: a signed `locket` process appends a
 //!   [`Declaration`] of the [`Topology`] and each host's [`Build`]; a builder appends a [`Deploy`]
 //!   for each build it is assigned, and a darwin host builds its own; each host appends a
-//!   [`Status`] of the system it runs and a [`Diagnostic`] per journal entry of locket's units.
+//!   [`Status`] of the system it runs and a [`Diagnostic`] per journal entry of locket's units;
+//!   a builder and each host append [`Progress`] as a host's way to its system goes on.
 //! - [`Topology`]: the hosts and their [`Roles`], which decide the cluster's hosts, the blob
-//!   providers, and the writers of `deploy` (the builders) and of `status` and `diagnostic` (every
-//!   host). A signed process writes every other topic.
+//!   providers, and the writers of `deploy` (the builders) and of `status`, `diagnostic` and
+//!   `progress` (every host). A signed process writes every other topic.
 //! - [`admission`]: who reaches a host's endpoint and what they may do there.
 //! - [`Relay`]: the relay preset every endpoint of a cluster is built with.
 //! - [`process::Process`]: the configuration a host's process reads from its closure.
-//! - [`Folds`]: the folds of the `declaration`, `deploy` and `status` topics.
+//! - [`Folds`]: the folds of the `declaration`, `deploy`, `status` and `progress` topics.
 //! - The decisions: methods of [`fold::Ref`] and of a `Declaration`, among them what
-//!   `locket apply` plans and reports, a host's [`Change`] and [`Progress`], and their
-//!   [`Outcome`]. They read time only from records, so a log replays to the same decisions.
+//!   `locket apply` plans and reports, a host's [`Change`] and [`Phase`], their [`Outcome`],
+//!   and how far its way has come. They read time only from records, so a log replays to the
+//!   same decisions.
 //!
 //! # Examples
 //!
@@ -39,6 +41,7 @@ mod deploy;
 mod diagnostic;
 mod error;
 pub mod fold;
+mod plan;
 pub mod process;
 mod progress;
 mod relay;
@@ -50,8 +53,9 @@ pub use declaration::{Build, Declaration, Declarations};
 pub use deploy::Deploy;
 pub use diagnostic::{Diagnostic, Priority};
 pub use error::{Error, Result};
-pub use fold::{Deploys, Folds, Source, Statuses};
-pub use progress::{Change, Failure, Outcome, Progress};
+pub use fold::{Deploys, Folds, Progresses, Source, Statuses};
+pub use plan::{Change, Failure, Outcome, Phase};
+pub use progress::{Counts, Progress, Stage, Unit};
 pub use relay::Relay;
 pub use semver::Version;
 pub use status::Status;

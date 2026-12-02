@@ -10,7 +10,7 @@ use anyhow::{Context as _, Result};
 use identity::EndpointId;
 use iroh::Endpoint;
 use log::Record;
-use nix::{Daemon, StorePath, System};
+use nix::{Builds, Daemon, StorePath, System};
 use object::Store;
 use protocol::{Build, Closure, Declaration};
 
@@ -52,10 +52,11 @@ impl Installer {
     }
 
     /// Adds `closure`, whose root is `store_path`, to the store `daemon` holds, when it lacks the
-    /// root ([`closure::install`]). A host with a blob store installs through it: it fetches the
-    /// closure from `providers`, a no-op when it holds it, and installs from itself, and streams
-    /// from `providers` what its own store fails to give. Any other host streams each NAR from
-    /// `providers`.
+    /// root ([`closure::install`]), calling `progress` with the bytes of the closure the store
+    /// holds and its size as the installation goes on. A host with a blob store installs through
+    /// it: it fetches the closure from `providers`, a no-op when it holds it, and installs from
+    /// itself, and streams from `providers` what its own store fails to give. Any other host
+    /// streams each NAR from `providers`.
     ///
     /// # Errors
     ///
@@ -66,13 +67,15 @@ impl Installer {
         closure: Closure,
         providers: Vec<EndpointId>,
         daemon: &mut Daemon,
+        progress: impl FnMut(u64, u64),
     ) -> Result<()> {
         let installed = async {
             if daemon.query_path_info(store_path).await?.is_some() {
                 return Ok(());
             }
             let store = self.store.as_ref();
-            let installed = closure::install(closure, store, &self.endpoint, providers, daemon);
+            let installed =
+                closure::install(closure, store, &self.endpoint, providers, daemon, progress);
             anyhow::Ok(installed.await?)
         };
         tokio::time::timeout(INSTALL, installed)
@@ -82,7 +85,8 @@ impl Installer {
     }
 
     /// Installs the closure of `build`'s derivation from `providers` unless the store holds its
-    /// system, and builds the system, rooted at `out_link`. Returns inside `Ok` the failure a
+    /// system, and builds the system, rooted at `out_link`, calling `builds` with each progress of
+    /// the build's [`Builds`]. Returns inside `Ok` the failure a
     /// record holds, a builder's `Deploy` or a Mac's `Status`: nix reporting the build failed, the
     /// build outlasting [`BUILD`], or the derivation's closure failing to install for good: a
     /// failure that is not [`transient`](tasks::transient).
@@ -98,6 +102,7 @@ impl Installer {
         providers: &[EndpointId],
         daemon: &mut Daemon,
         out_link: &Path,
+        builds: impl FnMut(Builds),
     ) -> Result<Result<System, String>> {
         let derivation = &build.derivation;
         let held = daemon.query_path_info(derivation.out_path());
@@ -111,6 +116,7 @@ impl Installer {
                     build.closure,
                     providers.to_vec(),
                     daemon,
+                    |_, _| {},
                 )
                 .await;
             match installed {
@@ -119,7 +125,7 @@ impl Installer {
                 Err(error) => return Ok(Err(format!("{error:#}"))),
             }
         }
-        let built = derivation.build(daemon, out_link);
+        let built = derivation.build(daemon, out_link, builds);
         match tokio::time::timeout(BUILD, built).await {
             Ok(Ok(system)) => Ok(Ok(system)),
             Ok(Err(error @ nix::Error::Build { .. })) => Ok(Err(error.to_string())),

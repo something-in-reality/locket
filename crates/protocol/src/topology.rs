@@ -12,6 +12,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use crate::deploy::Deploy;
 use crate::diagnostic::Diagnostic;
 use crate::error::{Error, Result};
+use crate::progress::Progress;
 use crate::status::Status;
 
 /// A responsibility a cluster declares once, in `[roles]`, spelled in lowercase.
@@ -138,12 +139,12 @@ pub(crate) enum Writers {
 }
 
 impl Writers {
-    /// Returns the writers of `topic` if hosts author it: `deploy` the builders, `status` and
-    /// `diagnostic` every host.
+    /// Returns the writers of `topic` if hosts author it: `deploy` the builders, `status`,
+    /// `diagnostic` and `progress` every host.
     pub(crate) fn of(topic: &str) -> Option<Writers> {
         match topic {
             Deploy::TOPIC => Some(Writers::Role(Role::Builder)),
-            Status::TOPIC | Diagnostic::TOPIC => Some(Writers::Hosts),
+            Status::TOPIC | Diagnostic::TOPIC | Progress::TOPIC => Some(Writers::Hosts),
             _ => None,
         }
     }

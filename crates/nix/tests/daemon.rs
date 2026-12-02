@@ -256,8 +256,9 @@ async fn evaluate(name: &str, script: &str) -> Derivation<System> {
     .expect("the derivation")
 }
 
-// A derivation builds through this machine's daemon, is built from then on, its out-link points
-// at its output, and a builder that fails is a failed build with its status.
+// A derivation builds through this machine's daemon, its `Builds` progress ending at one built, is
+// built from then on, its out-link points at its output, and a builder that fails is a failed
+// build with its status.
 #[tokio::test]
 #[ignore = "needs this machine's nix daemon to build"]
 async fn derivation_builds_through_the_daemon() {
@@ -272,10 +273,17 @@ async fn derivation_builds_through_the_daemon() {
         .await
         .expect("this machine's daemon");
     assert!(!derivation.built(&mut daemon).await.expect("the query"));
+    let mut reported = Vec::new();
     let built = derivation
-        .build(&mut daemon, &out_link)
+        .build(&mut daemon, &out_link, |builds| reported.push(builds))
         .await
         .expect("the build");
+    let last = reported.last().expect("the builds' progress");
+    assert_eq!((last.done, last.failed), (1, 0), "{reported:?}");
+    assert!(
+        reported.iter().all(|builds| builds.done <= builds.expected),
+        "{reported:?}"
+    );
     assert_eq!(built.store_path(), derivation.out_path());
     assert_eq!(
         std::fs::read_link(&out_link).expect("the out-link"),
@@ -287,7 +295,7 @@ async fn derivation_builds_through_the_daemon() {
 
     let failing = evaluate("locket-daemon-failure", "exit 1").await;
     let refusal = failing
-        .build(&mut daemon, &dir.path().join("failure"))
+        .build(&mut daemon, &dir.path().join("failure"), |_| {})
         .await
         .expect_err("a failing builder");
     assert!(

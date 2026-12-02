@@ -9,8 +9,8 @@ use log::{Offset, Record};
 use nix::StorePath;
 use protocol::admission::Admission;
 use protocol::{
-    Change, Closure, Declaration, Deploy, Deploys, Folds, Outcome, Progress, Source, Status,
-    Statuses,
+    Change, Closure, Counts, Declaration, Deploy, Deploys, Folds, Outcome, Phase, Progress,
+    Progresses, Source, Stage, Status, Statuses, Unit,
 };
 use serde::Deserialize;
 use tokio::sync::watch;
@@ -29,12 +29,14 @@ struct Replay {
     declaration: Vec<Recorded<Declaration>>,
     deploy: Vec<Recorded<RecordedDeploy>>,
     status: Vec<Recorded<RecordedStatus>>,
+    progress: Vec<Recorded<RecordedProgress>>,
     decisions: Decisions,
     retry: Vec<Retry>,
     unbuilt: Vec<Unbuilt>,
     writes: Vec<Writes>,
     plan: Vec<Plan>,
     outcome: Vec<Outcomes>,
+    progressed: Vec<Progressed>,
 }
 
 /// A record: the log's fields beside its payload's.
@@ -72,6 +74,45 @@ struct RecordedDeploy {
 struct RecordedStatus {
     system: StorePath,
     error: Option<String>,
+}
+
+/// A `Progress`'s payload: the stage and the counts by their words.
+#[derive(Debug, Deserialize)]
+struct RecordedProgress {
+    host: Id<Host>,
+    declaration: u64,
+    stage: String,
+    counts: Option<RecordedCounts>,
+}
+
+#[derive(Debug, Deserialize)]
+struct RecordedCounts {
+    done: u64,
+    total: u64,
+    unit: String,
+}
+
+impl RecordedProgress {
+    fn progress(&self) -> Progress {
+        let stage = Stage::ALL
+            .into_iter()
+            .find(|stage| stage.to_string() == self.stage);
+        let counts = self.counts.as_ref().map(|counts| Counts {
+            done: counts.done,
+            total: counts.total,
+            unit: match counts.unit.as_str() {
+                "derivations" => Unit::Derivations,
+                "bytes" => Unit::Bytes,
+                unit => panic!("unknown unit {unit}"),
+            },
+        });
+        Progress {
+            host: self.host,
+            declaration: Offset::from(self.declaration),
+            stage: stage.expect("a stage"),
+            counts,
+        }
+    }
 }
 
 /// What the decisions answer over the whole log.
@@ -145,7 +186,7 @@ struct Tags {
 
 /// One host the newest declaration names, by the offsets of its `Deploy` for that declaration,
 /// its newest successful `Status`, and its failed switch to its target since that `Deploy`, and
-/// its progress toward its target.
+/// its phase toward its target.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct HostAnswers {
@@ -153,7 +194,7 @@ struct HostAnswers {
     deployed: Option<u64>,
     running: Option<u64>,
     failure: Option<u64>,
-    progress: String,
+    phase: String,
 }
 
 /// What the newest declaration's topology decides.
@@ -207,6 +248,22 @@ struct Outcomes {
     outcome: String,
 }
 
+/// The `Progress` that tells how far each of `host`'s way has come after the record at `at`.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Progressed {
+    at: u64,
+    host: Vec<HostProgress>,
+}
+
+/// The offset of the `Progress` that tells how far `host`'s way has come, or none.
+#[derive(Debug, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+struct HostProgress {
+    host: Name,
+    offset: Option<u64>,
+}
+
 /// Returns the result an optional error records.
 fn result<T>(error: Option<&String>, ok: impl FnOnce() -> T) -> Result<T, String> {
     error.cloned().map_or_else(|| Ok(ok()), Err)
@@ -217,6 +274,7 @@ struct Folded {
     declaration: Option<Record<Declaration>>,
     deploys: Deploys,
     statuses: Statuses,
+    progresses: Progresses,
 }
 
 impl Folded {
@@ -226,6 +284,7 @@ impl Folded {
             watch::channel(self.declaration.clone()).1,
             watch::channel(self.deploys.clone()).1,
             watch::channel(self.statuses.clone()).1,
+            watch::channel(self.progresses.clone()).1,
         )
     }
 }
@@ -259,10 +318,15 @@ impl Replay {
                 )
             })
         });
+        let progresses = self
+            .progress
+            .iter()
+            .map(|recorded| recorded.record(RecordedProgress::progress));
         Folded {
             declaration: twice(declarations, at, |newest, record| *newest = Some(record)),
             deploys: twice(deploys, at, Deploys::insert),
             statuses: twice(statuses, at, Statuses::insert),
+            progresses: twice(progresses, at, Progresses::insert),
         }
     }
 }
@@ -383,7 +447,7 @@ fn tags_replay_to_the_known_answer() {
 
 // Each host the newest declaration names reads as `locket status` shows it: its `Deploy` for that
 // declaration, the system it runs, its failed switch to its target since that `Deploy`, and its
-// progress.
+// phase.
 #[test]
 fn hosts_replay_to_the_known_answer() {
     let replay = Replay::read();
@@ -398,16 +462,16 @@ fn hosts_replay_to_the_known_answer() {
         .hosts()
         .iter()
         .map(|(name, &host)| {
-            let progress = folds.progress(host).map(|progress| match progress {
-                Progress::Failed(failure) => failure.to_string(),
-                progress => progress.to_string(),
+            let phase = folds.phase(host).map(|phase| match phase {
+                Phase::Failed(failure) => failure.to_string(),
+                phase => phase.to_string(),
             });
             (
                 name.clone(),
                 folds.deploy(host).map(|deploy| u64::from(deploy.offset)),
                 offset(folds.running(host)),
                 offset(folds.failure(host)),
-                progress.unwrap_or_default(),
+                phase.unwrap_or_default(),
             )
         })
         .collect();
@@ -416,13 +480,12 @@ fn hosts_replay_to_the_known_answer() {
         .host
         .iter()
         .map(|case| {
-            let progress = case.progress.clone();
             (
                 case.host.clone(),
                 case.deployed,
                 case.running,
                 case.failure,
-                progress,
+                case.phase.clone(),
             )
         })
         .collect();
@@ -489,16 +552,16 @@ fn outcome_replays_to_the_known_answer() {
     for case in &replay.outcome {
         let held = replay.folds(case.at).folds();
         let folds = held.borrow();
-        let progress: Vec<Progress> = case
+        let phases: Vec<Phase> = case
             .hosts
             .iter()
             .map(|name| {
                 let declaration = folds.declaration().expect("a declaration");
                 let host = declaration.payload.topology().hosts()[name];
-                folds.progress(host).expect("a build")
+                folds.phase(host).expect("a build")
             })
             .collect();
-        let outcome: Outcome = progress.iter().collect();
+        let outcome: Outcome = phases.iter().collect();
         assert_eq!(format!("{outcome:?}"), case.outcome, "{case:?}");
     }
 }
@@ -515,5 +578,33 @@ fn writers_replay_to_the_known_answer() {
         admission.set_folds(replay.folds(case.at).folds());
         let writes = admission.writes(&case.endpoint, &case.topic);
         assert_eq!(writes, case.writes, "{case:?}");
+    }
+}
+
+// How far a host's way has come is its furthest `Progress` toward the newest declaration, from the
+// host or its builder, by stage and then offset: a record of an earlier stage appended late, one
+// toward another declaration, and one from another author tell nothing, and a host that runs its
+// system has none.
+#[test]
+fn progress_replays_to_the_known_answer() {
+    let replay = Replay::read();
+    assert!(!replay.progressed.is_empty());
+    for case in &replay.progressed {
+        let held = replay.folds(case.at).folds();
+        let folds = held.borrow();
+        let declaration = folds.declaration().expect("a declaration");
+        let hosts = declaration.payload.topology().hosts();
+        let progressed: Vec<HostProgress> = case
+            .host
+            .iter()
+            .map(|expected| {
+                let progress = folds.progress(hosts[&expected.host]);
+                HostProgress {
+                    host: expected.host.clone(),
+                    offset: progress.map(|record| u64::from(record.offset)),
+                }
+            })
+            .collect();
+        assert_eq!(progressed, case.host, "after {}", case.at);
     }
 }

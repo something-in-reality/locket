@@ -6,7 +6,8 @@ use identity::{Host, Id, Name};
 use log::Offset;
 use nix::{StorePath, System};
 use protocol::{
-    Build, Closure, Declaration, Deploy, Diagnostic, Priority, Roles, Status, Topology,
+    Build, Closure, Counts, Declaration, Deploy, Diagnostic, Priority, Progress, Roles, Stage,
+    Status, Topology,
 };
 
 const SYSTEM: &str = "/nix/store/zcc3z2y8968rngbmsmwl6lbcpbwhplmg-nixos-system-dev-3-26.11pre-git";
@@ -77,6 +78,39 @@ fn deploy_names_its_host_declaration_and_closure_or_error() {
         failed.to_string(),
         format!("{DEV_3} from declaration 300 failed: error: builder failed\\n  exit 1")
     );
+}
+
+// A progress names its host, declaration and stage, then its counts: derivations as numbers,
+// bytes in the binary unit of the total with one decimal.
+#[test]
+fn progress_names_its_stage_and_counts() {
+    let building = Progress {
+        host: id(DEV_3),
+        declaration: Offset::from(300),
+        stage: Stage::Build,
+        counts: Some(Counts::derivations(14, 112)),
+    };
+    assert_eq!(
+        building.to_string(),
+        format!("{DEV_3} toward declaration 300: build 14 / 112")
+    );
+    let switching = Progress {
+        stage: Stage::Switch,
+        counts: None,
+        ..building
+    };
+    assert_eq!(
+        switching.to_string(),
+        format!("{DEV_3} toward declaration 300: switch")
+    );
+    for (done, total, expected) in [
+        (1_288_490_189, 3_113_851_290, "1.2 / 2.9 GiB"),
+        (512, 1023, "512.0 / 1023.0 B"),
+        (0, 1024, "0.0 / 1.0 KiB"),
+        (0, 0, "0.0 / 0.0 B"),
+    ] {
+        assert_eq!(Counts::bytes(done, total).to_string(), expected);
+    }
 }
 
 #[test]

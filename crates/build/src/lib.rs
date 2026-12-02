@@ -46,7 +46,7 @@
 //! let image = flake
 //!     .boot_image(host)
 //!     .await?
-//!     .build(daemon, std::path::Path::new("result"))
+//!     .build(daemon, std::path::Path::new("result"), |_| {})
 //!     .await?;
 //! let credential = flake.declaration().credential(root, host)?;
 //! let path = format!("{name}.raw");

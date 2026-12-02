@@ -71,7 +71,7 @@ impl<'a> Disks<'a> {
         let credential = self.flake.declaration().credential(self.root, host)?;
         let link = tempfile::tempdir()?;
         let image = image
-            .build(daemon, &link.path().join("image"))
+            .build(daemon, &link.path().join("image"), |_| {})
             .await
             .with_context(|| format!("failed to build the image of host `{}`", host.name()))?;
         let built = image.store_path().clone();
@@ -159,7 +159,7 @@ impl provision::Images for Disks<'_> {
                 let image = self
                     .image(host)
                     .await?
-                    .build(&mut daemon, &link.path().join("image"))
+                    .build(&mut daemon, &link.path().join("image"), |_| {})
                     .await
                     .with_context(|| {
                         format!("failed to build the image of host `{}`", host.name())

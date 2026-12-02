@@ -23,6 +23,7 @@ use crate::platform::{Bound, Platform};
 use crate::seat::Seat;
 use crate::secrets;
 use crate::tasks::backoff::Backoff;
+use crate::tasks::progress::Appender;
 use crate::tasks::{blobs, builder, converge};
 
 /// The directory of ssh's server in the state directory.
@@ -147,12 +148,14 @@ pub async fn serve(
         let folds = Folds::fold(&log.timeout(None)).await?;
         admission.set_folds(folds.clone());
         let installer = Installer::new(endpoint.clone(), store.clone(), &socket);
+        let progress = Appender::spawn(&log);
 
         let mut tasks: JoinSet<Result<Infallible>> = JoinSet::new();
         platform.diagnostics(&mut tasks, &log, &folds);
         let converge = converge::Converge::new(
             host,
             &log,
+            progress.clone(),
             installer.clone(),
             Arc::clone(&platform),
             leading,
@@ -165,8 +168,14 @@ pub async fn serve(
         if let Some(store) = &store
             && process.roles.contains(&Role::Builder)
         {
-            let builder =
-                builder::Builder::new(host, &state, store.clone(), &log, installer.clone())?;
+            let builder = builder::Builder::new(
+                host,
+                &state,
+                store.clone(),
+                &log,
+                progress,
+                installer.clone(),
+            )?;
             tasks.spawn(builder.run(folds.clone(), Backoff::new(first)));
         }
         let seated = async {

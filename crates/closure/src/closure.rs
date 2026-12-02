@@ -18,7 +18,7 @@ use object::Store;
 use protocol::Closure;
 use serde::{Deserialize, Serialize};
 use tokio::io::AsyncRead;
-use tokio_util::io::{ReaderStream, StreamReader};
+use tokio_util::io::{InspectReader, ReaderStream, StreamReader};
 use tracing::warn;
 
 use crate::error::{Error, Result};
@@ -97,7 +97,10 @@ pub fn content(closure: Closure) -> HashAndFormat {
     HashAndFormat::hash_seq(Hash::from_bytes(closure.into()))
 }
 
-/// Adds `closure` to `daemon`'s store: each path the store lacks, from its NAR, in order.
+/// Adds `closure` to `daemon`'s store: each path the store lacks, from its NAR, in order. Calls
+/// `progress` with the bytes of the closure's NARs the store holds and their total, the closure's
+/// NAR size, which its metadata states: once the metadata is read, as each NAR streams in, and as
+/// each path is found held.
 ///
 /// With `store`, the host's blob store, the closure is fetched into it from `providers`
 /// ([`Store::fetch`]) and installed from its blobs, held by a temporary tag until its last path is
@@ -128,7 +131,8 @@ pub fn content(closure: Closure) -> HashAndFormat {
 /// # async fn converge(system: System, closure: Closure, store: Option<Store>, endpoint: Endpoint, objects: Vec<EndpointId>) -> closure::Result<()> {
 /// let mut daemon = Daemon::connect(Daemon::SOCKET).await?;
 /// if daemon.query_path_info(system.store_path()).await?.is_none() {
-///     closure::install(closure, store.as_ref(), &endpoint, objects, &mut daemon).await?;
+///     let progress = |held, total| println!("{held} of {total} bytes");
+///     closure::install(closure, store.as_ref(), &endpoint, objects, &mut daemon, progress).await?;
 /// }
 /// # Ok(())
 /// # }
@@ -139,6 +143,7 @@ pub async fn install(
     endpoint: &Endpoint,
     providers: impl IntoIterator<Item = EndpointId>,
     daemon: &mut Daemon,
+    mut progress: impl FnMut(u64, u64),
 ) -> Result<()> {
     let own = endpoint.id();
     let providers = providers.into_iter().filter(|provider| *provider != own);
@@ -150,7 +155,7 @@ pub async fn install(
             store
                 .fetch(content(closure), providers.iter().copied())
                 .await?;
-            install_from(closure, store, daemon).await
+            install_from(closure, store, daemon, &mut progress).await
         };
         let Err(error) = installed.await else {
             return Ok(());
@@ -169,7 +174,7 @@ pub async fn install(
                 provider,
                 connection,
             };
-            install_from(closure, &blobs, daemon).await
+            install_from(closure, &blobs, daemon, &mut progress).await
         };
         match installed.await {
             Ok(()) => return Ok(()),
@@ -179,8 +184,14 @@ pub async fn install(
     Err(refusal.unwrap_or(Error::NoProvider { closure }))
 }
 
-/// Adds `closure` to `daemon`'s store from `blobs`: each path the store lacks, in order.
-async fn install_from(closure: Closure, blobs: &impl Source, daemon: &mut Daemon) -> Result<()> {
+/// Adds `closure` to `daemon`'s store from `blobs`: each path the store lacks, in order, calling
+/// `progress` as [`install`] does.
+async fn install_from(
+    closure: Closure,
+    blobs: &impl Source,
+    daemon: &mut Daemon,
+    progress: &mut impl FnMut(u64, u64),
+) -> Result<()> {
     let sequence = blobs.bytes(Hash::from_bytes(closure.into())).await?;
     let (metadata, nars) = layout(closure, sequence)?;
     let Metadata(path_infos) =
@@ -194,6 +205,9 @@ async fn install_from(closure: Closure, blobs: &impl Source, daemon: &mut Daemon
             found: format!("{} NARs for {} paths", nars.len(), path_infos.len()),
         });
     }
+    let total = path_infos.iter().map(|path_info| path_info.nar_size).sum();
+    let mut held = 0;
+    progress(held, total);
     for (path_info, nar) in path_infos.iter().zip(nars) {
         daemon.add_temp_root(&path_info.store_path).await?;
         if daemon
@@ -201,10 +215,15 @@ async fn install_from(closure: Closure, blobs: &impl Source, daemon: &mut Daemon
             .await?
             .is_none()
         {
-            daemon
-                .add_to_store_nar(path_info, blobs.reader(nar))
-                .await?;
+            let mut streamed = held;
+            let reader = InspectReader::new(blobs.reader(nar), |chunk: &[u8]| {
+                streamed += chunk.len() as u64;
+                progress(streamed, total);
+            });
+            daemon.add_to_store_nar(path_info, reader).await?;
         }
+        held += path_info.nar_size;
+        progress(held, total);
     }
     Ok(())
 }

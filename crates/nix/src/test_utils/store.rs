@@ -13,10 +13,12 @@ use tokio::net::{UnixListener, UnixStream};
 use tokio::task::AbortHandle;
 
 use crate::daemon::{
-    CLIENT_MAGIC, DAEMON_MAGIC, PROTOCOL, STDERR_ERROR, STDERR_LAST, Status, TRUSTED,
+    CLIENT_MAGIC, DAEMON_MAGIC, PROTOCOL, STDERR_ERROR, STDERR_LAST, STDERR_RESULT,
+    STDERR_START_ACTIVITY, STDERR_STOP_ACTIVITY, Status, TRUSTED,
 };
 use crate::error::{Error, Result};
 use crate::file_system_object::FileSystemObject;
+use crate::log::{ActivityType, ResultType};
 use crate::nar_hash::NarHash;
 use crate::path_info::PathInfo;
 use crate::store_path::{STORE_DIR, StorePath};
@@ -404,17 +406,44 @@ async fn connection(stream: UnixStream, paths: &Mutex<Paths>) -> Result<()> {
             op if op == Op::BuildPathsWithResults as u64 => {
                 let outputs = wire::strings(&mut stream).await?;
                 wire::number(&mut stream).await?;
+                let expected = outputs.len() as u64;
+                // The activity's id, level, type, text, no fields, and parent.
+                Request::default()
+                    .number(STDERR_START_ACTIVITY)
+                    .number(BUILDS)
+                    .number(4)
+                    .number(ActivityType::Builds as u64)
+                    .bytes("")
+                    .number(0)
+                    .number(0)
+                    .write(&mut stream)
+                    .await?;
+                builds(&mut stream, [0, expected, 0, 0]).await?;
                 let mut results = Vec::new();
                 let mut refusal = None;
+                let (mut done, mut failed) = (0, 0);
                 for output in &outputs {
                     let drv_path = output
                         .split_once('!')
                         .map_or(output.as_str(), |(drv, _)| drv);
                     match lock().build(&drv_path.parse()?) {
-                        Ok(result) => results.push((output, result)),
+                        Ok(result) => {
+                            if result.0.succeeded() {
+                                done += 1;
+                            } else {
+                                failed += 1;
+                            }
+                            results.push((output, result));
+                        }
                         Err(message) => refusal = Some(message),
                     }
+                    builds(&mut stream, [done, expected, 0, failed]).await?;
                 }
+                Request::default()
+                    .number(STDERR_STOP_ACTIVITY)
+                    .number(BUILDS)
+                    .write(&mut stream)
+                    .await?;
                 if let Some(message) = refusal {
                     refuse(&mut stream, &message).await?;
                     continue;
@@ -468,6 +497,23 @@ async fn frames(reader: &mut (impl AsyncRead + Unpin)) -> Result<Vec<u8>> {
     }
 }
 
+/// The id of the `Builds` activity of each build the store runs.
+const BUILDS: u64 = 1;
+
+/// Writes the progress of the `Builds` activity, `[done, expected, running, failed]`, as nix's
+/// daemon reports it to a client.
+async fn builds(stream: &mut (impl AsyncWrite + Unpin), progress: [u64; 4]) -> Result<()> {
+    let mut frames = Request::default()
+        .number(STDERR_RESULT)
+        .number(BUILDS)
+        .number(ResultType::Progress as u64)
+        .number(progress.len() as u64);
+    for field in progress {
+        frames = frames.number(0).number(field);
+    }
+    frames.write(stream).await
+}
+
 /// Ends an operation refused with `message`, as nix's daemon writes an error.
 async fn refuse(writer: &mut (impl AsyncWrite + Unpin), message: &str) -> Result<()> {
     Request::default()
@@ -485,10 +531,10 @@ async fn refuse(writer: &mut (impl AsyncWrite + Unpin), message: &str) -> Result
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Daemon, System};
+    use crate::{Builds, Daemon, System};
 
-    // A derivation copied to another store builds there to the output it names; a failing build
-    // reports its error.
+    // A derivation copied to another store builds there to the output it names, its `Builds`
+    // progress reported from none to one built; a failing build reports its error and one failed.
     #[tokio::test]
     async fn derivation_copied_to_another_store_builds_there() {
         let dir = tempfile::tempdir().expect("a directory");
@@ -515,10 +561,18 @@ mod tests {
         }
         assert_eq!(to.added(), [derivation.drv_path().clone()]);
         let link = dir.path().join("result");
+        let mut reported = Vec::new();
         let system = derivation
-            .build(&mut target, &link)
+            .build(&mut target, &link, |builds| reported.push(builds))
             .await
             .expect("the build");
+        let builds = |done, failed| Builds {
+            done,
+            expected: 1,
+            running: 0,
+            failed,
+        };
+        assert_eq!(reported, [builds(0, 0), builds(1, 0)]);
         assert_eq!(system.store_path(), derivation.out_path());
         assert_eq!(to.built(), [derivation.out_path().clone()]);
         assert_eq!(
@@ -528,7 +582,11 @@ mod tests {
         assert!(derivation.built(&mut target).await.expect("a query"));
 
         let failing: Derivation<System> = to.derivation("failing", Err("exit 1".to_owned()));
-        let failed = failing.build(&mut target, &link).await;
+        let mut reported = Vec::new();
+        let failed = failing
+            .build(&mut target, &link, |builds| reported.push(builds))
+            .await;
+        assert_eq!(reported.last(), Some(&builds(0, 1)));
         assert!(
             matches!(&failed, Err(Error::Build { message }) if message.contains("exit 1")),
             "{failed:?}"

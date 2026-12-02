@@ -7,7 +7,8 @@ use identity::{Format, Host, Id, Name};
 use log::Offset;
 use nix::{StorePath, System};
 use protocol::{
-    Build, Closure, Declaration, Deploy, Diagnostic, Priority, Roles, Status, Topology, Version,
+    Build, Closure, Counts, Declaration, Deploy, Diagnostic, Priority, Progress, Roles, Stage,
+    Status, Topology, Version,
 };
 
 /// The toplevel of declaration's fixture host `dev-3`, as this cycle's evaluation gave it.
@@ -230,4 +231,35 @@ fn diagnostic_is_the_known_answer() {
             string("building")
         ),
     );
+}
+
+// Version 1, the host's id, the declaration's offset, the stage as its index in build, fetch,
+// switch and confirm, then the counts: absent, or present with what is done, the total and the
+// unit as its index in derivations and bytes.
+#[test]
+fn progress_is_the_known_answer() {
+    let building = Progress {
+        host: id(GHOST),
+        declaration: Offset::from(300),
+        stage: Stage::Build,
+        counts: Some(Counts::derivations(14, 112)),
+    };
+    known(&building, &format!("00{GHOST}ac0200010e7000"));
+    let fetching = Progress {
+        stage: Stage::Fetch,
+        counts: Some(Counts::bytes(1_288_490_189, 3_113_851_290)),
+        ..building.clone()
+    };
+    known(
+        &fetching,
+        &format!("00{GHOST}ac020101cd99b3e6049ab3e6cc0b01"),
+    );
+    for (stage, index) in [(Stage::Switch, "02"), (Stage::Confirm, "03")] {
+        let uncounted = Progress {
+            stage,
+            counts: None,
+            ..building.clone()
+        };
+        known(&uncounted, &format!("00{GHOST}ac02{index}00"));
+    }
 }

@@ -123,6 +123,7 @@ impl Platform for Systemd {
                 trial::remove(&self.state)?;
             }
             if let Some(trial) = &observed.confirm {
+                reporter.confirming(&trial.system);
                 self.confirm(trial, reporter.log).await?;
             }
             if switching {
@@ -262,6 +263,7 @@ mod tests {
     use protocol::{Build, Closure, Declaration, Deploy, Roles, Topology};
 
     use super::*;
+    use crate::tasks::progress::Appender;
     use crate::tasks::report;
 
     /// Returns the system at a store path named `name`.
@@ -460,6 +462,7 @@ mod tests {
                 writer: &mut writer,
                 folds,
                 log: &log,
+                progress: &Appender::spawn(&log),
             };
             systemd.report(&mut reporter).await.expect("the report")
         }
@@ -547,11 +550,11 @@ mod tests {
         (first, held.next().expect("a second store path"))
     }
 
-    // A switch killed once its trial was confirmed, before it committed: the process appends no
-    // `Status` of the system nobody committed, successful or failed, and its target is the
-    // system again, so the switch is started again by itself. Once a switch of the system has
-    // failed, the host waits, and the `Deploy` a repeated `apply` brings makes it the target
-    // again.
+    // A switch killed once its trial was confirmed, before it committed: the process reports the
+    // confirmation as a `Progress`, appends no `Status` of the system nobody committed, successful
+    // or failed, and its target is the system again, so the switch is started again by itself.
+    // Once a switch of the system has failed, the host waits, and the `Deploy` a repeated `apply`
+    // brings makes it the target again.
     #[tokio::test]
     async fn confirmed_trial_whose_switch_ended_uncommitted_is_switched_to_again() {
         let (old, new) = systems();
@@ -570,6 +573,14 @@ mod tests {
             Some(confirmed),
             "the confirmation is a record the switch reads"
         );
+        let confirming = folds.wait_for(|folds| {
+            let progress = folds.progress(host.host);
+            progress.is_some_and(|progress| progress.payload.stage == protocol::Stage::Confirm)
+        });
+        tokio::time::timeout(log::ANSWER, confirming)
+            .await
+            .expect("the confirmation's progress")
+            .expect("the fold");
         assert!(!systemd.launcher.running().await.expect("systemctl answers"));
         let committed = host.report(&mut systemd, &mut folds).await;
         assert_eq!(host.statuses().await, []);

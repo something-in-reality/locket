@@ -986,7 +986,7 @@ pub(crate) mod tests {
 
     use log::Offset;
     use nix::StorePath;
-    use protocol::{Deploy, Deploys, Status, Statuses};
+    use protocol::{Deploy, Deploys, Progresses, Status, Statuses};
     use tokio::sync::watch;
 
     use super::*;
@@ -1078,6 +1078,7 @@ pub(crate) mod tests {
                 watch::channel(Some(newest.clone())).1,
                 watch::channel(Deploys::default()).1,
                 watch::channel(statuses).1,
+                watch::channel(Progresses::default()).1,
             )
         };
         let refusal = |folds: &Folds| {
@@ -1090,6 +1091,7 @@ pub(crate) mod tests {
             watch::channel(None).1,
             watch::channel(Deploys::default()).1,
             watch::channel(Statuses::default()).1,
+            watch::channel(Progresses::default()).1,
         );
         assert!(kept(&empty.borrow(), &moved_to_b, &release).is_ok());
         let unreported = reported(&[(A, "1.2.0")]);
@@ -1226,6 +1228,7 @@ pub(crate) mod tests {
             &endpoint,
             [],
             &mut installed.daemon,
+            |_, _| {},
         )
         .await
         .expect("the installation");
@@ -1579,6 +1582,7 @@ pub(crate) mod tests {
                 watch::channel(Some(declared.clone())).1,
                 watch::channel(deploys.clone()).1,
                 watch::channel(statuses.clone()).1,
+                watch::channel(Progresses::default()).1,
             );
             let line = report::line(&name("b"), id(B), &folds.borrow(), &layout);
             printed += &(hosts.line(&line) + "\n");

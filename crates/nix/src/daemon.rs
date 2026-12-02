@@ -16,7 +16,7 @@ use tokio::net::UnixStream;
 use tokio::process::{Child, Command};
 
 use crate::error::{Error, Result};
-use crate::log::{ActivityType, Event, Field, Log, ResultType};
+use crate::log::{ActivityType, Builds, Event, Field, Log, ResultType};
 use crate::nar_hash::NarHash;
 use crate::path_info::PathInfo;
 use crate::store_path::StorePath;
@@ -41,13 +41,13 @@ pub(crate) const STDERR_LAST: u64 = 0x616c_7473;
 pub(crate) const STDERR_ERROR: u64 = 0x6378_7470;
 
 /// An activity began.
-const STDERR_START_ACTIVITY: u64 = 0x5354_5254;
+pub(crate) const STDERR_START_ACTIVITY: u64 = 0x5354_5254;
 
 /// An activity ended.
-const STDERR_STOP_ACTIVITY: u64 = 0x5354_4f50;
+pub(crate) const STDERR_STOP_ACTIVITY: u64 = 0x5354_4f50;
 
 /// An activity reported a result.
-const STDERR_RESULT: u64 = 0x5253_4c54;
+pub(crate) const STDERR_RESULT: u64 = 0x5253_4c54;
 
 /// nix's `lvlError`.
 const ERROR: u8 = 0;
@@ -88,7 +88,7 @@ pub(crate) enum Status {
 
 impl Status {
     /// Returns whether the build left its outputs valid.
-    fn succeeded(self) -> bool {
+    pub(crate) fn succeeded(self) -> bool {
         matches!(
             self,
             Status::Built
@@ -394,13 +394,15 @@ impl Daemon {
         })
     }
 
-    /// Builds output `output` of derivation `drv_path`.
+    /// Builds output `output` of derivation `drv_path`, calling `builds` with each progress of the
+    /// `Builds` activity the daemon reports.
     ///
     /// A failed build is [`Error::Build`].
     pub(crate) async fn build_paths_with_results(
         &mut self,
         drv_path: &StorePath,
         output: &str,
+        builds: impl FnMut(Builds),
     ) -> Result<()> {
         // `<drv>!<output>`, built in normal mode.
         let request = Request::new(Op::BuildPathsWithResults)
@@ -408,7 +410,7 @@ impl Daemon {
             .number(0);
         operation!(self, |stream| {
             request.write(&mut stream).await?;
-            let mut log = stderr(&mut stream).await?;
+            let mut log = stderr_reporting(&mut stream, builds).await?;
             let results = wire::number(&mut stream).await?;
             let mut failed = false;
             for _ in 0..results {
@@ -535,6 +537,15 @@ async fn path_info(
 
 /// Reads the daemon's log frames until the operation is done, returning the log or the refusal.
 async fn stderr(reader: &mut (impl AsyncRead + Unpin)) -> Result<Log> {
+    stderr_reporting(reader, |_| {}).await
+}
+
+/// Reads the daemon's log frames as [`stderr`] does, calling `builds` with each progress of the
+/// `Builds` activity they report.
+async fn stderr_reporting(
+    reader: &mut (impl AsyncRead + Unpin),
+    mut builds: impl FnMut(Builds),
+) -> Result<Log> {
     let mut log = Log::new();
     loop {
         match wire::number(reader).await? {
@@ -573,7 +584,9 @@ async fn stderr(reader: &mut (impl AsyncRead + Unpin)) -> Result<Log> {
                 let id = wire::number(reader).await?;
                 let kind = ResultType::from(wire::number(reader).await?);
                 let fields = fields(reader).await?;
-                log.event(Event::Result { id, kind, fields });
+                if let Some(progress) = log.event(Event::Result { id, kind, fields }) {
+                    builds(progress);
+                }
             }
             found => {
                 return Err(Error::Protocol {
