@@ -14,6 +14,7 @@ mod apply;
 mod build;
 mod cluster;
 mod create;
+mod credentials;
 mod darwin;
 mod layout;
 mod live;

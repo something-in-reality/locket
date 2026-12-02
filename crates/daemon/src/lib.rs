@@ -1,9 +1,11 @@
 //! `belmont daemon`: a host's one belmont process, a NixOS host's under systemd and a darwin
 //! host's under launchd, one program over each one's platform.
 //!
-//! The daemon binds the host's one endpoint and serves its protocols on one router: admission,
-//! whose `protocol::admission::Admission` is also the endpoint's hook; ssh, OpenSSH's `sshd -i` on
-//! each of its streams; and the log and the blob store on the hosts whose roles name them. It
+//! The daemon binds the host's endpoint and serves its protocols on one router: admission, whose
+//! `protocol::admission::Admission` is also the endpoint's hook; ssh, OpenSSH's `sshd -i` on each
+//! of its streams; and the blob store on the hosts whose roles name it. The log's host binds the
+//! log's endpoint as well, under the key of the log's seed, and serves admission and the log there,
+//! so the log is reached by its own id whichever host holds it. It
 //! opens the host's secrets, and runs its tasks in one set: converge on every host, the task that
 //! keeps the blob store's tags beside a blob store, the builder on a builder, and on NixOS the
 //! journal's forwarder. Each task decides from the log's folds through `protocol`'s pure

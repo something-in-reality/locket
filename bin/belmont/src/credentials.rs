@@ -1,0 +1,254 @@
+//! Each NixOS host's credential held to the one the declaration derives: `plan` has each host
+//! compare the credential at its [`PATH`] with the derived one, and `apply` has each host whose
+//! credential differs write the derived one there and restart its process, which reads it at
+//! start. Each runs over `belmont ssh root@<host>`. The credential crosses only ssh's standard
+//! input: the host compares and writes it, and neither side prints it.
+//!
+//! A host that cannot be reached is listed, and the next `apply` checks it again.
+
+use std::collections::BTreeMap;
+use std::process::Stdio;
+use std::time::Duration;
+
+use anyhow::{Context as _, Result, bail};
+use declaration::{Class, Declaration};
+use futures_util::future;
+use identity::{Name, Root, Seed};
+use tokio::io::AsyncWriteExt as _;
+
+/// The credential's path on a NixOS host: [`identity::Credential::NAME`] at the root of its ESP,
+/// which systemd hands `belmont.service`.
+const PATH: &str = "/boot/belmont";
+
+/// The longest one host takes to answer a command, its connection included.
+const ANSWER: Duration = Duration::from_secs(30);
+
+/// What a host holds of its credential, against the one the declaration derives.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Held {
+    /// The credential the declaration derives.
+    Same,
+    /// Another credential, which `apply` rewrites.
+    Differs,
+    /// Unknown: the host did not answer, for the reason given.
+    Unreached(String),
+}
+
+/// How a command reaches a host: `belmont ssh root@<host>`'s client, which runs `argv` there.
+type Remote = Box<dyn Fn(&Name, &[String]) -> Result<std::process::Command> + Send + Sync>;
+
+/// The credentials of a declaration's NixOS hosts, under the root seed, and how each host is
+/// reached.
+pub(crate) struct Credentials<'a> {
+    declaration: &'a Declaration,
+    root: &'a Seed<Root>,
+    remote: Remote,
+    path: String,
+}
+
+impl<'a> Credentials<'a> {
+    /// Returns the credentials of `declaration`'s NixOS hosts under `root`, each host reached as
+    /// root through `client`.
+    pub(crate) fn new(
+        declaration: &'a Declaration,
+        root: &'a Seed<Root>,
+        client: ssh::Client,
+    ) -> Self {
+        let remote =
+            move |host: &Name, argv: &[String]| Ok(client.ssh(&format!("root@{host}"), argv)?);
+        Credentials {
+            declaration,
+            root,
+            remote: Box::new(remote),
+            path: PATH.to_owned(),
+        }
+    }
+
+    /// Asks each NixOS host but those of `skipped` at once whether it holds the credential the
+    /// declaration derives for it: `cmp` of the derived credential, on standard input, with the
+    /// one at [`PATH`].
+    pub(crate) async fn check(&self, skipped: &[Name]) -> BTreeMap<Name, Held> {
+        let hosts = self
+            .declaration
+            .hosts()
+            .filter(|host| host.class() == Class::Nixos && !skipped.contains(host.name()));
+        let checks = hosts.map(|host| async move {
+            let argv = ["cmp", "-s", "-", &self.path].map(str::to_owned);
+            let held = match self.run(host.name(), &argv).await {
+                Ok(0) => Held::Same,
+                Ok(1) => Held::Differs,
+                Ok(code) => Held::Unreached(format!("`cmp` exited {code}")),
+                Err(error) => Held::Unreached(format!("{error:#}")),
+            };
+            (host.name().clone(), held)
+        });
+        future::join_all(checks).await.into_iter().collect()
+    }
+
+    /// Has `host` write the credential the declaration derives for it to [`PATH`], through a
+    /// file beside it that is synced and renamed over it, and then restart `belmont.service`,
+    /// a second after the command returns, so the connection that asked it ends first.
+    ///
+    /// # Errors
+    ///
+    /// The credential failing to derive, the host failing to answer, and either command failing.
+    pub(crate) async fn write(&self, host: &Name) -> Result<()> {
+        let path = shlex::try_quote(&self.path)?;
+        let script = format!(
+            "cat > {path}.new && sync {path}.new && mv -f {path}.new {path} \
+             && systemd-run --on-active=1 systemctl restart belmont.service"
+        );
+        let argv = ["sh", "-c", &script].map(str::to_owned);
+        match self.run(host, &argv).await? {
+            0 => Ok(()),
+            code => bail!("writing the credential exited {code}"),
+        }
+    }
+
+    /// Runs `argv` on `host` with the credential the declaration derives for it on standard
+    /// input, and returns its exit code, within [`ANSWER`].
+    async fn run(&self, host: &Name, argv: &[String]) -> Result<i32> {
+        let credential = self
+            .declaration
+            .credential(self.root, self.declaration.host(host)?)?;
+        let mut command = tokio::process::Command::from((self.remote)(host, argv)?);
+        command
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+        let answered = async {
+            let mut child = command.spawn().context("failed to run ssh")?;
+            let mut input = child.stdin.take().context("ssh's standard input")?;
+            input.write_all(&credential.to_bytes()).await?;
+            drop(input);
+            let output = child.wait_with_output().await?;
+            match output.status.code() {
+                Some(255) | None => {
+                    let said = String::from_utf8_lossy(&output.stderr);
+                    let said = said.lines().last().unwrap_or("no answer").trim();
+                    bail!("failed to reach host `{host}`: {said}")
+                }
+                Some(code) => Ok(code),
+            }
+        };
+        tokio::time::timeout(ANSWER, answered)
+            .await
+            .with_context(|| format!("host `{host}` did not answer within {ANSWER:?}"))?
+    }
+}
+
+impl std::fmt::Debug for Credentials<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Credentials")
+            .field("path", &self.path)
+            .finish_non_exhaustive()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::os::unix::fs::PermissionsExt as _;
+    use std::path::Path;
+
+    use super::*;
+
+    fn name(text: &str) -> Name {
+        text.parse().expect("a name")
+    }
+
+    /// Opens, under `root`, a declaration in `dir` of two NixOS hosts, `a` and `b`, and a Mac
+    /// that holds the log.
+    fn declaration(dir: &Path, root: &Seed<Root>) -> Declaration {
+        let clusters = dir.join("clusters");
+        fs_err::create_dir_all(&clusters).expect("the clusters' directory");
+        let file = clusters.join("dev.toml");
+        let text = r#"
+            [cluster]
+            nixpkgs = "github:NixOS/nixpkgs/nixos-unstable"
+            nix-darwin = "github:nix-darwin/nix-darwin"
+            belmont = "github:something-in-reality/belmont"
+            [roles]
+            log = "laptop"
+            object = ["laptop"]
+            builder = ["a"]
+            [hosts.a]
+            system = "x86_64-linux"
+            [hosts.b]
+            system = "x86_64-linux"
+            [hosts.laptop]
+            system = "aarch64-darwin"
+        "#;
+        fs_err::write(&file, text).expect("the cluster's file");
+        Declaration::open(&file, root).expect("the declaration")
+    }
+
+    // A host whose credential differs is told so, and once it has written the derived one, which
+    // restarts its process, holds it; a host that does not answer is unreached; a Mac has no
+    // credential, and a skipped host is not asked.
+    #[tokio::test]
+    async fn a_differing_credential_is_rewritten_and_its_process_restarted() {
+        let dir = tempfile::tempdir().expect("a directory");
+        let root = Seed::<Root>::generate();
+        let declaration = declaration(dir.path(), &root);
+        let bin = dir.path().join("bin");
+        fs_err::create_dir_all(&bin).expect("a directory");
+        let restarts = dir.path().join("restarts");
+        let systemd_run = bin.join("systemd-run");
+        let script = format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> {}\n",
+            restarts.display()
+        );
+        fs_err::write(&systemd_run, script).expect("systemd-run");
+        fs_err::set_permissions(&systemd_run, std::fs::Permissions::from_mode(0o755))
+            .expect("an executable");
+        let path = format!(
+            "{}:{}",
+            bin.display(),
+            std::env::var("PATH").unwrap_or_default()
+        );
+        let remote = move |host: &Name, argv: &[String]| {
+            if host.as_str() != "a" {
+                bail!("failed to connect to host `{host}`");
+            }
+            let mut command = std::process::Command::new("sh");
+            command
+                .arg("-c")
+                .arg(shlex::try_join(argv.iter().map(String::as_str))?)
+                .env("PATH", &path);
+            Ok(command)
+        };
+        let held = dir.path().join("belmont");
+        fs_err::write(&held, "stale").expect("a credential");
+        let credentials = Credentials {
+            declaration: &declaration,
+            root: &root,
+            remote: Box::new(remote),
+            path: held.to_str().expect("UTF-8").to_owned(),
+        };
+
+        let checked = credentials.check(&[]).await;
+        let hosts: Vec<&str> = checked.keys().map(Name::as_str).collect();
+        assert_eq!(hosts, ["a", "b"]);
+        assert_eq!(checked[&name("a")], Held::Differs);
+        assert!(
+            matches!(&checked[&name("b")], Held::Unreached(why) if why.contains("host `b`")),
+            "{checked:?}"
+        );
+        assert!(!restarts.exists());
+
+        credentials.write(&name("a")).await.expect("the write");
+        let host = declaration.host(&name("a")).expect("the host");
+        let derived = declaration.credential(&root, host).expect("a credential");
+        assert_eq!(
+            fs_err::read(&held).expect("the credential"),
+            *derived.to_bytes()
+        );
+        assert_eq!(
+            fs_err::read_to_string(&restarts).expect("the restart"),
+            "--on-active=1 systemctl restart belmont.service\n"
+        );
+        let checked = credentials.check(&[name("b")]).await;
+        assert_eq!(checked, BTreeMap::from([(name("a"), Held::Same)]));
+    }
+}

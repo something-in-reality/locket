@@ -26,7 +26,7 @@ use std::str::FromStr;
 
 use anyhow::{Context as _, Result, bail};
 use declaration::Class;
-use identity::Name;
+use identity::{Name, Root, Seed};
 use tokio::net::UnixStream;
 
 use crate::cluster::Reach;
@@ -86,23 +86,46 @@ pub(crate) fn run(settings: &Settings, target: Target, command: &[String]) -> Re
             (membership, hosts, None)
         }
     };
-    let name = membership.name();
-    let cluster = root.child(name);
-    let keys = |host: &Name| ssh::Keys::from(&cluster.child(host));
-    let directory = directory(name)?;
-    let proxy = proxy_command(infrastructure.as_deref(), &settings.seed()?, name)?;
-    let client = ssh::Client::write(&directory, &proxy, hosts, keys).with_context(|| {
-        format!(
-            "failed to write the ssh configuration to `{}`",
-            directory.display()
-        )
-    })?;
+    let client = client(
+        settings,
+        &root,
+        membership.name(),
+        hosts,
+        infrastructure.as_deref(),
+    )?;
     let destination = match &target.user {
         Some(user) => format!("{user}@{}", target.host),
         None => target.host.to_string(),
     };
     let error = client.ssh(&destination, command)?.exec();
     Err(error).context("failed to run ssh")
+}
+
+/// Writes the client's configuration of the cluster `name` under `root` to
+/// `~/.ssh/belmont/<name>/` for `hosts`, each reached through `belmont proxy` with the
+/// declaration `infrastructure` when the cluster was found in one, and returns the client.
+///
+/// # Errors
+///
+/// The home, this belmont or the root seed failing to be found, and the configuration failing
+/// to write.
+pub(crate) fn client(
+    settings: &Settings,
+    root: &Seed<Root>,
+    name: &Name,
+    hosts: impl IntoIterator<Item = Name>,
+    infrastructure: Option<&Path>,
+) -> Result<ssh::Client> {
+    let cluster = root.child(name);
+    let keys = |host: &Name| ssh::Keys::from(&cluster.child(host));
+    let directory = directory(name)?;
+    let proxy = proxy_command(infrastructure, &settings.seed()?, name)?;
+    ssh::Client::write(&directory, &proxy, hosts, keys).with_context(|| {
+        format!(
+            "failed to write the ssh configuration to `{}`",
+            directory.display()
+        )
+    })
 }
 
 /// Returns the hosts the client's configuration names in a declaration: `nixos`,

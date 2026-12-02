@@ -19,6 +19,8 @@
 //!
 //! | Path | Written by | A function of |
 //! |---|---|---|
+//! | `~/Library/Application Support/belmont/log/`, on the log's host | the log's server | nothing: it is the source |
+//! | `~/Library/Application Support/belmont/blobs/`, on an object host | the blob store | the closures the folds name for the host |
 //! | `~/Library/Application Support/belmont/ssh/` | ssh's server | the host's seed and users |
 //! | the opened secrets, below `~/Library/Application Support/belmont/secrets` | the process, at its start | the closure's rekeyed secrets and the host's seed |
 //! | `~/Library/Caches/belmont/<cluster>/switch.log` | a switch | the last switch's output |

@@ -59,12 +59,14 @@ use build::SystemConfiguration;
 
 use crate::cluster::{Cluster, warn_skipped};
 use crate::create::{self, Disks};
+use crate::credentials::{Credentials, Held};
 use crate::darwin::{self, Mac};
 use crate::layout::{self, Count, Layout, Mark};
 use crate::live::Live;
 use crate::report::{self, Against, Diagnostics, Followed, Machines, Report, Summary};
 use crate::seed::{self, Seeding};
 use crate::settings::{self, Settings};
+use crate::ssh;
 
 mod answers;
 mod services;
@@ -154,15 +156,36 @@ pub(crate) async fn run(settings: &Settings, verb: Verb) -> Result<ExitCode> {
         let flake = build::Flake::new(&mut daemon, &cluster.declaration, &infrastructure)
             .await
             .context("failed to lock the cluster's flake and add it to the store");
-        let flake = match flake {
-            Ok(flake) => flake,
-            Err(error) => {
+        let declaration = &cluster.declaration;
+        let nixos = declaration
+            .hosts()
+            .filter(|host| host.class() == Class::Nixos)
+            .map(|host| host.name().clone());
+        let client = ssh::client(
+            settings,
+            &root,
+            declaration.name(),
+            nixos,
+            Some(&infrastructure),
+        );
+        let (flake, client) = match (flake, client) {
+            (Ok(flake), Ok(client)) => (flake, client),
+            (Err(error), _) | (_, Err(error)) => {
                 return sections(Err(error), services().await, &written, verb, layout, &live).await;
             }
         };
+        let credentials = Credentials::new(declaration, &root, client);
         let disks = Disks::new(&flake, &root);
         let (machines, services) = tokio::join!(
-            Context::new(&cluster, &flake, &root, &mut daemon, &layout, &live),
+            Context::new(
+                &cluster,
+                &flake,
+                &root,
+                &credentials,
+                &mut daemon,
+                &layout,
+                &live
+            ),
             Services::plan(
                 &infrastructure,
                 &root,
@@ -342,6 +365,9 @@ struct Plan {
     /// What changes on each host whose system changes, where both systems' configurations read:
     /// [`SystemConfiguration::changes`].
     changes: BTreeMap<Name, Vec<String>>,
+    /// What each NixOS host but the guests this Mac creates holds of its credential
+    /// ([`Credentials::check`]).
+    credentials: BTreeMap<Name, Held>,
 }
 
 impl Plan {
@@ -354,7 +380,8 @@ impl Plan {
             .map(|(host, _, change, system)| {
                 let guest = self.guests.contains(&host);
                 let changes = self.changes.get(&host).map(Vec::as_slice);
-                report::planned(&host, change, &system, guest, changes)
+                let credential = self.credentials.get(&host);
+                report::planned(&host, change, &system, guest, changes, credential)
             })
             .collect();
         Machines {
@@ -368,12 +395,13 @@ impl Plan {
 
 /// What the machines section acts through once its plan is answered: the cluster and its log,
 /// the flake, the root seed, the local nix daemon, the closures held in memory and the derivations
-/// whose closures are not, this Mac as its darwin host, and the log's folds when the log answered
-/// the plan.
+/// whose closures are not, this Mac as its darwin host, the hosts' credentials, and the log's
+/// folds when the log answered the plan.
 struct Context<'a> {
     cluster: &'a Cluster,
     flake: &'a build::Flake<'a>,
     root: &'a Seed<Root>,
+    credentials: &'a Credentials<'a>,
     daemon: &'a mut Daemon,
     store: Store,
     held: Vec<TempTag>,
@@ -386,8 +414,9 @@ struct Context<'a> {
 impl<'a> Context<'a> {
     /// Evaluates every host of `cluster` through `flake` and folds the log, then adds the closure of
     /// each host whose system the log's newest `Declaration` does not name to a store in memory
-    /// through `daemon`, and finds this Mac and its guests whose disk is absent; returns the plan
-    /// decided and what acting on it takes.
+    /// through `daemon`, finds this Mac and its guests whose disk is absent, and checks each other
+    /// NixOS host's credential ([`Credentials::check`]); returns the plan decided and what acting
+    /// on it takes.
     ///
     /// # Errors
     ///
@@ -397,6 +426,7 @@ impl<'a> Context<'a> {
         cluster: &'a Cluster,
         flake: &'a build::Flake<'a>,
         root: &'a Seed<Root>,
+        credentials: &'a Credentials<'a>,
         daemon: &'a mut Daemon,
         layout: &Layout,
         live: &Live,
@@ -412,7 +442,14 @@ impl<'a> Context<'a> {
         let table = layout.table(&names);
         let nodename = darwin::nodename();
         let mac = Mac::find(declaration, &nodename);
-        // Hosts evaluate at once, and the log folds beside them.
+        let guests: BTreeSet<Name> = mac
+            .iter()
+            .flat_map(Mac::guests)
+            .filter(|guest| !build::disk(guest.name()).exists())
+            .map(|guest| guest.name().clone())
+            .collect();
+        let created: Vec<Name> = guests.iter().cloned().collect();
+        // Hosts evaluate at once, and the log folds and the credentials are checked beside them.
         let evaluating = async {
             let evaluated = stream::iter(ids)
                 .map(|(host, &id)| async move {
@@ -435,7 +472,8 @@ impl<'a> Context<'a> {
             }
             Ok::<_, anyhow::Error>(folded)
         };
-        let (evaluated, folded) = tokio::try_join!(evaluating, folding)?;
+        let checking = async { Ok(credentials.check(&created).await) };
+        let (evaluated, folded, checked) = tokio::try_join!(evaluating, folding, checking)?;
         let against = match &folded {
             Some(folds) => Against::Newest(folds.borrow().declaration().cloned()),
             None => Against::Nothing,
@@ -477,12 +515,6 @@ impl<'a> Context<'a> {
                  it is"
             );
         }
-        let guests = mac
-            .iter()
-            .flat_map(Mac::guests)
-            .filter(|guest| !build::disk(guest.name()).exists())
-            .map(|guest| guest.name().clone())
-            .collect();
         let mut changes = BTreeMap::new();
         for (host, id, change, _) in record.plan(newest) {
             let held = newest.and_then(|newest| newest.builds().get(&id));
@@ -509,11 +541,13 @@ impl<'a> Context<'a> {
                 .map(|_| nodename.clone()),
             guests,
             changes,
+            credentials: checked,
         };
         let context = Context {
             cluster,
             flake,
             root,
+            credentials,
             daemon,
             store,
             held,
@@ -529,9 +563,10 @@ impl<'a> Context<'a> {
 impl Answers {
     /// Makes every absent machine this run can make exist, through `context`: switches this Mac
     /// while the log holds no `Status` of it ([`create::switch`]), as a bar of `live` laid out for
-    /// `layout`, and creates each guest of it whose disk is absent ([`create::guest`]); then takes
-    /// the log's folds, the plan's, or, when the log did not answer the plan, folded once it
-    /// answers ([`create::folds`]).
+    /// `layout`, and creates each guest of it whose disk is absent ([`create::guest`]); has each
+    /// host whose credential differs write the declared one ([`Credentials::write`]), naming each
+    /// that fails, which the next `apply` checks again; then takes the log's folds, the plan's,
+    /// or, when the log did not answer the plan, folded once it answers ([`create::folds`]).
     ///
     /// # Errors
     ///
@@ -547,6 +582,7 @@ impl Answers {
             cluster,
             flake,
             root,
+            credentials,
             daemon,
             store,
             held,
@@ -569,6 +605,20 @@ impl Answers {
             for guest in &plan.guests {
                 let guest = cluster.declaration.host(guest)?;
                 create::guest(&disks, mac, guest, daemon).await?;
+            }
+        }
+        for (host, held) in &plan.credentials {
+            let written = match held {
+                Held::Same => continue,
+                Held::Differs => credentials.write(host).await,
+                Held::Unreached(why) => Err(anyhow!("{why}")),
+            };
+            match written {
+                Ok(()) => eprintln!("wrote host `{host}`'s credential; its process restarts"),
+                Err(error) => eprintln!(
+                    "{} credential of host `{host}`: {error:#}; the next apply checks it again",
+                    crate::Error
+                ),
             }
         }
         let folds = match folds {
@@ -1006,6 +1056,7 @@ pub(crate) mod tests {
             unnamed: None,
             guests: BTreeSet::new(),
             changes: BTreeMap::new(),
+            credentials: BTreeMap::new(),
         }
     }
 

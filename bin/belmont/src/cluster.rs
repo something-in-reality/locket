@@ -1,6 +1,6 @@
 //! [`Reach`]: the cluster as a reaching verb reaches it, by its name and pinned identity alone:
 //! this process's endpoint, bound under a fresh key that the cluster's key signs, which each host
-//! admits, and the id of the log's host. [`Cluster`]: the cluster as a declaring verb reaches it,
+//! admits, and the log's id. [`Cluster`]: the cluster as a declaring verb reaches it,
 //! its declaration with its [`Reach`].
 
 use std::fmt::Display;

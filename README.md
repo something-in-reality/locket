@@ -76,7 +76,8 @@ declaration/
 ```
 
 `clusters/<name>.toml` names the inputs, the roles (`log` one host, `object` a set, `builder` a
-list), the modules and users every host takes, and the hosts. A host is what the file says: its
+list of NixOS hosts; a Mac may hold `log` and `object`), the modules and users every host takes,
+and the hosts. Moving `log` to another host starts the log there empty. A host is what the file says: its
 `system`, its `modules` and `users`, after the defaults, and the `state-version` of the release it
 was first installed with. Its `system` is the platform it is, or the table of the Mac it runs on as
 a guest (`hypervisor`, `memory`, `disk`, optional `shares`, `nested-virtualization` and `sound`) or of the

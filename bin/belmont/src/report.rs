@@ -25,6 +25,7 @@ use tokio::sync::watch;
 use tokio::time::{Instant, sleep_until};
 
 use crate::apply::QUIET;
+use crate::credentials::Held;
 use crate::layout::{self, Count, Detail, Heading, Layout, Line, Mark, Table};
 use crate::live::{Bar, Live};
 
@@ -140,15 +141,26 @@ impl From<&Progress> for Mark {
 /// Returns `host`'s line in a plan, whose system `system` is `change` against the newest
 /// `Declaration`: `new guest` and the system's short hash for a guest this Mac creates, `new` and
 /// the hash for a new host; `changes`, what changes, and the hash for a host whose changes read;
-/// and otherwise the system's version and short hash.
+/// and otherwise the system's version and short hash. A host whose credential `apply` rewrites
+/// changes, and says `credential`; one whose credential went unchecked says why.
 pub(crate) fn planned(
     host: &Name,
     change: Change,
     system: &System,
     guest: bool,
     changes: Option<&[String]>,
+    credential: Option<&Held>,
 ) -> Line {
     let mark = if guest { Mark::New } else { change.into() };
+    let mark = match (mark, credential) {
+        (Mark::Unchanged, Some(Held::Differs)) => Mark::Change,
+        _ => mark,
+    };
+    let credential = match credential {
+        Some(Held::Differs) => Some(Detail::text("credential")),
+        Some(Held::Unreached(why)) => Some(Detail::Text(format!("credential unchecked: {why}"))),
+        Some(Held::Same) | None => None,
+    };
     let hash = system.store_path().short().to_string();
     let hash = hash
         .rsplit_once(' ')
@@ -162,7 +174,8 @@ pub(crate) fn planned(
         }
         _ => Detail::Text(version(host, system)),
     };
-    Line::new(mark, host.as_str().into()).with(detail)
+    let line = Line::new(mark, host.as_str().into()).with(detail);
+    credential.into_iter().fold(line, Line::with)
 }
 
 /// Returns the line of the Mac `host`, whose process has never reported: nothing builds its
@@ -737,29 +750,68 @@ mod tests {
     }
 
     // A host's line in a plan: a guest this Mac creates is a new guest, a host whose changes read
-    // lists them before its hash, and any other names its system.
+    // lists them before its hash, and any other names its system; a credential `apply` rewrites
+    // changes the host, and one unchecked says why.
     #[test]
     fn a_planned_line_says_what_the_plan_does() {
         let shown = |line: Line| plain(&Layout::default().table([&line.name]).line(&line));
         let system = system("b", 2);
+        let b = name("b");
         assert_eq!(
-            shown(planned(&name("b"), Change::New, &system, true, None)),
+            shown(planned(&b, Change::New, &system, true, None, None)),
             "  + b  new guest (22222222)"
         );
         let changes = [String::from("module modules/zsh changed")];
-        assert_eq!(
-            shown(planned(
-                &name("b"),
+        let changed = |credential| {
+            planned(
+                &b,
                 Change::Changes,
                 &system,
                 false,
-                Some(&changes)
-            )),
+                Some(&changes),
+                credential,
+            )
+        };
+        assert_eq!(
+            shown(changed(None)),
             "  ~ b  module modules/zsh changed (22222222)"
         );
         assert_eq!(
-            shown(planned(&name("b"), Change::Unchanged, &system, false, None)),
+            shown(planned(
+                &b,
+                Change::Unchanged,
+                &system,
+                false,
+                None,
+                Some(&Held::Same)
+            )),
             "  = b  26.11 (22222222)"
+        );
+        let differs = planned(
+            &b,
+            Change::Unchanged,
+            &system,
+            false,
+            None,
+            Some(&Held::Differs),
+        );
+        assert_eq!(shown(differs), "  ~ b  26.11 (22222222)\n       credential");
+        assert_eq!(
+            shown(changed(Some(&Held::Differs))),
+            "  ~ b  module modules/zsh changed (22222222)\n       credential"
+        );
+        let unreached = Held::Unreached(String::from("no route"));
+        let unreached = planned(
+            &b,
+            Change::Unchanged,
+            &system,
+            false,
+            None,
+            Some(&unreached),
+        );
+        assert_eq!(
+            shown(unreached),
+            "  = b  26.11 (22222222)\n       credential unchecked: no route"
         );
     }
 }
