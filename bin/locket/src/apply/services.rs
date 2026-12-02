@@ -16,6 +16,10 @@ use crate::create::Disks;
 use crate::layout::{Count, Detail, Heading, Layout, Line, Mark, Name, Table};
 use crate::live::{Bar, Live};
 
+/// What the hosts' evaluation gives the accounts section: what each host requires of the
+/// accounts, by name.
+pub(super) type Required = BTreeMap<identity::Name, provision::Requirements>;
+
 /// The accounts section's plan: the accounts, and what each holds against its declaration.
 #[derive(Debug)]
 pub(super) struct Services<'a> {
@@ -25,9 +29,9 @@ pub(super) struct Services<'a> {
 
 impl<'a> Services<'a> {
     /// Reads the accounts `accounts/` declares in the declaration `infrastructure`,
-    /// each provider's token opened under `root`, a Google Cloud project's resources declared by
-    /// the cloud hosts of `cluster` and their disks given by `disks`, and plans them against what
-    /// each account holds. Without a locket, no project is read. Refuses the plan when it fails
+    /// each provider's token opened under `root`, the resources the hosts of `locket` declare,
+    /// with their disks given by `disks`, and plans them against what each account holds.
+    /// Without an evaluated locket, no project is read. Refuses the plan when it fails
     /// the instance of a cloud host, as the project does when it keeps no image the host boots
     /// and this machine cannot build one ([`Disks::unbuildable`]), so nothing is made in its
     /// project.
@@ -40,16 +44,14 @@ impl<'a> Services<'a> {
     pub(super) async fn plan(
         infrastructure: &Path,
         root: &Seed<Root>,
-        cluster: Option<(&declaration::Declaration, &'a Disks<'a>)>,
+        locket: declaration::Locket<'_>,
+        disks: Option<&'a Disks<'a>>,
         layout: &Layout,
         live: &Live,
     ) -> Result<Services<'a>> {
-        let (declared, images): (_, Option<&'a dyn provision::Images>) = match cluster {
-            Some((declared, disks)) => (Some(declared), Some(disks)),
-            None => (None, None),
-        };
+        let images = disks.map(|disks| disks as &'a dyn provision::Images);
         let accounts =
-            declaration::accounts(infrastructure, root, declared, images).with_context(|| {
+            declaration::accounts(infrastructure, root, locket, images).with_context(|| {
                 format!(
                     "failed to read `{}`",
                     infrastructure.join(ACCOUNTS).display()
@@ -499,6 +501,7 @@ pub(super) mod tests {
         let unread = Services::plan(
             infrastructure.path(),
             &root,
+            declaration::Locket::Absent,
             None,
             &Layout::default(),
             &Live::new(&Layout::default()),

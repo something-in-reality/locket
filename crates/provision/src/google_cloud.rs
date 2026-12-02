@@ -15,7 +15,8 @@
 //! project holds any number of lockets. Each is named after the locket: the network
 //! `<locket>`, with a subnet in each region, MTU 1500; and per host `<locket>-<host>`: an
 //! external premium address in the host's region, a firewall rule that admits from anywhere the
-//! host's [`Port`]s, and the instance, on that network and address, tagged by its name, with no
+//! host's [`Port`]s, those its system's firewall admits, and the instance, on that network and
+//! address, tagged by its name, with no
 //! service account and no metadata. A locket whose names Compute or Cloud Storage would refuse
 //! is refused when its hosts are given ([`Locket::refused`]).
 //!
@@ -46,7 +47,6 @@
 //!
 //! [hosts.forge]
 //! system = { zone = "us-central1-a", machine-type = "c4a-standard-4", disk = "100GiB" }
-//! ports  = ["443/tcp"]
 //! ```
 
 use std::collections::BTreeMap;

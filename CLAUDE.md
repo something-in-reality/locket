@@ -64,7 +64,7 @@ The lockets this locket deploys live in `~/code/infrastructure`, a separate repo
   holds the roles (`log` one host, `object` a set, `builder` a list of NixOS hosts; a Mac may hold
   `log` and `object`), `[defaults]` (modules, users, a `state-version` per class of host, and the
   `project` of every cloud host that states none), and the hosts, each with `system`,
-  `description`, `modules`, `users`, `state-version` and `ports`. A host's `system` is its
+  `description`, `modules`, `users` and `state-version`. A host's `system` is its
   platform, or the table of the Mac (`hypervisor`) or Google Cloud project it runs in. Each
   `.nix` file is `{ inputs?; nixos?; darwin?; }`. A module folder and a user folder are the same
   kind: `default.nix`, `home/` (plain files placed in homes) and `secrets/<name>.secret` (the

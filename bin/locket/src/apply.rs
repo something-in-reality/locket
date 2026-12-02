@@ -147,14 +147,16 @@ pub(crate) async fn run(
         .map(|(_, file)| Written::new(&infrastructure, file));
     let root = settings::read(key)?;
     let live = Live::new(&layout);
-    let services = || Services::plan(&infrastructure, &root, None, &layout, &live);
+    let services = |locket| Services::plan(&infrastructure, &root, locket, None, &layout, &live);
     let (cluster, mut daemon) = match open(declared.as_ref(), &root).await {
         Ok(Some(opened)) => opened,
         Ok(None) => {
-            return Ok(sections(Ok(None), services().await, &written, verb, layout, &live).await);
+            let services = services(declaration::Locket::Absent).await;
+            return Ok(sections(Ok(None), services, &written, verb, layout, &live).await);
         }
         Err(error) => {
-            return Ok(sections(Err(error), services().await, &written, verb, layout, &live).await);
+            let services = services(declaration::Locket::Unevaluated).await;
+            return Ok(sections(Err(error), services, &written, verb, layout, &live).await);
         }
     };
     let applied = cluster.close_after(async {
@@ -170,7 +172,8 @@ pub(crate) async fn run(
         let (flake, client) = match (flake, client) {
             (Ok(flake), Ok(client)) => (flake, client),
             (Err(error), _) | (_, Err(error)) => {
-                return sections(Err(error), services().await, &written, verb, layout, &live).await;
+                let services = services(declaration::Locket::Unevaluated).await;
+                return sections(Err(error), services, &written, verb, layout, &live).await;
             }
         };
         let credentials = Credentials::new(declaration, &root, client);
@@ -183,10 +186,20 @@ pub(crate) async fn run(
                  it is"
             );
         }
+        // The accounts section plans once the hosts have evaluated, and the machines section
+        // checks credentials once it knows the cloud hosts the accounts section creates.
+        let (requires, required) = oneshot::channel();
         let (creates, created) = oneshot::channel();
         let services = async {
-            let disks = Some((&cluster.declaration, &disks));
-            let services = Services::plan(&infrastructure, &root, disks, &layout, &live).await;
+            let required = required.await;
+            let locket = match &required {
+                Ok(requirements) => {
+                    declaration::Locket::Evaluated(&cluster.declaration, requirements)
+                }
+                Err(_) => declaration::Locket::Unevaluated,
+            };
+            let services =
+                Services::plan(&infrastructure, &root, locket, Some(&disks), &layout, &live).await;
             let cloud = services.as_ref().map(Services::created);
             creates.send(cloud.unwrap_or_default()).ok();
             services
@@ -198,6 +211,7 @@ pub(crate) async fn run(
                 &flake,
                 mac,
                 &credentials,
+                requires,
                 created,
                 &mut daemon,
                 &layout,
@@ -533,11 +547,12 @@ struct Context<'a> {
 
 impl<'a> Context<'a> {
     /// Evaluates every host of `cluster` through `evaluate`, the locket's flake, and folds the
-    /// log, then adds the closure of each host whose system the log's newest `Declaration` does
-    /// not name to a store in memory through `daemon`, finds the guests of `mac`, this Mac, whose
-    /// disk is absent, and checks the credential of each NixOS host but those and the cloud hosts
-    /// `created` gives, whose instances the accounts section creates ([`Credentials::check`]);
-    /// returns the plan decided and what acting on it takes.
+    /// log, and sends what each host requires of the accounts through `requires`; then adds the
+    /// closure of each host whose system the log's newest `Declaration` does not name to a store
+    /// in memory through `daemon`, finds the guests of `mac`, this Mac, whose disk is absent, and
+    /// checks the credential of each NixOS host but those and the cloud hosts `created` gives,
+    /// whose instances the accounts section creates ([`Credentials::check`]); returns the plan
+    /// decided and what acting on it takes.
     ///
     /// # Errors
     ///
@@ -552,6 +567,7 @@ impl<'a> Context<'a> {
         evaluate: &impl Evaluate,
         mac: Option<Mac<'a>>,
         credentials: &'a Credentials<'a>,
+        requires: oneshot::Sender<services::Required>,
         created: impl Future<Output = BTreeSet<Name>>,
         daemon: &'a mut Daemon,
         layout: &Layout,
@@ -612,9 +628,15 @@ impl<'a> Context<'a> {
         };
         let checking = async {
             let created: Vec<Name> = guests.iter().cloned().chain(created.await).collect();
-            Ok(credentials.check(&created).await)
+            credentials.check(&created).await
         };
-        let (evaluated, folded, checked) = tokio::try_join!(evaluating, folding, checking)?;
+        let (evaluated, folded) = tokio::try_join!(evaluating, folding)?;
+        let required = evaluated
+            .iter()
+            .map(|(host, .., requirements)| ((*host).clone(), requirements.accounts.clone()));
+        // The accounts section, which waits for these, has ended when it no longer receives.
+        requires.send(required.collect()).ok();
+        let checked = checking.await;
         let against = match &folded {
             Some(folds) => Against::Newest(folds.borrow().declaration().cloned()),
             None => Against::Nothing,

@@ -278,7 +278,7 @@ let
     };
 
   # `host` with the value of each field build omits where it is absent: on the base system no name
-  # and no membership; on NixOS no ports and no hypervisor; its process holding the secrets the
+  # and no membership; on NixOS no hypervisor; its process holding the secrets the
   # host reads; and what it requires of the locket. options.locket holds no defaults, so this
   # definition is the one definition of each of its options.
   defined =
@@ -289,7 +289,6 @@ let
         membership = null;
       }
       // lib.optionalAttrs (class == "nixos") {
-        ports = [ ];
         hypervisor = null;
       }
       // host

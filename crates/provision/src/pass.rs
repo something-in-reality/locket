@@ -165,6 +165,12 @@ pub(crate) fn refused(error: &dyn std::error::Error) -> Failure {
 }
 
 impl<'a> Accounts<'a> {
+    /// Returns the declaration the accounts are held to.
+    #[must_use]
+    pub fn declaration(&self) -> &Declaration {
+        &self.declaration
+    }
+
     /// Returns each declared account, by its provider and name.
     pub fn accounts(&self) -> impl Iterator<Item = (Provider, &str)> {
         let accounts = self.declaration.accounts.keys();

@@ -4,7 +4,7 @@ use bytesize::ByteSize;
 use identity::{Name, UserName};
 use nix::Platform;
 use protocol::process::{File, RekeyedSecret};
-use provision::google_cloud::{Port, Zone};
+use provision::google_cloud::Zone;
 use serde::de::Error as _;
 use serde::{Deserialize, Deserializer, Serialize};
 
@@ -83,9 +83,6 @@ pub struct Declared {
     /// The users it carries, those every host carries first.
     #[serde(default)]
     pub(crate) users: Vec<UserName>,
-    /// What it serves to the internet.
-    #[serde(default)]
-    pub(crate) ports: Vec<Port>,
 }
 
 /// The machine that runs a host, as its `system` states it, with a cloud host's `Project`: its
@@ -396,7 +393,6 @@ pub struct Host {
     pub(crate) secrets: Readable<RekeyedSecret>,
     pub(crate) state_version: Option<StateVersion>,
     pub(crate) machine: Machine,
-    pub(crate) ports: Vec<Port>,
 }
 
 impl Host {
@@ -455,11 +451,5 @@ impl Host {
     #[must_use]
     pub fn machine(&self) -> &Machine {
         &self.machine
-    }
-
-    /// Returns what the host serves to the internet, admitted by its firewall.
-    #[must_use]
-    pub fn ports(&self) -> &[Port] {
-        &self.ports
     }
 }

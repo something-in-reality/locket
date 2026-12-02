@@ -7,7 +7,7 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-use declaration::{Declaration, Host, Machine, Membership, Port, Protocol, Readable, StateVersion};
+use declaration::{Declaration, Host, Machine, Membership, Readable, StateVersion};
 use identity::{Name, UserName};
 use nix::Platform;
 use protocol::process::{File, Process, RekeyedSecret, Secrets};
@@ -74,12 +74,13 @@ pub(crate) struct Configuration {
     rename_all_fields = "kebab-case"
 )]
 enum Class {
-    /// A NixOS host: the platforms it builds for under emulation, the ports it serves to the
-    /// internet ([`ports`]), the hypervisor it runs on when
-    /// it is a guest, and [`Process`], what its process reads.
+    /// A NixOS host: the platforms it builds for under emulation, the UDP port its endpoint binds
+    /// ([`protocol::Relay::PORT`]), which its firewall admits so a peer's first packet reaches it
+    /// with no relay, the hypervisor it runs on when it is a guest, and [`Process`], what its
+    /// process reads.
     Nixos {
         emulated_systems: BTreeSet<Platform>,
-        ports: Vec<Ports>,
+        port: u16,
         #[serde(skip_serializing_if = "Option::is_none")]
         hypervisor: Option<Hypervisor>,
         process: Process,
@@ -111,36 +112,6 @@ struct Guest {
     nested_virtualization: bool,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     sound: bool,
-}
-
-/// Ports a NixOS host serves to the internet, as its firewall's `allowed<Protocol>PortRanges`
-/// takes them: the protocol, and the first and last port.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-struct Ports {
-    protocol: String,
-    from: u16,
-    to: u16,
-}
-
-impl From<&Port> for Ports {
-    fn from(port: &Port) -> Self {
-        Ports {
-            protocol: port.protocol().to_string(),
-            from: *port.ports().start(),
-            to: *port.ports().end(),
-        }
-    }
-}
-
-/// Returns the ports a NixOS host serves to the internet: the hosts' UDP port
-/// ([`protocol::Relay::PORT`]), which its endpoint binds, so a peer's first packet reaches it with
-/// no relay, then `declared`.
-fn ports(declared: &[Port]) -> Vec<Ports> {
-    let endpoint = Port::new(Protocol::Udp, protocol::Relay::PORT);
-    std::iter::once(&endpoint)
-        .chain(declared)
-        .map(Ports::from)
-        .collect()
 }
 
 /// A guest's hypervisor as the guest's configuration holds it: the users both hosts carry, and
@@ -190,7 +161,7 @@ impl Configuration {
         let class = match host.class() {
             declaration::Class::Nixos => Class::Nixos {
                 emulated_systems: builder::emulated_systems(declaration, host),
-                ports: ports(host.ports()),
+                port: protocol::Relay::PORT,
                 hypervisor: match (host.machine(), declaration.hypervisor(host)) {
                     (Machine::Guest(guest), Some(hypervisor)) => Some(Hypervisor {
                         users: shared(host, hypervisor),
@@ -251,7 +222,7 @@ impl Configuration {
             readable: Readable::default(),
             class: Class::Nixos {
                 emulated_systems: BTreeSet::new(),
-                ports: ports(&[]),
+                port: protocol::Relay::PORT,
                 hypervisor: None,
                 process: Process::default(),
             },
@@ -333,36 +304,6 @@ mod tests {
             &renderings(),
             "base",
             &Configuration::base(Platform::Aarch64Linux, release),
-        );
-    }
-
-    // A cloud host renders the hosts' UDP port, then each port it serves, as a range of its
-    // protocol; a host that is no cloud host renders the hosts' UDP port alone, as the fixture's
-    // renderings hold.
-    #[test]
-    fn a_cloud_hosts_configuration_names_its_ports() {
-        let declaration = tempfile::tempdir().expect("a directory");
-        copy(&fixture(), declaration.path());
-        let file = declaration.path().join("chain/dev.toml");
-        let manifest = fs::read_to_string(&file).expect("the cluster's file");
-        let plain = "[hosts.dev-5]\nsystem        = \"aarch64-linux\"\n";
-        let cloud = "[hosts.dev-5]\nsystem = { project = \"acme-infra\", zone = \"us-central1-a\", \
-                     machine-type = \"c4a-standard-4\", disk = \"64GiB\" }\n\
-                     ports = [\"443/tcp\", \"60000-61000/udp\"]\n";
-        assert!(
-            manifest.contains(plain),
-            "the locket's file states `{plain}`"
-        );
-        fs::write(&file, manifest.replacen(plain, cloud, 1)).expect("the file");
-        let declaration = Declaration::open(&file, &known_root()).expect("the edited fixture");
-        let host = declaration
-            .host(&"dev-5".parse().expect("a name"))
-            .expect("the host");
-        let rendered = Configuration::host(&declaration, host, stated(host));
-        let rendered: toml::Table = rendered.to_string().parse().expect("a document");
-        assert_eq!(
-            rendered["ports"].to_string(),
-            r#"[{ from = 23566, protocol = "udp", to = 23566 }, { from = 443, protocol = "tcp", to = 443 }, { from = 60000, protocol = "udp", to = 61000 }]"#
         );
     }
 

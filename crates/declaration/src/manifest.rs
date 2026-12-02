@@ -223,11 +223,6 @@ impl Document {
                     guest.hypervisor
                 )));
             }
-            if !declared.ports.is_empty() && self.mac(host) {
-                return Err(Error::declared(format!(
-                    "`ports` not permitted on Mac `{host}`"
-                )));
-            }
         }
         // A Mac builds its own system alone, so it builds for no other host.
         if let Some(host) = self
@@ -671,18 +666,14 @@ mod tests {
     }
 
     // A cloud host's `system` is a table of its project, zone, machine type and disk, and it
-    // builds for its machine type's architecture on Linux; any NixOS host states the ports it
-    // serves, and a Mac none.
+    // builds for its machine type's architecture on Linux. A host states no ports: its
+    // firewall's are its system's.
     #[test]
     fn cloud_host_states_its_instance_as_its_system() {
         let host = |keys: &str| with_darwin("log = \"a\"") + &format!("[hosts.forge]\n{keys}\n");
         let instance = "system = { project = \"acme-infra\", zone = \"us-central1-a\", \
                         machine-type = \"c4a-standard-4\", disk = \"100GiB\" }";
-        let document = parse(&host(&format!(
-            "{instance}\nports = [\"443/tcp\", \"60000-61000/udp\"]"
-        )))
-        .expect("a cloud host");
-        let declared = &document.hosts[&name("forge")];
+        let document = parse(&host(instance)).expect("a cloud host");
         let Machine::Cloud(cloud) = document.machine(&name("forge")).expect("a machine") else {
             panic!("an instance");
         };
@@ -690,8 +681,6 @@ mod tests {
         assert_eq!(cloud.zone().to_string(), "us-central1-a");
         assert_eq!(cloud.machine_type(), "c4a-standard-4");
         assert_eq!(cloud.disk(), 100);
-        let ports: Vec<String> = declared.ports.iter().map(ToString::to_string).collect();
-        assert_eq!(ports, ["443/tcp", "60000-61000/udp"]);
         assert_eq!(document.platform(&name("forge")), Platform::Aarch64Linux);
         for (machine_type, platform) in [
             ("n4a-standard-2", Platform::Aarch64Linux),
@@ -708,10 +697,9 @@ mod tests {
             );
         }
         let guest = parse(&host(
-            "system = { hypervisor = \"laptop\", memory = \"1GiB\", disk = \"8GiB\" }\n\
-             ports = [\"80/tcp\"]",
+            "system = { hypervisor = \"laptop\", memory = \"1GiB\", disk = \"8GiB\" }",
         ))
-        .expect("a guest serving a port");
+        .expect("a guest");
         assert!(matches!(
             guest.hosts[&name("forge")].machine,
             Machine::Guest(_)
@@ -736,12 +724,8 @@ mod tests {
             ),
             (instance.replace("c4a-standard-4", "C4A"), "a machine type"),
             (
-                String::from("system = \"x86_64-linux\"\nports = [\"443\"]"),
-                "invalid port `443`",
-            ),
-            (
-                String::from("system = \"aarch64-darwin\"\nports = [\"443/tcp\"]"),
-                "`ports` not permitted on Mac `forge`",
+                format!("{instance}\nports = [\"443/tcp\"]"),
+                "unknown field `ports`",
             ),
         ] {
             let refusal = chain(&parse(&host(&keys)).expect_err(&keys));

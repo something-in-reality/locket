@@ -258,51 +258,28 @@
             { locket.secrets.relay-key.path = ".config/netrc"; }
           ];
           pkgs.emptyFile;
-        # A host serving ports, declaration's fixture host `dev-5`: its firewall admits each range
-        # of its protocol; a host serving none admits none. On Arm every host, the base system
-        # among them, has the PL011 serial port `ttyAMA0` as a console, as Compute Engine's is.
+        # A NixOS host's firewall admits its endpoint's UDP port, and what its modules open, here
+        # the fixture's openssh its port 22; its cloud firewall rule, derived from it, admits the
+        # same. On Arm every host, the base system among them, has the PL011 serial port
+        # `ttyAMA0` as a console, as Compute Engine's is.
         cloud =
           let
-            compose =
-              extra:
+            own =
               (self.lib.compose (
-                lib.importTOML ../crates/build/tests/configuration/dev-5.toml
-                // {
-                  platform = system;
-                }
-                // extra
+                lib.importTOML ../crates/build/tests/configuration/dev-5.toml // { platform = system; }
               ) ../crates/declaration/tests/fixture { inherit (inputs) nixpkgs; }).config;
-            host = compose {
-              ports = [
-                {
-                  protocol = "tcp";
-                  from = 443;
-                  to = 443;
-                }
-                {
-                  protocol = "udp";
-                  from = 60000;
-                  to = 61000;
-                }
-              ];
-            };
-            own = compose { };
             serial = "console=ttyAMA0,115200";
           in
+          assert own.networking.firewall.allowedUDPPorts == [ 23566 ];
+          assert own.networking.firewall.allowedTCPPorts == [ 22 ];
           assert
-            host.networking.firewall.allowedTCPPortRanges == [
-              {
-                from = 443;
-                to = 443;
-              }
+            own.locket.requirements.accounts.ports == [
+              "22/tcp"
+              "23566/udp"
             ];
-          assert lib.elem {
-            from = 60000;
-            to = 61000;
-          } host.networking.firewall.allowedUDPPortRanges;
+          assert base.config.networking.firewall.allowedUDPPorts == [ 23566 ];
           assert lib.elem serial own.boot.kernelParams == hostPlatform.isAarch64;
           assert lib.elem serial base.config.boot.kernelParams == hostPlatform.isAarch64;
-          assert own.networking.firewall.allowedTCPPortRanges == [ ];
           pkgs.emptyFile;
         # What a NixOS host requires of the accounts, its modules' options and the ports its
         # firewall admits, as locket.requirements holds it for build::Requirements.

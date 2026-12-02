@@ -2,8 +2,8 @@
 //!
 //! A locket is `locket.toml`, or `chain/<name>.toml` in a chain of several: the inputs, the roles, the defaults every host takes, and
 //! the hosts, each with its `system`, the [`Machine`] that runs it (a platform, a [`Guest`] of a
-//! `hypervisor`, or a [`Cloud`] host of a `project`), its [`StateVersion`], modules, users and
-//! ports. Its identity derives from the root seed and the file. Reading spawns no process: it
+//! `hypervisor`, or a [`Cloud`] host of a `project`), its [`StateVersion`], modules and
+//! users. Its identity derives from the root seed and the file. Reading spawns no process: it
 //! parses the file, walks the declaration's directory, and seals under the root seed.
 //!
 //! - [`Declaration::open`] derives every id and resolves every [`Host`] of either [`Class`]: its
@@ -37,12 +37,12 @@ mod membership;
 mod secret;
 mod tree;
 
-pub use accounts::accounts;
+pub use accounts::{Locket, accounts};
 pub use declaration::Declaration;
 pub use error::{Error, Result};
 pub use host::{Class, Cloud, Declared, Guest, Host, Machine, StateVersion};
 pub use manifest::{CHAIN, LOCKET, hosts, lock, lockets};
 pub use membership::{MEMBERSHIP, Membership, Pinned};
-pub use provision::google_cloud::{Port, Protocol, Zone};
+pub use provision::google_cloud::Zone;
 pub use secret::{Readable, SECRETS, Secret, unseal};
 pub use tree::{HOME, directory};

@@ -1244,6 +1244,7 @@ dependencies = [
  "provision",
  "secrecy",
  "serde",
+ "serde_json",
  "strum",
  "tempfile",
  "thiserror 2.0.21",

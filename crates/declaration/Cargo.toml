@@ -34,6 +34,8 @@ zeroize.workspace = true
 
 [dev-dependencies]
 proptest.workspace = true
+# A declared resource's fields.
+serde_json.workspace = true
 tempfile.workspace = true
 # The accounts' clients open on a runtime.
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }

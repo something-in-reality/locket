@@ -1,8 +1,8 @@
 # options.locket on NixOS, added to configuration.nix's submodule: the NixOS release the host was
 # first installed with, its system.stateVersion, which `state-version` states; the platforms it
-# builds for under binfmt; and the hypervisor it runs on as a guest, whose shares it mounts, with
-# guest.nix. Its
-# users are normal users with homes. The options' types read no `pkgs`, which
+# builds for under binfmt; the UDP port its endpoint binds, which its firewall admits; and the
+# hypervisor it runs on as a guest, whose shares it mounts, with guest.nix. Its users are normal
+# users with homes. The options' types read no `pkgs`, which
 # nixpkgs.hostPlatform derives from them.
 { config, lib, ... }:
 let
@@ -27,29 +27,9 @@ in
           type = types.listOf types.str;
           description = "The platforms the host builds for under emulation.";
         };
-        ports = mkOption {
-          type = types.listOf (
-            types.submodule {
-              options = {
-                protocol = mkOption {
-                  type = types.enum [
-                    "tcp"
-                    "udp"
-                  ];
-                  description = "The ports' protocol.";
-                };
-                from = mkOption {
-                  type = types.port;
-                  description = "The first port.";
-                };
-                to = mkOption {
-                  type = types.port;
-                  description = "The last port.";
-                };
-              };
-            }
-          );
-          description = "The ports the host serves to the internet, each range of its protocol.";
+        port = mkOption {
+          type = types.port;
+          description = "The UDP port the host's endpoint binds, protocol::Relay::PORT, which the firewall admits.";
         };
         hypervisor = mkOption {
           type = types.nullOr (
@@ -113,13 +93,8 @@ in
     });
     boot.binfmt.emulatedSystems = cfg.emulated-systems;
 
-    # The firewall admits each range of ports the host serves.
-    networking.firewall.allowedTCPPortRanges = map (port: { inherit (port) from to; }) (
-      lib.filter (port: port.protocol == "tcp") cfg.ports
-    );
-    networking.firewall.allowedUDPPortRanges = map (port: { inherit (port) from to; }) (
-      lib.filter (port: port.protocol == "udp") cfg.ports
-    );
+    # The firewall admits the endpoint's port, so a peer's first packet reaches it with no relay.
+    networking.firewall.allowedUDPPorts = [ cfg.port ];
 
     # On Arm the PL011 serial port, `ttyAMA0`, is a console where the machine has one, as a Compute
     # Engine instance does, whose serial port output reads it; on x86 the serial port is `ttyS0`,

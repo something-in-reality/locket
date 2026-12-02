@@ -187,7 +187,7 @@ A cloud host runs on a Compute Engine instance of the Google Cloud project it na
 `accounts/google-cloud/<project>/` declares with an empty `default.toml`. `deploy` creates the
 instance from the base image of its platform, which the project keeps once the first instance
 imports it, with its credential on a small second disk, and an address and a firewall rule
-opening its `ports`, which any NixOS host may state. The host then joins the locket and
+admitting the ports its system's `networking.firewall` admits. The host then joins the locket and
 receives its system. Its platform is its machine type's. Each object is named
 `<locket>-<host>` and marked as the locket's, so one project holds several lockets, each
 seeing its own objects alone. `[defaults] project` names the project of every cloud host that
@@ -199,7 +199,6 @@ project = "acme-infra"
 
 [hosts.forge]
 system = { zone = "us-central1-a", machine-type = "c4a-standard-4", disk = "100GiB" }
-ports  = ["443/tcp"]
 ```
 
 ## How it works

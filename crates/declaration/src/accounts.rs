@@ -3,11 +3,11 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use identity::{Root, Seed};
+use identity::{Name, Root, Seed};
 use nix::FileSystemObject;
 use nix::Platform;
-use provision::google_cloud::{self, Architecture, Port, Protocol};
-use provision::{ACCOUNTS, Provider};
+use provision::google_cloud::{self, Architecture};
+use provision::{ACCOUNTS, Provider, Requirements};
 use secrecy::SecretString;
 
 use crate::declaration::Declaration;
@@ -15,6 +15,18 @@ use crate::error::{Error, Result};
 use crate::host::{Host, Machine};
 use crate::secret::{DEFAULT, Secret, TOKEN};
 use crate::tree;
+
+/// The locket whose hosts declare resources of the accounts, as [`accounts`] reads them beside
+/// `accounts/`.
+#[derive(Debug, Clone, Copy)]
+pub enum Locket<'a> {
+    /// No locket: `accounts/` alone.
+    Absent,
+    /// A locket whose hosts did not evaluate: no account its hosts declare resources of is read.
+    Unevaluated,
+    /// A locket, with what each of its hosts requires of the accounts, by name.
+    Evaluated(&'a Declaration, &'a BTreeMap<Name, Requirements>),
+}
 
 /// Reads the accounts `accounts/` declares in the declaration `infrastructure`, less what its
 /// ignore files exclude, and opens each provider's client.
@@ -24,9 +36,10 @@ use crate::tree;
 /// without `accounts/` declares no account. A provider whose token cannot be opened as text is
 /// held with why.
 ///
-/// The cloud hosts of `locket` declare their Google Cloud projects' resources, each project read
-/// as the locket's alone, with `images`, if given, as their disks; without a locket, no project
-/// is read.
+/// The cloud hosts of `locket`, once evaluated, declare their Google Cloud projects' resources,
+/// each project read as the locket's alone, with `images`, if given, as their disks, and each
+/// host's firewall rule admitting the ports its requirements name; otherwise no project is
+/// read.
 ///
 /// # Errors
 ///
@@ -37,7 +50,7 @@ use crate::tree;
 pub fn accounts<'a>(
     infrastructure: impl AsRef<Path>,
     root: &Seed<Root>,
-    locket: Option<&Declaration>,
+    locket: Locket<'_>,
     images: Option<&'a dyn provision::Images>,
 ) -> Result<provision::Accounts<'a>> {
     let directory = tree::directory(infrastructure)?;
@@ -106,19 +119,28 @@ pub fn accounts<'a>(
         }
     }
     let mut declaration = provision::Declaration::new(accounts)?;
-    if let Some(locket) = locket {
+    if let Locket::Evaluated(declared, requirements) = locket {
         let owner = google_cloud::Locket {
-            name: locket.name().to_string(),
-            id: locket.id().to_z32(),
+            name: declared.name().to_string(),
+            id: declared.id().to_z32(),
         };
-        declaration = declaration.with_hosts(&owner, locket.hosts().filter_map(cloud))?;
+        let hosts = declared.hosts().filter_map(|host| {
+            let ports = requirements
+                .get(host.name())
+                .map(|required| &required.ports);
+            cloud(host, ports.into_iter().flatten().copied())
+        });
+        declaration = declaration.with_hosts(&owner, hosts)?;
     }
     Ok(declaration.open(|provider| token(&directory, root, provider), images))
 }
 
 /// Returns `host` as its Google Cloud project's resources derive it, if it is a cloud host; its
-/// firewall admits its ports and the daemon's.
-fn cloud(host: &Host) -> Option<google_cloud::Host> {
+/// firewall admits `ports`, those its system's firewall admits.
+fn cloud(
+    host: &Host,
+    ports: impl IntoIterator<Item = google_cloud::Port>,
+) -> Option<google_cloud::Host> {
     let Machine::Cloud(cloud) = host.machine() else {
         return None;
     };
@@ -126,7 +148,6 @@ fn cloud(host: &Host) -> Option<google_cloud::Host> {
         Platform::Aarch64Linux | Platform::Aarch64Darwin => Architecture::Arm64,
         Platform::X86_64Linux | Platform::X86_64Darwin => Architecture::X86_64,
     };
-    let daemon = Port::new(Protocol::Udp, protocol::Relay::PORT);
     Some(google_cloud::Host {
         name: host.name().to_string(),
         project: cloud.project().to_owned(),
@@ -134,7 +155,7 @@ fn cloud(host: &Host) -> Option<google_cloud::Host> {
         machine_type: cloud.machine_type().to_owned(),
         disk: cloud.disk(),
         architecture,
-        ports: host.ports().iter().copied().chain([daemon]).collect(),
+        ports: ports.into_iter().collect(),
     })
 }
 

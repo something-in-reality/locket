@@ -6,6 +6,7 @@ modules = ["modules/default/time.nix", "modules/nixos/firewall.nix", "modules/ni
 users = ["dyl"]
 class = "nixos"
 emulated-systems = []
+port = 23566
 
 [[files]]
 owner = "dyl"
@@ -41,11 +42,6 @@ associated-data = ["users/dyl/secrets/git-credentials.secret", "dyl/git-credenti
 [readable.users.dyl.relay-key]
 sealed = "AByAGhbhRHiMV1H5kZmnv6js+JInmds/uBSjFxfW"
 associated-data = ["modules/dev-3/secrets/relay-key.secret", "dyl/relay-key"]
-
-[[ports]]
-protocol = "udp"
-from = 23566
-to = 23566
 
 [hypervisor]
 users = ["dyl"]
