@@ -60,10 +60,10 @@ The lockets this locket deploys live in `~/code/infrastructure`, a separate repo
   from the current directory or `-C`; a command that runs on a host with no files reads
   `/etc/locket/membership.toml`. `locket new` writes `locket.toml`, `new chain` moves it to
   `chain/<name>.toml`, and nothing derived from the name changes.
-- **The locket's file.** `[locket]` names `nixpkgs`, `nix-darwin`, `relay` and the `project` of
-  every cloud host that states none; the file also holds the roles (`log` one host, `object` a
-  set, `builder` a list of NixOS hosts; a Mac may hold `log` and `object`), `[defaults]`
-  (modules, users and a `state-version` per class of host), and the hosts, each with `system`,
+- **The locket's file.** `[locket]` names `nixpkgs`, `nix-darwin` and `relay`; the file also
+  holds the roles (`log` one host, `object` a set, `builder` a list of NixOS hosts; a Mac may hold
+  `log` and `object`), `[defaults]` (modules, users, a `state-version` per class of host, and the
+  `project` of every cloud host that states none), and the hosts, each with `system`,
   `description`, `modules`, `users`, `state-version` and `ports`. A host's `system` is its
   platform, or the table of the Mac (`hypervisor`) or Google Cloud project it runs in. Each
   `.nix` file is `{ inputs?; nixos?; darwin?; }`. A module folder and a user folder are the same
@@ -95,7 +95,7 @@ The lockets this locket deploys live in `~/code/infrastructure`, a separate repo
   Each kind of machine comes to exist one way (`bin/locket/src/create.rs`):
   a Mac by `deploy` on it; a machine of its own from the image `locket image` writes; a guest by
   `deploy` on its Mac, run by the hypervisor (an input of locket's flake); a cloud host by
-  `deploy`'s accounts section, in the project its `system` or `[locket] project` names. A cloud
+  `deploy`'s accounts section, in the project its `system` or `[defaults] project` names. A cloud
   host holding `builder` needs about 8 GB of memory, to build locket.
 - **Images.** A new NixOS host boots the base image of its platform and state version, which
   composes no host and is the same for every host of them, whenever the locket can then deliver

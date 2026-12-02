@@ -225,7 +225,7 @@ fn whole_gib<'de, D: Deserializer<'de>>(deserializer: D) -> Result<u64, D::Error
 }
 
 /// A cloud host's Compute Engine instance, as its `system` table states it: `project`, `zone`,
-/// `machine-type`, and the boot `disk` in whole GiB. The project is `[locket] project` where the
+/// `machine-type`, and the boot `disk` in whole GiB. The project is `[defaults] project` where the
 /// table states none ([`Machine`]'s `Project`).
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
@@ -239,7 +239,7 @@ pub struct Cloud<Project = String> {
 
 impl Cloud {
     /// Returns the project: an account of `accounts/google-cloud/`, its own or
-    /// `[locket] project`.
+    /// `[defaults] project`.
     #[must_use]
     pub(crate) fn project(&self) -> &str {
         &self.project

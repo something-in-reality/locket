@@ -104,8 +104,8 @@ pub(crate) struct Document {
     pub(crate) hosts: BTreeMap<Name, Declared>,
 }
 
-/// `[defaults]`: the modules and users every host takes ahead of its own, and each class's state
-/// version.
+/// `[defaults]`: the modules and users every host takes ahead of its own, each class's state
+/// version, and the project of every cloud host that states none.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
 pub(crate) struct Defaults {
@@ -116,6 +116,8 @@ pub(crate) struct Defaults {
     /// The state version of a host that states none, by class.
     #[serde(default)]
     pub(crate) state_version: StateVersions,
+    /// The Google Cloud project of every cloud host that states none of its own.
+    pub(crate) project: Option<String>,
 }
 
 /// `[defaults] state-version`: the [`StateVersion`] a host of each class takes if it states none,
@@ -154,8 +156,6 @@ pub(crate) struct Locket {
     pub(crate) nix_darwin: Option<FlakeRef>,
     /// The URL of the relay the locket's endpoints use, or n0's relays if absent.
     pub(crate) relay: Option<RelayUrl>,
-    /// The Google Cloud project of every cloud host that states none of its own.
-    pub(crate) project: Option<String>,
 }
 
 impl Document {
@@ -175,7 +175,7 @@ impl Document {
     }
 
     /// Returns the machine that runs host `name`, a cloud host's project its own or
-    /// `[locket] project`.
+    /// `[defaults] project`.
     ///
     /// # Panics
     ///
@@ -183,14 +183,14 @@ impl Document {
     ///
     /// # Errors
     ///
-    /// [`Error::Declared`] for a cloud host that states no project when `[locket]` states none.
+    /// [`Error::Declared`] for a cloud host that states no project when `[defaults]` states none.
     pub(crate) fn machine(&self, name: &Name) -> Result<Machine> {
-        let project = self.locket.project.as_deref();
+        let project = self.defaults.project.as_deref();
         let machine = self.hosts[name].machine.clone().placed(project);
         machine.ok_or_else(|| {
             Error::declared(format!(
                 "missing `project` of cloud host `{name}`: state it in its `system`, or for \
-                 every cloud host as `[locket] project`"
+                 every cloud host as `[defaults] project`"
             ))
         })
     }
@@ -776,7 +776,7 @@ mod tests {
         assert_eq!(kinds, ["macOS", "aarch64-linux", "laptop", "GCP"]);
     }
 
-    // A cloud host states its project, or takes `[locket] project`; one that states neither is
+    // A cloud host states its project, or takes `[defaults] project`; one that states neither is
     // refused by name.
     #[test]
     fn a_cloud_host_takes_the_clusters_project() {
@@ -795,7 +795,7 @@ mod tests {
         };
         let text = with("log = \"a\"").replacen(
             "[roles]",
-            "project = \"acme-infra\"\n            [roles]",
+            "[defaults]\n            project = \"acme-infra\"\n            [roles]",
             1,
         ) + &hosts;
         assert_eq!(project(&text, "forge"), "acme-infra");

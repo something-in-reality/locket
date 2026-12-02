@@ -91,12 +91,12 @@ infrastructure/
 
 `locket.toml` names:
 
-- `[locket]`: the locket's `name`, `nixpkgs`, with a Mac `nix-darwin`, and the Google Cloud
-  `project` of every cloud host that states none;
+- `[locket]`: the locket's `name`, `nixpkgs`, and with a Mac `nix-darwin`;
 - the roles: `log` one host, `object` a set, `builder` a list of NixOS hosts. A Mac may hold `log`
   and `object`. Moving `log` to an existing host hands the log over to it;
-- `[defaults]`: the modules and users every host takes, and the `state-version` of each class of
-  host that states none (`{ nixos = "27.05", darwin = 6 }`);
+- `[defaults]`: the modules and users every host takes, the `state-version` of each class of
+  host that states none (`{ nixos = "27.05", darwin = 6 }`), and the Google Cloud `project` of
+  every cloud host that states none;
 - the hosts. A host has its `system`, an optional one-line `description`, its `modules` and
   `users` after the defaults, and, if the defaults state none for its class, the `state-version`
   of the release it was first installed with. Its `system` is its platform, or the table of the
@@ -190,11 +190,11 @@ imports it, with its credential on a small second disk, and an address and a fir
 opening its `ports`, which any NixOS host may state. The host then joins the locket and
 receives its system. Its platform is its machine type's. Each object is named
 `<locket>-<host>` and marked as the locket's, so one project holds several lockets, each
-seeing its own objects alone. `[locket] project` names the project of every cloud host that
+seeing its own objects alone. `[defaults] project` names the project of every cloud host that
 states none:
 
 ```toml
-[locket]
+[defaults]
 project = "acme-infra"
 
 [hosts.forge]
