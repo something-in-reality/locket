@@ -147,15 +147,15 @@ pub(crate) async fn run(
         .map(|(_, file)| Written::new(&infrastructure, file));
     let root = settings::read(key)?;
     let live = Live::new(&layout);
-    let accounts = |locket| Accounts::plan(&infrastructure, &root, locket, None, &layout, &live);
+    let accounts = |hosts| Accounts::plan(&infrastructure, &root, hosts, None, &layout, &live);
     let (declaration, reach, mut daemon) = match open(declared.as_ref(), &root).await {
         Ok(Some(opened)) => opened,
         Ok(None) => {
-            let accounts = accounts(declaration::Locket::Absent).await;
+            let accounts = accounts(declaration::Hosts::Absent).await;
             return Ok(sections(Ok(None), accounts, &written, verb, layout, &live).await);
         }
         Err(error) => {
-            let accounts = accounts(declaration::Locket::Unevaluated).await;
+            let accounts = accounts(declaration::Hosts::Unevaluated).await;
             return Ok(sections(Err(error), accounts, &written, verb, layout, &live).await);
         }
     };
@@ -172,7 +172,7 @@ pub(crate) async fn run(
         let (flake, client) = match (flake, client) {
             (Ok(flake), Ok(client)) => (flake, client),
             (Err(error), _) | (_, Err(error)) => {
-                let accounts = accounts(declaration::Locket::Unevaluated).await;
+                let accounts = accounts(declaration::Hosts::Unevaluated).await;
                 return sections(Err(error), accounts, &written, verb, layout, &live).await;
             }
         };
@@ -192,16 +192,16 @@ pub(crate) async fn run(
         let (creates, created) = oneshot::channel();
         let accounts = async {
             let required = required.await;
-            let locket = match &required {
-                Ok(required) => declaration::Locket::Evaluated(
+            let hosts = match &required {
+                Ok(required) => declaration::Hosts::Evaluated(
                     declaration,
                     &required.requirements,
                     &required.previous,
                 ),
-                Err(_) => declaration::Locket::Unevaluated,
+                Err(_) => declaration::Hosts::Unevaluated,
             };
             let accounts =
-                Accounts::plan(&infrastructure, &root, locket, Some(&disks), &layout, &live).await;
+                Accounts::plan(&infrastructure, &root, hosts, Some(&disks), &layout, &live).await;
             let cloud = accounts.as_ref().map(Accounts::created);
             creates.send(cloud.unwrap_or_default()).ok();
             accounts

@@ -7,7 +7,7 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 
-use declaration::{Class, Declaration, Error, Locket, Machine, Membership, Secret, StateVersion};
+use declaration::{Class, Declaration, Error, Hosts, Machine, Membership, Secret, StateVersion};
 use identity::{Name, Root, Seed, UserName};
 use nix::FileSystemObject;
 use protocol::Role;
@@ -841,7 +841,7 @@ fn with_services(dir: &Path) {
 /// its plan could not read, with why: each provider whose token failed, here before any call.
 async fn unread(dir: &Path) -> Vec<(String, String)> {
     let accounts =
-        declaration::accounts(dir, &known_root(), Locket::Absent, None).expect("the accounts");
+        declaration::accounts(dir, &known_root(), Hosts::Absent, None).expect("the accounts");
     accounts
         .plan()
         .await
@@ -856,7 +856,7 @@ fn services_refused(case: &str, edit: impl FnOnce(&Path)) -> Error {
     let dir = tempfile::tempdir().expect("a directory");
     with_services(dir.path());
     edit(dir.path());
-    declaration::accounts(dir.path(), &known_root(), Locket::Absent, None).expect_err(case)
+    declaration::accounts(dir.path(), &known_root(), Hosts::Absent, None).expect_err(case)
 }
 
 // The accounts are read from `accounts/` at the declaration's root, which holds no
@@ -949,9 +949,9 @@ fn state_version_is_the_hosts_declared_one() {
 }
 
 /// Returns what the plan of the accounts of `dir` could not read, as `<subject>: <why>`, its
-/// Google Cloud projects' resources declared by the cloud hosts of `cluster`.
-async fn unread_beside(dir: &Path, locket: Locket<'_>) -> Vec<String> {
-    let accounts = declaration::accounts(dir, &known_root(), locket, None).expect("the accounts");
+/// Google Cloud projects' resources declared by `hosts`.
+async fn unread_beside(dir: &Path, hosts: Hosts<'_>) -> Vec<String> {
+    let accounts = declaration::accounts(dir, &known_root(), hosts, None).expect("the accounts");
     let plan = accounts.plan().await;
     plan.unread()
         .iter()
@@ -987,7 +987,7 @@ async fn cloud_hosts_declare_their_projects_resources() {
             ..Requirements::default()
         },
     )]);
-    let evaluated = Locket::Evaluated(&declaration, &requirements, &BTreeMap::new());
+    let evaluated = Hosts::Evaluated(&declaration, &requirements, &BTreeMap::new());
     let accounts =
         declaration::accounts(dir.path(), &known_root(), evaluated, None).expect("the accounts");
     let firewall = accounts
@@ -1005,7 +1005,7 @@ async fn cloud_hosts_declare_their_projects_resources() {
              `locket seal accounts/google-cloud/token.secret`"
         ]
     );
-    for locket in [Locket::Absent, Locket::Unevaluated] {
+    for locket in [Hosts::Absent, Hosts::Unevaluated] {
         assert_eq!(
             unread_beside(dir.path(), locket).await,
             ["google-cloud: not read: its resources derive from the locket's hosts"]
@@ -1019,7 +1019,7 @@ async fn cloud_hosts_declare_their_projects_resources() {
     let refused = declaration::accounts(
         dir.path(),
         &known_root(),
-        Locket::Evaluated(&declaration, &BTreeMap::new(), &BTreeMap::new()),
+        Hosts::Evaluated(&declaration, &BTreeMap::new(), &BTreeMap::new()),
         None,
     )
     .expect_err("an undeclared project");

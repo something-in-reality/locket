@@ -33,7 +33,7 @@ pub(super) struct Accounts<'a> {
 
 impl<'a> Accounts<'a> {
     /// Reads the accounts `accounts/` declares in the declaration `infrastructure`,
-    /// each provider's token opened under `root`, the resources the hosts of `locket` declare,
+    /// each provider's token opened under `root`, the resources `hosts` declare,
     /// with their disks given by `disks`, and plans them against what each account holds.
     /// Without an evaluated locket, no project is read. Refuses the plan when it fails
     /// the instance of a cloud host, as the project does when it keeps no image the host boots
@@ -48,14 +48,14 @@ impl<'a> Accounts<'a> {
     pub(super) async fn plan(
         infrastructure: &Path,
         root: &Seed<Root>,
-        locket: declaration::Locket<'_>,
+        hosts: declaration::Hosts<'_>,
         disks: Option<&'a Disks<'a>>,
         layout: &Layout,
         live: &Live,
     ) -> Result<Accounts<'a>> {
         let images = disks.map(|disks| disks as &'a dyn provision::Images);
         let accounts =
-            declaration::accounts(infrastructure, root, locket, images).with_context(|| {
+            declaration::accounts(infrastructure, root, hosts, images).with_context(|| {
                 format!(
                     "failed to read `{}`",
                     infrastructure.join(ACCOUNTS).display()
@@ -516,7 +516,7 @@ pub(super) mod tests {
         let unread = Accounts::plan(
             infrastructure.path(),
             &root,
-            declaration::Locket::Absent,
+            declaration::Hosts::Absent,
             None,
             &Layout::default(),
             &Live::new(&Layout::default()),

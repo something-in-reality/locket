@@ -37,7 +37,7 @@ mod membership;
 mod secret;
 mod tree;
 
-pub use accounts::{Locket, Previous, accounts};
+pub use accounts::{Hosts, Previous, accounts};
 pub use declaration::Declaration;
 pub use error::{Error, Result};
 pub use host::{Class, Cloud, Declared, Guest, Host, Machine, StateVersion};
