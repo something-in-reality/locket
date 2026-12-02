@@ -250,7 +250,8 @@ impl TryFrom<String> for Share {
 /// A guest, as its `system` table states it: a NixOS host that runs as a virtual machine on a Mac
 /// the cluster declares, its `hypervisor`, with the `memory` and the `disk` it is given and every
 /// core of the Mac, the folders it shares with the Mac, its optional `shares`, each a path
-/// relative to home, and its optional `nested-virtualization`, false unless stated.
+/// relative to home, and its optional `nested-virtualization` and `sound`, each false unless
+/// stated.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
 pub struct Guest {
@@ -261,6 +262,8 @@ pub struct Guest {
     pub(crate) shares: Vec<Share>,
     #[serde(default)]
     pub(crate) nested_virtualization: bool,
+    #[serde(default)]
+    pub(crate) sound: bool,
 }
 
 impl Guest {
@@ -293,6 +296,12 @@ impl Guest {
     #[must_use]
     pub fn nested_virtualization(&self) -> bool {
         self.nested_virtualization
+    }
+
+    /// Returns whether the guest has the Mac's speakers and microphone.
+    #[must_use]
+    pub fn sound(&self) -> bool {
+        self.sound
     }
 }
 

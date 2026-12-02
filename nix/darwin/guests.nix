@@ -50,6 +50,10 @@ let
       # With it the guest has /dev/kvm, and the hypervisor shuts it down at a stop and boots it at
       # a start.
       nested_virtualization = guest.nested-virtualization;
+      sound = {
+        output = guest.sound;
+        input = guest.sound;
+      };
       share = map (share: { inherit (share) path; }) (shares (_: home) [ user ] guest.shares);
     };
 

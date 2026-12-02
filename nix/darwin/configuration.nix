@@ -50,6 +50,11 @@ in
                   default = false;
                   description = "Whether the guest runs with nested virtualization: it has `/dev/kvm`, and the hypervisor never saves its memory at stop, so it cold-boots at each start.";
                 };
+                sound = mkOption {
+                  type = types.bool;
+                  default = false;
+                  description = "Whether the guest has the Mac's speakers and microphone; the hypervisor asks macOS for the microphone when it starts.";
+                };
               };
             }
           );

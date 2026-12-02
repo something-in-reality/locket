@@ -50,7 +50,7 @@ Mac holds, and its process runs as the primary user. Where a host runs is its `s
 |---|---|---|
 | a Darwin platform | a Mac | `belmont apply` on it, which switches it only while the log holds no `Status` of it |
 | a Linux platform | a machine of its own | its owner, from the image `belmont build` writes |
-| a table with `hypervisor` | a guest: a NixOS virtual machine on that Mac, with `memory`, `disk`, `shares` and `nested-virtualization` | `belmont apply` on the Mac, which writes its disk |
+| a table with `hypervisor` | a guest: a NixOS virtual machine on that Mac, with `memory`, `disk`, `shares`, `nested-virtualization` and `sound` | `belmont apply` on the Mac, which writes its disk |
 | a table with `project` | a cloud host: a Compute Engine instance, with `zone`, `machine-type` and `disk` | `belmont apply`'s services section |
 
 Each boots the same disk: the base image of its platform, or its own, carrying its credential,

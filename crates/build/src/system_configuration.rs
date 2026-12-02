@@ -372,11 +372,11 @@ mod tests {
                 "sources": {},
             }))
         };
-        let vfkit = system(json!({ "belmont": "0.67.0" }));
+        let released = system(json!({ "belmont": "0.67.0" }));
         let first = system(json!({ "belmont": "0.68.0", "hypervisor": "1ac171c" }));
         let second = system(json!({ "belmont": "0.68.0", "hypervisor": "2bd282d" }));
         assert_eq!(
-            vfkit.changes(&first),
+            released.changes(&first),
             [
                 "belmont 0.67.0 → 0.68.0",
                 "input hypervisor added",
