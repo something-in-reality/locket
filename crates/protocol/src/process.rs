@@ -113,13 +113,16 @@ impl TryFrom<String> for RelativePath {
     ///
     /// # Errors
     ///
-    /// [`Error::Path`] if the text is not such a path.
+    /// [`Error::Value`] if the text is not such a path.
     fn try_from(text: String) -> Result<Self, Error> {
         let plain = |component: &str| !matches!(component, "" | "." | "..");
         if text.split('/').all(plain) {
             Ok(RelativePath(text))
         } else {
-            Err(Error::Path { found: text })
+            Err(Error::Value {
+                expected: "a relative path, without `.` or `..` components",
+                found: text,
+            })
         }
     }
 }
@@ -195,7 +198,7 @@ mod tests {
             "etc/",
         ] {
             let refusal = RelativePath::try_from(text.to_owned()).expect_err(text);
-            assert!(matches!(refusal, Error::Path { .. }), "{text}: {refusal}");
+            assert!(matches!(refusal, Error::Value { .. }), "{text}: {refusal}");
         }
     }
 

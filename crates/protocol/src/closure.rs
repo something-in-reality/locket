@@ -62,10 +62,11 @@ impl FromStr for Closure {
     ///
     /// # Errors
     ///
-    /// [`Error::Closure`] if the text is not 64 hex characters.
+    /// [`Error::Value`] if the text is not 64 hex characters.
     fn from_str(text: &str) -> Result<Self> {
         let mut hash = [0; 32];
-        hex::decode_to_slice(text, &mut hash).map_err(|_| Error::Closure {
+        hex::decode_to_slice(text, &mut hash).map_err(|_| Error::Value {
+            expected: "a build hash, 64 hex characters",
             found: text.to_owned(),
         })?;
         Ok(Closure(hash))

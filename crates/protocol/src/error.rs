@@ -18,10 +18,12 @@ pub enum Error {
         /// The name it gives.
         found: Name,
     },
-    /// The text is not a relative path of normal components.
-    #[error("invalid path `{found}`: must be relative, without `.` or `..` components")]
-    Path {
-        /// The text offered as a path.
+    /// The text is not a value of the type it was parsed as.
+    #[error("invalid `{found}`: expected {expected}")]
+    Value {
+        /// The type and its grammar.
+        expected: &'static str,
+        /// The text offered.
         found: String,
     },
     /// A role's list names a host twice.
@@ -31,12 +33,6 @@ pub enum Error {
         role: Role,
         /// The name it gives twice.
         found: Name,
-    },
-    /// The text is not a closure's hash.
-    #[error("invalid build hash `{found}`: must be 64 hex characters")]
-    Closure {
-        /// The text offered as a hash.
-        found: String,
     },
     /// A declaration names the build of a host its topology lacks.
     #[error("build of unknown host `{found}`")]
