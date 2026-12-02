@@ -49,8 +49,9 @@ pub(crate) fn filter() -> EnvFilter {
 }
 
 /// Runs the host `credential` names on `platform` until its service manager stops the process
-/// ([`Platform::stop`]), a task fails or panics, or the host hands the log over, then shuts the
-/// router down, which closes the blob store.
+/// ([`Platform::stop`]), a task fails or panics, or the host hands the log over, then ends every
+/// task, stops the seat, and shuts the router down, which closes the blob store; each stops when
+/// the one before it fails to.
 ///
 /// The process reads `config`, what its system states of the host ([`Process`]), binds the
 /// host's endpoint on the relay its credential holds, or n0's ([`Platform::bind`]), with its
@@ -140,7 +141,8 @@ pub async fn serve(
     let stop = platform.stop()?;
     let first = platform.backoff();
     let socket = platform.store().to_owned();
-    let tasks = async {
+    let mut tasks: JoinSet<Result<Infallible>> = JoinSet::new();
+    let running = async {
         if let Some(link) = secrets {
             secrets::open(&process.secrets, credential.seed(), link)?;
         }
@@ -152,7 +154,6 @@ pub async fn serve(
         let installer = Installer::new(endpoint.clone(), store.clone(), &socket);
         let progress = Appender::spawn(&log);
 
-        let mut tasks: JoinSet<Result<Infallible>> = JoinSet::new();
         platform.diagnostics(&mut tasks, &log, &folds);
         let converge = converge::Converge::new(
             host,
@@ -200,20 +201,24 @@ pub async fn serve(
     };
     let result = tokio::select! {
         () = stop => Ok(()),
-        ended = tasks => ended,
+        ended = running => ended,
     };
-    // The tasks' error is the process's; a failure to stop after it is logged.
-    let stopped = async {
-        if let Some(seat) = &seat {
-            seat.shutdown().await?;
-        }
-        router.shutdown().await.context("failed to stop the router")
+    // Every task ends before the seat and the router stop, so none is inside the blob store as
+    // the router closes it.
+    tasks.shutdown().await;
+    let seat = match &seat {
+        Some(seat) => seat.shutdown().await,
+        None => Ok(()),
     };
-    match (result, stopped.await) {
-        (Err(error), Err(stopping)) => {
-            warn!(error = %format_args!("{stopping:#}"), "failed to stop");
-            Err(error)
-        }
-        (result, stopped) => result.and(stopped),
-    }
+    let router = router.shutdown().await.context("failed to stop the router");
+    // The first error is the process's; each failure to stop after it is logged.
+    [seat, router]
+        .into_iter()
+        .fold(result, |result, stopped| match (result, stopped) {
+            (Err(error), Err(stopping)) => {
+                warn!(error = %format_args!("{stopping:#}"), "failed to stop");
+                Err(error)
+            }
+            (result, stopped) => result.and(stopped),
+        })
 }
