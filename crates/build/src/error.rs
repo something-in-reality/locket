@@ -1,6 +1,6 @@
 //! The crate's error: the modules stating inputs the locket's flake cannot hold, nix failing to
-//! evaluate, lock or answer, `cluster.lock` failing to record, a `flake.lock` other than nix
-//! writes, a built image departing from the layout image.nix writes, and a disk failing to write.
+//! evaluate, lock or answer, a host stating no `state-version`, a lock other than nix writes, a
+//! built image departing from the layout image.nix writes, and a disk failing to write.
 
 use std::path::PathBuf;
 

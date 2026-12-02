@@ -52,9 +52,9 @@ const ALIVE: u32 = 15;
 /// let cluster = root.child(&"dev".parse().expect("a name"));
 /// let name: Name = "dev-3".parse().expect("a name");
 /// let keys = |host: &Name| ssh::Keys::from(&cluster.child(host));
-/// let proxy = "locket -C /home/dyl/infrastructure --seed /home/dyl/root.seed --cluster dev proxy %n";
-/// let client = ssh::Client::write("/home/dyl/.ssh/locket/dev", proxy, [name], keys)?;
-/// let status = client.ssh("dyl@dev-3", &["uname".to_owned(), "-a".to_owned()])?.status()?;
+/// let proxy = "locket -C /srv/lockets proxy --key /root/.config/locket/key dev %n";
+/// let client = ssh::Client::write("/root/.ssh/locket/dev", proxy, [name], keys)?;
+/// let status = client.ssh("root@dev-3", &["uname".to_owned(), "-a".to_owned()])?.status()?;
 /// # Ok(())
 /// # }
 /// ```

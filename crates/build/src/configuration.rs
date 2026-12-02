@@ -44,7 +44,7 @@ pub(crate) struct Configuration {
     name: Option<Name>,
     /// The platform the system builds for.
     platform: Platform,
-    /// The system's `system.stateVersion`, as `cluster.lock` records it.
+    /// The system's `system.stateVersion`, as the locket's file states it.
     state_version: StateVersion,
     /// The name of the directories that hold managed files rather than module source, `home/`.
     files_directory: &'static str,
