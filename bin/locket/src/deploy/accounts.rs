@@ -217,26 +217,49 @@ impl<'a> Accounts<'a> {
 
     /// Plans again and makes the plan's changes still as shown, with a bar in `live` while the
     /// pass runs, printing a line of each change made and of each resource changed since the
-    /// plan, laid out for `layout`. Returns the count of each change's outcome.
+    /// plan, laid out for `layout`. Returns the count of each change's outcome, and each Resend
+    /// domain whose planned removal the pass did not make: a domain only a host's previous system
+    /// sends from is removed with that system's key, which the next `Declaration` no longer holds.
     ///
     /// # Errors
     ///
     /// A change failing, which stops its account at its step; a kind whose plan holds a failure;
     /// an account unread; a resource changed since the plan.
-    pub(super) async fn publish(self, layout: &Layout, live: &Live) -> Result<Count> {
+    pub(super) async fn publish(
+        self,
+        layout: &Layout,
+        live: &Live,
+    ) -> (Result<Count>, Vec<Resource>) {
         let table = self.table(layout);
         let making = |entry: &Entry| live.bar(table, &name(&entry.resource), phase(&entry.change));
+        let mut removals: BTreeSet<Resource> = self
+            .plan
+            .entries()
+            .iter()
+            .filter(|entry| {
+                matches!(entry.change, Change::Remove(_))
+                    && entry.resource.kind.provider() == Provider::Resend
+            })
+            .map(|entry| entry.resource.clone())
+            .collect();
         let mut marks = Vec::new();
         let report = |resource: &Resource, made: Outcome| {
+            if matches!(made, Outcome::Made(..) | Outcome::Absent(_)) {
+                removals.remove(resource);
+            }
             let line = outcome(resource, made);
             marks.push(line.mark);
             live.print(&table.line(&line));
         };
         let reading = reading(&self.accounts, layout, live);
-        self.accounts
+        let passed = self
+            .accounts
             .pass_with(&self.plan, reading, making, report)
-            .await?;
-        Ok(marks.into_iter().collect())
+            .await;
+        let count = passed
+            .map(|()| marks.into_iter().collect())
+            .map_err(Into::into);
+        (count, removals.into_iter().collect())
     }
 }
 

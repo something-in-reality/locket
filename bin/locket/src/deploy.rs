@@ -396,11 +396,28 @@ async fn sections(
     }
     println!();
     let mut summary = Summary::default();
+    let mut unmade = Vec::new();
     if let Some(accounts) = accounts {
-        let published = accounts.publish(&layout, live).await;
+        let (published, removals) = accounts.publish(&layout, live).await;
         let published = reported("accounts", published, &mut failed);
         summary.changes = published.unwrap_or_default();
+        unmade = removals;
     }
+    // A Resend domain whose removal is unmade is removed with the key of the system the log's
+    // newest `Declaration` names, so the machines keep that `Declaration` until it is made.
+    let machines = machines.filter(|_| {
+        for resource in &unmade {
+            eprintln!(
+                "the machines are not published: `{resource}`'s removal is unmade, and the next \
+                 deploy removes it with the key of the system its host runs"
+            );
+        }
+        if unmade.is_empty() {
+            return true;
+        }
+        failed.insert("machines");
+        false
+    });
     let code = match machines {
         Some((plan, context)) => {
             let published = async {
@@ -785,7 +802,8 @@ impl Plan {
     ///
     /// # Errors
     ///
-    /// The Mac's switch or a guest's creation failing, and the log failing to fold.
+    /// The Mac's switch or a guest's creation failing, the log failing to fold, and a log that
+    /// did not answer the plan holding a `Declaration` once it answers.
     async fn create<'a>(
         self,
         context: Context<'a>,
@@ -835,7 +853,19 @@ impl Plan {
         }
         let folds = match folds {
             Some(folds) => folds,
-            None => create::folds(&log, &plan.log, mac.as_ref()).await?,
+            None => {
+                let folds = create::folds(&log, &plan.log, mac.as_ref()).await?;
+                // The plan read no `Declaration`, and with none no host's previous system: a
+                // newest one now is what the plan has not compared, nor the Resend domains its
+                // systems send from.
+                if folds.borrow().declaration().is_some() {
+                    bail!(
+                        "the log answered once the plan was made, holding a `Declaration` the \
+                         plan did not read; deploy again"
+                    );
+                }
+                folds
+            }
         };
         Ok(Created {
             plan,
