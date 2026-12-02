@@ -371,6 +371,16 @@ impl<'a> Accounts<'a> {
                     }
                 }
             }
+            // What a pending resource's origin requires beyond what the plan showed, as a
+            // Resend domain's tracking record, is left to the next plan, which shows it.
+            for entry in known.entries() {
+                if plan.entry(&entry.resource).is_none() && entry.change != Change::Unchanged {
+                    let resource = &entry.resource;
+                    let why = String::from("not in the plan; the next deploy shows and makes it");
+                    report(resource, Outcome::Left(why));
+                    stopped.push(format!("{resource} not in the plan"));
+                }
+            }
         }
         if stopped.is_empty() {
             Ok(())
