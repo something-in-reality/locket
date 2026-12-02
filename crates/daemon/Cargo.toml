@@ -57,12 +57,14 @@ uzers.workspace = true
 [target.'cfg(target_os = "linux")'.dependencies]
 jiff.workspace = true
 sd-notify.workspace = true
-# The trial's format.
+# The trial's format, and the file of the secrets `belmont secrets` opens.
 serde.workspace = true
 # The journal's entries, as `journalctl --output=json` writes them.
 serde_json.workspace = true
 # `journalctl`'s output as lines of a bounded length.
 tokio-util = { workspace = true, features = ["codec"] }
+# The file of the secrets `belmont secrets` opens.
+toml.workspace = true
 tracing-journald.workspace = true
 
 [dev-dependencies]

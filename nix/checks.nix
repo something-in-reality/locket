@@ -92,24 +92,95 @@
           assert !base.config.services.samba.enable;
           assert !(base.options ? hypervisor);
           pkgs.emptyFile;
-        # A host's secrets at boot, on declaration's fixture guest, whose user `dyl` reads one:
-        # hjem links `dyl`'s secret to the directory the process opens, and its activation starts
-        # once the process has notified systemd, which it does once the secrets are open; the
-        # process waits for no network.
+        # A host's secrets, on declaration's fixture guest, whose user `dyl` reads two: the
+        # daemon's unit names none of them and waits for no network; belmont-secrets.service opens
+        # them before each user's hjem activation, which links them to their place; a unit that
+        # reads one starts after it, takes it as its credential, and restarts, or reloads, when
+        # that secret changes, and on no other's change. A unit that names a secret the host lacks
+        # fails to evaluate.
         secrets =
           let
-            guest =
-              (self.lib.compose (
-                lib.importTOML ../crates/build/tests/configuration/dev-3.toml // { platform = system; }
-              ) ../crates/declaration/tests/fixture { inherit (inputs) nixpkgs; }).config;
+            configuration = lib.importTOML ../crates/build/tests/configuration/dev-3.toml // {
+              platform = system;
+            };
+            readers = {
+              systemd.services.token.belmont.secrets.token = "dyl/.config/token";
+              systemd.services.credentials.belmont = {
+                secrets.credentials = "dyl/.config/git/credentials";
+                reload = true;
+              };
+            };
+            compose =
+              configuration:
+              (self.lib.compose configuration ../crates/declaration/tests/fixture {
+                inherit (inputs) nixpkgs;
+              }).extendModules
+                { modules = [ readers ]; };
+            guest = (compose configuration).config;
+            # The guest with the token's sealed bytes replaced by the credentials'.
+            changed =
+              let
+                inherit (configuration) process;
+                credentials = lib.findFirst (file: file.path == ".config/git/credentials") null process.files;
+                replace =
+                  file: if file.path == ".config/token" then file // { inherit (credentials) secret; } else file;
+              in
+              (compose (
+                configuration
+                // {
+                  process = process // {
+                    files = map replace process.files;
+                  };
+                }
+              )).config;
+            unit = system: name: "${system.systemd.units."${name}.service".unit}";
+            same = name: unit guest name == unit changed name;
+            sealed =
+              path: (lib.findFirst (file: file.path == path) null configuration.process.files).secret.sealed;
             belmont = guest.systemd.services.belmont;
-            token = guest.hjem.users.dyl.files.".config/token".source;
+            opener = guest.systemd.services.belmont-secrets;
+            token = guest.systemd.services.token;
+            credentials = guest.systemd.services.credentials;
+            missing = (compose configuration).extendModules {
+              modules = [ { systemd.services.token.belmont.secrets.other = "dyl/.config/other"; } ];
+            };
           in
-          assert toString token == "/run/belmont-secrets/dyl/.config/token";
+          assert
+            toString guest.hjem.users.dyl.files.".config/token".source
+            == "/run/belmont-secrets/dyl/.config/token";
           assert guest.systemd.services ? "hjem-activate@";
           assert belmont.serviceConfig.Type == "notify";
-          assert lib.elem "hjem-activate@dyl.service" belmont.before;
+          assert !belmont.stopIfChanged;
+          assert !lib.hasInfix "--secrets" belmont.serviceConfig.ExecStart;
+          assert !lib.elem "belmont-secrets.service" (belmont.after ++ belmont.wants);
           assert !lib.elem "network-online.target" (belmont.after ++ belmont.wants);
+          assert opener.serviceConfig.Type == "oneshot";
+          assert opener.serviceConfig.RemainAfterExit;
+          assert !opener.stopIfChanged;
+          assert lib.elem "hjem-activate@dyl.service" opener.before;
+          assert lib.elem "multi-user.target" opener.wantedBy;
+          assert opener.serviceConfig.LoadCredential == "belmont:/boot/belmont";
+          assert opener.serviceConfig.PrivateNetwork;
+          assert opener.serviceConfig.ProtectSystem == "strict";
+          assert lib.hasInfix ''/bin/belmont" "secrets" "--files" "/nix/store/''
+            opener.serviceConfig.ExecStart;
+          assert lib.all (reader: lib.elem "belmont-secrets.service" (reader.after ++ reader.wants)) [
+            token
+            credentials
+          ];
+          assert token.restartTriggers == [ (sealed ".config/token") ];
+          assert token.reloadTriggers == [ ];
+          assert token.serviceConfig.LoadCredential == [ "token:/run/belmont-secrets/dyl/.config/token" ];
+          assert credentials.restartTriggers == [ ];
+          assert credentials.reloadTriggers == [ (sealed ".config/git/credentials") ];
+          assert credentials.serviceConfig.RefreshOnReload == "credentials";
+          assert !same "token";
+          assert !same "belmont-secrets";
+          assert same "credentials";
+          assert same "belmont";
+          assert
+            !(builtins.tryEval (builtins.deepSeq missing.config.systemd.services.token.restartTriggers true))
+            .success;
           pkgs.emptyFile;
         # A cloud host, declaration's fixture host `dev-5` as a Compute Engine instance serving
         # ports: its firewall admits each range of its protocol, and on Arm its serial port, PL011

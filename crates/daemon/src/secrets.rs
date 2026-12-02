@@ -1,11 +1,12 @@
 //! The host's secrets: each secret rekeyed for the host among its managed files, opened with the
 //! host's seed into a new directory beside one link, which the link then names, as agenix and
-//! sops-nix swap theirs. On NixOS the directory is on `/run`, the tmpfs NixOS mounts; on a Mac,
-//! in the process's state directory. Each opened secret sits at `<owner>/<path>` below the
-//! directory, owned by its owner and the owner's group and readable by its owner alone; each
-//! `<owner>` directory is its owner's, mode 0500, so no other user lists the names below it;
-//! `lib.compose` links the path below the owner's home to it through the link, so every such path
-//! names an opened secret while the process restarts and opens them again.
+//! sops-nix swap theirs. On NixOS `belmont-secrets.service` opens them (`Secrets`) into a
+//! directory on `/run`, the tmpfs NixOS mounts; on a Mac the process opens them at its start, in
+//! its state directory. Each opened secret sits at `<owner>/<path>` below the directory, owned by
+//! its owner and the owner's group and readable by its owner alone; each `<owner>` directory is
+//! its owner's, mode 0500, so no other user lists the names below it; `lib.compose` links the path
+//! below the owner's home to it through the link, so every such path names an opened secret while
+//! they are opened again.
 
 use std::collections::BTreeMap;
 use std::fs::Permissions;
@@ -16,6 +17,8 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context as _, Result};
 use identity::{Host, Seed};
 use protocol::process::{Content, File};
+#[cfg(target_os = "linux")]
+use serde::Deserialize;
 
 /// The mode of an opened secret: read by its owner.
 const MODE: u32 = 0o400;
@@ -28,6 +31,45 @@ const REMOVED: u32 = 0o700;
 
 /// The prefix of a generation's directory, which tells it apart from the link beside it.
 const GENERATION: &str = ".tmp";
+
+/// `belmont secrets`, which `belmont-secrets.service` runs on a NixOS host: the file of the
+/// host's secrets, and the link to open them below.
+#[cfg(target_os = "linux")]
+#[derive(Debug, clap::Args)]
+pub struct Secrets {
+    /// The host's secrets, as TOML: `files`, the managed files that hold a secret
+    #[arg(long)]
+    pub files: PathBuf,
+    /// The link to the directory the secrets are opened into, which each secret's destination
+    /// links through
+    #[arg(long)]
+    pub secrets: PathBuf,
+}
+
+/// The file [`Secrets::files`] names.
+#[cfg(target_os = "linux")]
+#[derive(Debug, Deserialize)]
+#[cfg_attr(test, derive(serde::Serialize))]
+#[serde(deny_unknown_fields)]
+struct Files {
+    /// The managed files that hold a secret.
+    files: Vec<File>,
+}
+
+#[cfg(target_os = "linux")]
+impl Secrets {
+    /// Opens each secret the file `files` names with `seed` below the link `secrets` ([`open`]).
+    ///
+    /// # Errors
+    ///
+    /// The file failing to read or parse, and what [`open`] returns.
+    pub(crate) fn place(&self, seed: &Seed<Host>) -> Result<()> {
+        let text = fs_err::read_to_string(&self.files)?;
+        let Files { files } = toml::from_str(&text)
+            .with_context(|| format!("failed to read the secrets `{}`", self.files.display()))?;
+        open(&files, seed, &self.secrets)
+    }
+}
 
 /// Opens each secret among `files` with `seed` into a new directory below `<link>.d`, points
 /// `link` at it, and removes every other generation there. Each owner's directory is given its
@@ -181,5 +223,29 @@ mod tests {
         assert!(!credentials.exists());
         let generations = fs_err::read_dir(link.with_extension("d")).expect("the generations");
         assert_eq!(generations.count(), 1);
+    }
+
+    // `belmont secrets` opens the secrets its file names below its link, and refuses a file of
+    // any other shape.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn secrets_open_the_files_their_file_names() {
+        let dir = tempfile::tempdir().expect("a directory");
+        let (seed, owner) = (laptop(), user());
+        let secrets = Secrets {
+            files: dir.path().join("secrets.toml"),
+            secrets: dir.path().join("secrets"),
+        };
+        let files = Files {
+            files: vec![secret(&seed, &owner, ".token", b"first")],
+        };
+        let text = toml::to_string(&files).expect("the file as TOML");
+        fs_err::write(&secrets.files, text).expect("the file");
+        secrets.place(&seed).expect("the secrets");
+        let token = secrets.secrets.join(&owner).join(".token");
+        assert_eq!(fs_err::read(token).expect("a secret"), b"first");
+
+        fs_err::write(&secrets.files, "files = []\nusers = []\n").expect("the file");
+        assert!(secrets.place(&seed).is_err());
     }
 }

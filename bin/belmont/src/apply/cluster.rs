@@ -645,7 +645,7 @@ async fn run(
                 let _default =
                     tracing::subscriber::set_default(subscriber(&warnings, Some(&crash)));
                 let runtime = runtime();
-                let served = runtime.block_on(serve(machine, credential, &config, &secrets));
+                let served = runtime.block_on(serve(machine, credential, &config, Some(&secrets)));
                 // Every task the process spawned ends with its runtime, as with its exit.
                 drop(runtime);
                 ended.send(served).ok();

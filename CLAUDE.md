@@ -60,12 +60,12 @@ The declaration belmont runs lives in `~/code/infrastructure`, a separate reposi
   checked by the next `apply`. A host admits the hosts the newest `Declaration` names and any
   `belmont` the cluster's key signed.
 - **Hosts.** Every host runs `belmont daemon`, one process over its service manager (systemd on
-  NixOS, launchd on a Mac), which follows the log, opens the host's secrets, switches the host and
-  reports what it runs. Each kind of machine comes to exist one way (`bin/belmont/src/create.rs`):
-  a Mac by `apply` on it; a machine of its own from the image `belmont build` writes; a guest by
-  `apply` on its Mac, run by the hypervisor (an input of belmont's flake); a cloud host by
-  `apply`'s services section, from its own image, which the machine running `apply` builds or
-  refuses before it changes the project. A cloud host holding `builder` needs about 8 GB of
+  NixOS, launchd on a Mac), which follows the log, switches the host and reports what it runs.
+  Each kind of machine comes to exist one way (`bin/belmont/src/create.rs`): a Mac by `apply` on
+  it; a machine of its own from the image `belmont build` writes; a guest by `apply` on its Mac,
+  run by the hypervisor (an input of belmont's flake); a cloud host by `apply`'s services section,
+  from its own image, which the machine running `apply` builds or refuses before it changes the
+  project. A cloud host holding `builder` needs about 8 GB of
   memory, to build belmont.
 - **The log.** One totally ordered store of records, each under a topic, written one way
   (`Writer::append`, conditional on the topic's newest when asked) and read one way
@@ -100,6 +100,11 @@ The declaration belmont runs lives in `~/code/infrastructure`, a separate reposi
   appends the `Declaration` and serves each derivation's closure until an object host holds it. A builder installs the derivation closure, builds, appends a `Deploy`. A host
   installs its system's closure, switches, appends a `Status`. A Mac has no builder: it builds its
   own. A closure is one iroh-blobs hash sequence, verified by BLAKE3.
+- **Secrets.** On NixOS the oneshot `belmont-secrets.service` alone opens the host's secrets, below
+  `/run/belmont-secrets`. A unit that reads one names it in
+  `systemd.services.<name>.belmont.secrets`, which orders the unit after the opener, loads the
+  secret as a credential, and restarts the unit when that secret's sealed bytes change. A Mac's
+  process opens its secrets at its start: launchd orders nothing.
 - **The switch.** `belmont switch`, a transient systemd unit, records its trial, activates as
   `switch-to-configuration test`, and commits the profile and boot entry once the process has
   folded the log while running the target; otherwise it reactivates the previous system and the
@@ -138,6 +143,8 @@ purpose: a host's journal cursor and a switch's trial, and the mode of a log's s
 - A record: a `log::Payload` with its topic, its writers in `protocol`'s `Writers::of`, its
   decisions on `protocol::fold::Ref`.
 - A provider: a module of `provision` implementing `Provider`, each kind with its `Info`.
+- A NixOS unit that reads a secret: `systemd.services.<name>.belmont.secrets.<credential> =
+  "<owner>/<path>"` (`nix/nixos/secrets.nix`), read at `%d/<credential>`.
 
 ## Working here
 
