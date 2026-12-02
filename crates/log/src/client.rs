@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use backon::{BackoffBuilder as _, ExponentialBackoff, ExponentialBuilder};
-use identity::{EndpointId, Id};
+use identity::{EndpointId, Id, Report};
 use iroh::Endpoint;
 use irpc::channel::mpsc;
 use tokio::sync::watch;
@@ -190,7 +190,7 @@ impl Log {
             tokio::select! {
                 () = sender.closed() => {}
                 Err(error) = live(&mut subscription, &sender, f) => {
-                    warn!(topic = T::TOPIC, %error, "the fold ends");
+                    warn!(topic = T::TOPIC, error = %Report::new(&error), "the fold ends");
                 }
             }
         });
@@ -416,7 +416,7 @@ impl<T: Payload> Writer<T> {
         match self.client.bidi_streaming(request, BUFFER, BUFFER).await {
             Ok((payloads, answers)) => Some(Opened { payloads, answers }),
             Err(error) => {
-                debug!(topic = T::TOPIC, %error, "opening a stream of appends");
+                debug!(topic = T::TOPIC, error = %Report::new(&error), "opening a stream of appends");
                 None
             }
         }
@@ -510,7 +510,7 @@ impl Subscription {
                 match self.client.server_streaming(request, BUFFER).await {
                     Ok(items) => self.items.insert(items),
                     Err(error) => {
-                        debug!(topic = self.topic, %error, "subscribing");
+                        debug!(topic = self.topic, error = %Report::new(&error), "subscribing");
                         self.lost().await;
                         continue;
                     }
@@ -601,11 +601,11 @@ fn decode<T: Payload>(record: Record<Vec<u8>>) -> Option<Record<T>> {
     match record.decode::<T>() {
         Ok(record) => Some(record),
         Err(error @ identity::Error::Version { .. }) => {
-            warn!(topic = T::TOPIC, %offset, %error, "skipping a record of another version");
+            warn!(topic = T::TOPIC, %offset, error = %Report::new(&error), "skipping a record of another version");
             None
         }
         Err(error) => {
-            error!(topic = T::TOPIC, %offset, %error, "skipping a record that fails to decode");
+            error!(topic = T::TOPIC, %offset, error = %Report::new(&error), "skipping a record that fails to decode");
             None
         }
     }

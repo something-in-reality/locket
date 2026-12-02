@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 
 use fjall::{Database, Keyspace, KeyspaceCreateOptions, PersistMode};
-use identity::{EndpointId, Format};
+use identity::{EndpointId, Format, Report};
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use tokio::sync::{mpsc, oneshot, watch};
@@ -622,7 +622,7 @@ impl Writer {
                 }
             }
             if let Err(error) = batch.commit() {
-                error!(%error, "committing a batch; the store stops writing");
+                error!(error = %Report::new(&error), "committing a batch; the store stops writing");
                 let error = Arc::new(error);
                 for answered in answers {
                     let failed = || Error::Store(error.clone());

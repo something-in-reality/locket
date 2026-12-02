@@ -6,7 +6,7 @@ use std::io;
 use bao_tree::io::BaoContentItem;
 use bytes::Bytes;
 use futures_util::StreamExt as _;
-use identity::{EndpointId, Format};
+use identity::{EndpointId, Format, Report};
 use iroh::Endpoint;
 use iroh::endpoint::Connection;
 use iroh_blobs::api::TempTag;
@@ -154,7 +154,7 @@ pub async fn install(
         let Err(error) = installed.await else {
             return Ok(());
         };
-        warn!(%closure, %error, "installing from the blob store; streaming from the providers");
+        warn!(%closure, error = %Report::new(&error), "installing from the blob store; streaming from the providers");
     }
     let mut refusal = None;
     for provider in providers {

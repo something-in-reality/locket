@@ -10,7 +10,7 @@ use std::fmt;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::Duration;
 
-use identity::{Cluster, EndpointId, Id, Seed, Signature};
+use identity::{Cluster, EndpointId, Id, Report, Seed, Signature};
 use iroh::endpoint::{
     AfterHandshakeOutcome, BeforeConnectOutcome, BindError, Builder, Connection, EndpointHooks,
     Side, VarInt,
@@ -404,7 +404,7 @@ impl Shared {
         };
         presented
             .await
-            .inspect_err(|error| debug!(%host, %error, "presenting the cluster key's signature"))
+            .inspect_err(|error| debug!(%host, error = %Report::new(&**error), "presenting the cluster key's signature"))
             .ok()
     }
 }

@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use backon::BackoffBuilder as _;
 use futures_util::future::{self, Either};
-use identity::{EndpointId, Id};
+use identity::{EndpointId, Id, Report};
 use iroh::Endpoint;
 use iroh::endpoint::Connection;
 use iroh::protocol::{AcceptError, ProtocolHandler};
@@ -176,7 +176,7 @@ impl Server {
             let (acknowledge, mut followed) = match opened {
                 Ok(opened) => opened,
                 Err(error) => {
-                    debug!(%error, "following the log");
+                    debug!(error = %Report::new(&error), "following the log");
                     tokio::time::sleep(backoff.next().expect("the backoff has no limit")).await;
                     continue;
                 }
@@ -319,7 +319,7 @@ impl Server {
             let records = match self.store.read_all(next, last).await {
                 Ok(records) => records,
                 Err(error) => {
-                    warn!(%author, %error, "reading the store");
+                    warn!(%author, error = %Report::new(&error), "reading the store");
                     return;
                 }
             };
@@ -426,7 +426,7 @@ impl Server {
                         return;
                     }
                     Err(error) => {
-                        warn!(%author, topic, %error, "storing an append");
+                        warn!(%author, topic, error = %Report::new(&error), "storing an append");
                         return;
                     }
                 }
@@ -464,7 +464,7 @@ impl Server {
             let records = match self.store.read(&topic, next, history).await {
                 Ok(records) => records,
                 Err(error) => {
-                    warn!(%author, topic, %error, "reading the store");
+                    warn!(%author, topic, error = %Report::new(&error), "reading the store");
                     return;
                 }
             };
@@ -594,11 +594,11 @@ impl ProtocolHandler for Server {
                 Ok(Some(message)) => drop(handlers.spawn(self.clone().handle(author, message))),
                 Ok(None) => return Ok(()),
                 Err(error) if connection.close_reason().is_some() => {
-                    debug!(%author, %error, "the connection ended");
+                    debug!(%author, error = %Report::new(&error), "the connection ended");
                     return Ok(());
                 }
                 Err(error) => {
-                    warn!(%author, %error, "reading a request");
+                    warn!(%author, error = %Report::new(&error), "reading a request");
                     return Err(error.into());
                 }
             }
