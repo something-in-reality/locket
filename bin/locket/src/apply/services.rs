@@ -260,7 +260,7 @@ fn phase(change: &Change) -> &'static str {
         Change::Update { .. } => "updating",
         Change::Replace { .. } => "replacing",
         Change::Remove(_) => "removing",
-        Change::Unchanged | Change::Failed(_) => "working",
+        Change::Pending { .. } | Change::Unchanged | Change::Failed(_) => "working",
     }
 }
 
@@ -268,8 +268,8 @@ impl From<&Change> for Mark {
     fn from(change: &Change) -> Mark {
         match change {
             Change::Unchanged => Mark::Unchanged,
-            Change::Create(_) => Mark::New,
-            Change::Update { .. } | Change::Replace { .. } => Mark::Change,
+            Change::Create(_) | Change::Pending { held: None, .. } => Mark::New,
+            Change::Update { .. } | Change::Replace { .. } | Change::Pending { .. } => Mark::Change,
             Change::Remove(_) => Mark::Remove,
             Change::Failed(_) => Mark::Failed,
         }
@@ -300,20 +300,25 @@ fn name(resource: &Resource) -> Name {
 }
 
 /// Returns the line `diff` prints of `entry`: the fields a new resource is created with, each
-/// field that changes as held and declared with what the change does, the field's name left out
-/// of a resource that holds that field alone, what a removed resource holds with what its
-/// removal does, or why it fails.
+/// field that changes as held and declared, the field's name left out of a resource that holds
+/// that field alone, what a removed resource holds, the known fields of a pending one, or why it
+/// fails, a record's comment left out when it is none; then `from <host>` of a record a host
+/// derives, whose mark the fields leave out; then
+/// what the change does, or what a pending one waits on.
 fn planned(entry: &Entry) -> Line {
-    let line = Line::new(Mark::from(&entry.change), name(&entry.resource));
     let fields = |fields: &BTreeMap<String, serde_json::Value>| {
         let shown = fields
             .iter()
+            .filter(|(field, value)| {
+                *field != "comment" || entry.host().is_none() && !value.is_null()
+            })
             .map(|(field, value)| (field.clone(), provision::text(value)));
         Detail::Fields(shown.collect())
     };
-    match &entry.change {
-        Change::Unchanged => line,
-        Change::Create(created) => line.with(fields(created)),
+    let effect = || Detail::text(entry.effect().unwrap_or_default());
+    let (shown, then) = match &entry.change {
+        Change::Unchanged => (None, None),
+        Change::Create(created) => (Some(fields(created)), None),
         Change::Update { held, differences }
         | Change::Replace {
             held, differences, ..
@@ -328,15 +333,21 @@ fn planned(entry: &Entry) -> Line {
                 let declared = provision::text(&difference.declared);
                 (field.to_owned(), held, declared)
             });
-            let effect = Detail::text(entry.effect().unwrap_or_default());
-            line.with(Detail::Changes(changes.collect())).with(effect)
+            (Some(Detail::Changes(changes.collect())), Some(effect()))
         }
-        Change::Remove(held) => {
-            let effect = Detail::text(entry.effect().unwrap_or_default());
-            line.with(fields(&held.fields)).with(effect)
+        Change::Remove(held) => (Some(fields(&held.fields)), Some(effect())),
+        Change::Pending { fields: known, .. } => {
+            (Some(fields(known)), Some(Detail::text(entry.detail())))
         }
-        Change::Failed(failure) => line.with(Detail::text(failure.message())),
-    }
+        Change::Failed(failure) => (Some(Detail::text(failure.message())), None),
+    };
+    let from = entry
+        .host()
+        .map(|host| Detail::text(format!("from {host}")));
+    [shown, from, then].into_iter().flatten().fold(
+        Line::new(Mark::from(&entry.change), name(&entry.resource)),
+        Line::with,
+    )
 }
 
 /// Returns the line of a change the pass reports as `made`: failed with why; left with why;
@@ -566,6 +577,195 @@ pub(super) mod tests {
              ~ repository website  description  old → 012.dev\n  \
              - repository old      archived false · description retired\n                        \
              archives the repository; GitHub keeps it\n"
+        );
+    }
+
+    // A record a host derives is printed from the host: a host gaining a module that names it
+    // and lists a record gains an address record of its address and the record, marked as its
+    // own; one losing it loses them. A new cloud host's address record waits on its address.
+    #[test]
+    fn a_hosts_records_are_printed_from_it_and_pending_on_its_address() {
+        let declaration = Declaration::new([
+            Source {
+                provider: "cloudflare",
+                account: "example.com",
+                default: "",
+                files: BTreeMap::new(),
+            },
+            Source {
+                provider: "google-cloud",
+                account: "acme-infra",
+                default: "",
+                files: BTreeMap::new(),
+            },
+        ])
+        .expect("the accounts");
+        let cluster = google_cloud::Locket {
+            name: String::from("dev"),
+            id: String::from("8ejkmcpqxot1uwisza345h769ybndrfg8ejkmcpqxot1uwisza34"),
+        };
+        let mail = google_cloud::Host {
+            name: String::from("mail"),
+            project: String::from("acme-infra"),
+            zone: "us-central1-a".parse().expect("a zone"),
+            machine_type: String::from("c4a-standard-4"),
+            disk: 100,
+            architecture: google_cloud::Architecture::Arm64,
+            ports: Vec::new(),
+        };
+        let declaration = declaration
+            .with_hosts(&cluster, [mail])
+            .expect("the cloud host");
+        let module: provision::Requirements = serde_json::from_value(json!({
+            "names": ["mail.example.com"],
+            "dns": { "example.com": [
+                { "type": "MX", "name": null, "content": "mail.example.com", "priority": 10 },
+            ] },
+            "ports": [],
+            "resend": {},
+        }))
+        .expect("the requirements");
+        let required = |module: Option<&provision::Requirements>| {
+            let required = module.map(|module| {
+                (
+                    "mail".parse::<identity::Name>().expect("a name"),
+                    module.clone(),
+                )
+            });
+            let required = required.into_iter().collect();
+            declaration
+                .clone()
+                .with_requirements(&cluster, &required)
+                .expect("the requirements")
+        };
+        let project = |address: Option<&str>| -> Vec<Listed> {
+            declaration
+                .resources()
+                .iter()
+                .filter(|(resource, _)| matches!(resource.kind, Kind::GoogleCloud(_)))
+                .filter(|(resource, _)| {
+                    address.is_some()
+                        || !matches!(
+                            resource.kind,
+                            Kind::GoogleCloud(google_cloud::Kind::Address { .. })
+                        )
+                })
+                .map(|(resource, fields)| {
+                    let mut fields = fields.clone();
+                    if let Kind::GoogleCloud(google_cloud::Kind::Address { .. }) = resource.kind {
+                        fields.insert(String::from("address"), json!(address));
+                    }
+                    Listed {
+                        kind: resource.kind.clone(),
+                        id: resource.to_string(),
+                        fields,
+                    }
+                })
+                .collect()
+        };
+        let mark = format!("locket {} mail", cluster.id);
+        let marked = |r#type: &str, content: &str, extra: Json| {
+            let mut fields = fields(json!({
+                "content": content, "ttl": 1, "proxied": false, "comment": mark,
+            }));
+            fields.extend(self::fields(extra));
+            Listed {
+                kind: Kind::Cloudflare(cloudflare::Kind::DnsRecord {
+                    r#type: r#type.into(),
+                    name: if r#type == "MX" {
+                        "example.com"
+                    } else {
+                        "mail.example.com"
+                    }
+                    .into(),
+                    content: Some(content.into()),
+                }),
+                id: format!("{type}1", type = r#type),
+                fields,
+            }
+        };
+        let held = |zone: Vec<Listed>, project: Vec<Listed>| {
+            Held::from([
+                (
+                    Provider::Cloudflare,
+                    Ok(BTreeMap::from([(
+                        String::from("example.com"),
+                        Ok(zone.into()),
+                    )])),
+                ),
+                (
+                    Provider::GoogleCloud,
+                    Ok(BTreeMap::from([(
+                        String::from("acme-infra"),
+                        Ok(project.into()),
+                    )])),
+                ),
+            ])
+        };
+        let render = |declaration: &Declaration, held: &Held| {
+            let services = Services {
+                accounts: declaration.open(|_| Err(io::Error::other("unread")), None),
+                plan: declaration.plan(held),
+            };
+            plain(&services.render(&Layout::default())).replace(&cluster.id, "<id>")
+        };
+
+        let gaining = held(Vec::new(), project(Some("203.0.113.7")));
+        let losing = held(
+            vec![
+                marked("A", "203.0.113.7", json!({})),
+                marked("MX", "mail.example.com", json!({ "priority": 10 })),
+            ],
+            project(Some("203.0.113.7")),
+        );
+        let new = held(Vec::new(), project(None));
+        let pad = " ".repeat(35);
+        let lines = |lines: &[&str]| {
+            lines
+                .iter()
+                .map(|line| format!("{line}\n"))
+                .collect::<String>()
+        };
+        let from = format!("{pad}from mail");
+        assert_eq!(
+            render(&required(Some(&module)), &gaining),
+            lines(&[
+                "cloudflare · example.com",
+                "  + dns record A mail.example.com  content 203.0.113.7 · proxied false · ttl 1",
+                &from,
+                "  + dns record MX example.com      content mail.example.com · priority 10 · \
+                 proxied false · ttl 1",
+                &from,
+            ])
+        );
+        let deletes = format!("{pad}deletes it");
+        assert_eq!(
+            render(&required(None), &losing),
+            lines(&[
+                "cloudflare · example.com",
+                "  - dns record A mail.example.com  content 203.0.113.7 · proxied false · ttl 1",
+                &from,
+                &deletes,
+                "  - dns record MX example.com      content mail.example.com · priority 10 · \
+                 proxied false · ttl 1",
+                &from,
+                &deletes,
+            ])
+        );
+        assert_eq!(
+            render(&required(Some(&module)), &new),
+            lines(&[
+                "cloudflare · example.com",
+                "  + dns record A mail.example.com  proxied false · ttl 1",
+                &from,
+                &format!("{pad}known once google-cloud/acme-infra/address/us-central1/mail exists"),
+                "  + dns record MX example.com      content mail.example.com · priority 10 · \
+                 proxied false · ttl 1",
+                &from,
+                "",
+                "google-cloud · acme-infra",
+                "  + address us-central1 mail       addressType EXTERNAL · networkTier PREMIUM",
+            ])
         );
     }
 

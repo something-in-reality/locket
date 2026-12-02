@@ -51,7 +51,11 @@ fn accounts(declaration: &Declaration, server: &MockServer) -> Accounts<'static>
     for ((provider, account), file) in &declaration.accounts {
         let client: Box<dyn DynProvider> = match file {
             File::Cloudflare(directory) => {
-                directory.client_at(account, token(), &format!("{uri}/cloudflare/"))
+                let owner = match &declaration.owner {
+                    Owner::Locket(id) => Some(id.as_str()),
+                    Owner::Absent | Owner::Unevaluated => None,
+                };
+                directory.client_at(account, token(), owner, &format!("{uri}/cloudflare/"))
             }
             File::Github(_) => Box::new(github::Client::at(
                 account,
@@ -250,7 +254,7 @@ async fn a_zone_is_brought_to_its_declaration() {
     let removed = plan.entries().last().expect("the undeclared record");
     assert_eq!(
         removed.detail(),
-        "content: \"stale\", proxied: false, ttl: 1; deletes it"
+        "comment: none, content: \"stale\", proxied: false, ttl: 1; deletes it"
     );
     let (passed, lines) = pass(&accounts, &plan).await;
     passed.expect("the pass");

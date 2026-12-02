@@ -22,7 +22,8 @@ use crate::tree;
 pub enum Locket<'a> {
     /// No locket: `accounts/` alone.
     Absent,
-    /// A locket whose hosts did not evaluate: no account its hosts declare resources of is read.
+    /// A locket whose hosts did not evaluate: no project or zone, whose resources its hosts
+    /// declare, is read.
     Unevaluated,
     /// A locket, with what each of its hosts requires of the accounts, by name.
     Evaluated(&'a Declaration, &'a BTreeMap<Name, Requirements>),
@@ -39,14 +40,16 @@ pub enum Locket<'a> {
 /// The cloud hosts of `locket`, once evaluated, declare their Google Cloud projects' resources,
 /// each project read as the locket's alone, with `images`, if given, as their disks, and each
 /// host's firewall rule admitting the ports its requirements name; otherwise no project is
-/// read.
+/// read. Its hosts' requirements derive records of the zones, each zone's client reading the
+/// records the locket marks ([`provision::Declaration::with_requirements`]); a locket that did
+/// not evaluate reads no zone.
 ///
 /// # Errors
 ///
 /// - [`Error::Io`] or [`Error::Ignore`] if the declaration cannot be read.
 /// - [`Error::Declared`] if `accounts/` holds what its layout does not name.
-/// - [`Error::Provision`] if an account breaks its provider's grammar or a cloud host names an
-///   undeclared project.
+/// - [`Error::Provision`] if an account breaks its provider's grammar, a cloud host names an
+///   undeclared project, or a host's requirements conflict with a zone or another host's.
 pub fn accounts<'a>(
     infrastructure: impl AsRef<Path>,
     root: &Seed<Root>,
@@ -119,18 +122,24 @@ pub fn accounts<'a>(
         }
     }
     let mut declaration = provision::Declaration::new(accounts)?;
-    if let Locket::Evaluated(declared, requirements) = locket {
-        let owner = google_cloud::Locket {
-            name: declared.name().to_string(),
-            id: declared.id().to_z32(),
-        };
-        let hosts = declared.hosts().filter_map(|host| {
-            let ports = requirements
-                .get(host.name())
-                .map(|required| &required.ports);
-            cloud(host, ports.into_iter().flatten().copied())
-        });
-        declaration = declaration.with_hosts(&owner, hosts)?;
+    match locket {
+        Locket::Evaluated(cluster, requirements) => {
+            let owner = google_cloud::Locket {
+                name: cluster.name().to_string(),
+                id: cluster.id().to_z32(),
+            };
+            let hosts = cluster.hosts().filter_map(|host| {
+                let ports = requirements
+                    .get(host.name())
+                    .map(|required| &required.ports);
+                cloud(host, ports.into_iter().flatten().copied())
+            });
+            declaration = declaration
+                .with_hosts(&owner, hosts)?
+                .with_requirements(&owner, requirements)?;
+        }
+        Locket::Unevaluated => declaration = declaration.unevaluated(),
+        Locket::Absent => {}
     }
     Ok(declaration.open(|provider| token(&directory, root, provider), images))
 }

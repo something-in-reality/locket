@@ -161,9 +161,30 @@ pub enum Change {
     /// Held, not declared, and of a kind the provider creates on request: removed as its kind
     /// removes it (deleted, archived, suspended).
     Remove(Listed),
+    /// Declared with a value known once `awaits` exists, which a change of the same pass makes:
+    /// created, or as `held` updated, with `fields` and that value. The pass makes it once the
+    /// value is known.
+    Pending {
+        /// What the account holds at its name, when it holds one.
+        held: Option<Listed>,
+        /// The declared fields known.
+        fields: Fields<Json>,
+        /// The resource whose value it waits on.
+        awaits: Resource,
+    },
     /// Known to fail as planned: a declared kind that exists only with its parent and is not held,
     /// a resource whose read failed, or a name two held objects share, each then left alone. Its
     /// account makes no change of its kind.
+    Failed(Failure),
+}
+
+/// Why a declared resource's value is not known: it waits on a resource not yet held, or the
+/// read of what holds it failed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Unresolved {
+    /// It is known once this resource exists.
+    Awaits(Resource),
+    /// It is unknown: the plan fails the resource with this.
     Failed(Failure),
 }
 
@@ -187,13 +208,13 @@ pub(crate) fn joined<'a>(differences: impl IntoIterator<Item = &'a Difference>) 
 
 impl Entry {
     /// Returns the word of the resource's line: `unchanged`, `new`, `changes`, `removed` or
-    /// `failed`.
+    /// `failed`; a pending change's as what it makes.
     #[must_use]
     pub fn word(&self) -> &'static str {
         match self.change {
             Change::Unchanged => "unchanged",
-            Change::Create(_) => "new",
-            Change::Update { .. } | Change::Replace { .. } => "changes",
+            Change::Create(_) | Change::Pending { held: None, .. } => "new",
+            Change::Update { .. } | Change::Replace { .. } | Change::Pending { .. } => "changes",
             Change::Remove(_) => "removed",
             Change::Failed(_) => "failed",
         }
@@ -220,8 +241,31 @@ impl Entry {
                     held => format!("{held}; {effect}"),
                 }
             }
+            Change::Pending { awaits, .. } => format!("known once {awaits} exists"),
             Change::Failed(failure) => failure.message().to_owned(),
         }
+    }
+
+    /// Returns the host of the locket a record derives from, as its mark names it, declared or
+    /// held. A Google Cloud resource's key names its host itself.
+    #[must_use]
+    pub fn host(&self) -> Option<&str> {
+        fn comment(fields: &Fields<Json>) -> Option<&str> {
+            fields.get(crate::cloudflare::COMMENT)?.as_str()
+        }
+        let comment = match &self.change {
+            Change::Create(fields)
+            | Change::Replace { fields, .. }
+            | Change::Pending { fields, .. } => comment(fields),
+            Change::Update { held, differences } => differences
+                .iter()
+                .find(|difference| difference.field == crate::cloudflare::COMMENT)
+                .and_then(|difference| difference.declared.as_str())
+                .or_else(|| comment(&held.fields)),
+            Change::Remove(held) => comment(&held.fields),
+            Change::Unchanged | Change::Failed(_) => None,
+        };
+        crate::cloudflare::marked(comment?).map(|(_, host)| host)
     }
 
     /// Returns what an update, a replacement or a removal does beyond setting its fields, as its
@@ -234,7 +278,9 @@ impl Entry {
             Change::Update { .. } => effects.update,
             Change::Replace { .. } => Some(effects.replace),
             Change::Remove(_) => Some(effects.remove),
-            Change::Unchanged | Change::Create(_) | Change::Failed(_) => None,
+            Change::Unchanged | Change::Create(_) | Change::Pending { .. } | Change::Failed(_) => {
+                None
+            }
         }
     }
 
@@ -257,6 +303,7 @@ impl Entry {
             | Change::Create(_)
             | Change::Update { .. }
             | Change::Replace { .. }
+            | Change::Pending { .. }
             | Change::Failed(_) => Phase::Step(step),
         }
     }
@@ -303,6 +350,24 @@ impl Plan {
     /// read as itself; neither plans a resource.
     #[must_use]
     pub fn new(declared: &BTreeMap<Resource, BTreeMap<String, Json>>, held: &Held) -> Plan {
+        Plan::of(declared, &BTreeMap::new(), held)
+    }
+
+    /// Returns the plan of `declared` and `unresolved` against `held`, as [`Plan::new`] plans,
+    /// each resource of `unresolved`, keyed without its unknown value, with its known fields:
+    /// pending on the resource it awaits, as held at its name, or failed.
+    pub(crate) fn of(
+        declared: &BTreeMap<Resource, Fields<Json>>,
+        unresolved: &BTreeMap<Resource, (Fields<Json>, Unresolved)>,
+        held: &Held,
+    ) -> Plan {
+        let mut declared = declared.clone();
+        declared.extend(
+            unresolved
+                .iter()
+                .map(|(resource, (fields, _))| (resource.clone(), fields.clone())),
+        );
+        let declared = &declared;
         let mut unread = Vec::new();
         let mut read: BTreeMap<Account<'_>, &Listing> = BTreeMap::new();
         for (provider, accounts) in held {
@@ -341,7 +406,10 @@ impl Plan {
                             .iter()
                             .filter(|listed| resource.kind.names(&listed.kind))
                             .collect();
-                        let (change, unanswered) = change(resource, fields, &held);
+                        let (change, unanswered) = match unresolved.get(resource) {
+                            Some((_, why)) => (pending(resource, fields, &held, why), Vec::new()),
+                            None => change(resource, fields, &held),
+                        };
                         uncompared.extend(unanswered.into_iter().map(|field| {
                             (
                                 Subject::Resource(resource.clone()),
@@ -594,6 +662,32 @@ fn renames(entries: &[Entry]) -> impl Iterator<Item = (Subject, String)> {
             _ => None,
         })
     })
+}
+
+/// Returns the change of the declared `resource`, whose value is not known for `why`, with its
+/// known fields `declared`, held as `held`: pending on what it awaits, or failed.
+fn pending(
+    resource: &Resource,
+    declared: &Fields<Json>,
+    held: &[&Listed],
+    why: &Unresolved,
+) -> Change {
+    let awaits = match why {
+        Unresolved::Awaits(awaits) => awaits.clone(),
+        Unresolved::Failed(failure) => return Change::Failed(failure.clone()),
+    };
+    let held = match held {
+        [] => None,
+        [held] => Some((*held).clone()),
+        held => return Change::Failed(shared(held)),
+    };
+    let mut fields = resource.kind.own().defaults();
+    fields.extend(declared.clone());
+    Change::Pending {
+        held,
+        fields,
+        awaits,
+    }
 }
 
 /// Returns whether `held`, an object of `kind`, is archived, as its kind's removal archives it.

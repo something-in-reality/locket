@@ -25,6 +25,14 @@
 //! ttl      = 3600
 //! ```
 //!
+//! A locket's hosts add records to a zone ([`Declaration::with_requirements`]), each marked as
+//! the host's by its comment, `locket <id> <host>` ([`mark`]). A zone's client reads the records
+//! no comment marks, which the zone's files hold, and those its own locket marks, with their
+//! comment; it leaves those another locket marks unlisted, so each locket of a chain holds a zone
+//! to its own hosts.
+//!
+//! [`Declaration::with_requirements`]: crate::Declaration::with_requirements
+//!
 //! A record is identified by its type, name and content. Where the zone declares at most one
 //! record of a type at a name and holds at most one, the record is identified by its type and
 //! name alone, and its content is a field: a changed content is an update of the held record.
@@ -77,6 +85,26 @@ pub(crate) const CONTENT: &str = "content";
 
 /// The field that says whether Cloudflare proxies a record's name.
 const PROXIED: &str = "proxied";
+
+/// The field a record's comment is held in, which marks a record a locket's host derives.
+pub(crate) const COMMENT: &str = "comment";
+
+/// The start of a comment that marks a record a locket's host derives.
+const MARK: &str = "locket ";
+
+/// The most characters Cloudflare holds of a record's comment on any plan.
+pub(crate) const COMMENT_LENGTH: usize = 100;
+
+/// Returns the comment that marks a record as derived by `host` of the locket `id`:
+/// `locket <id> <host>`.
+pub(crate) fn mark(id: &str, host: &str) -> String {
+    format!("{MARK}{id} {host}")
+}
+
+/// Returns the locket id and the host `comment` marks a record as derived by, when it is a mark.
+pub(crate) fn marked(comment: &str) -> Option<(&str, &str)> {
+    comment.strip_prefix(MARK)?.split_once(' ')
+}
 
 /// The field a setting holds its value in.
 const VALUE: &str = "value";
@@ -256,20 +284,28 @@ impl Directory {
         }
     }
 
-    /// Returns the client of the directory `name` with `token`.
-    pub(crate) fn client(&self, name: &str, token: SecretString) -> Box<dyn DynProvider> {
-        self.client_at(name, token, API)
+    /// Returns the client of the directory `name` with `token`; a zone's reads the records the
+    /// locket `owner` marks, and none marked without one.
+    pub(crate) fn client(
+        &self,
+        name: &str,
+        token: SecretString,
+        owner: Option<&str>,
+    ) -> Box<dyn DynProvider> {
+        self.client_at(name, token, owner, API)
     }
 
-    /// Returns the client of the directory `name` with `token`, against the API at `api`.
+    /// Returns the client of the directory `name` with `token` and `owner`, against the API at
+    /// `api`.
     pub(crate) fn client_at(
         &self,
         name: &str,
         token: SecretString,
+        owner: Option<&str>,
         api: &str,
     ) -> Box<dyn DynProvider> {
         match self {
-            Directory::Zone(_) => Box::new(Client::at(name, token, api)),
+            Directory::Zone(_) => Box::new(Client::at(name, token, api).owned_by(owner)),
             Directory::Account(account) => Box::new(r2::Client::at(name, account, token, api)),
         }
     }
@@ -280,9 +316,9 @@ impl Directory {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
 pub(crate) struct Zone {
-    /// The records of every group.
+    /// The records of every group, each with its group's name.
     #[serde(skip)]
-    pub(crate) records: Vec<Record>,
+    pub(crate) records: Vec<(String, Record)>,
     /// The settings, by Cloudflare's id, each with its value.
     #[serde(default)]
     pub(crate) settings: BTreeMap<String, Json>,
@@ -445,7 +481,7 @@ pub(crate) enum SbfmVerifiedBots {
 #[serde(deny_unknown_fields)]
 pub(crate) struct Group {
     /// The records.
-    records: Vec<Record>,
+    pub(crate) records: Vec<Record>,
 }
 
 /// A record's type.
@@ -470,11 +506,11 @@ pub enum Type {
 #[serde(deny_unknown_fields)]
 pub(crate) struct Record {
     /// The type.
-    r#type: Type,
+    pub(crate) r#type: Type,
     /// The name, in full, lower case, without a trailing dot; its labels may be Unicode.
-    name: String,
+    pub(crate) name: String,
     /// The content.
-    content: String,
+    pub(crate) content: String,
     /// The time to live in seconds, as written; 1 is Cloudflare's automatic.
     ttl: Option<i64>,
     /// Whether Cloudflare proxies the name.
@@ -484,11 +520,55 @@ pub(crate) struct Record {
 }
 
 impl Record {
+    /// Returns the record a host declares: `type` at `name` holding `content`, with `priority`,
+    /// an automatic TTL, unproxied.
+    pub(crate) fn derived(
+        r#type: Type,
+        name: &crate::dns::Domain,
+        content: String,
+        priority: Option<u16>,
+    ) -> Record {
+        Record {
+            r#type,
+            name: name.to_string(),
+            content,
+            ttl: None,
+            proxied: None,
+            priority: priority.map(i64::from),
+        }
+    }
+
+    /// Returns the resource the record declares, with its declared fields: its content written
+    /// as compared, a host name as [`host`] writes it.
+    pub(crate) fn resource(&self) -> (Kind, Fields<Json>) {
+        let r#type = self.r#type.to_string();
+        let written = if hostname(&r#type) {
+            host(&self.content)
+        } else {
+            self.content.clone()
+        };
+        let optional = [
+            ("ttl", self.ttl.map(Json::from)),
+            (PROXIED, self.proxied.map(Json::from)),
+            ("priority", self.priority.map(Json::from)),
+        ];
+        let fields = optional
+            .into_iter()
+            .filter_map(|(field, value)| Some((String::from(field), value?)))
+            .collect();
+        let kind = Kind::DnsRecord {
+            r#type,
+            name: normal(&self.name),
+            content: Some(written),
+        };
+        (kind, fields)
+    }
+
     /// Returns why the record, declared in the zone `zone`, is invalid: its name is not lower
     /// case without a trailing dot and in the zone, `proxied = true` is not of a type Cloudflare
     /// proxies or has a TTL other than 1, or a TTL or a priority is out of the range Cloudflare
     /// takes.
-    fn validate(&self, zone: &str) -> Result<(), String> {
+    pub(crate) fn validate(&self, zone: &str) -> Result<(), String> {
         let Record {
             r#type,
             name,
@@ -535,10 +615,15 @@ impl Record {
 }
 
 impl Zone {
-    /// Returns the zone holding the records of `groups`.
-    pub(crate) fn with(mut self, groups: impl IntoIterator<Item = Group>) -> Zone {
+    /// Returns the zone holding the records of `groups`, each by its name.
+    pub(crate) fn with(mut self, groups: impl IntoIterator<Item = (String, Group)>) -> Zone {
         self.records
-            .extend(groups.into_iter().flat_map(|group| group.records));
+            .extend(groups.into_iter().flat_map(|(name, group)| {
+                group
+                    .records
+                    .into_iter()
+                    .map(move |record| (name.clone(), record))
+            }));
         self
     }
 
@@ -548,7 +633,7 @@ impl Zone {
         let mut cnames = BTreeSet::new();
         self.records
             .iter()
-            .try_for_each(|record| {
+            .try_for_each(|(_, record)| {
                 record.validate(zone)?;
                 if record.r#type == Type::Cname && !cnames.insert(normal(&record.name)) {
                     return Err(format!("duplicate CNAME record at `{}`", record.name));
@@ -560,29 +645,7 @@ impl Zone {
 
     /// Returns the resources the zone declares, each with its declared fields.
     pub(crate) fn resources(&self) -> Vec<(Kind, Fields<Json>)> {
-        let records = self.records.iter().map(|record| {
-            let r#type = record.r#type.to_string();
-            let written = if hostname(&r#type) {
-                host(&record.content)
-            } else {
-                record.content.clone()
-            };
-            let optional = [
-                ("ttl", record.ttl.map(Json::from)),
-                (PROXIED, record.proxied.map(Json::from)),
-                ("priority", record.priority.map(Json::from)),
-            ];
-            let fields = optional
-                .into_iter()
-                .filter_map(|(field, value)| Some((String::from(field), value?)))
-                .collect();
-            let kind = Kind::DnsRecord {
-                r#type,
-                name: normal(&record.name),
-                content: Some(written),
-            };
-            (kind, fields)
-        });
+        let records = self.records.iter().map(|(_, record)| record.resource());
         let settings = self.settings.iter().map(|(id, value)| {
             let kind = Kind::Setting { id: id.clone() };
             (kind, Fields::from([(String::from(VALUE), value.clone())]))
@@ -660,12 +723,13 @@ struct CloudflareRecord {
     ttl: Option<u32>,
     proxied: Option<bool>,
     priority: Option<u16>,
+    comment: Option<String>,
 }
 
 impl http::Answer for CloudflareRecord {
     #[rustfmt::skip]
     const IGNORED: &'static [&'static str] = &[
-        "comment", "tags", "meta", "settings", "private_routing", "proxiable", "created_on",
+        "tags", "meta", "settings", "private_routing", "proxiable", "created_on",
         "modified_on", "comment_modified_on", "tags_modified_on", "zone_id", "zone_name",
     ];
 }
@@ -685,13 +749,15 @@ impl http::Answer for CloudflareSetting {
     ];
 }
 
-/// One account's client: its token and its zone, whose id it looks up once.
+/// One account's client: its token, its zone, whose id it looks up once, and the id of the
+/// locket whose marked records it reads.
 pub(crate) struct Client {
     http: reqwest::Client,
     token: SecretString,
     zone: String,
     id: OnceCell<String>,
     api: String,
+    owner: Option<String>,
 }
 
 impl fmt::Debug for Client {
@@ -896,6 +962,24 @@ impl Client {
             zone: zone.to_owned(),
             id: OnceCell::new(),
             api: api.to_owned(),
+            owner: None,
+        }
+    }
+
+    /// Returns the client reading the records `owner`, a locket's id, marks.
+    pub(crate) fn owned_by(self, owner: Option<&str>) -> Client {
+        Client {
+            owner: owner.map(str::to_owned),
+            ..self
+        }
+    }
+
+    /// Returns whether the client reads `record`: no comment marks it, or the client's locket
+    /// does.
+    fn reads(&self, record: &CloudflareRecord) -> bool {
+        match record.comment.as_deref().and_then(marked) {
+            Some((id, _)) => self.owner.as_deref() == Some(id),
+            None => true,
         }
     }
 
@@ -970,11 +1054,15 @@ impl Client {
             .map(String::as_str)
     }
 
-    /// Returns `record` as listed: its name in full, and its content, TTL, proxying and priority.
+    /// Returns `record` as listed: its name in full, and its content, TTL, proxying, priority
+    /// and comment, null without one, so a mark declared of it is compared.
     fn record(&self, record: CloudflareRecord) -> Listed {
         let name = qualified(&self.zone, &record.name);
         let content = record.content;
-        let mut fields = Fields::from([(String::from(CONTENT), Json::from(content.clone()))]);
+        let mut fields = Fields::from([
+            (String::from(CONTENT), Json::from(content.clone())),
+            (String::from(COMMENT), Json::from(record.comment)),
+        ]);
         let optional = [
             ("ttl", record.ttl.map(Json::from)),
             (PROXIED, record.proxied.map(Json::from)),
@@ -1009,12 +1097,13 @@ impl Client {
         }
     }
 
-    /// Returns the records of the zone, held as `id`, as listed.
+    /// Returns the records of the zone, held as `id`, that the client reads, as listed.
     async fn records(&self, id: &str) -> Call<Listing> {
         let (records, unseen): (Vec<CloudflareRecord>, _) =
             self.list(&format!("zones/{id}/dns_records")).await?;
         let listed = records
             .into_iter()
+            .filter(|record| self.reads(record))
             .map(|record| self.record(record))
             .collect();
         Ok(Listing {
@@ -1211,8 +1300,8 @@ mod tests {
     use wiremock::{Mock, MockServer, Request, Respond, ResponseTemplate};
 
     use super::{
-        CONTENT, Call, Client, Failure, Fields, Group, Kind, Listed, Provider as _, ResourceKind,
-        ResultInfo, Zone, agrees, same_content, text,
+        COMMENT, CONTENT, Call, Client, Failure, Fields, Group, Kind, Listed, Provider as _,
+        ResourceKind, ResultInfo, Zone, agrees, mark, marked, same_content, text,
     };
     use crate::fixtures::{answer, given};
     use crate::plan::differences;
@@ -1251,9 +1340,12 @@ mod tests {
 
     /// Returns the zone `012.dev` its `default.toml` and its groups' files declare.
     fn declared(default: &str, groups: &[&str]) -> Zone {
-        let groups = groups
-            .iter()
-            .map(|group| toml::from_str::<Group>(group).expect("a group"));
+        let groups = groups.iter().map(|group| {
+            (
+                String::from("group"),
+                toml::from_str(group).expect("a group"),
+            )
+        });
         toml::from_str::<Zone>(default)
             .expect("a zone")
             .with(groups)
@@ -1497,6 +1589,48 @@ mod tests {
             names,
             ["cloud.012.dev", "www.012.dev", "012.dev", "012.dev"]
         );
+    }
+
+    // A zone's client reads the records no comment marks and those its own locket marks, each
+    // with its comment; another locket's records, and every marked record of a client of no
+    // locket, are not listed.
+    #[tokio::test]
+    async fn a_client_reads_unmarked_records_and_its_own_lockets_marked_ones() {
+        let server = MockServer::start().await;
+        zone(&server).await;
+        Mock::given(method("GET"))
+            .and(path("/zones/z1/dns_records"))
+            .respond_with(page(json!([
+                { "id": "1", "type": "A", "name": "a.012.dev", "content": "192.0.2.1",
+                  "comment": "written by hand" },
+                { "id": "2", "type": "A", "name": "b.012.dev", "content": "192.0.2.2",
+                  "comment": "locket own mail" },
+                { "id": "3", "type": "A", "name": "c.012.dev", "content": "192.0.2.3",
+                  "comment": "locket other mail" },
+                { "id": "4", "type": "A", "name": "d.012.dev", "content": "192.0.2.4",
+                  "comment": null },
+            ])))
+            .mount(&server)
+            .await;
+        let comments = |held: Vec<Listed>| -> Vec<(String, Option<Json>)> {
+            held.into_iter()
+                .map(|listed| (listed.id, listed.fields.get(COMMENT).cloned()))
+                .collect()
+        };
+        let own = client(&server).owned_by(Some("own"));
+        assert_eq!(
+            comments(read(&own, "").await.expect("read")),
+            [
+                (String::from("1"), Some(Json::from("written by hand"))),
+                (String::from("2"), Some(Json::from("locket own mail"))),
+                (String::from("4"), Some(Json::Null)),
+            ]
+        );
+        let none = comments(read(&client(&server), "").await.expect("read"));
+        let ids: Vec<&str> = none.iter().map(|(id, _)| id.as_str()).collect();
+        assert_eq!(ids, ["1", "4"]);
+        assert_eq!(marked("locket own mail"), Some(("own", "mail")));
+        assert_eq!(mark("own", "mail"), "locket own mail");
     }
 
     #[tokio::test]

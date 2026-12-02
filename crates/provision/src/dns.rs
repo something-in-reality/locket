@@ -21,6 +21,23 @@ impl Domain {
     pub fn as_str(&self) -> &str {
         &self.0
     }
+
+    /// Returns whether the name is `zone` or below it.
+    pub(crate) fn within(&self, zone: &str) -> bool {
+        self.0 == zone
+            || self
+                .0
+                .strip_suffix(zone)
+                .is_some_and(|label| label.ends_with('.'))
+    }
+
+    /// Returns `relative` below the name, or the name itself without one.
+    pub(crate) fn join(&self, relative: Option<&Domain>) -> Domain {
+        match relative {
+            Some(relative) => Domain(format!("{relative}.{self}")),
+            None => self.clone(),
+        }
+    }
 }
 
 impl FromStr for Domain {
@@ -81,7 +98,7 @@ mod tests {
     use super::*;
 
     // A name reads in Punycode and lower case; an empty label, a trailing dot and an invalid
-    // label are refused.
+    // label are refused. A name is within itself and the zones above it, not a sibling's.
     #[test]
     fn a_domain_is_labels_in_punycode() {
         let name: Domain = "Mail.Bücher.example".parse().expect("a name");
@@ -89,5 +106,10 @@ mod tests {
         for refused in ["", "example.com.", "a..b", "a b.com"] {
             assert!(refused.parse::<Domain>().is_err(), "{refused}");
         }
+        let zone: Domain = "example.com".parse().expect("a name");
+        let mail = zone.join(Some(&"mail".parse().expect("a label")));
+        assert_eq!(mail.as_str(), "mail.example.com");
+        assert!(mail.within("example.com") && zone.within("example.com"));
+        assert!(!mail.within("ail.example.com") && !zone.within("mail.example.com"));
     }
 }

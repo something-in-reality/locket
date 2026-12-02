@@ -568,6 +568,16 @@ pub struct Host {
     pub ports: Vec<Port>,
 }
 
+impl Host {
+    /// Returns the host's external address, in its zone's region.
+    pub(crate) fn address(&self) -> Kind {
+        Kind::Address {
+            region: self.zone.region().to_owned(),
+            host: self.name.clone(),
+        }
+    }
+}
+
 /// The image a new instance of a host boots, as [`Images::image`] evaluates it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BootImage {
@@ -635,10 +645,7 @@ pub(crate) fn resources(
         }
         let name = locket.named(&host.name);
         resources.push((
-            Kind::Address {
-                region: host.zone.region().to_owned(),
-                host: host.name.clone(),
-            },
+            host.address(),
             fields(json!({ ADDRESS_TYPE: "EXTERNAL", NETWORK_TIER: "PREMIUM" })),
         ));
         resources.push((

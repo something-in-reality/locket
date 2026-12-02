@@ -24,7 +24,7 @@ use futures_util::future::join_all;
 use secrecy::{ExposeSecret as _, SecretString};
 use serde_json::Value as Json;
 
-use crate::declaration::{Declaration, File};
+use crate::declaration::{Declaration, File, Owner};
 use crate::error::{Error, Result};
 use crate::google_cloud::{self, Images};
 use crate::http::{Call, Failure};
@@ -32,7 +32,7 @@ use crate::kind::{LIMIT, Phase, Removal, Step};
 use crate::plan::{Change, Entry, Fields, Held, Listed, Plan, differences, shown, text};
 use crate::provider::DynProvider;
 use crate::resource::{Provider, Resource};
-use crate::{github, resend};
+use crate::{cloudflare, github, resend};
 
 /// Returns what `call`, an account's read or one change, returns within `limit`, or the failure
 /// of a call whose outcome is unknown.
@@ -109,7 +109,8 @@ impl Declaration {
                     .iter()
                     .filter(|((of, _), _)| *of == provider)
                     .map(|((_, account), file)| {
-                        let client = client(file, account, token.as_ref(), images)?;
+                        let owner = &self.owner;
+                        let client = client(file, account, owner, token.as_ref(), images)?;
                         Ok((account.clone(), client))
                     })
                     .collect();
@@ -124,12 +125,14 @@ impl Declaration {
 }
 
 /// Returns the client of `account`, declared as `file`, with its provider's `token`, or why the
-/// token failed, and for a Google Cloud project `images`, as its locket's. A Google Cloud project
-/// whose locket and hosts [`Declaration::with_hosts`] has not given is not read, whatever its
-/// token.
+/// token failed, a zone's reading the records `owner` marks, and for a Google Cloud project
+/// `images`, as its locket's. A Google Cloud project whose cluster and hosts
+/// [`Declaration::with_hosts`] has not given is not read, whatever its token; nor is a zone of a
+/// locket whose hosts did not evaluate.
 fn client<'a>(
     file: &File,
     account: &str,
+    owner: &Owner,
     token: Result<&SecretString, &Failure>,
     images: Option<&'a dyn Images>,
 ) -> Call<Box<dyn DynProvider + 'a>> {
@@ -137,13 +140,22 @@ fn client<'a>(
         let unread = "not read: its resources derive from the locket's hosts";
         Failure::Refused(String::from(unread))
     };
-    if let File::GoogleCloud(google_cloud::Project { locket: None }) = file {
-        return Err(unread());
+    match (file, owner) {
+        (File::GoogleCloud(google_cloud::Project { locket: None }), _) => return Err(unread()),
+        (File::Cloudflare(cloudflare::Directory::Zone(_)), Owner::Unevaluated) => {
+            let unread = "not read: the locket's hosts, whose records it holds, did not evaluate";
+            return Err(Failure::Refused(String::from(unread)));
+        }
+        _ => {}
     }
+    let owner = match owner {
+        Owner::Locket(id) => Some(id.as_str()),
+        Owner::Absent | Owner::Unevaluated => None,
+    };
     let text = token.map_err(Clone::clone)?.expose_secret();
     let bearer = || SecretString::from(text.trim().to_owned());
     Ok(match file {
-        File::Cloudflare(directory) => directory.client(account, bearer()),
+        File::Cloudflare(directory) => directory.client(account, bearer(), owner),
         File::Github(_) => Box::new(github::Client::new(account, bearer())),
         File::Resend(_) => Box::new(resend::Client::new(account, bearer())),
         File::GoogleCloud(google_cloud::Project { locket }) => {
@@ -208,7 +220,7 @@ impl<'a> Accounts<'a> {
     /// Plans as [`Accounts::plan`] does, `reading` returning what is held while an account is
     /// read.
     pub async fn plan_with<R>(&self, reading: impl Fn(Provider, &str) -> R) -> Plan {
-        Plan::new(&self.declaration.resources, &self.read(reading).await)
+        self.declaration.plan(&self.read(reading).await)
     }
 
     /// Plans again, and makes the changes of `diff` that the new plan holds the same, account
@@ -266,7 +278,7 @@ impl<'a> Accounts<'a> {
             'phases: for (phase, entries) in phases {
                 for entry in entries {
                     let idle = blocked.contains(&entry.resource.kind.step())
-                        || entry.change == Change::Unchanged;
+                        || matches!(entry.change, Change::Unchanged | Change::Pending { .. });
                     if idle {
                         continue;
                     }
@@ -348,7 +360,7 @@ impl<'a> Accounts<'a> {
                 }
                 Removal::Delete => self.delete(resource, held, report).await,
             },
-            Change::Unchanged => Ok(()),
+            Change::Unchanged | Change::Pending { .. } => Ok(()),
         }
     }
 

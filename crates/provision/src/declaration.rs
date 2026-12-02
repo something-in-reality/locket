@@ -9,7 +9,8 @@ use serde::de::DeserializeOwned;
 use serde_json::Value as Json;
 
 use crate::error::{Error, Result};
-use crate::plan::Fields;
+use crate::plan::{Fields, Held, Plan};
+use crate::requirements::Address;
 use crate::resource::{Kind, Provider, Resource};
 use crate::{cloudflare, github, google_cloud, resend};
 
@@ -74,7 +75,7 @@ fn parse_each<T: DeserializeOwned>(
 /// # Errors
 ///
 /// [`Error::Declared`] when another declared resource names the object it names.
-fn insert(
+pub(crate) fn insert(
     resources: &mut BTreeMap<Resource, Fields<Json>>,
     resource: Resource,
     fields: Fields<Json>,
@@ -117,8 +118,7 @@ impl File {
             }
             Provider::Cloudflare => {
                 let groups = parse_each::<cloudflare::Group>(dir, &source.files)?;
-                let zone = parse::<cloudflare::Zone>(&default, source.default)?
-                    .with(groups.into_iter().map(|(_, group)| group));
+                let zone = parse::<cloudflare::Zone>(&default, source.default)?.with(groups);
                 zone.validate(dir, source.account)?;
                 File::Cloudflare(cloudflare::Directory::Zone(zone))
             }
@@ -159,20 +159,64 @@ impl File {
     }
 }
 
+/// The locket whose hosts' records a zone's client reads.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) enum Owner {
+    /// None: a zone's client reads no marked record.
+    #[default]
+    Absent,
+    /// A locket whose hosts did not evaluate: no zone is read.
+    Unevaluated,
+    /// The locket of this id, whose marked records a zone's client reads.
+    Locket(String),
+}
+
 /// The owner's accounts, and the resources they declare.
 ///
 /// A `Declaration` exists only if every account's files parse as its provider's grammar, every
 /// account's name is lower-case DNS labels joined by dots, and no two resources name one object.
 /// A Google Cloud project is read only once [`Declaration::with_hosts`] gave the locket's hosts,
-/// which declare its resources.
+/// which declare its resources; [`Declaration::with_requirements`] adds what the hosts derive.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Declaration {
     pub(crate) accounts: BTreeMap<(Provider, String), File>,
     pub(crate) resources: BTreeMap<Resource, Fields<Json>>,
+    pub(crate) addresses: Vec<Address>,
+    pub(crate) owner: Owner,
 }
 
 impl Declaration {
-    /// Returns the declaration with `locket` and `hosts`, the locket's cloud hosts, given to
+    /// Returns the declaration of a locket whose hosts did not evaluate: no zone is read, as
+    /// what its hosts derive of it is unknown.
+    #[must_use]
+    pub fn unevaluated(self) -> Declaration {
+        Declaration {
+            owner: Owner::Unevaluated,
+            ..self
+        }
+    }
+
+    /// Returns the plan of the declaration against `held`, as [`Plan::new`] plans, with each
+    /// address record its hosts' names derive resolved as `held` holds its cloud host's address:
+    /// pending on the address while it is not held, failed while its project is unread.
+    #[must_use]
+    pub fn plan(&self, held: &Held) -> Plan {
+        let mut declared = self.resources.clone();
+        let mut unresolved = BTreeMap::new();
+        for address in &self.addresses {
+            match address.resolve(held) {
+                (resource, fields, None) => {
+                    declared.insert(resource, fields);
+                }
+                (resource, fields, Some(why)) => {
+                    unresolved.insert(resource, (fields, why));
+                }
+            }
+        }
+        Plan::of(&declared, &unresolved, held)
+    }
+
+    /// Returns the declaration with `cluster` and `hosts`, the locket's cloud hosts, given to
     /// each project, and their resources: in each project the locket's network, and each host's
     /// address, firewall rule and instance. Each project is read as the locket's alone.
     ///
