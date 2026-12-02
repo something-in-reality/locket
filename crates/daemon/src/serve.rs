@@ -15,7 +15,7 @@ use protocol::process::Process;
 use protocol::{Folds, Relay, Role};
 use tokio::sync::watch;
 use tokio::task::JoinSet;
-use tracing::info;
+use tracing::{info, warn};
 use tracing_subscriber::EnvFilter;
 
 use crate::install::Installer;
@@ -191,12 +191,18 @@ pub async fn serve(
         () = stop => Ok(()),
         ended = tasks => ended,
     };
-    if let Some(seat) = &seat {
-        seat.shutdown().await?;
+    // The tasks' error is the process's; a failure to stop after it is logged.
+    let stopped = async {
+        if let Some(seat) = &seat {
+            seat.shutdown().await?;
+        }
+        router.shutdown().await.context("failed to stop the router")
+    };
+    match (result, stopped.await) {
+        (Err(error), Err(stopping)) => {
+            warn!(error = %format_args!("{stopping:#}"), "failed to stop");
+            Err(error)
+        }
+        (result, stopped) => result.and(stopped),
     }
-    router
-        .shutdown()
-        .await
-        .context("failed to stop the router")?;
-    result
 }
