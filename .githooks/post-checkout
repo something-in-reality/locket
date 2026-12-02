@@ -1,0 +1,20 @@
+#!/bin/sh
+# On `git worktree add`, copies the main checkout's cargo build directory into the new worktree's,
+# so dependencies start warm. Registered with `git config core.hooksPath .githooks`.
+[ "$1" = 0000000000000000000000000000000000000000 ] || exit 0
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE
+new=$(git rev-parse --show-toplevel)
+main=$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")
+[ "$new" != "$main" ] || exit 0
+
+build_dir() {
+    (cd "$1" && nix develop -c cargo metadata --format-version 1 --no-deps | jq -r .build_directory)
+}
+
+src=$(build_dir "$main") && dst=$(build_dir "$new") || exit 0
+[ -d "$src" ] || exit 0
+mkdir -p "$dst"
+# Cargo holds this lock while building; a shared lock waits for it.
+flock --shared "$src/debug/.cargo-lock" cp -a --reflink=auto "$src/." "$dst/" 2>/dev/null ||
+    cp -a --reflink=auto "$src/." "$dst/"
+exit 0
