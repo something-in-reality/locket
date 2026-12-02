@@ -22,7 +22,7 @@ use tokio::process::{Child, Command};
 
 use super::{CACHE, cache};
 
-/// The output of the Mac's last switch, in its cluster's cache directory ([`cache`]).
+/// The output of the Mac's last switch, in its locket's cache directory ([`cache`]).
 const OUTPUT: &str = "switch.log";
 
 /// The mode of the directories created on the way to the output: their owner's alone.
@@ -35,7 +35,7 @@ const LINES: usize = 25;
 /// How often a switch under way is asked whether it has ended.
 const POLL: Duration = Duration::from_secs(1);
 
-/// Returns the file the output of a Mac's switch for the cluster `cluster` is written to, below
+/// Returns the file the output of a Mac's switch for the locket `cluster` is written to, below
 /// the home as `~/<path>`: `~/Library/Caches/locket/<cluster>/switch.log`.
 fn output(cluster: &Name) -> PathBuf {
     Path::new("~")
@@ -76,7 +76,7 @@ pub fn authorize() -> Result<()> {
     Ok(())
 }
 
-/// Switches this Mac to `system`, a system of the cluster `cluster` its store holds: once no
+/// Switches this Mac to `system`, a system of the locket `cluster` its store holds: once no
 /// other switch runs, sets the system profile to it, then runs its `activate`, as root, their
 /// output written to `~/Library/Caches/locket/<cluster>/switch.log` in place of the switch's
 /// before. The sudoers rule the system installs lets the Mac's primary user run both without a
@@ -109,7 +109,7 @@ pub async fn switch(cluster: &Name, system: &System) -> Result<()> {
     })
 }
 
-/// Returns the system this Mac runs, once no switch of the cluster `cluster` runs.
+/// Returns the system this Mac runs, once no switch of the locket `cluster` runs.
 ///
 /// # Errors
 ///

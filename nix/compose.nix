@@ -1,5 +1,5 @@
 # lib.compose: a host's system from its configuration, which build renders as TOML, infrastructure's tree,
-# and the cluster's locked flake inputs, through nixpkgs' `lib.nixosSystem` or nix-darwin's
+# and the locket's locked flake inputs, through nixpkgs' `lib.nixosSystem` or nix-darwin's
 # `lib.darwinSystem` by the configuration's class.
 { self }:
 host: infrastructure: inputs:
@@ -31,7 +31,7 @@ let
   # The module at `path` of the declaration, one of the configuration's `modules`, which `declaration`
   # lists: the modules and users a host takes. A
   # `.nix` file is `{ inputs?; nixos?; darwin?; }`: the module for NixOS hosts, the module for
-  # darwin hosts, and its `inputs`, which locket writes into the cluster's flake and each module
+  # darwin hosts, and its `inputs`, which locket writes into the locket's flake and each module
   # receives as `inputs`. The host's class imports its own; any other key is refused by name.
   module =
     path:
@@ -85,7 +85,7 @@ let
     };
 
   # The configuration the system was composed from, linked from its toplevel as
-  # `configuration.json`: `host`; each input of the cluster's flake by its short revision, locket
+  # `configuration.json`: `host`; each input of the locket's flake by its short revision, locket
   # by the version of the package the host carries, and the hypervisor, which locket locks, for
   # a guest and for a host that runs one; and the store path of each module and managed file
   # `host` names, by its path in infrastructure.

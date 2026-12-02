@@ -1,6 +1,6 @@
 # services.locket on a darwin host: the Mac's locket process, the launchd daemon `locket`, which
 # runs as the host's primary user, `system.primaryUser`, serves ssh, logging in that user alone,
-# opens the host's secrets below services.locket.secrets, and switches the Mac to the system the cluster's log names for it;
+# opens the host's secrets below services.locket.secrets, and switches the Mac to the system the locket's log names for it;
 # and the sudoers rule that lets that user run, without a password, the commands that switch the
 # Mac's system, which locket.switch-commands states as the process runs them.
 #
@@ -9,7 +9,7 @@
 # macOS's privacy permissions (TCC) are granted to the launcher: Full Disk Access, which
 # nix-darwin's activation needs to update /Applications/Nix Apps outside a graphical session. A
 # permission names its program by path and by the hash of its code, and the launcher's change
-# with neither locket nor the cluster's nixpkgs, so the permission is granted once.
+# with neither locket nor the locket's nixpkgs, so the permission is granted once.
 { self }:
 {
   config,

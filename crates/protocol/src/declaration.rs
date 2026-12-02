@@ -16,8 +16,8 @@ use crate::topology::{Role, Topology};
 /// The fold of the `declaration` topic to its newest record: `log.fold(Declaration::newest)`.
 pub type Declarations = watch::Receiver<Option<Record<Declaration>>>;
 
-/// The record of a published declaration: the cluster's topology and the build of each host's
-/// system. A signed `locket` process appends it; the newest is the cluster's declaration.
+/// The record of a published declaration: the locket's topology and the build of each host's
+/// system. A signed `locket` process appends it; the newest is the locket's declaration.
 ///
 /// Each build is of a host of the topology, by a builder its roles name or by the host itself.
 /// [`Declaration::new`] holds this, and deserializing goes through it.
@@ -51,7 +51,7 @@ pub struct Build {
     /// The closure of the `.drv` file: every derivation and source the system is built from.
     pub closure: Closure,
     /// The builder that builds the system, or none: a darwin host builds its own
-    /// ([`Ref::next`](crate::fold::Ref::next)), and a cluster without builders builds no NixOS
+    /// ([`Ref::next`](crate::fold::Ref::next)), and a locket without builders builds no NixOS
     /// host's.
     pub builder: Option<Id<Host>>,
 }

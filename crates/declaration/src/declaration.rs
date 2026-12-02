@@ -44,7 +44,6 @@ pub struct Declaration {
     cluster: Pinned,
     nixpkgs: FlakeRef,
     nix_darwin: Option<FlakeRef>,
-    locket: FlakeRef,
     topology: Topology,
     hosts: BTreeMap<Name, Host>,
     log: Sealed,
@@ -62,15 +61,15 @@ impl Declaration {
     /// # Errors
     ///
     /// - [`Error::Io`] or [`Error::Ignore`] if a file cannot be read.
-    /// - [`Error::Toml`] if the cluster's file breaks its grammar.
-    /// - [`Error::Declared`] if the declaration does not resolve: the path is not a cluster's, a
+    /// - [`Error::Toml`] if the locket's file breaks its grammar.
+    /// - [`Error::Declared`] if the declaration does not resolve: the path is not a locket's, a
     ///   relation fails, an import does not walk, a host does not compose, or a secret does not
     ///   open under `root`.
     pub fn open(path: impl AsRef<Path>, root: &Seed<Root>) -> Result<Declaration> {
         Manifest::open(path)?.resolve(root)
     }
 
-    /// Returns the cluster `manifest` declares, pinned as `lock`, with every host resolved from
+    /// Returns the locket `manifest` declares, pinned as `lock`, with every host resolved from
     /// the walked `imports` under `root`.
     fn new(manifest: Manifest, root: &Seed<Root>, imports: &Imports) -> Result<Self> {
         let cluster = root.child(&manifest.name);
@@ -98,7 +97,6 @@ impl Declaration {
             log: cluster.seal_log(document.roles.log()),
             nixpkgs: declared.nixpkgs.clone(),
             nix_darwin: declared.nix_darwin.clone(),
-            locket: declared.locket.clone(),
             topology: Topology::new(ids, document.roles.clone())?,
             name: manifest.name,
             file: manifest.file,
@@ -121,13 +119,13 @@ impl Declaration {
         &self.file
     }
 
-    /// Returns the cluster's id.
+    /// Returns the locket's id.
     #[must_use]
     pub fn id(&self) -> Id<identity::Cluster> {
         self.cluster.id
     }
 
-    /// Returns the [`Membership`](crate::Membership) each of the cluster's hosts holds.
+    /// Returns the [`Membership`](crate::Membership) each of the locket's hosts holds.
     #[must_use]
     pub fn membership(&self) -> Membership {
         Membership::new(self.name.clone(), self.cluster.clone())
@@ -140,16 +138,10 @@ impl Declaration {
     }
 
     /// Returns `[locket] nix-darwin`: the flake reference of the nix-darwin the darwin hosts
-    /// compose with, stated by a cluster with a darwin host.
+    /// compose with, stated by a locket with a darwin host.
     #[must_use]
     pub fn nix_darwin(&self) -> Option<&FlakeRef> {
         self.nix_darwin.as_ref()
-    }
-
-    /// Returns `[locket] locket`: where locket's commits are fetched from, without a revision.
-    #[must_use]
-    pub fn locket(&self) -> &FlakeRef {
-        &self.locket
     }
 
     /// Returns the log's seed sealed to the host that holds `log`.
@@ -182,7 +174,7 @@ impl Declaration {
     ///
     /// # Errors
     ///
-    /// [`Error::UnknownHost`] if the cluster declares no such host.
+    /// [`Error::UnknownHost`] if the locket declares no such host.
     pub fn host(&self, name: &Name) -> Result<&Host> {
         self.hosts.get(name).ok_or_else(|| Error::UnknownHost {
             locket: self.name.clone(),
@@ -190,7 +182,7 @@ impl Declaration {
         })
     }
 
-    /// Returns the cluster's topology: each host's name and id, and the hosts of each role.
+    /// Returns the locket's topology: each host's name and id, and the hosts of each role.
     #[must_use]
     pub fn topology(&self) -> &Topology {
         &self.topology

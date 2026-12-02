@@ -1,4 +1,4 @@
-//! [`Client`], OpenSSH's client configuration for a cluster, and [`proxy`], its `ProxyCommand`.
+//! [`Client`], OpenSSH's client configuration for a locket, and [`proxy`], its `ProxyCommand`.
 
 use std::collections::BTreeSet;
 use std::fs::{DirBuilder, Permissions};
@@ -29,7 +29,7 @@ const KEY: &str = "key";
 /// `ServerAliveInterval` in seconds: nothing else closes a connection to a guest that was reset.
 const ALIVE: u32 = 15;
 
-/// OpenSSH's client configuration for one cluster's hosts, in a directory of its own:
+/// OpenSSH's client configuration for one locket's hosts, in a directory of its own:
 ///
 /// - `config` includes each host's `config`;
 /// - `hosts/<host>/config` is the host's `Host` block;

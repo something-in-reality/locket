@@ -28,12 +28,12 @@ pub fn disk(name: &Name) -> PathBuf {
 
 /// What `lib.compose` reads of one host, the option tree `locket`: its name, its platform, its
 /// state version, the names of the directories of managed files and named secrets, `home/` and
-/// `secrets/`, which a module's store copy leaves out, its modules, its users, the files it links to their store copies, its class
-/// with what that class alone reads, and its cluster's membership. The cluster's inputs reach
-/// `lib.compose` from the cluster's flake.
+/// `secrets/`, which a module's store copy leaves out, its modules, its users, the files it links
+/// to their store copies, its class with what that class alone reads, and its locket's
+/// membership. The locket's inputs reach `lib.compose` from the locket's flake.
 ///
-/// The configuration holds what this host is and nothing of the rest of the cluster but its
-/// guests, the hypervisor it runs on, and the cluster's name and pinned identity. The base
+/// The configuration holds what this host is and nothing of the rest of the locket but its
+/// guests, the hypervisor it runs on, and the locket's name and pinned identity. The base
 /// system's configuration names no host and no membership, which TOML omits, and holds no role.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "kebab-case")]
@@ -59,7 +59,7 @@ pub(crate) struct Configuration {
     /// The host's class, `class` in TOML, and what the class alone reads.
     #[serde(flatten)]
     class: Class,
-    /// The cluster the host belongs to, which its system installs as
+    /// The locket the host belongs to, which its system installs as
     /// [`declaration::MEMBERSHIP`]; absent on the base system.
     #[serde(skip_serializing_if = "Option::is_none")]
     membership: Option<Membership>,
@@ -327,7 +327,7 @@ mod tests {
 
     // Each host of declaration's fixture cluster, of both classes, renders its committed
     // configuration with the state version the declaration states, and so does the base system.
-    // Each host's `membership` table reads back as the cluster's membership, which its system
+    // Each host's `membership` table reads back as the locket's membership, which its system
     // installs as declaration::MEMBERSHIP.
     #[test]
     fn configuration_is_the_known_answer() {
@@ -362,7 +362,7 @@ mod tests {
                      ports = [\"443/tcp\", \"60000-61000/udp\"]\n";
         assert!(
             manifest.contains(plain),
-            "the cluster's file states `{plain}`"
+            "the locket's file states `{plain}`"
         );
         fs::write(&file, manifest.replacen(plain, cloud, 1)).expect("the file");
         let declaration = Declaration::open(&file, &known_root()).expect("the edited fixture");
@@ -388,7 +388,7 @@ mod tests {
         let shares = "shares = [\"code\", \".config/locket\"] }";
         assert!(
             manifest.contains(shares),
-            "the cluster's file states `{shares}`"
+            "the locket's file states `{shares}`"
         );
         let nested = manifest.replacen(
             shares,

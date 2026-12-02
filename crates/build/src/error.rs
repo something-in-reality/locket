@@ -1,4 +1,4 @@
-//! The crate's error: the modules stating inputs the cluster's flake cannot hold, nix failing to
+//! The crate's error: the modules stating inputs the locket's flake cannot hold, nix failing to
 //! evaluate, lock or answer, `cluster.lock` failing to record, a `flake.lock` other than nix
 //! writes, a built image departing from the layout image.nix writes, and a disk failing to write.
 
@@ -19,7 +19,7 @@ pub enum Error {
     /// The modules state one input name with two references.
     #[error("{0}")]
     Inputs(String),
-    /// A module states an input the cluster's flake cannot hold.
+    /// A module states an input the locket's flake cannot hold.
     #[error("module `{module}`")]
     Module {
         /// The module.
@@ -41,7 +41,7 @@ pub enum Error {
         /// Each host without one, with the newest its class's module system states.
         hosts: Vec<(identity::Name, declaration::StateVersion)>,
     },
-    /// The cluster's `flake.lock` fails to parse as the lock file nix writes.
+    /// The locket's `flake.lock` fails to parse as the lock file nix writes.
     #[error("failed to parse `{}` as nix's lock file", .path.display())]
     Lock {
         /// The lock file.

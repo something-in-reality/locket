@@ -85,7 +85,7 @@ fn words(plan: &Plan) -> Vec<String> {
         .collect()
 }
 
-/// Runs the pass of `plan`, and returns how it ended with each line it reported: `<resource>
+/// Runs the pass of `diff`, and returns how it ended with each line it reported: `<resource>
 /// <word> <detail>`.
 async fn pass(accounts: &Accounts<'_>, plan: &Plan) -> (Result<()>, Vec<String>) {
     let mut lines = Vec::new();

@@ -6,7 +6,7 @@
 // Access among them, are granted to the launcher. A permission names its program by path and by
 // code requirement, which for an ad-hoc signature is the hash of the program's code: this
 // program's store path and bytes change only with this file and the nixpkgs that builds it,
-// which locket's flake pins apart from the cluster's.
+// which locket's flake pins apart from the locket's.
 
 #include <errno.h>
 #include <signal.h>

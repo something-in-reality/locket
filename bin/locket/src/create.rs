@@ -11,7 +11,7 @@
 //! [`Disks::write`] is the one way from a host to a disk that carries its credential: the image the
 //! host boots, evaluated and built, written with the host's credential. A cloud host's image
 //! carries none and its credential comes as a volume, which the host's system takes at its first
-//! boot. `apply` then takes the log's folds ([`folds`]), waiting for a log whose host it has just
+//! boot. `deploy` then takes the log's folds ([`folds`]), waiting for a log whose host it has just
 //! created.
 
 use std::fs::{DirBuilder, File};
@@ -33,7 +33,7 @@ use crate::darwin::Mac;
 use crate::layout::{self, Table};
 use crate::live::Live;
 
-/// The boot disks of a cluster's hosts: each host's image, which `flake` gives, built through the
+/// The boot disks of a locket's hosts: each host's image, which `flake` gives, built through the
 /// local nix daemon and its remote builders, and written with the host's credential, which `root`
 /// derives.
 #[derive(Debug)]
@@ -48,7 +48,7 @@ impl<'a> Disks<'a> {
         Disks { flake, root }
     }
 
-    /// Returns the cluster's declaration.
+    /// Returns the locket's declaration.
     pub(crate) fn declaration(&self) -> &'a declaration::Declaration {
         self.flake.declaration()
     }

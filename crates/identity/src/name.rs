@@ -1,6 +1,6 @@
 //! [`Name`], the DNS label a seed derives a child under, and [`UserName`].
 //!
-//! A cluster's name is its file's; a host's name is its `networking.hostName`.
+//! A locket's name is its file's; a host's name is its `networking.hostName`.
 
 use std::borrow::Borrow;
 use std::fmt;

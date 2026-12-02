@@ -361,7 +361,6 @@ pub(crate) mod tests {
             .unwrap_or_default();
         format!(
             "[locket]\n{name}nixpkgs = \"github:NixOS/nixpkgs/nixos-unstable\"\n\
-             locket = \"github:something-in-reality/locket\"\n\
              [roles]\nlog = \"{host}\"\n[hosts.{host}]\nsystem = \"x86_64-linux\"\n"
         )
     }

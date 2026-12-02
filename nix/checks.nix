@@ -45,7 +45,7 @@
       }
       // lib.optionalAttrs hostPlatform.isLinux {
         # The base system of this platform, composed over declaration's fixture from the
-        # configuration build renders of it, with this flake's nixpkgs as the cluster's.
+        # configuration build renders of it, with this flake's nixpkgs as the locket's.
         base = base.config.system.build.toplevel;
         # The configuration is read-only: a module that sets any of it, a role, a user, a file,
         # fails to evaluate, and the base system evaluates without one; a module sets the secrets
@@ -230,7 +230,7 @@
           assert own.networking.firewall.allowedTCPPortRanges == [ ];
           pkgs.emptyFile;
         # A NixOS host's system installs its membership, which this check builds, at
-        # /etc/locket/membership.toml; the base system belongs to no cluster and installs none.
+        # /etc/locket/membership.toml; the base system belongs to no locket and installs none.
         membership =
           let
             host =
@@ -242,9 +242,9 @@
           host.environment.etc."locket/membership.toml".source;
       }
       // lib.optionalAttrs hostPlatform.isDarwin {
-        # The darwin host of declaration's fixture cluster on this platform, composed from the
+        # The darwin host of declaration's fixture locket on this platform, composed from the
         # configuration build renders of it, with this flake's nixpkgs and nix-darwin as the
-        # cluster's; its system installs its membership at /etc/locket/membership.toml, runs its
+        # locket's; its system installs its membership at /etc/locket/membership.toml, runs its
         # process as its primary user, the launcher's child `locket daemon laptop --config`,
         # logging to that user's ~/Library/Logs, and lets that user run the switch's commands as
         # root without a password.

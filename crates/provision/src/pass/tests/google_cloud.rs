@@ -1,4 +1,4 @@
-//! A Google Cloud project's resources, which the cluster's cloud hosts declare, planned and
+//! A Google Cloud project's resources, which the locket's cloud hosts declare, planned and
 //! changed against Compute Engine and Cloud Storage served on loopback, in the pass's order.
 
 use std::collections::BTreeMap;

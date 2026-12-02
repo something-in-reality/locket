@@ -8,7 +8,7 @@ use nix::Platform;
 
 /// Returns the builder that builds `host`'s system among `declaration`'s builders: for a NixOS
 /// host, the first builder whose own platform is the host's, else the first builder, which builds
-/// it under emulation. `None` for a darwin host, which builds its own system, and when the cluster
+/// it under emulation. `None` for a darwin host, which builds its own system, and when the locket
 /// has no builder.
 #[must_use]
 pub fn builder<'a>(declaration: &'a Declaration, host: &Host) -> Option<&'a Host> {
@@ -64,7 +64,7 @@ mod tests {
         text.parse().expect("a name")
     }
 
-    /// Opens the declaration of `cluster`, the text of a cluster's file that imports nothing.
+    /// Opens the declaration of `cluster`, the text of a locket's file that imports nothing.
     fn declared(cluster: &str) -> Declaration {
         let declaration = tempfile::tempdir().expect("a directory");
         let dir = declaration.path().join("chain");
@@ -82,7 +82,6 @@ mod tests {
             [locket]
             nixpkgs = "github:NixOS/nixpkgs/nixos-unstable"
             nix-darwin = "github:nix-darwin/nix-darwin"
-            locket = "github:something-in-reality/locket"
             [roles]
             {roles}
             [hosts.a]

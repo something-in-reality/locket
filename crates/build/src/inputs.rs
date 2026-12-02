@@ -1,11 +1,11 @@
-//! The cluster's flake: its inputs and the `flake.nix` derived from them. `[locket]` names
-//! `nixpkgs`, `nix-darwin` and `locket` by their keys, and a `.nix` file states its own beside its
-//! modules, `inputs.<name> = "<flake reference>";`, which its modules read as `inputs.<name>`.
-//! One name holds one reference across the declaration. [`lock`] writes `flake.nix` in a scratch
-//! directory, holding the inputs and the outputs that compose each host ([`OUTPUTS`]), and nix
-//! locks it into `flake.lock` there, which tells the inputs each input declares and so which of
-//! them follow the cluster's. The declaration keeps the lock as `clusters/<name>.lock`.
-
+//! The locket's flake: its inputs and the `flake.nix` derived from them. `[locket]` names
+//! `nixpkgs` and `nix-darwin` by their keys, the input `locket` is the running locket's own
+//! [`source`], and a `.nix` file states its own beside its modules,
+//! `inputs.<name> = "<flake reference>";`, which its modules read as `inputs.<name>`. One name
+//! holds one reference across the locket. [`lock`] writes `flake.nix` in a scratch directory,
+//! holding the inputs and the outputs that compose each host ([`OUTPUTS`]), and nix locks it into
+//! `flake.lock` there, which tells the inputs each input declares and so which of them follow the
+//! locket's. The locket keeps the lock beside its file, as `locket.lock` or `chain/<name>.lock`.
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::fmt;
@@ -17,11 +17,11 @@ use nix::{Expression, FileSystemObject, FlakeRef, LockFile};
 
 use crate::error::{Error, Result};
 
-/// The file the cluster's inputs are derived into, in the cluster's flake.
+/// The file the locket's inputs are derived into, in the locket's flake.
 pub const FLAKE: &str = "flake.nix";
 
-/// The file nix locks the cluster's inputs into, beside `flake.nix` in the cluster's flake: the
-/// declaration keeps it as `clusters/<name>.lock`.
+/// The file nix locks the locket's inputs into, beside `flake.nix` in the locket's flake: the
+/// declaration keeps it as `chain/<name>.lock`.
 pub const FLAKE_LOCK: &str = "flake.lock";
 
 /// The line `flake.nix` opens with.
@@ -31,31 +31,32 @@ const HEADER: &str =
 /// The entries of a directory in the store, by name.
 pub(crate) type Directory = BTreeMap<OsString, FileSystemObject>;
 
-/// The schema this locket speaks with the locket a cluster locks, which `nix/schema.nix` states
-/// and locket's flake exposes as `lib.schema`: the number of the form the configurations, the
-/// log's records and the processes of the hosts take. It changes with any change to that form
-/// that a locket of the other schema cannot read.
-///
-/// # Panics
-///
-/// Never: `nix/schema.nix` holds a number.
-pub(crate) fn schema() -> u32 {
-    include_str!("../../../nix/schema.nix")
-        .trim()
-        .parse()
-        .expect("nix/schema.nix holds a number")
+/// Returns the flake reference of this locket's own source, the locket input of every flake it
+/// derives: `LOCKET_SOURCE` at compile time, the store path of the source a nix build compiles,
+/// or else the git checkout this crate is compiled in. The configurations, the log's records
+/// and the hosts' processes a locket derives are of its own source, so the hosts run the
+/// locket that deploys them.
+pub(crate) fn source() -> FlakeRef {
+    match option_env!("LOCKET_SOURCE") {
+        Some(source) => FlakeRef::from(source.to_owned()),
+        None => {
+            let checkout = Path::new(env!("CARGO_MANIFEST_DIR"))
+                .ancestors()
+                .nth(2)
+                .expect("the crate is two directories below the checkout");
+            FlakeRef::from(format!("git+file://{}", checkout.display()))
+        }
+    }
 }
 
-/// The `outputs` of the cluster's flake, which hold the system of each file of `hosts/` and of
+/// The `outputs` of the locket's flake, which hold the system of each file of `hosts/` and of
 /// `bases/` in the flake's tree in the store, beside `infrastructure`, the reference to the
 /// declaration tree. Each file is a configuration as TOML; locket's `lib.compose` composes it
-/// over the declaration tree and the flake's inputs. The outputs refuse a locket of another
-/// schema than this one's, `@schema@`, which [`outputs`] writes. Evaluating an attribute of a tree
-/// pinned by its NAR hash is answered by nix's evaluation cache once nix has evaluated it.
+/// over the declaration tree and the flake's inputs. Evaluating an attribute of a tree pinned by
+/// its NAR hash is answered by nix's evaluation cache once nix has evaluated it.
 const OUTPUTS: &str = r#"  outputs =
     inputs:
     let
-      schema = inputs.locket.lib.schema or 0;
       cluster = builtins.removeAttrs inputs [ "self" ];
       infrastructure = builtins.fetchTree (builtins.readFile ./infrastructure);
       systems =
@@ -65,18 +66,11 @@ const OUTPUTS: &str = r#"  outputs =
           inputs.locket.lib.compose (builtins.fromTOML (builtins.readFile (directory + "/${name}"))) infrastructure cluster
         ) (builtins.readDir directory);
     in
-    assert schema == @schema@
-      || throw "the cluster's locket speaks schema ${toString schema} and this locket speaks schema @schema@; run a locket of schema ${toString schema}, or `locket update locket`";
     {
       hosts = systems ./hosts;
       bases = systems ./bases;
     };
 "#;
-
-/// Returns [`OUTPUTS`] for this locket's [`schema`].
-fn outputs() -> String {
-    OUTPUTS.replace("@schema@", &schema().to_string())
-}
 
 /// The expression whose attribute `inputs` reads each module's inputs: `inputs` of each module of
 /// `modules`, a TOML list below the declaration `infrastructure`, by the module's
@@ -95,8 +89,8 @@ const INPUTS: &str = r#"{ infrastructure, modules }: {
 }"#;
 
 /// The name of an input, as a flake names its inputs: a letter, then letters, digits, `_` and
-/// `-`. `[locket]` names three, `nixpkgs`, `nix-darwin` and `locket`, by their keys, and a
-/// `.nix` file names each of its own as `inputs.<name>`, which its modules read.
+/// `-`. Three are the locket's, `nixpkgs`, `nix-darwin` and `locket`, and a `.nix` file names
+/// each of its own as `inputs.<name>`, which its modules read.
 ///
 /// `FromStr` and `Display` read and write the name.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -107,7 +101,7 @@ impl InputName {
     pub(crate) const NIXPKGS: &'static str = "nixpkgs";
     /// The nix-darwin that composes the darwin hosts.
     pub(crate) const NIX_DARWIN: &'static str = "nix-darwin";
-    /// The locket that evaluates the declaration.
+    /// The locket that evaluates the locket's file: this locket's [`source`].
     pub(crate) const LOCKET: &'static str = "locket";
 
     /// Returns the name as written.
@@ -186,7 +180,7 @@ pub struct Moved {
     pub after: Option<String>,
 }
 
-/// One input of the derived flake: its reference, and the cluster's inputs its own inputs of the
+/// One input of the derived flake: its reference, and the locket's inputs its own inputs of the
 /// same names follow.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Input {
@@ -195,9 +189,9 @@ struct Input {
     follows: Vec<InputName>,
 }
 
-/// The cluster's `flake.nix`: its inputs alone, the cluster's first and then the modules', and
-/// no outputs. Each input's own input named as a cluster input follows the cluster's, where the
-/// lock shows the input declares it: a cluster input may follow those before it, and a module's
+/// The locket's `flake.nix`: its inputs alone, the locket's first and then the modules', and
+/// no outputs. Each input's own input named as a locket input follows the locket's, where the
+/// lock shows the input declares it: a locket input may follow those before it, and a module's
 /// input every one.
 ///
 /// `Display` writes the file.
@@ -207,7 +201,7 @@ pub(crate) struct Inputs {
 }
 
 impl Inputs {
-    /// Returns the flake of the cluster inputs `cluster`, in their order, and the modules'
+    /// Returns the flake of the locket inputs `cluster`, in their order, and the modules'
     /// inputs `modules`, each by name, with the follows `lock` shows each input declares. An
     /// input `lock` lacks follows none.
     fn new(
@@ -272,7 +266,7 @@ impl fmt::Display for Inputs {
             writeln!(f, "    }};")?;
         }
         writeln!(f, "  }};")?;
-        f.write_str(&outputs())?;
+        f.write_str(OUTPUTS)?;
         writeln!(f, "}}")
     }
 }
@@ -315,14 +309,14 @@ struct Modules<'a> {
     modules: BTreeSet<&'a str>,
 }
 
-/// Derives the flake of the cluster `declaration` declares, writes it in a scratch directory, and
+/// Derives the flake of the locket `declaration` declares, writes it in a scratch directory, and
 /// has nix lock it there into `flake.lock`, locking again the inputs `update` names; keeps the lock
-/// as `clusters/<name>.lock` in the declaration `infrastructure` when it changed, and returns both
-/// files by name, the cluster's flake.
+/// as `chain/<name>.lock` in the declaration `infrastructure` when it changed, and returns both
+/// files by name, the locket's flake.
 ///
 /// The inputs are `[locket]`'s and those the modules the hosts import state, which one
 /// evaluation of nix over the declaration on disk reads. An input no module states any longer
-/// leaves `flake.nix`, and nix drops it from the lock. An input follows a cluster input only where
+/// leaves `flake.nix`, and nix drops it from the lock. An input follows a locket input only where
 /// the lock shows it declares one; when the lock nix writes shows other follows than the flake it
 /// locked, as for an input new to it, the flake is written and locked again with them.
 ///
@@ -358,13 +352,21 @@ async fn lock(
             .chain([declaration
                 .nix_darwin()
                 .map(|reference| named(InputName::NIX_DARWIN, reference))])
-            .chain([Some(named(InputName::LOCKET, declaration.locket()))])
+            .chain([Some(named(InputName::LOCKET, &source()))])
             .flatten()
             .collect();
-    let manifest = declaration.file().display().to_string();
+    // Each input with where it is stated, as a mismatch names it.
+    let manifest = format!("in `{}`", declaration.file().display());
     let mut declared: BTreeMap<InputName, (FlakeRef, String)> = cluster
         .iter()
-        .map(|(name, reference)| (name.clone(), (reference.clone(), manifest.clone())))
+        .map(|(name, reference)| {
+            let stated = if name.as_str() == InputName::LOCKET {
+                String::from("as the running `locket`'s source")
+            } else {
+                manifest.clone()
+            };
+            (name.clone(), (reference.clone(), stated))
+        })
         .collect();
     let mut modules = BTreeMap::new();
     for (module, stated) in stated {
@@ -377,13 +379,13 @@ async fn lock(
             if let Some((held, other)) = declared.get(&name) {
                 if *held != reference {
                     return Err(Error::Inputs(format!(
-                        "mismatched references for input `{name}`: `{held}` in `{other}`, \
+                        "mismatched references for input `{name}`: `{held}` {other}, \
                          `{reference}` in `{module}`"
                     )));
                 }
                 continue;
             }
-            declared.insert(name.clone(), (reference.clone(), module.clone()));
+            declared.insert(name.clone(), (reference.clone(), format!("in `{module}`")));
             modules.insert(name, reference);
         }
     }
@@ -436,7 +438,7 @@ async fn lock(
     ]))
 }
 
-/// Locks the cluster's flake as [`lock`] does, locking again the inputs `update` names, and
+/// Locks the locket's flake as [`lock`] does, locking again the inputs `update` names, and
 /// returns each input whose locked revision changed, in the order of their names.
 ///
 /// # Errors
@@ -472,7 +474,7 @@ pub async fn update(
         .collect())
 }
 
-/// Locks the cluster's flake as [`lock`] does, locking again no input.
+/// Locks the locket's flake as [`lock`] does, locking again no input.
 ///
 /// # Errors
 ///
@@ -488,11 +490,11 @@ mod tests {
     use super::*;
     use crate::flake::tests::{copy, fixture, known_root};
 
-    // A `.nix` file states its inputs beside its modules, and the cluster's flake.nix holds them
-    // with `[locket]`'s, each following the cluster's inputs it declares; nix locks it into
-    // flake.lock, which the declaration keeps as clusters/<name>.lock, and the flake's directory
-    // holds both. Dropping the module drops its input, and one name stated with two references is
-    // refused, naming both files.
+    // A `.nix` file states its inputs beside its modules, and the locket's flake.nix holds them
+    // with the locket's, each following the locket's inputs it declares; nix locks it into
+    // flake.lock, which the locket keeps as chain/<name>.lock, and the flake's directory holds
+    // both. Dropping the module drops its input, and one name stated with two references is
+    // refused, naming both places, `locket` among them.
     #[tokio::test]
     #[ignore = "needs nix to read the modules and lock the flake"]
     async fn flake_holds_the_inputs_the_modules_state() {
@@ -552,6 +554,23 @@ mod tests {
             "mismatched references for input `alt`: `github:something-in-reality/alt` in \
              `modules/apps/alt`, `github:example/alt` in `modules/shell/alt.nix`"
         );
+
+        fs::write(
+            infrastructure.path().join("modules/shell/alt.nix"),
+            "{ inputs.locket = \"github:example/locket\"; }\n",
+        )
+        .expect("a .nix file");
+        let refusal = lock(&declaration, infrastructure.path(), &Update::default())
+            .await
+            .expect_err("locket is the running locket's");
+        assert_eq!(
+            refusal.to_string(),
+            format!(
+                "mismatched references for input `locket`: `{}` as the running `locket`'s \
+                 source, `github:example/locket` in `modules/shell/alt.nix`",
+                source()
+            )
+        );
     }
 
     fn text(object: &FileSystemObject) -> String {
@@ -568,8 +587,8 @@ mod tests {
         )
     }
 
-    // The flake holds the cluster's inputs, then each module's. Where the lock shows an input
-    // declares a cluster input, a cluster input's follows one before it and a module's input's
+    // The flake holds the locket's inputs, then each module's. Where the lock shows an input
+    // declares a locket input, a locket input's follows one before it and a module's input's
     // follows any; an input the lock lacks follows none.
     #[test]
     fn flake_follows_the_clusters_inputs_each_input_declares() {
@@ -622,9 +641,19 @@ mod tests {
   };
 "#
             .to_owned()
-                + &outputs()
+                + OUTPUTS
                 + "}\n"
         );
+    }
+
+    // A locket that cargo builds, without `LOCKET_SOURCE`, is its own checkout's.
+    #[test]
+    fn source_is_this_locket() {
+        let source = source().to_string();
+        if option_env!("LOCKET_SOURCE").is_none() {
+            let checkout = source.strip_prefix("git+file://").expect("a git checkout");
+            assert!(Path::new(checkout).join("flake.nix").is_file(), "{source}");
+        }
     }
 
     #[test]
@@ -640,7 +669,7 @@ mod tests {
         );
     }
 
-    // No name is every input, and names are those inputs, `locket` among them.
+    // No name is every input, and names are those inputs.
     #[test]
     fn update_reads_the_names_a_command_line_gives() {
         let names = |names: &[&str]| -> Vec<InputName> {
@@ -648,8 +677,8 @@ mod tests {
         };
         assert_eq!(Update::from(Vec::new()), Update::Every);
         assert_eq!(
-            Update::from(names(&["nixpkgs", "locket"])),
-            Update::Named(names(&["locket", "nixpkgs"]).into_iter().collect())
+            Update::from(names(&["nixpkgs", "alt"])),
+            Update::Named(names(&["alt", "nixpkgs"]).into_iter().collect())
         );
     }
 

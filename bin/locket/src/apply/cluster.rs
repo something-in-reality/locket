@@ -1,4 +1,4 @@
-//! The cluster in one process: `apply`'s four steps against hosts that each run
+//! The locket in one process: `deploy`'s four steps against hosts that each run
 //! [`daemon::test_utils::serve`], so the parts compose as they do on machines: the log, the blob
 //! stores, the builder, converge and the switch. It runs on Linux and macOS alike.
 //!
@@ -11,7 +11,7 @@
 //! [`MemoryLookup`] with relays disabled. Each process of a machine is
 //! [`daemon::test_utils::serve`] on a [`Machine`], on a thread and a runtime of its own, which end
 //! with it as a process's tasks end with its exit; the machine starts it again when it stops, as
-//! a service manager does. `apply` runs on the test's runtime with a store of its own, evaluating
+//! a service manager does. `deploy` runs on the test's runtime with a store of its own, evaluating
 //! through [`Evaluation`].
 //!
 //! The fakes are at the boundaries alone. Evaluation writes each host's system as what it was
@@ -60,7 +60,7 @@ use tracing_subscriber::{EnvFilter, Layer};
 use super::*;
 use crate::cluster::Reach;
 
-/// The cluster's name.
+/// The locket's name.
 const CLUSTER: &str = "test";
 
 /// The hosts, each with its platform.
@@ -73,7 +73,7 @@ const HOSTS: [(&str, &str); 3] = [
 /// The first wait after a failed reconcile.
 const BACKOFF: Duration = Duration::from_millis(50);
 
-/// The longest a scenario waits for the cluster to reach a state.
+/// The longest a scenario waits for the locket to reach a state.
 const WAIT: Duration = Duration::from_secs(60);
 
 /// The plaintext of the user's secret, which every host opens.
@@ -132,7 +132,7 @@ impl Composed {
     }
 }
 
-/// The cluster's evaluation as `apply` runs it: each host's system, instantiated into the
+/// The locket's evaluation as `deploy` runs it: each host's system, instantiated into the
 /// store of the process that evaluates.
 struct Evaluation<'a> {
     declaration: &'a declaration::Declaration,
@@ -678,7 +678,7 @@ async fn run(
     }
 }
 
-/// How an `apply` ended: each host's change as planned, and its exit code.
+/// How an `deploy` ended: each host's change as planned, and its exit code.
 #[derive(Debug)]
 struct Applied {
     changes: BTreeMap<String, Change>,
@@ -696,10 +696,10 @@ impl Applied {
     }
 }
 
-/// A cluster in one process: its directory, which holds the declaration and each machine, the
-/// root seed's file, the lookup every endpoint is found through, the machines, the store `apply`
+/// A locket in one process: its directory, which holds the declaration and each machine, the
+/// root seed's file, the lookup every endpoint is found through, the machines, the store `deploy`
 /// evaluates into, the modules each host lists beside `[defaults]`'s, the user every host
-/// carries, an admitted client of the cluster that reads the log, and `apply`'s warnings.
+/// carries, an admitted client of the locket that reads the log, and `deploy`'s warnings.
 struct Fixture {
     hosts: BTreeMap<String, Node>,
     reader: Reach,
@@ -826,14 +826,14 @@ impl Fixture {
         seal(&self.declared(), &self.root(), path, plaintext);
     }
 
-    /// Declares `modules` for `host`, beside `[defaults]`'s, and writes the cluster's file.
+    /// Declares `modules` for `host`, beside `[defaults]`'s, and writes the locket's file.
     fn declare(&mut self, host: &str, modules: &[&str]) {
         let modules = modules.iter().map(|module| (*module).to_owned()).collect();
         self.modules.insert(host.to_owned(), modules);
         write(&self.declared(), &self.log, &self.modules, &self.user);
     }
 
-    /// Declares `host` the log's host, and writes the cluster's file.
+    /// Declares `host` the log's host, and writes the locket's file.
     fn move_log(&mut self, host: &str) {
         host.clone_into(&mut self.log);
         write(&self.declared(), &self.log, &self.modules, &self.user);
@@ -849,7 +849,7 @@ impl Fixture {
         self.hosts.get_mut(name).expect("a host")
     }
 
-    /// Runs `apply` on the declaration, its four steps in order, its follow ended by
+    /// Runs `deploy` on the declaration, its four steps in order, its follow ended by
     /// `interrupt`; returns each host's change and the exit code.
     async fn apply_until(&self, interrupt: impl Future<Output = std::io::Result<()>>) -> Applied {
         let declaration = self.declaration();
@@ -904,17 +904,17 @@ impl Fixture {
         applied
     }
 
-    /// Runs `apply` to its end.
+    /// Runs `deploy` to its end.
     async fn apply(&self) -> Applied {
         self.apply_until(std::future::pending()).await
     }
 
-    /// Plans the declaration, as `plan` does, and returns each host's change, or the refusal.
+    /// Plans the declaration, as `diff` does, and returns each host's change, or the refusal.
     async fn plan(&self) -> Result<BTreeMap<String, Change>> {
         self.planned(&[]).await.map(|(changes, _)| changes)
     }
 
-    /// Plans the declaration, as `plan` does with the services section creating the cloud hosts
+    /// Plans the declaration, as `diff` does with the services section creating the cloud hosts
     /// `created`, and returns each host's change and the hosts whose credential it checked, or
     /// the refusal.
     async fn planned(
@@ -1080,7 +1080,7 @@ impl Fixture {
         .await;
     }
 
-    /// Takes every warning each host and `apply` logged, and requires each to be one of
+    /// Takes every warning each host and `deploy` logged, and requires each to be one of
     /// `expected`: a host's name and a part of the warning.
     fn quiet(&self, expected: &[(&str, &str)]) {
         let mut loud = Vec::new();
@@ -1123,15 +1123,14 @@ fn seal(declared: &Path, root: &Seed<Root>, path: &str, plaintext: &str) {
         .expect("the secret sealed");
 }
 
-/// Writes the cluster's file into the declaration in `declared`: `log` holds the log, `a` the
+/// Writes the locket's file into the declaration in `declared`: `log` holds the log, `a` the
 /// blob store and the builder, and every host carries `user` and lists `modules`' beside
 /// `[defaults]`'s.
 fn write(declared: &Path, log: &str, modules: &BTreeMap<String, Vec<String>>, user: &str) {
     let mut file = format!(
         "[locket]\n\
          nixpkgs = \"github:NixOS/nixpkgs/nixos-unstable\"\n\
-         nix-darwin = \"github:nix-darwin/nix-darwin\"\n\
-         locket = \"github:something-in-reality/locket\"\n\n\
+         nix-darwin = \"github:nix-darwin/nix-darwin\"\n\n\
          [defaults]\nmodules = [\"base\"]\n\n\
          [roles]\nlog = \"{log}\"\nobject = [\"a\"]\nbuilder = [\"a\"]\n",
     );
@@ -1162,7 +1161,7 @@ fn open(declared: &Path, root: &Seed<Root>) -> declaration::Declaration {
     settings::open(&path, root).expect("the declaration")
 }
 
-/// Runs `scenario` on a fixture, `apply`'s warnings and the test's own kept.
+/// Runs `scenario` on a fixture, `deploy`'s warnings and the test's own kept.
 async fn scenario<F: Future<Output = ()>>(scenario: impl FnOnce(Fixture) -> F) {
     let warnings = Warnings::default();
     let _default = tracing::subscriber::set_default(subscriber(&warnings, None));
@@ -1182,7 +1181,7 @@ async fn eventually(what: &str, mut holds: impl FnMut() -> bool) {
         .unwrap_or_else(|_| panic!("timed out waiting for {what}"));
 }
 
-/// Lets the cluster run for twenty reconciles' first waits, the time in which a decision that
+/// Lets the locket run for twenty reconciles' first waits, the time in which a decision that
 /// the log should not change would have changed it.
 async fn settle() {
     tokio::time::sleep(BACKOFF * 20).await;
@@ -1196,7 +1195,7 @@ fn failed(statuses: &[protocol::Status], system: &System) -> usize {
         .count()
 }
 
-// Against an empty log every host plans new, and `apply` appends one `Declaration`, waits for an
+// Against an empty log every host plans new, and `deploy` appends one `Declaration`, waits for an
 // object host to hold every closure, and exits 0, leaving `m`, a Mac whose process has yet to
 // report. A second plan is unchanged for every host and appends nothing.
 #[tokio::test]
@@ -1223,7 +1222,7 @@ async fn publish() {
 
 // The bootstrap host, `a`, which holds the log and builds its own system, boots its own image;
 // `b`, which `a` builds, boots the base system, the same whichever host boots it, and runs before
-// any `Declaration` names it. Once `apply` appends one, `b` is admitted, installs the system `a`
+// any `Declaration` names it. Once `deploy` appends one, `b` is admitted, installs the system `a`
 // builds for it, switches from the base system as from any other and reports it, building
 // nothing itself.
 #[tokio::test]
@@ -1252,7 +1251,7 @@ async fn created_from_the_base_image() {
     .await;
 }
 
-// A host this `apply` creates, as the services section creates a cloud host's instance, is not
+// A host this `deploy` creates, as the accounts section creates a cloud host's instance, is not
 // asked for its credential, which its new image holds; every other NixOS host is.
 #[tokio::test]
 async fn created_hosts_are_not_credential_checked() {
@@ -1371,7 +1370,7 @@ async fn converge() {
     .await;
 }
 
-// A module added to `b` plans `b` changed and the other hosts unchanged; `apply` exits 0 once
+// A module added to `b` plans `b` changed and the other hosts unchanged; `deploy` exits 0 once
 // `b` runs the system that lists it, and `a` and `m` append no `Status`.
 #[tokio::test]
 async fn change() {
@@ -1423,7 +1422,7 @@ async fn secret() {
 }
 
 // A system that fails to build: `a`'s build for `b` appends a failed `Deploy`, and `m`, which
-// builds its own, appends a failed `Status`, once; `apply` exits 1, `b` and `m` keep the systems
+// builds its own, appends a failed `Status`, once; `deploy` exits 1, `b` and `m` keep the systems
 // they ran, and each one's progress stops at the build. The failure stands until the next
 // `Declaration`: the repaired declaration converges.
 #[tokio::test]
@@ -1439,7 +1438,7 @@ async fn failed_build() {
         let declarations = fixture.records::<Declaration>().await;
         let newest = declarations.last().expect("a declaration").offset;
         let b_id = fixture.hosts["b"].id;
-        // `apply` may end on `m`'s failure before `a` appends `b`'s `Deploy`.
+        // `deploy` may end on `m`'s failure before `a` appends `b`'s `Deploy`.
         fixture
             .until("a's deploy of b", |folds| {
                 folds
@@ -1478,7 +1477,7 @@ async fn failed_build() {
 }
 
 // A system that fails to switch: `b` appends one failed `Status` and keeps the system it ran, its
-// progress stopped at the switch, `apply` exits 1, and the failure is not tried again while its
+// progress stopped at the switch, `deploy` exits 1, and the failure is not tried again while its
 // declaration is the newest. The repaired declaration converges.
 #[tokio::test]
 async fn failed_switch() {
@@ -1507,7 +1506,7 @@ async fn failed_switch() {
 
 // `a`, the log's host, stops and starts again over its state directory, and so does `b`: the log
 // holds every record it held, `b` appends no `Status` for the system it ran before, a fold that
-// ran across the outage reads the `Declaration` appended after it, and that `apply` finds every
+// ran across the outage reads the `Declaration` appended after it, and that `deploy` finds every
 // host unchanged.
 #[tokio::test]
 async fn away_and_back() {
@@ -1569,7 +1568,7 @@ async fn away_and_back() {
 }
 
 // Each host's state directory is emptied of all but the log and the blob store while its process
-// is stopped: `b` appends no `Status`, `a`'s out-links stay gone until the next `apply`, whose
+// is stopped: `b` appends no `Status`, `a`'s out-links stay gone until the next `deploy`, whose
 // `Declaration` `a` builds each system for again, linking it, and the log holds every record it
 // held.
 #[tokio::test]
@@ -1632,8 +1631,8 @@ async fn wiped_state() {
     .await;
 }
 
-// An interrupt while `apply` follows the cluster, `b` yet to converge with its process stopped,
-// ends it with 130, and the hosts converge after. A fetch from `apply`'s store under way as it
+// An interrupt while `deploy` follows the locket, `b` yet to converge with its process stopped,
+// ends it with 130, and the hosts converge after. A fetch from `deploy`'s store under way as it
 // exits fails.
 #[tokio::test]
 async fn interruption() {
@@ -1704,10 +1703,10 @@ async fn moved_to_b(fixture: &Fixture, before: &Held) {
     fixture.hosts["a"].start().await;
 }
 
-// A declaration that names `b` for the log moves it there in one `apply`: `b` follows `a`'s log
+// A declaration that names `b` for the log moves it there in one `deploy`: `b` follows `a`'s log
 // into its own store, `a` keeps its system until it has handed the log over, and `b` leads it
 // from the end marker; every record is on `b` at its offset, every host reports on `b`'s log, and
-// a second `apply` publishes through it.
+// a second `deploy` publishes through it.
 #[tokio::test]
 async fn moving_the_log() {
     scenario(|mut fixture| async move {
@@ -1730,7 +1729,7 @@ async fn moving_the_log() {
 }
 
 // A move to `b` while `b` is down changes nothing: `a` keeps the log and its system, across a
-// restart of its own, and `apply` waits until interrupted. Once `b` comes up, the move completes.
+// restart of its own, and `deploy` waits until interrupted. Once `b` comes up, the move completes.
 #[tokio::test]
 async fn moving_the_log_to_a_host_that_is_down() {
     scenario(|mut fixture| async move {

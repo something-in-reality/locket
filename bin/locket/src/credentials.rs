@@ -1,10 +1,10 @@
-//! Each NixOS host's credential held to the one the declaration derives: `plan` has each host
-//! compare the credential at its [`PATH`] with the derived one, and `apply` has each host whose
+//! Each NixOS host's credential held to the one the declaration derives: `diff` has each host
+//! compare the credential at its [`PATH`] with the derived one, and `deploy` has each host whose
 //! credential differs write the derived one there and restart its process, which reads it at
 //! start. Each runs over `locket ssh root@<host>`. The credential crosses only ssh's standard
 //! input: the host compares and writes it, and neither side prints it.
 //!
-//! A host that cannot be reached is listed, and the next `apply` checks it again.
+//! A host that cannot be reached is listed, and the next `deploy` checks it again.
 
 use std::collections::BTreeMap;
 use std::process::Stdio;
@@ -28,7 +28,7 @@ const ANSWER: Duration = Duration::from_secs(30);
 pub(crate) enum Held {
     /// The credential the declaration derives.
     Same,
-    /// Another credential, which `apply` rewrites.
+    /// Another credential, which `deploy` rewrites.
     Differs,
     /// Unknown: the host did not answer, for the reason given.
     Unreached(String),
@@ -65,7 +65,7 @@ impl<'a> Credentials<'a> {
     }
 
     /// Returns the credentials of `declaration`'s NixOS hosts under `root`, which each host
-    /// answers it holds: a cluster whose hosts are not reached over ssh.
+    /// answers it holds: a locket whose hosts are not reached over ssh.
     #[cfg(test)]
     pub(crate) fn held(declaration: &'a Declaration, root: &'a Seed<Root>) -> Self {
         let remote = |_: &Name, _: &[String]| {
@@ -184,7 +184,6 @@ mod tests {
             [locket]
             nixpkgs = "github:NixOS/nixpkgs/nixos-unstable"
             nix-darwin = "github:nix-darwin/nix-darwin"
-            locket = "github:something-in-reality/locket"
             [roles]
             log = "laptop"
             object = ["laptop"]

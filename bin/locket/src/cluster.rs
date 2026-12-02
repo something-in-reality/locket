@@ -1,6 +1,6 @@
-//! [`Reach`]: the cluster as a reaching verb reaches it, by its name and pinned identity alone:
-//! this process's endpoint, bound under a fresh key that the cluster's key signs, which each host
-//! admits, and the log's id. [`Cluster`]: the cluster as a declaring verb reaches it,
+//! [`Reach`]: the locket as a reaching verb reaches it, by its name and pinned identity alone:
+//! this process's endpoint, bound under a fresh key that the locket's key signs, which each host
+//! admits, and the log's id. [`Cluster`]: the locket as a declaring verb reaches it,
 //! its declaration with its [`Reach`].
 
 use std::fmt::Display;
@@ -24,7 +24,7 @@ use crate::settings::{self, Settings, Source};
 /// bounds.
 const DRAIN: Duration = Duration::from_millis(100);
 
-/// The cluster as a reaching verb reaches it: the cluster's seed, this process's
+/// The locket as a reaching verb reaches it: the locket's seed, this process's
 /// admission client, which holds its endpoint, and the log's id.
 #[derive(Debug)]
 pub(crate) struct Reach {
@@ -47,8 +47,8 @@ impl Reach {
         Reach::new(&membership, root, [], endpoint).await
     }
 
-    /// Holds `membership`'s identity to the cluster seed `root` derives, and binds `endpoint`,
-    /// the cluster's ([`endpoint`]), under a fresh key, which presents the signature of the
+    /// Holds `membership`'s identity to the locket seed `root` derives, and binds `endpoint`,
+    /// the locket's ([`endpoint`]), under a fresh key, which presents the signature of the
     /// cluster's key to each host before connecting to it, and admits `hosts`.
     ///
     /// # Errors
@@ -74,7 +74,7 @@ impl Reach {
         })
     }
 
-    /// Returns the id of the cluster's host `name`, which derives from the cluster's seed.
+    /// Returns the id of the locket's host `name`, which derives from the locket's seed.
     pub(crate) fn host(&self, name: &Name) -> Id<Host> {
         self.cluster.child(name).id()
     }
@@ -94,13 +94,13 @@ impl Reach {
         self.client.endpoint()
     }
 
-    /// Returns the cluster's log, and its id.
+    /// Returns the locket's log, and its id.
     pub(crate) fn log(&self) -> (Log, Id<identity::Log>) {
         (Log::new(self.endpoint().clone(), self.log), self.log)
     }
 }
 
-/// The cluster as a declaring verb reaches it: its declaration, and its [`Reach`].
+/// The locket as a declaring verb reaches it: its declaration, and its [`Reach`].
 #[derive(Debug)]
 pub(crate) struct Cluster {
     pub(crate) declaration: declaration::Declaration,
@@ -130,21 +130,21 @@ impl Cluster {
         self.reach.endpoint()
     }
 
-    /// Returns the cluster's log, and the name of the host that holds it.
+    /// Returns the locket's log, and the name of the host that holds it.
     pub(crate) fn log(&self) -> (Log, Name) {
         let (log, _) = self.reach.log();
         (log, self.declaration.topology().roles().log().clone())
     }
 }
 
-/// Returns the builder of a process's endpoint in the cluster `membership` pins: on the relay it
+/// Returns the builder of a process's endpoint in the locket `membership` pins: on the relay it
 /// pins, or n0's ([`Relay`]).
 pub(crate) fn endpoint(membership: &Membership) -> Builder {
     Endpoint::builder(Relay::from(membership.cluster().relay().cloned()))
 }
 
 /// The newest record of the `declaration` topic that this locket skips, with why, while no
-/// record it reads is newer: the cluster's declaration is then one this process does not act on.
+/// record it reads is newer: the locket's declaration is then one this process does not act on.
 type Skipped = Option<(Offset, String)>;
 
 /// Folds `record` into `skipped`: a record that fails to read is the newest skipped, and one

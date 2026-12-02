@@ -47,7 +47,7 @@
 //!
 //! A host that loses its state directory loses only what it alone held: the forwarder sends its
 //! boot's journal again, the builder links each system it builds for the next `Declaration`, and
-//! a blob store fetches its closures again from the cluster's other stores.
+//! a blob store fetches its closures again from the locket's other stores.
 
 pub mod darwin;
 mod install;

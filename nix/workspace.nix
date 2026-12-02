@@ -26,7 +26,6 @@
         fileset = lib.fileset.unions [
           (craneLib.fileset.commonCargoSources ../.)
           (lib.fileset.fileFilter (file: file.hasExt "stderr") ../crates)
-          ./schema.nix
           ../crates/nix/tests
           ../crates/build/tests
           ../crates/declaration/tests
@@ -73,7 +72,7 @@
             '';
             meta = {
               mainProgram = pname;
-              description = "Run your NixOS machines, your Mac and your service accounts from one declared directory";
+              description = "Run your machines and accounts";
               homepage = "https://github.com/something-in-reality/locket";
               license = lib.licenses.mit;
               platforms = lib.platforms.linux ++ lib.platforms.darwin;
@@ -93,8 +92,10 @@
 
       packages = {
         default = config.packages.locket;
-        # The `locket` command.
-        locket = binary "locket" { };
+        # The `locket` command. `LOCKET_SOURCE` is this flake's source in the store, the input
+        # `locket` of every locket's flake the binary derives: a reference in the binary, so its
+        # closure holds it.
+        locket = binary "locket" { LOCKET_SOURCE = "path:${inputs.self}"; };
       };
     };
 }

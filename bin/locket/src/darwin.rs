@@ -13,7 +13,7 @@
 //!
 //! `serve` is the Mac's process, `locket daemon <host> --config <file> --secrets <link>`, which
 //! the host's system runs under launchd as its primary user ([`daemon::darwin::serve`]). It finds
-//! the cluster as each reaching verb does
+//! the locket as each reaching verb does
 //! ([`Settings::source`](crate::settings::Settings::source)), and its identity derives from the
 //! root seed the Mac holds.
 
@@ -25,7 +25,7 @@ use nix::{Daemon, Derivation, System};
 use crate::create::Disks;
 use crate::live::Bar;
 
-/// This Mac as a darwin host the cluster declares, and the disks it writes its guests.
+/// This Mac as a darwin host the locket declares, and the disks it writes its guests.
 pub(crate) struct Mac<'a> {
     declaration: &'a Declaration,
     host: &'a declaration::Host,
@@ -125,14 +125,14 @@ impl<'a> Mac<'a> {
     }
 }
 
-/// Serves as the darwin host `arguments` names of the cluster this machine belongs to, until
-/// launchd stops the process ([`daemon::darwin::serve`]). Finds the cluster as each reaching verb
+/// Serves as the darwin host `arguments` names of the locket this machine belongs to, until
+/// launchd stops the process ([`daemon::darwin::serve`]). Finds the locket as each reaching verb
 /// does ([`Settings::source`](crate::settings::Settings::source)), holds its identity to the root
 /// seed, and derives the host's credential from that seed.
 ///
 /// # Errors
 ///
-/// The root seed or the cluster failing to read, the root seed being other than the cluster's,
+/// The root seed or the locket failing to read, the root seed being other than the locket's,
 /// and what [`daemon::darwin::serve`] returns.
 #[cfg(target_os = "macos")]
 pub(crate) async fn serve(

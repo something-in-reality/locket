@@ -1,14 +1,14 @@
-//! The machines' lines, as `plan`, `apply` and `status` print them.
+//! The machines' lines, as `diff`, `deploy` and `status` print them.
 //!
 //! - [`plans`]: the plans of the two sections, the machines' ([`Machines`]) each host's line
 //!   against the newest `Declaration` ([`planned`]), this Mac's with its host name
 //!   ([`renamed`]), with their totals.
 //! - [`line`]: a host's line from the log's folds: its progress toward the system the newest
 //!   `Declaration` names for it, a failure with its whole error, then the system its newest
-//!   successful `Status` runs and since when. `status` prints it for every host; `apply` follows
-//!   the cluster ([`follow`]) and prints it for each host it waits for ([`Report`]) each time the
+//!   successful `Status` runs and since when. `status` prints it for every host; `deploy` follows
+//!   the locket ([`follow`]) and prints it for each host it waits for ([`Report`]) each time the
 //!   host's progress changes, and when [`QUIET`] passes.
-//! - [`Summary`]: what an `apply` did, its last line.
+//! - [`Summary`]: what an `deploy` did, its last line.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::{self, Display};
@@ -29,10 +29,10 @@ use crate::credentials::Held;
 use crate::layout::{self, Count, Detail, Heading, Layout, Line, Mark, Table};
 use crate::live::{Bar, Live};
 
-/// The newest diagnostic `apply` has heard since its declaration from each author it hears.
+/// The newest diagnostic `deploy` has heard since its declaration from each author it hears.
 pub(crate) type Diagnostics = BTreeMap<EndpointId, Record<Diagnostic>>;
 
-/// What an `apply` did, as its last line says: the sections that failed, how each host it waited
+/// What an `deploy` did, as its last line says: the sections that failed, how each host it waited
 /// for ended, and each change to the services.
 #[derive(Debug, Default)]
 pub(crate) struct Summary {
@@ -141,7 +141,7 @@ impl From<&Phase> for Mark {
 /// Returns `host`'s line in a plan, whose system `system` is `change` against the newest
 /// `Declaration`: `new guest` and the system's short hash for a guest this Mac creates, `new` and
 /// the hash for a new host; `changes`, what changes, and the hash for a host whose changes read;
-/// and otherwise the system's version and short hash. A host whose credential `apply` rewrites
+/// and otherwise the system's version and short hash. A host whose credential `deploy` rewrites
 /// changes, and says `credential`; one whose credential went unchecked says why.
 pub(crate) fn planned(
     host: &Name,
@@ -228,7 +228,7 @@ pub(crate) fn line(name: &Name, host: Id<Host>, folds: &Ref<'_>, layout: &Layout
     }
 }
 
-/// What `apply` waits for once it has appended: the declaration's offset, and each host it waits
+/// What `deploy` waits for once it has appended: the declaration's offset, and each host it waits
 /// for.
 #[derive(Debug)]
 pub(crate) struct Report {
@@ -236,7 +236,7 @@ pub(crate) struct Report {
     hosts: BTreeMap<Name, Waited>,
 }
 
-/// A host `apply` waits for: its id, its builder, and the phase last printed.
+/// A host `deploy` waits for: its id, its builder, and the phase last printed.
 #[derive(Debug)]
 struct Waited {
     id: Id<Host>,
@@ -310,7 +310,7 @@ impl Report {
     }
 }
 
-/// The folds `apply` follows once it has appended: the log's, and the diagnostics of the hosts
+/// The folds `deploy` follows once it has appended: the log's, and the diagnostics of the hosts
 /// it waits for.
 pub(crate) struct Followed {
     pub(crate) folds: Folds,
@@ -441,7 +441,7 @@ impl Against {
     }
 }
 
-/// The machines section of a plan as it is shown: the cluster, the log's host, what the plan is
+/// The machines section of a plan as it is shown: the locket, the log's host, what the plan is
 /// read against, and each host's line.
 #[derive(Debug)]
 pub(crate) struct Machines<'a> {
@@ -457,7 +457,7 @@ impl Machines<'_> {
         layout.table(self.lines.iter().map(|line| &line.name))
     }
 
-    /// Returns the section's heading: the cluster, and when the apply the plan is read against
+    /// Returns the section's heading: the locket, and when the apply the plan is read against
     /// was made, or why every host is new.
     fn heading(&self, layout: &Layout) -> String {
         let against = match self.against {
@@ -523,7 +523,7 @@ mod tests {
     };
 
     /// A report of declaration 10, waiting for `a` and `b` at version 2 while each runs version 1
-    /// since 09:00, its lines printed as `apply` prints them to a pipe, and the folds of a recorded
+    /// since 09:00, its lines printed as `deploy` prints them to a pipe, and the folds of a recorded
     /// log.
     struct Recorded {
         declaration: Record<Declaration>,
@@ -698,7 +698,7 @@ mod tests {
     }
 
     // The diagnostic fold notifies on every record of the topic, and holds only those of the
-    // hosts the report waits for and their builders: a cluster that keeps logging elsewhere
+    // hosts the report waits for and their builders: a locket that keeps logging elsewhere
     // leaves the report pending once the bound passes, and a diagnostic the fold holds is heard.
     #[tokio::test(start_paused = true)]
     async fn a_diagnostic_from_another_host_is_not_heard() {
@@ -745,7 +745,7 @@ mod tests {
     }
 
     // A host's line in a plan: a guest this Mac creates is a new guest, a host whose changes read
-    // lists them before its hash, and any other names its system; a credential `apply` rewrites
+    // lists them before its hash, and any other names its system; a credential `deploy` rewrites
     // changes the host, and one unchecked says why.
     #[test]
     fn a_planned_line_says_what_the_plan_does() {

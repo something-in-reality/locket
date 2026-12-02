@@ -25,7 +25,7 @@ secrecy.workspace = true
 # The infrastructure directory less what its ignore files exclude.
 ignore.workspace = true
 serde.workspace = true
-# A guest's memory and disk, as `cluster.toml` spells a size.
+# A guest's memory and disk, as the locket's file spells a size.
 bytesize.workspace = true
 strum.workspace = true
 thiserror.workspace = true

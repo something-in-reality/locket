@@ -11,7 +11,7 @@
     {
       packages = lib.optionalAttrs pkgs.stdenv.hostPlatform.isDarwin {
         # The launcher launchd runs as a Mac's daemon `locket`, built by `launcher-nixpkgs` alone,
-        # so neither its store path nor its bytes change with the cluster's nixpkgs or with
+        # so neither its store path nor its bytes change with the locket's nixpkgs or with
         # locket.
         launcher =
           inputs.launcher-nixpkgs.legacyPackages.${system}.runCommandCC "locket-launcher"

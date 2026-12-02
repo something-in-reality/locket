@@ -18,8 +18,7 @@ fn template(name: Option<&Name>) -> String {
         .map(|name| format!("name    = \"{name}\"\n"))
         .unwrap_or_default();
     format!(
-        "[locket]\n{name}nixpkgs = \"github:NixOS/nixpkgs/nixos-unstable\"\n\
-         locket  = \"github:something-in-reality/locket\"\n\n\
+        "[locket]\n{name}nixpkgs = \"github:NixOS/nixpkgs/nixos-unstable\"\n\n\
          # [roles]\n# log = \"server\"\n#\n# [hosts.server]\n# system = \"x86_64-linux\"\n"
     )
 }

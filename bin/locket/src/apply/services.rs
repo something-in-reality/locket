@@ -1,5 +1,5 @@
-//! [`Services`]: the services section of `apply`, which needs the root seed and `accounts/`, and
-//! for a Google Cloud project the cluster's cloud hosts, which declare its resources, with their
+//! [`Services`]: the services section of `deploy`, which needs the root seed and `accounts/`, and
+//! for a Google Cloud project the locket's cloud hosts, which declare its resources, with their
 //! boot disks ([`Disks`]). It reads what each account holds, prints under each account's heading
 //! what is new, what changes and what is removed, with each note of the plan, and makes the
 //! changes still as shown. A resource is named below its account: its path with `/` as a space
@@ -297,7 +297,7 @@ fn name(resource: &Resource) -> Name {
     Name::new(kind.name().replace('_', " "), kind.key().replace('/', " "))
 }
 
-/// Returns the line `plan` prints of `entry`: the fields a new resource is created with, each
+/// Returns the line `diff` prints of `entry`: the fields a new resource is created with, each
 /// field that changes as held and declared with what the change does, the field's name left out
 /// of a resource that holds that field alone, what a removed resource holds with what its
 /// removal does, or why it fails.
@@ -733,7 +733,7 @@ pub(super) mod tests {
     }
 
     // A resource whose plan failed, as a name two held objects share, fails the section, so
-    // `plan` exits non-zero when it prints a failed line.
+    // `diff` exits non-zero when it prints a failed line.
     #[test]
     fn a_failed_resource_fails_the_section() {
         let declaration = Declaration::new([Source {
@@ -915,7 +915,7 @@ pub(super) mod tests {
     // Where standard output is no terminal, an account's read and a resource's change are bars
     // that draw nothing; the line each would show is the account's heading or the resource's
     // name, in the phase of its work.
-    // A cloud host whose instance the plan creates is created by `apply`; a plan that fails the
+    // A cloud host whose instance the plan creates is created by `deploy`; a plan that fails the
     // instance, as the project does when it keeps no image the host boots and this machine
     // cannot build one, is refused with why, before anything is made.
     #[test]

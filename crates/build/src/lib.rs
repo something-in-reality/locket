@@ -1,15 +1,14 @@
-//! build: a declaration in the store becomes each host's system, and a system becomes a disk.
+//! build: a locket in the store becomes each host's system, and a system becomes a disk.
 //!
 //! The chain runs [`declaration::Declaration`] → [`Flake`] → [`nix::Derivation`] → [`nix::System`]
 //! or [`Image`], each value made only by the step before it. A host's system is a [`nix::System`]
-//! for either class, NixOS or darwin. [`Flake::new`] derives the cluster's `flake.nix` from the
-//! inputs `[locket]` and the modules its hosts import state, has nix lock it into `flake.lock`
-//! beside `cluster.toml`, and adds the
-//! declaration the declaration was read with and the flake to the store, each a
-//! [`nix::Tree`]. [`update`] locks again the inputs an [`Update`] names and returns each input that
+//! for either class, NixOS or darwin. [`Flake::new`] derives the locket's `flake.nix` from the
+//! inputs `[locket]` and the modules its hosts import state, with the running locket's own source
+//! as the input `locket`, has nix lock it into `flake.lock`, kept beside the locket's file, and
+//! adds the locket's tree and the flake to the store, each a [`nix::Tree`]. [`update`] locks again the inputs an [`Update`] names and returns each input that
 //! [`Moved`].
 //!
-//! nix reads the declaration tree, the cluster's flake, and each host's configuration, which Rust
+//! nix reads the declaration tree, the locket's flake, and each host's configuration, which Rust
 //! resolves and writes as TOML beside the flake in a tree of the store. The flake's outputs apply
 //! its locket's `lib.compose` to each configuration, the declaration tree and the flake's
 //! locked inputs, nix answers an evaluation it has made before from its evaluation cache, and a
@@ -17,9 +16,9 @@
 //! process. [`Flake`]'s [`Evaluate::system`] evaluates a host's system, whose toplevel's store
 //! path identifies it before it is built, which a test evaluates in its own way; [`Flake::image`] evaluates a NixOS host's disk image, [`Flake::base_image`]
 //! the image of the system that composes no host, and [`Flake::boot_image`] the one a new machine
-//! for a host boots, which [`boots_own_image`] decides. [`Flake::new`] records in `cluster.lock`
-//! the state version of each host new to it, which it evaluates from the locked flake, and every
-//! configuration carries its host's. Each system's toplevel links what it was composed from,
+//! for a host boots, which [`boots_own_image`] decides. [`Flake::new`] reads each host's state
+//! version from the locket's file, refusing a host that states none with the newest the locked
+//! flake offers, and every configuration carries its host's. Each system's toplevel links what it was composed from,
 //! which [`SystemConfiguration`] reads and compares. [`builder`] is the builder of a NixOS host's
 //! system. [`disk`] is where a guest's disk sits on its hypervisor. Building an image reads where
 //! its ESP sits, and [`Image::stamp`] copies it with a host's credential; [`volume`] writes the

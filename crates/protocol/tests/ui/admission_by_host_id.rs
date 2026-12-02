@@ -1,4 +1,4 @@
-//! A host's id where a cluster's is wanted: admission by a host's id.
+//! A host's id where a locket's is wanted: admission by a host's id.
 use identity::{Root, Seed};
 
 fn main() {

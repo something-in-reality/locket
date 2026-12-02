@@ -1,4 +1,4 @@
-//! How `plan`, `apply`, `update` and `status` lay out what they print. A [`Line`] is a
+//! How `diff`, `deploy`, `update` and `status` lay out what they print. A [`Line`] is a
 //! coloured [`Mark`], a [`Name`] and its [`Detail`]s; a [`Table`] aligns lines in columns at a
 //! [`Layout`]'s width; a [`Count`] states totals in words. On a terminal, a name or a value wider
 //! than its column is cut with `…`, details wrap at the terminal's width, and a time prints

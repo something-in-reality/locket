@@ -1,4 +1,4 @@
-//! [`Live`]: the lines `apply` redraws while hosts build and switch and services apply. On a
+//! [`Live`]: the lines `deploy` redraws while hosts build and switch and services apply. On a
 //! terminal each piece of work is one [`Bar`], indicatif's spinner line: its mark column a
 //! spinner, its name, its phase and the step inside it, and the time since it started; a bar
 //! settles into its final [`Line`] when the work ends. Elsewhere a bar prints one plain line per

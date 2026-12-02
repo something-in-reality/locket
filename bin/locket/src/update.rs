@@ -1,5 +1,5 @@
 //! `locket update [<INPUT>...]`: the locket's flake locked again, every input or the inputs
-//! named, and each input whose revision moved, printed. No host changes; `plan` and `apply`
+//! named, and each input whose revision moved, printed. No host changes; `diff` and `deploy`
 //! read the new `flake.lock`.
 
 use anstream::println;

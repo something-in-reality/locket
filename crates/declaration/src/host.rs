@@ -94,7 +94,7 @@ pub struct Declared {
 pub enum Machine {
     /// A machine of its own, of the platform stated, as `"aarch64-darwin"`.
     Own(Platform),
-    /// A virtual machine on a Mac the cluster declares: a table with `hypervisor`.
+    /// A virtual machine on a Mac the locket declares: a table with `hypervisor`.
     Guest(Guest),
     /// A Compute Engine instance: a table with `zone`.
     Cloud(Cloud),

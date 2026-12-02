@@ -1,4 +1,4 @@
-//! A credential minted without the root seed: from the cluster seed.
+//! A credential minted without the root seed: from the locket seed.
 use identity::{Credential, Names, Root, Seed};
 
 fn main() {

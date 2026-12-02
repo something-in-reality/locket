@@ -1,4 +1,4 @@
-# The crate's fixture cluster: a darwin workstation, `laptop`, and its NixOS guest `dev-3`, which
+# The crate's fixture locket: a darwin workstation, `laptop`, and its NixOS guest `dev-3`, which
 # holds the log, an object store and a builder of its own platform, beside a host of another
 # architecture holding an object store and a builder and a host holding no role.
 #
@@ -16,7 +16,6 @@
 [locket]
 nixpkgs    = "github:NixOS/nixpkgs/nixos-unstable"
 nix-darwin = "github:nix-darwin/nix-darwin"
-locket     = "github:something-in-reality/locket"
 
 [defaults]
 modules = ["default"]

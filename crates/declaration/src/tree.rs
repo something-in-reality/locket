@@ -132,7 +132,7 @@ impl fmt::Display for Import<'_> {
     }
 }
 
-/// Every directory a cluster's hosts import, walked once, by path.
+/// Every directory a locket's hosts import, walked once, by path.
 #[derive(Debug, Default)]
 pub(crate) struct Imports(BTreeMap<PathBuf, Contents>);
 

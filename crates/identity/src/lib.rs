@@ -1,17 +1,17 @@
-//! The cluster's root of trust: the seed hierarchy, sealing, admission signatures, the boot
+//! The locket's root of trust: the seed hierarchy, sealing, admission signatures, the boot
 //! [`Credential`], the persisted [`Format`], atomic file writes ([`file`](mod@file)), and an
 //! error's chain on one line ([`Report`]).
 //!
 //! One root [`Seed`] derives every persistent key, level by level ([`Root`], [`Cluster`],
-//! [`Host`]), each child by [`Name`]; a cluster's seed also derives the [`Log`]'s. Every seed has
+//! [`Host`]), each child by [`Name`]; a locket's seed also derives the [`Log`]'s. Every seed has
 //! an ed25519 endpoint key, whose public half is its [`Id`], and an AES-256-SIV sealing key; a
 //! host's seed also derives its SSH host and user keys. Whoever derives a seed opens what is sealed
-//! to it, so authority flows down the hierarchy. The cluster seed signs each `locket` process's
+//! to it, so authority flows down the hierarchy. The locket seed signs each `locket` process's
 //! endpoint id for admission ([`Seed::sign`], [`Id::verify`]).
 //!
 //! # Examples
 //!
-//! A cluster seals a secret for one of its hosts, and the host opens it with the seed its
+//! A locket seals a secret for one of its hosts, and the host opens it with the seed its
 //! credential carries:
 //!
 //! ```

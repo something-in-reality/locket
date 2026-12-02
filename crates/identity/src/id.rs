@@ -10,11 +10,12 @@ use serde::{Deserialize, Serialize};
 use crate::error::{Error, Result};
 use crate::level::{Cluster, Host, Level, Log};
 
-/// The prefix of every admission message, so the cluster key's signature over an endpoint id
+/// The prefix of every admission message, so the locket key's signature over an endpoint id
 /// signs nothing else.
+// A historical constant: every admission is signed over these bytes.
 const ADMISSION: &[u8] = b"belmont 2026-11-18 endpoint admission";
 
-/// Returns the message the cluster key signs to admit `endpoint`: [`ADMISSION`], then its 32
+/// Returns the message the locket key signs to admit `endpoint`: [`ADMISSION`], then its 32
 /// bytes.
 pub(crate) fn admission(endpoint: &EndpointId) -> Vec<u8> {
     [ADMISSION, endpoint.as_bytes()].concat()
@@ -24,7 +25,7 @@ pub(crate) fn admission(endpoint: &EndpointId) -> Vec<u8> {
 ///
 /// Created by [`Seed::id`](crate::Seed::id). `Display`, `FromStr` and serde use the endpoint id's
 /// forms, so an `Id<L>` and an [`EndpointId`] encode alike. Only a host's and the log's ids
-/// convert into an [`EndpointId`]: the cluster and the root bind no endpoint.
+/// convert into an [`EndpointId`]: the locket and the root bind no endpoint.
 ///
 /// # Examples
 ///
@@ -72,7 +73,7 @@ impl<L: Level> Id<L> {
 }
 
 impl Id<Cluster> {
-    /// Verifies that `signature` is this cluster's [`Seed::sign`](crate::Seed::sign) over
+    /// Verifies that `signature` is this locket's [`Seed::sign`](crate::Seed::sign) over
     /// `endpoint`.
     ///
     /// # Errors

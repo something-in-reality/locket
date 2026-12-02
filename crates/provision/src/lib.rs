@@ -9,7 +9,7 @@
 //! settings and bot management and its groups of records; a Cloudflare account's R2 buckets; a
 //! GitHub owner's settings, members and shared repository settings, and its repositories with
 //! their deploy keys; a Resend domain; a Google Workspace domain's administrator, and its users
-//! and groups. A Google Cloud project declares nothing of its own: the cluster's cloud hosts
+//! and groups. A Google Cloud project declares nothing of its own: the locket's cloud hosts
 //! declare its resources ([`Declaration::with_hosts`]), an instance per host with its network,
 //! address and firewall rule, each marked the cluster's, so a project holds several clusters.
 //!

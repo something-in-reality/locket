@@ -310,7 +310,7 @@ fn an_instance_changes_in_place_or_is_replaced_as_compute_allows() {
     assert_eq!(words(json!({ "architecture": "X86_64" })), "replace");
 }
 
-// Without the cluster's hosts, a project is not read; with them, its token is opened.
+// Without the locket's hosts, a project is not read; with them, its token is opened.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_project_is_read_only_with_the_clusters_hosts() {
     let project = Source {

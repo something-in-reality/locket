@@ -40,11 +40,11 @@ pub trait Parent: Level {
     const CONTEXT: &'static str;
 }
 
-/// The root level: the seed of whoever runs `locket`, which derives every cluster.
+/// The root level: the seed of whoever runs `locket`, which derives every locket.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Root {}
 
-/// The cluster level: the cluster's seed, which derives its hosts and the log's seed.
+/// The locket level: the locket's seed, which derives its hosts and the log's seed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Cluster {}
 
@@ -75,6 +75,7 @@ impl Level for Log {
     const NAME: &'static str = "Log";
 }
 
+// Historical constants: every key, id and sealed value derives from these bytes.
 impl Parent for Root {
     type Child = Cluster;
     const CONTEXT: &'static str = "belmont 2026-10-01 cluster seed";
@@ -95,6 +96,7 @@ pub(crate) mod private {
         const SEALING_KEY: &'static str;
     }
 
+    // Historical constants: every key, id and sealed value derives from these bytes.
     impl Sealed for super::Root {
         const ENDPOINT_KEY: &'static str = "belmont 2026-10-01 endpoint key";
         const SEALING_KEY: &'static str = "belmont 2026-10-01 sealing key";

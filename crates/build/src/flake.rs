@@ -16,7 +16,7 @@ use crate::image::Image;
 use crate::inputs::{self, Directory};
 
 /// The expression whose attribute `nixos` or `darwin` is the newest state version that class's
-/// module system states in the cluster's flake: nixpkgs' release, and nix-darwin's
+/// module system states in the locket's flake: nixpkgs' release, and nix-darwin's
 /// `system.maxStateVersion`.
 const STATE_VERSION: &str = r#"{ cluster }:
   let
@@ -28,15 +28,15 @@ const STATE_VERSION: &str = r#"{ cluster }:
     darwin = (import "${inputs.nix-darwin}/eval-config.nix" { inherit lib; modules = [ ]; }).config.system.maxStateVersion;
   }"#;
 
-/// The output of the cluster's flake that holds each host's system, and the directory of the tree
+/// The output of the locket's flake that holds each host's system, and the directory of the tree
 /// it reads the host's configuration from.
 const HOSTS: &str = "hosts";
 
-/// The output of the cluster's flake that holds the base system of each host's platform, and the
+/// The output of the locket's flake that holds the base system of each host's platform, and the
 /// directory of the tree it reads the configuration from.
 const BASES: &str = "bases";
 
-/// The file of the cluster's tree that holds the reference to the declaration tree.
+/// The file of the locket's tree that holds the reference to the declaration tree.
 const INFRASTRUCTURE: &str = "infrastructure";
 
 /// The attribute of a composed system its toplevel is.
@@ -45,14 +45,14 @@ const TOPLEVEL: &str = "config.system.build.toplevel";
 /// The attribute of a composed system its disk image is.
 const IMAGE: &str = "config.system.build.image";
 
-/// A cluster's flake ready to evaluate: the [`Declaration`] it borrows, the infrastructure
-/// directory it was read from as a tree in the store, the cluster's `flake.nix` and `flake.lock` as
+/// A locket's flake ready to evaluate: the [`Declaration`] it borrows, the infrastructure
+/// directory it was read from as a tree in the store, the locket's `flake.nix` and `flake.lock` as
 /// a tree of their own, and that tree with each host's configuration and the reference to the
 /// declaration tree, each pinned by its NAR hash, and each host's state version as
 /// `[hosts.<name>] state-version` states it.
 ///
-/// Every output is the cluster's locket's `lib.compose` over a host's configuration,
-/// infrastructure's tree and the cluster's locked inputs, which the flake's outputs state.
+/// Every output is the locket's input `locket`'s `lib.compose` over a host's configuration,
+/// infrastructure's tree and the locket's locked inputs, which the flake's outputs state.
 /// Evaluation is pure and refuses import-from-derivation, so each output's
 /// store path is a function of the host's configuration, the tree and `flake.lock`, and a change
 /// outside a host's imports leaves the host's store paths as they were. The flake is pinned by its
@@ -87,7 +87,7 @@ pub struct Flake<'a> {
 }
 
 impl<'a> Flake<'a> {
-    /// Derives and locks the cluster's flake in the declaration `infrastructure`,
+    /// Derives and locks the locket's flake in the declaration `infrastructure`,
     /// which `declaration` was read from, adds the declaration `declaration` was read
     /// with and the flake to the store through `daemon`, and writes each host's state version into
     /// its configuration.
@@ -116,7 +116,7 @@ impl<'a> Flake<'a> {
         })
     }
 
-    /// Returns the cluster's declaration.
+    /// Returns the locket's declaration.
     #[must_use]
     pub fn declaration(&self) -> &'a Declaration {
         self.declaration
@@ -157,7 +157,7 @@ impl<'a> Flake<'a> {
         }
     }
 
-    /// Returns the reference to the cluster's flake in the store, whose inputs are the ones every
+    /// Returns the reference to the locket's flake in the store, whose inputs are the ones every
     /// evaluation reads.
     #[must_use]
     pub fn reference(&self) -> FlakeRef {
@@ -177,7 +177,7 @@ impl<'a> Flake<'a> {
     }
 }
 
-/// Evaluates a host's system: the cluster's flake does, and a test's evaluation in its place.
+/// Evaluates a host's system: the locket's flake does, and a test's evaluation in its place.
 pub trait Evaluate {
     /// Evaluates `host`'s system, of the host's class, whose toplevel's store path identifies it
     /// before it is built.
@@ -194,7 +194,7 @@ impl Evaluate for Flake<'_> {
     }
 }
 
-/// Returns the cluster's flake `locked` with what its outputs read, as a tree to add to the store:
+/// Returns the locket's flake `locked` with what its outputs read, as a tree to add to the store:
 /// the reference to the declaration tree `infrastructure` as `infrastructure`, and for each
 /// host of `declaration`, the host's configuration, with its state version from
 /// `state_versions`, as `hosts/<name>`, and the configuration of the base system on the host's
@@ -231,8 +231,8 @@ fn systems(
 
 /// Returns each host of `declaration` by its name with its state version, the one its
 /// `[hosts.<name>] state-version` states. A host that states none is refused with the newest its
-/// class's module system states in the cluster's flake `flake`, the release a host new to the
-/// cluster takes; the declaration's owner states it, as the release of a host already installed
+/// class's module system states in the locket's flake `flake`, the release a host new to the
+/// locket takes; the locket's owner states it, as the release of a host already installed
 /// is the one it was first installed with.
 async fn state_versions(
     declaration: &Declaration,

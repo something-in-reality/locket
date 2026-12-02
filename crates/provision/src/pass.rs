@@ -208,10 +208,10 @@ impl<'a> Accounts<'a> {
         Plan::new(&self.declaration.resources, &self.read(reading).await)
     }
 
-    /// Plans again, and makes the changes of `plan` that the new plan holds the same, account
+    /// Plans again, and makes the changes of `diff` that the new plan holds the same, account
     /// by account; `reading` returns what is held while an account is read, and `making` what is
     /// held while a change is made, each dropped once it is. Reports each change as its resource
-    /// and its [`Outcome`]; a resource whose entry changed since `plan` is left alone and
+    /// and its [`Outcome`]; a resource whose entry changed since `diff` is left alone and
     /// reported left with its new entry, and a removal whose object the new plan no longer holds
     /// is reported absent `already`.
     ///
@@ -219,7 +219,7 @@ impl<'a> Accounts<'a> {
     ///
     /// [`Error::Stopped`] naming each account unread, each kind of an account whose plan holds a
     /// failure, which makes no change, each account whose change failed, which stops at that
-    /// change's step, and each resource that changed since `plan`.
+    /// change's step, and each resource that changed since `diff`.
     pub async fn pass_with<R, M>(
         &self,
         plan: &Plan,

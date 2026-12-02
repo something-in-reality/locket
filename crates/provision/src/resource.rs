@@ -51,7 +51,7 @@ pub enum Provider {
     /// Google Workspace: a domain's users, their send-as addresses, and its groups.
     #[strum(serialize = "google-workspace")]
     GoogleWorkspace,
-    /// Google Cloud: a project's instances of the cluster's cloud hosts, with their network,
+    /// Google Cloud: a project's instances of the locket's cloud hosts, with their network,
     /// addresses and firewall rules.
     #[strum(serialize = "google-cloud")]
     GoogleCloud,

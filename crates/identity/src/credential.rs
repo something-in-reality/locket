@@ -57,9 +57,9 @@ struct Contents {
 /// The names a credential carries.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Names {
-    /// The cluster's name, under which the root seed derives the cluster seed.
+    /// The locket's name, under which the root seed derives the locket seed.
     pub cluster: Name,
-    /// The host's name, under which the cluster seed derives the host seed.
+    /// The host's name, under which the locket seed derives the host seed.
     pub host: Name,
 }
 
@@ -81,8 +81,8 @@ impl Credential {
 
     /// Mints the credential of host `names.host` in cluster `names.cluster` under `root`.
     ///
-    /// The cluster seed is `root`'s child `names.cluster`, the host seed its child `names.host`.
-    /// `relay` is the relay the cluster declares.
+    /// The locket seed is `root`'s child `names.cluster`, the host seed its child `names.host`.
+    /// `relay` is the relay the locket declares.
     ///
     /// # Examples
     ///
@@ -100,7 +100,7 @@ impl Credential {
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
     ///
-    /// Minting from a cluster seed fails to compile:
+    /// Minting from a locket seed fails to compile:
     ///
     /// ```compile_fail,E0308
     /// use identity::{Credential, Names, Root, Seed};
@@ -163,13 +163,13 @@ impl Credential {
         &self.seed
     }
 
-    /// Returns the names of the cluster and of the host.
+    /// Returns the names of the locket and of the host.
     #[must_use]
     pub fn names(&self) -> &Names {
         &self.contents.names
     }
 
-    /// Returns the cluster's id.
+    /// Returns the locket's id.
     #[must_use]
     pub fn cluster(&self) -> Id<Cluster> {
         self.contents.cluster
@@ -181,7 +181,7 @@ impl Credential {
         self.contents.log
     }
 
-    /// Returns the relay the cluster declares, or `None` for a cluster on n0's relays.
+    /// Returns the relay the locket declares, or `None` for a locket on n0's relays.
     #[must_use]
     pub fn relay(&self) -> Option<&RelayUrl> {
         self.contents.relay.as_ref()
@@ -230,7 +230,7 @@ mod tests {
          00",
     ];
 
-    // Offsets of the host seed, after the version, and of the cluster's id, after the seed and
+    // Offsets of the host seed, after the version, and of the locket's id, after the seed and
     // the two names.
     const SEED: usize = 1;
     const CLUSTER_ID: usize = SEED + 32 + 4 + 6;
@@ -328,12 +328,12 @@ mod tests {
         let refused =
             |bytes: &[u8]| matches!(Credential::try_from(bytes), Err(Error::Decode { .. }));
 
-        // A cluster name that is no DNS label: `dev` becomes `Dev`. The name's first byte
+        // A locket name that is no DNS label: `dev` becomes `Dev`. The name's first byte
         // follows the version, the seed and the name's length.
         let mut uppercase = bytes.to_vec();
         uppercase[SEED + 32 + 1] = b'D';
         assert!(refused(&uppercase));
-        // A cluster id that is no ed25519 public key: y = 2 is off the curve.
+        // A locket id that is no ed25519 public key: y = 2 is off the curve.
         let mut off_curve = bytes.to_vec();
         off_curve[CLUSTER_ID..CLUSTER_ID + 32].fill(0);
         off_curve[CLUSTER_ID] = 2;

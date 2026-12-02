@@ -1,4 +1,4 @@
-//! The log dialled at a cluster's id: the log is dialled at its own id.
+//! The log dialled at a locket's id: the log is dialled at its own id.
 use identity::{Cluster, Id};
 
 fn dial(endpoint: iroh::Endpoint, cluster: Id<Cluster>) -> log::Log {

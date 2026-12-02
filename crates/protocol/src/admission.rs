@@ -1,8 +1,8 @@
 //! Admission: who reaches a host's endpoint, and who may do what there.
 //!
 //! A host admits the hosts the newest `Declaration`'s topology names, and each `locket` process
-//! the cluster's key signed. On [`ALPN`], which a host accepts from any endpoint, a process sends
-//! the cluster key's signature over its endpoint id; the host admits the endpoint while that
+//! the locket's key signed. On [`ALPN`], which a host accepts from any endpoint, a process sends
+//! the locket key's signature over its endpoint id; the host admits the endpoint while that
 //! connection stays open. [`Admission`] is the host's half, [`Client`] the process's.
 
 use std::collections::{BTreeMap, BTreeSet};

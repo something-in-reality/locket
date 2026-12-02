@@ -1,5 +1,5 @@
 {
-  description = "Run your NixOS machines, your Mac and your service accounts from one declared directory";
+  description = "Run your machines and accounts";
 
   inputs = {
     nixpkgs.url = "github:nixos/nixpkgs/nixos-unstable";
@@ -54,9 +54,6 @@
         ./nix/darwin/launcher.nix
       ];
       flake.lib.compose = import ./nix/compose.nix { inherit self; };
-      # The number of the form the configurations, the log's records and the hosts' processes take:
-      # `locket` refuses a cluster that locks a locket of another schema.
-      flake.lib.schema = import ./nix/schema.nix;
       # locket's packages in a host's package set, as this flake builds them for its platform.
       flake.overlays.default = final: _: {
         inherit (self.packages.${final.stdenv.hostPlatform.system}) locket;

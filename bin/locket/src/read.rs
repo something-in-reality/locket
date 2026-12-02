@@ -27,7 +27,7 @@ pub(crate) enum Topic {
     Diagnostic,
 }
 
-/// The author of a record no host of the topology wrote: a `locket` the cluster's key signed.
+/// The author of a record no host of the topology wrote: a `locket` the locket's key signed.
 const COMMAND: &str = "locket";
 
 /// Prints `topic`'s records to its end, and with `follow`, each record the log stores after.

@@ -469,7 +469,7 @@ mod tests {
 
         /// Appends a `Declaration` that names this host, its own builder, and `target` as its
         /// system, then the host's `Deploy` of it, and returns the declaration's record: the
-        /// log's first, as on a cluster.
+        /// log's first, as on a locket.
         async fn declaration(&self, target: &System) -> Record<Declaration> {
             let name: Name = "host".parse().expect("a name");
             let roles =
@@ -553,7 +553,7 @@ mod tests {
     // A switch killed once its trial was confirmed, before it committed: the process reports the
     // confirmation as a `Progress`, appends no `Status` of the system nobody committed, successful
     // or failed, and its target is the system again, so the switch is started again by itself.
-    // Once a switch of the system has failed, the host waits, and the `Deploy` a repeated `apply`
+    // Once a switch of the system has failed, the host waits, and the `Deploy` a repeated `deploy`
     // brings makes it the target again.
     #[tokio::test]
     async fn confirmed_trial_whose_switch_ended_uncommitted_is_switched_to_again() {

@@ -123,7 +123,7 @@ struct Row {
 }
 
 /// Returns the row of the host `name`, whose id is `id`, from `folds`; `entry` is what the local
-/// cluster file declares of it, and `roles` the cluster's.
+/// cluster file declares of it, and `roles` the locket's.
 fn row(
     name: &Name,
     id: Id<Host>,
@@ -427,12 +427,12 @@ mod tests {
 
     const NOW: &str = "2026-11-18T09:12:30Z";
 
-    /// The cluster file's hosts: a Mac `laptop`, its guest `dev-3`, `dev-5` and `spare` on
+    /// The locket file's hosts: a Mac `laptop`, its guest `dev-3`, `dev-5` and `spare` on
     /// Compute Engine, and `server`, a machine of its own, with a description.
     fn declared() -> BTreeMap<Name, Declared> {
         let infrastructure = tempfile::tempdir().expect("a directory");
         let file = infrastructure.path().join("chain/dev.toml");
-        fs_err::create_dir_all(file.parent().expect("clusters/")).expect("clusters/");
+        fs_err::create_dir_all(file.parent().expect("chain/")).expect("chain/");
         let cloud = r#"{ project = "p", zone = "us-central1-a", machine-type = "c4a-standard-1", disk = "20GiB" }"#;
         fs_err::write(
             &file,
@@ -441,7 +441,6 @@ mod tests {
                 [locket]
                 nixpkgs = "github:NixOS/nixpkgs/nixos-unstable"
                 nix-darwin = "github:nix-darwin/nix-darwin"
-                locket = "github:something-in-reality/locket"
                 [roles]
                 log = "server"
                 builder = ["server"]
@@ -603,7 +602,7 @@ mod tests {
         assert_eq!(state(&deploys, &statuses, &progresses), "2m");
     }
 
-    // Without the cluster file the column of where a host runs is left out and the rest prints;
+    // Without the locket file the column of where a host runs is left out and the rest prints;
     // `--long` adds each host's system and description beneath it.
     #[test]
     fn the_cluster_file_adds_where_a_host_runs_and_its_description() {

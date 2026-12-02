@@ -1,4 +1,4 @@
-//! [`Topology`], the cluster's hosts and the [`Roles`] they hold.
+//! [`Topology`], the locket's hosts and the [`Roles`] they hold.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -15,7 +15,7 @@ use crate::error::{Error, Result};
 use crate::progress::Progress;
 use crate::status::Status;
 
-/// A responsibility a cluster declares once, in `[roles]`, spelled in lowercase.
+/// A responsibility a locket declares once, in `[roles]`, spelled in lowercase.
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, strum::Display,
 )]
@@ -150,7 +150,7 @@ impl Writers {
     }
 }
 
-/// The cluster's topology: each host's name and id, and the hosts of each role, each one of its
+/// The locket's topology: each host's name and id, and the hosts of each role, each one of its
 /// hosts.
 ///
 /// Records and decisions name a host by its id; the topology gives its name, for a person, and is

@@ -13,7 +13,7 @@ fn fields(value: Json) -> BTreeMap<String, Json> {
     serde_json::from_value(value).expect("fields")
 }
 
-/// Returns `plan`'s line of each resource: `<resource> <word> <detail>`, as `apply` prints it.
+/// Returns `diff`'s line of each resource: `<resource> <word> <detail>`, as `deploy` prints it.
 fn lines(plan: &Plan) -> Vec<String> {
     plan.entries()
         .iter()

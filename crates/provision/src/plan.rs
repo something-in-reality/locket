@@ -132,7 +132,7 @@ impl fmt::Display for Difference {
     }
 }
 
-/// What `apply` does with one resource, with what doing it takes.
+/// What `deploy` does with one resource, with what doing it takes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Change {
     /// Declared and held, and every declared field agrees; or held, not declared and archived.
@@ -172,7 +172,7 @@ pub enum Change {
 pub struct Entry {
     /// The resource.
     pub resource: Resource,
-    /// What `apply` does with it.
+    /// What `deploy` does with it.
     pub change: Change,
 }
 

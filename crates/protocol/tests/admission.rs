@@ -162,7 +162,7 @@ fn host_id(key: &SecretKey) -> Id<Host> {
     key.public().to_string().parse().expect("an id")
 }
 
-/// Returns the cluster `dev`'s seed under a fixed root, and the seed of another cluster.
+/// Returns the locket `dev`'s seed under a fixed root, and the seed of another locket.
 fn clusters() -> (Seed<Cluster>, Seed<Cluster>) {
     let dir = tempfile::tempdir().expect("a directory");
     let path = dir.path().join("root.seed");
@@ -275,7 +275,7 @@ async fn hosts_are_admitted_by_the_declaration_and_processes_by_signature() {
 }
 
 // A process is admitted while its admission connection is open and dropped once it closes; a
-// signature by another cluster's key, and one over another endpoint's id, are refused.
+// signature by another locket's key, and one over another endpoint's id, are refused.
 #[tokio::test(flavor = "multi_thread")]
 async fn signature_admits_its_own_endpoint_while_its_connection_is_open() {
     let (cluster, other) = clusters();

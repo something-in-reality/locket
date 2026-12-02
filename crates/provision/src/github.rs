@@ -423,7 +423,7 @@ impl Answer for UserAnswer {
 }
 
 /// An organization as GitHub answers it, in the members locket reads, which it holds as they
-/// serialize: a string or flag GitHub holds as `null` is held as `""` or `false`. `plan` is read
+/// serialize: a string or flag GitHub holds as `null` is held as `""` or `false`. `diff` is read
 /// whole, for its name.
 #[derive(Debug, Deserialize, Serialize)]
 struct OrganizationAnswer {
@@ -2090,7 +2090,7 @@ mod tests {
     }
 
     // The repositories of an owner that GitHub holds as a user are listed as the token's own, and
-    // one the cluster declares with a description GitHub holds as `null` is held as `""`.
+    // one the locket declares with a description GitHub holds as `null` is held as `""`.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_user_repositorys_null_description_is_held_as_empty() {
         let server = MockServer::start().await;

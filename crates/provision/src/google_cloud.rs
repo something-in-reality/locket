@@ -2,9 +2,9 @@
 //! cluster, with the network, address and firewall rule each needs.
 //!
 //! An account is a project, `accounts/google-cloud/<project>/`, whose `default.toml` is empty: a
-//! project declares nothing of its own. Its resources derive from the cluster's hosts that name
+//! project declares nothing of its own. Its resources derive from the locket's hosts that name
 //! it ([`Host`], given by [`Declaration::with_hosts`](crate::Declaration::with_hosts)); without
-//! them, as when the cluster fails to read, a project is not read. The provider's token,
+//! them, as when the locket fails to read, a project is not read. The provider's token,
 //! `accounts/google-cloud/token.secret`, is a service account's key as JSON.
 //!
 //! Every object locket makes in a project belongs to one cluster ([`Cluster`]): its
@@ -29,7 +29,7 @@
 //! is deleted with the instance. Each image is staged as `disk.raw` in a gzipped tar in the bucket
 //! `<project>-<cluster>-<host>` of the host's region and imported, the volume's as
 //! `<cluster>-<host>`; the volume's image, the upload and the bucket are deleted once the instance
-//! is made. An interrupted creation leaves them, listed as the host's `staging`, which `apply`
+//! is made. An interrupted creation leaves them, listed as the host's `staging`, which `deploy`
 //! removes, as the next creation of the instance does first.
 //!
 //! An instance's machine type is set by stopping it, and its disk grows in place, its pool at the
@@ -41,7 +41,7 @@
 //! # accounts/google-cloud/acme-infra/default.toml, empty
 //!
 //! # clusters/home.toml
-//! [cluster]
+//! [locket]
 //! project = "acme-infra"
 //!
 //! [hosts.forge]

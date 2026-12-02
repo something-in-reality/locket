@@ -42,7 +42,7 @@ pub(crate) enum File {
     Resend(resend::Domain),
     /// `accounts/google-workspace/<domain>/`: a Workspace domain, its users and its groups.
     GoogleWorkspace(google_workspace::Domain),
-    /// `accounts/google-cloud/<project>/`: a project, whose resources the cluster's hosts
+    /// `accounts/google-cloud/<project>/`: a project, whose resources the locket's hosts
     /// declare.
     GoogleCloud(google_cloud::Project),
 }
@@ -177,7 +177,7 @@ impl File {
 ///
 /// A `Declaration` exists only if every account's files parse as its provider's grammar, every
 /// account's name is lower-case DNS labels joined by dots, and no two resources name one object.
-/// A Google Cloud project is read only once [`Declaration::with_hosts`] gave the cluster's hosts,
+/// A Google Cloud project is read only once [`Declaration::with_hosts`] gave the locket's hosts,
 /// which declare its resources.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Declaration {

@@ -17,7 +17,7 @@ use crate::sealed::Sealed;
 
 /// 32 secret bytes at level `L` of the hierarchy, zeroized on drop.
 ///
-/// Every persistent key in a cluster derives from one `Seed<Root>` by BLAKE3 `derive_key`. A seed
+/// Every persistent key in a locket derives from one `Seed<Root>` by BLAKE3 `derive_key`. A seed
 /// derives:
 ///
 /// - the seeds of the next level, by [`Name`] ([`Seed::child`]);
@@ -103,7 +103,7 @@ impl<L: Level> Seed<L> {
     ///
     /// # Examples
     ///
-    /// A cluster seed computes the id of every host it derives:
+    /// A locket seed computes the id of every host it derives:
     ///
     /// ```
     /// use identity::{Root, Seed};
@@ -150,7 +150,7 @@ impl<L: Level> Seed<L> {
     ///
     /// # Examples
     ///
-    /// A cluster seals for one host, and that host's seed opens it:
+    /// A locket seals for one host, and that host's seed opens it:
     ///
     /// ```
     /// use identity::{Root, Seed};
@@ -208,7 +208,7 @@ impl Seed<Cluster> {
     /// Signs the endpoint id of a `locket` process for admission.
     ///
     /// The signature is ed25519 by the endpoint key over locket's admission context followed by
-    /// the id's 32 bytes. [`Id::verify`](crate::Id::verify) on the cluster's id checks it.
+    /// the id's 32 bytes. [`Id::verify`](crate::Id::verify) on the locket's id checks it.
     ///
     /// # Examples
     ///
@@ -266,6 +266,8 @@ impl Seed<Cluster> {
             .seal(&[LOG.as_bytes()], self.log().as_bytes())
     }
 }
+
+// Historical constants: every key, id and sealed value derives from these bytes.
 
 /// The BLAKE3 `derive_key` context of the log's seed, and the associated data its sealed copy is
 /// bound to.
@@ -616,7 +618,7 @@ mod tests {
             prop_assert_eq!(keys.iter().collect::<BTreeSet<_>>().len(), keys.len());
         }
 
-        // A cluster's signature over one endpoint verifies under its own id alone, and over that
+        // A locket's signature over one endpoint verifies under its own id alone, and over that
         // endpoint alone.
         #[test]
         fn signature_verifies_for_its_cluster_and_endpoint(

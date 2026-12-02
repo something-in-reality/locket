@@ -8,11 +8,11 @@
 //!   for each build it is assigned, and a darwin host builds its own; each host appends a
 //!   [`Status`] of the system it runs and a [`Diagnostic`] per journal entry of locket's units;
 //!   a builder and each host append [`Progress`] as a host's way to its system goes on.
-//! - [`Topology`]: the hosts and their [`Roles`], which decide the cluster's hosts, the blob
+//! - [`Topology`]: the hosts and their [`Roles`], which decide the locket's hosts, the blob
 //!   providers, and the writers of `deploy` (the builders) and of `status`, `diagnostic` and
 //!   `progress` (every host). A signed process writes every other topic.
 //! - [`admission`]: who reaches a host's endpoint and what they may do there.
-//! - [`Relay`]: the relay preset every endpoint of a cluster is built with.
+//! - [`Relay`]: the relay preset every endpoint of a locket is built with.
 //! - [`process::Process`]: the configuration a host's process reads from its closure.
 //! - [`Folds`]: the folds of the `declaration`, `deploy`, `status` and `progress` topics.
 //! - The decisions: methods of [`fold::Ref`] and of a `Declaration`, among them what

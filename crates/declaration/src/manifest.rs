@@ -152,8 +152,6 @@ pub(crate) struct Locket {
     pub(crate) nixpkgs: FlakeRef,
     /// The flake reference of the nix-darwin the darwin hosts compose with.
     pub(crate) nix_darwin: Option<FlakeRef>,
-    /// The flake reference locket's commits are fetched from, without a revision.
-    pub(crate) locket: FlakeRef,
     /// The URL of the relay the locket's endpoints use, or n0's relays if absent.
     pub(crate) relay: Option<RelayUrl>,
     /// The Google Cloud project of every cloud host that states none of its own.
@@ -407,7 +405,6 @@ mod tests {
             r#"
             [locket]
             nixpkgs = "github:NixOS/nixpkgs/nixos-unstable"
-            locket = "github:something-in-reality/locket"
             [roles]
             {roles}
             [hosts.a]
@@ -821,11 +818,6 @@ mod tests {
                 "[roles]",
                 "state-version = \"26.11\"\n[roles]",
                 "unknown field `state-version`",
-            ),
-            (
-                "locket = \"github:something-in-reality/locket\"",
-                "",
-                "missing field `locket`",
             ),
             (
                 "system = \"aarch64-linux\"",

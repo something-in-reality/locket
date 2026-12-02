@@ -1,5 +1,5 @@
 //! `locket diff` and `locket deploy`: two independent sections, the machines and the services,
-//! each planned and printed; `apply` then publishes each, asking nothing. A failure of one section
+//! each planned and printed; `deploy` then publishes each, asking nothing. A failure of one section
 //! is reported and the other runs on, and the exit status says whether either failed.
 //!
 //! The services section ([`Services`]) needs the root seed and `accounts/` alone: it plans what
@@ -9,12 +9,12 @@
 //! The machines section is three steps, each a type made only from the one before.
 //!
 //! - [`Context::new`] → [`Plan`] and [`Context`]: what was decided, and what acting on it
-//!   takes; nothing changed. It opens the declaration, with the cluster's flake locked; evaluates
+//!   takes; nothing changed. It opens the declaration, with the locket's flake locked; evaluates
 //!   the system of every host, of either class, to its derivation and adds the closure of each
 //!   derivation the newest `Declaration` does not name to a store in memory; folds the log; and
 //!   on a Mac finds the darwin host the Mac is ([`Mac::find`]) and its guests whose disk is
 //!   absent. The plan prints one line per host against the newest `Declaration` the log holds
-//!   ([`report::planned`]), the Mac's with its host name where it names another host. `plan` ends
+//!   ([`report::planned`]), the Mac's with its host name where it names another host. `diff` ends
 //!   there.
 //! - [`Plan::create`] → [`Created`]: every absent machine this run can make exists
 //!   ([`create`]): this Mac switched while the log holds no `Status` of it or its host name names
@@ -23,7 +23,7 @@
 //!   run whose log lives in a guest yet to exist, folded once it answers.
 //! - [`Created::publish`]: serves the closures and appends a `Declaration` conditional on the one
 //!   the plan read; an error before the append leaves the log as it was. Then it waits until an
-//!   object host holds every closure the record names, and follows the cluster
+//!   object host holds every closure the record names, and follows the locket
 //!   ([`report::follow`]) until every host it waits for runs its system or has failed, or until
 //!   nothing has been heard for [`QUIET`]. It waits for each host the plan names changed or new,
 //!   and each unchanged host that runs another system than its own as the plan is read. A Mac
@@ -31,7 +31,7 @@
 //!   `locket deploy` on it.
 //!
 //! Standard output holds each section's heading, one [`Line`] per host, resource and event,
-//! the plan's totals in words, the [`Live`] lines of work in progress, and under `apply` one line
+//! the plan's totals in words, the [`Live`] lines of work in progress, and under `deploy` one line
 //! of what the run did; standard error holds what the run does between them. A host's plan line
 //! says what changes ([`SystemConfiguration::changes`]) and its system's short hash.
 
@@ -76,18 +76,18 @@ use services::Services;
 /// How long an object host has to take the closures a `Declaration` names.
 const HOLD: Duration = Duration::from_secs(300);
 
-/// How long `apply` follows the cluster with nothing heard before it ends: longer than a host
+/// How long `deploy` follows the locket with nothing heard before it ends: longer than a host
 /// takes to fall back from a system that fails at boot, three boots of it and one of the system
 /// before.
 pub(crate) const QUIET: Duration = Duration::from_mins(10);
 
-/// The exit code of an `apply` an interrupt ended: 128 and `SIGINT`.
+/// The exit code of an `deploy` an interrupt ended: 128 and `SIGINT`.
 const INTERRUPTED: u8 = 130;
 
-/// The exit code of an `apply` that ended with hosts still on their way: `EX_TEMPFAIL`.
+/// The exit code of an `deploy` that ended with hosts still on their way: `EX_TEMPFAIL`.
 const UNFINISHED: u8 = 75;
 
-/// The verb [`run`] runs: `plan`, which prints the plans, or `apply`, which prints and publishes
+/// The verb [`run`] runs: `diff`, which prints the plans, or `deploy`, which prints and publishes
 /// them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Verb {
@@ -210,8 +210,8 @@ pub(crate) async fn run(
     Ok(applied.await)
 }
 
-/// Opens the cluster `declared` names, its name and directory, under `root`: its declaration,
-/// the locket its flake locks, the local nix daemon, and the cluster's endpoint; `None` when
+/// Opens the locket `declared` names, its name and directory, under `root`: its declaration,
+/// the locket its flake locks, the local nix daemon, and the locket's endpoint; `None` when
 /// the declaration declares no cluster.
 async fn open(
     declared: Option<&(Name, PathBuf)>,
@@ -327,7 +327,7 @@ fn reported<T>(
 
 /// Prints the plans of `machines`, `None` when no cluster is declared, and `services`, each its
 /// section's or why it has none, laid out for `layout`, a blank line between them. Under
-/// [`Verb::Plan`], names the lock when it differs from `written`, the cluster's lock with its
+/// [`Verb::Plan`], names the lock when it differs from `written`, the locket's lock with its
 /// bytes before the run. Under [`Verb::Apply`], publishes the services, then the machines, and
 /// prints the [`Summary`]. A failure of one section is reported and the other runs on.
 /// Returns the run's exit code: the machines' when it is a failure, as an interrupt's, and
@@ -404,7 +404,7 @@ async fn sections(
 /// [`Plan::section`] is what the section shows of it.
 #[derive(Debug)]
 struct Plan {
-    /// The cluster's name.
+    /// The locket's name.
     cluster: Name,
     /// The name of the log's host.
     log: Name,
@@ -420,14 +420,14 @@ struct Plan {
     /// What changes on each host whose system changes, where both systems' configurations read:
     /// [`SystemConfiguration::changes`].
     changes: BTreeMap<Name, Vec<String>>,
-    /// What each NixOS host but those this `apply` creates, the guests this Mac creates and the
+    /// What each NixOS host but those this `deploy` creates, the guests this Mac creates and the
     /// cloud hosts the services section creates, holds of its credential
     /// ([`Credentials::check`]).
     credentials: BTreeMap<Name, Held>,
 }
 
 impl Plan {
-    /// Returns what the machines section shows of the plan: the cluster, the log's host, what the
+    /// Returns what the machines section shows of the plan: the locket, the log's host, what the
     /// plan is read against, and each host's line ([`report::planned`]), this Mac's with its host
     /// name and the host's where they differ.
     fn section(&self) -> Machines<'_> {
@@ -456,7 +456,7 @@ impl Plan {
     }
 }
 
-/// What the machines section acts through once its plan is answered: the cluster and its log,
+/// What the machines section acts through once its plan is answered: the locket and its log,
 /// the local nix daemon, the closures held in memory and the derivations whose closures are not,
 /// this Mac as its darwin host, the hosts' credentials, and the log's folds when the log answered
 /// the plan.
@@ -473,7 +473,7 @@ struct Context<'a> {
 }
 
 impl<'a> Context<'a> {
-    /// Evaluates every host of `cluster` through `evaluate`, the cluster's flake, and folds the
+    /// Evaluates every host of `cluster` through `evaluate`, the locket's flake, and folds the
     /// log, then adds the closure of each host whose system the log's newest `Declaration` does
     /// not name to a store in memory through `daemon`, finds the guests of `mac`, this Mac, whose
     /// disk is absent, and checks the credential of each NixOS host but those and the cloud hosts
@@ -649,7 +649,7 @@ impl Plan {
     /// ([`create::switch`]), as a bar of `live` laid out for `layout`, its system setting the
     /// name, and creates each guest of it whose disk is absent ([`create::guest`]); has each
     /// host whose credential differs write the declared one ([`Credentials::write`]), naming each
-    /// that fails, which the next `apply` checks again; then takes the log's folds, the plan's,
+    /// that fails, which the next `deploy` checks again; then takes the log's folds, the plan's,
     /// or, when the log did not answer the plan, folded once it answers ([`create::folds`]).
     ///
     /// # Errors
@@ -719,7 +719,7 @@ impl Plan {
 }
 
 /// What publishing acts through once every absent machine this run can make exists: the plan
-/// answered, the cluster and its log, the local nix daemon, the closures held in memory and the
+/// answered, the locket and its log, the local nix daemon, the closures held in memory and the
 /// derivations whose closures are not, and the log's folds.
 struct Created<'a> {
     plan: Plan,
@@ -848,7 +848,7 @@ impl Created<'_> {
         // The outcome is the records'; a router that fails to stop changes none of them.
         router.shutdown().await.ok();
         let code = exit_code(outcome);
-        // A Mac left for its own `apply` is counted as pending.
+        // A Mac left for its own `deploy` is counted as pending.
         let left = unreported.iter().map(|_| Mark::Working);
         Ok((code, report.marks().chain(left).collect()))
     }
@@ -966,7 +966,7 @@ pub(crate) mod tests {
 
     // A builder the log's newest declaration names without the `builder` role runs a system
     // without it, so a declaration that assigns it builds is refused, naming what it would build;
-    // a builder that held the role, and one new to the cluster, refuse nothing.
+    // a builder that held the role, and one new to the locket, refuse nothing.
     #[test]
     fn a_builder_runs_the_role_before_it_builds() {
         let hosts: BTreeMap<Name, Id<Host>> = HOSTS
@@ -1149,7 +1149,7 @@ pub(crate) mod tests {
       in { x86_64 = host "x86_64-linux"; aarch64 = host "aarch64-linux"; }
     "#;
 
-    // The closure `apply` publishes for a host, installed into an empty store, is exactly the
+    // The closure `deploy` publishes for a host, installed into an empty store, is exactly the
     // requisites of the host's derivation, and holds no path of the other host's platform.
     #[tokio::test(flavor = "multi_thread")]
     #[ignore = "needs this machine's nix daemon to build"]
@@ -1288,7 +1288,7 @@ pub(crate) mod tests {
         anstream::adapter::strip_str(text).to_string()
     }
 
-    /// Returns `plan` as `plan` prints it to a pipe, without its styles: its lines.
+    /// Returns `diff` as `diff` prints it to a pipe, without its styles: its lines.
     fn printed(plan: &Plan) -> Vec<String> {
         plain(&plan.section().render(&Layout::default()))
             .lines()
@@ -1478,7 +1478,7 @@ pub(crate) mod tests {
         record(offset, host, status)
     }
 
-    /// Returns a plan and an apply run as `apply` prints them for `layout`, without styles: the
+    /// Returns a plan and an apply run as `deploy` prints them for `layout`, without styles: the
     /// machines, `a` unchanged and `b` changed in its inputs and a guest's memory, against the
     /// apply of 09:00; the services of
     /// [`services::tests::esther`]; then each change's outcome, one failing, `b` switching from

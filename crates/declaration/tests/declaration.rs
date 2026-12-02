@@ -117,7 +117,7 @@ fn fixture_copy() -> tempfile::TempDir {
     dir
 }
 
-/// Opens the cluster of the declaration `dir` under the known-answer root.
+/// Opens the locket of the declaration `dir` under the known-answer root.
 fn open(dir: &Path) -> declaration::Result<Declaration> {
     Declaration::open(dir.join(MANIFEST), &known_root())
 }
@@ -178,7 +178,7 @@ fn reading_again_writes_nothing_new() {
     assert!(!rekeyed(&declaration).is_empty());
 }
 
-// A declaration is a function of the cluster's files: one cluster read from two places is one
+// A declaration is a function of the locket's files: one locket read from two places is one
 // declaration, every host resolved alike.
 #[test]
 fn declaration_holds_no_path_of_the_reader() {
@@ -743,7 +743,7 @@ fn ignored_secret_is_never_rekeyed() {
     }
 }
 
-// A host's credential carries its cluster's id and the log's, the log's seed is sealed to the log's
+// A host's credential carries its locket's id and the log's, the log's seed is sealed to the log's
 // host, and only the root the lock
 // was authored under mints one.
 #[test]
@@ -775,8 +775,8 @@ fn credential_is_minted_under_the_lock_root() {
     assert!(matches!(refusal, Error::UnknownHost { .. }), "{refusal}");
 }
 
-// The cluster's relay is the one its file declares: every credential and the membership carry it,
-// and a membership read from the cluster's file alone is the declaration's.
+// The locket's relay is the one its file declares: every credential and the membership carry it,
+// and a membership read from the locket's file alone is the declaration's.
 #[test]
 fn relay_is_the_one_the_declaration_names() {
     let declaration = open(&fixture()).expect("the fixture");
@@ -794,11 +794,11 @@ fn relay_is_the_one_the_declaration_names() {
 
     let dir = fixture_copy();
     rewrite(dir.path(), MANIFEST, |text| {
-        let locket = "locket     = \"github:something-in-reality/locket\"";
-        assert!(text.contains(locket));
+        let darwin = "nix-darwin = \"github:nix-darwin/nix-darwin\"";
+        assert!(text.contains(darwin));
         text.replacen(
-            locket,
-            &format!("{locket}\nrelay      = \"https://relay.example.org\""),
+            darwin,
+            &format!("{darwin}\nrelay      = \"https://relay.example.org\""),
             1,
         )
     });
@@ -974,7 +974,7 @@ async fn unread_beside(dir: &Path, cluster: Option<&Declaration>) -> Vec<String>
 
 // A cloud host resolves with its instance and its ports, and declares its project's resources
 // beside the accounts of `accounts/`: a project its hosts name is read, here unread for its
-// missing token; without the cluster, it is not read; a host naming a project `accounts/` does
+// missing token; without the locket, it is not read; a host naming a project `accounts/` does
 // not declare is refused.
 #[tokio::test(flavor = "multi_thread")]
 async fn cloud_hosts_declare_their_projects_resources() {

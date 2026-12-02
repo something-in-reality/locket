@@ -50,7 +50,7 @@ const STATE: &str = "Library/Application Support/locket";
 /// caches.
 const CACHE: &str = "Library/Caches/locket";
 
-/// Returns the cache directory of the cluster `cluster` on this Mac, of this process's user:
+/// Returns the cache directory of the locket `cluster` on this Mac, of this process's user:
 /// `~/Library/Caches/locket/<cluster>`, with the home resolved. It holds the output of the
 /// Mac's switches, and what `locket deploy` keeps there.
 ///
@@ -78,7 +78,7 @@ pub async fn serve(credential: Credential, config: &Path, secrets: &Path) -> Res
     serve::serve(launchd, credential, config, Some(secrets)).await
 }
 
-/// A Mac under launchd: its state directory, below its user's home, and its cluster, whose cache
+/// A Mac under launchd: its state directory, below its user's home, and its locket, whose cache
 /// directory holds its switch's output.
 #[derive(Debug)]
 pub(crate) struct Launchd {
@@ -87,7 +87,7 @@ pub(crate) struct Launchd {
 }
 
 impl Launchd {
-    /// Returns the Mac of the cluster `cluster`, its state directory below this process's user's
+    /// Returns the Mac of the locket `cluster`, its state directory below this process's user's
     /// home.
     ///
     /// # Errors

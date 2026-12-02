@@ -18,7 +18,7 @@ use tokio::sync::watch;
 /// The recorded log.
 const RECORDED: &str = include_str!("replay/log.toml");
 
-/// The id of a cluster, whose admission answers who writes a topic: no process it signed is
+/// The id of a locket, whose admission answers who writes a topic: no process it signed is
 /// connected, so the newest declaration's topology decides alone.
 const CLUSTER: &str = "d252a4666ac7d8850a67a5c03e803fc0686e0feafdc3456fbc6633c39f117ee7";
 

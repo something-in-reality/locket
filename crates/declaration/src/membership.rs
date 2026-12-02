@@ -1,4 +1,4 @@
-//! [`Membership`], the cluster a machine belongs to, and its [`Pinned`] identity.
+//! [`Membership`], the locket a machine belongs to, and its [`Pinned`] identity.
 
 use std::io;
 use std::path::Path;
@@ -13,10 +13,10 @@ use crate::manifest::Manifest;
 /// The path each host's system installs its membership at, on both classes.
 pub const MEMBERSHIP: &str = "/etc/locket/membership.toml";
 
-/// A cluster's public identity: its id, the log's id, and its relay if it declares one.
+/// A locket's public identity: its id, the log's id, and its relay if it declares one.
 ///
 /// It is the `[cluster]` table of a host's [`Membership`]. With it a verb reaches a host by name:
-/// the host's id derives from the cluster's seed, which [`Pinned::verify`] holds to the id, and its
+/// the host's id derives from the locket's seed, which [`Pinned::verify`] holds to the id, and its
 /// endpoint binds on [`Pinned::relay`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -28,7 +28,7 @@ pub struct Pinned {
 }
 
 impl Pinned {
-    /// Returns the identity of the cluster whose seed is `cluster` and whose relay is `relay`.
+    /// Returns the identity of the locket whose seed is `cluster` and whose relay is `relay`.
     pub(crate) fn derive(cluster: &Seed<Cluster>, relay: Option<RelayUrl>) -> Self {
         Pinned {
             id: cluster.id(),
@@ -37,7 +37,7 @@ impl Pinned {
         }
     }
 
-    /// Verifies that `cluster` is the seed of the cluster this identity names.
+    /// Verifies that `cluster` is the seed of the locket this identity names.
     ///
     /// # Errors
     ///
@@ -61,14 +61,14 @@ impl Pinned {
         self.log
     }
 
-    /// Returns the relay the cluster's endpoints use, or `None` for n0's.
+    /// Returns the relay the locket's endpoints use, or `None` for n0's.
     #[must_use]
     pub fn relay(&self) -> Option<&RelayUrl> {
         self.relay.as_ref()
     }
 }
 
-/// The cluster a machine belongs to: its name and [`Pinned`] identity, all public.
+/// The locket a machine belongs to: its name and [`Pinned`] identity, all public.
 ///
 /// Each host's system installs it at [`MEMBERSHIP`] as TOML: `name`, and the `[cluster]` table.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -79,7 +79,7 @@ pub struct Membership {
 }
 
 impl Membership {
-    /// Returns the membership of the cluster `name`, pinned as `cluster`.
+    /// Returns the membership of the locket `name`, pinned as `cluster`.
     #[must_use]
     pub fn new(name: Name, cluster: Pinned) -> Self {
         Membership { name, cluster }
@@ -118,13 +118,13 @@ impl Membership {
         }
     }
 
-    /// Returns the cluster's name.
+    /// Returns the locket's name.
     #[must_use]
     pub fn name(&self) -> &Name {
         &self.name
     }
 
-    /// Returns the cluster's pinned identity.
+    /// Returns the locket's pinned identity.
     #[must_use]
     pub fn cluster(&self) -> &Pinned {
         &self.cluster

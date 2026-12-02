@@ -24,7 +24,7 @@ async fn endpoint(preset: impl presets::Preset) -> Endpoint {
         .expect("an endpoint")
 }
 
-// An endpoint of a cluster that declares a relay reaches another by its id alone: the preset
+// An endpoint of a locket that declares a relay reaches another by its id alone: the preset
 // resolves the id to the relay, with no lookup service. An endpoint that knows the relay and has
 // no lookup finds no address for the same id.
 #[tokio::test]

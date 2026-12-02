@@ -1,4 +1,4 @@
-//! [`Relay`], the relay preset of every endpoint of a cluster.
+//! [`Relay`], the relay preset of every endpoint of a locket.
 
 use std::net::Ipv4Addr;
 
@@ -12,10 +12,10 @@ use iroh::{Endpoint, EndpointAddr, RelayMode};
 
 use crate::error::{Error, Result};
 
-/// A cluster's relay, as the [`Preset`] of each of its endpoints, a host's and a `locket`
+/// A locket's relay, as the [`Preset`] of each of its endpoints, a host's and a `locket`
 /// process's alike.
 ///
-/// Without a declared relay the cluster runs on iroh's [`presets::N0`]: n0's relays and address
+/// Without a declared relay the locket runs on iroh's [`presets::N0`]: n0's relays and address
 /// lookup. With one, every endpoint homes on that relay alone, so an endpoint's address is its id
 /// and the relay's URL: the preset resolves every id without a lookup service and publishes
 /// nothing. Endpoints still move to a direct path through the relay, as with n0's.
@@ -36,7 +36,7 @@ use crate::error::{Error, Result};
 pub struct Relay(Option<RelayUrl>);
 
 impl From<Option<RelayUrl>> for Relay {
-    /// Returns the preset of a cluster that declares `relay`, if any.
+    /// Returns the preset of a locket that declares `relay`, if any.
     fn from(relay: Option<RelayUrl>) -> Self {
         Relay(relay)
     }
@@ -94,12 +94,12 @@ impl Preset for Relay {
     }
 }
 
-/// The address lookup of a cluster with one relay: every endpoint's home relay is that relay.
+/// The address lookup of a locket with one relay: every endpoint's home relay is that relay.
 #[derive(Debug)]
 struct RelayLookup(RelayUrl);
 
 impl AddressLookup for RelayLookup {
-    /// Resolves `endpoint` to its id at the cluster's relay.
+    /// Resolves `endpoint` to its id at the locket's relay.
     fn resolve(
         &self,
         endpoint: EndpointId,

@@ -101,7 +101,7 @@ in
         };
         membership = mkOption {
           type = types.nullOr (types.attrsOf types.anything);
-          description = "The cluster the host belongs to, its name and its identity, as declaration::Membership reads it; null on the base system.";
+          description = "The locket the host belongs to, its name and its identity, as declaration::Membership reads it; null on the base system.";
         };
       };
     };
