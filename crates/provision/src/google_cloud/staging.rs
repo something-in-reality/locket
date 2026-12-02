@@ -155,8 +155,7 @@ impl Client<'_> {
     /// Returns the link of the image the instance of `host` boots, of `architecture`, whose disk
     /// is `gib` GiB: the one the locket keeps under its name `<locket>-<digest>`, or else that
     /// image imported from its disk, which `images` gives, staged as the instance's in `region`,
-    /// and every other image the locket keeps of `architecture` deleted. One creation at a time
-    /// takes it, so two instances of one image import it once.
+    /// and every other image the locket keeps of `architecture` deleted.
     pub(super) async fn boot_image(
         &self,
         images: &dyn Images,
@@ -166,7 +165,6 @@ impl Client<'_> {
         gib: u64,
     ) -> Call<String> {
         let refused = |error: super::ImageError| Failure::Refused(format!("{error:#}"));
-        let _one = self.importing.lock().await;
         let BootImage { digest, .. } = images.image(host).await.map_err(refused)?;
         let image = self.cluster.kept(&digest);
         let link = format!("projects/{}/global/images/{image}", self.project);

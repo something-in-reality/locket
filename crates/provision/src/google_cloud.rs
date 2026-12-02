@@ -715,8 +715,7 @@ struct Sdk {
 
 /// One project's client, of one locket: the project's name, the locket, the service account's
 /// credentials, Compute's and Cloud Storage's endpoints, the SDK's clients once built, locket's
-/// HTTP client, the source of its hosts' disks, when given, and the lock one creation at a time
-/// holds while it takes the image its instance boots.
+/// HTTP client, and the source of its hosts' disks, when given.
 pub(crate) struct Client<'a> {
     project: String,
     cluster: Cluster,
@@ -726,7 +725,6 @@ pub(crate) struct Client<'a> {
     sdk: OnceCell<Sdk>,
     http: reqwest::Client,
     images: Option<&'a dyn Images>,
-    importing: tokio::sync::Mutex<()>,
 }
 
 impl fmt::Debug for Client<'_> {
@@ -801,7 +799,6 @@ impl<'a> Client<'a> {
             sdk: OnceCell::new(),
             http: http::client(),
             images,
-            importing: tokio::sync::Mutex::new(()),
         }
     }
 
