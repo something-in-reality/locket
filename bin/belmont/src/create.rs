@@ -6,7 +6,7 @@
 //! | `Own`, a Darwin platform | `belmont apply` on the Mac | switched there while the log holds no `Status` of it ([`switch`]) |
 //! | `Own`, a Linux platform | its owner, from `belmont build <host>` | [`Disks::write`] to `<host>.raw`, which the machine boots |
 //! | `Guest` | `belmont apply` on its hypervisor | [`Disks::write`] to its disk ([`guest`]), which the Mac's launchd agent boots |
-//! | `Cloud` | `belmont apply`'s services section | [`Disks`] as [`provision::Images`]: the disk its instance is created from |
+//! | `Cloud` | `belmont apply`'s services section | [`Disks`] as [`provision::Images`]: the disk its instance is created from, refused before the project changes when this machine cannot build it ([`Disks::unbuildable`]) |
 //!
 //! [`Disks::write`] is the one way from a host to its boot disk: the image the host boots,
 //! evaluated and built, written with the host's credential. `apply` then takes the log's folds
@@ -80,6 +80,34 @@ impl<'a> Disks<'a> {
         Ok(built)
     }
 
+    /// Returns `host`'s platform when this machine cannot give the image a new machine for it
+    /// boots: nix here builds no such platform, itself or on a builder ([`Config::builds`]), and
+    /// the store lacks the image. `None` when it can.
+    ///
+    /// # Errors
+    ///
+    /// `host` undeclared, nix's settings failing to read, the image failing to evaluate, and the
+    /// local nix daemon failing to answer.
+    pub(crate) async fn unbuildable(&self, host: &Name) -> Result<Option<nix::Platform>> {
+        let host = self.declaration().host(host)?;
+        let platform = host.platform();
+        let config = Config::show()
+            .await
+            .context("failed to read the nix settings")?;
+        if config.builds(platform) {
+            return Ok(None);
+        }
+        let image = self.image(host).await?;
+        let mut daemon = Daemon::connect(Daemon::SOCKET)
+            .await
+            .context("failed to connect to the local nix daemon")?;
+        let built = image
+            .built(&mut daemon)
+            .await
+            .with_context(|| format!("failed to query the nix store for `{}`", image.out_path()))?;
+        Ok((!built).then_some(platform))
+    }
+
     /// Evaluates the image a new machine for `host` boots.
     async fn image(&self, host: &Host) -> Result<Derivation<build::Image>> {
         self.flake
@@ -150,18 +178,7 @@ pub(crate) async fn switch(
 pub(crate) async fn guest(mac: &Mac<'_>, guest: &Host, daemon: &mut Daemon) -> Result<()> {
     let disks = mac.disks();
     let name = guest.name();
-    let image = disks.image(guest).await?;
-    let built = image
-        .built(daemon)
-        .await
-        .with_context(|| format!("failed to query the nix store for `{}`", image.out_path()))?;
-    let platform = mac.host().platform().linux();
-    if !built
-        && !Config::show()
-            .await
-            .context("failed to read the nix settings")?
-            .builds(platform)
-    {
+    if let Some(platform) = disks.unbuildable(name).await? {
         bail!(
             "cannot build the image of host `{name}`: nix on this Mac builds no {platform}; add \
              a Linux builder to its nix, such as nix-darwin's `nix.linux-builder`"

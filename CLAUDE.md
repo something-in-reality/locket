@@ -63,7 +63,9 @@ The declaration belmont runs lives in `~/code/infrastructure`, a separate reposi
   reports what it runs. Each kind of machine comes to exist one way (`bin/belmont/src/create.rs`):
   a Mac by `apply` on it; a machine of its own from the image `belmont build` writes; a guest by
   `apply` on its Mac, run by the hypervisor (an input of belmont's flake); a cloud host by
-  `apply`'s services section.
+  `apply`'s services section, from its own image, which the machine running `apply` builds or
+  refuses before it changes the project. A cloud host holding `builder` needs about 8 GB of
+  memory, to build belmont.
 - **The log.** One totally ordered store of records, each under a topic. One way to write,
   `Writer::append`, conditional on the topic's newest when asked; one way to read, `Log::fold`.
   Appends are at least once, so every fold is idempotent. Records: `Declaration` (topology, each

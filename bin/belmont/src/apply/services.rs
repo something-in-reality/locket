@@ -10,8 +10,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use anstream::println;
-use anyhow::{Context as _, Result};
+use anyhow::{Context as _, Result, bail};
 use identity::{Root, Seed};
+use nix::Platform;
 use provision::{
     Accounts, Change, Entry, Outcome, Provider, Question, Resource, SERVICES, Subject,
 };
@@ -41,12 +42,15 @@ impl<'a> Services<'a> {
     /// Reads the accounts `services/` declares in the declaration `infrastructure`,
     /// each provider's token opened under `root`, a Google Cloud project's resources declared by
     /// the cloud hosts of `cluster` and their disks given by `disks`, and plans them against what
-    /// each account holds. Without a cluster, no project is read.
+    /// each account holds. Without a cluster, no project is read. Refuses the plan when this
+    /// machine cannot give the image of a cloud host whose instance it creates
+    /// ([`Disks::unbuildable`]), so nothing is made in its project.
     ///
     /// # Errors
     ///
-    /// `services/` failing to read, an account's files breaking their provider's grammar, or a
-    /// cloud host naming a project `services/` does not declare.
+    /// `services/` failing to read, an account's files breaking their provider's grammar, a
+    /// cloud host naming a project `services/` does not declare, and a cloud host's image this
+    /// machine cannot give.
     pub(super) async fn plan(
         infrastructure: &Path,
         root: &Seed<Root>,
@@ -54,24 +58,55 @@ impl<'a> Services<'a> {
         layout: &Layout,
         live: &Live,
     ) -> Result<Services<'a>> {
-        let (cluster, disks): (_, Option<&'a dyn provision::Images>) = match cluster {
-            Some((cluster, disks)) => (Some(cluster), Some(disks)),
+        let (declared, images): (_, Option<&'a dyn provision::Images>) = match cluster {
+            Some((declared, disks)) => (Some(declared), Some(disks)),
             None => (None, None),
         };
         let accounts =
-            declaration::services(infrastructure, root, cluster, disks).with_context(|| {
+            declaration::services(infrastructure, root, declared, images).with_context(|| {
                 format!(
                     "failed to read `{}`",
                     infrastructure.join(SERVICES).display()
                 )
             })?;
         let plan = accounts.plan_with(reading(&accounts, layout, live)).await;
-        Ok(Services { accounts, plan })
+        let services = Services { accounts, plan };
+        if let Some((_, disks)) = cluster {
+            services
+                .imaged(async |host| disks.unbuildable(host).await)
+                .await?;
+        }
+        Ok(services)
     }
 
     /// Returns the cloud hosts whose instance the plan creates: each instance not held.
     pub(super) fn created(&self) -> BTreeSet<identity::Name> {
         self.instances(|change| matches!(change, Change::Create(_)))
+    }
+
+    /// Refuses the plan when this machine cannot give the image of a cloud host whose instance
+    /// the plan creates or replaces, as `unbuildable` returns the host's platform, naming the
+    /// host, the platform and the remedy.
+    ///
+    /// # Errors
+    ///
+    /// The first such host, and `unbuildable` failing.
+    async fn imaged(
+        &self,
+        unbuildable: impl AsyncFn(&identity::Name) -> Result<Option<Platform>>,
+    ) -> Result<()> {
+        let imaged =
+            self.instances(|change| matches!(change, Change::Create(_) | Change::Replace { .. }));
+        for host in &imaged {
+            if let Some(platform) = unbuildable(host).await? {
+                bail!(
+                    "cannot build the image of cloud host `{host}`: nix on this machine builds \
+                     no {platform}; run `apply` on a machine that builds {platform}, or give \
+                     this one a builder for it"
+                );
+            }
+        }
+        Ok(())
     }
 
     /// Returns the cloud hosts whose instance's change `changes` holds of.
@@ -938,6 +973,54 @@ pub(super) mod tests {
     // Where standard output is no terminal, an account's read and a resource's change are bars
     // that draw nothing; the line each would show is the account's heading or the resource's
     // name, in the phase of its work.
+    // A cloud host whose instance the plan creates is created by `apply`, and its image is one
+    // this machine must give: a plan whose image it cannot is refused by name, platform and
+    // remedy, before anything is made; a held instance creates nothing.
+    #[tokio::test]
+    async fn a_cloud_host_this_machine_cannot_build_is_refused_first() {
+        let services = acme(Vec::new());
+        let forge: identity::Name = "forge".parse().expect("a name");
+        assert_eq!(services.created(), BTreeSet::from([forge.clone()]));
+        let refused = services
+            .imaged(async |_| Ok(Some(Platform::Aarch64Linux)))
+            .await
+            .expect_err("no builder");
+        assert_eq!(
+            refused.to_string(),
+            "cannot build the image of cloud host `forge`: nix on this machine builds no \
+             aarch64-linux; run `apply` on a machine that builds aarch64-linux, or give this one \
+             a builder for it"
+        );
+        let asked = std::cell::RefCell::new(Vec::new());
+        services
+            .imaged(async |host| {
+                asked.borrow_mut().push(host.clone());
+                Ok(None)
+            })
+            .await
+            .expect("a builder");
+        assert_eq!(asked.into_inner(), [forge]);
+
+        let instance = Listed {
+            kind: Kind::GoogleCloud(google_cloud::Kind::Instance {
+                name: String::from("belmont-forge"),
+            }),
+            id: String::from("us-central1-a/belmont-forge"),
+            fields: fields(json!({
+                "zone": "us-central1-a",
+                "machineType": "c4a-standard-4",
+                "diskSizeGb": 100,
+                "architecture": "ARM64",
+                "status": "RUNNING",
+            })),
+        };
+        let held = acme(vec![instance]);
+        assert!(held.created().is_empty());
+        held.imaged(async |_| Ok(Some(Platform::Aarch64Linux)))
+            .await
+            .expect("nothing to build");
+    }
+
     #[test]
     fn work_on_the_services_is_a_bar_named_as_its_line() {
         let layout = Layout::default();
