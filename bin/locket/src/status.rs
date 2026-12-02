@@ -20,10 +20,10 @@ use protocol::fold::Ref;
 use protocol::{Counts, Failure, Folds, Phase, Progresses, Stage};
 use tokio::time::sleep;
 
-use crate::cluster::{Reach, warn_skipped};
 use crate::darwin;
 use crate::layout::Layout;
 use crate::live::{Block, Live};
+use crate::reach::{Reach, warn_skipped};
 use crate::report::version;
 use crate::settings::{self, Settings, Source};
 

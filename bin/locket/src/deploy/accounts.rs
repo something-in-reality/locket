@@ -391,11 +391,11 @@ pub(super) mod tests {
     const ZONE: &str = "esther-research.org";
 
     /// The TXT record's content, as long as the one that widened every line.
-    pub(in crate::apply) const VERIFICATION: &str =
+    pub(in crate::deploy) const VERIFICATION: &str =
         "\"google-site-verification=NhmJ3sOM0Ewtlb2F9DEd5v85qArUdsqt7BOJXXBYGGI\"";
 
     /// Returns the zone's resource of `kind`.
-    pub(in crate::apply) fn zone(kind: cloudflare::Kind) -> Resource {
+    pub(in crate::deploy) fn zone(kind: cloudflare::Kind) -> Resource {
         Resource {
             account: String::from(ZONE),
             kind: Kind::Cloudflare(kind),
@@ -403,13 +403,13 @@ pub(super) mod tests {
     }
 
     /// Returns the zone's setting `id`.
-    pub(in crate::apply) fn setting(id: &str) -> Resource {
+    pub(in crate::deploy) fn setting(id: &str) -> Resource {
         zone(cloudflare::Kind::Setting { id: id.into() })
     }
 
     /// Returns the zone's TXT record at its apex, alone at its type and name, so keyed without
     /// its content, [`VERIFICATION`].
-    pub(in crate::apply) fn verification() -> Resource {
+    pub(in crate::deploy) fn verification() -> Resource {
         zone(cloudflare::Kind::DnsRecord {
             r#type: "TXT".into(),
             name: ZONE.into(),
@@ -423,7 +423,7 @@ pub(super) mod tests {
 
     /// The services of the owner's run: one Cloudflare zone, whose TXT record is new, whose bot
     /// management changes two fields and three settings one each, and two resources unchanged.
-    pub(in crate::apply) fn esther() -> Services<'static> {
+    pub(in crate::deploy) fn esther() -> Services<'static> {
         let record = zone(cloudflare::Kind::DnsRecord {
             r#type: "A".into(),
             name: ZONE.into(),
@@ -477,7 +477,7 @@ pub(super) mod tests {
     }
 
     /// Services with no account.
-    pub(in crate::apply) fn empty() -> Services<'static> {
+    pub(in crate::deploy) fn empty() -> Services<'static> {
         let declaration = Declaration::new([]).expect("no account");
         Services {
             accounts: declaration.open(|_| Err(io::Error::other("unread")), None),

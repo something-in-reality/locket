@@ -59,7 +59,7 @@ use tracing_subscriber::layer::{Context as Layered, SubscriberExt as _};
 use tracing_subscriber::{EnvFilter, Layer};
 
 use super::*;
-use crate::cluster::Reach;
+use crate::reach::Reach;
 
 /// The locket's name.
 const CLUSTER: &str = "test";

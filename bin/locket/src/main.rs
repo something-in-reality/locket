@@ -3,20 +3,20 @@
 //! `main` parses the command line and dispatches to one command, each a module with one `run`.
 //! The help lists the commands a person runs; `locket help --all` adds the plumbing, the
 //! commands a host's units run. Every command finds its locket and the key through
-//! [`Settings`], and reaches the locket through `cluster::Reach`: this process's endpoint, which
+//! [`Settings`], and reaches the locket through `reach::Reach`: this process's endpoint, which
 //! the locket's key admits to each host, and through it the locket's log. `locket daemon` is a
 //! host's process: on Linux, the one systemd runs on a NixOS host; on a Mac, the one launchd
 //! runs (`darwin::serve`); the crate `daemon` holds both.
 
-mod apply;
-mod cluster;
 mod create;
 mod credentials;
 mod darwin;
+mod deploy;
 mod image;
 mod layout;
 mod live;
 mod new;
+mod reach;
 mod read;
 mod report;
 mod seal;
@@ -36,7 +36,7 @@ use clap::{CommandFactory as _, FromArgMatches as _, Parser, Subcommand};
 use clap_complete::CompleteEnv;
 use identity::Name;
 
-use crate::apply::Verb;
+use crate::deploy::Verb;
 use crate::settings::{HostRef, Settings};
 use crate::ssh::Target;
 
@@ -352,10 +352,10 @@ async fn run(arguments: Arguments) -> anyhow::Result<ExitCode> {
     let settings = &arguments.settings;
     match arguments.command {
         Command::Deploy { locket } => {
-            return apply::run(settings, &settings::key()?, locket, Verb::Apply).await;
+            return deploy::run(settings, &settings::key()?, locket, Verb::Apply).await;
         }
         Command::Diff { locket } => {
-            return apply::run(settings, &settings::key()?, locket, Verb::Plan).await;
+            return deploy::run(settings, &settings::key()?, locket, Verb::Plan).await;
         }
         Command::Status {
             locket,

@@ -57,21 +57,21 @@ use tokio::sync::oneshot;
 
 use build::{Evaluate, Requirements, SystemConfiguration};
 
-use crate::cluster::{Cluster, warn_skipped};
 use crate::create::{self, Disks};
 use crate::credentials::{Credentials, Held};
 use crate::darwin::{self, Mac};
 use crate::layout::{self, Count, Layout, Mark};
 use crate::live::Live;
+use crate::reach::{Cluster, warn_skipped};
 use crate::report::{self, Against, Diagnostics, Followed, Machines, Report, Summary};
 use crate::settings::{self, Settings};
 use crate::ssh;
 
+mod accounts;
 #[cfg(test)]
-mod cluster;
-mod services;
+mod locket;
 
-use services::Services;
+use accounts::Services;
 
 /// How long an object host has to take the closures a `Declaration` names.
 const HOLD: Duration = Duration::from_secs(300);
@@ -188,7 +188,7 @@ pub(crate) async fn run(
         }
         // The accounts section plans once the hosts have evaluated, and the machines section
         // checks credentials once it knows the cloud hosts the accounts section creates.
-        let (requires, required) = oneshot::channel::<services::Required>();
+        let (requires, required) = oneshot::channel::<accounts::Required>();
         let (creates, created) = oneshot::channel();
         let services = async {
             let required = required.await;
@@ -245,7 +245,7 @@ async fn open(
             Daemon::SOCKET
         )
     })?;
-    let endpoint = crate::cluster::endpoint(&declaration.membership());
+    let endpoint = crate::reach::endpoint(&declaration.membership());
     let cluster = Cluster::new(declaration, root, endpoint).await?;
     Ok(Some((cluster, daemon)))
 }
@@ -573,7 +573,7 @@ impl<'a> Context<'a> {
         evaluate: &impl Evaluate,
         mac: Option<Mac<'a>>,
         credentials: &'a Credentials<'a>,
-        requires: oneshot::Sender<services::Required>,
+        requires: oneshot::Sender<accounts::Required>,
         created: impl Future<Output = BTreeSet<Name>>,
         daemon: &'a mut Daemon,
         layout: &Layout,
@@ -659,7 +659,7 @@ impl<'a> Context<'a> {
         }
         // The accounts section, which waits for these, has ended when it no longer receives.
         requires
-            .send(services::Required {
+            .send(accounts::Required {
                 requirements: requirements.collect(),
                 previous,
             })
@@ -1658,10 +1658,10 @@ pub(crate) mod tests {
     /// Returns a plan and an apply run as `deploy` prints them for `layout`, without styles: the
     /// machines, `a` unchanged and `b` changed in its inputs and a guest's memory, against the
     /// apply of 09:00; the services of
-    /// [`services::tests::esther`]; then each change's outcome, one failing, `b` switching from
+    /// [`accounts::tests::esther`]; then each change's outcome, one failing, `b` switching from
     /// the system it ran at 09:00 and running, and the summary.
     fn applied(layout: Layout) -> String {
-        use services::tests::{setting, verification, zone};
+        use accounts::tests::{setting, verification, zone};
         let newest = record(9, PROCESS, declaration(&[("a", 1), ("b", 1)]));
         let changes = [
             "locket 0.63.0 → 0.64.0",
@@ -1672,7 +1672,7 @@ pub(crate) mod tests {
             changes: BTreeMap::from([(name("b"), changes.map(String::from).to_vec())]),
             ..plan(&[("a", 1), ("b", 2)], Against::Newest(Some(newest)))
         };
-        let services = services::tests::esther();
+        let services = accounts::tests::esther();
         let section = machines.section();
         let resources = (services.render(&layout), services.count());
         let mut printed = report::plans(Some(Some(&section)), Some(resources), &layout) + "\n";
@@ -1699,7 +1699,7 @@ pub(crate) mod tests {
         ];
         let mut changes = Vec::new();
         for (resource, outcome) in outcomes {
-            let line = services::outcome(&resource, outcome);
+            let line = accounts::outcome(&resource, outcome);
             changes.push(line.mark);
             printed += &(table.line(&line) + "\n");
         }
@@ -1844,7 +1844,7 @@ pub(crate) mod tests {
     #[test]
     fn an_empty_plan_says_no_changes() {
         let machines = plan(&[], Against::Newest(None));
-        let services = services::tests::empty();
+        let services = accounts::tests::empty();
         let layout = terminal(80);
         let resources = (services.render(&layout), services.count());
         assert_eq!(

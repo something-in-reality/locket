@@ -24,8 +24,8 @@ use protocol::{Change, Declaration, Diagnostic, Folds, Outcome, Phase};
 use tokio::sync::watch;
 use tokio::time::{Instant, sleep_until};
 
-use crate::apply::QUIET;
 use crate::credentials::Held;
+use crate::deploy::QUIET;
 use crate::layout::{self, Count, Detail, Heading, Layout, Line, Mark, Table};
 use crate::live::{Bar, Live};
 
@@ -518,7 +518,7 @@ mod tests {
     use protocol::{Deploy, Deploys, Status, Statuses};
 
     use super::*;
-    use crate::apply::tests::{
+    use crate::deploy::tests::{
         A, B, PROCESS, declaration, deploy, id, name, plain, record, status, system,
     };
 

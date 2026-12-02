@@ -7,7 +7,7 @@ use anyhow::{Context as _, Result};
 use log::{Log, Payload, Record, Undecoded};
 use protocol::{Declaration, Declarations, Deploy, Diagnostic, Status, Topology};
 
-use crate::cluster::Reach;
+use crate::reach::Reach;
 use crate::settings::Settings;
 
 /// A topic `locket log` prints: the topic of one of the records.

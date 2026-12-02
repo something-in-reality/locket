@@ -28,11 +28,11 @@ use nix::{Config, Daemon, Derivation, StorePath, System};
 use protocol::Folds;
 use provision::Failure;
 
-use crate::apply::QUIET;
-use crate::cluster::warn_skipped;
 use crate::darwin::Mac;
+use crate::deploy::QUIET;
 use crate::layout::{self, Table};
 use crate::live::Live;
+use crate::reach::warn_skipped;
 
 /// The boot disks of a locket's hosts: each host's image, which `flake` gives, built through the
 /// local nix daemon and its remote builders, and written with the host's credential, which `root`

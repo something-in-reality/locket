@@ -217,8 +217,8 @@ Stored on purpose: a host's journal cursor and a switch's trial, and the mode of
 | Decisions are pure | `crates/protocol/clippy.toml` refuses `now()`; `protocol/tests/replay.rs` |
 | Illegal states do not compile | `crates/*/tests/ui`, held by `trybuild` |
 | A persisted value has one encoding | `protocol/tests/golden.rs` and each format's known-answer test |
-| Failures are records | `apply::cluster::{failed_build, failed_switch}`; the log client's and the daemon's tests |
-| Derived, not stored | `apply::cluster::wiped_state`; the builder's out-link test |
+| Failures are records | `deploy::locket::{failed_build, failed_switch}`; the log client's and the daemon's tests |
+| Derived, not stored | `deploy::locket::wiped_state`; the builder's out-link test |
 
 ## Where the next thing goes
 
@@ -246,7 +246,7 @@ Stored on purpose: a host's journal cursor and a switch's trial, and the mode of
 - Tests are in-process Rust. Design them so the suite runs in seconds; test behaviour that will
   stay, not code likely to be replaced. No VM tests.
 - A locket is tested in one process, on Linux and macOS and in the build sandbox:
-  `bin/locket/src/apply/cluster.rs` runs `deploy`'s steps against hosts that each run
+  `bin/locket/src/deploy/locket.rs` runs `deploy`'s steps against hosts that each run
   `daemon::test_utils::serve` on a `Platform` of the test's, over a `nix::test_utils::Store` (nix's
   worker protocol, in memory) and iroh on loopback. The real machines alone show NixOS's switch,
   trial and boot counting, a Mac's launchd and switch, `locket ssh` sessions, relays and direct

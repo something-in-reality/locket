@@ -30,7 +30,7 @@ use declaration::Class;
 use identity::{Name, Root, Seed};
 use tokio::net::UnixStream;
 
-use crate::cluster::Reach;
+use crate::reach::Reach;
 use crate::settings::{self, HostRef, Settings, Source};
 
 /// The host and the user `locket ssh` names: `[USER@][LOCKET/]HOST`.
