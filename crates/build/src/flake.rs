@@ -8,7 +8,9 @@ use std::path::Path;
 
 use declaration::{Class, Declaration, Host, StateVersion};
 use identity::Name;
-use nix::{Daemon, Derivation, Expression, FileSystemObject, FlakeRef, Output, System, Tree};
+use nix::{
+    Daemon, Derivation, Expression, FileSystemObject, FlakeRef, Output, Platform, System, Tree,
+};
 use protocol::process::{SecretName, Secrets};
 use serde::Deserialize;
 
@@ -115,6 +117,7 @@ pub struct Flake<'a> {
     declaration: &'a Declaration,
     flake: Tree,
     systems: Tree,
+    state_versions: BTreeMap<Name, StateVersion>,
 }
 
 impl<'a> Flake<'a> {
@@ -144,6 +147,7 @@ impl<'a> Flake<'a> {
             declaration,
             flake,
             systems: Tree::add(daemon, &systems).await?,
+            state_versions,
         })
     }
 
@@ -159,7 +163,7 @@ impl<'a> Flake<'a> {
     ///
     /// [`Error::Nix`](crate::Error::Nix) when the evaluation fails.
     pub(crate) async fn image(&self, host: &Host) -> Result<Derivation<Image>> {
-        self.compose(HOSTS, host, IMAGE).await
+        self.compose(HOSTS, host.name().as_str(), IMAGE).await
     }
 
     /// Evaluates the base image of the system that composes no host, on `host`'s platform and of
@@ -170,7 +174,8 @@ impl<'a> Flake<'a> {
     ///
     /// [`Error::Nix`](crate::Error::Nix) when the evaluation fails.
     pub(crate) async fn base_image(&self, host: &Host) -> Result<Derivation<Image>> {
-        self.compose(BASES, host, IMAGE).await
+        let base = base(host.platform(), &self.state_versions[host.name()]);
+        self.compose(BASES, &base, IMAGE).await
     }
 
     /// Evaluates the image a new machine for `host` boots: its own image when
@@ -195,14 +200,13 @@ impl<'a> Flake<'a> {
         FlakeRef::from(&self.flake)
     }
 
-    /// Evaluates `attribute` of the system the flake's output `output` holds for `host`.
+    /// Evaluates `attribute` of the system the flake's output `output` holds as `name`.
     async fn compose<T: Output>(
         &self,
         output: &str,
-        host: &Host,
+        name: &str,
         attribute: &str,
     ) -> Result<Derivation<T>> {
-        let name = host.name();
         let path = format!("{output}.\"{name}\".{attribute}");
         Ok(FlakeRef::from(&self.systems).evaluate(&path).await?)
     }
@@ -228,7 +232,7 @@ pub trait Evaluate {
 
 impl Evaluate for Flake<'_> {
     async fn system(&self, host: &Host) -> Result<Derivation<System>> {
-        self.compose(HOSTS, host, TOPLEVEL).await
+        self.compose(HOSTS, host.name().as_str(), TOPLEVEL).await
     }
 
     async fn requirements(&self, host: &Host) -> Result<Requirements> {
@@ -242,8 +246,8 @@ impl Evaluate for Flake<'_> {
 /// Returns the locket's flake `locked` with what its outputs read, as a tree to add to the store:
 /// the reference to the declaration tree `infrastructure` as `infrastructure`, and for each
 /// host of `declaration`, the host's configuration, with its state version from
-/// `state_versions`, as `hosts/<name>`, and the configuration of the base system on the host's
-/// platform as `bases/<name>`.
+/// `state_versions`, as `hosts/<name>`, and the configuration of the base system on each platform
+/// and state version of a host as `bases/<platform>-<state version>`, which [`base`] names.
 fn systems(
     locked: Directory,
     infrastructure: &Tree,
@@ -257,12 +261,12 @@ fn systems(
     let mut hosts = BTreeMap::new();
     let mut bases = BTreeMap::new();
     for host in declaration.hosts() {
-        let name = OsString::from(host.name().as_str());
         let state_version = &state_versions[host.name()];
         let configuration = Configuration::host(declaration, host, state_version.clone());
-        hosts.insert(name.clone(), file(configuration.to_string()));
-        let base = Configuration::base(host.platform(), state_version.clone());
-        bases.insert(name, file(base.to_string()));
+        hosts.insert(host.name().as_str().into(), file(configuration.to_string()));
+        let configuration = Configuration::base(host.platform(), state_version.clone());
+        let name = base(host.platform(), state_version);
+        bases.insert(name.into(), file(configuration.to_string()));
     }
     let mut entries = locked;
     entries.insert(
@@ -272,6 +276,14 @@ fn systems(
     entries.insert(OsString::from(HOSTS), FileSystemObject::Directory(hosts));
     entries.insert(OsString::from(BASES), FileSystemObject::Directory(bases));
     FileSystemObject::Directory(entries)
+}
+
+/// Returns the name of the base system on `platform` of `state_version` in the flake's `bases`.
+fn base(platform: Platform, state_version: &StateVersion) -> String {
+    match state_version {
+        StateVersion::Release(release) => format!("{platform}-{release}"),
+        StateVersion::Number(number) => format!("{platform}-{number}"),
+    }
 }
 
 /// Returns each host of `declaration` by its name with its state version, the one its
