@@ -1,5 +1,4 @@
-//! [`Format`]: the versioned encoding of every persisted belmont value: the version, as postcard
-//! writes an enum's variant index, then the value.
+//! [`Format`], the versioned encoding of every persisted belmont value.
 
 use postcard::ser_flavors::Size;
 use serde::Serialize;
@@ -8,15 +7,13 @@ use zeroize::Zeroizing;
 
 use crate::error::{Error, Result};
 
-/// A persisted belmont format: a serde value written with postcard after its version.
+/// A persisted belmont format: the version, then the value's postcard encoding.
 ///
-/// A type implements it by naming itself, and by stating its [`Format::VERSION`] once its
-/// encoding changes. [`Format::encode`] writes the version as postcard writes an enum's variant
-/// index, version 1 as the byte `0`, and then postcard's encoding of the value. One value has one
-/// encoding at each version: [`Format::decode`] accepts only the bytes that version's `encode`
-/// writes for the value it decodes to.
+/// An implementation names itself and states its [`Format::VERSION`] once its encoding changes.
+/// The version is written as postcard writes an enum's variant index: version 1 is the byte `0`.
 ///
-/// A belmont reads each format at its own version, and refuses every other by number.
+/// The encoding is canonical: a value has one encoding, and [`Format::decode`] accepts only that.
+/// A build reads each format at its own version alone.
 ///
 /// # Examples
 ///
@@ -43,14 +40,12 @@ pub trait Format: Serialize + DeserializeOwned {
     /// The format as an error names it: `"a credential"`.
     const NAME: &'static str;
 
-    /// The version this build writes, and the newest it reads.
+    /// The version this build writes and reads.
     const VERSION: u32 = 1;
 
-    /// Returns the encoding of `self`: the version, then the value, written once into a buffer of
-    /// its exact size.
+    /// Returns the encoding of `self`, in one buffer of its exact size.
     ///
-    /// A credential's encoding holds a seed, and the single allocation keeps it in one buffer,
-    /// which the caller zeroizes.
+    /// The single allocation keeps a credential's seed in one buffer, which the caller zeroizes.
     fn encode(&self) -> Vec<u8> {
         let versioned = (Self::VERSION - 1, self);
         let size = postcard::serialize_with_flavor(&versioned, Size::default())
@@ -61,17 +56,12 @@ pub trait Format: Serialize + DeserializeOwned {
         bytes
     }
 
-    /// Decodes the bytes [`Format::encode`] writes.
-    ///
-    /// The re-encoding is compared in a zeroized buffer, since a credential's encoding holds a
-    /// seed.
+    /// Decodes a value from its encoding.
     ///
     /// # Errors
     ///
-    /// [`Error::Version`] when the bytes declare a version other than [`Format::VERSION`], and
-    /// [`Error::Decode`] when they fail to decode
-    /// or differ from the encoding of the value they decode to: trailing bytes and overlong
-    /// varints.
+    /// [`Error::Version`] if the bytes are of another version, and [`Error::Decode`] if they are
+    /// not the encoding of a value.
     fn decode(bytes: &[u8]) -> Result<Self> {
         let refused = |source| Error::Decode {
             format: Self::NAME,

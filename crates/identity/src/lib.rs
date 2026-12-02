@@ -1,16 +1,12 @@
-//! The cluster's root of trust: the seed hierarchy, the cluster key's admission signature,
-//! sealing, the boot credential, the workspace's one persisted encoding, and the one way a file
-//! is written whole ([`file`]).
+//! The cluster's root of trust: the seed hierarchy, sealing, admission signatures, the boot
+//! [`Credential`], the persisted [`Format`], and atomic file writes ([`file`](mod@file)).
 //!
 //! One root [`Seed`] derives every persistent key, level by level ([`Root`], [`Cluster`],
-//! [`Host`]), each child by [`Name`]; a cluster's seed also derives the [`Log`]'s, which it seals
-//! to the host that serves the log ([`Seed::seal_log`]). Every seed has one ed25519 endpoint key, whose public half is
-//! its [`Id`], and one AES-256-SIV sealing key; a host's seed also derives its SSH host key and
-//! the SSH user key its sshd authorizes. Sealing is symmetric: a seed opens what was sealed
-//! to it, so whoever derives a seed opens what it opens, and authority flows down the hierarchy.
-//! The cluster seed signs the endpoint id of each `belmont` process ([`Seed::sign`]), and the
-//! cluster's id verifies the signature ([`Id::verify`]). A [`Credential`] carries a host's seed
-//! and the ids it boots with. Every persisted value is a [`Format`]: postcard after a version.
+//! [`Host`]), each child by [`Name`]; a cluster's seed also derives the [`Log`]'s. Every seed has
+//! an ed25519 endpoint key, whose public half is its [`Id`], and an AES-256-SIV sealing key; a
+//! host's seed also derives its SSH host and user keys. Whoever derives a seed opens what is sealed
+//! to it, so authority flows down the hierarchy. The cluster seed signs each `belmont` process's
+//! endpoint id for admission ([`Seed::sign`], [`Id::verify`]).
 //!
 //! # Examples
 //!
@@ -53,8 +49,7 @@ pub use name::{Name, UserName};
 pub use sealed::Sealed;
 pub use seed::Seed;
 
-/// The release version of this belmont, a semantic version: the flake's `BELMONT_VERSION` at build
-/// time, `0.0.0` in a build outside it.
+/// The release version: the flake's `BELMONT_VERSION` at build time, or `0.0.0` outside it.
 pub const VERSION: &str = match option_env!("BELMONT_VERSION") {
     Some(version) => version,
     None => "0.0.0",

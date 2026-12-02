@@ -1,6 +1,4 @@
-//! [`Seed`]: 32 secret bytes at one level of the hierarchy, and every key derived from them. A
-//! seed derives its children by name, one ed25519 endpoint key and one AES-256-SIV sealing key,
-//! each under a BLAKE3 `derive_key` context of its level.
+//! [`Seed`] and the keys it derives.
 
 use std::fmt;
 use std::io::Write as _;
@@ -19,18 +17,19 @@ use crate::sealed::Sealed;
 
 /// 32 secret bytes at level `L` of the hierarchy, zeroized on drop.
 ///
-/// Every persistent key in a cluster derives from one `Seed<Root>` through BLAKE3's
-/// `derive_key`. A seed derives the seeds of the next level by [`Name`] ([`Seed::child`]), one
-/// ed25519 endpoint key ([`Seed::endpoint_key`]) and its public half ([`Seed::id`]), and one
-/// AES-256-SIV key, which [`Seed::seal`] and [`Seed::open`] use. Each key derives under a context
-/// of the seed's level, so equal bytes at two levels hold distinct keys. The cluster seed's endpoint key
-/// signs the endpoint id of each `belmont` process ([`Seed::sign`]). Derivation runs one way:
-/// computing a seed from its children or its keys is infeasible.
+/// Every persistent key in a cluster derives from one `Seed<Root>` by BLAKE3 `derive_key`. A seed
+/// derives:
 ///
-/// A seed has one owner, and moves or is borrowed. Its bytes leave the crate only inside a
-/// [`Credential`](crate::Credential), a new root seed file ([`Seed::create_new`]) or the log's
-/// seed sealed to its host ([`Seed::seal_log`]), and its
-/// `Debug` output names its level alone.
+/// - the seeds of the next level, by [`Name`] ([`Seed::child`]);
+/// - one ed25519 endpoint key ([`Seed::endpoint_key`]), whose public half is [`Seed::id`];
+/// - one AES-256-SIV key ([`Seed::seal`], [`Seed::open`]).
+///
+/// Each key derives under a context of the seed's level, so equal bytes at two levels hold
+/// distinct keys. Derivation is one-way: no seed is computable from its children or keys.
+///
+/// A seed is neither `Clone` nor `Serialize`. Its bytes leave the crate only in a
+/// [`Credential`](crate::Credential), a new root seed file ([`Seed::create_new`]) or the sealed
+/// log seed ([`Seed::seal_log`]). `Debug` names its level alone.
 ///
 /// # Examples
 ///
@@ -77,14 +76,14 @@ impl<L: Level> Seed<L> {
         &self.bytes
     }
 
-    /// Returns the file the seed was read from ([`Seed::read`]), which a message about it
-    /// names; `None` for a seed generated or derived.
+    /// Returns the file [`Seed::read`] read the seed from, or `None` for a generated or derived
+    /// seed.
     #[must_use]
     pub fn path(&self) -> Option<&Path> {
         self.path.as_deref()
     }
 
-    /// Returns this seed's ed25519 endpoint key, which its endpoint binds with.
+    /// Returns the seed's ed25519 endpoint key.
     ///
     /// # Examples
     ///
@@ -100,7 +99,7 @@ impl<L: Level> Seed<L> {
         SecretKey::from_bytes(&derive(L::ENDPOINT_KEY, &[self.bytes.as_slice()]))
     }
 
-    /// Returns this seed's id: the public half of [`Seed::endpoint_key`].
+    /// Returns the seed's id, the public half of [`Seed::endpoint_key`].
     ///
     /// # Examples
     ///
@@ -122,10 +121,8 @@ impl<L: Level> Seed<L> {
 
     /// Seals `plaintext` under this seed, binding each part of `aad` as associated data.
     ///
-    /// Each part is one RFC 5297 header, so `[a, b]` and the concatenation `[ab]` bind different
-    /// data. AES-256-SIV is deterministic: one seed, one list of parts and one plaintext seal to
-    /// one value. [`Seed::open`] on a seed of the same bytes, with the same parts, returns the
-    /// plaintext.
+    /// Each part is one RFC 5297 header, so `[a, b]` and `[ab]` bind different data. Sealing is
+    /// deterministic: the same seed, parts and plaintext seal to the same value.
     ///
     /// # Examples
     ///
@@ -149,8 +146,7 @@ impl<L: Level> Seed<L> {
         Sealed::seal(&self.sealing_key(), aad, plaintext)
     }
 
-    /// Opens `sealed` under this seed with `aad`: authenticates it and returns the plaintext in a
-    /// buffer zeroized on drop.
+    /// Opens `sealed` with `aad`, returning the plaintext zeroized on drop.
     ///
     /// # Examples
     ///
@@ -170,8 +166,7 @@ impl<L: Level> Seed<L> {
     ///
     /// # Errors
     ///
-    /// [`Error::Open`] when `sealed` was sealed under another seed or with other associated data,
-    /// or was changed after sealing.
+    /// [`Error::Open`] if `sealed` fails authentication under this seed and `aad`.
     pub fn open(&self, aad: &[&[u8]], sealed: &Sealed) -> Result<Zeroizing<Vec<u8>>> {
         sealed.open(&self.sealing_key(), aad)
     }
@@ -185,10 +180,9 @@ impl<L: Level> Seed<L> {
 impl<L: Parent> Seed<L> {
     /// Derives the child seed named `name`.
     ///
-    /// The child is BLAKE3 `derive_key` under [`Parent::CONTEXT`] over this seed's 32 bytes
-    /// followed by the name's bytes. The seed's fixed length makes each (seed, name) pair one
-    /// distinct input, and each level's context derives distinct children from one input at
-    /// different levels.
+    /// The child is BLAKE3 `derive_key` under [`Parent::CONTEXT`] of the seed's 32 bytes followed
+    /// by the name. The fixed seed length makes each (seed, name) pair a distinct input; the
+    /// context separates levels.
     ///
     /// # Examples
     ///
@@ -211,9 +205,10 @@ impl<L: Parent> Seed<L> {
 }
 
 impl Seed<Cluster> {
-    /// Signs `endpoint`, the id of a `belmont` process's endpoint, with this seed's endpoint key:
-    /// ed25519 over belmont's admission context followed by the id's 32 bytes.
-    /// [`Id::verify`](crate::Id::verify) on the cluster's id verifies it.
+    /// Signs the endpoint id of a `belmont` process for admission.
+    ///
+    /// The signature is ed25519 by the endpoint key over belmont's admission context followed by
+    /// the id's 32 bytes. [`Id::verify`](crate::Id::verify) on the cluster's id checks it.
     ///
     /// # Examples
     ///
@@ -231,8 +226,10 @@ impl Seed<Cluster> {
         self.endpoint_key().sign(&id::admission(endpoint))
     }
 
-    /// Derives the log's seed: BLAKE3 `derive_key` under a context of its own over this seed's
-    /// 32 bytes, so no host's name derives it. Its id names the log, whichever host serves it.
+    /// Derives the log's seed.
+    ///
+    /// The log's seed derives under a context of its own, so no host's name derives it. Its id
+    /// names the log, whichever host serves it.
     ///
     /// # Examples
     ///
@@ -249,8 +246,7 @@ impl Seed<Cluster> {
         Seed::new(derive(LOG, &[self.bytes.as_slice()]))
     }
 
-    /// Seals the log's seed ([`Seed::log`]) under the seed of the host `host`, which opens it
-    /// with [`Seed::open_log`] to serve the log.
+    /// Seals the log's seed to host `host`, which opens it with [`Seed::open_log`].
     ///
     /// # Examples
     ///
@@ -281,8 +277,9 @@ const SSH_HOST_KEY: &str = "belmont 2026-11-30 ssh host key";
 /// The BLAKE3 `derive_key` context of the SSH user key a host authorizes.
 const SSH_USER_KEY: &str = "belmont 2026-11-30 ssh user key";
 impl Seed<Host> {
-    /// Returns this host's ed25519 SSH host key, which its sshd presents. Whoever derives the
-    /// host's seed derives the key, and so recognises the host.
+    /// Returns the ed25519 host key the host's sshd presents.
+    ///
+    /// Whoever derives the host's seed derives the key, and so recognises the host.
     ///
     /// # Examples
     ///
@@ -298,20 +295,19 @@ impl Seed<Host> {
         SecretKey::from_bytes(&derive(SSH_HOST_KEY, &[self.bytes.as_slice()]))
     }
 
-    /// Returns the ed25519 SSH user key this host's sshd authorizes, for each user it carries
-    /// and root. The host derives its public half from its own seed, and a client the root seed.
+    /// Returns the ed25519 user key the host's sshd authorizes for root and each user it carries.
+    ///
+    /// The host derives it from its own seed, a client from the root seed.
     #[must_use]
     pub fn ssh_user_key(&self) -> SecretKey {
         SecretKey::from_bytes(&derive(SSH_USER_KEY, &[self.bytes.as_slice()]))
     }
 
-    /// Opens the log's seed that the cluster sealed under this host's seed
-    /// ([`Seed::seal_log`]).
+    /// Opens the log's seed sealed to this host by [`Seed::seal_log`].
     ///
     /// # Errors
     ///
-    /// [`Error::Open`] when `sealed` was sealed for another host, is no sealed log seed, or was
-    /// changed after sealing.
+    /// [`Error::Open`] if `sealed` is not the log's seed sealed to this host.
     pub fn open_log(&self, sealed: &Sealed) -> Result<Seed<Log>> {
         let opened = self.open(&[LOG.as_bytes()], sealed)?;
         let mut bytes = Zeroizing::new([0; 32]);
@@ -324,10 +320,9 @@ impl Seed<Host> {
 }
 
 impl Seed<Root> {
-    /// Returns a root seed of 32 bytes from the operating system's random source.
+    /// Generates a root seed from the operating system's random source.
     ///
-    /// The seed exists only in the returned value. [`Seed::create_new`] writes a new root seed
-    /// file, and [`Seed::read`] reads one.
+    /// The seed exists only in the returned value; [`Seed::create_new`] also writes it to a file.
     ///
     /// # Examples
     ///
@@ -351,11 +346,10 @@ impl Seed<Root> {
     }
 
     /// Generates a root seed and writes it to a new file at `path`: 64 hex characters and a
-    /// newline, with mode 0600.
+    /// newline, mode 0600.
     ///
-    /// The file opens as [`File::create_new`](std::fs::File::create_new) opens one, so a file
-    /// already at `path` is refused and left as it is. The file and its directory entry are
-    /// synced to disk before the seed is returned.
+    /// As with [`File::create_new`](std::fs::File::create_new), an existing file at `path` is
+    /// refused and left unchanged. The file and its directory entry are synced before returning.
     ///
     /// # Examples
     ///
@@ -373,9 +367,8 @@ impl Seed<Root> {
     ///
     /// # Errors
     ///
-    /// [`Error::Io`] when a file exists at `path`, of kind
-    /// [`AlreadyExists`](std::io::ErrorKind::AlreadyExists), and when the file fails to write or
-    /// sync.
+    /// [`Error::Io`] if the file cannot be written, of kind
+    /// [`AlreadyExists`](std::io::ErrorKind::AlreadyExists) if a file exists at `path`.
     ///
     /// # Panics
     ///
@@ -421,8 +414,7 @@ impl Seed<Root> {
     ///
     /// # Errors
     ///
-    /// [`Error::Io`] when the file fails to read, and [`Error::Seed`] when its contents are other
-    /// than 64 hex characters.
+    /// [`Error::Io`] if the file cannot be read, and [`Error::Seed`] if it does not hold a seed.
     pub fn read(path: impl AsRef<Path>) -> Result<Self> {
         let path = path.as_ref();
         let contents = Zeroizing::new(fs_err::read(path)?);
@@ -449,7 +441,7 @@ impl<L: Level> fmt::Debug for Seed<L> {
 /// Returns `N` bytes of BLAKE3 `derive_key` output under `context` for the concatenation of
 /// `material`.
 ///
-/// The hasher and the output reader hold copies of `material`, and both are zeroized on drop.
+/// The hasher and the output reader, which hold copies of `material`, are zeroized on drop.
 fn derive<const N: usize>(context: &'static str, material: &[&[u8]]) -> Zeroizing<[u8; N]> {
     let mut hasher = Zeroizing::new(blake3::Hasher::new_derive_key(context));
     for part in material {
@@ -477,9 +469,8 @@ mod tests {
         text.parse().expect("a DNS label")
     }
 
-    // The vector is computed with independent BLAKE3 and Ed25519 implementations (Python's
-    // `blake3` and `cryptography`). It pins the two child contexts and the cluster's and host's
-    // endpoint key contexts.
+    // Computed with Python's `blake3` and `cryptography`; pins both child contexts and the
+    // cluster's and host's endpoint key contexts.
     #[test]
     fn derivation_matches_the_known_answer() {
         let cluster = fixture::known_root().child(&name("dev"));

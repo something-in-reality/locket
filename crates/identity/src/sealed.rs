@@ -1,5 +1,4 @@
-//! [`Sealed`]: bytes sealed under a seed. AES-256-SIV (RFC 5297) in its deterministic mode, each
-//! part of the associated data one S2V header, persisted as a [`Format`].
+//! [`Sealed`], bytes sealed under a seed.
 
 use std::fmt;
 
@@ -13,13 +12,12 @@ use zeroize::Zeroizing;
 use crate::encoding::Format;
 use crate::error::{Error, Result};
 
-/// Bytes sealed under a seed: AES-256-SIV ciphertext bound to a list of associated data parts.
+/// Bytes sealed under a seed: AES-256-SIV (RFC 5297) ciphertext bound to a list of associated
+/// data parts.
 ///
-/// [`Seed::seal`](crate::Seed::seal) returns one, and [`Seed::open`](crate::Seed::open)
-/// authenticates and decrypts it. Its [`Format`] is the version, then the RFC 5297 output: the
-/// 16-byte synthetic IV and then the ciphertext. One seed, one list of associated data parts and
-/// one plaintext seal to one value. A human-readable serde format, as TOML, holds the `Format`'s
-/// bytes in standard base64.
+/// Created by [`Seed::seal`](crate::Seed::seal). Its [`Format`] is the version, then the RFC 5297
+/// output: the 16-byte synthetic IV and the ciphertext. A human-readable serde format, such as
+/// TOML, holds the `Format`'s bytes in standard base64.
 ///
 /// # Examples
 ///
@@ -130,9 +128,8 @@ mod tests {
         seed.open(&parts(aad), &Sealed::decode(bytes)?)
     }
 
-    // The vectors are computed with independent BLAKE3 and AES-SIV implementations (Python's
-    // `blake3` and `cryptography`) and framed by hand: the version, the length, then the RFC 5297
-    // output.
+    // Computed with Python's `blake3` and `cryptography` and framed by hand: version, length,
+    // RFC 5297 output.
     #[test]
     fn sealed_bytes_match_the_known_answer() {
         let host = known_host();

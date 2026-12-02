@@ -1,5 +1,4 @@
-//! [`Id`]: the public half of a [`Seed`](crate::Seed), its endpoint id typed by level. A
-//! credential carries ids, and the network dials and authenticates the endpoint id inside.
+//! [`Id`], a seed's endpoint id typed by level, and the admission signature's message.
 
 use std::fmt;
 use std::marker::PhantomData;
@@ -11,22 +10,21 @@ use serde::{Deserialize, Serialize};
 use crate::error::{Error, Result};
 use crate::level::{Cluster, Host, Level, Log};
 
-/// The context of every admission signature: the bytes a signed message begins with, so the
-/// cluster key's signature over an endpoint id signs nothing else.
+/// The prefix of every admission message, so the cluster key's signature over an endpoint id
+/// signs nothing else.
 const ADMISSION: &[u8] = b"belmont 2026-11-18 endpoint admission";
 
-/// Returns the message the cluster key signs to admit `endpoint`: [`ADMISSION`], then the id's
-/// 32 bytes.
+/// Returns the message the cluster key signs to admit `endpoint`: [`ADMISSION`], then its 32
+/// bytes.
 pub(crate) fn admission(endpoint: &EndpointId) -> Vec<u8> {
     [ADMISSION, endpoint.as_bytes()].concat()
 }
 
 /// The public half of a [`Seed<L>`](crate::Seed): its endpoint id, typed by level.
 ///
-/// [`Seed::id`](crate::Seed::id) derives it. `Display` and `FromStr` use iroh's text form, and
-/// serde writes the bare endpoint id, so an `Id<L>` and an [`EndpointId`] encode alike. A host's
-/// id and the log's convert into the [`EndpointId`] their endpoints bind; the cluster's and the
-/// root's bind no endpoint and convert into none.
+/// Created by [`Seed::id`](crate::Seed::id). `Display`, `FromStr` and serde use the endpoint id's
+/// forms, so an `Id<L>` and an [`EndpointId`] encode alike. Only a host's and the log's ids
+/// convert into an [`EndpointId`]: the cluster and the root bind no endpoint.
 ///
 /// # Examples
 ///
@@ -58,8 +56,7 @@ impl<L: Level> Id<L> {
         }
     }
 
-    /// Returns the 32 bytes of the ed25519 public key, the key's raw bytes as iroh's
-    /// `PublicKey::as_bytes` returns them.
+    /// Returns the ed25519 public key's 32 bytes.
     #[must_use]
     pub fn as_bytes(&self) -> &[u8; 32] {
         self.endpoint_id.as_bytes()
@@ -67,13 +64,12 @@ impl<L: Level> Id<L> {
 }
 
 impl Id<Cluster> {
-    /// Verifies `signature`, the cluster seed's [`Seed::sign`](crate::Seed::sign) over
-    /// `endpoint`, against this id.
+    /// Verifies that `signature` is this cluster's [`Seed::sign`](crate::Seed::sign) over
+    /// `endpoint`.
     ///
     /// # Errors
     ///
-    /// [`Error::Signature`] when another key made the signature, or it signs another endpoint's
-    /// id.
+    /// [`Error::Signature`] if it is not.
     pub fn verify(&self, endpoint: &EndpointId, signature: &Signature) -> Result<()> {
         self.endpoint_id
             .verify(&admission(endpoint), signature)
@@ -81,8 +77,7 @@ impl Id<Cluster> {
     }
 }
 
-/// Returns the endpoint id: the ed25519 public key the network dials and authenticates. A host and
-/// the log have an endpoint, so a cluster's or a root's id converts to none.
+/// Returns the endpoint id the host binds.
 impl From<Id<Host>> for EndpointId {
     fn from(id: Id<Host>) -> Self {
         id.endpoint_id
@@ -110,7 +105,7 @@ impl<L: Level> FromStr for Id<L> {
     ///
     /// # Errors
     ///
-    /// [`Error::Id`] when the text fails to parse as an ed25519 public key.
+    /// [`Error::Id`] if the text is not an endpoint id.
     fn from_str(text: &str) -> Result<Self> {
         text.parse().map(Id::new).map_err(|source| Error::Id {
             found: text.to_owned(),

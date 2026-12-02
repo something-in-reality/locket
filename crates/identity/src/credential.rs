@@ -1,6 +1,4 @@
-//! [`Credential`]: a host's identity at boot, minted from the root seed, written into the host's
-//! image, and read back from systemd's credentials directory at every boot. Its bytes are a
-//! [`Format`]: the host seed, then the names and ids it carries and the cluster's relay.
+//! [`Credential`], a host's identity at boot.
 
 use std::borrow::Cow;
 use std::path::Path;
@@ -16,18 +14,11 @@ use crate::level::{Cluster, Host, Log, Root};
 use crate::name::Name;
 use crate::seed::Seed;
 
-/// A host's identity at boot: its seed, its names, the cluster's id, the log's id, which the host
-/// reads every other fact of the cluster from, and the relay the cluster declares, through which
-/// the host first reaches it.
+/// A host's identity at boot.
 ///
-/// [`Credential::new`] mints a credential from the root seed, deriving the cluster seed from the
-/// cluster's name and the host seed from the host's name: only the root derives a host's seed.
-/// The log's id is the id of the log's own seed ([`Seed::log`]), which the cluster's seed derives
-/// apart from any host, so a credential is unchanged when the log moves to another host. A
-/// credential written before the log had a seed of its own has the same encoding, its log's id
-/// that of the host that held the log; `belmont apply` rewrites it.
-/// `build::Image::stamp` writes [`Credential::to_bytes`] into the host's disk, and the host reads
-/// it at every boot with [`Credential::read`], from where systemd hands it to the host's unit.
+/// A credential holds what a host needs before it can read the log: its seed, its names, the
+/// cluster's and log's ids, and the relay. Only the root seed mints one. It is unchanged when the
+/// log moves to another host.
 ///
 /// A credential is trusted as read, as an SSH host key is: whoever can write a host's ESP holds
 /// that host.
@@ -72,7 +63,7 @@ pub struct Names {
     pub host: Name,
 }
 
-/// A credential as its format writes it: the seed's bytes, then the contents, borrowed to encode.
+/// A credential's persisted form: the seed's bytes, then the contents.
 #[derive(Serialize, Deserialize)]
 struct Persisted<'a> {
     seed: Zeroizing<[u8; 32]>,
@@ -84,16 +75,14 @@ impl Format for Persisted<'_> {
 }
 
 impl Credential {
-    /// The credential's name: of its file at the root of a host's ESP, `/boot/belmont`, and of the
-    /// credential systemd hands a unit from it, which the host's process reads at
-    /// `$CREDENTIALS_DIRECTORY/belmont`.
+    /// The credential's name as a file on the ESP (`/boot/belmont`) and as a systemd credential
+    /// (`$CREDENTIALS_DIRECTORY/belmont`).
     pub const NAME: &'static str = "belmont";
 
-    /// Mints the credential of the host `names.host` in the cluster `names.cluster` under `root`.
+    /// Mints the credential of host `names.host` in cluster `names.cluster` under `root`.
     ///
-    /// The cluster seed derives from `root` by `names.cluster` and the host seed from it by
-    /// `names.host`. The credential carries the cluster's id, `names`, the log's id, which the
-    /// cluster seed derives ([`Seed::log`]), and `relay`, the relay the cluster declares.
+    /// The cluster seed is `root`'s child `names.cluster`, the host seed its child `names.host`.
+    /// `relay` is the relay the cluster declares.
     ///
     /// # Examples
     ///
@@ -150,15 +139,15 @@ impl Credential {
     ///
     /// # Errors
     ///
-    /// [`Error::Io`] when the file fails to read, and whatever [`Credential::try_from`] refuses.
+    /// [`Error::Io`] if the file cannot be read, and the errors of [`Credential::try_from`].
     pub fn read(path: impl AsRef<Path>) -> Result<Self> {
         let bytes = Zeroizing::new(fs_err::read(path.as_ref())?);
         Self::try_from(bytes.as_slice())
     }
 
-    /// Returns the credential's encoding, its [`Format`], in a buffer zeroized on drop: the
-    /// encoding holds the host's seed, so the credential has no serde of its own and this is the
-    /// one way to write it.
+    /// Returns the credential's encoding, zeroized on drop.
+    ///
+    /// The encoding holds the host's seed. It is the only way to write a credential.
     #[must_use]
     pub fn to_bytes(&self) -> Zeroizing<Vec<u8>> {
         let persisted = Persisted {
@@ -186,7 +175,7 @@ impl Credential {
         self.contents.cluster
     }
 
-    /// Returns the log's id, which the host dials the log at.
+    /// Returns the log's id.
     #[must_use]
     pub fn log(&self) -> Id<Log> {
         self.contents.log
@@ -202,14 +191,12 @@ impl Credential {
 impl TryFrom<&[u8]> for Credential {
     type Error = Error;
 
-    /// Decodes the bytes [`Credential::to_bytes`] writes.
+    /// Decodes a credential from its encoding.
     ///
     /// # Errors
     ///
-    /// [`Error::Version`] when the bytes declare a version other than this crate's, and
-    /// [`Error::Decode`] when they carry a name that breaks the DNS label grammar, an endpoint id
-    /// off the ed25519 curve or a relay that is no URL, or differ from the encoding of the
-    /// credential they decode to.
+    /// [`Error::Version`] if another version of belmont wrote the bytes, and [`Error::Decode`] if
+    /// they are not the encoding of a credential.
     fn try_from(bytes: &[u8]) -> Result<Self> {
         let Persisted { seed, contents } = Persisted::decode(bytes)?;
         Ok(Credential {
@@ -230,9 +217,8 @@ mod tests {
         text.parse().expect("a DNS label")
     }
 
-    // The credentials framed by hand over seeds and ids from independent BLAKE3 and
-    // Ed25519 implementations: the version, the host seed, the names, the cluster's id, the log's
-    // id, then the relay.
+    // Credentials framed by hand from seeds and ids computed by independent BLAKE3 and Ed25519
+    // implementations: version, host seed, names, cluster id, log id, relay.
     const KNOWN: [&str; 2] = [
         "00017ff809cce0b0cfcb2ebd5f94d649e73813d45917df89ca7d3d394cc407d4a003646576056465762d33\
          208de09e6948c8f7d7bfe39eec074c41ccb4e248aead2e7b68c5a4923bb4d80b\
@@ -244,20 +230,18 @@ mod tests {
          00",
     ];
 
-    // Where the host seed starts in a credential, after the version, and where the cluster's id
-    // starts: after the seed and the two names.
+    // Offsets of the host seed, after the version, and of the cluster's id, after the seed and
+    // the two names.
     const SEED: usize = 1;
     const CLUSTER_ID: usize = SEED + 32 + 4 + 6;
 
-    // The credential of `KNOWN`'s host, with no relay, as a belmont wrote it before the log had a
-    // seed of its own: its log's id is that of `dev-1`, the host that held the log.
+    // `KNOWN`'s host with no relay, its log id that of `dev-1`, the host holding the log.
     const HOST_LOG: &str = "00017ff809cce0b0cfcb2ebd5f94d649e73813d45917df89ca7d3d394cc407d4a003646576056465762d33\
          208de09e6948c8f7d7bfe39eec074c41ccb4e248aead2e7b68c5a4923bb4d80b\
          9f0d2e549fc723b164b3c05c01a596407725b4ba9090fed7e96c1650be296f93\
          00";
 
-    // The credential of host `dev-3` in cluster `dev` under the known-answer root, with the relay
-    // `relay`.
+    // The credential of host `dev-3` in cluster `dev` under the known-answer root.
     fn known(relay: Option<&str>) -> (Seed<Root>, Credential) {
         let root = fixture::known_root();
         let names = Names {
@@ -269,8 +253,7 @@ mod tests {
         (root, credential)
     }
 
-    // A credential that names the host that held the log reads as one that names the log: the
-    // same encoding, with another id, which differs from the one `new` mints.
+    // A credential whose log id is a host's decodes, and differs from the one `new` mints.
     #[test]
     fn credential_naming_the_log_host_reads() {
         let bytes = Zeroizing::new(hex::decode(HOST_LOG).expect("the vector is hex"));
@@ -306,8 +289,7 @@ mod tests {
         }
     }
 
-    // Each host reads its credential back from bytes, as at boot, and opens the copy its cluster
-    // sealed for it and no other.
+    // Each host decodes its credential, as at boot, and opens its own sealed copy only.
     #[test]
     fn host_opens_its_own_copy_and_not_a_siblings() {
         let root = fixture::known_root();

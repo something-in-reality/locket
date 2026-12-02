@@ -1,7 +1,8 @@
-//! A file written whole: created in a temporary file beside its path, empty or as a copy of
-//! another file, filled, synced, renamed to the path, and the directory synced, so a reader, and
-//! the filesystem after a crash, finds either the complete file or what the path held before.
-//! And the directory of large temporary files ([`large_temporary_dir`]).
+//! Atomic file writes, and the directory of large temporary files ([`large_temporary_dir`]).
+//!
+//! Each write fills a temporary file beside the path, syncs it, renames it over the path and syncs
+//! the directory. A reader, or the filesystem after a crash, sees the whole new file or the old
+//! one.
 
 use std::ffi::OsString;
 use std::fs::{self, File, Permissions};
@@ -11,15 +12,15 @@ use std::path::{Path, PathBuf};
 
 use tempfile::{NamedTempFile, PersistError};
 
-/// The mode a temporary file is created with: its owner's alone, until it takes its own.
+/// The mode of a temporary file until it takes its own.
 const TEMPORARY: u32 = 0o600;
 
-/// Writes the file at `path` with `mode`, `fill` writing its contents, and replaces what `path`
+/// Writes the file at `path` with `mode` and the contents `fill` writes, replacing what `path`
 /// held.
 ///
 /// # Errors
 ///
-/// What `fill` returns, and the temporary file, the rename or a sync failing.
+/// The error of `fill`, and any I/O error.
 pub fn write<E: From<io::Error>>(
     path: impl AsRef<Path>,
     mode: u32,
@@ -30,12 +31,12 @@ pub fn write<E: From<io::Error>>(
     })
 }
 
-/// Writes the file at `path` with `mode`, `fill` writing its contents, and refuses a file already
-/// at `path`.
+/// Writes a new file at `path` with `mode` and the contents `fill` writes.
 ///
 /// # Errors
 ///
-/// What `fill` returns, a file at `path`, and the temporary file, the rename or a sync failing.
+/// The error of `fill`, and any I/O error, of kind
+/// [`AlreadyExists`](io::ErrorKind::AlreadyExists) if a file exists at `path`.
 pub fn create_new<E: From<io::Error>>(
     path: impl AsRef<Path>,
     mode: u32,
@@ -46,18 +47,16 @@ pub fn create_new<E: From<io::Error>>(
     })
 }
 
-/// Writes the file at `path` with `mode` as a copy of the file `from`, `fill` changing its
-/// contents, and refuses a file already at `path`.
+/// Writes a new file at `path` with `mode` as a copy of `from`, which `fill` then changes.
 ///
-/// The copy is a clone where the filesystem clones files, APFS, btrfs and XFS among them: it
-/// shares `from`'s blocks, so it takes neither the time nor the space of its size, and a write to
-/// it lands in blocks of its own, leaving `from` as it was. Elsewhere, among them across two
-/// filesystems, it is a copy of `from`'s bytes. `from` may be read-only.
+/// On a filesystem that supports reflinks (APFS, btrfs, XFS) the copy shares `from`'s blocks
+/// until written, costing neither time nor space; elsewhere, including across filesystems, it
+/// copies the bytes. `from` may be read-only and is never changed.
 ///
 /// # Errors
 ///
-/// What `fill` returns, `from` failing to read, a file at `path`, and the copy, the rename or a
-/// sync failing.
+/// The error of `fill`, and any I/O error, of kind
+/// [`AlreadyExists`](io::ErrorKind::AlreadyExists) if a file exists at `path`.
 pub fn create_new_from<E: From<io::Error>>(
     from: impl AsRef<Path>,
     path: impl AsRef<Path>,
@@ -84,8 +83,9 @@ fn empty(path: &Path) -> io::Result<File> {
         .open(path)
 }
 
-/// Creates the file `to` as a clone of `from`, or a copy where the filesystem clones no file,
-/// opened to read and write, and removes what it created at `to` when a step fails.
+/// Creates `to` as a reflink or copy of `from`, opened to read and write.
+///
+/// Removes what it created at `to` if a step fails.
 fn copy(from: &Path, to: &Path) -> io::Result<File> {
     let copied = reflink_copy::reflink_or_copy(from, to).and_then(|_| {
         fs::set_permissions(to, Permissions::from_mode(TEMPORARY))?;
@@ -100,22 +100,22 @@ fn copy(from: &Path, to: &Path) -> io::Result<File> {
     copied
 }
 
-/// Returns the directory of large temporary files, as systemd's file-hierarchy(7) places them:
-/// `$TMPDIR` when set, and otherwise `/var/tmp`, which is on disk where `/tmp` is a tmpfs.
+/// Returns the directory for large temporary files per systemd's file-hierarchy(7): `$TMPDIR` if
+/// set, otherwise `/var/tmp`, which is on disk where `/tmp` may be a tmpfs.
 #[must_use]
 pub fn large_temporary_dir() -> PathBuf {
     large_temporary_in(std::env::var_os("TMPDIR"))
 }
 
-/// Returns `tmpdir` when it names a directory, and otherwise `/var/tmp`.
+/// Returns `tmpdir` if set and non-empty, otherwise `/var/tmp`.
 fn large_temporary_in(tmpdir: Option<OsString>) -> PathBuf {
     tmpdir
         .filter(|tmpdir| !tmpdir.is_empty())
         .map_or_else(|| PathBuf::from("/var/tmp"), PathBuf::from)
 }
 
-/// Creates a temporary file beside `path` with `create`, gives it `mode`, fills it, syncs it,
-/// `persist`s it at `path`, and syncs the directory.
+/// Writes `path` atomically: creates a temporary file beside it with `create`, sets `mode`,
+/// fills and syncs it, `persist`s it at `path` and syncs the directory.
 fn written<E: From<io::Error>>(
     path: &Path,
     mode: u32,

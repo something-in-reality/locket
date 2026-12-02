@@ -1,5 +1,6 @@
-//! [`Name`]: the DNS label a seed derives its children under. A cluster's name is its directory's,
-//! and a host's name is its `networking.hostName`. [`UserName`]: a user a host declares.
+//! [`Name`], the DNS label a seed derives a child under, and [`UserName`].
+//!
+//! A cluster's name is its file's; a host's name is its `networking.hostName`.
 
 use std::borrow::Borrow;
 use std::fmt;
@@ -21,15 +22,11 @@ const ROOT: &str = "root";
 /// A DNS label: lowercase letters, digits and dashes, beginning and ending on a letter or a digit,
 /// at most 63 characters.
 ///
-/// The grammar is one label of a host name as RFC 1123 section 2.1 states it: RFC 952's letters,
-/// digits and hyphens, with the first character a letter or a digit, so `012` is a name. The
-/// length is RFC 1035's limit on a label. Host names compare without case and a name's bytes are
-/// key material, so a `Name` is the lowercase spelling alone. systemd's `hostname_is_valid`
-/// (`src/basic/hostname-util.c`) and NixOS's `networking.hostName` accept every `Name`.
+/// The grammar is a host name label per RFC 1123 section 2.1, so `012` is a name, restricted to
+/// lowercase: host names compare without case, and a name's bytes are key material. systemd's
+/// `hostname_is_valid` and NixOS's `networking.hostName` accept every `Name`.
 ///
-/// A `Name` holds the text it parsed from, byte for byte, and the derivation uses those bytes as
-/// key material. Deserializing parses, so a serialized value that breaks the grammar fails to
-/// decode.
+/// Deserializing parses.
 ///
 /// # Examples
 ///
@@ -129,11 +126,10 @@ impl Borrow<str> for Name {
     }
 }
 
-/// A user a host declares: an import from `users/`, the user that carries its files, and a user
-/// ssh runs as.
+/// A user a host declares, from `users/`.
 ///
-/// The grammar is POSIX's portable user name, `[a-z_][a-z0-9_-]*`, at most 32 characters. The
-/// superuser's files are managed by absolute path, so `root` is refused.
+/// The grammar is POSIX's portable user name, `[a-z_][a-z0-9_-]*`, at most 32 characters, except
+/// `root`, whose files are managed by absolute path.
 ///
 /// # Examples
 ///
@@ -231,8 +227,8 @@ mod tests {
         ]
     }
 
-    // A label begins on a letter or a digit, as RFC 1123 revises RFC 952, and a dash at either
-    // end, a dot, an uppercase letter and an underscore stay outside the grammar.
+    // A label may begin with a digit (RFC 1123); a dash at either end, a dot, an uppercase letter
+    // and an underscore are refused.
     #[test]
     fn label_may_begin_with_a_digit() {
         for text in ["012", "0", "3-dev", "9a", "dev-3"] {
