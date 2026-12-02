@@ -239,8 +239,10 @@ let
 
   # The configuration the system was composed from, linked from its toplevel as
   # `configuration.json`: `host` less what its process reads, with each secret its services read
-  # by the source it is read from, `sealed file` or `derived`; each input of the locket's flake by its short revision, locket
-  # by the version of the package the host carries, and the hypervisor, which locket locks, for
+  # by the source it is read from, `sealed file` or `derived`, and on NixOS each Resend domain it
+  # sends from with its key rekeyed for the host, by which a later `deploy` removes a domain no
+  # host states; each input of the locket's flake by its short revision, locket by the version
+  # of the package the host carries, and the hypervisor, which locket locks, for
   # a guest and for a host that runs one; and the store path of each module and managed file
   # `host` names, by its path in infrastructure.
   linked =
@@ -260,6 +262,11 @@ let
               secrets = lib.mapAttrs (_: secret: if secret.kind == "sealed" then "sealed file" else "derived") (
                 services config
               );
+            }
+            // lib.optionalAttrs (class == "nixos") {
+              resend = lib.mapAttrs (_: sender: {
+                key = host.readable.services.${sender.key} or null;
+              }) config.locket.resend;
             };
           inputs =
             lib.mapAttrs revision inputs

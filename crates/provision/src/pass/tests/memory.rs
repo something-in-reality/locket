@@ -592,6 +592,7 @@ fn forge() -> Declaration {
     .with_requirements(
         &fixtures::dev(),
         &BTreeMap::from([("forge".parse().expect("a name"), required)]),
+        &crate::Keys::default(),
     )
     .expect("the requirements")
 }

@@ -30,17 +30,31 @@ type Files = (
     &'static [(&'static str, &'static str)],
 );
 
-/// The declaration of `accounts`.
+/// The declaration of `accounts`, a Resend domain's `default.toml` holding its region, as a host
+/// states it, managed with the tests' token.
 fn declaration(accounts: &[Files]) -> Declaration {
-    let sources = accounts
+    let (domains, sources): (Vec<&Files>, Vec<&Files>) = accounts
         .iter()
+        .partition(|(provider, ..)| *provider == "resend");
+    let sources = sources
+        .into_iter()
         .map(|&(provider, account, default, files)| Source {
             provider,
             account,
             default,
             files: files.iter().copied().collect(),
         });
-    Declaration::new(sources).expect("the declaration")
+    let mut declaration = Declaration::new(sources).expect("the declaration");
+    for (_, domain, default, _) in domains {
+        let region: BTreeMap<String, resend::Region> = toml::from_str(default).expect("a region");
+        let file = resend::Domain {
+            region: Some(region["region"]),
+            key: resend::Key(SecretString::from(TOKEN)),
+        };
+        let domain = domain.parse().expect("a domain");
+        declaration.with_sender(&domain, file).expect("the domain");
+    }
+    declaration
 }
 
 /// The accounts of `declaration`, against the APIs `server` serves.
@@ -813,7 +827,7 @@ async fn a_domain_in_another_region_is_replaced() {
     assert_eq!(
         entries[0].detail(),
         "region: us-east-1 -> ap-northeast-1, status: pending -> verified; deletes it, then \
-         creates it with a new DKIM key; declare its DNS records again"
+         creates it with a new DKIM key, whose records the zone then holds"
     );
     let (passed, lines) = pass(&accounts, &plan).await;
     passed.expect("the pass");

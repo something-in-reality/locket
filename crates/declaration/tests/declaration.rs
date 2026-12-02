@@ -987,7 +987,7 @@ async fn cloud_hosts_declare_their_projects_resources() {
             ..Requirements::default()
         },
     )]);
-    let evaluated = Locket::Evaluated(&declaration, &requirements);
+    let evaluated = Locket::Evaluated(&declaration, &requirements, &BTreeMap::new());
     let accounts =
         declaration::accounts(dir.path(), &known_root(), evaluated, None).expect("the accounts");
     let firewall = accounts
@@ -1019,7 +1019,7 @@ async fn cloud_hosts_declare_their_projects_resources() {
     let refused = declaration::accounts(
         dir.path(),
         &known_root(),
-        Locket::Evaluated(&declaration, &BTreeMap::new()),
+        Locket::Evaluated(&declaration, &BTreeMap::new(), &BTreeMap::new()),
         None,
     )
     .expect_err("an undeclared project");

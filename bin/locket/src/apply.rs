@@ -188,14 +188,16 @@ pub(crate) async fn run(
         }
         // The accounts section plans once the hosts have evaluated, and the machines section
         // checks credentials once it knows the cloud hosts the accounts section creates.
-        let (requires, required) = oneshot::channel();
+        let (requires, required) = oneshot::channel::<services::Required>();
         let (creates, created) = oneshot::channel();
         let services = async {
             let required = required.await;
             let locket = match &required {
-                Ok(requirements) => {
-                    declaration::Locket::Evaluated(&cluster.declaration, requirements)
-                }
+                Ok(required) => declaration::Locket::Evaluated(
+                    &cluster.declaration,
+                    &required.requirements,
+                    &required.previous,
+                ),
                 Err(_) => declaration::Locket::Unevaluated,
             };
             let services =
@@ -631,11 +633,33 @@ impl<'a> Context<'a> {
             credentials.check(&created).await
         };
         let (evaluated, folded) = tokio::try_join!(evaluating, folding)?;
-        let required = evaluated
+        let requirements = evaluated
             .iter()
             .map(|(host, .., requirements)| ((*host).clone(), requirements.accounts.clone()));
+        let mut previous = declaration::Previous::new();
+        if let Some(newest) = folded
+            .as_ref()
+            .and_then(|folds| folds.borrow().declaration().cloned())
+        {
+            let newest = &newest.payload;
+            for (id, build) in newest.builds() {
+                let Some(host) = newest.topology().name(*id) else {
+                    continue;
+                };
+                let system =
+                    SystemConfiguration::of_derivation(build.derivation.drv_path(), daemon);
+                if let Some(system) = system.await {
+                    previous.insert(host.clone(), system.resend());
+                }
+            }
+        }
         // The accounts section, which waits for these, has ended when it no longer receives.
-        requires.send(required.collect()).ok();
+        requires
+            .send(services::Required {
+                requirements: requirements.collect(),
+                previous,
+            })
+            .ok();
         let checked = checking.await;
         let against = match &folded {
             Some(folds) => Against::Newest(folds.borrow().declaration().cloned()),

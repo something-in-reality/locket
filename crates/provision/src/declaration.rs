@@ -9,8 +9,8 @@ use serde::de::DeserializeOwned;
 use serde_json::Value as Json;
 
 use crate::error::{Error, Result};
-use crate::plan::{Fields, Held, Plan};
-use crate::requirements::Address;
+use crate::plan::{Fields, Held, Plan, Unresolved};
+use crate::requirements::Derived;
 use crate::resource::{Kind, Provider, Resource};
 use crate::{cloudflare, github, google_cloud, resend};
 
@@ -39,7 +39,7 @@ pub(crate) enum File {
     Cloudflare(cloudflare::Directory),
     /// `accounts/github/<login>/`: an owner and its repositories.
     Github(github::Owner),
-    /// `accounts/resend/<domain>/`: a sending domain.
+    /// A sending domain a host states, or stated in its previous system.
     Resend(resend::Domain),
     /// `accounts/google-cloud/<project>/`: a project, whose resources the locket's hosts
     /// declare.
@@ -130,8 +130,10 @@ impl File {
                 )?),
             ),
             Provider::Resend => {
-                alone()?;
-                File::Resend(parse(&default, source.default)?)
+                return Err(Error::declared(format!(
+                    "unsupported directory `{dir}/`: a host states each Resend domain it sends \
+                     from as `locket.resend.<domain>`"
+                )));
             }
             Provider::GoogleCloud => {
                 alone()?;
@@ -181,7 +183,7 @@ pub(crate) enum Owner {
 pub struct Declaration {
     pub(crate) accounts: BTreeMap<(Provider, String), File>,
     pub(crate) resources: BTreeMap<Resource, Fields<Json>>,
-    pub(crate) addresses: Vec<Address>,
+    pub(crate) derived: Vec<Derived>,
     pub(crate) owner: Owner,
 }
 
@@ -197,26 +199,35 @@ impl Declaration {
     }
 
     /// Returns the plan of the declaration against `held`, as [`Plan::new`] plans, with each
-    /// address record its hosts' names derive resolved as `held` holds its cloud host's address:
-    /// pending on the address while it is not held, failed while its project is unread.
+    /// record the hosts derive from what another account holds resolved as `held` holds it: an
+    /// address record from its cloud host's address, a Resend domain's records from the domain;
+    /// pending while that is not held, failed while its account is unread, and failed where a
+    /// record resolved is one another source declares.
     #[must_use]
     pub fn plan(&self, held: &Held) -> Plan {
         let mut declared = self.resources.clone();
         let mut unresolved = BTreeMap::new();
-        for address in &self.addresses {
-            match address.resolve(held) {
-                (resource, fields, None) => {
-                    declared.insert(resource, fields);
-                }
-                (resource, fields, Some(why)) => {
+        for (resource, fields, why) in self
+            .derived
+            .iter()
+            .flat_map(|derived| derived.resolve(held))
+        {
+            match why {
+                Some(why) => {
                     unresolved.insert(resource, (fields, why));
+                }
+                None => {
+                    if let Err(error) = insert(&mut declared, resource.clone(), fields.clone()) {
+                        let failure = crate::Failure::Refused(error.to_string());
+                        unresolved.insert(resource, (fields, Unresolved::Failed(failure)));
+                    }
                 }
             }
         }
         Plan::of(&declared, &unresolved, held)
     }
 
-    /// Returns the declaration with `cluster` and `hosts`, the locket's cloud hosts, given to
+    /// Returns the declaration with `locket` and `hosts`, the locket's cloud hosts, given to
     /// each project, and their resources: in each project the locket's network, and each host's
     /// address, firewall rule and instance. Each project is read as the locket's alone.
     ///
@@ -271,8 +282,8 @@ impl Declaration {
         for source in accounts {
             let provider = source.provider.parse::<Provider>().map_err(|_| {
                 Error::declared(format!(
-                    "unknown provider `{}` under `{ACCOUNTS}/`: expected `cloudflare`, `github`, \
-                     `resend` or `google-cloud`",
+                    "unknown provider `{}` under `{ACCOUNTS}/`: expected `cloudflare`, `github` or \
+                     `google-cloud`",
                     source.provider
                 ))
             })?;

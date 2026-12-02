@@ -6,8 +6,11 @@ use std::path::Path;
 use identity::{Name, Root, Seed};
 use nix::FileSystemObject;
 use nix::Platform;
+use protocol::process::RekeyedSecret;
+use provision::dns::Domain;
 use provision::google_cloud::{self, Architecture};
-use provision::{ACCOUNTS, Provider, Requirements};
+use provision::resend::Key;
+use provision::{ACCOUNTS, Keys, Provider, Requirements};
 use secrecy::SecretString;
 
 use crate::declaration::Declaration;
@@ -25,9 +28,18 @@ pub enum Locket<'a> {
     /// A locket whose hosts did not evaluate: no project or zone, whose resources its hosts
     /// declare, is read.
     Unevaluated,
-    /// A locket, with what each of its hosts requires of the accounts, by name.
-    Evaluated(&'a Declaration, &'a BTreeMap<Name, Requirements>),
+    /// A locket, with what each of its hosts requires of the accounts, by name, and the Resend
+    /// domains each host's previous system sent from, each with its key rekeyed for the host.
+    Evaluated(
+        &'a Declaration,
+        &'a BTreeMap<Name, Requirements>,
+        &'a Previous,
+    ),
 }
+
+/// The Resend domains each host's previous system sent from, by host, each with the key it was
+/// managed with, rekeyed for the host.
+pub type Previous = BTreeMap<Name, BTreeMap<Domain, RekeyedSecret>>;
 
 /// Reads the accounts `accounts/` declares in the declaration `infrastructure`, less what its
 /// ignore files exclude, and opens each provider's client.
@@ -41,8 +53,11 @@ pub enum Locket<'a> {
 /// each project read as the locket's alone, with `images`, if given, as their disks, and each
 /// host's firewall rule admitting the ports its requirements name; otherwise no project is
 /// read. Its hosts' requirements derive records of the zones, each zone's client reading the
-/// records the locket marks ([`provision::Declaration::with_requirements`]); a locket that did
-/// not evaluate reads no zone.
+/// records the locket marks, and the Resend domains they send from, each managed with the key a
+/// host names, opened with the host's seed ([`provision::Declaration::with_requirements`]); a
+/// domain only a previous system sent from is managed with its key as that system holds it,
+/// and is not seen where that key does not open. A locket that did not evaluate reads no
+/// zone.
 ///
 /// # Errors
 ///
@@ -123,25 +138,79 @@ pub fn accounts<'a>(
     }
     let mut declaration = provision::Declaration::new(accounts)?;
     match locket {
-        Locket::Evaluated(cluster, requirements) => {
+        Locket::Evaluated(declared, requirements, previous) => {
             let owner = google_cloud::Locket {
-                name: cluster.name().to_string(),
-                id: cluster.id().to_z32(),
+                name: declared.name().to_string(),
+                id: declared.id().to_z32(),
             };
-            let hosts = cluster.hosts().filter_map(|host| {
+            let hosts = declared.hosts().filter_map(|host| {
                 let ports = requirements
                     .get(host.name())
                     .map(|required| &required.ports);
                 cloud(host, ports.into_iter().flatten().copied())
             });
-            declaration = declaration
-                .with_hosts(&owner, hosts)?
-                .with_requirements(&owner, requirements)?;
+            declaration = declaration.with_hosts(&owner, hosts)?.with_requirements(
+                &owner,
+                requirements,
+                &keys(root, declared, requirements, previous)?,
+            )?;
         }
         Locket::Unevaluated => declaration = declaration.unevaluated(),
         Locket::Absent => {}
     }
     Ok(declaration.open(|provider| token(&directory, root, provider), images))
+}
+
+/// Returns the Resend keys of `locket`'s hosts, opened with each host's seed under `root`: each
+/// key a host's `requirements` name, the sealed secret of one module it lists; and each domain a
+/// host's `previous` system sent from whose key opens.
+///
+/// # Errors
+///
+/// [`Error::Declared`] when a key a host names is no secret it may read, or does not open as
+/// text.
+fn keys(
+    root: &Seed<Root>,
+    locket: &Declaration,
+    requirements: &BTreeMap<Name, Requirements>,
+    previous: &Previous,
+) -> Result<Keys> {
+    let seed = |host: &Name| root.child(locket.name()).child(host);
+    let opened = |host: &Name, secret: &RekeyedSecret| {
+        let text = String::from_utf8(secret.open(&seed(host)).ok()?.to_vec()).ok()?;
+        Some(Key(SecretString::from(text.trim().to_owned())))
+    };
+    let mut keys = Keys::default();
+    for (host, required) in requirements {
+        for (domain, sender) in &required.resend {
+            let name = &sender.key;
+            let secret = locket
+                .host(host)?
+                .secrets()
+                .services
+                .get(name)
+                .ok_or_else(|| {
+                    Error::declared(format!(
+                        "Resend key `{name}` of host `{host}` for `{domain}` not found: no module \
+                         the host lists holds `secrets/{name}.secret`"
+                    ))
+                })?;
+            let key = opened(host, secret).ok_or_else(|| {
+                Error::declared(format!(
+                    "Resend key `{name}` of host `{host}` does not open as text"
+                ))
+            })?;
+            keys.named.insert((host.clone(), name.clone()), key);
+        }
+    }
+    for (host, domains) in previous {
+        for (domain, secret) in domains {
+            if let Some(key) = opened(host, secret) {
+                keys.previous.insert(domain.clone(), key);
+            }
+        }
+    }
+    Ok(keys)
 }
 
 /// Returns `host` as its Google Cloud project's resources derive it, if it is a cloud host; its

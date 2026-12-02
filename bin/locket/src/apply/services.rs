@@ -16,9 +16,13 @@ use crate::create::Disks;
 use crate::layout::{Count, Detail, Heading, Layout, Line, Mark, Name, Table};
 use crate::live::{Bar, Live};
 
-/// What the hosts' evaluation gives the accounts section: what each host requires of the
-/// accounts, by name.
-pub(super) type Required = BTreeMap<identity::Name, provision::Requirements>;
+/// What the hosts' evaluation and the log give the accounts section: what each host requires of
+/// the accounts, and the Resend domains each host's previous system sent from, by name.
+#[derive(Debug, Default)]
+pub(super) struct Required {
+    pub(super) requirements: BTreeMap<identity::Name, provision::Requirements>,
+    pub(super) previous: declaration::Previous,
+}
 
 /// The accounts section's plan: the accounts, and what each holds against its declaration.
 #[derive(Debug)]
@@ -635,7 +639,7 @@ pub(super) mod tests {
             let required = required.into_iter().collect();
             declaration
                 .clone()
-                .with_requirements(&cluster, &required)
+                .with_requirements(&cluster, &required, &provision::Keys::default())
                 .expect("the requirements")
         };
         let project = |address: Option<&str>| -> Vec<Listed> {

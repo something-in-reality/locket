@@ -1,9 +1,12 @@
 //! `resend`: a sending domain, verified.
 //!
-//! An account is a sending domain, `accounts/resend/<domain>/`, whose `default.toml` holds the
-//! domain's fields. The provider's token, `accounts/resend/token.secret`, is an API key with
-//! full access. A domain's region is fixed at its creation, so a change of it replaces the
-//! domain. A domain is held to `verified`, which `partially_verified` and `partially_failed`
+//! An account is a sending domain a host of the locket states, `locket.resend.<domain>`, with
+//! its region and the sealed secret that holds the API key, with full access, its account is
+//! managed with ([`Sender`]); `accounts/` declares none
+//! ([`Declaration::with_requirements`](crate::Declaration::with_requirements)). A domain no host
+//! states any longer, which a host's previous system did, is an account that declares nothing,
+//! so its domain is removed. A domain's region is fixed at its creation, so a change of it
+//! replaces the domain. A domain is held to `verified`, which `partially_verified` and `partially_failed`
 //! also meet: Resend holds a domain it sends from in either while one of its sending records, or
 //! one of its features, is not verified. Verification runs asynchronously at Resend, so a create
 //! asks for it once and returns, and an update of `status` asks again; neither waits for the
@@ -11,19 +14,15 @@
 //!
 //! A read lists the team's domains as Resend pages them, `limit` domains `after` the last of the
 //! page before, while a page says more remain, then reads the account's domain singly, which
-//! holds the DNS records Resend requires of it. Each of those records that is not `verified` is
-//! a note of the domain, stating the record as a zone file does and its status.
+//! holds the DNS records Resend requires of it: the domain's field `records`, each with its
+//! type, its name relative to the domain, its value and an MX record's priority, which the zone
+//! that contains the domain then holds.
 //!
 //! The reads go through the SDK's `send_raw` as JSON, holding a domain's status and region as
 //! Resend states them: the SDK's `Domain` has a closed `DomainStatus`, which lacks Resend's
 //! `temporary_failure`, so its typed read fails while a domain of the team is in that status.
 //! Every call is sent again by the engine's retry ([`http::retry`]): after a rate limit, at the
 //! wait Resend states, and after a lost or failed answer as its method allows.
-//!
-//! ```toml
-//! # accounts/resend/012.dev/default.toml
-//! region = "ap-northeast-1"
-//! ```
 
 use std::fmt;
 use std::time::Duration;
@@ -36,9 +35,10 @@ use secrecy::{ExposeSecret as _, SecretString};
 use serde::{Deserialize, Serialize};
 use serde_json::Value as Json;
 
+use crate::dns::Type;
 use crate::http::{self, Call, Failure, Pace, Unseen};
 use crate::kind::{self, Effects, Info, Step};
-use crate::plan::{Fields, Listed, Listing, Note};
+use crate::plan::{Fields, Listed, Listing};
 use crate::provider::Provider;
 use crate::resource::Kind as ResourceKind;
 
@@ -53,6 +53,17 @@ const REGION: &str = "region";
 
 /// The field a domain holds its verification in.
 const STATUS: &str = "status";
+
+/// The field a domain holds the DNS records Resend requires of it in.
+pub(crate) const RECORDS: &str = "records";
+
+/// The records Resend requires of a new domain, by type and name relative to the domain, as its
+/// documentation states them: its DKIM key, and the MX and SPF records of its `send` subdomain.
+pub(crate) const REQUIRED: [(Type, &str); 3] = [
+    (Type::Txt, "resend._domainkey"),
+    (Type::Mx, "send"),
+    (Type::Txt, "send"),
+];
 
 /// The status of a verified domain.
 const VERIFIED: &str = "verified";
@@ -80,8 +91,8 @@ impl kind::Kind for Kind {
             asynchronous: &[STATUS],
             effects: Effects {
                 update: Some("asks Resend to verify it"),
-                replace: "deletes it, then creates it with a new DKIM key; declare its DNS \
-                          records again",
+                replace: "deletes it, then creates it with a new DKIM key, whose records the \
+                          zone then holds",
                 ..Effects::PLAIN
             },
             ..Info::new(Step::Domain)
@@ -112,16 +123,32 @@ impl fmt::Display for Kind {
     }
 }
 
-/// `<domain>/default.toml`.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields)]
+/// A sending domain as the locket's hosts declare it: where Resend sends its mail from while a
+/// host states it, none once no host does, and the API key its account is managed with.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Domain {
-    /// Where Resend sends the domain's mail from.
-    region: Region,
+    /// Where Resend sends the domain's mail from; none for a domain no host states.
+    pub(crate) region: Option<Region>,
+    /// The API key.
+    pub(crate) key: Key,
 }
 
+/// A Resend API key, opened.
+#[derive(Debug, Clone)]
+pub struct Key(pub SecretString);
+
+impl PartialEq for Key {
+    fn eq(&self, other: &Key) -> bool {
+        self.0.expose_secret() == other.0.expose_secret()
+    }
+}
+
+impl Eq for Key {}
+
 /// A region Resend sends from.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, strum::Display)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, strum::Display,
+)]
 pub enum Region {
     /// North Virginia.
     #[serde(rename = "us-east-1")]
@@ -154,11 +181,14 @@ pub struct Sender {
 }
 
 impl Domain {
-    /// Returns the resource the domain declares, with its declared fields: its region,
-    /// and that it is verified.
+    /// Returns the resource the domain declares, with its declared fields: its region, and that
+    /// it is verified; none of a domain no host states.
     pub(crate) fn resources(&self) -> Vec<(Kind, Fields<Json>)> {
+        let Some(region) = self.region else {
+            return Vec::new();
+        };
         let fields = Fields::from([
-            (String::from(REGION), Json::from(self.region.to_string())),
+            (String::from(REGION), Json::from(region.to_string())),
             (String::from(STATUS), Json::from(VERIFIED)),
         ]);
         vec![(Kind::Domain, fields)]
@@ -209,62 +239,46 @@ impl http::Answer for Summary {
     }
 }
 
-/// A DNS record Resend requires of a domain, with its verification.
-#[derive(Debug, Deserialize)]
-struct Record {
-    r#type: String,
-    name: String,
-    value: String,
+/// A DNS record Resend requires of a domain: its type, its name relative to the domain, its
+/// value, and an MX record's priority. Its verification is the domain's status.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Record {
+    pub(crate) r#type: String,
+    pub(crate) name: String,
+    pub(crate) value: String,
     /// The preference of an `MX` record.
-    priority: Option<u16>,
-    status: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) priority: Option<u16>,
 }
 
 impl http::Answer for Record {
-    const IGNORED: &'static [&'static str] = &["record", "ttl", "routing_policy", "proxy_status"];
+    #[rustfmt::skip]
+    const IGNORED: &'static [&'static str] = &[
+        "record", "ttl", "routing_policy", "proxy_status", "status",
+    ];
 }
 
-impl fmt::Display for Record {
-    /// Writes the record as a zone file states it, relative to the domain: type, name, the
-    /// priority where it has one, and the value, quoted for `TXT`.
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{} {}", self.r#type, self.name)?;
-        if let Some(priority) = self.priority {
-            write!(f, " {priority}")?;
-        }
-        if self.r#type == "TXT" {
-            write!(f, " {:?}", self.value)
-        } else {
-            write!(f, " {}", self.value)
-        }
-    }
+/// Returns the records a domain held as `listed` holds in its field `records`, as its read
+/// lists them; none when it holds none.
+pub(crate) fn records(listed: &Listed) -> Option<Vec<Record>> {
+    serde_json::from_value(listed.fields.get(RECORDS)?.clone()).ok()
 }
 
 impl Summary {
-    /// Returns the domain as the plan holds it, its region and status, with a note of each record
-    /// that is not verified, stated whole so it can be created in DNS.
+    /// Returns the domain as the plan holds it: its region, its status and the records Resend
+    /// requires of it.
     fn listing(self) -> Listing {
-        let kind = ResourceKind::Resend(Kind::Domain);
-        let notes = self
-            .records
-            .into_iter()
-            .flatten()
-            .filter(|record| record.status != VERIFIED)
-            .map(|record| Note {
-                kind: Some(kind.clone()),
-                text: format!("needs DNS record {record}: {}", record.status),
-            })
-            .collect();
+        let records = serde_json::to_value(self.records.unwrap_or_default()).unwrap_or_default();
         Listing {
             listed: vec![Listed {
-                kind,
+                kind: ResourceKind::Resend(Kind::Domain),
                 id: self.id,
                 fields: Fields::from([
                     (String::from(REGION), Json::from(self.region)),
                     (String::from(STATUS), Json::from(self.status)),
+                    (String::from(RECORDS), records),
                 ]),
             }],
-            notes,
             ..Listing::default()
         }
     }
@@ -517,13 +531,21 @@ mod tests {
     };
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
-    use super::{Client, Domain, Kind};
+    use super::{Client, Domain, Key, Kind, Region};
     use crate::http::Failure;
     use crate::plan::{Fields, Held, Listed, Listing, Plan};
     use crate::provider::Provider as _;
     use crate::resource::{Provider, Resource};
 
     const TOKEN: &str = "re_test";
+
+    /// The domain declared in `region`, or no longer stated without one.
+    fn domain(region: Option<Region>) -> Domain {
+        Domain {
+            region,
+            key: Key(SecretString::from(TOKEN)),
+        }
+    }
 
     fn client(server: &MockServer) -> Client {
         Client::at("012.dev", SecretString::from(TOKEN), &server.uri())
@@ -612,7 +634,7 @@ mod tests {
     /// Returns the word of the plan of the declared domain `012.dev` in `eu-west-1`, against
     /// Resend holding it in `eu-west-1` with `status`.
     fn word(status: &str) -> &'static str {
-        let domain: Domain = toml::from_str("region = \"eu-west-1\"").expect("a domain");
+        let domain = domain(Some(Region::EuWest1));
         let resource = Resource {
             account: String::from("012.dev"),
             kind: crate::Kind::Resend(Kind::Domain),
@@ -630,10 +652,11 @@ mod tests {
         Plan::new(&declared, &held).entries()[0].word()
     }
 
+    // A domain a host states is held to its region and verified; one no host states declares
+    // nothing, so it is removed.
     #[test]
     fn a_domain_is_held_to_its_region_and_verified() {
-        let domain: Domain = toml::from_str("region = \"ap-northeast-1\"").expect("a domain");
-        let lines: Vec<String> = domain
+        let lines: Vec<String> = domain(Some(Region::ApNortheast1))
             .resources()
             .iter()
             .map(|(kind, fields)| {
@@ -644,8 +667,7 @@ mod tests {
             lines,
             [r#"domain {"region":"ap-northeast-1","status":"verified"}"#]
         );
-        assert!(toml::from_str::<Domain>("region = \"mars-1\"").is_err());
-        assert!(toml::from_str::<Domain>("[keys.server]\ndomain = \"012.dev\"").is_err());
+        assert!(domain(None).resources().is_empty());
     }
 
     #[test]
@@ -697,9 +719,9 @@ mod tests {
     }
 
     // One list, then the account's domain read singly: its region and status as Resend states
-    // them, including a status the SDK's `DomainStatus` lacks, and a note of each record not
-    // verified; the team's other domain is not read, and every member Resend documents is read
-    // or declared.
+    // them, including a status the SDK's `DomainStatus` lacks, and the records it requires, each
+    // relative to the domain; the team's other domain is not read, and every member Resend
+    // documents is read or declared.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_domain_is_read_singly_after_the_list() {
         let server = MockServer::start().await;
@@ -720,33 +742,21 @@ mod tests {
         assert_eq!(listed.kind, crate::Kind::Resend(Kind::Domain));
         assert_eq!(
             serde_json::to_value(&listed.fields).expect("json"),
-            json!({ "region": "eu-west-1", "status": "temporary_failure" })
+            json!({ "region": "eu-west-1", "status": "temporary_failure", "records": [
+                { "type": "MX", "name": "send", "value": "feedback-smtp.eu-west-1.amazonses.com",
+                  "priority": 10 },
+                { "type": "TXT", "name": "send", "value": "v=spf1 include:amazonses.com ~all" },
+                { "type": "TXT", "name": "resend._domainkey",
+                  "value": "p=MIGfMA0GCSqGSIb3DQEBAQUAA4GN" },
+                { "type": "CNAME", "name": "links", "value": "links1.resend-dns.com" },
+            ] })
         );
-        assert_eq!(
-            notes(&listing),
-            [
-                "needs DNS record CNAME links links1.resend-dns.com: not_started",
-                "needs DNS record TXT resend._domainkey \"p=MIGfMA0GCSqGSIb3DQEBAQUAA4GN\": pending",
-            ]
-        );
+        assert!(listing.notes.is_empty());
     }
 
-    /// Returns the text of each note of `listing`, each of the domain.
-    fn notes(listing: &Listing) -> Vec<&str> {
-        listing
-            .notes
-            .iter()
-            .map(|note| {
-                assert_eq!(note.kind, Some(crate::Kind::Resend(Kind::Domain)));
-                note.text.as_str()
-            })
-            .collect()
-    }
-
-    // A domain whose records are all verified is noted for none; one the list does not name is
-    // held by no one.
+    // A domain is listed once with its records; one the list does not name is held by no one.
     #[tokio::test(flavor = "multi_thread")]
-    async fn a_domain_with_verified_records_holds_none_unverified() {
+    async fn a_domain_is_listed_with_its_records() {
         let server = MockServer::start().await;
         let list = page(false, &[summary("d-1", "012.dev", "verified")]);
         let verified = json!([{
@@ -756,7 +766,8 @@ mod tests {
         serve(&server, &list, &retrieved("verified", &verified)).await;
         let listing = client(&server).read(&[]).await.expect("a read");
         assert_eq!(listing.listed.len(), 1);
-        assert!(notes(&listing).is_empty());
+        let records = super::records(&listing.listed[0]).map(|records| records.len());
+        assert_eq!(records, Some(1));
 
         let other = MockServer::start().await;
         let list = page(false, &[summary("d-9", "other.dev", "verified")]);
@@ -792,11 +803,9 @@ mod tests {
         );
         assert_eq!(
             serde_json::to_value(&listing.listed[0].fields).expect("json"),
-            json!({ "region": "eu-west-1", "status": "unheard_of" })
-        );
-        assert_eq!(
-            notes(&listing),
-            ["needs DNS record MX send 10 feedback-smtp: unheard_of"]
+            json!({ "region": "eu-west-1", "status": "unheard_of", "records": [
+                { "type": "MX", "name": "send", "value": "feedback-smtp", "priority": 10 },
+            ] })
         );
     }
 

@@ -4,6 +4,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use nix::{Daemon, StorePath};
+use protocol::process::RekeyedSecret;
+use provision::dns::Domain;
 use serde::Deserialize;
 
 /// The name of the file a system's toplevel links, which `lib.compose` writes into the store.
@@ -43,6 +45,16 @@ struct Host {
     /// `derived`.
     #[serde(default)]
     secrets: BTreeMap<String, String>,
+    /// Each Resend domain the host sends from, with the key it is managed with.
+    #[serde(default)]
+    resend: BTreeMap<Domain, Sender>,
+}
+
+/// A Resend domain a host sends from: the key it is managed with, rekeyed for the host; none
+/// where the host may read no such secret.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+struct Sender {
+    key: Option<RekeyedSecret>,
 }
 
 /// A managed file: its owner, its path below the owner's home, and its source, when it links
@@ -78,6 +90,16 @@ impl SystemConfiguration {
             .find(|reference| reference.to_string().ends_with(&suffix))?;
         let text = fs_err::read_to_string(file.to_string()).ok()?;
         serde_json::from_str(&text).ok()
+    }
+
+    /// Returns each Resend domain the system sends from, with the key it is managed with, rekeyed
+    /// for its host.
+    #[must_use]
+    pub fn resend(&self) -> BTreeMap<Domain, RekeyedSecret> {
+        let senders = self.configuration.resend.iter();
+        senders
+            .filter_map(|(domain, sender)| Some((domain.clone(), sender.key.clone()?)))
+            .collect()
     }
 
     /// Returns what differs from `self` to `to`, each as a few words: each input that moved,
@@ -283,6 +305,33 @@ mod tests {
 
     fn configuration(value: serde_json::Value) -> SystemConfiguration {
         serde_json::from_value(value).expect("a configuration")
+    }
+
+    // A system's Resend domains read with each key, rekeyed for its host, as compose links it; a
+    // domain whose key the host may not read is left out.
+    #[test]
+    fn resend_domains_are_read_with_their_keys() {
+        let system = configuration(json!({
+            "configuration": { "resend": {
+                "example.com": { "key": {
+                    "sealed": "AB2txKMEL4vCCaUFwAXxsfk0txjqEaeAF5f74W//Mw==",
+                    "associated-data": ["modules/mail/secrets/resend-key.secret", "resend-key"],
+                } },
+                "other.com": { "key": null },
+            } },
+            "inputs": {},
+            "sources": {},
+        }));
+        let resend = system.resend();
+        let domains: Vec<&str> = resend.keys().map(|domain| domain.as_str()).collect();
+        assert_eq!(domains, ["example.com"]);
+        assert_eq!(
+            resend
+                .values()
+                .next()
+                .map(|key| key.associated_data[1].as_str()),
+            Some("resend-key")
+        );
     }
 
     // Each input that moved, module added, changed, moved to another path with its source or

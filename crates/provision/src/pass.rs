@@ -106,14 +106,16 @@ impl Declaration {
         let clients = providers
             .into_iter()
             .map(|provider| {
-                let token = token(provider).map_err(|error| refused(&error));
+                let token = (provider != Provider::Resend)
+                    .then(|| token(provider).map_err(|error| refused(&error)));
                 let opened = self
                     .accounts
                     .iter()
                     .filter(|((of, _), _)| *of == provider)
                     .map(|((_, account), file)| {
                         let owner = &self.owner;
-                        let client = client(file, account, owner, token.as_ref(), images)?;
+                        let token = token.as_ref().map(Result::as_ref);
+                        let client = client(file, account, owner, token, images)?;
                         Ok((account.clone(), client))
                     })
                     .collect();
@@ -128,15 +130,15 @@ impl Declaration {
 }
 
 /// Returns the client of `account`, declared as `file`, with its provider's `token`, or why the
-/// token failed, a zone's reading the records `owner` marks, and for a Google Cloud project
-/// `images`, as its locket's. A Google Cloud project whose cluster and hosts
+/// token failed, a zone's reading the records `owner` marks, a Resend domain's with its own key,
+/// and for a Google Cloud project `images`, as its locket's. A Google Cloud project whose locket and hosts
 /// [`Declaration::with_hosts`] has not given is not read, whatever its token; nor is a zone of a
 /// locket whose hosts did not evaluate.
 fn client<'a>(
     file: &File,
     account: &str,
     owner: &Owner,
-    token: Result<&SecretString, &Failure>,
+    token: Option<Result<&SecretString, &Failure>>,
     images: Option<&'a dyn Images>,
 ) -> Call<Box<dyn DynProvider + 'a>> {
     let unread = || {
@@ -155,12 +157,16 @@ fn client<'a>(
         Owner::Locket(id) => Some(id.as_str()),
         Owner::Absent | Owner::Unevaluated => None,
     };
+    if let File::Resend(domain) = file {
+        return Ok(Box::new(resend::Client::new(account, domain.key.0.clone())));
+    }
+    let token = token.expect("a provider's token opens for each of its accounts but Resend's");
     let text = token.map_err(Clone::clone)?.expose_secret();
     let bearer = || SecretString::from(text.trim().to_owned());
     Ok(match file {
         File::Cloudflare(directory) => directory.client(account, bearer(), owner),
         File::Github(_) => Box::new(github::Client::new(account, bearer())),
-        File::Resend(_) => Box::new(resend::Client::new(account, bearer())),
+        File::Resend(_) => unreachable!("a Resend domain's client takes its own key"),
         File::GoogleCloud(google_cloud::Project { locket }) => {
             let (locket, _) = locket.clone().ok_or_else(unread)?;
             Box::new(google_cloud::Client::new(account, locket, text, images)?)

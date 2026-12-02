@@ -127,13 +127,13 @@ fn two_objects_of_one_name_are_a_failure() {
 // update.
 #[test]
 fn a_field_only_a_new_object_takes_is_a_replacement() {
-    let declaration = Declaration::new([Source {
-        provider: "resend",
-        account: "012.dev",
-        default: "region = \"ap-northeast-1\"",
-        files: BTreeMap::new(),
-    }])
-    .expect("the declaration");
+    let declared = BTreeMap::from([(
+        Resource {
+            account: String::from("012.dev"),
+            kind: Kind::Resend(resend::Kind::Domain),
+        },
+        fields(json!({ "region": "ap-northeast-1", "status": "verified" })),
+    )]);
     let held = |region: &str| {
         let listed = Listed {
             kind: Kind::Resend(resend::Kind::Domain),
@@ -143,9 +143,9 @@ fn a_field_only_a_new_object_takes_is_a_replacement() {
         let accounts = BTreeMap::from([(String::from("012.dev"), Ok(vec![listed].into()))]);
         Held::from([(Provider::Resend, Ok(accounts))])
     };
-    let moved = Plan::new(declaration.resources(), &held("us-east-1"));
+    let moved = Plan::new(&declared, &held("us-east-1"));
     assert!(matches!(moved.entries()[0].change, Change::Replace { .. }));
-    let pending = Plan::new(declaration.resources(), &held("ap-northeast-1"));
+    let pending = Plan::new(&declared, &held("ap-northeast-1"));
     assert_eq!(
         lines(&pending),
         ["resend/012.dev/domain changes status: pending -> verified; asks Resend to verify it"]
@@ -272,41 +272,50 @@ fn removals_follow_every_creation_in_reverse() {
 // and an account's name other than DNS labels.
 #[test]
 fn a_declaration_refuses_what_its_grammar_forbids() {
-    let resend = Source {
-        provider: "resend",
-        account: "012.dev",
-        default: "region = \"us-east-1\"",
+    let project = Source {
+        provider: "google-cloud",
+        account: "acme-infra",
+        default: "",
         files: BTreeMap::new(),
     };
     let cases = [
         (
             Source {
                 provider: "google",
-                ..resend.clone()
+                ..project.clone()
             },
-            "unknown provider `google` under `accounts/`: expected `cloudflare`, `github`, \
-             `resend` or `google-cloud`",
+            "unknown provider `google` under `accounts/`: expected `cloudflare`, `github` or \
+             `google-cloud`",
         ),
         (
             Source {
                 default: "regions = \"x\"",
-                ..resend.clone()
+                ..project.clone()
             },
-            "failed to parse `accounts/resend/012.dev/default.toml`",
+            "failed to parse `accounts/google-cloud/acme-infra/default.toml`",
         ),
         (
             Source {
-                files: BTreeMap::from([("other", "region = \"x\"")]),
-                ..resend.clone()
+                files: BTreeMap::from([("other", "")]),
+                ..project.clone()
             },
-            "unsupported file `accounts/resend/012.dev/other.toml`",
+            "unsupported file `accounts/google-cloud/acme-infra/other.toml`",
         ),
         (
             Source {
                 account: "Locket_012",
-                ..resend
+                ..project.clone()
             },
-            "invalid account `Locket_012` of resend",
+            "invalid account `Locket_012` of google-cloud",
+        ),
+        (
+            Source {
+                provider: "resend",
+                account: "012.dev",
+                ..project
+            },
+            "unsupported directory `accounts/resend/012.dev/`: a host states each Resend domain \
+             it sends from as `locket.resend.<domain>`",
         ),
     ];
     for (source, expected) in cases {
