@@ -192,6 +192,15 @@ pub(crate) async fn run(
         let (creates, created) = oneshot::channel();
         let accounts = async {
             let required = required.await;
+            if let Ok(required) = &required {
+                for (host, domain) in declaration::unopened(&root, declaration, &required.previous)
+                {
+                    eprintln!(
+                        "Resend domain `{domain}` of host `{host}`'s previous system not seen: its \
+                         key does not open"
+                    );
+                }
+            }
             let hosts = match &required {
                 Ok(required) => declaration::Hosts::Evaluated(
                     declaration,
@@ -672,8 +681,16 @@ impl<'a> Context<'a> {
                 };
                 let system =
                     SystemConfiguration::of_derivation(build.derivation.drv_path(), daemon);
-                if let Some(system) = system.await {
-                    previous.insert(host.clone(), system.resend());
+                match system.await {
+                    Ok(Some(system)) => {
+                        previous.insert(host.clone(), system.resend());
+                    }
+                    // A system this machine's store lacks is not seen, as `locket.resend` says.
+                    Ok(None) => {}
+                    Err(error) => eprintln!(
+                        "host `{host}`'s previous system not read, so the Resend domains it \
+                         sends from are not seen: {error:#}"
+                    ),
                 }
             }
         }
@@ -749,10 +766,11 @@ impl<'a> Context<'a> {
             let (Change::Changes, Some(held), Some(build)) = (change, held, build) else {
                 continue;
             };
+            // A change whose systems do not read is shown without what it changes.
             let held = SystemConfiguration::of_derivation(held.derivation.drv_path(), daemon);
-            let Some(held) = held.await else { continue };
+            let Ok(Some(held)) = held.await else { continue };
             let declared = SystemConfiguration::of_derivation(build.derivation.drv_path(), daemon);
-            if let Some(declared) = declared.await {
+            if let Ok(Some(declared)) = declared.await {
                 changes.insert(host, held.changes(&declared));
             }
         }

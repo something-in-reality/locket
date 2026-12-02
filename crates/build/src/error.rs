@@ -41,6 +41,14 @@ pub enum Error {
         /// Each host without one, with the newest its class's module system states.
         hosts: Vec<(identity::Name, declaration::StateVersion)>,
     },
+    /// A system's `configuration.json` fails to parse as this locket's form of it.
+    #[error("failed to parse `{}` as a system's configuration", .path.display())]
+    Configuration {
+        /// The configuration.
+        path: PathBuf,
+        /// Where it departs from the form.
+        source: serde_json::Error,
+    },
     /// The locket's `flake.lock` fails to parse as the lock file nix writes.
     #[error("failed to parse `{}` as nix's lock file", .path.display())]
     Lock {

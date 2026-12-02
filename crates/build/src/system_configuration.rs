@@ -2,11 +2,14 @@
 //! `configuration.json`, and [`SystemConfiguration::changes`], what differs between two systems'.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::PathBuf;
 
 use nix::{Daemon, StorePath};
 use protocol::process::RekeyedSecret;
 use provision::dns::Domain;
 use serde::Deserialize;
+
+use crate::error::{Error, Result};
 
 /// The name of the file a system's toplevel links, which `lib.compose` writes into the store.
 const FILE: &str = "configuration.json";
@@ -78,18 +81,31 @@ impl SystemConfiguration {
     /// Returns the configuration the system `derivation` builds links, read from the
     /// derivation's references in the store `daemon` serves; `None` when the store holds no such
     /// derivation or it references no configuration.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Nix`] when the store fails to answer, [`Error::Io`] when the configuration fails
+    /// to read, and [`Error::Configuration`] when it fails to parse.
     pub async fn of_derivation(
         derivation: &StorePath,
         daemon: &mut Daemon,
-    ) -> Option<SystemConfiguration> {
-        let info = daemon.query_path_info(derivation).await.ok()??;
+    ) -> Result<Option<SystemConfiguration>> {
+        let Some(info) = daemon.query_path_info(derivation).await? else {
+            return Ok(None);
+        };
         let suffix = format!("-{FILE}");
         let file = info
             .references
             .iter()
-            .find(|reference| reference.to_string().ends_with(&suffix))?;
-        let text = fs_err::read_to_string(file.to_string()).ok()?;
-        serde_json::from_str(&text).ok()
+            .find(|reference| reference.to_string().ends_with(&suffix));
+        let Some(file) = file else {
+            return Ok(None);
+        };
+        let path = PathBuf::from(file.to_string());
+        let text = fs_err::read_to_string(&path)?;
+        let configuration =
+            serde_json::from_str(&text).map_err(|source| Error::Configuration { path, source })?;
+        Ok(Some(configuration))
     }
 
     /// Returns each Resend domain the system sends from, with the key it is managed with, rekeyed

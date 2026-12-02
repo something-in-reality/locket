@@ -175,10 +175,7 @@ fn keys(
     previous: &Previous,
 ) -> Result<Keys> {
     let seed = |host: &Name| root.child(locket.name()).child(host);
-    let opened = |host: &Name, secret: &RekeyedSecret| {
-        let text = String::from_utf8(secret.open(&seed(host)).ok()?.to_vec()).ok()?;
-        Some(Key(SecretString::from(text.trim().to_owned())))
-    };
+    let opened = |host: &Name, secret: &RekeyedSecret| opened(root, locket, host, secret);
     let mut keys = Keys::default();
     for (host, required) in requirements {
         for (domain, sender) in &required.resend {
@@ -220,6 +217,26 @@ fn keys(
         }
     }
     Ok(keys)
+}
+
+/// Returns the Resend key `secret`, rekeyed for `locket`'s host `host`, opened with the host's
+/// seed under `root` as text; none when it does not open.
+fn opened(root: &Seed<Root>, locket: &Locket, host: &Name, secret: &RekeyedSecret) -> Option<Key> {
+    let seed = root.child(locket.name()).child(host);
+    let text = String::from_utf8(secret.open(&seed).ok()?.to_vec()).ok()?;
+    Some(Key(SecretString::from(text.trim().to_owned())))
+}
+
+/// Returns each Resend domain of `previous` whose key does not open for its host of `locket`
+/// under `root`, by host: [`accounts`] does not see the domain, which stays at Resend.
+#[must_use]
+pub fn unopened(root: &Seed<Root>, locket: &Locket, previous: &Previous) -> Vec<(Name, Domain)> {
+    previous
+        .iter()
+        .flat_map(|(host, domains)| domains.iter().map(move |domain| (host, domain)))
+        .filter(|(host, (_, secret))| opened(root, locket, host, secret).is_none())
+        .map(|(host, (domain, _))| (host.clone(), domain.clone()))
+        .collect()
 }
 
 /// Returns `host` as its Google Cloud project's resources derive it, if it is a cloud host; its
