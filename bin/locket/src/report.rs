@@ -32,8 +32,8 @@ use crate::live::{Bar, Live};
 /// The newest diagnostic `deploy` has heard since its declaration from each author it hears.
 pub(crate) type Diagnostics = BTreeMap<EndpointId, Record<Diagnostic>>;
 
-/// What an `deploy` did, as its last line says: the sections that failed, how each host it waited
-/// for ended, and each change to the services.
+/// What a `deploy` did, as its last line says: the sections that failed, how each host it waited
+/// for ended, and each change to the accounts.
 #[derive(Debug, Default)]
 pub(crate) struct Summary {
     pub(crate) failed: BTreeSet<&'static str>,
@@ -457,7 +457,7 @@ impl Machines<'_> {
         layout.table(self.lines.iter().map(|line| &line.name))
     }
 
-    /// Returns the section's heading: the locket, and when the apply the plan is read against
+    /// Returns the section's heading: the locket, and when the deploy the plan is read against
     /// was made, or why every host is new.
     fn heading(&self, layout: &Layout) -> String {
         let against = match self.against {
@@ -490,11 +490,11 @@ impl Machines<'_> {
 }
 
 /// Returns the plans laid out for `layout`, a blank line between them: `machines`, or that no
-/// locket is declared, then `services`, the accounts' section laid out and its count; each
+/// locket is declared, then `accounts`, the accounts' section laid out and its count; each
 /// `None` when its section failed. Their totals in words close them.
 pub(crate) fn plans(
     machines: Option<Option<&Machines<'_>>>,
-    services: Option<(String, Count)>,
+    accounts: Option<(String, Count)>,
     layout: &Layout,
 ) -> String {
     let hosts = machines.flatten().map(Machines::count).unwrap_or_default();
@@ -502,8 +502,8 @@ pub(crate) fn plans(
         Some(machines) => machines.render(layout),
         None => format!("{}  no locket in {CHAIN}/\n", Heading("machines")),
     });
-    let (services, resources) = services.unzip();
-    let sections: Vec<String> = [machines, services]
+    let (accounts, resources) = accounts.unzip();
+    let sections: Vec<String> = [machines, accounts]
         .into_iter()
         .flatten()
         .filter(|section| !section.is_empty())

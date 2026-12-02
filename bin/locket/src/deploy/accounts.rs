@@ -1,4 +1,4 @@
-//! [`Services`]: the accounts section of `deploy`, which needs the root seed and `accounts/`, and
+//! [`Accounts`]: the accounts section of `deploy`, which needs the root seed and `accounts/`, and
 //! for a Google Cloud project the locket's cloud hosts, which declare its resources, with their
 //! boot disks ([`Disks`]). It reads what each account holds, prints under each account's heading
 //! what is new, what changes and what is removed, with each note of the plan, and makes the
@@ -10,7 +10,7 @@ use std::path::Path;
 
 use anyhow::{Context as _, Result, bail};
 use identity::{Root, Seed};
-use provision::{ACCOUNTS, Accounts, Change, Entry, Outcome, Provider, Resource, Subject};
+use provision::{ACCOUNTS, Change, Entry, Outcome, Provider, Resource, Subject};
 
 use crate::create::Disks;
 use crate::layout::{Count, Detail, Heading, Layout, Line, Mark, Name, Table};
@@ -26,12 +26,12 @@ pub(super) struct Required {
 
 /// The accounts section's plan: the accounts, and what each holds against its declaration.
 #[derive(Debug)]
-pub(super) struct Services<'a> {
-    accounts: Accounts<'a>,
+pub(super) struct Accounts<'a> {
+    accounts: provision::Accounts<'a>,
     plan: provision::Plan,
 }
 
-impl<'a> Services<'a> {
+impl<'a> Accounts<'a> {
     /// Reads the accounts `accounts/` declares in the declaration `infrastructure`,
     /// each provider's token opened under `root`, the resources the hosts of `locket` declare,
     /// with their disks given by `disks`, and plans them against what each account holds.
@@ -52,7 +52,7 @@ impl<'a> Services<'a> {
         disks: Option<&'a Disks<'a>>,
         layout: &Layout,
         live: &Live,
-    ) -> Result<Services<'a>> {
+    ) -> Result<Accounts<'a>> {
         let images = disks.map(|disks| disks as &'a dyn provision::Images);
         let accounts =
             declaration::accounts(infrastructure, root, locket, images).with_context(|| {
@@ -62,9 +62,9 @@ impl<'a> Services<'a> {
                 )
             })?;
         let plan = accounts.plan_with(reading(&accounts, layout, live)).await;
-        let services = Services { accounts, plan };
-        services.imaged()?;
-        Ok(services)
+        let accounts = Accounts { accounts, plan };
+        accounts.imaged()?;
+        Ok(accounts)
     }
 
     /// Returns the cloud hosts whose instance the plan creates: each instance not held.
@@ -243,7 +243,7 @@ impl<'a> Services<'a> {
 /// Returns what an account's read holds while it is read: a bar of the account in `live`, named
 /// as its heading, among the bars of the accounts `accounts` declares.
 fn reading<'a>(
-    accounts: &Accounts<'_>,
+    accounts: &provision::Accounts<'_>,
     layout: &Layout,
     live: &'a Live,
 ) -> impl Fn(Provider, &str) -> Bar + use<'a> {
@@ -421,9 +421,9 @@ pub(super) mod tests {
         serde_json::from_value(value).expect("fields")
     }
 
-    /// The services of the owner's run: one Cloudflare zone, whose TXT record is new, whose bot
+    /// The accounts of the owner's run: one Cloudflare zone, whose TXT record is new, whose bot
     /// management changes two fields and three settings one each, and two resources unchanged.
-    pub(in crate::deploy) fn esther() -> Services<'static> {
+    pub(in crate::deploy) fn esther() -> Accounts<'static> {
         let record = zone(cloudflare::Kind::DnsRecord {
             r#type: "A".into(),
             name: ZONE.into(),
@@ -470,16 +470,16 @@ pub(super) mod tests {
         let accounts = BTreeMap::from([(String::from(ZONE), Ok(held.into()))]);
         let held = Held::from([(Provider::Cloudflare, Ok(accounts))]);
         let declaration = Declaration::new([]).expect("no account");
-        Services {
+        Accounts {
             accounts: declaration.open(|_| Err(io::Error::other("unread")), None),
             plan: provision::Plan::new(&declared, &held),
         }
     }
 
-    /// Services with no account.
-    pub(in crate::deploy) fn empty() -> Services<'static> {
+    /// Accounts with no account.
+    pub(in crate::deploy) fn empty() -> Accounts<'static> {
         let declaration = Declaration::new([]).expect("no account");
-        Services {
+        Accounts {
             accounts: declaration.open(|_| Err(io::Error::other("unread")), None),
             plan: provision::Plan::default(),
         }
@@ -513,7 +513,7 @@ pub(super) mod tests {
         let hex: String = (0u8..32).map(|byte| format!("{byte:02x}")).collect();
         fs_err::write(&seed, hex).expect("the known-answer seed");
         let root = Seed::<Root>::read(&seed).expect("the seed");
-        let unread = Services::plan(
+        let unread = Accounts::plan(
             infrastructure.path(),
             &root,
             declaration::Locket::Absent,
@@ -567,12 +567,12 @@ pub(super) mod tests {
                 )])),
             ),
         ]);
-        let services = Services {
+        let accounts = Accounts {
             accounts: declaration.open(|_| Err(io::Error::other("unread")), None),
             plan: provision::Plan::new(declaration.resources(), &held),
         };
         assert_eq!(
-            plain(&services.render(&Layout::default())),
+            plain(&accounts.render(&Layout::default())),
             "cloudflare\n  \
              ✗ secret `accounts/cloudflare/token.secret` not found\n\
              \n\
@@ -707,11 +707,11 @@ pub(super) mod tests {
             ])
         };
         let render = |declaration: &Declaration, held: &Held| {
-            let services = Services {
+            let accounts = Accounts {
                 accounts: declaration.open(|_| Err(io::Error::other("unread")), None),
                 plan: declaration.plan(held),
             };
-            plain(&services.render(&Layout::default())).replace(&cluster.id, "<id>")
+            plain(&accounts.render(&Layout::default())).replace(&cluster.id, "<id>")
         };
 
         let gaining = held(Vec::new(), project(Some("203.0.113.7")));
@@ -804,12 +804,12 @@ pub(super) mod tests {
             Provider::Github,
             Ok(BTreeMap::from([(String::from("012-dev"), Ok(listing))])),
         )]);
-        let services = Services {
+        let accounts = Accounts {
             accounts: declaration.open(|_| Err(io::Error::other("unread")), None),
             plan: provision::Plan::new(declaration.resources(), &held),
         };
         assert_eq!(
-            plain(&services.render(&Layout::default())),
+            plain(&accounts.render(&Layout::default())),
             "github · 012-dev\n  \
              + repository site     description 012.dev\n                        \
              may be a rename of github/012-dev/repository/website, which holds its fields\n  \
@@ -846,7 +846,7 @@ pub(super) mod tests {
             unseen: unseen.iter().copied().map(String::from).collect(),
             ..Listing::default()
         };
-        let services = |unseen: &[&str]| Services {
+        let accounts = |unseen: &[&str]| Accounts {
             accounts: declaration.open(|_| Err(io::Error::other("unread")), None),
             plan: provision::Plan::new(
                 declaration.resources(),
@@ -860,11 +860,11 @@ pub(super) mod tests {
             ),
         };
         assert_eq!(
-            plain(&services(&[]).render(&Layout::default())),
+            plain(&accounts(&[]).render(&Layout::default())),
             "accounts  1 unchanged\n"
         );
         assert_eq!(
-            plain(&services(&["[].topics"]).render(&Layout::default())),
+            plain(&accounts(&["[].topics"]).render(&Layout::default())),
             "accounts  1 unchanged\n  · github returns fields locket does not read: [].topics\n"
         );
     }
@@ -921,12 +921,12 @@ pub(super) mod tests {
                 Ok(listed.into()),
             )])),
         )]);
-        let services = Services {
+        let accounts = Accounts {
             accounts: declaration.open(|_| Err(io::Error::other("unread")), None),
             plan: provision::Plan::new(declaration.resources(), &held),
         };
         assert_eq!(
-            plain(&services.render(&Layout::default())),
+            plain(&accounts.render(&Layout::default())),
             "github · 012-dev\n  \
              + repository fresh       visibility private\n  \
              ~ deploy key notes read  key  ssh-ed25519 AAAA → ssh-ed25519 \
@@ -955,7 +955,7 @@ pub(super) mod tests {
             id: id.into(),
             fields: BTreeMap::from([(String::from("archived"), json!(false))]),
         };
-        let services = |listed: Vec<Listed>| Services {
+        let accounts = |listed: Vec<Listed>| Accounts {
             accounts: declaration.open(|_| Err(io::Error::other("unread")), None),
             plan: provision::Plan::new(
                 declaration.resources(),
@@ -968,8 +968,8 @@ pub(super) mod tests {
                 )]),
             ),
         };
-        assert!(!services(vec![old("23")]).failed());
-        assert!(services(vec![old("23"), old("24")]).failed());
+        assert!(!accounts(vec![old("23")]).failed());
+        assert!(accounts(vec![old("23"), old("24")]).failed());
     }
 
     // A Cloudflare account's buckets are laid out under the account's heading as every kind: a
@@ -1000,7 +1000,7 @@ pub(super) mod tests {
             })),
         };
         let listed = vec![held("logs", "WEUR"), held("old", "ENAM")];
-        let services = Services {
+        let accounts = Accounts {
             accounts: declaration.open(|_| Err(io::Error::other("unread")), None),
             plan: provision::Plan::new(
                 declaration.resources(),
@@ -1011,7 +1011,7 @@ pub(super) mod tests {
             ),
         };
         assert_eq!(
-            plain(&services.render(&Layout::default())),
+            plain(&accounts.render(&Layout::default())),
             format!(
                 "cloudflare · {ID}\n  \
                  + r2 bucket backups  jurisdiction default · location weur · storage_class \
@@ -1021,7 +1021,7 @@ pub(super) mod tests {
                  Standard\n                       deletes the bucket and every object in it\n"
             )
         );
-        let table = services.table(&Layout::default());
+        let table = accounts.table(&Layout::default());
         let outcomes = [
             ("backups", Outcome::Made("created", String::new())),
             ("logs", Outcome::Made("updated", String::new())),
@@ -1046,9 +1046,9 @@ pub(super) mod tests {
         );
     }
 
-    /// The services of the project `acme-infra`, whose one cloud host, `forge`, declares its
+    /// The accounts of the project `acme-infra`, whose one cloud host, `forge`, declares its
     /// address, firewall rule, instance and the network, against `held`.
-    fn acme(held: impl Into<Listing>) -> Services<'static> {
+    fn acme(held: impl Into<Listing>) -> Accounts<'static> {
         let declaration = Declaration::new([Source {
             provider: "google-cloud",
             account: "acme-infra",
@@ -1081,7 +1081,7 @@ pub(super) mod tests {
                 Ok(held.into()),
             )])),
         )]);
-        Services {
+        Accounts {
             accounts: declaration.open(|_| Err(io::Error::other("unread")), None),
             plan: provision::Plan::new(declaration.resources(), &held),
         }
@@ -1104,9 +1104,9 @@ pub(super) mod tests {
             id: String::from("old"),
             fields: fields(json!({ "image": "home-old", "bucket": null })),
         };
-        let services = acme(vec![network, staging]);
+        let accounts = acme(vec![network, staging]);
         assert_eq!(
-            plain(&services.render(&Layout::default())),
+            plain(&accounts.render(&Layout::default())),
             "google-cloud · acme-infra\n  \
              + address us-central1 forge  addressType EXTERNAL · networkTier PREMIUM\n  \
              + firewall forge             allowed [\"udp:23566\"] · sourceRanges \
@@ -1127,10 +1127,10 @@ pub(super) mod tests {
     // cannot build one, is refused with why, before anything is made.
     #[test]
     fn a_cloud_host_whose_instance_fails_is_refused_first() {
-        let services = acme(Vec::new());
+        let accounts = acme(Vec::new());
         let forge: identity::Name = "forge".parse().expect("a name");
-        assert_eq!(services.created(), BTreeSet::from([forge]));
-        services.imaged().expect("nothing fails");
+        assert_eq!(accounts.created(), BTreeSet::from([forge]));
+        accounts.imaged().expect("nothing fails");
         let why = "cannot give the image of host `forge`: project `acme-infra` keeps no \
                    `home-0c1n8wqpamqvbxd2fbm1nh0yzynvl2fb` of locket `home`, and nix on this \
                    machine builds no aarch64-linux; run `deploy` on a machine that builds \
@@ -1151,8 +1151,8 @@ pub(super) mod tests {
     fn work_on_the_services_is_a_bar_named_as_its_line() {
         let layout = Layout::default();
         let live = Live::new(&layout);
-        let services = esther();
-        let reading = reading(&services.accounts, &layout, &live);
+        let accounts = esther();
+        let reading = reading(&accounts.accounts, &layout, &live);
         let read = reading(Provider::Cloudflare, ZONE);
         let printed = plain(&read.printed());
         assert!(
@@ -1160,8 +1160,8 @@ pub(super) mod tests {
             "{printed}"
         );
         assert!(printed.ends_with("reading"), "{printed}");
-        let table = services.table(&layout);
-        let entry = &services.plan.entries()[0];
+        let table = accounts.table(&layout);
+        let entry = &accounts.plan.entries()[0];
         let making = live.bar(table, &name(&entry.resource), phase(&entry.change));
         assert!(
             plain(&making.printed()).ends_with(phase(&entry.change)),

@@ -713,12 +713,12 @@ async fn run(
 
 /// How an `deploy` ended: each host's change as planned, and its exit code.
 #[derive(Debug)]
-struct Applied {
+struct Deployed {
     changes: BTreeMap<String, Change>,
     code: ExitCode,
 }
 
-impl Applied {
+impl Deployed {
     /// Returns the hosts planned as `change`.
     fn planned(&self, change: Change) -> BTreeSet<&str> {
         self.changes
@@ -884,7 +884,7 @@ impl Fixture {
 
     /// Runs `deploy` on the declaration, its four steps in order, its follow ended by
     /// `interrupt`; returns each host's change and the exit code.
-    async fn apply_until(&self, interrupt: impl Future<Output = std::io::Result<()>>) -> Applied {
+    async fn deploy_until(&self, interrupt: impl Future<Output = std::io::Result<()>>) -> Deployed {
         let declaration = self.declaration();
         let root = self.root();
         let endpoint = loopback(&self.lookup, (Ipv4Addr::LOCALHOST, 0).into());
@@ -892,7 +892,7 @@ impl Fixture {
             .await
             .expect("the cluster");
         self.lookup.set_endpoint_info(cluster.endpoint().addr());
-        let applied = cluster.close_after(async {
+        let deployed = cluster.close_after(async {
             let mut daemon = Daemon::connect(self.store.socket())
                 .await
                 .expect("the store");
@@ -931,16 +931,16 @@ impl Fixture {
                 .publish(&layout, &live, interrupt)
                 .await
                 .expect("the publish");
-            Applied { changes, code }
+            Deployed { changes, code }
         });
-        let applied = applied.await;
+        let deployed = deployed.await;
         cluster.endpoint().close().await;
-        applied
+        deployed
     }
 
     /// Runs `deploy` to its end.
-    async fn apply(&self) -> Applied {
-        self.apply_until(std::future::pending()).await
+    async fn deploy(&self) -> Deployed {
+        self.deploy_until(std::future::pending()).await
     }
 
     /// Plans the declaration, as `diff` does, and returns each host's change, or the refusal.
@@ -1141,7 +1141,7 @@ impl Fixture {
             .hosts
             .iter()
             .map(|(name, host)| (name.as_str(), host.warnings.taken()))
-            .chain([("apply", self.warnings.taken())]);
+            .chain([("deploy", self.warnings.taken())]);
         for (name, warnings) in logged {
             for warning in warnings {
                 let caused = expected
@@ -1254,10 +1254,10 @@ fn failed(statuses: &[protocol::Status], system: &System) -> usize {
 #[tokio::test]
 async fn publish() {
     scenario(|fixture| async move {
-        let applied = fixture.apply().await;
-        assert_eq!(applied.code, ExitCode::SUCCESS);
+        let deployed = fixture.deploy().await;
+        assert_eq!(deployed.code, ExitCode::SUCCESS);
         assert_eq!(
-            applied.planned(Change::New),
+            deployed.planned(Change::New),
             BTreeSet::from(["a", "b", "m"])
         );
         assert_eq!(fixture.records::<Declaration>().await.len(), 1);
@@ -1291,8 +1291,8 @@ async fn created_from_the_base_image() {
             "one base system for every host"
         );
         assert!(fixture.records::<Declaration>().await.is_empty());
-        let applied = fixture.apply().await;
-        assert_eq!(applied.code, ExitCode::SUCCESS);
+        let deployed = fixture.deploy().await;
+        assert_eq!(deployed.code, ExitCode::SUCCESS);
         fixture.converged().await;
         let declared = fixture.declared_system("b").await;
         assert_eq!(fixture.hosts["b"].running(), declared);
@@ -1332,7 +1332,7 @@ async fn created_hosts_are_not_credential_checked() {
 #[tokio::test]
 async fn converge() {
     scenario(|fixture| async move {
-        fixture.apply().await;
+        fixture.deploy().await;
         fixture.converged().await;
         let (a, b, m) = (
             fixture.declared_system("a").await,
@@ -1426,15 +1426,15 @@ async fn converge() {
 #[tokio::test]
 async fn change() {
     scenario(|mut fixture| async move {
-        fixture.apply().await;
+        fixture.deploy().await;
         fixture.converged().await;
         let (a, m) = (fixture.statuses("a").await, fixture.statuses("m").await);
         fixture.declare("b", &["reader", "extra"]);
-        let applied = fixture.apply().await;
-        assert_eq!(applied.code, ExitCode::SUCCESS);
-        assert_eq!(applied.planned(Change::Changes), BTreeSet::from(["b"]));
+        let deployed = fixture.deploy().await;
+        assert_eq!(deployed.code, ExitCode::SUCCESS);
+        assert_eq!(deployed.planned(Change::Changes), BTreeSet::from(["b"]));
         assert_eq!(
-            applied.planned(Change::Unchanged),
+            deployed.planned(Change::Unchanged),
             BTreeSet::from(["a", "m"])
         );
         fixture.converged().await;
@@ -1451,13 +1451,13 @@ async fn change() {
 #[tokio::test]
 async fn secret() {
     scenario(|fixture| async move {
-        fixture.apply().await;
+        fixture.deploy().await;
         fixture.converged().await;
         let starts = fixture.hosts["b"].starts();
         fixture.seal(GREETING, "second");
-        let applied = fixture.apply().await;
-        assert_eq!(applied.code, ExitCode::SUCCESS);
-        assert_eq!(applied.planned(Change::Changes), BTreeSet::from(["b"]));
+        let deployed = fixture.deploy().await;
+        assert_eq!(deployed.code, ExitCode::SUCCESS);
+        assert_eq!(deployed.planned(Change::Changes), BTreeSet::from(["b"]));
         fixture.converged().await;
         eventually("b to open the new secret", || {
             fixture.hosts["b"].opened("greeting").as_deref() == Some("second")
@@ -1476,13 +1476,13 @@ async fn secret() {
 #[tokio::test]
 async fn failed_build() {
     scenario(|mut fixture| async move {
-        fixture.apply().await;
+        fixture.deploy().await;
         fixture.converged().await;
         let (b, m) = (fixture.hosts["b"].running(), fixture.hosts["m"].running());
         fixture.declare("b", &["reader", "unbuildable"]);
         fixture.declare("m", &["unbuildable"]);
-        let applied = fixture.apply().await;
-        assert_eq!(applied.code, ExitCode::FAILURE);
+        let deployed = fixture.deploy().await;
+        assert_eq!(deployed.code, ExitCode::FAILURE);
         let declarations = fixture.records::<Declaration>().await;
         let newest = declarations.last().expect("a declaration").offset;
         let b_id = fixture.hosts["b"].id;
@@ -1516,8 +1516,8 @@ async fn failed_build() {
         assert_eq!(fixture.hosts["m"].running(), m);
         fixture.declare("b", &["reader"]);
         fixture.declare("m", &[]);
-        let applied = fixture.apply().await;
-        assert_eq!(applied.code, ExitCode::SUCCESS);
+        let deployed = fixture.deploy().await;
+        assert_eq!(deployed.code, ExitCode::SUCCESS);
         fixture.converged().await;
         fixture.quiet(&[("a", "unbuildable"), ("m", "unbuildable")]);
     })
@@ -1530,21 +1530,21 @@ async fn failed_build() {
 #[tokio::test]
 async fn failed_switch() {
     scenario(|mut fixture| async move {
-        fixture.apply().await;
+        fixture.deploy().await;
         fixture.converged().await;
         let good = fixture.hosts["b"].running();
         fixture.declare("b", &["reader", "broken"]);
-        let applied = fixture.apply().await;
-        assert_eq!(applied.code, ExitCode::FAILURE);
-        assert_eq!(applied.planned(Change::Changes), BTreeSet::from(["b"]));
+        let deployed = fixture.deploy().await;
+        assert_eq!(deployed.code, ExitCode::FAILURE);
+        assert_eq!(deployed.planned(Change::Changes), BTreeSet::from(["b"]));
         settle().await;
         let broken = fixture.declared_system("b").await;
         assert_eq!(failed(&fixture.statuses("b").await, &broken), 1);
         fixture.stopped("b", Stage::Switch).await;
         assert_eq!(fixture.hosts["b"].running(), good);
         fixture.declare("b", &["reader"]);
-        let applied = fixture.apply().await;
-        assert_eq!(applied.code, ExitCode::SUCCESS);
+        let deployed = fixture.deploy().await;
+        assert_eq!(deployed.code, ExitCode::SUCCESS);
         fixture.converged().await;
         assert_eq!(fixture.hosts["b"].running(), good);
         fixture.quiet(&[("b", "failed to switch")]);
@@ -1559,7 +1559,7 @@ async fn failed_switch() {
 #[tokio::test]
 async fn away_and_back() {
     scenario(|mut fixture| async move {
-        fixture.apply().await;
+        fixture.deploy().await;
         fixture.converged().await;
         let declarations = fixture.records::<Declaration>().await;
         let deploys = fixture.records::<protocol::Deploy>().await;
@@ -1592,10 +1592,10 @@ async fn away_and_back() {
                 .starts_with(&statuses)
         );
         assert_eq!(fixture.statuses("b").await, b);
-        let applied = fixture.apply().await;
-        assert_eq!(applied.code, ExitCode::SUCCESS);
+        let deployed = fixture.deploy().await;
+        assert_eq!(deployed.code, ExitCode::SUCCESS);
         assert!(
-            applied
+            deployed
                 .changes
                 .values()
                 .all(|change| *change == Change::Unchanged)
@@ -1622,7 +1622,7 @@ async fn away_and_back() {
 #[tokio::test]
 async fn wiped_state() {
     scenario(|mut fixture| async move {
-        fixture.apply().await;
+        fixture.deploy().await;
         fixture.converged().await;
         eventually("a's out-links", || fixture.hosts["a"].links().len() == 2).await;
         let declarations = fixture.records::<Declaration>().await;
@@ -1638,10 +1638,10 @@ async fn wiped_state() {
         fixture.host("a").wipe().await;
         settle().await;
         assert_eq!(fixture.hosts["a"].links(), BTreeSet::new());
-        let applied = fixture.apply().await;
-        assert_eq!(applied.code, ExitCode::SUCCESS);
+        let deployed = fixture.deploy().await;
+        assert_eq!(deployed.code, ExitCode::SUCCESS);
         assert!(
-            applied
+            deployed
                 .changes
                 .values()
                 .all(|change| *change == Change::Unchanged)
@@ -1684,11 +1684,11 @@ async fn wiped_state() {
 async fn interruption() {
     scenario(|mut fixture| async move {
         fixture.host("b").stop().await;
-        let applied = fixture.apply_until(std::future::ready(Ok(()))).await;
-        assert_eq!(applied.code, ExitCode::from(130));
+        let deployed = fixture.deploy_until(std::future::ready(Ok(()))).await;
+        assert_eq!(deployed.code, ExitCode::from(130));
         fixture.host("b").start().await;
         fixture.converged().await;
-        fixture.quiet(&[("apply", "get request failed")]);
+        fixture.quiet(&[("deploy", "get request failed")]);
     })
     .await;
 }
@@ -1756,17 +1756,20 @@ async fn moved_to_b(fixture: &Fixture, before: &Held) {
 #[tokio::test]
 async fn moving_the_log() {
     scenario(|mut fixture| async move {
-        fixture.apply().await;
+        fixture.deploy().await;
         fixture.converged().await;
         let before = Held::read(&fixture).await;
         fixture.move_log("b");
-        let applied = fixture.apply().await;
-        assert_eq!(applied.code, ExitCode::SUCCESS);
-        assert_eq!(applied.planned(Change::Changes), BTreeSet::from(["a", "b"]));
+        let deployed = fixture.deploy().await;
+        assert_eq!(deployed.code, ExitCode::SUCCESS);
+        assert_eq!(
+            deployed.planned(Change::Changes),
+            BTreeSet::from(["a", "b"])
+        );
         moved_to_b(&fixture, &before).await;
         fixture.declare("b", &["reader", "extra"]);
-        let applied = fixture.apply().await;
-        assert_eq!(applied.code, ExitCode::SUCCESS);
+        let deployed = fixture.deploy().await;
+        assert_eq!(deployed.code, ExitCode::SUCCESS);
         fixture.converged().await;
         assert!(fixture.running("b").lists("extra"));
         fixture.quiet(&[]);
@@ -1779,17 +1782,17 @@ async fn moving_the_log() {
 #[tokio::test]
 async fn moving_the_log_to_a_host_that_is_down() {
     scenario(|mut fixture| async move {
-        fixture.apply().await;
+        fixture.deploy().await;
         fixture.converged().await;
         let before = Held::read(&fixture).await;
         let system = fixture.hosts["a"].running();
         fixture.hosts["b"].stop().await;
         fixture.move_log("b");
-        let applied = fixture.apply_until(async {
+        let deployed = fixture.deploy_until(async {
             settle().await;
             Ok(())
         });
-        assert_eq!(applied.await.code, ExitCode::from(130));
+        assert_eq!(deployed.await.code, ExitCode::from(130));
         for restarted in [false, true] {
             if restarted {
                 fixture.hosts["a"].stop().await;
@@ -1816,13 +1819,13 @@ async fn moving_the_log_to_a_host_that_is_down() {
 #[tokio::test]
 async fn moving_the_log_while_its_leader_is_down() {
     scenario(|mut fixture| async move {
-        fixture.apply().await;
+        fixture.deploy().await;
         fixture.converged().await;
         let before = Held::read(&fixture).await;
         fixture.hosts["b"].pause_next_restart();
         fixture.move_log("b");
         let (interrupt, interrupted) = oneshot::channel();
-        let applied = fixture.apply_until(async move {
+        let deployed = fixture.deploy_until(async move {
             interrupted.await.ok();
             Ok(())
         });
@@ -1843,8 +1846,8 @@ async fn moving_the_log_while_its_leader_is_down() {
             fixture.hosts["a"].start().await;
             interrupt.send(()).ok();
         };
-        let (applied, ()) = tokio::join!(applied, moved);
-        assert_eq!(applied.code, ExitCode::from(130));
+        let (deployed, ()) = tokio::join!(deployed, moved);
+        assert_eq!(deployed.code, ExitCode::from(130));
         moved_to_b(&fixture, &before).await;
         fixture.quiet(&[]);
     })
@@ -1857,13 +1860,13 @@ async fn moving_the_log_while_its_leader_is_down() {
 #[tokio::test]
 async fn follower_crashes_before_it_acknowledges_the_end() {
     scenario(|mut fixture| async move {
-        fixture.apply().await;
+        fixture.deploy().await;
         fixture.converged().await;
         let before = Held::read(&fixture).await;
         fixture.hosts["b"].crash_at("the log ends on its leader here; leading from it");
         fixture.move_log("b");
-        let applied = fixture.apply().await;
-        assert_eq!(applied.code, ExitCode::SUCCESS);
+        let deployed = fixture.deploy().await;
+        assert_eq!(deployed.code, ExitCode::SUCCESS);
         moved_to_b(&fixture, &before).await;
         assert!(fixture.hosts["b"].crashed());
         fixture.quiet(&[

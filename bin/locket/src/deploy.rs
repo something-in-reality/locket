@@ -1,8 +1,8 @@
-//! `locket diff` and `locket deploy`: two independent sections, the machines and the services,
+//! `locket diff` and `locket deploy`: two independent sections, the machines and the accounts,
 //! each planned and printed; `deploy` then publishes each, asking nothing. A failure of one section
 //! is reported and the other runs on, and the exit status says whether either failed.
 //!
-//! The accounts section ([`Services`]) needs the root seed and `accounts/` alone: it plans what
+//! The accounts section ([`Accounts`]) needs the root seed and `accounts/` alone: it plans what
 //! each account holds against its declaration and makes the changes, before the machines' are
 //! published.
 //!
@@ -71,7 +71,7 @@ mod accounts;
 #[cfg(test)]
 mod locket;
 
-use accounts::Services;
+use accounts::Accounts;
 
 /// How long an object host has to take the closures a `Declaration` names.
 const HOLD: Duration = Duration::from_secs(300);
@@ -91,10 +91,10 @@ const UNFINISHED: u8 = 75;
 /// them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Verb {
-    /// Print the plans, and change nothing.
-    Plan,
-    /// Print and publish the plans.
-    Apply,
+    /// Print the plans, and change nothing: `locket diff`.
+    Diff,
+    /// Print and publish the plans: `locket deploy`.
+    Deploy,
 }
 
 /// The file a run writes when it changes: the lock of the locket's flake inputs, at `path`,
@@ -126,7 +126,7 @@ impl Written {
 }
 
 /// Runs `verb` over locket `locket`, or the only one, in the directory `settings` finds: reads
-/// the key at `key`, plans both sections at once, prints them, and under [`Verb::Apply`] publishes each.
+/// the key at `key`, plans both sections at once, prints them, and under [`Verb::Deploy`] publishes each.
 /// A chain that holds no locket has an empty machines section. Returns the run's exit code: a
 /// failure unless both sections succeed.
 ///
@@ -147,16 +147,16 @@ pub(crate) async fn run(
         .map(|(_, file)| Written::new(&infrastructure, file));
     let root = settings::read(key)?;
     let live = Live::new(&layout);
-    let services = |locket| Services::plan(&infrastructure, &root, locket, None, &layout, &live);
+    let accounts = |locket| Accounts::plan(&infrastructure, &root, locket, None, &layout, &live);
     let (cluster, mut daemon) = match open(declared.as_ref(), &root).await {
         Ok(Some(opened)) => opened,
         Ok(None) => {
-            let services = services(declaration::Locket::Absent).await;
-            return Ok(sections(Ok(None), services, &written, verb, layout, &live).await);
+            let accounts = accounts(declaration::Locket::Absent).await;
+            return Ok(sections(Ok(None), accounts, &written, verb, layout, &live).await);
         }
         Err(error) => {
-            let services = services(declaration::Locket::Unevaluated).await;
-            return Ok(sections(Err(error), services, &written, verb, layout, &live).await);
+            let accounts = accounts(declaration::Locket::Unevaluated).await;
+            return Ok(sections(Err(error), accounts, &written, verb, layout, &live).await);
         }
     };
     let applied = cluster.close_after(async {
@@ -172,8 +172,8 @@ pub(crate) async fn run(
         let (flake, client) = match (flake, client) {
             (Ok(flake), Ok(client)) => (flake, client),
             (Err(error), _) | (_, Err(error)) => {
-                let services = services(declaration::Locket::Unevaluated).await;
-                return sections(Err(error), services, &written, verb, layout, &live).await;
+                let accounts = accounts(declaration::Locket::Unevaluated).await;
+                return sections(Err(error), accounts, &written, verb, layout, &live).await;
             }
         };
         let credentials = Credentials::new(declaration, &root, client);
@@ -190,7 +190,7 @@ pub(crate) async fn run(
         // checks credentials once it knows the cloud hosts the accounts section creates.
         let (requires, required) = oneshot::channel::<accounts::Required>();
         let (creates, created) = oneshot::channel();
-        let services = async {
+        let accounts = async {
             let required = required.await;
             let locket = match &required {
                 Ok(required) => declaration::Locket::Evaluated(
@@ -200,14 +200,14 @@ pub(crate) async fn run(
                 ),
                 Err(_) => declaration::Locket::Unevaluated,
             };
-            let services =
-                Services::plan(&infrastructure, &root, locket, Some(&disks), &layout, &live).await;
-            let cloud = services.as_ref().map(Services::created);
+            let accounts =
+                Accounts::plan(&infrastructure, &root, locket, Some(&disks), &layout, &live).await;
+            let cloud = accounts.as_ref().map(Accounts::created);
             creates.send(cloud.unwrap_or_default()).ok();
-            services
+            accounts
         };
         let created = async { created.await.unwrap_or_default() };
-        let (machines, services) = tokio::join!(
+        let (machines, accounts) = tokio::join!(
             Context::new(
                 &cluster,
                 &flake,
@@ -219,9 +219,9 @@ pub(crate) async fn run(
                 &layout,
                 &live
             ),
-            services
+            accounts
         );
-        sections(machines.map(Some), services, &written, verb, layout, &live).await
+        sections(machines.map(Some), accounts, &written, verb, layout, &live).await
     });
     Ok(applied.await)
 }
@@ -341,16 +341,16 @@ fn reported<T>(
         .ok()
 }
 
-/// Prints the plans of `machines`, `None` when no cluster is declared, and `services`, each its
+/// Prints the plans of `machines`, `None` when no locket is declared, and `accounts`, each its
 /// section's or why it has none, laid out for `layout`, a blank line between them. Under
-/// [`Verb::Plan`], names the lock when it differs from `written`, the locket's lock with its
-/// bytes before the run. Under [`Verb::Apply`], publishes the services, then the machines, and
+/// [`Verb::Diff`], names the lock when it differs from `written`, the locket's lock with its
+/// bytes before the run. Under [`Verb::Deploy`], publishes the accounts, then the machines, and
 /// prints the [`Summary`]. A failure of one section is reported and the other runs on.
 /// Returns the run's exit code: the machines' when it is a failure, as an interrupt's, and
 /// otherwise a failure when either section failed.
 async fn sections(
     machines: Result<Option<(Plan, Context<'_>)>>,
-    services: Result<Services<'_>>,
+    accounts: Result<Accounts<'_>>,
     written: &Option<Written>,
     verb: Verb,
     layout: Layout,
@@ -358,13 +358,13 @@ async fn sections(
 ) -> ExitCode {
     let mut failed = BTreeSet::new();
     let machines = reported("machines", machines, &mut failed);
-    let services = reported("accounts", services, &mut failed);
+    let accounts = reported("accounts", accounts, &mut failed);
     let sections = machines
         .as_ref()
         .map(|machines| machines.as_ref().map(|(plan, _)| plan.section()));
-    let resources = services
+    let resources = accounts
         .as_ref()
-        .map(|services| (services.render(&layout), services.count()));
+        .map(|accounts| (accounts.render(&layout), accounts.count()));
     print!(
         "{}",
         report::plans(sections.as_ref().map(Option::as_ref), resources, &layout)
@@ -379,11 +379,11 @@ async fn sections(
     for note in machines.iter().flatten().flat_map(|(plan, _)| plan.notes()) {
         eprintln!("{note}");
     }
-    if services.as_ref().is_some_and(Services::failed) {
+    if accounts.as_ref().is_some_and(Accounts::failed) {
         failed.insert("accounts");
     }
     let machines = machines.flatten();
-    if verb == Verb::Plan {
+    if verb == Verb::Diff {
         if let Some(line) = written.as_ref().and_then(Written::wrote) {
             eprintln!("{line}");
         }
@@ -395,8 +395,8 @@ async fn sections(
     }
     println!();
     let mut summary = Summary::default();
-    if let Some(services) = services {
-        let published = services.publish(&layout, live).await;
+    if let Some(accounts) = accounts {
+        let published = accounts.publish(&layout, live).await;
         let published = reported("accounts", published, &mut failed);
         summary.changes = published.unwrap_or_default();
     }
@@ -1655,9 +1655,9 @@ pub(crate) mod tests {
         record(offset, host, status)
     }
 
-    /// Returns a plan and an apply run as `deploy` prints them for `layout`, without styles: the
+    /// Returns a plan and a deploy as `deploy` prints them for `layout`, without styles: the
     /// machines, `a` unchanged and `b` changed in its inputs and a guest's memory, against the
-    /// apply of 09:00; the services of
+    /// deploy of 09:00; the accounts of
     /// [`accounts::tests::esther`]; then each change's outcome, one failing, `b` switching from
     /// the system it ran at 09:00 and running, and the summary.
     fn applied(layout: Layout) -> String {
@@ -1672,11 +1672,11 @@ pub(crate) mod tests {
             changes: BTreeMap::from([(name("b"), changes.map(String::from).to_vec())]),
             ..plan(&[("a", 1), ("b", 2)], Against::Newest(Some(newest)))
         };
-        let services = accounts::tests::esther();
+        let accounts = accounts::tests::esther();
         let section = machines.section();
-        let resources = (services.render(&layout), services.count());
+        let resources = (accounts.render(&layout), accounts.count());
         let mut printed = report::plans(Some(Some(&section)), Some(resources), &layout) + "\n";
-        let table = services.table(&layout);
+        let table = accounts.table(&layout);
         let made = |word, detail: &str| provision::Outcome::Made(word, detail.to_owned());
         let limited = provision::Outcome::Failed(provision::Failure::Limited {
             after: None,
@@ -1727,7 +1727,7 @@ pub(crate) mod tests {
         lines.iter().map(|line| format!("{line}\n")).collect()
     }
 
-    /// A terminal `width` columns wide, twelve minutes after the apply of 09:00.
+    /// A terminal `width` columns wide, twelve minutes after the deploy of 09:00.
     fn terminal(width: usize) -> Layout {
         let now = "2026-11-18T09:12:00Z".parse().expect("a time");
         Layout(Some(layout::Terminal { width, now }))
@@ -1844,9 +1844,9 @@ pub(crate) mod tests {
     #[test]
     fn an_empty_plan_says_no_changes() {
         let machines = plan(&[], Against::Newest(None));
-        let services = accounts::tests::empty();
+        let accounts = accounts::tests::empty();
         let layout = terminal(80);
-        let resources = (services.render(&layout), services.count());
+        let resources = (accounts.render(&layout), accounts.count());
         assert_eq!(
             plain(&report::plans(
                 Some(Some(&machines.section())),
@@ -1870,14 +1870,14 @@ pub(crate) mod tests {
         let settings = Settings {
             directory: Some(infrastructure.path().to_owned()),
         };
-        for verb in [Verb::Plan, Verb::Apply] {
+        for verb in [Verb::Diff, Verb::Deploy] {
             let code = run(&settings, &key, None, verb).await.expect("a run");
             assert_eq!(code, ExitCode::SUCCESS, "{verb:?}");
         }
         let zone = infrastructure.path().join("accounts/cloudflare/012.dev");
         fs_err::create_dir_all(&zone).expect("an account");
         fs_err::write(zone.join("default.toml"), "").expect("its settings");
-        let code = run(&settings, &key, None, Verb::Apply)
+        let code = run(&settings, &key, None, Verb::Deploy)
             .await
             .expect("a run");
         assert_eq!(code, ExitCode::FAILURE);

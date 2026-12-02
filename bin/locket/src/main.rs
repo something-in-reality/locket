@@ -352,10 +352,10 @@ async fn run(arguments: Arguments) -> anyhow::Result<ExitCode> {
     let settings = &arguments.settings;
     match arguments.command {
         Command::Deploy { locket } => {
-            return deploy::run(settings, &settings::key()?, locket, Verb::Apply).await;
+            return deploy::run(settings, &settings::key()?, locket, Verb::Deploy).await;
         }
         Command::Diff { locket } => {
-            return deploy::run(settings, &settings::key()?, locket, Verb::Plan).await;
+            return deploy::run(settings, &settings::key()?, locket, Verb::Diff).await;
         }
         Command::Status {
             locket,
