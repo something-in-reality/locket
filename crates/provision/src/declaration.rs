@@ -11,7 +11,7 @@ use serde_json::Value as Json;
 use crate::error::{Error, Result};
 use crate::plan::Fields;
 use crate::resource::{Kind, Provider, Resource};
-use crate::{cloudflare, github, google_cloud, google_workspace, resend};
+use crate::{cloudflare, github, google_cloud, resend};
 
 /// The directory of the owner's accounts, at the declaration's root.
 pub const ACCOUNTS: &str = "accounts";
@@ -40,8 +40,6 @@ pub(crate) enum File {
     Github(github::Owner),
     /// `accounts/resend/<domain>/`: a sending domain.
     Resend(resend::Domain),
-    /// `accounts/google-workspace/<domain>/`: a Workspace domain, its users and its groups.
-    GoogleWorkspace(google_workspace::Domain),
     /// `accounts/google-cloud/<project>/`: a project, whose resources the locket's hosts
     /// declare.
     GoogleCloud(google_cloud::Project),
@@ -135,13 +133,6 @@ impl File {
                 alone()?;
                 File::Resend(parse(&default, source.default)?)
             }
-            Provider::GoogleWorkspace => {
-                File::GoogleWorkspace(
-                    parse::<google_workspace::Domain>(&default, source.default)?.with(
-                        parse_each::<google_workspace::Resource>(dir, &source.files)?,
-                    ),
-                )
-            }
             Provider::GoogleCloud => {
                 alone()?;
                 File::GoogleCloud(parse(&default, source.default)?)
@@ -162,11 +153,6 @@ impl File {
                 .resources()
                 .into_iter()
                 .map(|(kind, fields)| (Kind::Resend(kind), fields))
-                .collect(),
-            File::GoogleWorkspace(file) => file
-                .resources()
-                .into_iter()
-                .map(|(kind, fields)| (Kind::GoogleWorkspace(kind), fields))
                 .collect(),
             File::GoogleCloud(_) => Vec::new(),
         }
@@ -242,7 +228,7 @@ impl Declaration {
             let provider = source.provider.parse::<Provider>().map_err(|_| {
                 Error::declared(format!(
                     "unknown provider `{}` under `{ACCOUNTS}/`: expected `cloudflare`, `github`, \
-                     `resend`, `google-workspace` or `google-cloud`",
+                     `resend` or `google-cloud`",
                     source.provider
                 ))
             })?;

@@ -3,7 +3,7 @@
 //! limit, for as long as the provider asks within [`LIMITED`], and after a lost or failed answer
 //! as [`again`] says; the pace of one token's writes ([`Pace`]); the wait on an object just made,
 //! or on what is written under it, while its provider answers it absent or not yet shown
-//! ([`found`], [`settled`], [`Api::unsettled`]); and how an answer becomes a [`Failure`]
+//! ([`found`]); and how an answer becomes a [`Failure`]
 //! ([`call`], [`Api`], [`Failed::answered`]) and its body a value with the paths it holds that
 //! the value's type neither reads nor ignores ([`Answer`], [`read`]).
 
@@ -386,15 +386,6 @@ pub(crate) trait Api {
         let _ = body;
         status == StatusCode::TOO_MANY_REQUESTS
     }
-
-    /// Returns whether the error answer of `status` with `body`, beside an absent one, says the
-    /// provider does not yet show what the request names, as its read lags its write: [`found`]
-    /// waits on it as on an absent one ([`settled`]), and any other call reads it as
-    /// [`Failure::answered`] does. None.
-    fn unsettled(status: StatusCode, body: &[u8]) -> bool {
-        let _ = (status, body);
-        false
-    }
 }
 
 /// A request's attempt that failed: the status of its answer, `None` when none was read; whether
@@ -436,7 +427,7 @@ impl Failed {
         };
         Failed {
             status: Some(status.as_u16()),
-            absent: matches!(failure, Failure::Absent(_)) || A::unsettled(status, &body),
+            absent: matches!(failure, Failure::Absent(_)),
             failure,
         }
     }
@@ -467,16 +458,6 @@ pub(crate) async fn call<A: Api, T: Answer>(request: RequestBuilder) -> Call<(T,
     let (client, request) = request.build_split();
     let request = request.map_err(Failure::sent)?;
     sent::<A, T>(&client, &request)
-        .await
-        .map_err(|failed| failed.failure)
-}
-
-/// [`call`] of a request under an object this pass may have just made, sent again as [`found`]
-/// says while `A` answers what it names absent or not yet shown ([`Api::unsettled`]).
-pub(crate) async fn settled<A: Api, T: Answer>(request: RequestBuilder) -> Call<(T, Unseen)> {
-    let (client, request) = request.build_split();
-    let request = request.map_err(Failure::sent)?;
-    found(|| sent::<A, T>(&client, &request))
         .await
         .map_err(|failed| failed.failure)
 }

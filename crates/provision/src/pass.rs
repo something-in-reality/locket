@@ -32,7 +32,7 @@ use crate::kind::{LIMIT, Phase, Removal, Step};
 use crate::plan::{Change, Entry, Fields, Held, Listed, Plan, differences, shown, text};
 use crate::provider::DynProvider;
 use crate::resource::{Provider, Resource};
-use crate::{github, google_workspace, resend};
+use crate::{github, resend};
 
 /// Returns what `call`, an account's read or one change, returns within `limit`, or the failure
 /// of a call whose outcome is unknown.
@@ -146,9 +146,6 @@ fn client<'a>(
         File::Cloudflare(directory) => directory.client(account, bearer()),
         File::Github(_) => Box::new(github::Client::new(account, bearer())),
         File::Resend(_) => Box::new(resend::Client::new(account, bearer())),
-        File::GoogleWorkspace(file) => {
-            Box::new(google_workspace::Client::new(account, file, text)?)
-        }
         File::GoogleCloud(google_cloud::Project { cluster }) => {
             let (cluster, _) = cluster.clone().ok_or_else(unread)?;
             Box::new(google_cloud::Client::new(account, cluster, text, images)?)

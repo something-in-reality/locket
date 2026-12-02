@@ -1,6 +1,6 @@
 //! What Google's APIs share: a service account's key as a provider's token
 //! ([`service_account`]), and a list's pages ([`list`]) and an error's message ([`message`]),
-//! which the Workspace APIs and Cloud Storage answer alike.
+//! which Compute and Cloud Storage answer alike.
 
 use reqwest::RequestBuilder;
 use serde::Deserialize;

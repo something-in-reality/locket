@@ -41,21 +41,6 @@ pub(crate) enum Step {
     /// Resend's domains.
     #[strum(to_string = "resend domain")]
     Domain,
-    /// Google Workspace's users.
-    #[strum(to_string = "google-workspace user")]
-    User,
-    /// Google Workspace's aliases of a user.
-    #[strum(to_string = "google-workspace alias")]
-    Alias,
-    /// Google Workspace's send-as addresses of a user.
-    #[strum(to_string = "google-workspace send_as")]
-    SendAs,
-    /// Google Workspace's groups, with their settings.
-    #[strum(to_string = "google-workspace group")]
-    Group,
-    /// Google Workspace's members of a group.
-    #[strum(to_string = "google-workspace member")]
-    Member,
     /// Google Cloud's network of a locket in a project.
     #[strum(to_string = "google-cloud network")]
     Network,
@@ -108,7 +93,7 @@ pub(crate) enum Removal {
     /// Deleted.
     Delete,
     /// Archived: its boolean `field` set to true, which the provider names `past` once done: a
-    /// repository is archived, a Workspace user suspended.
+    /// repository is archived.
     Archive {
         /// The field an archived object holds true.
         field: &'static str,

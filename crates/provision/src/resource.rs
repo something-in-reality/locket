@@ -6,7 +6,7 @@ use std::fmt;
 use serde_json::Value as Json;
 
 use crate::kind::{self, Exists, Info, Kind as _, Removal, Step};
-use crate::{cloudflare, github, google_cloud, google_workspace, resend};
+use crate::{cloudflare, github, google_cloud, resend};
 
 /// A resource: the account that holds it, and its kind with the name the provider tells it from
 /// its siblings by. The kind names the provider.
@@ -31,8 +31,6 @@ pub enum Kind {
     Github(github::Kind),
     /// A Resend resource.
     Resend(resend::Kind),
-    /// A Google Workspace resource.
-    GoogleWorkspace(google_workspace::Kind),
     /// A Google Cloud resource.
     GoogleCloud(google_cloud::Kind),
 }
@@ -48,9 +46,6 @@ pub enum Provider {
     Github,
     /// Resend: sending domains.
     Resend,
-    /// Google Workspace: a domain's users, their send-as addresses, and its groups.
-    #[strum(serialize = "google-workspace")]
-    GoogleWorkspace,
     /// Google Cloud: a project's instances of the locket's cloud hosts, with their network,
     /// addresses and firewall rules.
     #[strum(serialize = "google-cloud")]
@@ -65,7 +60,6 @@ impl Kind {
             Kind::Cloudflare(_) | Kind::R2(_) => Provider::Cloudflare,
             Kind::Github(_) => Provider::Github,
             Kind::Resend(_) => Provider::Resend,
-            Kind::GoogleWorkspace(_) => Provider::GoogleWorkspace,
             Kind::GoogleCloud(_) => Provider::GoogleCloud,
         }
     }
@@ -78,7 +72,6 @@ impl Kind {
             Kind::R2(kind) => kind.into(),
             Kind::Github(kind) => kind.into(),
             Kind::Resend(kind) => kind.into(),
-            Kind::GoogleWorkspace(kind) => kind.into(),
             Kind::GoogleCloud(kind) => kind.into(),
         }
     }
@@ -102,7 +95,6 @@ impl Kind {
             Kind::R2(kind) => kind,
             Kind::Github(kind) => kind,
             Kind::Resend(kind) => kind,
-            Kind::GoogleWorkspace(kind) => kind,
             Kind::GoogleCloud(kind) => kind,
         }
     }
@@ -120,7 +112,6 @@ impl Kind {
             (Kind::R2(kind), Kind::R2(listed)) => kind.names(listed),
             (Kind::Github(kind), Kind::Github(listed)) => kind.names(listed),
             (Kind::Resend(kind), Kind::Resend(listed)) => kind.names(listed),
-            (Kind::GoogleWorkspace(kind), Kind::GoogleWorkspace(listed)) => kind.names(listed),
             (Kind::GoogleCloud(kind), Kind::GoogleCloud(listed)) => kind.names(listed),
             _ => false,
         }
@@ -142,9 +133,6 @@ impl Kind {
             Kind::Resend(kind) => kind
                 .discriminator()
                 .map(|(kind, field, value)| (Kind::Resend(kind), field, value)),
-            Kind::GoogleWorkspace(kind) => kind
-                .discriminator()
-                .map(|(kind, field, value)| (Kind::GoogleWorkspace(kind), field, value)),
             Kind::GoogleCloud(kind) => kind
                 .discriminator()
                 .map(|(kind, field, value)| (Kind::GoogleCloud(kind), field, value)),

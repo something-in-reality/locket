@@ -823,12 +823,12 @@ fn relay_is_the_one_the_declaration_names() {
 }
 
 /// Writes the accounts `accounts/` declares in `dir`: the Cloudflare zones `012.dev` and
-/// `cover.dev`, and the Google Workspace domain `012.dev`.
+/// `cover.dev`, and the GitHub owner `012-dev`.
 fn with_services(dir: &Path) {
     for (account, text) in [
         ("cloudflare/012.dev", ""),
         ("cloudflare/cover.dev", ""),
-        ("google-workspace/012.dev", "admin = \"someone@012.dev\"\n"),
+        ("github/012-dev", ""),
     ] {
         let path = dir.join("accounts").join(account);
         fs::create_dir_all(&path).expect("the account's directory");
@@ -859,8 +859,7 @@ fn services_refused(case: &str, edit: impl FnOnce(&Path)) -> Error {
 
 // The accounts are read from `accounts/` at the declaration's root, which holds no
 // cluster: a provider whose token is missing is unread once, whatever its count of accounts, naming
-// the token to seal; a Workspace token that is no service account's key is refused by the
-// provider's reader; a declaration without `accounts/` declares nothing. A file under a provider
+// the token to seal; a declaration without `accounts/` declares nothing. A file under a provider
 // other than its token, an account without `default.toml`, a file of an account other than TOML,
 // and a directory naming no provider are refused.
 #[tokio::test(flavor = "multi_thread")]
@@ -877,25 +876,7 @@ async fn services_are_read_from_the_declarations_root_without_a_cluster() {
     };
     assert_eq!(
         unread(dir.path()).await,
-        [missing("cloudflare"), missing("google-workspace")]
-    );
-    let token: Secret = "accounts/google-workspace/token.secret"
-        .parse()
-        .expect("a token's path");
-    token
-        .write(&known_root(), dir.path(), b"not a key")
-        .expect("the sealed token");
-    assert_eq!(
-        unread(dir.path()).await,
-        [
-            missing("cloudflare"),
-            (
-                String::from("google-workspace"),
-                String::from(
-                    "failed to read the google-workspace token: invalid service account key: not JSON"
-                ),
-            ),
-        ]
+        [missing("cloudflare"), missing("github")]
     );
 
     for (case, file) in [
@@ -911,7 +892,7 @@ async fn services_are_read_from_the_declarations_root_without_a_cluster() {
         ),
         (
             "an account without default.toml",
-            "github/012-dev/website.toml",
+            "resend/012.dev/other.toml",
         ),
     ] {
         let refusal = services_refused(case, |dir| {

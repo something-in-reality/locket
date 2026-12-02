@@ -63,7 +63,6 @@ fn accounts(declaration: &Declaration, server: &MockServer) -> Accounts<'static>
                 token(),
                 &format!("{uri}/resend/"),
             )),
-            File::GoogleWorkspace(_) => panic!("these tests declare no Google Workspace account"),
             File::GoogleCloud(_) => panic!("these tests declare no Google Cloud project"),
         };
         if let Ok(clients) = clients.entry(*provider).or_insert(Ok(BTreeMap::new())) {

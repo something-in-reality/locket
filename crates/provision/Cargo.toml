@@ -51,7 +51,7 @@ octocrab = { version = "0.54.9", default-features = false, features = [
 http = "1"
 # Resend's SDK over locket's own `reqwest` client: rustls on ring, not its default native TLS.
 resend-rs = { version = "0.38", default-features = false }
-# The signer of a Google Workspace token's assertion. Default features are off: their
+# A Google Cloud service account's credentials. Default features are off: their
 # `default-rustls-provider` and `default-idtoken-backend` select aws-lc-rs, and the client
 # installs ring as rustls's default provider instead.
 google-cloud-auth = { version = "1.19", default-features = false }
@@ -75,15 +75,9 @@ tar = { version = "0.4", default-features = false }
 tempfile.workspace = true
 # A token in memory, redacted from `Debug`.
 secrecy.workspace = true
-# A Google Workspace assertion's encoding.
-data-encoding = "2"
-# A new Workspace user's random password.
-getrandom.workspace = true
 strum.workspace = true
 
 [dev-dependencies]
 # A provider's API served on loopback, each exchange stated as the provider documents it.
 wiremock = "0.6.5"
-# The signature a test's signer of a Google Workspace assertion returns.
-bytes = "1"
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "test-util"] }
