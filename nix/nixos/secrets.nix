@@ -38,6 +38,10 @@ let
   opener = {
     description = "locket's secrets";
     wantedBy = [ "multi-user.target" ];
+    # The seed at /boot/locket, which locket-credential.service writes on a host's first boot
+    # from the volume labelled `locket`.
+    wants = [ "locket-credential.service" ];
+    after = [ "locket-credential.service" ];
     # Each user's hjem activation links that user's secrets to their place below the link.
     before = map (user: "hjem-activate@${user}.service") config.locket.users;
     unitConfig.RequiresMountsFor = [ generations ];

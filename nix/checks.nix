@@ -215,6 +215,8 @@
           assert !opener.stopIfChanged;
           assert lib.elem "hjem-activate@dyl.service" opener.before;
           assert lib.elem "multi-user.target" opener.wantedBy;
+          assert lib.elem "locket-credential.service" opener.wants;
+          assert lib.elem "locket-credential.service" opener.after;
           assert opener.serviceConfig.LoadCredential == "locket:/boot/locket";
           assert opener.serviceConfig.PrivateNetwork;
           assert opener.serviceConfig.ProtectSystem == "strict";
