@@ -1,18 +1,4 @@
-//! [`Log`]: a log server's client, reached over iroh. A [`Writer`] appends to one topic, each
-//! append conditional on the topic's newest record once [`Writer::after`] names it, and a fold
-//! keeps a value of one topic current.
-//!
-//! The client reconnects on its own: a writer reopens its stream and sends its payloads again, a
-//! fold's subscription resumes after the last record it folded, and both wait between attempts on
-//! an exponential backoff. Every wait for the log has one bound, the client's timeout, [`ANSWER`]
-//! unless [`Log::timeout`] sets another or none: an append and a fold's history end with
-//! [`Error::TimedOut`] once the log has gone that long without answering, and a live fold holds
-//! what it read and subscribes again without end. A client's [`Reachability`] is
-//! [`Reachability::Away`] once the log has answered none of its writers and folds for [`ANSWER`],
-//! and [`Reachability::Answering`] again when the log answers; the client logs each change, at
-//! `warn` naming the log's host and at `info`. A fold reads a record whose payload is its format's
-//! version, and skips every other record: one of another version, logged at `warn`, and one that
-//! fails to decode, logged at `error`.
+//! [`Log`], a log server's client, and its [`Writer`].
 
 use std::convert::Infallible;
 use std::future::Future;
@@ -37,12 +23,11 @@ use crate::record::{Payload, Record};
 /// How many items a stream buffers between the log and its reader.
 const BUFFER: usize = 64;
 
-/// The longest a wait for the log's answer lasts unless [`Log::timeout`] sets another bound: an
-/// append and a fold's history end with [`Error::TimedOut`] once the log has answered nothing for
-/// it, a client's [`Reachability`] is [`Reachability::Away`] once its log has answered none of its
-/// writers and folds for it, and `belmont` and a host's tasks bound their own waits on the log by
-/// it. It is the 30 s after which iroh gives up a path through a relay that carries no traffic:
-/// past it the transport itself counts the log's host lost.
+/// The default bound on a wait for the log's answer ([`Log::timeout`]).
+///
+/// It is the 30 s after which iroh gives up a relay path that carries no traffic, so past it the
+/// transport itself counts the log's host lost. `belmont` and a host's tasks bound their own waits
+/// on the log by it.
 pub const ANSWER: Duration = Duration::from_secs(30);
 
 /// The waits before each reconnect: from 100 ms, doubling up to 30 s, without end.
@@ -51,7 +36,12 @@ pub(crate) const BACKOFF: ExponentialBuilder = ExponentialBuilder::new()
     .with_max_delay(Duration::from_secs(30))
     .without_max_times();
 
-/// A log server's client: its endpoint id, dialled with this endpoint on the log's ALPN.
+/// A log server's client, dialled with this endpoint on the log's ALPN.
+///
+/// The client reconnects on its own, on an exponential backoff: a writer sends its unanswered
+/// payloads again on a new stream, and a fold resumes after the last record it folded. Each wait
+/// for the log is bounded by [`Log::timeout`], [`ANSWER`] by default. Each change of the client's
+/// [`Reachability`] is logged, at `warn` naming the log's host or at `info`.
 ///
 /// # Examples
 ///
@@ -92,8 +82,7 @@ pub struct Log {
     outage: Arc<Outage>,
 }
 
-/// Whether a client's log answers: [`Reachability::Away`] once the log has answered none of the
-/// client's writers and folds for [`ANSWER`], until it answers one.
+/// Whether a client's log answers its writers and folds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Reachability {
     /// The log answers, or has failed to answer for less than [`ANSWER`].
@@ -103,15 +92,15 @@ pub enum Reachability {
 }
 
 impl Log {
-    /// Returns the client of the log `log`, dialled with `endpoint` at its endpoint, which the host that serves it binds.
+    /// Returns the client of log `log`, dialled with `endpoint`.
     #[must_use]
     pub fn new(endpoint: Endpoint, log: Id<identity::Log>) -> Log {
         let log = EndpointId::from(log);
         Log::from_client(irpc::Client::iroh(endpoint, log, ALPN), log)
     }
 
-    /// Returns the log reached through `client`, the log at the endpoint `log`, read from its first
-    /// record, with its waits bounded by [`ANSWER`].
+    /// Returns the client of the log at endpoint `log` through `client`, read from its first
+    /// record, bounded by [`ANSWER`].
     pub(crate) fn from_client(client: irpc::Client<Protocol>, log: EndpointId) -> Log {
         Log {
             reads: client.clone(),
@@ -122,8 +111,7 @@ impl Log {
         }
     }
 
-    /// Returns the log as read after the record at `offset`: its folds fold each topic from the
-    /// first record after that one, as [`Writer::after`] names the record an append follows.
+    /// Returns the log as read after the record at `offset`: its folds start at the next record.
     #[must_use]
     pub fn after(&self, offset: Offset) -> Log {
         Log {
@@ -132,11 +120,11 @@ impl Log {
         }
     }
 
-    /// Returns the log with each wait for its answer bounded by `timeout`, or unbounded when it is
-    /// `None`, as [`std::net::TcpStream::set_read_timeout`] takes it: an append, and a fold until
-    /// it holds the topic's history, end with [`Error::TimedOut`] once the log has answered
-    /// nothing for `timeout`, and wait for the log without end when there is none. The bound is
-    /// [`ANSWER`] until this sets another.
+    /// Returns the log with each wait for its answer bounded by `timeout`, or unbounded if `None`,
+    /// as [`std::net::TcpStream::set_read_timeout`] takes it.
+    ///
+    /// An append, and a fold until it holds the topic's history, ends with [`Error::TimedOut`]
+    /// once the log has answered nothing for `timeout`.
     #[must_use]
     pub fn timeout(&self, timeout: Option<Duration>) -> Log {
         Log {
@@ -146,7 +134,7 @@ impl Log {
     }
 
     /// Returns the log that appends as this one does and folds through `replica`, a client of a
-    /// store that follows this log, so its folds hold what that store holds.
+    /// store that follows this log.
     #[must_use]
     pub fn reading_from(&self, replica: &Log) -> Log {
         Log {
@@ -155,14 +143,13 @@ impl Log {
         }
     }
 
-    /// Returns the client's [`Reachability`], which changes as its writers and folds find the log
-    /// away and answering again.
+    /// Returns the client's [`Reachability`].
     #[must_use]
     pub fn reachability(&self) -> watch::Receiver<Reachability> {
         self.outage.reachability.subscribe()
     }
 
-    /// Returns a writer of `T`'s topic. The log authorizes each append as it arrives.
+    /// Returns a writer of `T`'s topic.
     #[must_use]
     pub fn writer<T: Payload>(&self) -> Writer<T> {
         Writer {
@@ -175,22 +162,20 @@ impl Log {
         }
     }
 
-    /// Folds `T`'s topic into an `S` with `f`, from the topic's first record, or the first after
-    /// the record [`Log::after`] names, and returns the folded value, which `f` then extends
-    /// with each live record.
+    /// Folds `T`'s topic into an `S` with `f`, from the topic's first record or the first after
+    /// [`Log::after`], and keeps the value current with each live record.
     ///
-    /// The returned receiver holds only complete values: it exists once every record stored as
-    /// the fold subscribes is folded, and dropping the future before then stops the fold. When
-    /// the log is found empty again, the topic is folded again from `S::default()` and replaces
-    /// the value once complete. A task extends the value until every receiver is dropped. A
-    /// record that fails to read as `T`, of another version than those `T` reads or failing to
-    /// decode, is skipped and logged, so one record ends no fold.
+    /// The receiver holds only complete values: it exists once the history stored when the fold
+    /// subscribed is folded, and dropping the future before then stops the fold. If the log is
+    /// found empty again, the topic is folded again from `S::default()` and replaces the value
+    /// once complete. A task extends the value, subscribing again as needed, until every receiver
+    /// is dropped. A record this build cannot read as `T` is skipped and logged: at `warn` for
+    /// another version, at `error` if it fails to decode.
     ///
     /// # Errors
     ///
-    /// [`Error::Refused`] when the log refuses the subscription, and [`Error::TimedOut`] when the
-    /// log sends none of the topic's history for the client's timeout ([`Log::timeout`]). The live
-    /// fold subscribes again for as long as a receiver is held.
+    /// [`Error::Refused`] if the log refuses the subscription, and [`Error::TimedOut`] if it sends
+    /// none of the history within the client's timeout.
     pub async fn fold<T, S, F>(&self, mut f: F) -> Result<watch::Receiver<S>>
     where
         T: Payload,
@@ -213,8 +198,7 @@ impl Log {
     }
 }
 
-/// The log's outage as one client sees it: the log's host, since when the log has answered
-/// nothing while it does, and the client's [`Reachability`].
+/// The log's outage as one client sees it.
 #[derive(Debug)]
 struct Outage {
     log: EndpointId,
@@ -223,8 +207,7 @@ struct Outage {
 }
 
 impl Outage {
-    /// Returns the outage of the log on `log`, which answers until a writer or a fold finds
-    /// otherwise.
+    /// Returns the outage of the log on `log`, answering until a writer or fold finds otherwise.
     fn new(log: EndpointId) -> Self {
         Outage {
             log,
@@ -233,10 +216,11 @@ impl Outage {
         }
     }
 
-    /// Notes that the log failed to answer, and makes it [`Reachability::Away`] once the log has
-    /// answered nothing for [`ANSWER`]. Returns how long remains until then while it answers,
-    /// which bounds the caller's wait before its next attempt, so an outage of [`ANSWER`] is
-    /// noted as it ends.
+    /// Notes that the log failed to answer, making it [`Reachability::Away`] once it has answered
+    /// nothing for [`ANSWER`].
+    ///
+    /// Returns the time left until then, which bounds the caller's next wait, so the outage is
+    /// noted when it reaches [`ANSWER`].
     fn lost(&self) -> Option<Duration> {
         let mut unanswered = self
             .unanswered
@@ -261,8 +245,7 @@ impl Outage {
         self.set(Reachability::Answering);
     }
 
-    /// Sets the client's reachability, and logs each change: at `warn` that the log is away, and
-    /// at `info` that it answers again.
+    /// Sets the client's reachability, logging each change.
     fn set(&self, reachability: Reachability) {
         let changed = self
             .reachability
@@ -279,8 +262,7 @@ impl Outage {
     }
 }
 
-/// A writer of `T`'s topic, the stream it appends on while one is open, and for a conditional
-/// writer the offset the topic's records must end before.
+/// A writer of `T`'s topic, created by [`Log::writer`].
 #[derive(Debug)]
 pub struct Writer<T> {
     client: irpc::Client<Protocol>,
@@ -291,7 +273,7 @@ pub struct Writer<T> {
     payload: PhantomData<fn(&T)>,
 }
 
-/// An open stream of appends: the payloads it sends, and the log's answers.
+/// An open stream of appends and the log's answers.
 #[derive(Debug)]
 struct Opened {
     payloads: mpsc::Sender<Appended>,
@@ -299,10 +281,9 @@ struct Opened {
 }
 
 impl<T: Payload> Writer<T> {
-    /// Makes the writer conditional: the log stores its next append only while the topic's
-    /// newest record is `newest`, or while the topic is empty when `newest` is `None`, as
-    /// Kubernetes stores an update only at the `resourceVersion` it names. Each stored append
-    /// becomes the newest record the writer's next append expects.
+    /// Makes the writer conditional: the log stores its next append only if the topic's newest
+    /// record is `newest`, or the topic is empty for `None`, as Kubernetes stores an update only
+    /// at the `resourceVersion` it names. Each stored append becomes the newest the next expects.
     #[must_use]
     pub fn after(self, newest: Option<Offset>) -> Writer<T> {
         Writer {
@@ -311,34 +292,32 @@ impl<T: Payload> Writer<T> {
         }
     }
 
-    /// Appends `payload` and returns its offset, as [`Writer::append_all`] appends one payload.
+    /// Appends `payload` and returns its offset, as [`Writer::append_all`] does.
     ///
     /// # Errors
     ///
-    /// [`Error::Refused`] when the log refuses the append: this endpoint is outside the topic's
-    /// writers, or the topic's name is outside the log's bounds. [`Error::Conflict`] when the
-    /// writer is conditional and the topic's newest record is another. [`Error::TimedOut`] when
-    /// the log answers nothing for the client's timeout ([`Log::timeout`]); the log may hold the
-    /// payload all the same. The writer stays usable.
+    /// - [`Error::Refused`] if the log refuses the append.
+    /// - [`Error::Conflict`] if the writer is conditional and the topic's newest record is
+    ///   another.
+    /// - [`Error::TimedOut`] if the log answers nothing within the client's timeout; the payload
+    ///   may be stored all the same.
+    ///
+    /// The writer stays usable after each.
     pub async fn append(&mut self, payload: &T) -> Result<Offset> {
         let mut appended = self.append_all([payload]).await;
         appended.pop().expect("one result for each payload")
     }
 
-    /// Appends each of `payloads` in order, and returns each one's offset or its refusal, as
-    /// [`Writer::append`] returns it, in that order.
+    /// Appends each of `payloads` in order and returns each result, as [`Writer::append`] does.
     ///
-    /// The payloads go to the log together on the writer's stream, and the log commits those
-    /// that arrive together as one group, so a burst costs one round trip. A conditional writer
-    /// sends each payload once the one before is answered, since each stored append is the
-    /// record the next expects.
+    /// The payloads go together on the writer's stream and the log commits those that arrive
+    /// together as one group, so a burst costs one round trip; a conditional writer sends each
+    /// once the one before is answered. The log authorizes each append as it arrives.
     ///
-    /// The log authorizes each append as it arrives. Appends whose answers are lost are sent
-    /// again on a new stream, so a payload is stored at least once; a conditional append
-    /// delivered again is answered with its offset. Once the log has answered none of them for the
-    /// client's timeout, each payload still unanswered ends as [`Error::TimedOut`]. The open stream
-    /// leaves the writer while appends await their answers, so a dropped call leaves the next to
-    /// open another.
+    /// Payloads whose answers are lost are sent again on a new stream, so each is stored at least
+    /// once; a conditional append delivered again is answered with its offset. Once the log has
+    /// answered none for the client's timeout, each payload still unanswered ends as
+    /// [`Error::TimedOut`]. A dropped call leaves the writer to open a new stream.
     pub async fn append_all<'a>(
         &mut self,
         payloads: impl IntoIterator<Item = &'a T>,
@@ -383,9 +362,10 @@ impl<T: Payload> Writer<T> {
         appended
     }
 
-    /// Sends `burst` on the writer's stream and returns the log's answers, in order: one for each
-    /// payload, or fewer when the stream fails to open or ends first, after `backoff`'s next
-    /// wait. A stream that answered every payload stays the writer's.
+    /// Sends `burst` on the writer's stream and returns the log's answers in order.
+    ///
+    /// If the stream fails to open or ends first, returns fewer, after `backoff`'s next wait. A
+    /// stream that answered every payload stays the writer's.
     async fn send(&mut self, burst: &[Vec<u8>], backoff: &mut ExponentialBackoff) -> Vec<Answer> {
         let Some(Opened {
             payloads,
@@ -425,7 +405,7 @@ impl<T: Payload> Writer<T> {
         received
     }
 
-    /// Returns the writer's open stream, which leaves the writer, or opens one.
+    /// Takes the writer's open stream, or opens one.
     async fn open(&mut self) -> Option<Opened> {
         if let Some(opened) = self.opened.take() {
             return Some(opened);
@@ -455,9 +435,7 @@ enum Event {
     Reset,
 }
 
-/// A subscription to one topic across reconnects: the log it follows, its client's timeout and
-/// outage, the offset it resumes from, the stream of the log's items while one is open, the waits
-/// before resubscribing, and whether its fold is live.
+/// A subscription to one topic across reconnects.
 #[derive(Debug)]
 struct Subscription {
     client: irpc::Client<Protocol>,
@@ -472,8 +450,9 @@ struct Subscription {
 }
 
 impl Subscription {
-    /// Returns the subscription to `topic` of `log`, from the record its folds start at, which
-    /// subscribes on its first receive.
+    /// Returns the subscription to `topic` of `log` from the record its folds start at.
+    ///
+    /// It subscribes on its first receive.
     fn new(log: &Log, topic: &'static str) -> Self {
         Subscription {
             client: log.reads.clone(),
@@ -493,8 +472,8 @@ impl Subscription {
     ///
     /// # Errors
     ///
-    /// [`Error::Refused`] when the log refuses the subscription, and [`Error::TimedOut`] when a
-    /// fold's history waits the client's timeout for its next event.
+    /// [`Error::Refused`] if the log refuses the subscription, and [`Error::TimedOut`] if a fold's
+    /// history waits longer than the client's timeout for its next event.
     async fn recv(&mut self) -> Result<Event> {
         let bound = if self.live { None } else { self.timeout };
         let topic = self.topic;
@@ -563,13 +542,12 @@ impl Subscription {
         }
     }
 
-    /// Folds the records up to the next catch-up marker with `f` into a fresh `S`, which the log
-    /// found empty again starts from `S::default()`.
+    /// Folds the records up to the next catch-up marker into a fresh `S` with `f`.
     ///
     /// # Errors
     ///
-    /// [`Error::Refused`] when the log refuses the subscription, and [`Error::TimedOut`] when the
-    /// fold's history waits the client's timeout for its next event.
+    /// [`Error::Refused`] if the log refuses the subscription, and [`Error::TimedOut`] if the
+    /// history waits longer than the client's timeout for its next event.
     async fn history<T, S>(&mut self, f: &mut impl FnMut(&mut S, Record<T>)) -> Result<S>
     where
         T: Payload,
@@ -616,9 +594,8 @@ where
     }
 }
 
-/// Decodes `record`'s payload as `T`, or logs the record and returns `None`: at `warn` when it is
-/// a version of `T`'s format other than those this build reads, and at `error` when it fails to
-/// decode, as a record appended by a faulty writer does.
+/// Decodes `record`'s payload as `T`, or logs the record and returns `None`: at `warn` for
+/// another version of `T`'s format, at `error` if it fails to decode.
 fn decode<T: Payload>(record: Record<Vec<u8>>) -> Option<Record<T>> {
     let offset = record.offset;
     match record.decode::<T>() {
@@ -639,8 +616,9 @@ fn timed_out(topic: &'static str, bound: Duration) -> Error {
     Error::TimedOut { topic, bound }
 }
 
-/// Awaits `future` until `bound` has passed since `start`, or without end when there is no bound,
-/// and returns its output, or the bound once it passes first.
+/// Awaits `future` until `bound` has passed since `start`, without end if there is no bound.
+///
+/// Returns its output, or the bound if that passes first.
 async fn within<F: Future>(
     start: Instant,
     bound: Option<Duration>,

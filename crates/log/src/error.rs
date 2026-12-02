@@ -1,5 +1,4 @@
-//! The crate's error: the log refusing, the log failing to answer, and the store failing beneath
-//! the server.
+//! The crate's [`Error`].
 
 use std::time::Duration;
 
@@ -11,15 +10,13 @@ pub type Result<T, E = Error> = std::result::Result<T, E>;
 /// What `log` refuses.
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
-    /// The log refused an append or a subscription: an author outside a topic's writers, or a
-    /// topic's name outside the log's bounds.
+    /// The log refused an append or a subscription.
     #[error("the log refused the request: {reason}")]
     Refused {
         /// The log's reason.
         reason: String,
     },
-    /// The log stored nothing: the writer is conditional, and the topic's newest record is
-    /// another than the one it expects.
+    /// A conditional append found another newest record than expected; nothing is stored.
     #[error(
         "mismatched newest record: expected {}, found offset {found}",
         expected.map_or_else(|| String::from("none"), |offset| format!("offset {offset}"))
@@ -30,8 +27,7 @@ pub enum Error {
         /// The topic's newest record.
         found: Offset,
     },
-    /// The log answered nothing within the bound: its host is unreachable, or its store has
-    /// stopped writing. The log may hold an append that ends so.
+    /// The log did not answer within its bound. An append that ends so may still be stored.
     #[error(
         "the log timed out after {}",
         jiff::fmt::friendly::SpanPrinter::new().unsigned_duration_to_string(.bound)
@@ -42,13 +38,12 @@ pub enum Error {
         /// How long the log went without answering.
         bound: Duration,
     },
-    /// The store failed. Every append of a batch that fails to store shares the failure, and
-    /// every later append fails as fjall's `Poisoned`.
+    /// The store failed. Every append of the failed batch shares the failure, and later appends
+    /// fail as fjall's `Poisoned`.
     #[cfg(feature = "server")]
     #[error(transparent)]
     Store(std::sync::Arc<fjall::Error>),
-    /// The store departs from the layout it writes: a key other than an offset, or a malformed
-    /// id.
+    /// The store holds other than what it writes.
     #[cfg(feature = "server")]
     #[error("expected {expected} in the store, found {found}")]
     Layout {
@@ -57,9 +52,7 @@ pub enum Error {
         /// What it holds.
         found: String,
     },
-    /// The store refuses a write in its mode: an append to a replica or to a log that has ended
-    /// on it, a leader's record out of order or into a store that is no replica, or a change of
-    /// mode its mode does not take.
+    /// The store's mode does not take the write.
     #[cfg(feature = "server")]
     #[error("the store refuses the write: {reason}")]
     Unwritable {

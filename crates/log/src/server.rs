@@ -1,8 +1,4 @@
-//! The log's server: [`Server`], the protocol handler that authorizes each append as it arrives
-//! and serves the store, routed on [`ALPN`](crate::ALPN), and reached in process by its own host;
-//! and the log's replication: a follower copies the leader's records into its own store at their
-//! offsets ([`Server::follow`]) until the leader ends the log on its store and hands it over
-//! ([`Server::hand_over`]), and [`ask`] answers whether the log's id answers a follower.
+//! The log's [`Server`] and its replication to one follower.
 
 mod store;
 
@@ -33,9 +29,8 @@ use crate::{ALPN, MAX_TOPIC};
 pub use store::Mode;
 use store::{READ, Store};
 
-/// How long a follower that took the lead waits for its leader to end the stream once it has
-/// acknowledged the end, so the acknowledgement is delivered before the follower's connection
-/// closes.
+/// How long a follower that took the lead waits for its former leader to end the stream after
+/// acknowledging the end, so the acknowledgement is delivered.
 const DELIVERED: Duration = Duration::from_secs(5);
 
 /// How many requests wait for the server from a client in process.
@@ -44,19 +39,18 @@ const QUEUE: usize = 64;
 /// How many appends of one stream wait in the store's queue for their answers.
 const PIPELINE: usize = 256;
 
-/// Whether an author writes a topic: the function the log asks for each append.
+/// Whether an author writes a topic, asked for each append.
 type Writes = dyn Fn(&EndpointId, &str) -> bool + Send + Sync;
 
-/// Whether an endpoint follows the log: the function the log asks for each follower's stream.
+/// Whether an endpoint follows the log, asked for each follower's stream.
 type Follows = dyn Fn(&EndpointId) -> bool + Send + Sync;
 
-/// The log's server: the function that authorizes each append, and the store it serves.
+/// The log's server: an iroh protocol handler over a fjall store.
 ///
-/// Every endpoint its host admits reads every topic, and a topic nobody has written reads as
-/// empty. An append is stored when the function answers that its author writes its topic, asked
-/// as the append arrives. The author of every record is the endpoint of the connection it arrived
-/// on, and its time is the log's clock, which holds or advances from each offset to the next. The
-/// server holds every record.
+/// Every endpoint its host admits reads every topic; a topic nobody has written reads as empty.
+/// An append is stored if its author writes its topic, asked as it arrives. A record's author is
+/// the endpoint of the connection it arrived on, and its time the log's clock, which never
+/// decreases. The server holds every record.
 ///
 /// # Examples
 ///
@@ -78,11 +72,10 @@ type Follows = dyn Fn(&EndpointId) -> bool + Send + Sync;
 /// # }
 /// ```
 ///
-/// The log is replicated as Kafka replicates a partition, with one follower: a store is the
-/// log's leader, a replica that follows it, or one the log has ended on ([`Mode`]). A follower,
-/// an endpoint the function given to [`Server::follows`] answers for, reads every record from an
-/// offset and each as it is stored; once the log has ended on the leader's store, the follower
-/// reads the end marker after the last record and leads from it.
+/// The log is replicated as Kafka replicates a partition, with one follower. A store leads the
+/// log, follows it as a replica, or has ended it ([`Mode`]). A follower, an endpoint
+/// [`Server::follows`] admits, reads every record from an offset and each as it is stored; once
+/// the log has ended on the leader's store, it reads the end marker and leads from it.
 #[derive(Clone)]
 pub struct Server {
     writes: Arc<Writes>,
@@ -101,14 +94,13 @@ impl fmt::Debug for Server {
 }
 
 impl Server {
-    /// Opens the store in `dir`, creating it when absent, to store each append whose author
-    /// `writes` its topic, asked as the append arrives.
+    /// Opens or creates the store in `dir`, storing each append whose author `writes` its topic.
     ///
     /// # Errors
     ///
-    /// [`Error::Store`](crate::Error::Store) when the store fails to open, and
-    /// [`Error::Layout`](crate::Error::Layout) and [`Error::Entry`](crate::Error::Entry) when it
-    /// departs from the layout it writes.
+    /// [`Error::Store`](crate::Error::Store) if the store cannot be opened, and
+    /// [`Error::Layout`](crate::Error::Layout) or [`Error::Entry`](crate::Error::Entry) if it
+    /// holds other than what it writes.
     pub fn open(
         dir: impl AsRef<Path>,
         writes: impl Fn(&EndpointId, &str) -> bool + Send + Sync + 'static,
@@ -122,8 +114,9 @@ impl Server {
         })
     }
 
-    /// Returns the server with each follower's stream authorized by `follows`, asked as the
-    /// stream opens; without it the log has no follower.
+    /// Returns the server with each follower's stream authorized by `follows` as it opens.
+    ///
+    /// Without it the log has no follower.
     #[must_use]
     pub fn follows(self, follows: impl Fn(&EndpointId) -> bool + Send + Sync + 'static) -> Server {
         Server {
@@ -132,18 +125,18 @@ impl Server {
         }
     }
 
-    /// Creates the store in `dir` as a replica of the log it will follow, unless a store is
-    /// there, so a process that opens it follows the log and never leads an empty one.
+    /// Creates the store in `dir` as a replica, unless a store is there, so a process that opens
+    /// it follows the log and never leads an empty one.
     ///
     /// # Errors
     ///
-    /// [`Error::Store`](crate::Error::Store) when the store fails to create.
+    /// [`Error::Store`](crate::Error::Store) if the store cannot be created.
     pub fn create_replica(dir: impl AsRef<Path>) -> Result<()> {
         Store::create_replica(dir.as_ref())
     }
 
-    /// Returns whether `dir` holds a store, which [`Server::open`] opens as it is; otherwise
-    /// `open` creates a store that leads a new, empty log.
+    /// Returns whether `dir` holds a store; if not, [`Server::open`] creates one that leads a
+    /// new, empty log.
     #[must_use]
     pub fn exists(dir: impl AsRef<Path>) -> bool {
         Store::exists(dir.as_ref())
@@ -155,20 +148,21 @@ impl Server {
         *self.store.mode().borrow()
     }
 
-    /// Follows the log at `log`, dialled with `endpoint`, into this store from its end, a store
-    /// the log ended on first becoming a replica of its next leader: adopts the log's id while
-    /// the store holds no record, ingests each record at its offset, and on the leader's end
-    /// marker leads from it, and returns the marker for the caller to acknowledge
-    /// ([`Ended::acknowledge`]) once it serves the log. A store that already leads at the marker's
-    /// offset takes it again. The stream is opened again after the backoff while the log does not
-    /// answer; records stored before a stream ends stay stored.
+    /// Follows the log at `log`, dialled with `endpoint`, into this store from its end, until the
+    /// leader's end marker; then leads from it.
+    ///
+    /// Each record is stored at its offset; an empty store adopts the log's id, and a store the
+    /// log ended on first becomes a replica. Returns the marker for the caller to acknowledge
+    /// ([`Ended::acknowledge`]) once it serves the log; a store already leading at the marker's
+    /// offset takes it again. While the log does not answer, the stream is reopened after the
+    /// backoff; records stored before a stream ends stay stored.
     ///
     /// # Errors
     ///
-    /// [`Error::Refused`](crate::Error::Refused) when the log refuses this follower,
-    /// [`Error::Layout`](crate::Error::Layout) when the store holds another log's records, and
-    /// [`Error::Unwritable`](crate::Error::Unwritable) and
-    /// [`Error::Store`](crate::Error::Store) when a record or the lead fails to store.
+    /// - [`Error::Refused`](crate::Error::Refused) if the log refuses this follower.
+    /// - [`Error::Layout`](crate::Error::Layout) if the store holds another log's records.
+    /// - [`Error::Unwritable`](crate::Error::Unwritable) or [`Error::Store`](crate::Error::Store)
+    ///   if a record or the lead cannot be stored.
     pub async fn follow(&self, endpoint: &Endpoint, log: Id<identity::Log>) -> Result<Ended> {
         if let Mode::Ended(_) = self.mode() {
             self.store.follow().await?;
@@ -229,17 +223,17 @@ impl Server {
         }
     }
 
-    /// Hands the log over to its follower: once a follower has read every record, ends the log on
-    /// this store, which then takes no append, so the follower reads the end marker after the
-    /// last record; once the follower acknowledges the marker, makes this store a replica of the
-    /// log the follower leads. A log that has already ended on this store waits for the
-    /// acknowledgement alone, and a replica has nothing to hand over. Returns whether the
-    /// follower acknowledged the end within `bound` of its sending; the store stays ended when it
-    /// did not.
+    /// Hands the log over to its follower, returning whether the follower acknowledged the end
+    /// within `bound` of its sending.
+    ///
+    /// Once a follower has read every record, ends the log on this store, which then takes no
+    /// append, so the follower reads the end marker; once it acknowledges, this store becomes a
+    /// replica. A log already ended here waits for the acknowledgement alone; a replica has
+    /// nothing to hand over. Unacknowledged, the store stays ended.
     ///
     /// # Errors
     ///
-    /// [`Error::Store`](crate::Error::Store) when a change of mode fails to store.
+    /// [`Error::Store`](crate::Error::Store) if a change of mode cannot be stored.
     pub async fn hand_over(&self, bound: Duration) -> Result<bool> {
         let end = match self.mode() {
             Mode::Replica => return Ok(true),
@@ -261,19 +255,18 @@ impl Server {
         Ok(true)
     }
 
-    /// Completes once the store stops writing: a commit failed, and fjall refuses every write
-    /// after one. A server then exits, to restart from the store's journal.
+    /// Completes once the store stops writing, after a failed commit, as fjall refuses every
+    /// later write. A server then exits, to restart from the store's journal.
     pub async fn closed(&self) {
         self.store.closed().await;
     }
 
-    /// Returns a client of this log in process for `endpoint`, the log's own host's, which reaches
-    /// the log without a connection. The endpoint's id is the author of its records, as a
-    /// connection's remote id is.
+    /// Returns an in-process client of this log for `endpoint`, the log's own host's, whose id
+    /// authors its records.
     ///
     /// # Panics
     ///
-    /// Panics outside a tokio runtime, which runs the requests.
+    /// Panics outside a tokio runtime.
     #[must_use]
     pub fn client(&self, endpoint: &Endpoint) -> Log {
         let author = endpoint.id();
@@ -296,12 +289,13 @@ impl Server {
         }
     }
 
-    /// Sends `author`, a follower, every record from the offset asked for in offset order, then
-    /// each as it is stored; once the log has ended on this store and every record is sent, the
-    /// end marker, and notes the follower's acknowledgement of it. A stream that has read every
-    /// record counts among the followers caught up, which [`Server::hand_over`] waits for; one
-    /// asked from past the log's end, as [`ask`]'s, reads nothing. A store failure ends the
-    /// stream.
+    /// Sends `author`, a follower, every record from the offset asked for, then each as it is
+    /// stored, then the end marker once the log has ended on this store; notes its
+    /// acknowledgement.
+    ///
+    /// A stream that has read every record counts as caught up, which [`Server::hand_over`] waits
+    /// for; one asked from past the log's end, as [`ask`]'s, reads nothing. A store failure ends
+    /// the stream.
     async fn follow_stream(&self, author: EndpointId, follow: WithChannels<Follow, Protocol>) {
         let WithChannels {
             inner: Follow { from },
@@ -368,12 +362,13 @@ impl Server {
         }
     }
 
-    /// Answers each payload `author` sends on the stream, in the order sent: stores it when
-    /// `author` writes the topic as it arrives and, for a conditional append, the topic holds no
-    /// record at or after its end; refuses it otherwise. The topic's keyspace opens at the first
-    /// authorized payload. Payloads are queued for the store as they arrive, so those a writer
-    /// sends together are committed together. A store failure ends the stream unanswered, and the
-    /// writer sends the payload again on another.
+    /// Answers each payload `author` sends on the stream, in order.
+    ///
+    /// A payload is stored if `author` writes the topic and, for a conditional append, the topic
+    /// holds no record at or after its end; otherwise it is refused or conflicts. The topic's
+    /// keyspace opens at the first authorized payload. Payloads are queued as they arrive, so
+    /// those sent together commit together. A store failure ends the stream unanswered, and the
+    /// writer sends again on another.
     async fn append(&self, author: EndpointId, append: WithChannels<Append, Protocol>) {
         let WithChannels {
             inner: Append { topic },
@@ -440,11 +435,11 @@ impl Server {
         tokio::join!(queueing, answering);
     }
 
-    /// Sends the topic's records from the offset asked for: every record below the log's end as
-    /// the subscription opens, the catch-up marker, then each record as it is stored. A
-    /// subscription reads and never creates storage: a topic nobody has written reads as empty
-    /// until its first append. A store
-    /// failure ends the stream unanswered, and the subscriber subscribes again.
+    /// Sends the topic's records from the offset asked for: those stored when the subscription
+    /// opens, the catch-up marker, then each as it is stored.
+    ///
+    /// A subscription never creates storage. A store failure ends the stream unanswered, and the
+    /// subscriber subscribes again.
     async fn subscribe(&self, author: EndpointId, subscribe: WithChannels<Subscribe, Protocol>) {
         let WithChannels {
             inner: Subscribe { topic, from, log },
@@ -502,7 +497,7 @@ impl Server {
 /// How many items a follower's stream buffers.
 const BUFFER: usize = 64;
 
-/// One follower's stream counted among those that have read every record, while it lives.
+/// One follower's stream counted as caught up while it lives.
 struct Counted(watch::Sender<usize>);
 
 impl Counted {
@@ -519,8 +514,7 @@ impl Drop for Counted {
     }
 }
 
-/// The end marker a follower read, after which its store leads the log, and the stream it
-/// acknowledges it on ([`Server::follow`]).
+/// The end marker a follower read, after which its store leads the log ([`Server::follow`]).
 #[derive(Debug)]
 pub struct Ended {
     end: Offset,
@@ -535,10 +529,11 @@ impl Ended {
         self.end
     }
 
-    /// Acknowledges the end to the former leader, which then becomes a replica, and waits up to
-    /// five seconds for it to end the stream, so the acknowledgement is delivered before the
-    /// connection closes. An acknowledgement the leader misses is sent again when it offers the
-    /// marker again.
+    /// Acknowledges the end to the former leader, which then becomes a replica.
+    ///
+    /// Waits up to five seconds for the leader to end the stream, so the acknowledgement is
+    /// delivered. If the leader misses it, it is sent again when the leader offers the marker
+    /// again.
     pub async fn acknowledge(mut self) {
         if self.acknowledge.send(self.end).await.is_ok() {
             let delivered = async { while let Ok(Some(_)) = self.followed.recv().await {} };
@@ -559,7 +554,7 @@ pub enum Asked {
 }
 
 /// Asks the log at `log`, dialled with `endpoint`, whether it takes the endpoint as its
-/// follower, waiting at most `bound` for its answer.
+/// follower, waiting at most `bound`.
 pub async fn ask(endpoint: &Endpoint, log: Id<identity::Log>, bound: Duration) -> Asked {
     let client = irpc::Client::<Protocol>::iroh(endpoint.clone(), EndpointId::from(log), ALPN);
     let from = Offset::from(u64::MAX);
@@ -575,7 +570,7 @@ pub async fn ask(endpoint: &Endpoint, log: Id<identity::Log>, bound: Duration) -
     }
 }
 
-/// Returns why the log refuses `topic` as a name, when it does: a topic is 1 to [`MAX_TOPIC`]
+/// Returns why the log refuses `topic` as a name, if it does: a topic is 1 to [`MAX_TOPIC`]
 /// bytes.
 fn refusal(topic: &str) -> Option<String> {
     (topic.is_empty() || topic.len() > MAX_TOPIC)
@@ -583,11 +578,12 @@ fn refusal(topic: &str) -> Option<String> {
 }
 
 impl ProtocolHandler for Server {
-    /// Answers each request on `connection`, each on a task of its own, as the endpoint at its
-    /// other end, until the connection ends, which aborts the requests it left unanswered. A
-    /// connection its peer left without closing, as when the peer's process is killed or its
-    /// machine sleeps, ends as a closed one does; a request that fails to read on an open
-    /// connection is logged and ends it.
+    /// Answers each request on `connection` on a task of its own, authored by the remote, until
+    /// the connection ends, aborting the requests left unanswered.
+    ///
+    /// A connection its peer left without closing, as when its process is killed or its machine
+    /// sleeps, ends as a closed one does. A request that fails to read on an open connection is
+    /// logged and ends it.
     async fn accept(&self, connection: Connection) -> Result<(), AcceptError> {
         let author = connection.remote_id();
         debug!(%author, "accepted a connection");

@@ -1,5 +1,4 @@
-//! [`Record`]: a payload as the log stores it, [`Payload`]: the type of one topic's payloads, and
-//! [`Undecoded`]: a topic's payloads as their bytes.
+//! [`Record`], [`Payload`] and [`Undecoded`].
 
 use std::marker::PhantomData;
 
@@ -10,9 +9,6 @@ use serde::{Deserialize, Serialize};
 use crate::offset::Offset;
 
 /// The payloads of one topic: a persisted [`Format`], named by its topic.
-///
-/// A [`Writer`](crate::Writer) appends a payload's encoding to its topic, and a fold decodes each
-/// record's payload as the topic's type.
 ///
 /// # Examples
 ///
@@ -39,11 +35,10 @@ pub trait Payload: Format + Send + 'static {
     const TOPIC: &'static str;
 }
 
-/// A payload of `T`'s topic as the log holds it, undecoded: its format is its bytes as they are.
+/// A payload of `T`'s topic, undecoded.
 ///
-/// A fold of `T` skips each record `T` fails to read. A fold of `Undecoded<T>` holds every record
-/// of the topic, and its reader decodes each itself, so it shows a record it cannot read with the
-/// reason, as `belmont log` does.
+/// A fold of `T` skips each record `T` cannot read; a fold of `Undecoded<T>` holds every record,
+/// so its reader can show one it cannot read with the reason, as `belmont log` does.
 ///
 /// # Examples
 ///
@@ -82,7 +77,7 @@ impl<T: Payload> Undecoded<T> {
     ///
     /// # Errors
     ///
-    /// What `T`'s [`Format::decode`] refuses.
+    /// The errors of `T`'s [`Format::decode`].
     pub fn decoded(&self) -> identity::Result<T> {
         T::decode(&self.bytes)
     }
@@ -110,8 +105,7 @@ impl<T: Payload> Payload for Undecoded<T> {
     const TOPIC: &'static str = T::TOPIC;
 }
 
-/// A payload as the log stores it: its offset, the log's time when it was appended, and its
-/// author, the endpoint that appended it.
+/// A payload as the log stores it, with its offset, time and author.
 ///
 /// A record's time is at least the time of the record before it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

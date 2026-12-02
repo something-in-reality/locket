@@ -1,9 +1,10 @@
-//! [`Store`]: the log's records in fjall. One keyspace per topic holds its records, keyed by the
-//! big-endian offset; a meta keyspace holds the log's id and the store's [`Mode`]. One writer
-//! thread assigns offsets from one counter, stamps each record's time, holds each conditional
-//! append to its topic's newest record, ingests a leader's records at their own offsets, changes
-//! the mode, and writes each group of queued writes in one batch, synced once. A failed commit
-//! stops the writer thread: fjall refuses every write after one.
+//! [`Store`], the log's records in fjall.
+//!
+//! One keyspace per topic holds its records, keyed by big-endian offset; a meta keyspace holds the
+//! log's id and the store's [`Mode`]. One writer thread assigns offsets, stamps times, checks
+//! conditional appends, ingests a leader's records, changes the mode, and writes each group of
+//! queued writes in one batch, synced once. A failed commit stops the thread, as fjall refuses
+//! every later write.
 
 use std::collections::HashMap;
 use std::ops::Bound;
@@ -33,15 +34,13 @@ const ID: &[u8] = b"id";
 /// The key in [`META`] of a replica: a store that ingests a leader's records and takes no append.
 const REPLICA: &[u8] = b"replica";
 
-/// The key in [`META`] of a log that has ended on this store, and the offset it ended at: its
-/// records continue on the follower it was handed to.
+/// The key in [`META`] of the offset a log ended at on this store.
 const ENDED: &[u8] = b"ended";
 
 /// The prefix of a topic's keyspace name.
 const TOPIC: &str = "topic.";
 
-/// fjall names a keyspace in at most 255 bytes, and a topic's keyspace name is [`TOPIC`] and the
-/// topic.
+/// A topic's keyspace name, [`TOPIC`] and the topic, fits fjall's 255 bytes.
 const _: () = assert!(TOPIC.len() + MAX_TOPIC == 255);
 
 /// How many appends wait for the writer thread.
@@ -53,8 +52,7 @@ const GROUP: usize = 256;
 /// The most records one read returns.
 pub(crate) const READ: usize = 256;
 
-/// A record as its keyspace holds it beside its offset, the key: the log's time when it was
-/// appended, its author, and its payload.
+/// A record as its keyspace holds it, beside its offset, the key.
 #[derive(Serialize, Deserialize)]
 struct Entry {
     time: Timestamp,
@@ -66,8 +64,8 @@ impl Format for Entry {
     const NAME: &'static str = "a stored record";
 }
 
-/// What a store takes: appends while it leads, a leader's records while it is a replica, and
-/// neither once its log has ended on it.
+/// What a store takes: appends while it leads, a leader's records while a replica, and neither
+/// once its log has ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
     /// The store leads: it takes appends and assigns their offsets.
@@ -78,9 +76,7 @@ pub enum Mode {
     Ended(Offset),
 }
 
-/// An append waiting for the writer thread: its topic's keyspace, its author and payload, the
-/// offset at or after which its topic must hold no record when it is conditional, and where it is
-/// answered.
+/// An append waiting for the writer thread.
 struct Append {
     keyspace: Keyspace,
     author: EndpointId,
@@ -89,8 +85,7 @@ struct Append {
     stored: oneshot::Sender<Result<Answer>>,
 }
 
-/// A leader's record waiting for the writer thread: its topic's keyspace, the record, and where
-/// its storing is answered.
+/// A leader's record waiting for the writer thread.
 struct Ingest {
     keyspace: Keyspace,
     record: Record<Vec<u8>>,
@@ -103,8 +98,8 @@ enum Write {
     Append(Append),
     /// A leader's record, stored at its offset while the store is a replica.
     Ingest(Ingest),
-    /// A change of the store's mode, stored with the writes queued before it, answered with the
-    /// store's end.
+    /// A change of mode, stored with the writes queued before it, answered with the store's
+    /// end.
     Mode(Change, oneshot::Sender<Result<Offset>>),
 }
 
@@ -113,8 +108,8 @@ enum Write {
 enum Change {
     /// A leader ends the log at its end: it takes no append after.
     End,
-    /// A replica takes the lead once it holds every record below `end`, the offset its leader
-    /// ended at; a leader at that end stays one.
+    /// A replica holding every record below its leader's end, `end`, takes the lead; a leader at
+    /// that end stays one.
     Lead(Offset),
     /// An ended log becomes a replica of the log's next leader.
     Follow,
@@ -123,8 +118,7 @@ enum Change {
 /// A topic's newest record, as the writer thread holds it: its offset, author and payload.
 type Newest = Option<(Offset, EndpointId, Vec<u8>)>;
 
-/// The log's records: the database of every topic's keyspace, its meta keyspace, the log's id,
-/// the log's end, the store's mode, and the queue to the writer thread.
+/// The log's records in fjall, and the queue to the writer thread.
 #[derive(Clone)]
 pub(crate) struct Store {
     db: Database,
@@ -155,9 +149,8 @@ impl Store {
         Ok(())
     }
 
-    /// Opens the store in `dir`, creating it as a leader with a new id when absent, and starts
-    /// the writer thread after the newest record of any topic the store holds, in the mode its
-    /// meta keyspace holds.
+    /// Opens the store in `dir`, creating it as a leader with a new id if absent, and starts the
+    /// writer thread after its newest record, in its stored mode.
     pub(crate) fn open(dir: &Path) -> Result<Store> {
         let db = Database::builder(dir).open()?;
         let meta = db.keyspace(META, KeyspaceCreateOptions::default)?;
@@ -204,13 +197,13 @@ impl Store {
         *self.id.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Takes `id`, the leader's, as the log's id: a store that holds no record adopts it, and
-    /// one that holds records must hold that log.
+    /// Takes the leader's `id` as the log's: a store without records adopts it, and one with
+    /// records must hold that log.
     ///
     /// # Errors
     ///
-    /// [`Error::Layout`] when the store holds records of another log, and [`Error::Store`] when
-    /// the id fails to store.
+    /// [`Error::Layout`] if the store holds another log's records, and [`Error::Store`] if the id
+    /// cannot be stored.
     pub(crate) fn adopt(&self, id: u128) -> Result<()> {
         let mut held = self.id.lock().unwrap_or_else(PoisonError::into_inner);
         if *held == id {
@@ -228,19 +221,19 @@ impl Store {
         Ok(())
     }
 
-    /// Returns the store's mode, which changes as the writer thread stores each change.
+    /// Returns the store's mode.
     pub(crate) fn mode(&self) -> watch::Receiver<Mode> {
         self.mode.clone()
     }
 
-    /// Returns the log's end: the offset the next append takes, which advances as each batch is
-    /// stored.
+    /// Returns the log's end: the offset the next append takes.
     pub(crate) fn end(&self) -> watch::Receiver<Offset> {
         self.end.clone()
     }
 
-    /// Returns the keyspace of `topic`'s records, created when absent. Only an authorized writer
-    /// and a follower ingesting its leader's records call it, so only a stored record creates
+    /// Returns the keyspace of `topic`'s records, created if absent.
+    ///
+    /// Only an authorized append or a leader's record calls it, so only a stored record creates
     /// storage.
     pub(crate) fn keyspace(&self, topic: &str) -> Result<Keyspace> {
         Ok(self
@@ -261,14 +254,13 @@ impl Store {
             .map_err(|_| Error::from(fjall::Error::Poisoned))
     }
 
-    /// Queues `record`, a leader's, to be stored in `keyspace` at its own offset, with its own
-    /// time and author, and returns the future of its storing. The store must be a replica whose
-    /// end is the record's offset.
+    /// Queues a leader's `record` to be stored in `keyspace` as it is, at its offset, and returns
+    /// the future of its storing.
     ///
     /// # Errors
     ///
-    /// From the future: [`Error::Unwritable`] when the store is no replica or the record is not
-    /// the next, and [`Error::Store`] as for [`Store::submit`].
+    /// From the future: [`Error::Unwritable`] if the store is not a replica whose end is the
+    /// record's offset, and [`Error::Store`] as for [`Store::submit`].
     pub(crate) async fn ingest(
         &self,
         keyspace: &Keyspace,
@@ -297,43 +289,45 @@ impl Store {
             .unwrap_or_else(|_| Err(Error::from(fjall::Error::Poisoned)))
     }
 
-    /// Ends the log on this store, a leader, at its end, which it returns: every append stored
-    /// before is in the log, and every append after is refused. The end is stored in the batch
-    /// that stops the appends; ending an ended log returns its end.
+    /// Ends the log on this store, a leader, and returns its end.
+    ///
+    /// Every append stored before is in the log; every append after is refused. The end is stored
+    /// in the batch that stops the appends. Ending an ended log returns its end.
     ///
     /// # Errors
     ///
-    /// [`Error::Unwritable`] when the store is a replica, and [`Error::Store`] when the change
-    /// fails to store.
+    /// [`Error::Unwritable`] if the store is a replica, and [`Error::Store`] if the change cannot
+    /// be stored.
     pub(crate) async fn end_log(&self) -> Result<Offset> {
         self.change(Change::End).await
     }
 
-    /// Makes this store, a replica holding every record below `end`, the log's leader; a leader
-    /// at `end` stays one, so a leader's end marker delivered again is taken again.
+    /// Makes this store, a replica holding every record below `end`, the log's leader.
+    ///
+    /// A leader at `end` stays one, so an end marker delivered again is taken again.
     ///
     /// # Errors
     ///
-    /// [`Error::Unwritable`] when the store's end is another, or its log has ended, and
-    /// [`Error::Store`] when the change fails to store.
+    /// [`Error::Unwritable`] if the store's end is another or its log has ended, and
+    /// [`Error::Store`] if the change cannot be stored.
     pub(crate) async fn lead(&self, end: Offset) -> Result<()> {
         self.change(Change::Lead(end)).await.map(drop)
     }
 
-    /// Makes this store, whose log ended on it, a replica of the log's next leader; a replica
-    /// stays one.
+    /// Makes this store, whose log ended on it, a replica; a replica stays one.
     ///
     /// # Errors
     ///
-    /// [`Error::Unwritable`] when the store leads, and [`Error::Store`] when the change fails to
-    /// store.
+    /// [`Error::Unwritable`] if the store leads, and [`Error::Store`] if the change cannot be
+    /// stored.
     pub(crate) async fn follow(&self) -> Result<()> {
         self.change(Change::Follow).await.map(drop)
     }
 
-    /// Returns up to [`READ`] records of every topic from `from`, in offset order, below `end`,
-    /// each with its topic. The log's offsets are dense, so the records below `from` plus
-    /// [`READ`] are at most that many.
+    /// Returns up to [`READ`] records of every topic from `from` and below `end`, in offset
+    /// order, each with its topic.
+    ///
+    /// The log's offsets are dense, so reading each topic below `from` plus [`READ`] suffices.
     pub(crate) async fn read_all(
         &self,
         from: Offset,
@@ -367,19 +361,18 @@ impl Store {
     }
 
     /// Queues `payload` to be stored in `keyspace` as `author`'s, and returns the future of its
-    /// answer: its offset once it is synced. Appends queued one after another are stored in that
-    /// order, and those the writer thread finds queued together are committed as one batch.
+    /// answer: its offset once synced.
     ///
-    /// With `end`, the append is conditional: when the topic holds a record at or after `end`,
-    /// nothing is stored and the answer is [`Answer::Conflict`] with the newest record's offset,
-    /// unless that record is this author's with this payload, an append delivered again, which is
-    /// answered with its offset.
+    /// Appends are stored in queue order; those the writer thread finds queued together commit as
+    /// one batch. With `end`, the append is conditional: if the topic holds a record at or after
+    /// `end`, nothing is stored and the answer is [`Answer::Conflict`] with that record's offset,
+    /// unless the record is this author's with this payload, delivered again, which is answered
+    /// with its offset.
     ///
     /// # Errors
     ///
-    /// When queueing and from the future: [`Error::Store`] when its batch fails to commit or the
-    /// topic's newest record fails to read, or as fjall's `Poisoned` once the writer thread has
-    /// stopped after an earlier failure.
+    /// When queueing and from the future: [`Error::Store`] if the store fails, as fjall's
+    /// `Poisoned` once the writer thread has stopped.
     pub(crate) async fn submit(
         &self,
         keyspace: &Keyspace,
@@ -403,9 +396,9 @@ impl Store {
         })
     }
 
-    /// Returns up to [`READ`] of `topic`'s records from `from`, in order, below `end` when one is
-    /// given. An end at or below `from` gives an empty range, and a topic without a keyspace,
-    /// which nobody has written, holds no records.
+    /// Returns up to [`READ`] of `topic`'s records from `from`, in order, below `end` if given.
+    ///
+    /// A topic nobody has written has no keyspace and no records.
     pub(crate) async fn read(
         &self,
         topic: &str,
@@ -478,8 +471,8 @@ fn id(db: &Database, meta: &Keyspace) -> Result<u128> {
     Ok(u128::from_be_bytes(bytes))
 }
 
-/// Returns the store's mode from `meta`: ended at the offset [`ENDED`] holds, a replica while it
-/// holds [`REPLICA`], and otherwise the leader.
+/// Returns the store's mode from `meta`: ended at the offset [`ENDED`] holds, else a replica if
+/// it holds [`REPLICA`], else the leader.
 fn mode(meta: &Keyspace) -> Result<Mode> {
     if let Some(bytes) = meta.get(ENDED)? {
         let offset = Offset::from_key(&bytes).ok_or_else(|| Error::Layout {
@@ -531,8 +524,8 @@ fn record(key: &[u8], value: &[u8]) -> Result<Record<Vec<u8>>> {
     })
 }
 
-/// Returns the newest record of `keyspace`: the one `held` holds by its name, else the newest it
-/// stores, which then joins `held`.
+/// Returns the newest record of `keyspace`, from `held` or else from storage, adding it to
+/// `held`.
 fn newest_in<'a>(held: &'a mut HashMap<String, Newest>, keyspace: &Keyspace) -> Result<&'a Newest> {
     let name: &str = keyspace.name();
     if !held.contains_key(name) {
@@ -549,9 +542,10 @@ fn newest_in<'a>(held: &'a mut HashMap<String, Newest>, keyspace: &Keyspace) -> 
     Ok(&held[name])
 }
 
-/// Returns what a conditional append whose topic holds `newest` is answered without a write: a
-/// conflict when the topic holds a record at or after `end`, or the offset of that record when it
-/// is `author`'s `payload`, delivered again. `None` when the append is stored.
+/// Returns the answer to a conditional append without a write, or `None` if it is stored.
+///
+/// If `newest` is at or after `end`, the answer is its offset when it is `author`'s `payload`
+/// delivered again, else a conflict.
 fn conditional(newest: &Newest, end: Offset, author: EndpointId, payload: &[u8]) -> Option<Answer> {
     let (offset, newest_author, newest_payload) = newest.as_ref()?;
     (*offset >= end).then(|| {

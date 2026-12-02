@@ -4,9 +4,9 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
-/// A record's place in the log: one sequence across every topic, from zero, the default. Each
-/// topic holds the offsets of its own records, so a topic's offsets have gaps, and records of
-/// several topics interleave in one order.
+/// A record's place in the log: one sequence across every topic, from zero, the default.
+///
+/// A topic's offsets therefore have gaps.
 #[derive(
     Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
 )]

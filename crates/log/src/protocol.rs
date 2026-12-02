@@ -1,7 +1,4 @@
-//! The log's wire protocol, irpc over an iroh connection: a writer's stream of appends to one
-//! topic, each authorized as it arrives and each optionally conditional on the topic's newest
-//! record, a subscription to one topic from an offset, and a follower's stream of every record
-//! from an offset, which the leader ends with its end marker.
+//! The log's wire protocol: irpc over an iroh connection.
 
 use irpc::channel::mpsc;
 use irpc::rpc_requests;
@@ -14,18 +11,20 @@ use crate::record::Record;
 #[rpc_requests(message = Message)]
 #[derive(Debug, Serialize, Deserialize)]
 pub(crate) enum Protocol {
-    /// Opens a stream of appends to `topic`. The log answers each [`Payload`] the client sends:
-    /// with [`Answer::Appended`] once it is stored, [`Answer::Conflict`] when it is conditional
-    /// and the topic has moved past its end, or [`Answer::Refused`] when the author is outside
-    /// the topic's writers as the payload arrives. A store failure ends the stream unanswered.
+    /// Opens a stream of appends to `topic`.
+    ///
+    /// The log answers each [`Payload`]: [`Answer::Appended`] once stored, [`Answer::Conflict`]
+    /// if a conditional append's topic has moved past its end, or [`Answer::Refused`] if the
+    /// author does not write the topic. A store failure ends the stream unanswered.
     #[rpc(tx = mpsc::Sender<Answer>, rx = mpsc::Receiver<Payload>)]
     #[wrap(Append)]
     Append {
         /// The topic the stream appends to.
         topic: String,
     },
-    /// Subscribes to `topic` from `from`. `log` is the log the subscriber followed, when it
-    /// followed one. A store failure ends the stream unanswered.
+    /// Subscribes to `topic` from `from`.
+    ///
+    /// A store failure ends the stream unanswered.
     #[rpc(tx = mpsc::Sender<Item>)]
     #[wrap(Subscribe)]
     Subscribe {
@@ -33,14 +32,15 @@ pub(crate) enum Protocol {
         topic: String,
         /// The first offset the subscriber reads.
         from: Offset,
-        /// The id of the log the subscriber followed.
+        /// The id of the log the subscriber followed, if any.
         log: Option<u128>,
     },
-    /// Follows the log from `from`: the log answers with [`Followed::Opened`], or
-    /// [`Followed::Refused`] when the follower is outside the log's followers, then sends every
-    /// record of every topic from `from` in offset order and each as it is stored. Once the log
-    /// has ended on its store, it sends [`Followed::End`] after its last record, and the
-    /// follower answers with the end once it leads from it. A store failure ends the stream.
+    /// Follows the log from `from`.
+    ///
+    /// The log answers [`Followed::Opened`] or [`Followed::Refused`], then sends every record from
+    /// `from` in offset order, new records as they are stored. Once the log has ended on its
+    /// store, it sends [`Followed::End`] after its last record, and the follower answers with the
+    /// end once it leads from it. A store failure ends the stream.
     #[rpc(tx = mpsc::Sender<Followed>, rx = mpsc::Receiver<Offset>)]
     #[wrap(Follow)]
     Follow {
@@ -49,13 +49,12 @@ pub(crate) enum Protocol {
     },
 }
 
-/// One append on a stream: the encoded payload, and for a conditional append, the offset at or
-/// after which the topic must hold no record for the payload to be stored.
+/// One append on a stream.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Payload {
     /// The payload, encoded.
     pub(crate) bytes: Vec<u8>,
-    /// The offset the topic's records must end before, when the append is conditional.
+    /// For a conditional append, the offset the topic's records must end before.
     pub(crate) end: Option<Offset>,
 }
 
@@ -64,8 +63,8 @@ pub(crate) struct Payload {
 pub(crate) enum Answer {
     /// The payload is stored at this offset.
     Appended(Offset),
-    /// Nothing is stored: the append is conditional, and the topic's newest record, at this
-    /// offset, is at or after its end.
+    /// Nothing is stored: the conditional append's topic holds a record, at this offset, at or
+    /// after its end.
     Conflict(Offset),
     /// The append is refused, for the reason given.
     Refused(String),
@@ -96,7 +95,7 @@ pub(crate) enum Followed {
     Refused(String),
     /// A record of the topic named, its payload encoded.
     Record(String, Record<Vec<u8>>),
-    /// The log has ended on its leader's store at this offset, after the last record sent: the
+    /// The log has ended on the leader's store at this offset, after the last record sent; the
     /// follower leads from it.
     End(Offset),
 }
