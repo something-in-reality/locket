@@ -15,7 +15,7 @@
 //!
 //! [`Declaration`] holds the accounts and the resources they declare. [`Declaration::open`] takes
 //! each provider's token, which `declaration` opens under the root seed, into [`Accounts`], with
-//! the source of the cloud hosts' boot disks ([`Images`]).
+//! the source of the cloud hosts' images and credential volumes ([`Images`]).
 //! [`Accounts::plan`] reads what each account holds and decides, as [`Plan::new`], each
 //! resource's [`Change`]: declared and agreeing, nothing; differing, an update or, for a field
 //! only a new object takes, a replacement; declared and not held, a creation; held, not declared
@@ -85,7 +85,7 @@ mod resource;
 
 pub use declaration::{Declaration, SERVICES, Source};
 pub use error::{Error, Result};
-pub use google_cloud::Images;
+pub use google_cloud::{BootImage, Images};
 pub use http::Failure;
 pub use pass::{Accounts, Outcome};
 pub use plan::{Change, Difference, Entry, Held, Listed, Listing, Note, Plan, Subject, text};

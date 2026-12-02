@@ -6,13 +6,15 @@
 //! | `Own`, a Darwin platform | `locket apply` on the Mac | switched there while the log holds no `Status` of it ([`switch`]) |
 //! | `Own`, a Linux platform | its owner, from `locket build <host>` | [`Disks::write`] to `<host>.raw`, which the machine boots |
 //! | `Guest` | `locket apply` on its hypervisor | [`Disks::write`] to its disk ([`guest`]), which the Mac's launchd agent boots |
-//! | `Cloud` | `locket apply`'s services section | [`Disks`] as [`provision::Images`]: the disk its instance is created from, refused before the project changes when this machine cannot build it ([`Disks::unbuildable`]) |
+//! | `Cloud` | `locket apply`'s services section | [`Disks`] as [`provision::Images`]: the image its instance boots, which the project keeps once imported, and its credential as a volume ([`build::volume`]); refused before the project changes when the project keeps no such image and this machine cannot build it ([`Disks::unbuildable`]) |
 //!
-//! [`Disks::write`] is the one way from a host to its boot disk: the image the host boots,
-//! evaluated and built, written with the host's credential. `apply` then takes the log's folds
-//! ([`folds`]), waiting for a log whose host it has just created.
+//! [`Disks::write`] is the one way from a host to a disk that carries its credential: the image the
+//! host boots, evaluated and built, written with the host's credential. A cloud host's image
+//! carries none and its credential comes as a volume, which the host's system takes at its first
+//! boot. `apply` then takes the log's folds ([`folds`]), waiting for a log whose host it has just
+//! created.
 
-use std::fs::{DirBuilder, File, OpenOptions};
+use std::fs::{DirBuilder, File};
 use std::io;
 use std::os::unix::fs::DirBuilderExt as _;
 use std::path::Path;
@@ -118,28 +120,76 @@ impl<'a> Disks<'a> {
 }
 
 impl provision::Images for Disks<'_> {
-    /// Returns the cloud host `host`'s boot disk, open, as [`Disks::write`] writes it in a
-    /// temporary directory of [`identity::file::large_temporary_dir`], through a connection of
-    /// its own to the local nix daemon; the directory is removed before it returns.
-    fn disk<'b>(
+    /// Evaluates the image a new machine for `host` boots, and says why this machine cannot give
+    /// its disk ([`Disks::unbuildable`]), with the remedy.
+    fn image<'b>(
         &'b self,
         host: &'b str,
-    ) -> LocalBoxFuture<'b, Result<File, Box<dyn std::error::Error + Send + Sync>>> {
+    ) -> LocalBoxFuture<'b, Result<provision::BootImage, ImageError>> {
+        Box::pin(async move {
+            let image = async {
+                let name: Name = host.parse()?;
+                let declared = self.declaration().host(&name)?;
+                let digest = self.image(declared).await?.out_path().digest();
+                let unavailable = self.unbuildable(&name).await?.map(|platform| {
+                    format!(
+                        "nix on this machine builds no {platform}; run `apply` on a machine that \
+                         builds {platform}, or give this one a builder for it"
+                    )
+                });
+                Ok::<_, anyhow::Error>(provision::BootImage {
+                    digest,
+                    unavailable,
+                })
+            };
+            image.await.map_err(|error| format!("{error:#}").into())
+        })
+    }
+
+    /// Returns the disk of the image a new machine for `host` boots, built through a connection
+    /// of its own to the local nix daemon, open for reading in the store.
+    fn disk<'b>(&'b self, host: &'b str) -> LocalBoxFuture<'b, Result<File, ImageError>> {
         Box::pin(async move {
             let disk = async {
-                let host = self.flake.declaration().host(&host.parse()?)?;
+                let host = self.declaration().host(&host.parse()?)?;
                 let mut daemon = Daemon::connect(Daemon::SOCKET)
                     .await
                     .context("failed to connect to the local nix daemon")?;
-                let directory = tempfile::tempdir_in(identity::file::large_temporary_dir())?;
-                let path = directory.path().join("disk.raw");
-                self.write(host, &mut daemon, &path).await?;
-                Ok::<_, anyhow::Error>(OpenOptions::new().read(true).write(true).open(&path)?)
+                let link = tempfile::tempdir()?;
+                let image = self
+                    .image(host)
+                    .await?
+                    .build(&mut daemon, &link.path().join("image"))
+                    .await
+                    .with_context(|| {
+                        format!("failed to build the image of host `{}`", host.name())
+                    })?;
+                Ok::<_, anyhow::Error>(File::open(image.disk())?)
             };
             disk.await.map_err(|error| format!("{error:#}").into())
         })
     }
+
+    /// Returns `host`'s credential as a volume ([`build::volume`]), written in a temporary
+    /// directory, which is removed before it returns.
+    fn volume<'b>(&'b self, host: &'b str) -> LocalBoxFuture<'b, Result<File, ImageError>> {
+        Box::pin(async move {
+            let volume = async {
+                let host = self.declaration().host(&host.parse()?)?;
+                let credential = self.declaration().credential(self.root, host)?;
+                let directory = tempfile::tempdir()?;
+                let path = directory.path().join("volume.raw");
+                let written = path.clone();
+                tokio::task::spawn_blocking(move || build::volume(&credential, written)).await??;
+                Ok::<_, anyhow::Error>(File::open(&path)?)
+            };
+            volume.await.map_err(|error| format!("{error:#}").into())
+        })
+    }
 }
+
+/// An error of [`provision::Images`].
+type ImageError = Box<dyn std::error::Error + Send + Sync>;
 
 /// Makes this Mac, `mac`, its host: has sudo ask for the password when it needs one, then builds
 /// `derivation`, the host's system, through `daemon` and switches to it, as a bar of `live` in

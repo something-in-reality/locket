@@ -1,14 +1,15 @@
-//! The staging of an instance's image, as Compute Engine imports a disk: the host's boot disk,
-//! extended to whole GiB, as `disk.raw` in a gzipped tar of GNU format, uploaded to the bucket
+//! The staging of an instance's images, as Compute Engine imports a disk: a disk, extended to
+//! whole GiB, as `disk.raw` in a gzipped tar of GNU format, uploaded to the bucket
 //! `<project>-locket-<host>` in the host's region by Cloud Storage's resumable upload, and
-//! imported as the image `locket-<host>`; what a project holds of it; and its deletion.
+//! imported as an image; the image the project keeps for the instances that boot it; what a
+//! project holds of either; and their deletion.
 //!
 //! The bucket's calls go through Cloud Storage's JSON API over locket's client, each carrying the
 //! service account's token; the image's through Compute's SDK.
 
 use std::collections::BTreeMap;
 use std::fs::File;
-use std::io::{self, Seek as _, SeekFrom};
+use std::io::{self, Read as _, Seek as _, SeekFrom};
 
 use flate2::Compression;
 use flate2::write::GzEncoder;
@@ -21,7 +22,7 @@ use serde::Deserialize;
 use serde_json::{Value as Json, json};
 use tokio::io::{AsyncReadExt as _, AsyncSeekExt as _};
 
-use super::{Client, Kind, bucket, called, host};
+use super::{BootImage, Client, Images, Kind, bucket, cached, called, host, is_cached};
 use crate::google;
 use crate::http::{self, Answer, Api, Call, Failed, Failure, Pace};
 use crate::plan::{Fields, Listed};
@@ -91,10 +92,8 @@ impl Client<'_> {
         format!("{}{path}", self.storage)
     }
 
-    /// Lists what interrupted creations staged: each image `locket-…`, and each bucket
-    /// `<project>-locket-…`, one entry per instance's name.
-    pub(super) async fn staged(&self) -> Call<Vec<Listed>> {
-        let mut staged: BTreeMap<String, (bool, Option<String>)> = BTreeMap::new();
+    /// Returns each image `locket-…` the project holds.
+    pub(super) async fn images(&self) -> Call<Vec<Image>> {
         let mut pages = self
             .sdk()
             .await?
@@ -102,11 +101,22 @@ impl Client<'_> {
             .list()
             .set_project(&self.project)
             .by_page();
+        let mut images = Vec::new();
         while let Some(page) = pages.next().await {
-            for image in called(page)?.items {
-                if let Some(name) = image.name.filter(|name| host(name).is_some()) {
-                    staged.entry(name).or_default().0 = true;
-                }
+            let page = called(page)?.items.into_iter();
+            images.extend(page.filter(|image| image.name.as_deref().and_then(host).is_some()));
+        }
+        Ok(images)
+    }
+
+    /// Lists what interrupted creations staged, among `images`, the project's images
+    /// `locket-…`: each image but those the project keeps ([`is_cached`]), and each bucket
+    /// `<project>-locket-…`, one entry per instance's name.
+    pub(super) async fn staged(&self, images: &[Image]) -> Call<Vec<Listed>> {
+        let mut staged: BTreeMap<String, (bool, Option<String>)> = BTreeMap::new();
+        for name in images.iter().filter_map(|image| image.name.as_deref()) {
+            if !is_cached(name) {
+                staged.entry(name.to_owned()).or_default().0 = true;
             }
         }
         let prefix = format!("{}-", self.project);
@@ -135,15 +145,94 @@ impl Client<'_> {
             .collect())
     }
 
-    /// Stages `disk`, the boot disk of the instance `name` in `region`, of `architecture`, whose
-    /// disk is `gib` GiB: archives it, uploads it to a new bucket, imports it as an image, and
-    /// returns the image's link.
+    /// Returns the link of the image the instance `name` of `host` boots, of `architecture`,
+    /// whose disk is `gib` GiB: the one the project keeps under its [`cached`] name, or else that
+    /// image imported from its disk, which `images` gives, staged as the instance's in `region`,
+    /// and every other image the project keeps of `architecture` deleted. One creation at a time
+    /// takes it, so two instances of one image import it once.
+    pub(super) async fn boot_image(
+        &self,
+        images: &dyn Images,
+        name: &str,
+        region: &str,
+        architecture: &str,
+        gib: u64,
+    ) -> Call<String> {
+        let host = host(name)
+            .ok_or_else(|| Failure::Refused(format!("instance `{name}` names no host")))?;
+        let refused = |error: super::ImageError| Failure::Refused(format!("{error:#}"));
+        let _one = self.importing.lock().await;
+        let BootImage { digest, .. } = images.image(host).await.map_err(refused)?;
+        let image = cached(&digest);
+        let link = format!("projects/{}/global/images/{image}", self.project);
+        let held = self.images().await?;
+        let ready =
+            |held: &Image| held.status.as_ref().and_then(|status| status.name()) == Some("READY");
+        match held
+            .iter()
+            .find(|held| held.name.as_deref() == Some(&image))
+        {
+            Some(held) if ready(held) => return Ok(link),
+            Some(_) => self.delete_image(&image).await?,
+            None => {}
+        }
+        let disk = images.disk(host).await.map_err(refused)?;
+        let imported = self
+            .stage(&image, name, region, disk, Some(architecture), gib)
+            .await;
+        let unstaged = self.unstage(name).await;
+        imported?;
+        unstaged?;
+        let replaced = held.iter().filter_map(|held| {
+            let name = held
+                .name
+                .as_deref()
+                .filter(|name| is_cached(name) && *name != image)?;
+            let of = held
+                .architecture
+                .as_ref()
+                .and_then(|architecture| architecture.name());
+            (of == Some(architecture)).then_some(name)
+        });
+        for name in replaced {
+            self.delete_image(name).await?;
+        }
+        Ok(link)
+    }
+
+    /// Deletes each image the project keeps for new instances.
+    pub(super) async fn delete_cached(&self) -> Call<()> {
+        for image in self.images().await? {
+            if let Some(name) = image.name.as_deref().filter(|name| is_cached(name)) {
+                self.delete_image(name).await?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Deletes the image `name`, when held.
+    async fn delete_image(&self, name: &str) -> Call<()> {
+        let delete = self
+            .sdk()
+            .await?
+            .images
+            .delete()
+            .set_project(&self.project)
+            .set_image(name);
+        self.done(delete.poller()).await.or_else(absent)
+    }
+
+    /// Stages `disk` as the image `image`, through the bucket of the instance `name` in
+    /// `region`, which a disk of `gib` GiB takes: archives it, uploads it to a new bucket, imports
+    /// it, and returns the image's link. An image of an `architecture` boots, under UEFI with
+    /// gVNIC; an image of none is a volume's.
     pub(super) async fn stage(
         &self,
+        image: &str,
         name: &str,
         region: &str,
         disk: File,
-        architecture: &str,
+        architecture: Option<&str>,
         gib: u64,
     ) -> Call<String> {
         let (archive, length) = tokio::task::spawn_blocking(move || archived(disk, gib))
@@ -165,26 +254,27 @@ impl Client<'_> {
             .await
             .map_err(|failure| failure.context(&format!("failed to create bucket `{bucket}`")))?;
         self.upload(&bucket, archive, length).await?;
-        let image = Image::new()
-            .set_name(name)
-            .set_raw_disk(
-                model::image::RawDisk::new()
-                    .set_source(format!("https://storage.googleapis.com/{bucket}/{OBJECT}")),
-            )
-            .set_architecture(model::image::Architecture::from(architecture))
-            .set_guest_os_features([
-                GuestOsFeature::new().set_type(model::guest_os_feature::Type::UefiCompatible),
-                GuestOsFeature::new().set_type(model::guest_os_feature::Type::Gvnic),
-            ]);
+        let mut body = Image::new().set_name(image).set_raw_disk(
+            model::image::RawDisk::new()
+                .set_source(format!("https://storage.googleapis.com/{bucket}/{OBJECT}")),
+        );
+        if let Some(architecture) = architecture {
+            body = body
+                .set_architecture(model::image::Architecture::from(architecture))
+                .set_guest_os_features([
+                    GuestOsFeature::new().set_type(model::guest_os_feature::Type::UefiCompatible),
+                    GuestOsFeature::new().set_type(model::guest_os_feature::Type::Gvnic),
+                ]);
+        }
         let insert = self
             .sdk()
             .await?
             .images
             .insert()
             .set_project(&self.project)
-            .set_body(image);
+            .set_body(body);
         self.done(insert.poller()).await?;
-        Ok(format!("projects/{}/global/images/{name}", self.project))
+        Ok(format!("projects/{}/global/images/{image}", self.project))
     }
 
     /// Uploads `archive`, `length` bytes, as [`OBJECT`] of `bucket`: a resumable upload, sent a
@@ -254,21 +344,10 @@ impl Client<'_> {
         Ok(())
     }
 
-    /// Deletes what the creation of the instance `name` staged: its image, its upload and its
-    /// bucket, each when held.
+    /// Deletes what the creation of the instance `name` staged: its volume's image, its upload
+    /// and its bucket, each when held.
     pub(super) async fn unstage(&self, name: &str) -> Call<()> {
-        let absent = |failure: Failure| match failure {
-            Failure::Absent(_) => Ok(()),
-            failure => Err(failure),
-        };
-        let delete = self
-            .sdk()
-            .await?
-            .images
-            .delete()
-            .set_project(&self.project)
-            .set_image(name);
-        self.done(delete.poller()).await.or_else(absent)?;
+        self.delete_image(name).await?;
         let bucket = self.bucket(name)?;
         let object = self
             .http
@@ -281,6 +360,14 @@ impl Client<'_> {
     }
 }
 
+/// Returns `Ok` for `failure` of a thing absent, which a deletion finds deleted.
+fn absent(failure: Failure) -> Call<()> {
+    match failure {
+        Failure::Absent(_) => Ok(()),
+        failure => Err(failure),
+    }
+}
+
 /// Returns the offset after the bytes Cloud Storage holds of an upload, from its `Range`,
 /// `bytes=0-<last>`: none held when it states none.
 fn held(range: Option<&str>) -> u64 {
@@ -290,9 +377,9 @@ fn held(range: Option<&str>) -> u64 {
         .map_or(0, |last| last + 1)
 }
 
-/// Returns `disk`, extended to whole GiB, as [`DISK`] in a gzipped tar of GNU format, in an
-/// anonymous temporary file of [`identity::file::large_temporary_dir`], with the archive's
-/// length. This blocks.
+/// Returns `disk`, extended with zeros to whole GiB, as [`DISK`] in a gzipped tar of GNU format,
+/// in an anonymous temporary file of [`identity::file::large_temporary_dir`], with the archive's
+/// length. `disk` is read alone. This blocks.
 ///
 /// # Errors
 ///
@@ -301,16 +388,19 @@ fn held(range: Option<&str>) -> u64 {
 fn archived(mut disk: File, gib: u64) -> Call<(File, u64)> {
     let failed =
         |error: io::Error| Failure::Unknown(format!("failed to archive the disk: {error}"));
-    let size = disk.metadata().map_err(failed)?.len().div_ceil(GIB) * GIB;
+    let length = disk.metadata().map_err(failed)?.len();
+    let size = length.div_ceil(GIB) * GIB;
     if size > gib.saturating_mul(GIB) {
         return Err(Failure::Refused(format!(
-            "the host's image takes {} GiB, more than its disk of {gib} GiB",
+            "the image takes {} GiB, more than its disk of {gib} GiB",
             size / GIB
         )));
     }
     let mut archive = || -> io::Result<(File, u64)> {
-        disk.set_len(size)?;
         disk.seek(SeekFrom::Start(0))?;
+        let padded = (&mut disk)
+            .take(length)
+            .chain(io::repeat(0).take(size - length));
         let mut builder = tar::Builder::new(GzEncoder::new(
             tempfile::tempfile_in(identity::file::large_temporary_dir())?,
             Compression::fast(),
@@ -320,7 +410,7 @@ fn archived(mut disk: File, gib: u64) -> Call<(File, u64)> {
         header.set_mode(0o644);
         header.set_mtime(0);
         header.set_entry_type(tar::EntryType::Regular);
-        builder.append_data(&mut header, DISK, &mut disk)?;
+        builder.append_data(&mut header, DISK, padded)?;
         let mut file = builder.into_inner()?.finish()?;
         let length = file.stream_position()?;
         file.seek(SeekFrom::Start(0))?;
@@ -331,7 +421,7 @@ fn archived(mut disk: File, gib: u64) -> Call<(File, u64)> {
 
 #[cfg(test)]
 mod tests {
-    use std::io::{Read as _, Write as _};
+    use std::io::Write as _;
 
     use super::*;
 
@@ -359,7 +449,7 @@ mod tests {
         assert_eq!(
             archived(large, 1).map(drop),
             Err(Failure::Refused(String::from(
-                "the host's image takes 2 GiB, more than its disk of 1 GiB"
+                "the image takes 2 GiB, more than its disk of 1 GiB"
             )))
         );
     }

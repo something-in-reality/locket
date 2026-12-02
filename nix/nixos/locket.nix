@@ -71,6 +71,41 @@ in
       };
     };
 
+    # The host's credential where the disk it booted carries none at /boot/locket: taken from the
+    # file `locket` of the FAT volume labelled `locket`, a second disk of a Compute Engine
+    # instance or a USB stick on a machine of its own, written to /boot/locket, and overwritten
+    # and removed from the volume. A stamped disk never runs it.
+    systemd.services.locket-credential = {
+      description = "locket's credential from the volume labelled locket";
+      wantedBy = [ "locket.service" ];
+      before = [ "locket.service" ];
+      requires = [ "boot.mount" ];
+      after = [ "boot.mount" ];
+      unitConfig.ConditionPathExists = "!/boot/locket";
+      restartIfChanged = false;
+      path = [
+        config.systemd.package
+        pkgs.util-linux
+        pkgs.coreutils
+      ];
+      serviceConfig = {
+        Type = "oneshot";
+        PrivateTmp = true;
+      };
+      script = ''
+        volume=/dev/disk/by-label/locket
+        udevadm wait --timeout=120 "$volume"
+        mkdir /tmp/volume
+        mount -t vfat -o umask=0077 "$volume" /tmp/volume
+        cp /tmp/volume/locket /boot/locket.new
+        sync /boot/locket.new
+        mv /boot/locket.new /boot/locket
+        sync /boot
+        shred --remove /tmp/volume/locket
+        umount /tmp/volume
+      '';
+    };
+
     # The check a counted boot passes before it is blessed: ordered after the process's start, it
     # succeeds while the process serves, and its failure reboots the host, which after an entry's
     # three boots boots the generation before. It stays active for the boot and a switch leaves it

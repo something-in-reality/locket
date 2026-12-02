@@ -70,13 +70,11 @@ pub(crate) struct Configuration {
     rename_all_fields = "kebab-case"
 )]
 enum Class {
-    /// A NixOS host: the platforms it builds for under emulation, whether it is a Compute Engine
-    /// instance, the ports it serves to the internet ([`ports`]), the hypervisor it runs on when
+    /// A NixOS host: the platforms it builds for under emulation, the ports it serves to the
+    /// internet ([`ports`]), the hypervisor it runs on when
     /// it is a guest, and [`Process`], what its process reads.
     Nixos {
         emulated_systems: BTreeSet<Platform>,
-        #[serde(skip_serializing_if = "std::ops::Not::not")]
-        google_cloud: bool,
         ports: Vec<Ports>,
         #[serde(skip_serializing_if = "Option::is_none")]
         hypervisor: Option<Hypervisor>,
@@ -198,7 +196,6 @@ impl Configuration {
         let class = match host.class() {
             declaration::Class::Nixos => Class::Nixos {
                 emulated_systems: builder::emulated_systems(declaration, host),
-                google_cloud: matches!(host.machine(), Machine::Cloud(_)),
                 ports: ports(host.ports()),
                 hypervisor: match (host.machine(), declaration.hypervisor(host)) {
                     (Machine::Guest(guest), Some(hypervisor)) => Some(Hypervisor {
@@ -258,7 +255,6 @@ impl Configuration {
             files: Vec::new(),
             class: Class::Nixos {
                 emulated_systems: BTreeSet::new(),
-                google_cloud: false,
                 ports: ports(&[]),
                 hypervisor: None,
                 process: Process::default(),
@@ -344,11 +340,11 @@ mod tests {
         );
     }
 
-    // A cloud host renders that it is a Compute Engine instance, and the hosts' UDP port, then
-    // each port it serves, as a range of its protocol; a host that is no cloud host renders the
-    // hosts' UDP port alone, as the fixture's renderings hold.
+    // A cloud host renders the hosts' UDP port, then each port it serves, as a range of its
+    // protocol; a host that is no cloud host renders the hosts' UDP port alone, as the fixture's
+    // renderings hold.
     #[test]
-    fn a_cloud_hosts_configuration_names_its_instance_and_ports() {
+    fn a_cloud_hosts_configuration_names_its_ports() {
         let declaration = tempfile::tempdir().expect("a directory");
         copy(&fixture(), declaration.path());
         let file = declaration.path().join("clusters/dev.toml");
@@ -368,7 +364,6 @@ mod tests {
             .expect("the host");
         let rendered = Configuration::host(&declaration, host, stated(host));
         let rendered: toml::Table = rendered.to_string().parse().expect("a document");
-        assert_eq!(rendered["google-cloud"], toml::Value::Boolean(true));
         assert_eq!(
             rendered["ports"].to_string(),
             r#"[{ from = 23566, protocol = "udp", to = 23566 }, { from = 443, protocol = "tcp", to = 443 }, { from = 60000, protocol = "udp", to = 61000 }]"#

@@ -3,7 +3,10 @@
 //! stores, the builder, converge and the switch. It runs on Linux and macOS alike.
 //!
 //! Hosts `a` (the log, an object store and the builder), `b` (no role) and `m` (darwin, so it
-//! builds its own system, as a Mac does) are each a [`Node`]: a machine, its directory, a
+//! builds its own system, as a Mac does) are each a [`Node`]. A NixOS host starts on the image
+//! [`build::boots_own_image`] gives it, `a` on its own system and `b` on the base system, which
+//! names no host ([`base`]); `m` starts on the base system too, as a Mac's first `apply` switches
+//! it: a machine, its directory, a
 //! [`Store`] served on a socket in it, and loopback ports of its own ([`Port`]), found through one
 //! [`MemoryLookup`] with relays disabled. Each process of a machine is
 //! [`daemon::test_utils::serve`] on a [`Machine`], on a thread and a runtime of its own, which end
@@ -785,7 +788,9 @@ impl Fixture {
             let declared = declaration
                 .host(&name.parse().expect("a name"))
                 .expect("a host");
-            let system = if name == "a" {
+            let own =
+                declared.class() == Class::Nixos && build::boots_own_image(&declaration, declared);
+            let system = if own {
                 let derivation = Composed::of(&declaration, declared).derivation(&host.store);
                 let mut daemon = Daemon::connect(host.store.socket())
                     .await
@@ -795,13 +800,7 @@ impl Fixture {
                     .await
                     .expect("a's own system")
             } else {
-                let base = Composed {
-                    host: name.to_owned(),
-                    modules: Vec::new(),
-                    process: Process::default(),
-                };
-                let text = toml::to_string(&base).expect("a composed system serialises");
-                nix::test_utils::system(host.store.add("system-base", text.as_bytes(), []))
+                base(&host.store)
             };
             fs_err::write(host_dir.join("current"), system.to_string()).expect("the link");
             fixture.hosts.insert(name.to_owned(), host);
@@ -1061,6 +1060,18 @@ impl Fixture {
     }
 }
 
+/// Returns the base system in `store`: composed of no host, no module and the default process, so
+/// one system whatever host boots it.
+fn base(store: &Store) -> System {
+    let base = Composed {
+        host: String::new(),
+        modules: Vec::new(),
+        process: Process::default(),
+    };
+    let text = toml::to_string(&base).expect("a composed system serialises");
+    nix::test_utils::system(store.add("system-base", text.as_bytes(), []))
+}
+
 /// Seals `plaintext` under `root` as the secret `path` of the declaration in `declared`.
 fn seal(declared: &Path, root: &Seed<Root>, path: &str, plaintext: &str) {
     let secret: declaration::Secret = path.parse().expect("a secret");
@@ -1162,6 +1173,37 @@ async fn publish() {
             "{planned:?}"
         );
         assert_eq!(fixture.records::<Declaration>().await.len(), 1);
+        fixture.quiet(&[]);
+    })
+    .await;
+}
+
+// The bootstrap host, `a`, which holds the log and builds its own system, boots its own image;
+// `b`, which `a` builds, boots the base system, the same whichever host boots it, and runs before
+// any `Declaration` names it. Once `apply` appends one, `b` is admitted, installs the system `a`
+// builds for it, switches from the base system as from any other and reports it, building
+// nothing itself.
+#[tokio::test]
+async fn created_from_the_base_image() {
+    scenario(|fixture| async move {
+        let a = &fixture.hosts["a"];
+        assert_eq!(fixture.running("a").host, "a", "a's own system");
+        let b = &fixture.hosts["b"];
+        assert_eq!(b.running(), base(&b.store));
+        assert_eq!(
+            b.running(),
+            base(&a.store),
+            "one base system for every host"
+        );
+        assert!(fixture.records::<Declaration>().await.is_empty());
+        let applied = fixture.apply().await;
+        assert_eq!(applied.code, ExitCode::SUCCESS);
+        fixture.converged().await;
+        let declared = fixture.declared_system("b").await;
+        assert_eq!(fixture.hosts["b"].running(), declared);
+        assert!(fixture.hosts["b"].store.built().is_empty());
+        let reported = fixture.statuses("b").await;
+        assert!(reported.iter().any(|status| status.system == declared));
         fixture.quiet(&[]);
     })
     .await;

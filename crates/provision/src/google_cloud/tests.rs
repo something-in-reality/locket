@@ -17,19 +17,68 @@ use crate::plan::{Change, Held, Plan};
 use crate::resource::{Provider as ResourceProvider, Resource};
 use crate::{Declaration, Source, Subject};
 
-/// The boot disk of every host: its bytes, written to a new temporary file on each call.
-struct Disk(&'static [u8]);
+/// The digest of the image every host boots in the tests.
+const DIGEST: &str = "0c1n8wqpamqvbxd2fbm1nh0yzynvl2fb";
 
-impl Images for Disk {
+/// The digest of an image of the same architecture the project kept before.
+const OLDER: &str = "1b2n8wqpamqvbxd2fbm1nh0yzynvl2fc";
+
+/// The digest of an image of another architecture the project keeps.
+const OTHER: &str = "9x2n8wqpamqvbxd2fbm1nh0yzynvl2fd";
+
+/// The source of every host's disks: the image of `digest`, which this machine gives unless
+/// `unavailable` says why not; its disk and the credential's volume, each written to a new
+/// temporary file on each call; and the count of the disks it gave.
+struct Disks {
+    digest: &'static str,
+    unavailable: Option<&'static str>,
+    given: std::cell::Cell<u32>,
+}
+
+impl Disks {
+    /// The source of an image of `digest` this machine gives.
+    fn of(digest: &'static str) -> Disks {
+        Disks {
+            digest,
+            unavailable: None,
+            given: std::cell::Cell::new(0),
+        }
+    }
+}
+
+/// Returns a new temporary file holding `bytes`.
+fn file(bytes: &[u8]) -> Result<File, Box<dyn std::error::Error + Send + Sync>> {
+    let mut file = tempfile::tempfile()?;
+    file.write_all(bytes)?;
+    Ok(file)
+}
+
+impl Images for Disks {
+    fn image<'a>(
+        &'a self,
+        _: &'a str,
+    ) -> LocalBoxFuture<'a, Result<BootImage, Box<dyn std::error::Error + Send + Sync>>> {
+        Box::pin(async move {
+            Ok(BootImage {
+                digest: self.digest.to_owned(),
+                unavailable: self.unavailable.map(str::to_owned),
+            })
+        })
+    }
+
     fn disk<'a>(
         &'a self,
         _: &'a str,
     ) -> LocalBoxFuture<'a, Result<File, Box<dyn std::error::Error + Send + Sync>>> {
-        Box::pin(async move {
-            let mut file = tempfile::tempfile()?;
-            file.write_all(self.0)?;
-            Ok(file)
-        })
+        self.given.set(self.given.get() + 1);
+        Box::pin(async move { file(b"a GPT disk") })
+    }
+
+    fn volume<'a>(
+        &'a self,
+        _: &'a str,
+    ) -> LocalBoxFuture<'a, Result<File, Box<dyn std::error::Error + Send + Sync>>> {
+        Box::pin(async move { file(b"a FAT volume") })
     }
 }
 
@@ -322,7 +371,12 @@ async fn serve_lists(server: &MockServer) {
     Mock::given(method("GET"))
         .and(path(compute("global/images")))
         .respond_with(answer(json!({
-            "items": [{ "name": "locket-old" }, { "name": "debian-custom" }],
+            "items": [
+                { "name": "locket-old" },
+                { "name": "debian-custom" },
+                { "name": format!("locket-image-{DIGEST}"), "architecture": "ARM64",
+                  "status": "READY" },
+            ],
         })))
         .expect(1)
         .mount(server)
@@ -341,7 +395,8 @@ async fn serve_lists(server: &MockServer) {
 }
 
 // A read lists the network `locket` and each object named `locket-…`, each as the plan
-// compares it, and what interrupted creations staged, an image and a bucket of one name as one.
+// compares it, and what interrupted creations staged, an image and a bucket of one name as one;
+// an image the project keeps for new instances is not staging.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_read_lists_what_locket_named() {
     let server = MockServer::start().await;
@@ -479,18 +534,9 @@ fn instance_fields() -> Fields<Json> {
         .1
 }
 
-// An instance is created from its host's disk: its machine type's architecture is checked, its
-// address read, a leftover staging cleared, the disk archived into a new bucket of its region by
-// a resumable upload, imported as an ARM64, UEFI and gVNIC image, the instance made from it on
-// the network and address, and the staging deleted.
-#[tokio::test(flavor = "multi_thread")]
-async fn an_instance_is_created_from_its_hosts_staged_disk() {
-    let server = MockServer::start().await;
-    serve_machine(&server, "ARM64").await;
-    let none = || error(404, "not found");
-    serve_unstage(&server, (none(), none(), none()), 1).await;
-    let deleted = || ResponseTemplate::new(204);
-    serve_unstage(&server, (done(), deleted(), deleted()), 1).await;
+/// Mounts the creation of a bucket `acme-infra-locket-forge` and an upload to it, each
+/// expected `times`.
+async fn serve_upload(server: &MockServer, times: u64) {
     Mock::given(method("POST"))
         .and(path("/storage/v1/b"))
         .and(query_param("project", PROJECT))
@@ -501,8 +547,8 @@ async fn an_instance_is_created_from_its_hosts_staged_disk() {
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({
             "name": "acme-infra-locket-forge",
         })))
-        .expect(1)
-        .mount(&server)
+        .expect(times)
+        .mount(server)
         .await;
     let session = format!("{}/upload/session/1", server.uri());
     Mock::given(method("POST"))
@@ -510,40 +556,62 @@ async fn an_instance_is_created_from_its_hosts_staged_disk() {
         .and(query_param("uploadType", "resumable"))
         .and(query_param("name", "disk.tar.gz"))
         .respond_with(ResponseTemplate::new(200).insert_header("location", session.as_str()))
-        .expect(1)
-        .mount(&server)
+        .expect(times)
+        .mount(server)
         .await;
     Mock::given(method("PUT"))
         .and(path("/upload/session/1"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "name": "disk.tar.gz" })))
-        .expect(1)
-        .mount(&server)
+        .expect(times)
+        .mount(server)
         .await;
+}
+
+/// Mounts the images the project holds, `images`, answered to each read.
+async fn serve_images(server: &MockServer, images: Json) {
+    Mock::given(method("GET"))
+        .and(path(compute("global/images")))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "items": images })))
+        .mount(server)
+        .await;
+}
+
+/// Mounts the import of the volume `locket-forge`, the creation of the instance from the image
+/// of [`DIGEST`] and the volume, and the instance's read.
+async fn serve_instance(server: &MockServer) {
     Mock::given(method("POST"))
         .and(path(compute("global/images")))
         .and(body_partial_json(json!({
             "name": "locket-forge",
-            "architecture": "ARM64",
             "rawDisk": { "source": "https://storage.googleapis.com/acme-infra-locket-forge/disk.tar.gz" },
-            "guestOsFeatures": [{ "type": "UEFI_COMPATIBLE" }, { "type": "GVNIC" }],
         })))
         .respond_with(done())
         .expect(1)
-        .mount(&server)
+        .mount(server)
         .await;
     Mock::given(method("POST"))
         .and(path(compute("zones/us-central1-a/instances")))
         .and(body_partial_json(json!({
             "name": "locket-forge",
             "machineType": "zones/us-central1-a/machineTypes/c4a-standard-4",
-            "disks": [{
-                "boot": true, "autoDelete": true,
-                "initializeParams": {
-                    "diskName": "locket-forge", "diskSizeGb": "100",
-                    "diskType": "zones/us-central1-a/diskTypes/hyperdisk-balanced",
-                    "sourceImage": "projects/acme-infra/global/images/locket-forge",
+            "disks": [
+                {
+                    "boot": true, "autoDelete": true,
+                    "initializeParams": {
+                        "diskName": "locket-forge", "diskSizeGb": "100",
+                        "diskType": "zones/us-central1-a/diskTypes/hyperdisk-balanced",
+                        "sourceImage": format!("projects/acme-infra/global/images/locket-image-{DIGEST}"),
+                    },
                 },
-            }],
+                {
+                    "autoDelete": true, "deviceName": "locket",
+                    "initializeParams": {
+                        "diskSizeGb": "4",
+                        "diskType": "zones/us-central1-a/diskTypes/hyperdisk-balanced",
+                        "sourceImage": "projects/acme-infra/global/images/locket-forge",
+                    },
+                },
+            ],
             "networkInterfaces": [{
                 "network": "global/networks/locket", "nicType": "GVNIC",
                 "accessConfigs": [{ "type": "ONE_TO_ONE_NAT", "natIP": "203.0.113.7",
@@ -554,7 +622,7 @@ async fn an_instance_is_created_from_its_hosts_staged_disk() {
         })))
         .respond_with(done())
         .expect(1)
-        .mount(&server)
+        .mount(server)
         .await;
     Mock::given(method("GET"))
         .and(path(compute("zones/us-central1-a/instances/locket-forge")))
@@ -562,29 +630,100 @@ async fn an_instance_is_created_from_its_hosts_staged_disk() {
             ResponseTemplate::new(200).set_body_json(held_instance("RUNNING", "c4a-standard-4")),
         )
         .expect(1)
+        .mount(server)
+        .await;
+}
+
+/// Returns the body of each image import `server` received.
+async fn imports(server: &MockServer) -> Vec<Json> {
+    let requests = server.received_requests().await.expect("requests");
+    requests
+        .iter()
+        .filter(|request| {
+            request.method.as_str() == "POST" && request.url.path() == compute("global/images")
+        })
+        .map(|request| serde_json::from_slice(&request.body).expect("a body"))
+        .collect()
+}
+
+// The first instance of an image imports it: its machine type's architecture is checked, its
+// address read, a leftover staging cleared, the image's disk archived into a new bucket of its
+// region by a resumable upload and imported as an ARM64, UEFI and gVNIC image the project keeps
+// as `locket-image-<digest>`, the image the project kept before of the same architecture
+// deleted and one of another kept; then the host's credential volume is staged the same way as an
+// image of no architecture, the instance made from both on the network and address, and the
+// staging deleted.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_first_instance_of_an_image_imports_it() {
+    let server = MockServer::start().await;
+    serve_machine(&server, "ARM64").await;
+    let none = || error(404, "not found");
+    serve_unstage(&server, (none(), none(), none()), 1).await;
+    let deleted = || ResponseTemplate::new(204);
+    serve_unstage(&server, (done(), deleted(), deleted()), 2).await;
+    serve_images(
+        &server,
+        json!([
+            { "name": format!("locket-image-{OLDER}"), "architecture": "ARM64", "status": "READY" },
+            { "name": format!("locket-image-{OTHER}"), "architecture": "X86_64", "status": "READY" },
+        ]),
+    )
+    .await;
+    Mock::given(method("DELETE"))
+        .and(path(compute(&format!(
+            "global/images/locket-image-{OLDER}"
+        ))))
+        .respond_with(done())
+        .expect(1)
         .mount(&server)
         .await;
+    serve_upload(&server, 2).await;
+    Mock::given(method("POST"))
+        .and(path(compute("global/images")))
+        .and(body_partial_json(json!({
+            "name": format!("locket-image-{DIGEST}"),
+            "architecture": "ARM64",
+            "rawDisk": { "source": "https://storage.googleapis.com/acme-infra-locket-forge/disk.tar.gz" },
+            "guestOsFeatures": [{ "type": "UEFI_COMPATIBLE" }, { "type": "GVNIC" }],
+        })))
+        .respond_with(done())
+        .expect(1)
+        .mount(&server)
+        .await;
+    serve_instance(&server).await;
 
-    let disk = Disk(b"a GPT disk");
+    let disks = Disks::of(DIGEST);
     let name = String::from("locket-forge");
-    let created = client(&server, Some(&disk))
+    let created = client(&server, Some(&disks))
         .create(&Kind::Instance { name }, &instance_fields())
         .await
         .expect("created");
     assert_eq!(created.id, "us-central1-a/locket-forge");
+    assert_eq!(disks.given.get(), 1);
+    let volume = imports(&server)
+        .await
+        .into_iter()
+        .find(|body| body["name"] == "locket-forge");
+    let volume = volume.expect("the volume's import");
+    assert!(volume.get("architecture").is_none() && volume.get("guestOsFeatures").is_none());
     let requests = server.received_requests().await.expect("requests");
-    let creating = requests
+    let paths: Vec<String> = requests
         .iter()
-        .position(|request| request.url.path() == compute("zones/us-central1-a/instances"))
-        .expect("the instance's creation");
-    let after: Vec<&str> = requests[creating + 1..]
-        .iter()
-        .map(|request| request.url.path())
+        .map(|request| request.url.path().to_owned())
         .collect();
     assert!(
-        after.contains(&compute("global/images/locket-forge").as_str())
-            && after.contains(&"/storage/v1/b/acme-infra-locket-forge"),
-        "the staging is deleted after the creation: {after:?}"
+        !paths.contains(&compute(&format!("global/images/locket-image-{OTHER}"))),
+        "another architecture's image is kept: {paths:?}"
+    );
+    let creating = paths
+        .iter()
+        .position(|path| *path == compute("zones/us-central1-a/instances"))
+        .expect("the instance's creation");
+    assert!(
+        paths[creating + 1..].contains(&compute("global/images/locket-forge"))
+            && paths[creating + 1..]
+                .contains(&String::from("/storage/v1/b/acme-infra-locket-forge")),
+        "the staging is deleted after the creation: {paths:?}"
     );
     let upload = requests
         .iter()
@@ -595,6 +734,150 @@ async fn an_instance_is_created_from_its_hosts_staged_disk() {
         range.to_str().expect("text").starts_with("bytes 0-"),
         "{range:?}"
     );
+}
+
+// An instance of an image the project keeps takes it: nothing of the image is built, uploaded or
+// imported, and the host's volume alone is staged.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_second_instance_takes_the_kept_image() {
+    let server = MockServer::start().await;
+    serve_machine(&server, "ARM64").await;
+    let none = || error(404, "not found");
+    serve_unstage(&server, (none(), none(), none()), 1).await;
+    let deleted = || ResponseTemplate::new(204);
+    serve_unstage(&server, (done(), deleted(), deleted()), 1).await;
+    serve_images(
+        &server,
+        json!([{ "name": format!("locket-image-{DIGEST}"), "architecture": "ARM64", "status": "READY" }]),
+    )
+    .await;
+    serve_upload(&server, 1).await;
+    serve_instance(&server).await;
+
+    let disks = Disks {
+        unavailable: Some("nix on this machine builds no aarch64-linux"),
+        ..Disks::of(DIGEST)
+    };
+    let name = String::from("locket-forge");
+    client(&server, Some(&disks))
+        .create(&Kind::Instance { name }, &instance_fields())
+        .await
+        .expect("created");
+    assert_eq!(disks.given.get(), 0, "no disk of the image is built");
+    let imported: Vec<Json> = imports(&server).await;
+    assert_eq!(imported.len(), 1, "{imported:?}");
+    assert_eq!(imported[0]["name"], "locket-forge");
+}
+
+// A read fails the instance of a host the project does not hold when this machine cannot give
+// its image and the project keeps none of it, so the plan refuses it before anything is made; an
+// image the project keeps, or one this machine gives, fails nothing.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_read_fails_an_instance_whose_image_cannot_be_given() {
+    let new = Kind::Instance {
+        name: String::from("locket-new"),
+    };
+    let held = Kind::Instance {
+        name: String::from("locket-forge"),
+    };
+    let why = "nix on this machine builds no aarch64-linux; run `apply` on a machine that builds \
+               aarch64-linux, or give this one a builder for it";
+    for (digest, unavailable, fails) in [
+        (OTHER, Some(why), true),
+        (DIGEST, Some(why), false),
+        (OTHER, None, false),
+    ] {
+        let server = MockServer::start().await;
+        serve_lists(&server).await;
+        let disks = Disks {
+            unavailable,
+            ..Disks::of(digest)
+        };
+        let listing = client(&server, Some(&disks))
+            .read(&[&new, &held])
+            .await
+            .expect("a read");
+        let failed: Vec<(String, String)> = listing
+            .failed
+            .iter()
+            .map(|(kind, failure)| {
+                let ResourceKind::GoogleCloud(kind) = kind else {
+                    panic!("not Google Cloud's: {kind:?}");
+                };
+                (kind.to_string(), failure.to_string())
+            })
+            .collect();
+        let refused = format!(
+            "refused: cannot give the image of host `new`: project `acme-infra` keeps no \
+             `locket-image-{OTHER}`, and {why}"
+        );
+        let expected = if fails {
+            vec![(String::from("instance/locket-new"), refused)]
+        } else {
+            Vec::new()
+        };
+        assert_eq!(failed, expected, "{digest} {unavailable:?}");
+    }
+}
+
+// An operation Compute ends `DONE` with an error fails its step with the error's code and
+// message, under the status the request would have answered.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_operation_that_ends_with_an_error_fails_with_it() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path(compute("global/networks")))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "kind": "compute#operation", "id": "1", "name": "operation-1", "status": "DONE",
+            "httpErrorStatusCode": 403, "httpErrorMessage": "FORBIDDEN",
+            "error": { "errors": [{
+                "code": "QUOTA_EXCEEDED",
+                "message": "Quota 'CPUS_ALL_REGIONS' exceeded. Limit: 12.0 globally.",
+            }] },
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let failed = client(&server, None)
+        .create(&Kind::Network, &Fields::new())
+        .await;
+    assert_eq!(
+        failed,
+        Err(Failure::Refused(String::from(
+            "403: QUOTA_EXCEEDED: Quota 'CPUS_ALL_REGIONS' exceeded. Limit: 12.0 globally."
+        )))
+    );
+}
+
+// The network's deletion deletes the images the project keeps for new instances, and no other.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_networks_deletion_deletes_the_kept_images() {
+    let server = MockServer::start().await;
+    Mock::given(method("DELETE"))
+        .and(path(compute("global/networks/locket")))
+        .respond_with(done())
+        .expect(1)
+        .mount(&server)
+        .await;
+    serve_images(
+        &server,
+        json!([{ "name": format!("locket-image-{DIGEST}") }, { "name": "locket-old" }]),
+    )
+    .await;
+    Mock::given(method("DELETE"))
+        .and(path(compute(&format!(
+            "global/images/locket-image-{DIGEST}"
+        ))))
+        .respond_with(done())
+        .expect(1)
+        .mount(&server)
+        .await;
+    client(&server, None)
+        .delete(&Kind::Network, "locket")
+        .await
+        .expect("deleted");
+    let requests = server.received_requests().await.expect("requests");
+    assert_eq!(requests.len(), 3);
 }
 
 // A machine type of another architecture than the host's is refused before any disk is
@@ -613,7 +896,7 @@ async fn a_machine_type_of_another_architecture_is_refused_first() {
         .mount(&server)
         .await;
     let name = String::from("locket-forge");
-    let refused = client(&server, Some(&Disk(b"")))
+    let refused = client(&server, Some(&Disks::of(DIGEST)))
         .create(&Kind::Instance { name }, &instance_fields())
         .await;
     assert_eq!(
@@ -625,14 +908,15 @@ async fn a_machine_type_of_another_architecture_is_refused_first() {
     assert_eq!(server.received_requests().await.expect("requests").len(), 1);
 }
 
-// A creation that fails at the image still deletes what it staged, and fails with Compute's
-// answer.
+// A creation that fails at the image still deletes what it staged, and fails with Cloud
+// Storage's answer.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_failed_creation_deletes_what_it_staged() {
     let server = MockServer::start().await;
     serve_machine(&server, "ARM64").await;
     let none = || error(404, "not found");
-    serve_unstage(&server, (none(), none(), none()), 2).await;
+    serve_unstage(&server, (none(), none(), none()), 3).await;
+    serve_images(&server, json!([])).await;
     Mock::given(method("POST"))
         .and(path("/storage/v1/b"))
         .respond_with(error(
@@ -643,7 +927,7 @@ async fn a_failed_creation_deletes_what_it_staged() {
         .mount(&server)
         .await;
     let name = String::from("locket-forge");
-    let failed = client(&server, Some(&Disk(b"a GPT disk")))
+    let failed = client(&server, Some(&Disks::of(DIGEST)))
         .create(&Kind::Instance { name }, &instance_fields())
         .await;
     assert_eq!(
@@ -830,35 +1114,6 @@ async fn objects_are_created_and_errors_classified() {
         client.delete(&Kind::Network, "locket").await,
         Err(Failure::Refused(message)) if message.contains("already being used")
     ));
-}
-
-// An operation Compute ends `DONE` with an error fails its step with the error's code and
-// message, under the status the request would have answered.
-#[tokio::test(flavor = "multi_thread")]
-async fn an_operation_that_ends_with_an_error_fails_with_it() {
-    let server = MockServer::start().await;
-    Mock::given(method("POST"))
-        .and(path(compute("global/networks")))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-            "kind": "compute#operation", "id": "1", "name": "operation-1", "status": "DONE",
-            "httpErrorStatusCode": 403, "httpErrorMessage": "FORBIDDEN",
-            "error": { "errors": [{
-                "code": "QUOTA_EXCEEDED",
-                "message": "Quota 'CPUS_ALL_REGIONS' exceeded. Limit: 12.0 globally.",
-            }] },
-        })))
-        .expect(1)
-        .mount(&server)
-        .await;
-    let failed = client(&server, None)
-        .create(&Kind::Network, &Fields::new())
-        .await;
-    assert_eq!(
-        failed,
-        Err(Failure::Refused(String::from(
-            "403: QUOTA_EXCEEDED: Quota 'CPUS_ALL_REGIONS' exceeded. Limit: 12.0 globally."
-        )))
-    );
 }
 
 // An upload resumes from where Cloud Storage says it holds the bytes to.

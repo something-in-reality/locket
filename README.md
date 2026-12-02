@@ -160,8 +160,10 @@ has_wiki    = false
 
 A cloud host runs on a Compute Engine instance of the Google Cloud project it names, which
 `services/google-cloud/<project>/` declares with an empty `default.toml`. `apply` creates the
-instance from the host's image, with an address and a firewall rule opening its `ports`, which
-any NixOS host may state. Its platform is its machine type's:
+instance from the base image of its platform, which the project keeps once the first instance
+imports it, with its credential on a small second disk, and an address and a firewall rule
+opening its `ports`, which any NixOS host may state. The host then joins the cluster and
+receives its system. Its platform is its machine type's:
 
 ```toml
 [hosts.forge]

@@ -27,11 +27,6 @@ in
           type = types.listOf types.str;
           description = "The platforms the host builds for under emulation.";
         };
-        google-cloud = mkOption {
-          type = types.bool;
-          default = false;
-          description = "Whether the host is a Compute Engine instance.";
-        };
         ports = mkOption {
           type = types.listOf (
             types.submodule {
@@ -129,9 +124,10 @@ in
       lib.filter (port: port.protocol == "udp") cfg.ports
     );
 
-    # A Compute Engine instance's serial port is a console, which Compute's serial port output
-    # reads: on Arm a PL011, `ttyAMA0`; on x86 `ttyS0`, a console of every host already.
-    boot.kernelParams = lib.mkIf (cfg.google-cloud && lib.hasPrefix "aarch64-" config.locket.platform) [
+    # On Arm the PL011 serial port, `ttyAMA0`, is a console where the machine has one, as a Compute
+    # Engine instance does, whose serial port output reads it; on x86 the serial port is `ttyS0`,
+    # a console of every host already.
+    boot.kernelParams = lib.mkIf (lib.hasPrefix "aarch64-" config.locket.platform) [
       "console=ttyAMA0,115200"
     ];
   };

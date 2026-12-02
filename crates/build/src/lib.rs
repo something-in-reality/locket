@@ -22,7 +22,8 @@
 //! configuration carries its host's. Each system's toplevel links what it was composed from,
 //! which [`SystemConfiguration`] reads and compares. [`builder`] is the builder of a NixOS host's
 //! system. [`disk`] is where a guest's disk sits on its hypervisor. Building an image reads where
-//! its ESP sits, and [`Image::stamp`] copies it with a host's credential.
+//! its ESP sits, and [`Image::stamp`] copies it with a host's credential; [`volume`] writes the
+//! volume that carries a credential to a disk holding none, as a cloud host's second disk.
 //!
 //! `locket apply` and `locket build` evaluate through one [`Flake`], so a system's derivation
 //! is the same whichever of them evaluates it.
@@ -66,6 +67,6 @@ pub use builder::{boots_own_image, builder};
 pub use configuration::{GUESTS, disk, process};
 pub use error::{Error, Result};
 pub use flake::{Evaluate, Flake};
-pub use image::Image;
+pub use image::{Image, volume};
 pub use inputs::{FLAKE, FLAKE_LOCK, InputName, Moved, Update, update};
 pub use system_configuration::SystemConfiguration;

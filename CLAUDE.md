@@ -64,9 +64,24 @@ The declaration locket runs lives in `~/code/infrastructure`, a separate reposit
   reports what it runs. Each kind of machine comes to exist one way (`bin/locket/src/create.rs`):
   a Mac by `apply` on it; a machine of its own from the image `locket build` writes; a guest by
   `apply` on its Mac, run by the hypervisor (an input of locket's flake); a cloud host by
-  `apply`'s services section, from its own image, which the machine running `apply` builds or
-  refuses before it changes the project. A cloud host holding `builder` needs about 8 GB of
-  memory, to build locket.
+  `apply`'s services section. A cloud host holding `builder` needs about 8 GB of memory, to build
+  locket.
+- **Images.** A new NixOS host boots the base image of its platform and state version, which
+  composes no host and is the same for every host of them, whenever the cluster can then deliver
+  its system: when the log answers it, because another host holds the log, and a builder other
+  than the host builds its system. It boots, reaches the log, is admitted once a `Declaration`
+  names it, installs its system and switches, as from any system to the next. Only the bootstrap
+  boots its own image, which carries its whole system: the host that holds the log, and a host no
+  builder but itself builds (`build::boots_own_image`). An image carries no credential until it
+  is given one: `Image::stamp` writes it into the ESP of a guest's or a machine of its own's disk;
+  otherwise a NixOS host's system takes it at boot, when `/boot/locket` is absent, from the file
+  `locket` of a FAT volume labelled `locket` (`build::volume`), writes it to `/boot/locket` and
+  removes it from the volume. A cloud host's instance boots its image, which the project keeps as
+  `locket-image-<digest>` for every instance of it, imported by the first creation that needs it
+  from the machine running `apply`, and the volume as a second disk; the machine running `apply`
+  refuses an image the project lacks and it cannot build before it changes the project. A
+  machine of its own can take its credential the same way from a USB stick formatted FAT,
+  labelled `locket`, holding the credential as `locket`.
 - **The log.** One totally ordered store of records, each under a topic, written one way
   (`Writer::append`, conditional on the topic's newest when asked) and read one way
   (`Log::fold`). Appends are at least once, so every fold is idempotent. Records: `Declaration`

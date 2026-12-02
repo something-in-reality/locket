@@ -1,5 +1,6 @@
 //! [`Image`]: a composed system's raw GPT disk, built into the store, which [`Image::stamp`] copies
-//! with a host's credential.
+//! with a host's credential; and [`volume`], the FAT volume labelled `locket` that carries a
+//! host's credential to a disk that holds none, which the host's system takes at its first boot.
 //!
 //! Stamping copies a whole disk where its filesystem clones none, so it blocks, as `std::fs` does:
 //! an async caller runs it with `tokio::task::spawn_blocking`. It writes the disk whole with
@@ -18,6 +19,12 @@ use crate::error::{Error, Result};
 
 /// The file a built `system.build.image` holds its disk in: image.nix's `image.repart.name`, raw.
 const DISK: &str = "disk.raw";
+
+/// The label of a volume that carries a credential, which a host's system finds it by.
+const VOLUME_LABEL: &[u8; 11] = b"locket     ";
+
+/// The size of a volume that carries a credential, a FAT12 volume with room for the one file.
+const VOLUME: u64 = 1 << 20;
 
 /// The file beside it in which systemd-repart describes the disk's partitions.
 const PARTITIONS: &str = "repart-output.json";
@@ -81,6 +88,12 @@ impl Image {
         &self.store_path
     }
 
+    /// Returns the path of the image's disk in the store, a raw GPT disk carrying no credential.
+    #[must_use]
+    pub fn disk(&self) -> PathBuf {
+        PathBuf::from(&self.store_path).join(DISK)
+    }
+
     /// Copies the image's disk to a new file at `path`, readable and writable by its owner
     /// alone, with `credential` at the root of its ESP, named [`Credential::NAME`].
     ///
@@ -97,8 +110,7 @@ impl Image {
     /// write as FAT.
     pub fn stamp(&self, credential: &Credential, path: impl AsRef<Path>) -> Result<()> {
         let path = path.as_ref();
-        let image = PathBuf::from(&self.store_path).join(DISK);
-        identity::file::create_new_from(image, path, 0o600, |disk| {
+        identity::file::create_new_from(self.disk(), path, 0o600, |disk| {
             write_credential(disk, self.esp.clone(), credential).map_err(|source| Error::Fat {
                 path: path.to_owned(),
                 source,
@@ -124,6 +136,32 @@ impl Output for Image {
     }
 }
 
+/// Writes a new file at `path`, readable and writable by its owner alone: a FAT volume of 1 MiB
+/// labelled `locket`, holding `credential` at its root, named [`Credential::NAME`]. A host whose
+/// disk carries no credential takes it from such a volume at its first boot, and removes it from
+/// the volume. The volume holds the host's seed in the clear. This blocks.
+///
+/// # Errors
+///
+/// [`Error::Io`] when the file fails to write or a file is already at `path`, and [`Error::Fat`]
+/// when the volume fails to format or write.
+pub fn volume(credential: &Credential, path: impl AsRef<Path>) -> Result<()> {
+    let path = path.as_ref();
+    identity::file::create_new(path, 0o600, |file| {
+        let fat = |file: &mut File| -> io::Result<()> {
+            file.set_len(VOLUME)?;
+            let options = fatfs::FormatVolumeOptions::new().volume_label(*VOLUME_LABEL);
+            fatfs::format_volume(&mut *file, options)?;
+            file.seek(SeekFrom::Start(0))?;
+            write_credential(file, 0..VOLUME, credential)
+        };
+        fat(file).map_err(|source| Error::Fat {
+            path: path.to_owned(),
+            source,
+        })
+    })
+}
+
 /// Returns the byte range of the ESP that `partitions`, systemd-repart's description of a disk,
 /// names.
 fn esp(partitions: &Path) -> Result<Range<u64>> {
@@ -144,11 +182,11 @@ fn esp(partitions: &Path) -> Result<Range<u64>> {
     })
 }
 
-/// Writes `credential` as the file [`Credential::NAME`] at the root of the FAT volume at `esp` in
-/// `disk`, replacing any file of that name.
-fn write_credential(disk: &mut File, esp: Range<u64>, credential: &Credential) -> io::Result<()> {
+/// Writes `credential` as the file [`Credential::NAME`] at the root of the FAT volume at `bytes`
+/// in `disk`, replacing any file of that name.
+fn write_credential(disk: &mut File, bytes: Range<u64>, credential: &Credential) -> io::Result<()> {
     disk.seek(SeekFrom::Start(0))?;
-    let volume = fscommon::StreamSlice::new(disk, esp.start, esp.end)?;
+    let volume = fscommon::StreamSlice::new(disk, bytes.start, bytes.end)?;
     let fat = fatfs::FileSystem::new(volume, fatfs::FsOptions::new())?;
     {
         let mut file = fat.root_dir().create_file(Credential::NAME)?;
@@ -157,4 +195,50 @@ fn write_credential(disk: &mut File, esp: Range<u64>, credential: &Credential) -
         file.flush()?;
     }
     fat.unmount()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::Read as _;
+
+    use super::*;
+    use crate::flake::tests::{fixture_declaration, known_root};
+
+    // A volume is FAT labelled `locket`, readable by its owner alone, holding the host's
+    // credential as its one file `locket`.
+    #[test]
+    fn a_volume_carries_the_credential_under_its_label() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let declaration = fixture_declaration();
+        let host = declaration
+            .host(&"dev-5".parse().expect("a name"))
+            .expect("the host");
+        let credential = declaration
+            .credential(&known_root(), host)
+            .expect("the credential");
+        let dir = tempfile::tempdir().expect("a directory");
+        let path = dir.path().join("volume.raw");
+        volume(&credential, &path).expect("the volume");
+        let file = File::open(&path).expect("the volume");
+        let metadata = file.metadata().expect("its metadata");
+        assert_eq!(metadata.len(), VOLUME);
+        assert_eq!(metadata.permissions().mode() & 0o777, 0o600);
+        let fat = fatfs::FileSystem::new(file, fatfs::FsOptions::new()).expect("a FAT volume");
+        assert_eq!(fat.volume_label(), "locket");
+        let names: Vec<String> = fat
+            .root_dir()
+            .iter()
+            .map(|entry| entry.expect("an entry").file_name())
+            .collect();
+        assert_eq!(names, [Credential::NAME]);
+        let mut held = Vec::new();
+        fat.root_dir()
+            .open_file(Credential::NAME)
+            .expect("the credential's file")
+            .read_to_end(&mut held)
+            .expect("its bytes");
+        assert_eq!(held, *credential.to_bytes());
+        assert!(volume(&credential, &path).is_err(), "a file is at the path");
+    }
 }

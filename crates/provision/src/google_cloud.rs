@@ -11,14 +11,21 @@
 //! `locket`, one per project, with a subnet in each region, MTU 1500; and per host
 //! `locket-<host>`: an external premium address in the host's region, a firewall rule that admits
 //! from anywhere the host's [`Port`]s, and the instance, on that network and address, tagged by its
-//! name, with no service account and no metadata, booting its own disk. A project serves one
-//! cluster: two clusters' hosts in one project would each list the other's as undeclared.
+//! name, with no service account and no metadata. A project serves one cluster: two clusters'
+//! hosts in one project would each list the other's as undeclared.
 //!
-//! An instance is created from the host's boot disk, which [`Images`] stamps with its credential:
-//! staged as `disk.raw` in a gzipped tar in the bucket `<project>-locket-<host>` of the host's
-//! region, made an image `locket-<host>`, and the instance made from that; the image, the upload
-//! and the bucket are then deleted. An interrupted creation leaves them, listed as the host's
-//! `staging`, which `apply` removes, as the next creation of the instance does first.
+//! An instance boots the image [`Images`] gives for its host, the base image of its platform for
+//! every host but the bootstrap's, which carries no credential and is shared: the project keeps
+//! it as `locket-image-<digest>`, the digest of its store path, imported by the first creation
+//! that needs it and deleted when another image of its architecture is imported, or with the
+//! network. Its second disk is the host's credential as a FAT volume labelled `locket`
+//! ([`Images::volume`]), which the host's system takes at its first boot and removes from the
+//! volume; the wiped disk stays attached and is deleted with the instance. Each is staged as
+//! `disk.raw` in a gzipped tar in the bucket `<project>-locket-<host>` of the host's region and
+//! imported as an image, the volume's named `locket-<host>`; the volume's image, the upload and
+//! the bucket are deleted once the instance is made. An interrupted creation leaves them, listed
+//! as the host's `staging`, which `apply` removes, as the next creation of the instance does
+//! first.
 //!
 //! An instance's machine type is set by stopping it, and its disk grows in place, its pool at the
 //! next boot; a smaller disk, another zone or another architecture needs a new instance. A held
@@ -77,7 +84,8 @@ const COMPUTE: &str = "https://compute.googleapis.com";
 /// Cloud Storage's JSON API.
 const STORAGE: &str = "https://storage.googleapis.com/";
 
-/// How long an instance's creation has to finish: its image built, uploaded and imported.
+/// How long an instance's creation has to finish: its image built, uploaded and imported, when the
+/// project holds none.
 const CREATION: Duration = Duration::from_secs(2 * 60 * 60);
 
 /// A network's fields.
@@ -105,6 +113,10 @@ const RUNNING: &str = "RUNNING";
 
 /// The statuses of an instance on its way to [`RUNNING`], which agree with it.
 const STARTING: [&str; 3] = [RUNNING, "PROVISIONING", "STAGING"];
+
+/// The prefix of an image the project keeps for every host whose instance boots it, before its
+/// digest.
+const CACHED: &str = "locket-image-";
 
 /// The machine series whose boot disk is Hyperdisk, which take no Persistent Disk.
 const HYPERDISK: [&str; 9] = ["c4", "c4a", "c4d", "n4", "n4a", "n4d", "m4", "x4", "h4d"];
@@ -156,8 +168,8 @@ impl kind::Kind for Kind {
         const NETWORK: Info = Info {
             replaced_by: &[AUTO_SUBNETS, MTU],
             effects: Effects {
-                remove: "deletes the network; Compute refuses while a firewall rule or an \
-                         instance is on it",
+                remove: "deletes the network and the images kept for new instances; Compute \
+                         refuses while a firewall rule or an instance is on it",
                 ..Effects::PLAIN
             },
             ..Info::new(Step::Network)
@@ -182,8 +194,8 @@ impl kind::Kind for Kind {
             replaced_by: &[ZONE, ARCHITECTURE],
             effects: Effects {
                 update: Some("a machine type stops and starts it; a disk grows at its next boot"),
-                replace: "deletes it with its disk, then creates it from the host's image",
-                remove: "deletes the instance and its disk",
+                replace: "deletes it with its disks, then creates it from the host's image",
+                remove: "deletes the instance and its disks",
             },
             limit: CREATION,
             ..Info::new(Step::Instance)
@@ -436,19 +448,53 @@ pub struct Host {
     pub ports: Vec<Port>,
 }
 
-/// The source of each cloud host's boot disk.
-pub trait Images {
-    /// Returns the boot disk of the host `host`, stamped with its credential: a raw GPT disk,
-    /// open for reading and writing, which nothing else holds.
-    fn disk<'a>(
-        &'a self,
-        host: &'a str,
-    ) -> LocalBoxFuture<'a, Result<File, Box<dyn std::error::Error + Send + Sync>>>;
+/// The image a new instance of a host boots, as [`Images::image`] evaluates it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BootImage {
+    /// The digest of the image's store path, which names it in the project.
+    pub digest: String,
+    /// Why this machine cannot give the image's disk, with the remedy; `None` when it can.
+    pub unavailable: Option<String>,
 }
 
-/// Returns the name of `host`'s address, firewall rule, instance and image: `locket-<host>`.
+/// An error of the source of the hosts' disks.
+type ImageError = Box<dyn std::error::Error + Send + Sync>;
+
+/// The source of each cloud host's disks: the image its instance boots, which carries no
+/// credential, and the volume that carries its credential.
+pub trait Images {
+    /// Evaluates the image a new instance of the host `host` boots.
+    fn image<'a>(&'a self, host: &'a str) -> LocalBoxFuture<'a, Result<BootImage, ImageError>>;
+
+    /// Returns the disk of that image, built: a raw GPT disk, open for reading.
+    fn disk<'a>(&'a self, host: &'a str) -> LocalBoxFuture<'a, Result<File, ImageError>>;
+
+    /// Returns the host's credential as a FAT volume labelled `locket`, open for reading, which
+    /// nothing else holds.
+    fn volume<'a>(&'a self, host: &'a str) -> LocalBoxFuture<'a, Result<File, ImageError>>;
+}
+
+/// Returns the name of `host`'s address, firewall rule, instance and staging image:
+/// `locket-<host>`.
 fn named(host: &str) -> String {
     format!("{NETWORK}-{host}")
+}
+
+/// Returns the name the project keeps the image of store path digest `digest` under:
+/// `locket-image-<digest>`.
+fn cached(digest: &str) -> String {
+    format!("{CACHED}{digest}")
+}
+
+/// Returns whether `name` is an image's [`cached`] name: `locket-image-` and 32 characters of
+/// nix's base32.
+fn is_cached(name: &str) -> bool {
+    name.strip_prefix(CACHED).is_some_and(|digest| {
+        digest.len() == 32
+            && digest
+                .chars()
+                .all(|c| c.is_ascii_digit() || c.is_ascii_lowercase() && !"eotu".contains(c))
+    })
 }
 
 /// Returns the host an object named `name` is of: `name` without `locket-`.
@@ -604,8 +650,9 @@ struct Sdk {
 }
 
 /// One project's client: its name, the service account's credentials, Compute's and Cloud
-/// Storage's endpoints, the SDK's clients once built, locket's HTTP client, and the source of its
-/// hosts' boot disks, when given.
+/// Storage's endpoints, the SDK's clients once built, locket's HTTP client, the source of its
+/// hosts' disks, when given, and the lock one creation at a time holds while it takes the image
+/// its instance boots.
 pub(crate) struct Client<'a> {
     project: String,
     credentials: Credentials,
@@ -614,6 +661,7 @@ pub(crate) struct Client<'a> {
     sdk: OnceCell<Sdk>,
     http: reqwest::Client,
     images: Option<&'a dyn Images>,
+    importing: tokio::sync::Mutex<()>,
 }
 
 impl fmt::Debug for Client<'_> {
@@ -678,6 +726,7 @@ impl<'a> Client<'a> {
             sdk: OnceCell::new(),
             http: http::client(),
             images,
+            importing: tokio::sync::Mutex::new(()),
         }
     }
 
@@ -797,9 +846,10 @@ impl<'a> Client<'a> {
             .ok_or_else(|| Failure::Unknown(format!("instance `{name}` unnamed")))
     }
 
-    /// Creates the instance `name` with `fields`: checks its machine type's architecture,
-    /// reads its address, stages its host's disk as an image, creates it from the image, and
-    /// deletes what was staged, also when the creation fails.
+    /// Creates the instance `name` with `fields`: checks its machine type's architecture, reads
+    /// its address, clears a leftover staging, takes the image its host boots from the project or
+    /// imports it ([`Client::boot_image`]), stages its host's credential volume, creates it from
+    /// both, and deletes what was staged, also when the creation fails.
     async fn create_instance(&self, name: &str, fields: &Fields<Json>) -> Call<Listed> {
         let text = |field: &str| {
             fields
@@ -849,29 +899,43 @@ impl<'a> Client<'a> {
             let images = self
                 .images
                 .ok_or_else(|| Failure::Refused(format!("no image of host `{host}` is given")))?;
-            let disk_file = images
-                .disk(host)
+            let boot = self
+                .boot_image(images, name, region(zone), architecture, disk)
+                .await?;
+            let volume = images
+                .volume(host)
                 .await
                 .map_err(|error| Failure::Refused(format!("{error:#}")))?;
-            let image = self
-                .stage(name, region(zone), disk_file, architecture, disk)
+            let (disk_type, smallest) = disk_type(machine_type);
+            let volume = self
+                .stage(name, name, region(zone), volume, None, smallest)
                 .await?;
+            let disk_type = format!("zones/{zone}/diskTypes/{disk_type}");
+            let size = |gib: u64| i64::try_from(gib).unwrap_or(i64::MAX);
             let body = Instance::new()
                 .set_name(name)
                 .set_machine_type(format!("zones/{zone}/machineTypes/{machine_type}"))
-                .set_disks([AttachedDisk::new()
-                    .set_boot(true)
-                    .set_auto_delete(true)
-                    .set_initialize_params(
-                        AttachedDiskInitializeParams::new()
-                            .set_disk_name(name)
-                            .set_disk_size_gb(i64::try_from(disk).unwrap_or(i64::MAX))
-                            .set_disk_type(format!(
-                                "zones/{zone}/diskTypes/{}",
-                                disk_type(machine_type)
-                            ))
-                            .set_source_image(image),
-                    )])
+                .set_disks([
+                    AttachedDisk::new()
+                        .set_boot(true)
+                        .set_auto_delete(true)
+                        .set_initialize_params(
+                            AttachedDiskInitializeParams::new()
+                                .set_disk_name(name)
+                                .set_disk_size_gb(size(disk))
+                                .set_disk_type(&disk_type)
+                                .set_source_image(boot),
+                        ),
+                    AttachedDisk::new()
+                        .set_auto_delete(true)
+                        .set_device_name(NETWORK)
+                        .set_initialize_params(
+                            AttachedDiskInitializeParams::new()
+                                .set_disk_size_gb(size(smallest))
+                                .set_disk_type(&disk_type)
+                                .set_source_image(volume),
+                        ),
+                ])
                 .set_network_interfaces([NetworkInterface::new()
                     .set_network(format!("global/networks/{NETWORK}"))
                     .set_nic_type(model::network_interface::NicType::Gvnic)
@@ -951,14 +1015,15 @@ impl<'a> Client<'a> {
     }
 }
 
-/// Returns the disk type of a boot disk of `machine_type`: Hyperdisk Balanced for a series of
-/// [`HYPERDISK`], and otherwise balanced Persistent Disk.
-fn disk_type(machine_type: &str) -> &'static str {
+/// Returns the disk type of a disk of `machine_type`, with the smallest size in GiB it takes:
+/// Hyperdisk Balanced, 4 GiB, for a series of [`HYPERDISK`], and otherwise balanced Persistent
+/// Disk, 10 GiB.
+fn disk_type(machine_type: &str) -> (&'static str, u64) {
     let series = machine_type.split('-').next().unwrap_or_default();
     if HYPERDISK.contains(&series) {
-        "hyperdisk-balanced"
+        ("hyperdisk-balanced", 4)
     } else {
-        "pd-balanced"
+        ("pd-balanced", 10)
     }
 }
 
@@ -1080,19 +1145,55 @@ impl Provider for Client<'_> {
     }
 
     /// Lists the network `locket`, and each address, firewall rule and instance `locket-…`, and
-    /// what interrupted creations staged.
-    async fn read(&self, _: &[&Kind]) -> Call<Listing> {
-        let (networks, addresses, firewalls, instances, staged) = futures_util::try_join!(
+    /// what interrupted creations staged. Fails each instance of `scope` the project does not
+    /// hold whose image this machine cannot give ([`BootImage::unavailable`]) and the project
+    /// does not keep, so nothing is made for it.
+    async fn read(&self, scope: &[&Kind]) -> Call<Listing> {
+        let (networks, addresses, firewalls, instances, images) = futures_util::try_join!(
             self.networks(),
             self.addresses(),
             self.firewalls(),
             self.instances(),
-            self.staged(),
+            self.images(),
         )?;
+        let staged = self.staged(&images).await?;
+        let mut failed = Vec::new();
+        if let Some(source) = self.images {
+            let held = |kind: &Kind| {
+                let kind = ResourceKind::GoogleCloud(kind.clone());
+                instances.iter().any(|listed| listed.kind == kind)
+            };
+            let kept = |name: &str| {
+                images
+                    .iter()
+                    .any(|image| image.name.as_deref() == Some(name))
+            };
+            for kind in scope.iter().filter(|kind| !held(kind)) {
+                let Some(host) = kind.host() else {
+                    continue;
+                };
+                let image = source.image(host).await.map_err(|error| {
+                    Failure::Refused(format!(
+                        "failed to evaluate the image of host `{host}`: {error:#}"
+                    ))
+                })?;
+                let name = cached(&image.digest);
+                if let Some(why) = image.unavailable.filter(|_| !kept(&name)) {
+                    let refused = format!(
+                        "cannot give the image of host `{host}`: project `{}` keeps no `{name}`, \
+                         and {why}",
+                        self.project
+                    );
+                    let kind = ResourceKind::GoogleCloud((*kind).clone());
+                    failed.push((kind, Failure::Refused(refused)));
+                }
+            }
+        }
         let listed = [networks, addresses, firewalls, instances, staged];
-        Ok(Listing::from(
-            listed.into_iter().flatten().collect::<Vec<_>>(),
-        ))
+        Ok(Listing {
+            failed,
+            ..Listing::from(listed.into_iter().flatten().collect::<Vec<_>>())
+        })
     }
 
     async fn create(&self, kind: &Kind, fields: &Fields<Json>) -> Call<Listed> {
@@ -1180,7 +1281,8 @@ impl Provider for Client<'_> {
         match kind {
             Kind::Network => {
                 let delete = sdk.networks.delete().set_project(project).set_network(id);
-                self.done(delete.poller()).await
+                self.done(delete.poller()).await?;
+                self.delete_cached().await
             }
             Kind::Address { .. } => {
                 let (region, name) = scoped()?;

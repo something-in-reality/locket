@@ -110,6 +110,12 @@ impl StorePath {
         Ok(ordered)
     }
 
+    /// Returns the path's digest, as `j44ff051…`: 32 characters of nix's base32.
+    #[must_use]
+    pub fn digest(&self) -> String {
+        self.digest.to_string()
+    }
+
     /// Returns the path's short form, as `nixos-system-dev-26.11 (j44ff051)`.
     #[must_use]
     pub fn short(&self) -> Short<'_> {

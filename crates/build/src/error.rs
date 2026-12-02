@@ -66,8 +66,8 @@ pub enum Error {
         /// The partition types it lists.
         found: Vec<String>,
     },
-    /// A disk's ESP failed to read or write as FAT.
-    #[error("failed to write the credential into the ESP of `{}`", .path.display())]
+    /// A disk's ESP, or a volume carrying a credential, failed to read or write as FAT.
+    #[error("failed to write the credential into the FAT volume of `{}`", .path.display())]
     Fat {
         /// The disk.
         path: PathBuf,

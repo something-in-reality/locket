@@ -3,9 +3,8 @@
 
 use std::collections::BTreeSet;
 
-use declaration::{Class, Declaration, Host, Machine};
+use declaration::{Class, Declaration, Host};
 use nix::Platform;
-use protocol::Role;
 
 /// Returns the builder that builds `host`'s system among `declaration`'s builders: for a NixOS
 /// host, the first builder whose own platform is the host's, else the first builder, which builds
@@ -41,17 +40,16 @@ pub(crate) fn emulated_systems(declaration: &Declaration, builder: &Host) -> BTr
         .collect()
 }
 
-/// Returns whether a new machine for `host` boots its own image, which carries its closure:
-/// whether no running host could build or serve its first closure, or the machine is a Compute
-/// Engine instance, whose first boot then carries what Compute needs of its system. That is so
-/// when it holds the log, is an object host, or builds its own system, when no builder can build
-/// it, and when it is a cloud host.
+/// Returns whether a new machine for `host` boots its own image, which carries its whole system,
+/// rather than the base image of its platform: whether the cluster cannot deliver its system
+/// once it boots. The base image delivers a host's system when the log answers it, as one held by
+/// another host does, and a builder other than the host builds the system. So a host boots its
+/// own image when it holds the log, and when no builder but itself builds its system; that is the
+/// bootstrap, and every other host boots the base image and converges from it.
 #[must_use]
 pub fn boots_own_image(declaration: &Declaration, host: &Host) -> bool {
-    let mut held = declaration.topology().roles().held(host.name());
-    matches!(host.machine(), Machine::Cloud(_))
-        || held.any(|role| matches!(role, Role::Log | Role::Object))
-        || builder(declaration, host).is_none_or(|builder| builder.name() == host.name())
+    let log = declaration.topology().roles().log() == host.name();
+    log || builder(declaration, host).is_none_or(|builder| builder.name() == host.name())
 }
 
 #[cfg(test)]
@@ -60,7 +58,7 @@ mod tests {
     use std::fs;
 
     use super::*;
-    use crate::flake::tests::{copy, fixture, fixture_declaration, known_root};
+    use crate::flake::tests::{fixture_declaration, known_root};
 
     fn name(text: &str) -> Name {
         text.parse().expect("a name")
@@ -143,50 +141,69 @@ mod tests {
         assert_eq!(builder(&declaration, host("dev-5")), Some(host("dev-3")));
     }
 
-    /// Returns whether `host` boots its own image in a copy of declaration's fixture whose
-    /// cluster's file has `from` replaced by `to`.
-    fn own_image(host: &str, from: &str, to: &str) -> bool {
-        let declaration = tempfile::tempdir().expect("a directory");
-        copy(&fixture(), declaration.path());
-        let file = declaration.path().join("clusters/dev.toml");
-        let manifest = fs::read_to_string(&file).expect("the cluster's file");
-        assert!(
-            manifest.contains(from),
-            "the cluster's file states `{from}`"
-        );
-        fs::write(&file, manifest.replacen(from, to, 1)).expect("the cluster's file");
-        let declaration = Declaration::open(&file, &known_root()).expect("the edited fixture");
+    /// Returns whether `host` boots its own image in a declaration of `roles` and the hosts of
+    /// [`with`], with `c` a Compute Engine instance.
+    fn own_image(host: &str, roles: &str) -> bool {
+        let declaration = declared(&format!(
+            r#"
+            [cluster]
+            nixpkgs = "github:NixOS/nixpkgs/nixos-unstable"
+            nix-darwin = "github:nix-darwin/nix-darwin"
+            locket = "github:something-in-reality/locket"
+            [roles]
+            {roles}
+            [hosts.a]
+            system = "aarch64-linux"
+            [hosts.b]
+            system = "x86_64-linux"
+            [hosts.c]
+            system = {{ project = "acme-infra", zone = "us-central1-a", machine-type = "c4a-standard-4", disk = "64GiB" }}
+            "#
+        ));
         boots_own_image(
             &declaration,
             declaration.host(&name(host)).expect("the host"),
         )
     }
 
-    const OBJECT: &str = r#"object  = ["dev-3", "local-server"]"#;
-    const BUILDER: &str = r#"builder = ["dev-3", "local-server"]"#;
-
-    // The log's host, an object host and a builder of its own system boot their own images; a host
-    // built by another builder boots the base image.
+    // The log's host boots its own image: no log answers it until it serves one.
     #[test]
-    fn new_machine_boots_its_own_image_when_no_host_could_build_or_serve_it() {
-        for (host, own) in [("local-server", true), ("dev-3", true), ("dev-5", false)] {
-            assert_eq!(own_image(host, OBJECT, OBJECT), own, "{host}");
-        }
+    fn the_logs_host_boots_its_own_image() {
+        assert!(own_image("c", "log = \"c\"\nbuilder = [\"a\"]"));
+        assert!(own_image("a", "log = \"a\"\nbuilder = [\"b\"]"));
     }
 
-    // Each condition alone gives the plain host its own image.
+    // A host no builder builds, or that builds its own system, boots its own image: nothing else
+    // builds its system.
     #[test]
-    fn each_condition_alone_boots_the_host_its_own_image() {
-        let log = (r#"log     = "dev-3""#, r#"log     = "dev-5""#);
-        let object = (OBJECT, r#"object  = ["dev-3", "local-server", "dev-5"]"#);
-        let builder = (BUILDER, r#"builder = ["dev-5", "dev-3", "local-server"]"#);
-        let cloud = (
-            "[hosts.dev-5]\nsystem        = \"aarch64-linux\"\n",
-            "[hosts.dev-5]\nsystem        = { project = \"acme-infra\", zone = \"us-central1-a\", \
-             machine-type = \"c4a-standard-4\", disk = \"64GiB\" }\n",
-        );
-        for (from, to) in [log, object, builder, cloud] {
-            assert!(own_image("dev-5", from, to), "{to}");
+    fn a_host_without_another_builder_boots_its_own_image() {
+        assert!(own_image("b", "log = \"a\""));
+        assert!(own_image("b", "log = \"a\"\nbuilder = [\"b\", \"a\"]"));
+        assert!(own_image("c", "log = \"a\"\nbuilder = [\"c\", \"a\"]"));
+    }
+
+    // A host another builder builds, of its platform or under emulation, boots the base image,
+    // whatever it holds beside the log and wherever it runs: a cloud host, an object host and a
+    // builder another builder builds alike.
+    #[test]
+    fn a_host_another_builder_builds_boots_the_base_image() {
+        assert!(!own_image("c", "log = \"b\"\nbuilder = [\"a\"]"));
+        assert!(!own_image("c", "log = \"b\"\nbuilder = [\"b\"]"));
+        assert!(!own_image(
+            "c",
+            "log = \"b\"\nobject = [\"c\"]\nbuilder = [\"a\", \"c\"]"
+        ));
+        assert!(!own_image("b", "log = \"a\"\nbuilder = [\"a\"]"));
+    }
+
+    // In declaration's fixture the log's host and a builder of its own platform boot their own
+    // images, and a host the log's host builds boots the base image.
+    #[test]
+    fn fixture_hosts_boot_as_the_rule_says() {
+        let declaration = fixture_declaration();
+        for (host, own) in [("dev-3", true), ("local-server", true), ("dev-5", false)] {
+            let declared = declaration.host(&name(host)).expect("the host");
+            assert_eq!(boots_own_image(&declaration, declared), own, "{host}");
         }
     }
 }

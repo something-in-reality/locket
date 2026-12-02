@@ -111,10 +111,9 @@
           assert lib.elem "hjem-activate@dyl.service" locket.before;
           assert !lib.elem "network-online.target" (locket.after ++ locket.wants);
           pkgs.emptyFile;
-        # A cloud host, declaration's fixture host `dev-5` as a Compute Engine instance serving
-        # ports: its firewall admits each range of its protocol, and on Arm its serial port, PL011
-        # `ttyAMA0`, is a console; the base system and a host on a machine of its own admit none and
-        # keep their consoles.
+        # A host serving ports, declaration's fixture host `dev-5`: its firewall admits each range
+        # of its protocol; a host serving none admits none. On Arm every host, the base system
+        # among them, has the PL011 serial port `ttyAMA0` as a console, as Compute Engine's is.
         cloud =
           let
             compose =
@@ -127,7 +126,6 @@
                 // extra
               ) ../crates/declaration/tests/fixture { inherit (inputs) nixpkgs; }).config;
             host = compose {
-              google-cloud = true;
               ports = [
                 {
                   protocol = "tcp";
@@ -155,9 +153,8 @@
             from = 60000;
             to = 61000;
           } host.networking.firewall.allowedUDPPortRanges;
-          assert lib.elem serial host.boot.kernelParams == hostPlatform.isAarch64;
-          assert !lib.elem serial own.boot.kernelParams;
-          assert !lib.elem serial base.config.boot.kernelParams;
+          assert lib.elem serial own.boot.kernelParams == hostPlatform.isAarch64;
+          assert lib.elem serial base.config.boot.kernelParams == hostPlatform.isAarch64;
           assert own.networking.firewall.allowedTCPPortRanges == [ ];
           pkgs.emptyFile;
         # A NixOS host's system installs its membership, which this check builds, at

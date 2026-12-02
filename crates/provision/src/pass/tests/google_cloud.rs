@@ -76,6 +76,7 @@ async fn serve(server: &MockServer, whole: bool, reads: u64) {
         Mock::given(method("GET"))
             .and(path(compute(list)))
             .respond_with(answer(body))
+            .up_to_n_times(reads)
             .expect(reads)
             .mount(server)
             .await;
@@ -167,7 +168,8 @@ async fn a_hosts_address_and_firewall_rule_are_created_in_order() {
 }
 
 // A project whose hosts were all removed holds each of their objects undeclared, each removed:
-// the instance is deleted first, then its firewall rule and address, then the network.
+// the instance is deleted first, then its firewall rule and address, then the network, with the
+// images the project keeps, of which it holds none.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_removed_hosts_objects_are_deleted_in_reverse_order() {
     let server = MockServer::start().await;
@@ -185,6 +187,12 @@ async fn a_removed_hosts_objects_are_deleted_in_reverse_order() {
             .mount(&server)
             .await;
     }
+    Mock::given(method("GET"))
+        .and(path(compute("global/images")))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "items": [] })))
+        .expect(1)
+        .mount(&server)
+        .await;
     let declaration = declared(Vec::new());
     let accounts = accounts(&declaration, &server);
     let plan = accounts.plan().await;

@@ -10,7 +10,6 @@ use std::path::Path;
 
 use anyhow::{Context as _, Result, bail};
 use identity::{Root, Seed};
-use nix::Platform;
 use provision::{Accounts, Change, Entry, Outcome, Provider, Resource, SERVICES, Subject};
 
 use crate::create::Disks;
@@ -28,15 +27,16 @@ impl<'a> Services<'a> {
     /// Reads the accounts `services/` declares in the declaration `infrastructure`,
     /// each provider's token opened under `root`, a Google Cloud project's resources declared by
     /// the cloud hosts of `cluster` and their disks given by `disks`, and plans them against what
-    /// each account holds. Without a cluster, no project is read. Refuses the plan when this
-    /// machine cannot give the image of a cloud host whose instance it creates
-    /// ([`Disks::unbuildable`]), so nothing is made in its project.
+    /// each account holds. Without a cluster, no project is read. Refuses the plan when it fails
+    /// the instance of a cloud host, as the project does when it keeps no image the host boots
+    /// and this machine cannot build one ([`Disks::unbuildable`]), so nothing is made in its
+    /// project.
     ///
     /// # Errors
     ///
     /// `services/` failing to read, an account's files breaking their provider's grammar, a
-    /// cloud host naming a project `services/` does not declare, and a cloud host's image this
-    /// machine cannot give.
+    /// cloud host naming a project `services/` does not declare, and a cloud host's instance the
+    /// plan fails.
     pub(super) async fn plan(
         infrastructure: &Path,
         root: &Seed<Root>,
@@ -57,11 +57,7 @@ impl<'a> Services<'a> {
             })?;
         let plan = accounts.plan_with(reading(&accounts, layout, live)).await;
         let services = Services { accounts, plan };
-        if let Some((_, disks)) = cluster {
-            services
-                .imaged(async |host| disks.unbuildable(host).await)
-                .await?;
-        }
+        services.imaged()?;
         Ok(services)
     }
 
@@ -70,29 +66,26 @@ impl<'a> Services<'a> {
         self.instances(|change| matches!(change, Change::Create(_)))
     }
 
-    /// Refuses the plan when this machine cannot give the image of a cloud host whose instance
-    /// the plan creates or replaces, as `unbuildable` returns the host's platform, naming the
-    /// host, the platform and the remedy.
+    /// Refuses the plan when it fails the instance of a cloud host: the project's provider says
+    /// why, as when this machine cannot give the image the host boots.
     ///
     /// # Errors
     ///
-    /// The first such host, and `unbuildable` failing.
-    async fn imaged(
-        &self,
-        unbuildable: impl AsyncFn(&identity::Name) -> Result<Option<Platform>>,
-    ) -> Result<()> {
-        let imaged =
-            self.instances(|change| matches!(change, Change::Create(_) | Change::Replace { .. }));
-        for host in &imaged {
-            if let Some(platform) = unbuildable(host).await? {
-                bail!(
-                    "cannot build the image of cloud host `{host}`: nix on this machine builds \
-                     no {platform}; run `apply` on a machine that builds {platform}, or give \
-                     this one a builder for it"
-                );
-            }
+    /// The first such instance, with why it fails.
+    fn imaged(&self) -> Result<()> {
+        let failed = self.plan.entries().iter().find_map(|entry| {
+            let Change::Failed(failure) = &entry.change else {
+                return None;
+            };
+            let provision::Kind::GoogleCloud(kind) = &entry.resource.kind else {
+                return None;
+            };
+            kind.host().map(|_| failure)
+        });
+        match failed {
+            Some(failure) => bail!("{}", failure.message()),
+            None => Ok(()),
         }
-        Ok(())
     }
 
     /// Returns the cloud hosts whose instance's change `changes` holds of.
@@ -848,7 +841,7 @@ pub(super) mod tests {
 
     /// The services of the project `acme-infra`, whose one cloud host, `forge`, declares its
     /// address, firewall rule, instance and the network, against `held`.
-    fn acme(held: Vec<Listed>) -> Services<'static> {
+    fn acme(held: impl Into<Listing>) -> Services<'static> {
         let declaration = Declaration::new([Source {
             provider: "google-cloud",
             account: "acme-infra",
@@ -915,52 +908,29 @@ pub(super) mod tests {
     // Where standard output is no terminal, an account's read and a resource's change are bars
     // that draw nothing; the line each would show is the account's heading or the resource's
     // name, in the phase of its work.
-    // A cloud host whose instance the plan creates is created by `apply`, and its image is one
-    // this machine must give: a plan whose image it cannot is refused by name, platform and
-    // remedy, before anything is made; a held instance creates nothing.
-    #[tokio::test]
-    async fn a_cloud_host_this_machine_cannot_build_is_refused_first() {
+    // A cloud host whose instance the plan creates is created by `apply`; a plan that fails the
+    // instance, as the project does when it keeps no image the host boots and this machine
+    // cannot build one, is refused with why, before anything is made.
+    #[test]
+    fn a_cloud_host_whose_instance_fails_is_refused_first() {
         let services = acme(Vec::new());
         let forge: identity::Name = "forge".parse().expect("a name");
-        assert_eq!(services.created(), BTreeSet::from([forge.clone()]));
-        let refused = services
-            .imaged(async |_| Ok(Some(Platform::Aarch64Linux)))
-            .await
-            .expect_err("no builder");
-        assert_eq!(
-            refused.to_string(),
-            "cannot build the image of cloud host `forge`: nix on this machine builds no \
-             aarch64-linux; run `apply` on a machine that builds aarch64-linux, or give this one \
-             a builder for it"
-        );
-        let asked = std::cell::RefCell::new(Vec::new());
-        services
-            .imaged(async |host| {
-                asked.borrow_mut().push(host.clone());
-                Ok(None)
-            })
-            .await
-            .expect("a builder");
-        assert_eq!(asked.into_inner(), [forge]);
-
-        let instance = Listed {
-            kind: Kind::GoogleCloud(google_cloud::Kind::Instance {
-                name: String::from("locket-forge"),
-            }),
-            id: String::from("us-central1-a/locket-forge"),
-            fields: fields(json!({
-                "zone": "us-central1-a",
-                "machineType": "c4a-standard-4",
-                "diskSizeGb": 100,
-                "architecture": "ARM64",
-                "status": "RUNNING",
-            })),
-        };
-        let held = acme(vec![instance]);
-        assert!(held.created().is_empty());
-        held.imaged(async |_| Ok(Some(Platform::Aarch64Linux)))
-            .await
-            .expect("nothing to build");
+        assert_eq!(services.created(), BTreeSet::from([forge]));
+        services.imaged().expect("nothing fails");
+        let why = "cannot give the image of host `forge`: project `acme-infra` keeps no \
+                   `locket-image-0c1n8wqpamqvbxd2fbm1nh0yzynvl2fb`, and nix on this machine \
+                   builds no aarch64-linux; run `apply` on a machine that builds aarch64-linux, \
+                   or give this one a builder for it";
+        let instance = Kind::GoogleCloud(google_cloud::Kind::Instance {
+            name: String::from("locket-forge"),
+        });
+        let failing = acme(Listing {
+            failed: vec![(instance, Failure::Refused(why.to_owned()))],
+            ..Listing::default()
+        });
+        assert!(failing.created().is_empty());
+        let refused = failing.imaged().expect_err("no image");
+        assert_eq!(refused.to_string(), why);
     }
 
     #[test]
