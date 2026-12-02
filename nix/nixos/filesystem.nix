@@ -22,6 +22,8 @@
   fileSystems."/pool" = {
     device = "/dev/disk/by-partlabel/pool";
     fsType = "ext4";
+    # Reads write no access times.
+    options = [ "noatime" ];
     neededForBoot = true;
     autoResize = true;
   };
