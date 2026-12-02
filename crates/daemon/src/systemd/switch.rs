@@ -81,81 +81,160 @@ impl Switch {
     pub(crate) async fn run(self) -> Result<()> {
         let state = super::state()?;
         let running = fs_err::read_link(&self.current)?;
-        let system = &self.system;
-        let trial = Trial::new(System::from_link(PathBuf::from(system))?);
-        trial::record(&state, &trial).context("failed to record the trial")?;
-        info!(%system, running = %running.display(), "trying");
-        let mut sync = Command::new("sync");
-        run(&mut sync, PROFILE).await?;
-        let tried = match self.try_system(&state, &trial).await {
-            Ok(()) => {
-                info!(%system, "confirmed");
-                self.commit()
-                    .await
-                    .context("failed to commit the confirmed system")
-            }
-            Err(error) => Err(error),
+        let system = System::from_link(PathBuf::from(&self.system))?;
+        let programs = Programs {
+            profile: Profile::new(&self.profile),
+            path: self.profile,
         };
-        let Err(mut error) = tried else {
-            return reload().await.context("failed to reload the host process");
-        };
-        warn!(%system, error = %format_args!("{error:#}"), "switching back");
-        let failed = trial.with(Phase::Failed(format!("{error:#}")));
-        if let Err(unrecorded) = trial::record(&state, &failed) {
-            error = error.context(format!("failed to record the failure: {unrecorded:#}"));
-        }
-        if let Err(back) = activate(&running, "test").await {
-            let back = format!("{back:#}");
-            warn!(running = %running.display(), error = back, "switching back failed");
-            error = error.context(format!(
-                "failed to switch back to `{}`: {back:#}",
-                running.display()
-            ));
-        }
-        if let Err(reload) = reload().await {
-            warn!(error = %format_args!("{reload:#}"), "reloading the host process");
-        }
-        Err(error)
+        let confirm = Duration::from_secs(self.confirm);
+        switch(&programs, &state, system, &running, confirm).await
+    }
+}
+
+/// What a switch does to its host, each step of [`Switch::run`]: a NixOS host's programs
+/// ([`Programs`]), or a test's.
+pub(crate) trait Activation {
+    /// Syncs every filesystem.
+    async fn sync(&self) -> Result<()>;
+
+    /// Runs `<system>/bin/switch-to-configuration <action>`.
+    async fn activate(&self, system: &Path, action: &str) -> Result<()>;
+
+    /// Reloads the host process, which observes the host again, or starts it when it is
+    /// stopped, and waits for it to serve.
+    async fn reload(&self) -> Result<()>;
+
+    /// Returns the system the profile names.
+    fn profiled(&self) -> Result<StorePath>;
+
+    /// Sets the profile to `system`.
+    async fn set_profile(&self, system: &StorePath) -> Result<()>;
+}
+
+/// A NixOS host's programs: `sync`, `switch-to-configuration`, `systemctl`, and `nix-env` on the
+/// system profile.
+struct Programs {
+    /// The system profile.
+    profile: Profile,
+    /// Its path.
+    path: PathBuf,
+}
+
+impl Activation for Programs {
+    async fn sync(&self) -> Result<()> {
+        run(&mut Command::new("sync"), PROFILE).await
     }
 
-    /// Activates the system, reloads the host process, and waits for `trial`'s confirmation.
-    async fn try_system(&self, state: &Path, trial: &Trial) -> Result<()> {
-        activate(&PathBuf::from(&self.system), "test").await?;
-        reload().await.context("host process did not serve")?;
-        let bound = Duration::from_secs(self.confirm);
-        let confirmed = tokio::time::timeout(bound, confirmed(state, trial)).await;
-        confirmed
-            .with_context(|| format!("trial not confirmed within {bound:?}"))
-            .flatten()
-            .context("system not confirmed in the log")
+    /// Runs `switch-to-configuration` as `nixos-rebuild` runs it.
+    async fn activate(&self, system: &Path, action: &str) -> Result<()> {
+        let mut activate = Command::new(system.join("bin/switch-to-configuration"));
+        activate.arg(action).env("NIXOS_INSTALL_BOOTLOADER", "0");
+        run(&mut activate, ACTIVATE).await
     }
 
-    /// Sets the profile to the system and installs its boot entry. When the boot entry fails to
-    /// install, sets the profile back to the system it named.
-    async fn commit(&self) -> Result<()> {
-        let committed = fs_err::canonicalize(&self.profile)?;
-        let committed: StorePath = committed
+    async fn reload(&self) -> Result<()> {
+        let mut reload = Command::new("systemctl");
+        reload.args(["reload-or-restart", UNIT]);
+        run(&mut reload, RESTART).await
+    }
+
+    fn profiled(&self) -> Result<StorePath> {
+        let profiled = fs_err::canonicalize(&self.path)?;
+        let profiled = profiled
             .to_str()
-            .with_context(|| format!("invalid profile path `{}`: not UTF-8", committed.display()))?
-            .parse()?;
-        self.set_profile(&self.system).await?;
-        let installed = activate(&PathBuf::from(&self.system), "boot").await;
-        if installed.is_err() {
-            self.set_profile(&committed).await?;
-        }
-        installed
+            .with_context(|| format!("invalid profile path `{}`: not UTF-8", profiled.display()))?;
+        Ok(profiled.parse()?)
     }
 
-    /// Sets the profile to `system` ([`Profile::set`]), within [`PROFILE`].
+    /// Sets the profile ([`Profile::set`]) within [`PROFILE`].
     async fn set_profile(&self, system: &StorePath) -> Result<()> {
-        let profile = Profile::new(&self.profile);
-        tokio::time::timeout(PROFILE, profile.set(system))
+        tokio::time::timeout(PROFILE, self.profile.set(system))
             .await
             .with_context(|| {
                 format!("timed out setting the profile to `{system}` after {PROFILE:?}")
             })?
             .with_context(|| format!("failed to set the profile to `{system}`"))
     }
+}
+
+/// Switches `host`, whose state directory is `state` and which runs the system at `running`, to
+/// `system`: records its unconfirmed trial, tries it, and commits it once the trial is confirmed
+/// within `confirm`; when either fails, records the failure in place of the trial, activates the
+/// system that was running and reloads the host process.
+async fn switch(
+    host: &impl Activation,
+    state: &Path,
+    system: System,
+    running: &Path,
+    confirm: Duration,
+) -> Result<()> {
+    let trial = Trial::new(system);
+    let system = trial.system.store_path();
+    trial::record(state, &trial).context("failed to record the trial")?;
+    info!(%system, running = %running.display(), "trying");
+    host.sync().await?;
+    let tried = match try_system(host, state, &trial, confirm).await {
+        Ok(()) => {
+            info!(%system, "confirmed");
+            commit(host, system)
+                .await
+                .context("failed to commit the confirmed system")
+        }
+        Err(error) => Err(error),
+    };
+    let Err(mut error) = tried else {
+        return host
+            .reload()
+            .await
+            .context("failed to reload the host process");
+    };
+    warn!(%system, error = %format_args!("{error:#}"), "switching back");
+    let failed = trial.with(Phase::Failed(format!("{error:#}")));
+    if let Err(unrecorded) = trial::record(state, &failed) {
+        error = error.context(format!("failed to record the failure: {unrecorded:#}"));
+    }
+    if let Err(back) = host.activate(running, "test").await {
+        let back = format!("{back:#}");
+        warn!(running = %running.display(), error = back, "switching back failed");
+        error = error.context(format!(
+            "failed to switch back to `{}`: {back:#}",
+            running.display()
+        ));
+    }
+    if let Err(reload) = host.reload().await {
+        warn!(error = %format_args!("{reload:#}"), "reloading the host process");
+    }
+    Err(error)
+}
+
+/// Activates `trial`'s system on `host`, reloads the host process, and waits `confirm` for the
+/// trial's confirmation.
+async fn try_system(
+    host: &impl Activation,
+    state: &Path,
+    trial: &Trial,
+    confirm: Duration,
+) -> Result<()> {
+    let system = PathBuf::from(trial.system.store_path());
+    host.activate(&system, "test").await?;
+    host.reload().await.context("host process did not serve")?;
+    let confirmed = tokio::time::timeout(confirm, confirmed(state, trial)).await;
+    confirmed
+        .with_context(|| format!("trial not confirmed within {confirm:?}"))
+        .flatten()
+        .context("system not confirmed in the log")
+}
+
+/// Sets `host`'s profile to `system` and installs its boot entry. When the boot entry fails to
+/// install, sets the profile back to the system it named.
+async fn commit(host: &impl Activation, system: &StorePath) -> Result<()> {
+    let committed = host.profiled()?;
+    host.set_profile(system).await?;
+    let installed = host.activate(&PathBuf::from(system), "boot").await;
+    if installed.is_err() {
+        host.set_profile(&committed).await?;
+    }
+    installed
 }
 
 /// The switch's transient unit, which converge starts and asks systemd about: the host process's
@@ -258,21 +337,6 @@ async fn confirmed(state: &Path, trial: &Trial) -> Result<()> {
     }
 }
 
-/// Runs `<system>/bin/switch-to-configuration <action>`, as `nixos-rebuild` runs it.
-async fn activate(system: &Path, action: &str) -> Result<()> {
-    let mut activate = Command::new(system.join("bin/switch-to-configuration"));
-    activate.arg(action).env("NIXOS_INSTALL_BOOTLOADER", "0");
-    run(&mut activate, ACTIVATE).await
-}
-
-/// Reloads the host process, which observes the host again, or starts it when it is stopped, and
-/// waits for it to serve.
-async fn reload() -> Result<()> {
-    let mut reload = Command::new("systemctl");
-    reload.args(["reload-or-restart", UNIT]);
-    run(&mut reload, RESTART).await
-}
-
 /// Runs `command` to its exit within `deadline`, its output the unit's.
 async fn run(command: &mut Command, deadline: Duration) -> Result<()> {
     let program = format!("{:?}", command.as_std());
@@ -285,4 +349,349 @@ async fn run(command: &mut Command, deadline: Duration) -> Result<()> {
         bail!("{program} exited with {status}");
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::{BTreeMap, BTreeSet};
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    use super::*;
+
+    /// The bound a test's switch waits for its confirmation, on paused time.
+    const CONFIRM: Duration = Duration::from_secs(2);
+
+    /// What the host process does to the trial on the first reload: records its confirmation,
+    /// leaves it unconfirmed, removes it, or records its confirmation and never answers, as when
+    /// the switch is killed before it commits.
+    #[derive(Debug, Clone, Copy)]
+    enum Restart {
+        Confirms,
+        Starts,
+        Removes,
+        Kills,
+    }
+
+    /// A host whose programs record each call and act as the case needs: the host process on its
+    /// first reload as `restart` says, and each activation of `failing`, `<name> <action>`, exits
+    /// non-zero, the one of `blocking` first leaving the state directory unwritable.
+    struct Host {
+        dir: tempfile::TempDir,
+        restart: Restart,
+        failing: BTreeSet<&'static str>,
+        blocking: Option<&'static str>,
+        running: StorePath,
+        reloaded: AtomicBool,
+        /// Each activation, `<name> <action>`, and each `reload`, in order.
+        calls: Mutex<Vec<String>>,
+        /// The trial the last activation of each system read, by its name.
+        read: Mutex<BTreeMap<String, Option<Trial>>>,
+        /// The profile's generations, the newest last.
+        generations: Mutex<Vec<StorePath>>,
+    }
+
+    /// Returns the store path of the system `name`.
+    fn store_path(name: &str) -> StorePath {
+        format!("/nix/store/{}-{name}", "0".repeat(32))
+            .parse()
+            .expect("a store path")
+    }
+
+    /// Returns the name of the system at `path`.
+    fn name(path: &Path) -> String {
+        let file = path.file_name().expect("a store path").to_string_lossy();
+        file.split_once('-').expect("a named path").1.to_owned()
+    }
+
+    impl Host {
+        /// Returns a host whose process acts as `restart` says, whose profile and running system
+        /// are `old`, and whose activations of `failing` fail.
+        fn new(restart: Restart, failing: &[&'static str]) -> Host {
+            let host = Host {
+                dir: tempfile::tempdir().expect("a directory"),
+                restart,
+                failing: failing.iter().copied().collect(),
+                blocking: None,
+                running: store_path("old"),
+                reloaded: AtomicBool::new(false),
+                calls: Mutex::default(),
+                read: Mutex::default(),
+                generations: Mutex::new(vec![store_path("old")]),
+            };
+            fs_err::create_dir(host.state()).expect("a state directory");
+            host
+        }
+
+        fn state(&self) -> PathBuf {
+            self.dir.path().join("state")
+        }
+
+        /// Replaces the state directory with a file, so no trial records, or puts it back.
+        fn block(&self, blocked: bool) {
+            let held = self.dir.path().join("held");
+            if blocked {
+                fs_err::rename(self.state(), &held).expect("the state directory");
+                fs_err::write(self.state(), "").expect("a file in its place");
+            } else {
+                fs_err::remove_file(self.state()).expect("the file");
+                fs_err::rename(&held, self.state()).expect("the state directory");
+            }
+        }
+
+        /// Switches the host to the system `name`.
+        async fn switch(&self, name: &str) -> Result<()> {
+            let system = nix::test_utils::system(store_path(name));
+            let running = PathBuf::from(&self.running);
+            switch(self, &self.state(), system, &running, CONFIRM).await
+        }
+
+        fn trial(&self) -> Option<Trial> {
+            trial::recorded(&self.state()).expect("the trial")
+        }
+
+        /// Returns the error the failed trial of the system `name` holds.
+        fn failure(&self, name: &str) -> String {
+            match self.trial() {
+                Some(Trial {
+                    system,
+                    phase: Phase::Failed(reason),
+                }) if *system.store_path() == store_path(name) => reason,
+                left => panic!("expected the failed trial of `{name}`, found {left:?}"),
+            }
+        }
+
+        fn calls(&self) -> Vec<String> {
+            self.calls.lock().expect("the calls").clone()
+        }
+
+        fn read_by(&self, name: &str) -> Option<Trial> {
+            self.read.lock().expect("the reads")[name].clone()
+        }
+
+        fn profiled(&self) -> Vec<StorePath> {
+            self.generations.lock().expect("the profile").clone()
+        }
+    }
+
+    impl Activation for Host {
+        async fn sync(&self) -> Result<()> {
+            Ok(())
+        }
+
+        async fn activate(&self, system: &Path, action: &str) -> Result<()> {
+            let call = format!("{} {action}", name(system));
+            let read = trial::recorded(&self.state()).ok().flatten();
+            self.read
+                .lock()
+                .expect("the reads")
+                .insert(name(system), read);
+            self.calls.lock().expect("the calls").push(call.clone());
+            if self.blocking == Some(call.as_str()) {
+                self.block(true);
+            }
+            if self.failing.contains(call.as_str()) {
+                bail!("`{call}` exited with 1");
+            }
+            Ok(())
+        }
+
+        async fn reload(&self) -> Result<()> {
+            self.calls
+                .lock()
+                .expect("the calls")
+                .push(String::from("reload"));
+            if self.reloaded.swap(true, Ordering::SeqCst) {
+                return Ok(());
+            }
+            let state = self.state();
+            let confirm = || {
+                let trial = trial::recorded(&state)
+                    .expect("the trial")
+                    .expect("a trial");
+                trial::record(&state, &trial.with(Phase::Confirmed)).expect("the confirmation");
+            };
+            match self.restart {
+                Restart::Confirms => confirm(),
+                Restart::Starts => {}
+                Restart::Removes => trial::remove(&state).expect("the trial removed"),
+                Restart::Kills => {
+                    confirm();
+                    std::future::pending::<()>().await;
+                }
+            }
+            Ok(())
+        }
+
+        fn profiled(&self) -> Result<StorePath> {
+            let generations = self.generations.lock().expect("the profile");
+            Ok(generations.last().expect("a generation").clone())
+        }
+
+        async fn set_profile(&self, system: &StorePath) -> Result<()> {
+            self.generations
+                .lock()
+                .expect("the profile")
+                .push(system.clone());
+            Ok(())
+        }
+    }
+
+    // A switch records its trial, tries the system, and once the host process records the trial
+    // as confirmed, sets the profile, installs the boot entry and reloads the host process, which
+    // finds the confirmed trial of the system its profile names.
+    #[tokio::test(start_paused = true)]
+    async fn confirmed_switch_commits_the_new_system() {
+        let host = Host::new(Restart::Confirms, &[]);
+        host.switch("new").await.expect("the switch");
+        assert_eq!(host.profiled(), [store_path("old"), store_path("new")]);
+        let new = nix::test_utils::system(store_path("new"));
+        assert_eq!(host.trial(), Some(Trial::new(new).with(Phase::Confirmed)));
+        assert_eq!(host.read_by("new"), host.trial());
+        assert_eq!(host.calls(), ["new test", "reload", "new boot", "reload"]);
+    }
+
+    // A trial removed while the switch waits for its confirmation commits nothing: the switch
+    // reads no confirmation, records the failure, and returns to the system that was running.
+    #[tokio::test(start_paused = true)]
+    async fn removed_trial_commits_nothing() {
+        let host = Host::new(Restart::Removes, &[]);
+        host.switch("new").await.expect_err("a failed switch");
+        assert_eq!(host.profiled(), [store_path("old")]);
+        let reason = host.failure("new");
+        assert!(reason.contains("not confirmed in the log"), "{reason}");
+        assert!(reason.contains("trial of "), "{reason}");
+        assert_eq!(host.read_by("old"), host.trial());
+        assert_eq!(host.calls(), ["new test", "reload", "old test", "reload"]);
+    }
+
+    // A switch that ends once the host process confirmed its trial commits nothing and leaves the
+    // confirmed trial, which the host process reports as a system the switch did not commit.
+    #[tokio::test(start_paused = true)]
+    async fn switch_ended_before_its_commit_leaves_the_confirmed_trial() {
+        let host = Host::new(Restart::Kills, &[]);
+        let ended = tokio::time::timeout(Duration::from_mins(10), host.switch("new")).await;
+        assert!(ended.is_err(), "the switch ends at its reload");
+        assert_eq!(host.profiled(), [store_path("old")]);
+        let new = nix::test_utils::system(store_path("new"));
+        assert_eq!(host.trial(), Some(Trial::new(new).with(Phase::Confirmed)));
+        assert_eq!(host.calls(), ["new test", "reload"]);
+    }
+
+    // A switch whose trial fails to record activates nothing and changes nothing.
+    #[tokio::test(start_paused = true)]
+    async fn a_trial_that_fails_to_record_activates_nothing() {
+        let host = Host::new(Restart::Confirms, &[]);
+        host.block(true);
+        let error = host.switch("new").await.expect_err("a failed switch");
+        assert!(
+            format!("{error:#}").contains("failed to record the trial"),
+            "{error:#}"
+        );
+        assert_eq!(host.profiled(), [store_path("old")]);
+        assert!(host.calls().is_empty(), "{:?}", host.calls());
+    }
+
+    // A switch whose activation fails activates the system that was running, leaves the profile
+    // alone, and records the failure for the restarted host process to report. The failure is
+    // recorded by the time the way back's activation runs, which starts the process that reads
+    // it.
+    #[tokio::test(start_paused = true)]
+    async fn failed_switch_returns_to_the_running_system() {
+        let host = Host::new(Restart::Starts, &["new test"]);
+        host.switch("new").await.expect_err("a failed switch");
+        assert_eq!(host.profiled(), [store_path("old")]);
+        let reason = host.failure("new");
+        assert!(reason.contains("`new test` exited with 1"), "{reason}");
+        assert_eq!(host.read_by("old"), host.trial());
+        assert_eq!(host.calls(), ["new test", "old test", "reload"]);
+    }
+
+    // A failed switch whose failure cannot be recorded, as on a full disk, still activates the
+    // system that was running and reloads the host process, and says what it could not record.
+    // The trial stays as the switch recorded it, unconfirmed.
+    #[tokio::test(start_paused = true)]
+    async fn unrecorded_failure_still_returns_to_the_running_system() {
+        let host = Host {
+            blocking: Some("new test"),
+            ..Host::new(Restart::Starts, &["new test"])
+        };
+        let error = host.switch("new").await.expect_err("a failed switch");
+        host.block(false);
+        assert_eq!(host.profiled(), [store_path("old")]);
+        assert_eq!(host.calls(), ["new test", "old test", "reload"]);
+        let new = nix::test_utils::system(store_path("new"));
+        assert_eq!(host.trial(), Some(Trial::new(new)));
+        let said = format!("{error:#}");
+        assert!(said.contains("failed to record the failure"), "{said}");
+        assert!(said.contains("`new test` exited with 1"), "{said}");
+    }
+
+    // A switch the host process never confirms returns to the system that was running and
+    // records that the system was not confirmed in the log.
+    #[tokio::test(start_paused = true)]
+    async fn unconfirmed_switch_returns_to_the_running_system() {
+        let host = Host::new(Restart::Starts, &[]);
+        host.switch("new").await.expect_err("a failed switch");
+        assert_eq!(host.profiled(), [store_path("old")]);
+        let reason = host.failure("new");
+        assert!(reason.contains("not confirmed in the log"), "{reason}");
+        assert_eq!(host.read_by("old"), host.trial());
+        assert_eq!(host.calls(), ["new test", "reload", "old test", "reload"]);
+    }
+
+    // Two failed switches in a row each return to the system the host ran before both, and
+    // neither enters the profile.
+    #[tokio::test(start_paused = true)]
+    async fn two_failed_switches_return_to_the_first_system() {
+        let host = Host::new(Restart::Starts, &["one test", "two test"]);
+        for system in ["one", "two"] {
+            host.switch(system).await.expect_err("a failed switch");
+            assert_eq!(host.profiled(), [store_path("old")]);
+        }
+        host.failure("two");
+        assert_eq!(
+            host.calls(),
+            [
+                "one test", "old test", "reload", "two test", "old test", "reload"
+            ]
+        );
+    }
+
+    // A confirmed switch whose boot entry fails to install returns to the system that was
+    // running, sets the profile back to it, and records the failure for the host process to
+    // report.
+    #[tokio::test(start_paused = true)]
+    async fn failed_commit_returns_to_the_running_system() {
+        let host = Host::new(Restart::Confirms, &["new boot"]);
+        host.switch("new").await.expect_err("a failed switch");
+        let generations = [store_path("old"), store_path("new"), store_path("old")];
+        assert_eq!(host.profiled(), generations);
+        let reason = host.failure("new");
+        assert!(
+            reason.contains("failed to commit the confirmed system"),
+            "{reason}"
+        );
+        assert_eq!(host.read_by("old"), host.trial());
+        assert_eq!(
+            host.calls(),
+            ["new test", "reload", "new boot", "old test", "reload"]
+        );
+    }
+
+    // A failed switch whose way back fails too leaves the one record of the switch's failure, as
+    // the way back's activation read it, and says that the way back failed.
+    #[tokio::test(start_paused = true)]
+    async fn failed_switch_back_leaves_the_one_record() {
+        let host = Host {
+            running: store_path("stuck"),
+            ..Host::new(Restart::Starts, &["new test", "stuck test"])
+        };
+        let error = host.switch("new").await.expect_err("a failed switch");
+        let reason = host.failure("new");
+        assert!(reason.ends_with("`new test` exited with 1"), "{reason}");
+        assert_eq!(host.read_by("stuck"), host.trial());
+        let said = format!("{error:#}");
+        assert!(said.contains("failed to switch back to"), "{said}");
+    }
 }
