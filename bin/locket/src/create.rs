@@ -26,6 +26,7 @@ use identity::{Name, Root, Seed};
 use log::Log;
 use nix::{Config, Daemon, Derivation, StorePath, System};
 use protocol::Folds;
+use provision::Failure;
 
 use crate::apply::QUIET;
 use crate::cluster::warn_skipped;
@@ -125,7 +126,7 @@ impl provision::Images for Disks<'_> {
     fn image<'b>(
         &'b self,
         host: &'b str,
-    ) -> LocalBoxFuture<'b, Result<provision::BootImage, ImageError>> {
+    ) -> LocalBoxFuture<'b, Result<provision::BootImage, Failure>> {
         Box::pin(async move {
             let image = async {
                 let name: Name = host.parse()?;
@@ -142,13 +143,13 @@ impl provision::Images for Disks<'_> {
                     unavailable,
                 })
             };
-            image.await.map_err(|error| format!("{error:#}").into())
+            image.await.map_err(|error| failure(&error))
         })
     }
 
     /// Returns the disk of the image a new machine for `host` boots, built through a connection
     /// of its own to the local nix daemon, open for reading in the store.
-    fn disk<'b>(&'b self, host: &'b str) -> LocalBoxFuture<'b, Result<File, ImageError>> {
+    fn disk<'b>(&'b self, host: &'b str) -> LocalBoxFuture<'b, Result<File, Failure>> {
         Box::pin(async move {
             let disk = async {
                 let host = self.declaration().host(&host.parse()?)?;
@@ -166,13 +167,13 @@ impl provision::Images for Disks<'_> {
                     })?;
                 Ok::<_, anyhow::Error>(File::open(image.disk())?)
             };
-            disk.await.map_err(|error| format!("{error:#}").into())
+            disk.await.map_err(|error| failure(&error))
         })
     }
 
     /// Returns `host`'s credential as a volume ([`build::volume`]), written in a temporary
     /// directory, which is removed before it returns.
-    fn volume<'b>(&'b self, host: &'b str) -> LocalBoxFuture<'b, Result<File, ImageError>> {
+    fn volume<'b>(&'b self, host: &'b str) -> LocalBoxFuture<'b, Result<File, Failure>> {
         Box::pin(async move {
             let volume = async {
                 let host = self.declaration().host(&host.parse()?)?;
@@ -183,13 +184,25 @@ impl provision::Images for Disks<'_> {
                 tokio::task::spawn_blocking(move || build::volume(&credential, written)).await??;
                 Ok::<_, anyhow::Error>(File::open(&path)?)
             };
-            volume.await.map_err(|error| format!("{error:#}").into())
+            volume.await.map_err(|error| failure(&error))
         })
     }
 }
 
-/// An error of [`provision::Images`].
-type ImageError = Box<dyn std::error::Error + Send + Sync>;
+/// Returns `error`, of [`provision::Images`], as the failure of the change that needed the disk,
+/// its chain joined: unknown when the local nix daemon failed to answer
+/// ([`nix::Error::is_transient`]), refused otherwise.
+fn failure(error: &anyhow::Error) -> Failure {
+    let message = format!("{error:#}");
+    let mut causes = error
+        .chain()
+        .filter_map(|cause| cause.downcast_ref::<nix::Error>());
+    if causes.any(nix::Error::is_transient) {
+        Failure::Unknown(message)
+    } else {
+        Failure::Refused(message)
+    }
+}
 
 /// Makes this Mac, `mac`, its host: has sudo ask for the password when it needs one, then builds
 /// `derivation`, the host's system, through `daemon` and switches to it, as a bar of `live` in

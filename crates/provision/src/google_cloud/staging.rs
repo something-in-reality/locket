@@ -164,8 +164,7 @@ impl Client<'_> {
         architecture: &str,
         gib: u64,
     ) -> Call<String> {
-        let refused = |error: super::ImageError| Failure::Refused(format!("{error:#}"));
-        let BootImage { digest, .. } = images.image(host).await.map_err(refused)?;
+        let BootImage { digest, .. } = images.image(host).await?;
         let image = self.cluster.kept(&digest);
         let link = format!("projects/{}/global/images/{image}", self.project);
         let held = self.images().await?;
@@ -179,7 +178,7 @@ impl Client<'_> {
             Some(_) => self.delete_image(&image).await?,
             None => {}
         }
-        let disk = images.disk(host).await.map_err(refused)?;
+        let disk = images.disk(host).await?;
         let imported = self
             .stage(&image, host, region, disk, Some(architecture), gib)
             .await;

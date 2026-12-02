@@ -561,21 +561,21 @@ pub struct BootImage {
     pub unavailable: Option<String>,
 }
 
-/// An error of the source of the hosts' disks.
-type ImageError = Box<dyn std::error::Error + Send + Sync>;
-
 /// The source of each cloud host's disks: the image its instance boots, which carries no
 /// credential, and the volume that carries its credential.
+///
+/// Each fails as the change that needs the disk fails: unknown when the source may answer on a
+/// later try, refused otherwise.
 pub trait Images {
     /// Evaluates the image a new instance of the host `host` boots.
-    fn image<'a>(&'a self, host: &'a str) -> LocalBoxFuture<'a, Result<BootImage, ImageError>>;
+    fn image<'a>(&'a self, host: &'a str) -> LocalBoxFuture<'a, Result<BootImage, Failure>>;
 
     /// Returns the disk of that image, built: a raw GPT disk, open for reading.
-    fn disk<'a>(&'a self, host: &'a str) -> LocalBoxFuture<'a, Result<File, ImageError>>;
+    fn disk<'a>(&'a self, host: &'a str) -> LocalBoxFuture<'a, Result<File, Failure>>;
 
     /// Returns the host's credential as a FAT volume labelled `locket`, open for reading, which
     /// nothing else holds.
-    fn volume<'a>(&'a self, host: &'a str) -> LocalBoxFuture<'a, Result<File, ImageError>>;
+    fn volume<'a>(&'a self, host: &'a str) -> LocalBoxFuture<'a, Result<File, Failure>>;
 }
 
 /// Returns the last segment of `link`, a Compute URL or a bare name.
@@ -983,10 +983,7 @@ impl<'a> Client<'a> {
             let boot = self
                 .boot_image(images, host, region(zone), architecture, disk)
                 .await?;
-            let volume = images
-                .volume(host)
-                .await
-                .map_err(|error| Failure::Refused(format!("{error:#}")))?;
+            let volume = images.volume(host).await?;
             let (disk_type, smallest) = disk_type(machine_type);
             let volume = self
                 .stage(name, host, region(zone), volume, None, smallest)
@@ -1246,8 +1243,8 @@ impl Provider for Client<'_> {
 
     /// Lists the locket's network, addresses, firewall rules and instances, and what its
     /// interrupted creations staged; nothing of another locket's or of none. Fails each instance
-    /// of `scope` the project does not hold whose image this machine cannot give
-    /// ([`BootImage::unavailable`]) and the locket does not keep, so nothing is made for it.
+    /// of `scope` the project does not hold whose image fails to evaluate, or this machine cannot
+    /// give ([`BootImage::unavailable`]) and the locket does not keep, so nothing is made for it.
     async fn read(&self, scope: &[&Kind]) -> Call<Listing> {
         let (networks, addresses, firewalls, instances, images) = futures_util::try_join!(
             self.networks(),
@@ -1272,11 +1269,14 @@ impl Provider for Client<'_> {
                 let Some(host) = kind.host() else {
                     continue;
                 };
-                let image = source.image(host).await.map_err(|error| {
-                    Failure::Refused(format!(
-                        "failed to evaluate the image of host `{host}`: {error:#}"
-                    ))
-                })?;
+                let kind = ResourceKind::GoogleCloud((*kind).clone());
+                let image = match source.image(host).await {
+                    Ok(image) => image,
+                    Err(failure) => {
+                        failed.push((kind, failure));
+                        continue;
+                    }
+                };
                 let name = self.cluster.kept(&image.digest);
                 if let Some(why) = image.unavailable.filter(|_| !kept(&name)) {
                     let refused = format!(
@@ -1284,7 +1284,6 @@ impl Provider for Client<'_> {
                          of locket `{}`, and {why}",
                         self.project, self.cluster.name
                     );
-                    let kind = ResourceKind::GoogleCloud((*kind).clone());
                     failed.push((kind, Failure::Refused(refused)));
                 }
             }

@@ -27,11 +27,13 @@ const OLDER: &str = "1b2n8wqpamqvbxd2fbm1nh0yzynvl2fc";
 const OTHER: &str = "9x2n8wqpamqvbxd2fbm1nh0yzynvl2fd";
 
 /// The source of every host's disks: the image of `digest`, which this machine gives unless
-/// `unavailable` says why not; its disk and the credential's volume, each written to a new
-/// temporary file on each call; and the count of the disks it gave.
+/// `unavailable` says why not, or which fails to evaluate with `failed`; its disk and the
+/// credential's volume, each written to a new temporary file on each call; and the count of the
+/// disks it gave.
 struct Disks {
     digest: &'static str,
     unavailable: Option<&'static str>,
+    failed: Option<Failure>,
     given: std::cell::Cell<u32>,
 }
 
@@ -41,24 +43,25 @@ impl Disks {
         Disks {
             digest,
             unavailable: None,
+            failed: None,
             given: std::cell::Cell::new(0),
         }
     }
 }
 
 /// Returns a new temporary file holding `bytes`.
-fn file(bytes: &[u8]) -> Result<File, Box<dyn std::error::Error + Send + Sync>> {
-    let mut file = tempfile::tempfile()?;
-    file.write_all(bytes)?;
+fn file(bytes: &[u8]) -> Call<File> {
+    let mut file = tempfile::tempfile().expect("a temporary file");
+    file.write_all(bytes).expect("its bytes");
     Ok(file)
 }
 
 impl Images for Disks {
-    fn image<'a>(
-        &'a self,
-        _: &'a str,
-    ) -> LocalBoxFuture<'a, Result<BootImage, Box<dyn std::error::Error + Send + Sync>>> {
+    fn image<'a>(&'a self, _: &'a str) -> LocalBoxFuture<'a, Call<BootImage>> {
         Box::pin(async move {
+            if let Some(failed) = &self.failed {
+                return Err(failed.clone());
+            }
             Ok(BootImage {
                 digest: self.digest.to_owned(),
                 unavailable: self.unavailable.map(str::to_owned),
@@ -66,18 +69,12 @@ impl Images for Disks {
         })
     }
 
-    fn disk<'a>(
-        &'a self,
-        _: &'a str,
-    ) -> LocalBoxFuture<'a, Result<File, Box<dyn std::error::Error + Send + Sync>>> {
+    fn disk<'a>(&'a self, _: &'a str) -> LocalBoxFuture<'a, Call<File>> {
         self.given.set(self.given.get() + 1);
         Box::pin(async move { file(b"a GPT disk") })
     }
 
-    fn volume<'a>(
-        &'a self,
-        _: &'a str,
-    ) -> LocalBoxFuture<'a, Result<File, Box<dyn std::error::Error + Send + Sync>>> {
+    fn volume<'a>(&'a self, _: &'a str) -> LocalBoxFuture<'a, Call<File>> {
         Box::pin(async move { file(b"a FAT volume") })
     }
 }
@@ -967,6 +964,29 @@ async fn a_read_fails_an_instance_whose_image_cannot_be_given() {
         };
         assert_eq!(failed, expected, "{name} {digest} {unavailable:?}");
     }
+}
+
+// A host whose image fails to evaluate fails its instance alone, with the source's failure, and
+// the read lists the rest of the project.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_read_fails_the_instance_whose_image_fails_to_evaluate() {
+    let new = Kind::Instance {
+        host: String::from("new"),
+    };
+    let server = MockServer::start().await;
+    serve_lists(&server).await;
+    let failure = Failure::Unknown(String::from("failed to connect to the local nix daemon"));
+    let disks = Disks {
+        failed: Some(failure.clone()),
+        ..Disks::of(DIGEST)
+    };
+    let listing = client_of(&server, dev(), Some(&disks))
+        .read(&[&new])
+        .await
+        .expect("a read");
+    let instance = ResourceKind::GoogleCloud(new);
+    assert_eq!(listing.failed, [(instance, failure)]);
+    assert!(!listing.listed.is_empty());
 }
 
 // An operation Compute ends `DONE` with an error fails its step with the error's code and
