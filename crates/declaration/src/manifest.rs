@@ -1,5 +1,4 @@
-//! [`Manifest`]: `clusters/<name>.toml`, the cluster its owner writes, parsed and held to the
-//! relations its grammar cannot state alone, with the declaration's directory it sits in.
+//! [`Manifest`], a cluster's file parsed and validated.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -23,8 +22,7 @@ const MANIFEST: &str = "toml";
 /// The extension of the file that locks a cluster's flake inputs, which belmont writes.
 const LOCK: &str = "lock";
 
-/// Returns the path of the cluster `name`'s file below the declaration `declaration`:
-/// `clusters/<name>.toml`.
+/// Returns the path of cluster `name`'s file in `declaration`: `clusters/<name>.toml`.
 #[must_use]
 pub fn manifest(declaration: &Path, name: &Name) -> PathBuf {
     declaration
@@ -32,21 +30,16 @@ pub fn manifest(declaration: &Path, name: &Name) -> PathBuf {
         .join(format!("{name}.{MANIFEST}"))
 }
 
-/// Returns the path of the cluster `name`'s lock of its flake inputs below the declaration
-/// `declaration`: `clusters/<name>.lock`.
+/// Returns the path of cluster `name`'s flake lock in `declaration`: `clusters/<name>.lock`.
 #[must_use]
 pub fn lock(declaration: &Path, name: &Name) -> PathBuf {
     declaration.join(CLUSTERS).join(format!("{name}.{LOCK}"))
 }
 
-/// A cluster's declaration: `clusters/<name>.toml`, parsed, with the declaration's directory it
-/// sits in as [`directory`](crate::directory) reads it.
+/// A cluster's file, `clusters/<name>.toml`, parsed and validated, with the declaration's
+/// directory as [`directory`](crate::directory) reads it.
 ///
-/// It names the nixpkgs the hosts build from, the nix-darwin its darwin hosts compose with, where
-/// belmont is fetched from, the relay its endpoints use when it runs one, each role with the hosts
-/// that hold it, the modules and users every host takes, and each host with the machine that runs
-/// it, the modules of `modules/` it lists, and its users. [`Manifest::lock`] resolves it into a
-/// [`Declaration`](crate::Declaration).
+/// [`Manifest::lock`] resolves it into a [`Declaration`](crate::Declaration).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Manifest {
     /// The cluster's name: its file's stem.
@@ -57,9 +50,8 @@ pub(crate) struct Manifest {
     pub(crate) directory: FileSystemObject,
 }
 
-/// `clusters/<name>.toml` as written: `[cluster]`, `[roles]`, `[defaults]`, and a table
-/// `[hosts.<name>]` for each host, whose `system` is its platform, or the table of the hypervisor
-/// or the Google Cloud project it runs in.
+/// `clusters/<name>.toml` as written: `[cluster]`, `[roles]`, `[defaults]`, and
+/// `[hosts.<name>]` for each host.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Document {
@@ -72,8 +64,8 @@ pub(crate) struct Document {
     pub(crate) hosts: BTreeMap<Name, Declared>,
 }
 
-/// `[defaults]`: the modules every host imports and the users every host carries, ahead of its
-/// own, and the state version of each class of host that states none.
+/// `[defaults]`: the modules and users every host takes ahead of its own, and each class's state
+/// version.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
 pub(crate) struct Defaults {
@@ -86,9 +78,8 @@ pub(crate) struct Defaults {
     pub(crate) state_version: StateVersions,
 }
 
-/// `[defaults] state-version`: the [`StateVersion`] a host of each class takes when it states
-/// none, as `{ nixos = "27.05", darwin = 6 }`. NixOS and nix-darwin number theirs differently, so
-/// each class has its own.
+/// `[defaults] state-version`: the [`StateVersion`] a host of each class takes if it states none,
+/// as `{ nixos = "27.05", darwin = 6 }`.
 ///
 /// A host's state version should not change after it is installed; changing a default changes it
 /// for every host of the class that does not state its own.
@@ -102,7 +93,7 @@ pub(crate) struct StateVersions {
 }
 
 impl StateVersions {
-    /// Returns the state version a host of `class` takes when it states none.
+    /// Returns the state version a host of `class` takes if it states none.
     fn of(&self, class: Class) -> Option<StateVersion> {
         match class {
             Class::Nixos => self.nixos.clone().map(StateVersion::Release),
@@ -121,18 +112,18 @@ pub(crate) struct Cluster {
     pub(crate) nix_darwin: Option<FlakeRef>,
     /// The flake reference belmont's commits are fetched from, without a revision.
     pub(crate) belmont: FlakeRef,
-    /// The URL of the relay the cluster's endpoints use; n0's relays without it.
+    /// The URL of the relay the cluster's endpoints use, or n0's relays if absent.
     pub(crate) relay: Option<RelayUrl>,
 }
 
 impl Document {
-    /// Returns the platform the host `name` builds for: the platform its `system` states, for a
-    /// guest its hypervisor's architecture on Linux, and for a cloud host its machine type's.
+    /// Returns the platform host `name` builds for, as [`Host::platform`](crate::Host::platform)
+    /// states.
     ///
     /// # Panics
     ///
-    /// Panics when the declaration holds no such host, which [`Document::validate`] holds for
-    /// every role and every hypervisor.
+    /// Panics if the declaration holds no such host; [`Document::validate`] checks every role
+    /// and hypervisor.
     pub(crate) fn platform(&self, name: &Name) -> Platform {
         match &self.hosts[name].machine {
             Machine::Own(platform) => *platform,
@@ -148,7 +139,7 @@ impl Document {
         )
     }
 
-    /// Holds the relations the types cannot state alone.
+    /// Checks the relations the types cannot state.
     fn validate(&self) -> Result<()> {
         if let Some((role, host)) = self
             .roles
@@ -210,8 +201,8 @@ impl Document {
         Ok(())
     }
 
-    /// Parses `text` as a cluster's file, read at `path`, puts `[defaults]` ahead of each host's
-    /// modules and users and under its state version, and holds its relations.
+    /// Parses `text`, the cluster's file read at `path`, applies `[defaults]` to each host, and
+    /// checks its relations.
     fn parse(text: &str, path: &Path) -> Result<Self> {
         let mut document: Document = toml::from_str(text).map_err(|source| Error::Toml {
             path: path.to_owned(),
@@ -244,8 +235,8 @@ impl Document {
     }
 }
 
-/// Returns the cluster's name, its file's stem, and the declaration's directory, the file's
-/// grandparent: `path` is `<declaration>/clusters/<name>.toml`.
+/// Returns the cluster's name and the declaration's directory from `path`,
+/// `<declaration>/clusters/<name>.toml`.
 fn locate(path: &Path) -> Result<(Name, PathBuf)> {
     let invalid = |why: &str| {
         Error::declared(format!(
@@ -274,29 +265,27 @@ fn locate(path: &Path) -> Result<(Name, PathBuf)> {
 }
 
 impl Manifest {
-    /// Reads the cluster file at `path`, which is `<declaration>/clusters/<name>.toml`, and
-    /// returns the cluster's name and its parsed declaration, without the declaration's directory.
+    /// Reads the cluster file at `path`, `<declaration>/clusters/<name>.toml`, without the
+    /// declaration's directory, and returns the cluster's name and parsed file.
     ///
     /// # Errors
     ///
-    /// [`Error::Io`] when the file fails to read, [`Error::Declared`] when the path is no
-    /// cluster's or the declaration's relations fail to hold, and [`Error::Toml`] when the
-    /// document breaks the grammar.
+    /// [`Error::Io`] if the file cannot be read, [`Error::Toml`] if it breaks the grammar, and
+    /// [`Error::Declared`] if the path is not a cluster's or a relation fails.
     pub(crate) fn read(path: &Path) -> Result<(Name, Document)> {
         let (name, _) = locate(path)?;
         let document = Document::parse(&fs_err::read_to_string(path)?, path)?;
         Ok((name, document))
     }
 
-    /// Reads the declaration of the cluster at `path`, which is `<declaration>/clusters/<name>.toml`,
-    /// and the declaration's directory it sits in.
+    /// Reads the cluster at `path`, `<declaration>/clusters/<name>.toml`, and the declaration's
+    /// directory.
     ///
     /// # Errors
     ///
-    /// [`Error::Io`] and [`Error::Ignore`] when the directory or the file fails to read,
-    /// [`Error::Declared`] when the path is no cluster's, the directory holds a file of another
-    /// kind than a regular file, a link or a directory, or the declaration's relations fail to
-    /// hold, and [`Error::Toml`] when the document breaks the grammar.
+    /// [`Error::Io`] or [`Error::Ignore`] if the directory or file cannot be read,
+    /// [`Error::Toml`] if the file breaks the grammar, and [`Error::Declared`] if the declaration
+    /// does not resolve.
     pub(crate) fn open(path: impl AsRef<Path>) -> Result<Self> {
         let path = fs_err::canonicalize(path.as_ref())?;
         let (name, declaration) = locate(&path)?;

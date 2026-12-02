@@ -1,5 +1,4 @@
-//! A host: what the cluster's file declares of it (the [`Machine`] that runs it, the modules it
-//! lists, its users), its [`Class`], and [`Host`], what it resolves to.
+//! A host as declared, its [`Class`] and [`Machine`], and [`Host`], what it resolves to.
 
 use bytesize::ByteSize;
 use identity::{Name, UserName};
@@ -12,9 +11,8 @@ use serde::{Deserialize, Deserializer, Serialize};
 use crate::error::Error;
 use crate::tree::{Import, ModuleName};
 
-/// A host's `system.stateVersion`: the release of its class's module system it was first
-/// installed with, as that module system types it. A NixOS host's is nixpkgs' release, `"26.11"`;
-/// a darwin host's is nix-darwin's state version, `6`.
+/// A host's `system.stateVersion`, as its class's module system types it: a NixOS release,
+/// `"26.11"`, or a nix-darwin state version, `6`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum StateVersion {
@@ -34,8 +32,9 @@ impl std::fmt::Display for StateVersion {
     }
 }
 
-/// The class of a host, as the module system names the modules its system evaluates, which the
-/// kernel of its platform decides. The class decides how its system is composed and activated.
+/// A host's class, as the module system names it, decided by its platform's kernel.
+///
+/// The class decides how the host's system is composed and activated.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Class {
     /// A NixOS host, on a Linux platform.
@@ -66,15 +65,14 @@ impl Class {
     }
 }
 
-/// A host as `[hosts.<name>]` declares it: `system`, the [`Machine`] that runs it, and the optional
-/// `state-version`, `modules`, `users` and `ports`.
+/// A host as `[hosts.<name>]` declares it.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
 pub(crate) struct Declared {
     /// The machine that runs it.
     #[serde(rename = "system")]
     pub(crate) machine: Machine,
-    /// The release of its module system it was first installed with, when stated.
+    /// Its `system.stateVersion`, if stated.
     pub(crate) state_version: Option<StateVersion>,
     /// The modules of `modules/` it lists, those every host takes first.
     #[serde(default)]
@@ -87,22 +85,19 @@ pub(crate) struct Declared {
     pub(crate) ports: Vec<Port>,
 }
 
-/// The machine that runs a host, as its `system` states it: a platform, as `"aarch64-darwin"`; a
-/// guest's table, which has `hypervisor`; or a cloud host's table, which has `project`.
+/// The machine that runs a host, as its `system` states it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Machine {
-    /// A machine of its own, of the platform stated.
+    /// A machine of its own, of the platform stated, as `"aarch64-darwin"`.
     Own(Platform),
-    /// A virtual machine on a Mac the cluster declares, which runs the Mac's architecture on
-    /// Linux.
+    /// A virtual machine on a Mac the cluster declares: a table with `hypervisor`.
     Guest(Guest),
-    /// A Compute Engine instance, which runs its machine type's architecture on Linux.
+    /// A Compute Engine instance: a table with `project`.
     Cloud(Cloud),
 }
 
 impl<'de> Deserialize<'de> for Machine {
-    /// Reads a string as a platform, a table with `hypervisor` as a [`Guest`], and a table with
-    /// `project` as a [`Cloud`].
+    /// Reads a string as a platform, and a table as a [`Guest`] or a [`Cloud`] by its key.
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let value = toml::Value::deserialize(deserializer)?;
         let machine = match &value {
@@ -149,8 +144,8 @@ impl TryFrom<String> for MachineType {
 }
 
 impl MachineType {
-    /// Returns the platform the machine type runs: `aarch64-linux` when its series, the text
-    /// before the first `-`, ends in `a` (as `c4a`, `n4a`, `t2a`), and `x86_64-linux` otherwise.
+    /// Returns the platform the machine type runs: `aarch64-linux` if its series, the text before
+    /// the first `-`, ends in `a` (as `c4a`), else `x86_64-linux`.
     pub(crate) fn platform(&self) -> Platform {
         let series = self.0.split('-').next().unwrap_or_default();
         if series.ends_with('a') {
@@ -177,8 +172,8 @@ fn whole_gib<'de, D: Deserializer<'de>>(deserializer: D) -> Result<u64, D::Error
     }
 }
 
-/// A cloud host's instance, as its `system` table states it: the Google Cloud `project` and
-/// `zone` it is in, its `machine-type`, and the size of its boot `disk`, a whole number of GiB.
+/// A cloud host's Compute Engine instance, as its `system` table states it: `project`, `zone`,
+/// `machine-type`, and the boot `disk` in whole GiB.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
 pub struct Cloud {
@@ -215,8 +210,7 @@ impl Cloud {
     }
 }
 
-/// A folder of a home a guest shares from its hypervisor: a relative path of plain components,
-/// as `code` or `notes/work`.
+/// A folder of a home a guest shares from its hypervisor, a relative path such as `notes/work`.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Deserialize)]
 #[serde(try_from = "String")]
 pub(crate) struct Share(String);
@@ -247,10 +241,10 @@ impl TryFrom<String> for Share {
     }
 }
 
-/// A guest, as its `system` table states it: a NixOS host that runs as a virtual machine on a Mac
-/// the cluster declares, its `hypervisor`, with the `memory` and the `disk` it is given and every
-/// core of the Mac, the folders it shares with the Mac, its optional `shares`, each a path
-/// relative to home, and its optional `nested-virtualization` and `sound`, each false unless
+/// A guest, as its `system` table states it: a NixOS virtual machine on the Mac `hypervisor`,
+/// given `memory`, `disk` and every core of the Mac.
+///
+/// `shares`, `nested-virtualization` and `sound` are optional, each empty or false unless
 /// stated.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
@@ -285,14 +279,16 @@ impl Guest {
         self.disk.as_u64()
     }
 
-    /// Returns the folders the guest shares with its hypervisor, each a path relative to home,
-    /// which the guest mounts at the same path relative to its user's home.
+    /// Returns the folders the guest shares with its hypervisor, each mounted at the same path
+    /// below its user's home.
     pub fn shares(&self) -> impl Iterator<Item = &str> {
         self.shares.iter().map(Share::as_str)
     }
 
-    /// Returns whether the guest runs with nested virtualization: it has `/dev/kvm`, and its
-    /// hypervisor never saves its memory at stop, so it cold-boots at each start.
+    /// Returns whether the guest runs with nested virtualization.
+    ///
+    /// Such a guest has `/dev/kvm`, and its hypervisor never saves its memory at stop, so it
+    /// cold-boots at each start.
     #[must_use]
     pub fn nested_virtualization(&self) -> bool {
         self.nested_virtualization
@@ -306,8 +302,8 @@ impl Guest {
 }
 
 impl Declared {
-    /// Returns every directory the host imports, in the order its files apply: the modules it
-    /// lists, then its users.
+    /// Returns every directory the host imports, in the order its files apply: its modules, then
+    /// its users.
     pub(crate) fn imports(&self) -> impl Iterator<Item = Import<'_>> {
         self.modules
             .iter()
@@ -316,11 +312,9 @@ impl Declared {
     }
 }
 
-/// A host the declaration composes, of either class, resolved: its name, the [`Machine`] that runs
-/// it, the platform it builds for, what its imports compose, and its users. The topology names each host by its id and holds the roles a NixOS host holds. A darwin
-/// host is a Mac, whose system belmont composes and the Mac builds and activates itself; it holds
-/// no role.
+/// A host the declaration composes, of either class, resolved.
 ///
+/// A darwin host is a Mac, whose system belmont composes and the Mac builds and activates itself.
 /// [`Declaration::hosts`](crate::Declaration::hosts) returns every host.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Host {
@@ -341,8 +335,8 @@ impl Host {
         &self.name
     }
 
-    /// Returns the platform the host builds for: the platform its `system` states, for a guest
-    /// its hypervisor's architecture on Linux, and for a cloud host its machine type's.
+    /// Returns the platform the host builds for: its `system`'s, for a guest its hypervisor's
+    /// architecture on Linux, for a cloud host its machine type's.
     #[must_use]
     pub fn platform(&self) -> Platform {
         self.platform
@@ -366,28 +360,27 @@ impl Host {
         &self.users
     }
 
-    /// Returns the release of its module system the host was first installed with, which
-    /// `[hosts.<name>] state-version` states, else `[defaults]`'s for its class, or `None` when the
-    /// declaration states none.
+    /// Returns the host's `system.stateVersion`: its `state-version`, else `[defaults]`'s for its
+    /// class, or `None` if neither is stated.
     #[must_use]
     pub fn state_version(&self) -> Option<&StateVersion> {
         self.state_version.as_ref()
     }
 
-    /// Returns the managed files its imports hold, in import order, each secret rekeyed under
-    /// the host's seed.
+    /// Returns the managed files its imports hold, in import order, each secret rekeyed for the
+    /// host.
     #[must_use]
     pub fn files(&self) -> &[File] {
         &self.files
     }
 
-    /// Returns the machine that runs the host, which its `system` states.
+    /// Returns the machine that runs the host.
     #[must_use]
     pub fn machine(&self) -> &Machine {
         &self.machine
     }
 
-    /// Returns what the host serves to the internet, which its firewall admits.
+    /// Returns what the host serves to the internet, admitted by its firewall.
     #[must_use]
     pub fn ports(&self) -> &[Port] {
         &self.ports

@@ -1,5 +1,4 @@
-//! [`Declaration`]: a cluster's declaration, resolved onto every host under the root seed, with the
-//! identity its ids derive to.
+//! [`Declaration`], a cluster's declaration resolved onto every host.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -18,14 +17,12 @@ use crate::membership::{Membership, Pinned};
 use crate::secret::Secret;
 use crate::tree::Imports;
 
-/// A cluster's declaration, read and resolved onto every host, with the declaration's directory it
-/// sits in.
+/// A cluster's declaration, resolved onto every host, with the directory it sits in.
 ///
 /// A `Declaration` exists only if the declaration parses, its tree walks and every host composes.
-/// Each [`Host`], of either class, holds what it composes and each secret it reads as a secret
-/// rekeyed under the host's seed. The topology names every host by its id; a darwin host holds
-/// `log` and `object` but no `builder`. The log's seed is sealed to the host that holds `log`.
-/// [`Declaration::open`] returns one.
+/// Each [`Host`] holds what it composes, each secret rekeyed under the host's seed. A darwin host
+/// may hold `log` and `object` but not `builder`. The log's seed is sealed to the host that holds
+/// `log`.
 ///
 /// # Examples
 ///
@@ -54,28 +51,26 @@ pub struct Declaration {
 }
 
 impl Declaration {
-    /// Reads the declaration of the cluster at `path`, which is `<declaration>/clusters/<name>.toml`,
-    /// with the declaration's directory it sits in, resolves it under `root`, and returns the
-    /// cluster with every host resolved.
+    /// Reads the cluster at `path`, `<declaration>/clusters/<name>.toml`, and its declaration's
+    /// directory, and resolves every host under `root`.
     ///
-    /// Every id derives from `root` and the declaration: the cluster's, each host's, and the
-    /// log's, which the cluster's seed derives whichever host holds the log. Each secret a host reads is opened under `root` and sealed under the host's
-    /// seed as the host resolves; sealing is deterministic, so an unchanged secret seals to
-    /// unchanged bytes.
+    /// Every id derives from `root` and the declaration. Each secret a host reads is opened under
+    /// `root` and sealed under the host's seed; sealing is deterministic, so an unchanged secret
+    /// seals to unchanged bytes.
     ///
     /// # Errors
     ///
-    /// [`Error::Io`] and [`Error::Ignore`] when a file fails to read, [`Error::Toml`] when the
-    /// cluster's file breaks its grammar, and [`Error::Declared`] when the path is no cluster's,
-    /// the declaration's relations fail to hold, an import fails to walk, a host fails to compose
-    /// or a secret fails to open under `root`.
+    /// - [`Error::Io`] or [`Error::Ignore`] if a file cannot be read.
+    /// - [`Error::Toml`] if the cluster's file breaks its grammar.
+    /// - [`Error::Declared`] if the declaration does not resolve: the path is not a cluster's, a
+    ///   relation fails, an import does not walk, a host does not compose, or a secret does not
+    ///   open under `root`.
     pub fn open(path: impl AsRef<Path>, root: &Seed<Root>) -> Result<Declaration> {
         Manifest::open(path)?.resolve(root)
     }
 
-    /// Returns the cluster `manifest` declares with its pinned identity `lock`, under `root`, from
-    /// the walked `imports`: resolves every host, and seals each secret a host reads under the
-    /// host's seed.
+    /// Returns the cluster `manifest` declares, pinned as `lock`, with every host resolved from
+    /// the walked `imports` under `root`.
     fn new(manifest: Manifest, root: &Seed<Root>, imports: &Imports) -> Result<Self> {
         let cluster = root.child(&manifest.name);
         let mut plaintexts: BTreeMap<String, Zeroizing<Vec<u8>>> = BTreeMap::new();
@@ -123,8 +118,7 @@ impl Declaration {
         self.cluster.id
     }
 
-    /// Returns the membership each of the cluster's hosts holds: the cluster's name and pinned
-    /// identity.
+    /// Returns the [`Membership`](crate::Membership) each of the cluster's hosts holds.
     #[must_use]
     pub fn membership(&self) -> Membership {
         Membership::new(self.name.clone(), self.cluster.clone())
@@ -137,7 +131,7 @@ impl Declaration {
     }
 
     /// Returns `[cluster] nix-darwin`: the flake reference of the nix-darwin the darwin hosts
-    /// compose with, which a cluster with a darwin host states.
+    /// compose with, stated by a cluster with a darwin host.
     #[must_use]
     pub fn nix_darwin(&self) -> Option<&FlakeRef> {
         self.nix_darwin.as_ref()
@@ -149,26 +143,24 @@ impl Declaration {
         &self.belmont
     }
 
-    /// Returns the log's seed sealed to the host that holds `log`, which its process opens to
-    /// serve the log.
+    /// Returns the log's seed sealed to the host that holds `log`.
     #[must_use]
     pub fn log(&self) -> &Sealed {
         &self.log
     }
 
-    /// Returns every host, of both classes, in the order of their names: the hosts the topology
-    /// names.
+    /// Returns every host, of both classes, in the order of their names.
     pub fn hosts(&self) -> impl Iterator<Item = &Host> {
         self.hosts.values()
     }
 
-    /// Returns the guests of `hypervisor`: the hosts that run on it, in the order of their names.
+    /// Returns the guests of `hypervisor`, in the order of their names.
     pub fn guests<'a>(&'a self, hypervisor: &'a Host) -> impl Iterator<Item = &'a Host> {
         let runs_on = |host: &&Host| matches!(host.machine(), Machine::Guest(guest) if guest.hypervisor() == hypervisor.name());
         self.hosts.values().filter(runs_on)
     }
 
-    /// Returns the host `guest` runs on, when it is a guest.
+    /// Returns the host `guest` runs on, if it is a guest.
     #[must_use]
     pub fn hypervisor(&self, guest: &Host) -> Option<&Host> {
         let Machine::Guest(guest) = guest.machine() else {
@@ -181,7 +173,7 @@ impl Declaration {
     ///
     /// # Errors
     ///
-    /// [`Error::UnknownHost`] when the cluster declares no such host.
+    /// [`Error::UnknownHost`] if the cluster declares no such host.
     pub fn host(&self, name: &Name) -> Result<&Host> {
         self.hosts.get(name).ok_or_else(|| Error::UnknownHost {
             cluster: self.name.clone(),
@@ -195,20 +187,18 @@ impl Declaration {
         &self.topology
     }
 
-    /// Returns the declaration's directory the cluster sits in, less what its ignore files
-    /// exclude, as it was read with the declaration.
+    /// Returns the declaration's directory, less what its ignore files exclude, as it was read.
     #[must_use]
     pub fn directory(&self) -> &FileSystemObject {
         &self.directory
     }
 
-    /// Mints the credential the NixOS host `host` boots with, under `root`, naming the log's id
-    /// and the relay the cluster declares.
+    /// Mints the credential NixOS host `host` boots with, under `root`.
     ///
     /// # Errors
     ///
-    /// [`Error::Root`] when `root` is other than the root the declaration was opened under, and
-    /// [`Error::Declared`] when `host` is a darwin host.
+    /// [`Error::Root`] if `root` is not the root the declaration was opened under, and
+    /// [`Error::Declared`] if `host` is a darwin host.
     pub fn credential(&self, root: &Seed<Root>, host: &Host) -> Result<Credential> {
         if host.class() == Class::Darwin {
             return Err(Error::declared(format!(
@@ -226,16 +216,13 @@ impl Declaration {
 }
 
 impl Manifest {
-    /// Resolves the declaration under `root`, and returns the cluster with every host resolved, as
-    /// [`Declaration::open`] describes.
+    /// Resolves every host under `root`, as [`Declaration::open`] describes.
     pub(crate) fn resolve(self, root: &Seed<Root>) -> Result<Declaration> {
         let imports = self.walk()?;
         Declaration::new(self, root, &imports)
     }
 
-    /// Resolves every host the declaration holds, of both classes, from the walked `imports`: each
-    /// secret it reads is the one `rekey` returns for the host, the secret's source, and the
-    /// associated data it is sealed with.
+    /// Resolves every host from the walked `imports`, each secret rekeyed by `rekey`.
     fn hosts(
         &self,
         imports: &Imports,
@@ -263,8 +250,8 @@ impl Manifest {
     }
 }
 
-/// Returns what the imports of `declared`, the host `name`, compose from the walked `imports`:
-/// the modules, and the managed files, each secret the one `rekey` returns.
+/// Returns the modules and managed files the imports of host `name`, `declared`, compose from the
+/// walked `imports`, each secret rekeyed by `rekey`.
 fn composed(
     name: &Name,
     declared: &Declared,

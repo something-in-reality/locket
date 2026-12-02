@@ -1,6 +1,7 @@
-//! The declaration's directory, read as nix's store models it, and the walk over it: each
-//! directory a host imports becomes the modules nix imports and the files it manages. The walk runs
-//! once, in Rust, and nix reads its result as given.
+//! The declaration's directory as nix's store models it, and the walk over it.
+//!
+//! Each directory a host imports becomes the modules nix imports and the files it manages. The
+//! walk runs once, in Rust; nix reads its result as given.
 
 use std::borrow::Cow;
 use std::collections::BTreeMap;
@@ -63,9 +64,9 @@ impl TryFrom<String> for ModuleName {
     }
 }
 
-/// The tree of managed files, at any depth of an import: `home/`, which lands below each carrying
-/// user's home. A module's store copy leaves it out, as `lib.compose` reads it from the host's
-/// configuration.
+/// The tree of managed files at any depth of an import, landing below each carrying user's home.
+///
+/// A module's store copy leaves it out; `lib.compose` reads it from the host's configuration.
 pub const HOME: &str = "home";
 
 /// Returns whether a path component names the `home/` tree.
@@ -92,8 +93,8 @@ impl<'a> Import<'a> {
         Path::new(<&str>::from(root)).join(below)
     }
 
-    /// Returns the users that carry the directory's `home/` files, of `users`, the host's: a
-    /// user's own directory is carried by that user, every module by every user of the host.
+    /// Returns the users, of the host's `users`, that carry the directory's `home/` files: a
+    /// user's own directory its user, a module every user.
     pub(crate) fn users(&self, users: &'a [UserName]) -> &'a [UserName] {
         match self {
             Import::User(user) => std::slice::from_ref(*user),
@@ -114,8 +115,7 @@ impl fmt::Display for Import<'_> {
 pub(crate) struct Imports(BTreeMap<PathBuf, Contents>);
 
 impl Imports {
-    /// Walks each of `imports` within `declaration`, the declaration's directory, that is yet to
-    /// be walked, and keeps it.
+    /// Walks and keeps each of `imports` within the directory `declaration` not yet walked.
     pub(crate) fn walk<'a>(
         &mut self,
         declaration: &FileSystemObject,
@@ -145,7 +145,7 @@ impl Index<Import<'_>> for Imports {
     ///
     /// # Panics
     ///
-    /// Panics when the walk covered no such import.
+    /// Panics if the walk covered no such import.
     fn index(&self, import: Import<'_>) -> &Contents {
         &self.0[&import.path()]
     }
@@ -220,8 +220,8 @@ const NIX: &str = ".nix";
 /// The `.nix` file `import <dir>` resolves a directory through.
 const DEFAULT_NIX: &str = "default.nix";
 
-/// Returns the modules of `dir`, a set of modules, in walk order: each of its `.nix` files, and
-/// each subdirectory as [`nested`] reads it. `home/` holds managed files wherever it sits.
+/// Returns the modules of `dir`, a set of modules, in walk order: each `.nix` file, and each
+/// subdirectory as [`nested`] reads it.
 fn group(dir: &Path, files: &[File]) -> Vec<String> {
     let (nix_files, subdirs) = children(dir, files);
     let mut found: Vec<String> = nix_files.iter().map(|file| relative(&file.path)).collect();
@@ -231,9 +231,8 @@ fn group(dir: &Path, files: &[File]) -> Vec<String> {
     found
 }
 
-/// Returns the modules of `dir`: the directory itself, one module, when its only `.nix` is
-/// `default.nix`, which makes its other files and subdirectories its own implementation; else a
-/// set of modules, as [`group`] reads it.
+/// Returns the modules of `dir`: the directory itself if its only `.nix` file is `default.nix`,
+/// whose implementation the rest is; else a set of modules, as [`group`] reads it.
 fn nested(dir: &Path, files: &[File]) -> Vec<String> {
     let (nix_files, _) = children(dir, files);
     if !nix_files.is_empty()
@@ -304,8 +303,8 @@ fn managed_files(dir: &Path, files: &[File]) -> Vec<ManagedFile> {
         .collect()
 }
 
-/// Returns the path of `path` within the `home/` tree it sits in below `dir`. Components before
-/// the tree group, and are skipped.
+/// Returns `path` within the `home/` tree it sits in below `dir`, skipping the components before
+/// the tree, which group.
 fn home_of(dir: &Path, path: &Path) -> Option<String> {
     let below = path.strip_prefix(dir).ok()?;
     let mut components = below.components();
@@ -315,8 +314,9 @@ fn home_of(dir: &Path, path: &Path) -> Option<String> {
     Some(components.as_path().to_string_lossy().into_owned())
 }
 
-/// Appends every regular file of `object`, at `path`, to `files`, sorted per directory. A link is
-/// refused where it sits, because nix reads `.nix` files and managed files as regular files.
+/// Appends every regular file of `object`, at `path`, to `files`, sorted per directory.
+///
+/// A link is refused, as nix reads `.nix` files and managed files as regular files.
 fn walk(object: &FileSystemObject, path: &Path, files: &mut Vec<File>) -> Result<()> {
     match object {
         FileSystemObject::Directory(entries) => {
@@ -342,15 +342,17 @@ fn relative(path: &Path) -> String {
     path.to_string_lossy().into_owned()
 }
 
-/// Returns the declaration at `path` as nix's store models it, less what its ignore
-/// files exclude: `.gitignore` and `.ignore` files, with git's semantics, at every depth below
-/// `path`. Hidden files are kept, and every `.git` is left out.
+/// Returns the declaration at `path` as nix's store models it, less what its ignore files
+/// exclude.
+///
+/// `.gitignore` and `.ignore` files apply with git's semantics at every depth. Hidden files are
+/// kept; every `.git` is left out.
 ///
 /// # Errors
 ///
-/// [`Error::Ignore`] when the walk or an ignore file fails, [`Error::Io`] when a file or a link
-/// fails to read, and [`Error::Declared`] when the directory holds a file of another kind than a
-/// regular file, a link or a directory.
+/// - [`Error::Ignore`] if the walk or an ignore file fails.
+/// - [`Error::Io`] if a file or a link cannot be read.
+/// - [`Error::Declared`] if the directory holds other than regular files, links and directories.
 ///
 /// # Examples
 ///
@@ -416,7 +418,7 @@ pub fn directory(path: impl AsRef<Path>) -> Result<FileSystemObject> {
     Ok(FileSystemObject::Directory(root))
 }
 
-/// Returns what a directory entry is, for a refusal that names it.
+/// Returns what a directory entry is, for an error that names it.
 fn kind_of(kind: std::fs::FileType) -> &'static str {
     use std::os::unix::fs::FileTypeExt as _;
 

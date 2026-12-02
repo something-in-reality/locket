@@ -1,5 +1,4 @@
-//! [`services`]: the owner's accounts, read from `services/` at the declaration's
-//! root, with each provider's token opened under the root seed. No cluster is read.
+//! [`services`], the owner's accounts in `services/`.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -17,22 +16,23 @@ use crate::host::{Host, Machine};
 use crate::secret::{DEFAULT, Secret, TOKEN};
 use crate::tree;
 
-/// Reads the accounts `services/` declares in the declaration `infrastructure`, less
-/// what its ignore files exclude, and opens each provider's client with its token,
-/// `services/<provider>/ token.secret`, opened under `root`. Each provider's directory holds its
-/// token and its accounts, each a directory of `default.toml` and one `<name>.toml` per resource. A
-/// declaration without `services/` declares no account. A provider whose token is missing, fails to
-/// open or fails to read as text is held with why.
+/// Reads the accounts `services/` declares in the declaration `infrastructure`, less what its
+/// ignore files exclude, and opens each provider's client.
 ///
-/// The cloud hosts of `cluster` declare their Google Cloud projects' resources, and `images`,
-/// when given, gives their boot disks; without a cluster, no project is read.
+/// Each provider's directory holds its token, `token.secret`, opened under `root`, and its
+/// accounts, each a directory of `default.toml` and one `<name>.toml` per resource. A declaration
+/// without `services/` declares no account. A provider whose token cannot be opened as text is
+/// held with why.
+///
+/// The cloud hosts of `cluster` declare their Google Cloud projects' resources, with `images`, if
+/// given, as their boot disks; without a cluster, no project is read.
 ///
 /// # Errors
 ///
-/// [`Error::Io`] and [`Error::Ignore`] when the declaration fails to read, [`Error::Declared`]
-/// when `services/` holds what its layout does not name, and [`Error::Provision`] when an
-/// account's files break their provider's grammar or a cloud host names a project it does not
-/// declare.
+/// - [`Error::Io`] or [`Error::Ignore`] if the declaration cannot be read.
+/// - [`Error::Declared`] if `services/` holds what its layout does not name.
+/// - [`Error::Provision`] if an account breaks its provider's grammar or a cloud host names an
+///   undeclared project.
 pub fn services<'a>(
     infrastructure: impl AsRef<Path>,
     root: &Seed<Root>,
@@ -111,8 +111,8 @@ pub fn services<'a>(
     Ok(declaration.open(|provider| token(&directory, root, provider), images))
 }
 
-/// Returns `host` as its Google Cloud project's resources derive from it, when it is a cloud
-/// host: its firewall admits its ports and the daemon's.
+/// Returns `host` as its Google Cloud project's resources derive it, if it is a cloud host; its
+/// firewall admits its ports and the daemon's.
 fn cloud(host: &Host) -> Option<google_cloud::Host> {
     let Machine::Cloud(cloud) = host.machine() else {
         return None;

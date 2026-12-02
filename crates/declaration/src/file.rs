@@ -1,7 +1,4 @@
-//! A host's managed files: each [`File`] of its imports' `home/` trees, resolved onto the host. A
-//! file lands at its path below the home of every user that carries it, owned by that user; a
-//! secret is rekeyed for the host, sealed again under its seed with the associated data that opens
-//! it, and a plain file is a link to its store copy.
+//! A host's managed files, from its imports' `home/` trees.
 
 use std::collections::BTreeMap;
 
@@ -16,15 +13,16 @@ use crate::tree::Imports;
 /// source, then the path below the home as the tree states it.
 pub(crate) type Rekey<'a> = &'a mut dyn FnMut(&str, [&str; 2]) -> Result<RekeyedSecret>;
 
-/// Returns every file `declared` manages on `host`, from its imports, in import
-/// order: a `home/` file once per carrying user, and one source per user's path.
+/// Returns every file `declared` manages on `host`, from its imports, in import order.
 ///
-/// A secret holds what `rekey` returns for it, asked once a path is claimed for it.
+/// A `home/` file lands at its path below the home of each user that carries it, owned by that
+/// user; each user's path has one source. A secret is rekeyed for the host by `rekey`, asked once
+/// its path is claimed; a plain file is a link to its store copy.
 ///
 /// # Errors
 ///
-/// [`Error::Declared`] when two sources claim one user's path, [`Error::Topology`] when a path is
-/// other than plain components, and whatever `rekey` refuses.
+/// [`Error::Declared`] if two sources claim one user's path, [`Error::Topology`] if a path is not
+/// relative of normal components, and the errors of `rekey`.
 pub(crate) fn files(
     host: &Name,
     declared: &Declared,

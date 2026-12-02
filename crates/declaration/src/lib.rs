@@ -1,25 +1,19 @@
-//! declaration: the one reader of a cluster's declaration, and of the owner's accounts beside it.
+//! The one reader of a cluster's declaration and of the owner's accounts beside it.
 //!
-//! A cluster is `clusters/<name>.toml`, the file its owner writes: the inputs, the roles, the
-//! modules and users every host takes, and the hosts, each with its `system`, the [`Machine`]
-//! that runs it (a platform, a [`Guest`]'s table with `hypervisor`, or a [`Cloud`] host's table
-//! with `project`), its [`StateVersion`], modules, users and ports. Its identity derives from the
-//! root seed and the file. Reading spawns no process: it parses the
-//! file, walks the declaration's directory, and seals under the root seed.
+//! A cluster is `clusters/<name>.toml`: the inputs, the roles, the defaults every host takes, and
+//! the hosts, each with its `system`, the [`Machine`] that runs it (a platform, a [`Guest`] of a
+//! `hypervisor`, or a [`Cloud`] host of a `project`), its [`StateVersion`], modules, users and
+//! ports. Its identity derives from the root seed and the file. Reading spawns no process: it
+//! parses the file, walks the declaration's directory, and seals under the root seed.
 //!
-//! [`Membership::open`] derives a cluster's name and [`Pinned`] identity from its file alone, and
-//! [`Membership::read`] reads a machine's, which its system installs at [`MEMBERSHIP`]: a verb
-//! that reaches a host by its name reads either.
-//! [`Secret::write`] seals a plaintext under the root at its source. [`Declaration::open`] derives
-//! every id and returns the [`Declaration`]: every [`Host`] of either [`Class`] resolved, with the
-//! modules its imports name, the [`protocol::process::File`]s they manage, each secret rekeyed
-//! under the host's seed, its users, and its machine; and the
-//! declaration's directory as the store holds it, which [`directory`] reads. The declaration's
-//! topology holds every host and the roles, which name NixOS hosts alone; a darwin host is a Mac
-//! belmont composes, which builds and activates its own system.
-//!
-//! [`services`] reads `services/` at the declaration's root, which no cluster holds, and opens
-//! each provider's sealed token under the root seed.
+//! - [`Declaration::open`] derives every id and resolves every [`Host`] of either [`Class`]: its
+//!   modules, the [`protocol::process::File`]s it manages with each secret rekeyed for it, its
+//!   users and its machine. A darwin host builds and activates its own system.
+//! - [`Membership::open`] derives a cluster's name and [`Pinned`] identity from its file alone;
+//!   [`Membership::read`] reads a machine's from [`MEMBERSHIP`].
+//! - [`Secret::write`] seals a plaintext under the root at its source.
+//! - [`directory`] reads the declaration's directory as the store holds it.
+//! - [`services`] reads `services/`, which no cluster holds.
 //!
 //! # Examples
 //!

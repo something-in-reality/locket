@@ -1,6 +1,4 @@
-//! [`Membership`]: the cluster a machine belongs to, which its system installs at [`MEMBERSHIP`]:
-//! the cluster's name and its [`Pinned`] identity, all public. TOML: `name`, and the `[cluster]`
-//! table of the [`Pinned`] identity.
+//! [`Membership`], the cluster a machine belongs to, and its [`Pinned`] identity.
 
 use std::io;
 use std::path::Path;
@@ -15,11 +13,11 @@ use crate::manifest::Manifest;
 /// The path each host's system installs its membership at, on both classes.
 pub const MEMBERSHIP: &str = "/etc/belmont/cluster.toml";
 
-/// A cluster's identity: its id, the log's id, and its relay when it declares one.
-/// The `[cluster]` table of a host's [`Membership`]. Each derives from the cluster's seed and the
-/// declaration, so a verb reaches a host by its name with it alone: the host's id derives from the
-/// cluster's seed, which [`Pinned::verify`] holds to the id, and its endpoint binds on
-/// [`Pinned::relay`].
+/// A cluster's public identity: its id, the log's id, and its relay if it declares one.
+///
+/// It is the `[cluster]` table of a host's [`Membership`]. With it a verb reaches a host by name:
+/// the host's id derives from the cluster's seed, which [`Pinned::verify`] holds to the id, and its
+/// endpoint binds on [`Pinned::relay`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Pinned {
@@ -39,12 +37,12 @@ impl Pinned {
         }
     }
 
-    /// Holds the identity to `cluster`, the seed of the cluster it names.
+    /// Verifies that `cluster` is the seed of the cluster this identity names.
     ///
     /// # Errors
     ///
-    /// [`Error::Root`] when `cluster` derives another id than the identity names: the root seed
-    /// is other than the one the cluster was created under.
+    /// [`Error::Root`] if `cluster` derives another id, as when the root seed is not the one the
+    /// cluster was created under.
     pub fn verify(&self, cluster: &Seed<Cluster>) -> Result<()> {
         let derived = cluster.id();
         if derived == self.id {
@@ -57,7 +55,7 @@ impl Pinned {
         }
     }
 
-    /// Returns the log's id, whose endpoint the host that holds the log binds.
+    /// Returns the log's id.
     #[must_use]
     pub fn log(&self) -> Id<Log> {
         self.log
@@ -70,9 +68,9 @@ impl Pinned {
     }
 }
 
-/// The cluster a machine belongs to: its name, and its identity.
-/// [`Declaration::membership`](crate::Declaration::membership) returns each host's, which its
-/// system installs at [`MEMBERSHIP`]; [`Membership::read`] reads it back.
+/// The cluster a machine belongs to: its name and [`Pinned`] identity, all public.
+///
+/// Each host's system installs it at [`MEMBERSHIP`] as TOML: `name`, and the `[cluster]` table.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Membership {
@@ -88,12 +86,12 @@ impl Membership {
     }
 
     /// Returns the membership of the cluster declared at `manifest`, `clusters/<name>.toml`, under
-    /// `root`. Reads the one file and walks nothing.
+    /// `root`, reading that file alone.
     ///
     /// # Errors
     ///
-    /// [`Error::Io`], [`Error::Toml`] and [`Error::Declared`] as [`Declaration::open`](crate::Declaration::open)
-    /// reads the file.
+    /// [`Error::Io`], [`Error::Toml`] and [`Error::Declared`] as
+    /// [`Declaration::open`](crate::Declaration::open) reads the file.
     pub fn open(manifest: impl AsRef<Path>, root: &Seed<Root>) -> Result<Self> {
         let (name, document) = Manifest::read(manifest.as_ref())?;
         let cluster = root.child(&name);
@@ -101,11 +99,11 @@ impl Membership {
         Ok(Membership::new(name, pinned))
     }
 
-    /// Reads the membership at `path`, or `None` when the machine has none.
+    /// Reads the membership at `path`, or `None` if the machine has none.
     ///
     /// # Errors
     ///
-    /// [`Error::Io`] when the file fails to read, and [`Error::Toml`] when it breaks the grammar.
+    /// [`Error::Io`] if the file cannot be read, and [`Error::Toml`] if it is not a membership.
     pub fn read(path: impl AsRef<Path>) -> Result<Option<Self>> {
         let path = path.as_ref();
         match fs_err::read_to_string(path) {
@@ -140,7 +138,7 @@ impl FromStr for Membership {
     ///
     /// # Errors
     ///
-    /// [`Error::Toml`] when the document breaks the grammar.
+    /// [`Error::Toml`] if the document is not a membership.
     fn from_str(text: &str) -> Result<Self> {
         toml::from_str(text).map_err(|source| Error::Toml {
             path: MEMBERSHIP.into(),

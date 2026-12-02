@@ -1,8 +1,4 @@
-//! [`Secret`]: a secret sealed under the root at its source, a file in a `home/` tree or a
-//! provider's token. `belmont seal` writes one with [`Secret::write`], and seals a moved one
-//! again from what [`Secret::read`] opens;
-//! [`Declaration::open`](crate::Declaration::open) opens each one a host reads to rekey it for
-//! that host, and [`services`](crate::services) opens each provider's token.
+//! [`Secret`], a secret sealed under the root seed at its source.
 
 use std::fmt;
 use std::path::{Component, Path};
@@ -19,7 +15,7 @@ use crate::tree::{self, ModuleName};
 /// The suffix that marks a sealed source, which comes off its path below a home.
 pub(crate) const SUFFIX: &str = ".secret";
 
-/// The grammar of a secret's source, as a refusal names it.
+/// The grammar of a secret's source, as an error names it.
 const GRAMMAR: &str = "a sealed managed file, \
      `modules/<module>/…/home/…/<file>.secret` or `users/<user>/…/home/…/<file>.secret`, or a \
      provider's token, `services/<provider>/token.secret`";
@@ -30,21 +26,17 @@ pub(crate) const TOKEN: &str = "token.secret";
 /// The stem of an account's own settings file, within the account's directory.
 pub(crate) const DEFAULT: &str = "default";
 
-/// Returns the name a sealed file takes below a home: `name` less `.secret`, when `name` ends in
+/// Returns the name a sealed file takes below a home: `name` less `.secret`, if `name` ends in
 /// `.secret` after at least one character.
 pub(crate) fn sealed_stem(name: &str) -> Option<&str> {
     name.strip_suffix(SUFFIX).filter(|stem| !stem.is_empty())
 }
 
-/// A secret: the declaration-relative path of a sealed file in a `home/` tree below
-/// `modules/<module>` or `users/<user>`, or of a provider's
-/// token, `services/<provider>/token.secret`.
+/// A secret: the declaration-relative path of a sealed file, either in a `home/` tree below
+/// `modules/<module>` or `users/<user>`, or a provider's token, `services/<provider>/token.secret`.
 ///
-/// `TryFrom<&Path>` and `FromStr` parse the path: plain names joined by `/`, and either a
-/// directory of `modules/` or `users/` with a `home/` tree below it, or `services/`
-/// with a provider's directory and its `token.secret` below it; and a file
-/// named with the `.secret` suffix. The file holds the secret sealed under the root with the path
-/// as associated data. A host reads the first kind; `belmont apply` alone opens the second.
+/// The file holds the secret sealed under the root seed with the path as associated data. A host
+/// reads the first kind; `belmont apply` alone opens the second.
 ///
 /// # Examples
 ///
@@ -63,12 +55,11 @@ pub(crate) fn sealed_stem(name: &str) -> Option<&str> {
 pub struct Secret(String);
 
 impl Secret {
-    /// Seals `plaintext` under `root`, with the secret's path as associated data, into the
-    /// secret's file below `workdir`, the declaration.
+    /// Seals `plaintext` under `root` into the secret's file below `workdir`, the declaration.
     ///
     /// # Errors
     ///
-    /// [`Error::Io`] when the file or its directories fail to write.
+    /// [`Error::Io`] if the file or its directories cannot be written.
     pub fn write(
         &self,
         root: &Seed<Root>,
@@ -89,8 +80,8 @@ impl Secret {
         Secret(format!("{SERVICES}/{provider}/{TOKEN}"))
     }
 
-    /// Opens the secret's file within `infrastructure`, the declaration's tree, under `root`,
-    /// with its path as associated data, as [`Secret::read`] does.
+    /// Opens the secret's file within `infrastructure`, the declaration's tree, under `root`, as
+    /// [`Secret::read`] does.
     pub(crate) fn open(
         &self,
         root: &Seed<Root>,
@@ -108,20 +99,21 @@ impl Secret {
     }
 
     /// Opens the secret's file below `workdir`, the declaration's directory on disk, under
-    /// `root`, as [`Secret::write`] sealed it.
+    /// `root`.
     ///
     /// # Errors
     ///
-    /// [`Error::Io`] when the file fails to read, [`Error::Sealed`] when it holds no sealed
-    /// value, and [`Error::Declared`] when `root` fails to open it.
+    /// [`Error::Io`] if the file cannot be read, [`Error::Sealed`] if it holds no sealed value, and
+    /// [`Error::Declared`] if `root` does not open it.
     pub fn read(&self, root: &Seed<Root>, workdir: impl AsRef<Path>) -> Result<Zeroizing<Vec<u8>>> {
         let contents = fs_err::read(workdir.as_ref().join(&self.0))?;
         self.unseal(root, &contents)
     }
 
-    /// Opens `contents`, the secret's sealed file, under `root`, with the secret's path as
-    /// associated data. A file `root` fails to open was sealed under another root seed; the
-    /// refusal names `root`'s file.
+    /// Opens `contents`, the secret's sealed file, under `root`.
+    ///
+    /// A file `root` does not open was sealed under another root seed; the error names `root`'s
+    /// file.
     fn unseal(&self, root: &Seed<Root>, contents: &[u8]) -> Result<Zeroizing<Vec<u8>>> {
         let path = Path::new(&self.0);
         let sealed = Sealed::decode(contents).map_err(|source| Error::Sealed {
@@ -149,9 +141,7 @@ impl TryFrom<&Path> for Secret {
     ///
     /// # Errors
     ///
-    /// [`Error::Value`] when the path breaks the grammar: a component other than a plain UTF-8
-    /// name, a root other than `modules/` and `users/`, a directory name its root
-    /// refuses, no `home/` tree below it, or a file name without the `.secret` suffix.
+    /// [`Error::Value`] if the path is not a secret's source.
     fn try_from(source: &Path) -> Result<Self> {
         let refused = || Error::value(GRAMMAR, source.display().to_string());
         let names = source

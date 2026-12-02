@@ -1,5 +1,4 @@
-//! The crate's error: a declaration that breaks its grammar or its relations, and the failures of
-//! the tools underneath.
+//! The crate's [`Error`].
 
 use std::path::PathBuf;
 
@@ -11,7 +10,7 @@ pub type Result<T, E = Error> = std::result::Result<T, E>;
 /// What `declaration` refuses.
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
-    /// A file failed to read or write.
+    /// An I/O error.
     #[error(transparent)]
     Io(#[from] std::io::Error),
     /// The walk of the declaration failed, or an ignore file failed to parse.
@@ -28,7 +27,7 @@ pub enum Error {
     /// An account of `services/` breaks its provider's grammar.
     #[error(transparent)]
     Provision(#[from] provision::Error),
-    /// The text breaks the grammar's spelling of a value.
+    /// The text is not a value of the kind expected.
     #[error("expected {expected}, found `{found}`")]
     Value {
         /// What the grammar spells at this position.
@@ -36,8 +35,7 @@ pub enum Error {
         /// The text that was offered.
         found: String,
     },
-    /// The declaration or its tree states what the grammar's relations forbid: a role naming an
-    /// undeclared host, an import no root holds, a path two sources claim.
+    /// The declaration or its tree breaks the grammar's relations.
     #[error("{0}")]
     Declared(String),
     /// A host's imports break the tree's relations.
@@ -84,12 +82,12 @@ pub enum Error {
 }
 
 impl Error {
-    /// Returns the refusal `statement` is, in [`Error::Declared`].
+    /// Returns an [`Error::Declared`] stating `statement`.
     pub(crate) fn declared(statement: impl Into<String>) -> Self {
         Error::Declared(statement.into())
     }
 
-    /// Returns the refusal `found` is, in [`Error::Value`].
+    /// Returns an [`Error::Value`] for `found`.
     pub(crate) fn value(expected: &'static str, found: impl Into<String>) -> Self {
         Error::Value {
             expected,
