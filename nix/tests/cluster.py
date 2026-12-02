@@ -505,7 +505,7 @@ def publish() -> None:
     assert len(host_lines(plan)) == 2 and unchanged(plan), (
         f"expected an unchanged directory to plan both hosts unchanged, found {plan}"
     )
-    assert "\n  =2\n" in plan, plan
+    assert "\n  2 hosts unchanged\n" in plan, plan
     assert belmont("log declaration") == declared, "expected `plan` to append nothing"
     for topic in ["declaration", "deploy", "status"]:
         assert belmont(f"log {topic}") != "", f"expected records in `{topic}`, found none"
