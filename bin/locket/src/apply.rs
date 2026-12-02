@@ -289,7 +289,8 @@ fn kept(folds: &Ref<'_>, declared: &protocol::Topology, release: &Version) -> Re
 /// Refuses `assigned`, each host with the builder the declaration assigns its system, when a
 /// builder held no `builder` role in `holding`, the topology of the log's newest `Declaration`,
 /// that names it: the system it runs lacks the role, so nothing builds what it is assigned. A
-/// builder new to the cluster boots its own image, which carries the role.
+/// builder new to the cluster boots its own image, which carries the role, or the base image and
+/// then a system with the role from another builder (`build::boots_own_image`).
 fn building(holding: &protocol::Topology, assigned: &BTreeMap<Name, Name>) -> Result<()> {
     let roles = holding.roles();
     for builder in assigned.values().collect::<BTreeSet<_>>() {
