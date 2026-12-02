@@ -95,6 +95,25 @@
           assert !base.config.services.samba.enable;
           assert !(base.options ? hypervisor);
           pkgs.emptyFile;
+        # A host's secrets at boot, on declaration's fixture guest, whose user `dyl` reads one:
+        # hjem links `dyl`'s secret to the directory the process opens, and its activation starts
+        # once the process has notified systemd, which it does once the secrets are open; the
+        # process waits for no network.
+        secrets =
+          let
+            guest =
+              (self.lib.compose (
+                lib.importTOML ../crates/build/tests/configuration/dev-3.toml // { platform = system; }
+              ) ../crates/declaration/tests/fixture { inherit (inputs) nixpkgs; }).config;
+            belmont = guest.systemd.services.belmont;
+            token = guest.hjem.users.dyl.files.".config/token".source;
+          in
+          assert toString token == "/run/belmont-secrets/dyl/.config/token";
+          assert guest.systemd.services ? "hjem-activate@";
+          assert belmont.serviceConfig.Type == "notify";
+          assert lib.elem "hjem-activate@dyl.service" belmont.before;
+          assert !lib.elem "network-online.target" (belmont.after ++ belmont.wants);
+          pkgs.emptyFile;
         # A cloud host, declaration's fixture host `dev-5` as a Compute Engine instance serving
         # ports: its firewall admits each range of its protocol, and on Arm its serial port, PL011
         # `ttyAMA0`, is a console; the base system and a host on a machine of its own admit none and

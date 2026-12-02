@@ -26,8 +26,12 @@ in
     systemd.services.belmont = {
       description = "belmont";
       wantedBy = [ "multi-user.target" ];
-      wants = [ "network-online.target" ];
-      after = [ "network-online.target" ];
+      # The process opens the host's secrets before it notifies systemd, and each user's hjem
+      # activation links that user's secrets to them, so each activation starts once they are
+      # open. The process waits for no network: its endpoint binds every address and follows the
+      # network as it comes up; it stops before the network does.
+      before = map (user: "hjem-activate@${user}.service") config.belmont.users;
+      after = [ "network.target" ];
       # nix-env for the switch's system profile, and systemd for its transient unit. The process
       # reaches the store through the daemon's socket alone.
       path = [
@@ -43,7 +47,7 @@ in
         # this is systemd's own hard limit, and the process exceeds the soft one installing a
         # closure of a few thousand paths.
         LimitNOFILE = 524288;
-        # The process notifies systemd once it serves.
+        # The process notifies systemd once it serves and has opened the host's secrets.
         Type = "notify";
         # `--config` is belmont.process as TOML: the users ssh runs as, the managed files whose
         # rekeyed secrets it opens, and the roles. A change to anything else of the host leaves the
