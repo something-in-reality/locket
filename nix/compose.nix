@@ -85,37 +85,33 @@ let
     ) (lib.groupBy (secret: secret.name) stated);
 
   # `host`'s process, holding of the secrets the host may read those it reads alone, so its system
-  # holds no other: each sealed secret of its services, which a listed module's own file must
-  # hold; the names of those it derives and of the signing keys it derives, which none may hold;
-  # and for each reader the secrets locket.secrets names that the reader has.
+  # holds no other: each secret of its services by name, a sealed one as `{ sealed = <secret>; }`,
+  # which a listed module's own file must hold, a derived one or a signing key as its kind, which
+  # none may hold; and for each reader the secrets locket.secrets names that the reader has.
   process =
     config:
     let
       inherit (host) readable;
-      kinds = lib.groupBy (secret: secret.kind) (lib.attrValues (services config));
-      of = kind: kinds.${kind} or [ ];
       at = secret: "`systemd.services.${secret.unit}.secrets.${secret.name}`";
-      sealed =
+      opened =
         secret:
-        readable.services.${secret.name}
-          or (throw "secret `${secret.name}` at ${at secret} not found: no module the host lists holds `secrets/${secret.name}.secret`; seal it with `locket seal modules/<module>/secrets/${secret.name}.secret`");
-      derived =
-        secret:
-        if readable.services ? ${secret.name} then
+        if secret.kind == "sealed" then
+          {
+            sealed =
+              readable.services.${secret.name}
+                or (throw "secret `${secret.name}` at ${at secret} not found: no module the host lists holds `secrets/${secret.name}.secret`; seal it with `locket seal modules/<module>/secrets/${secret.name}.secret`");
+          }
+        else if readable.services ? ${secret.name} then
           throw "derived secret `${secret.name}` at ${at secret} has the sealed file `${
             lib.head readable.services.${secret.name}."associated-data"
           }`; read it as `sealed` or remove the file"
         else
-          secret.name;
+          secret.kind;
     in
     host.process
     // {
       secrets = {
-        services = lib.listToAttrs (
-          map (secret: lib.nameValuePair secret.name (sealed secret)) (of "sealed")
-        );
-        derived = map derived (of "derived");
-        ed25519 = map derived (of "ed25519");
+        services = lib.mapAttrs (_: opened) (services config);
         users = lib.genAttrs (readers config) (
           user: lib.intersectAttrs config.locket.secrets (readable.users.${user} or { })
         );
@@ -257,7 +253,7 @@ let
 
   # The configuration the system was composed from, linked from its toplevel as
   # `configuration.json`: `host` less what its process reads, with each secret its services read
-  # by the source it is read from, `sealed file`, `derived` or `derived ed25519 key`, and on NixOS
+  # by its kind, `sealed`, `derived` or `ed25519`, and on NixOS
   # each Resend domain it sends from with its key rekeyed for the host, by which a later `deploy`
   # removes a domain no host states; each input of the locket's flake by its short revision,
   # locket by the version of the package the host carries, and the hypervisor, which locket
@@ -277,15 +273,7 @@ let
               "readable"
             ]
             // {
-              secrets = lib.mapAttrs (
-                _: secret:
-                {
-                  sealed = "sealed file";
-                  derived = "derived";
-                  ed25519 = "derived ed25519 key";
-                }
-                .${secret.kind}
-              ) (services config);
+              secrets = lib.mapAttrs (_: secret: secret.kind) (services config);
             }
             // lib.optionalAttrs (class == "nixos") {
               resend = lib.mapAttrs (_: sender: {

@@ -50,17 +50,9 @@ pub struct Process {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Secrets {
-    /// The sealed secrets the host's services read, each rekeyed for the host, by name.
+    /// The secrets the host's services read, by name.
     #[serde(default)]
-    pub services: BTreeMap<SecretName, RekeyedSecret>,
-    /// The names of the secrets the host's services read that the host derives from its seed
-    /// ([`identity::Seed::derived_secret`]).
-    #[serde(default)]
-    pub derived: BTreeSet<SecretName>,
-    /// The names of the Ed25519 signing keys the host's services read, each derived from its seed
-    /// ([`identity::Seed::ed25519_key`]).
-    #[serde(default)]
-    pub ed25519: BTreeSet<SecretName>,
+    pub services: BTreeMap<SecretName, Secret>,
     /// The sealed secrets each user reads, each rekeyed for the host, by name.
     #[serde(default)]
     pub users: BTreeMap<UserName, BTreeMap<SecretName, RekeyedSecret>>,
@@ -70,10 +62,68 @@ impl Secrets {
     /// Returns whether the host reads no secret.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.services.is_empty()
-            && self.derived.is_empty()
-            && self.ed25519.is_empty()
-            && self.users.is_empty()
+        self.services.is_empty() && self.users.is_empty()
+    }
+
+    /// Returns each sealed secret the host reads, its services' then its users'.
+    pub fn sealed(&self) -> impl Iterator<Item = &RekeyedSecret> {
+        let services = self.services.values().filter_map(|secret| match secret {
+            Secret::Sealed(secret) => Some(secret),
+            Secret::Derived | Secret::Ed25519 => None,
+        });
+        services.chain(self.users.values().flat_map(BTreeMap::values))
+    }
+}
+
+/// A secret a host's services read, by where the host has it from.
+///
+/// serde writes a sealed secret as the table `{ sealed = <secret> }` and a derived one as its
+/// kind, `"derived"` or `"ed25519"`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Secret {
+    /// A sealed secret, rekeyed for the host.
+    Sealed(RekeyedSecret),
+    /// 32 bytes the host derives from its seed ([`identity::Seed::derived_secret`]).
+    Derived,
+    /// An Ed25519 signing key the host derives from its seed ([`identity::Seed::ed25519_key`]).
+    Ed25519,
+}
+
+impl Secret {
+    /// Returns the secret's kind.
+    #[must_use]
+    pub fn kind(&self) -> SecretKind {
+        match self {
+            Secret::Sealed(_) => SecretKind::Sealed,
+            Secret::Derived => SecretKind::Derived,
+            Secret::Ed25519 => SecretKind::Ed25519,
+        }
+    }
+}
+
+/// The kind of a secret a host's services read, as `systemd.services.<unit>.secrets` states it.
+///
+/// serde writes it as `sealed`, `derived` or `ed25519`; `Display` as where the host has it from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum SecretKind {
+    /// A sealed file.
+    Sealed,
+    /// A secret derived from the host's seed.
+    Derived,
+    /// An Ed25519 signing key derived from the host's seed.
+    Ed25519,
+}
+
+impl fmt::Display for SecretKind {
+    /// Writes `sealed file`, `derived` or `derived ed25519 key`.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.pad(match self {
+            SecretKind::Sealed => "sealed file",
+            SecretKind::Derived => "derived",
+            SecretKind::Ed25519 => "derived ed25519 key",
+        })
     }
 }
 
@@ -309,21 +359,26 @@ mod tests {
         let process = Process {
             users: vec!["dyl".parse::<UserName>().expect("a user name")],
             secrets: Secrets {
-                services: BTreeMap::from([(
-                    "relay-key".parse().expect("a secret's name"),
-                    RekeyedSecret {
-                        sealed: seed.seal(
-                            &[b"modules/mail/secrets/relay-key.secret", b"relay-key"],
-                            b"key",
-                        ),
-                        associated_data: [
-                            "modules/mail/secrets/relay-key.secret".to_owned(),
-                            "relay-key".to_owned(),
-                        ],
-                    },
-                )]),
-                derived: BTreeSet::from(["admin-password".parse().expect("a secret's name")]),
-                ed25519: BTreeSet::from(["dkim".parse().expect("a secret's name")]),
+                services: BTreeMap::from([
+                    (
+                        "relay-key".parse().expect("a secret's name"),
+                        Secret::Sealed(RekeyedSecret {
+                            sealed: seed.seal(
+                                &[b"modules/mail/secrets/relay-key.secret", b"relay-key"],
+                                b"key",
+                            ),
+                            associated_data: [
+                                "modules/mail/secrets/relay-key.secret".to_owned(),
+                                "relay-key".to_owned(),
+                            ],
+                        }),
+                    ),
+                    (
+                        "admin-password".parse().expect("a secret's name"),
+                        Secret::Derived,
+                    ),
+                    ("dkim".parse().expect("a secret's name"), Secret::Ed25519),
+                ]),
                 users: BTreeMap::new(),
             },
             roles: BTreeSet::from([Role::Log, Role::Object, Role::Builder]),
@@ -334,6 +389,7 @@ mod tests {
             rendered.contains("roles = [\"log\", \"object\", \"builder\"]"),
             "{rendered}"
         );
+        assert!(rendered.contains("dkim = \"ed25519\""), "{rendered}");
         assert_eq!(rendered.parse::<Process>().expect("the rendering"), process);
         let log = process.log.as_ref().expect("the log's seed");
         assert_eq!(
@@ -342,8 +398,11 @@ mod tests {
         );
         for (from, to) in [
             ("users = ", "modules = []\nusers = "),
-            ("[secrets.services.relay-key]", "[secrets.services.Relay]"),
-            ("derived = [", "derive = ["),
+            (
+                "[secrets.services.relay-key.sealed]",
+                "[secrets.services.Relay.sealed]",
+            ),
+            ("dkim = \"ed25519\"", "dkim = \"ed448\""),
         ] {
             let edited = rendered.replacen(from, to, 1);
             assert_ne!(edited, rendered, "{from}");

@@ -182,10 +182,12 @@
           in
           assert
             lib.attrNames opened.services == [
+              "admin-password"
               "api-token"
               "relay-key"
             ];
-          assert opened.derived == [ "admin-password" ];
+          assert opened.services.admin-password == "derived";
+          assert opened.services.relay-key ? sealed;
           assert
             lib.mapAttrs (_: lib.attrNames) opened.users == {
               dyl = [
@@ -196,8 +198,6 @@
           assert
             (compose configuration [ ]).config.locket.process.secrets == {
               services = { };
-              derived = [ ];
-              ed25519 = [ ];
               users.dyl = { };
             };
           assert
@@ -342,7 +342,7 @@
           assert record.name == null && record.priority == 10;
           assert accounts.resend."example.com".key == "resend-key";
           assert (lib.last accounts.dns."example.com").dkim == "dkim";
-          assert required.config.locket.process.secrets.ed25519 == [ "dkim" ];
+          assert required.config.locket.process.secrets.services.dkim == "ed25519";
           assert fails [
             {
               type = "TXT";

@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 use nix::{Daemon, StorePath};
-use protocol::process::RekeyedSecret;
+use protocol::process::{RekeyedSecret, SecretKind};
 use provision::dns::Domain;
 use serde::Deserialize;
 
@@ -44,10 +44,9 @@ struct Host {
     files: Vec<File>,
     #[serde(default)]
     guests: Vec<Guest>,
-    /// Each secret the host's services read, by the source it is read from: `sealed file`,
-    /// `derived` or `derived ed25519 key`.
+    /// Each secret the host's services read, with its kind.
     #[serde(default)]
-    secrets: BTreeMap<String, String>,
+    secrets: BTreeMap<String, SecretKind>,
     /// Each Resend domain the host sends from, with the key it is managed with.
     #[serde(default)]
     resend: BTreeMap<Domain, Sender>,
@@ -364,7 +363,7 @@ mod tests {
                     { "owner": "dyl", "path": "a", "source": "a" },
                 ],
                 "guests": [{ "name": "dev", "memory": 12 * GIB, "disk": 64 * GIB, "image": "x" }],
-                "secrets": { "relay-key": "sealed file", "api-token": "sealed file" },
+                "secrets": { "relay-key": "sealed", "api-token": "sealed" },
                 "class": "darwin",
             },
             "inputs": { "locket": "0.63.0", "nixpkgs": "e713fda", "nix-darwin": "1111111" },

@@ -10,17 +10,18 @@
 //! read by the user alone.
 
 use std::fs::Permissions;
-use std::io::Write as _;
+use std::io::{self, Write as _};
+use std::ops::Deref;
 use std::os::unix::fs::{PermissionsExt as _, fchown};
 use std::path::Path;
 #[cfg(target_os = "linux")]
 use std::path::PathBuf;
 
-use anyhow::{Context as _, Result};
+use anyhow::{Context as _, Result, bail};
 use ed25519_dalek::pkcs8::spki::der::pem::LineEnding;
 use ed25519_dalek::pkcs8::{EncodePrivateKey as _, KeypairBytes};
 use identity::{Host, Seed, UserName};
-use protocol::process::Secrets as Read;
+use protocol::process::{RekeyedSecret, Secret, Secrets as Read};
 #[cfg(target_os = "linux")]
 use serde::Deserialize;
 
@@ -79,11 +80,13 @@ impl Secrets {
 
 /// Opens `secrets` with `seed` into a new directory below `<link>.d`, as the module's
 /// documentation lays them out, points `link` at it, and removes every other generation there.
+/// A generation that fails to fill is removed.
 ///
 /// # Errors
 ///
-/// A secret that fails to open, a user missing from the host or this process may not give a
-/// file to, and the directories or the link failing to write.
+/// A secret that fails to open or names another placement in its associated data, a user missing
+/// from the host or this process may not give a file to, and the directories or the link failing
+/// to write.
 pub(crate) fn open(secrets: &Read, seed: &Seed<Host>, link: &Path) -> Result<()> {
     let generations = link.with_extension("d");
     fs_err::create_dir_all(&generations)?;
@@ -92,7 +95,30 @@ pub(crate) fn open(secrets: &Read, seed: &Seed<Host>, link: &Path) -> Result<()>
         .permissions(Permissions::from_mode(SEARCHED))
         .tempdir_in(&generations)?
         .keep();
-    let directory = directory.as_path();
+    if let Err(error) = fill(secrets, seed, &directory) {
+        remove(&directory)?;
+        return Err(error);
+    }
+    let swapped = generations.join(".link");
+    match fs_err::remove_file(&swapped) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error.into()),
+        _ => {}
+    }
+    fs_err::os::unix::fs::symlink(&directory, &swapped)?;
+    fs_err::rename(&swapped, link)?;
+    for entry in fs_err::read_dir(&generations)? {
+        let entry = entry?;
+        let generation = entry.file_name().to_string_lossy().starts_with(GENERATION);
+        if generation && entry.path() != directory {
+            remove(&entry.path())?;
+        }
+    }
+    Ok(())
+}
+
+/// Opens `secrets` with `seed` into `directory`: a service's at its name, a user's at
+/// `<user>/<name>` in a directory given to the user.
+fn fill(secrets: &Read, seed: &Seed<Host>, directory: &Path) -> Result<()> {
     let write = |path: &Path, plaintext: &[u8], owner: Option<(u32, u32)>| {
         identity::file::write(path, MODE, |opened| {
             opened.write_all(plaintext)?;
@@ -104,53 +130,53 @@ pub(crate) fn open(secrets: &Read, seed: &Seed<Host>, link: &Path) -> Result<()>
         .with_context(|| format!("failed to write `{}`", path.display()))
     };
     for (name, secret) in &secrets.services {
-        let plaintext = secret
-            .open(seed)
-            .with_context(|| format!("failed to open secret `{name}`"))?;
-        write(&directory.join(name.as_str()), &plaintext, None)?;
-    }
-    for name in &secrets.derived {
-        let derived = seed.derived_secret(name.as_str());
-        write(&directory.join(name.as_str()), derived.as_bytes(), None)?;
-    }
-    for name in &secrets.ed25519 {
-        let key = KeypairBytes {
-            secret_key: seed.ed25519_key(name.as_str()).to_bytes(),
-            public_key: None,
-        };
-        let pem = key
-            .to_pkcs8_pem(LineEnding::LF)
-            .with_context(|| format!("failed to encode signing key `{name}`"))?;
-        write(&directory.join(name.as_str()), pem.as_bytes(), None)?;
+        let path = directory.join(name.as_str());
+        match secret {
+            Secret::Sealed(secret) => write(&path, &opened(secret, seed, name.as_str())?, None)?,
+            Secret::Derived => {
+                let derived = seed.derived_secret(name.as_str());
+                write(&path, derived.as_bytes(), None)?;
+            }
+            Secret::Ed25519 => {
+                let key = KeypairBytes {
+                    secret_key: seed.ed25519_key(name.as_str()).to_bytes(),
+                    public_key: None,
+                };
+                let pem = key
+                    .to_pkcs8_pem(LineEnding::LF)
+                    .with_context(|| format!("failed to encode signing key `{name}`"))?;
+                write(&path, pem.as_bytes(), None)?;
+            }
+        }
     }
     for (user, secrets) in &secrets.users {
         let owner = owner(user)?;
         let own = directory.join(user.as_str());
         fs_err::create_dir(&own)?;
         for (name, secret) in secrets {
-            let plaintext = secret
-                .open(seed)
-                .with_context(|| format!("failed to open secret `{name}` of user `{user}`"))?;
+            let plaintext = opened(secret, seed, &format!("{user}/{name}"))?;
             write(&own.join(name.as_str()), &plaintext, Some(owner))?;
         }
         std::os::unix::fs::chown(&own, Some(owner.0), Some(owner.1))
             .with_context(|| format!("failed to give `{}` to `{user}`", own.display()))?;
         fs_err::set_permissions(&own, Permissions::from_mode(USER))?;
     }
-    let swapped = generations.join(".link");
-    if swapped.exists() {
-        fs_err::remove_file(&swapped)?;
-    }
-    fs_err::os::unix::fs::symlink(directory, &swapped)?;
-    fs_err::rename(&swapped, link)?;
-    for entry in fs_err::read_dir(&generations)? {
-        let entry = entry?;
-        let generation = entry.file_name().to_string_lossy().starts_with(GENERATION);
-        if generation && entry.path() != directory {
-            remove(&entry.path())?;
-        }
-    }
     Ok(())
+}
+
+/// Opens `secret` with `seed`, once its associated data places it at `placement`.
+fn opened(
+    secret: &RekeyedSecret,
+    seed: &Seed<Host>,
+    placement: &str,
+) -> Result<impl Deref<Target = Vec<u8>> + use<>> {
+    let [source, placed] = &secret.associated_data;
+    if placed != placement {
+        bail!("secret `{source}` is sealed for `{placed}`, not `{placement}`");
+    }
+    secret
+        .open(seed)
+        .with_context(|| format!("failed to open secret `{source}` at `{placement}`"))
 }
 
 /// Returns the uid and primary gid of `user`.
@@ -175,7 +201,7 @@ fn remove(directory: &Path) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::{BTreeMap, BTreeSet};
+    use std::collections::BTreeMap;
     use std::os::unix::fs::MetadataExt as _;
 
     use identity::Root;
@@ -210,6 +236,11 @@ mod tests {
         (name.parse().expect("a secret's name"), secret)
     }
 
+    /// Returns `(name, secret)` as a service reads it, sealed.
+    fn sealed((name, secret): (SecretName, RekeyedSecret)) -> (SecretName, Secret) {
+        (name, Secret::Sealed(secret))
+    }
+
     /// This process's user.
     fn user() -> UserName {
         let name = uzers::get_current_username().expect("this process's user");
@@ -224,9 +255,14 @@ mod tests {
     fn read(seed: &Seed<Host>) -> Read {
         let user = user();
         Read {
-            services: BTreeMap::from([secret(seed, "relay-key", "relay-key", b"first")]),
-            derived: BTreeSet::from(["admin-password".parse().expect("a secret's name")]),
-            ed25519: BTreeSet::from(["dkim".parse().expect("a secret's name")]),
+            services: BTreeMap::from([
+                sealed(secret(seed, "relay-key", "relay-key", b"first")),
+                (
+                    "admin-password".parse().expect("a secret's name"),
+                    Secret::Derived,
+                ),
+                ("dkim".parse().expect("a secret's name"), Secret::Ed25519),
+            ]),
             users: BTreeMap::from([(
                 user.clone(),
                 BTreeMap::from([secret(
@@ -286,7 +322,7 @@ mod tests {
         let first = fs_err::read_link(&link).expect("the link");
 
         let fewer = Read {
-            services: BTreeMap::from([secret(&seed, "relay-key", "relay-key", b"first")]),
+            services: BTreeMap::from([sealed(secret(&seed, "relay-key", "relay-key", b"first"))]),
             ..Read::default()
         };
         open(&fewer, &seed, &link).expect("the secrets again");
@@ -298,6 +334,37 @@ mod tests {
         assert!(!password.exists());
         let generations = fs_err::read_dir(link.with_extension("d")).expect("the generations");
         assert_eq!(generations.count(), 1);
+    }
+
+    // A sealed secret whose associated data places it elsewhere is refused, and the generation
+    // it failed to fill is removed; a `.link` left dangling beside the generations is replaced.
+    #[test]
+    fn a_secret_placed_elsewhere_is_refused_and_its_generation_removed() {
+        let dir = tempfile::tempdir().expect("a directory");
+        let link = dir.path().join("secrets");
+        let generations = link.with_extension("d");
+        let seed = laptop();
+        let moved = Read {
+            services: BTreeMap::from([sealed(secret(&seed, "relay-key", "api-token", b"key"))]),
+            ..Read::default()
+        };
+        let refused = open(&moved, &seed, &link).expect_err("a secret placed elsewhere");
+        assert!(
+            refused
+                .to_string()
+                .contains("is sealed for `api-token`, not `relay-key`"),
+            "{refused:#}"
+        );
+        let left = fs_err::read_dir(&generations).expect("the generations");
+        assert_eq!(left.count(), 0);
+
+        fs_err::os::unix::fs::symlink(dir.path().join("gone"), generations.join(".link"))
+            .expect("a dangling link");
+        open(&read(&seed), &seed, &link).expect("the secrets");
+        assert_eq!(
+            fs_err::read(link.join("relay-key")).expect("a secret"),
+            b"first"
+        );
     }
 
     // `locket secrets` opens the secrets its file names below its link, and refuses a file of any

@@ -515,19 +515,13 @@ impl Plan {
     /// host: `secrets of host `mail``, then `  resend-key  sealed file`.
     fn secrets(&self) -> impl Iterator<Item = String> {
         self.requirements.iter().flat_map(|(host, requirements)| {
-            let opened = &requirements.secrets.opened;
-            let sealed = opened.services.keys().map(|name| (name, "sealed file"));
-            let derived = opened.derived.iter().map(|name| (name, "derived"));
-            let ed25519 = opened
-                .ed25519
-                .iter()
-                .map(|name| (name, "derived ed25519 key"));
-            let sources: BTreeMap<_, _> = sealed.chain(derived).chain(ed25519).collect();
+            let sources = &requirements.secrets.opened.services;
             let width = sources.keys().map(|name| name.as_str().len()).max();
             let heading = width.map(|_| format!("secrets of host `{host}`"));
             heading
                 .into_iter()
-                .chain(sources.into_iter().map(move |(name, source)| {
+                .chain(sources.iter().map(move |(name, secret)| {
+                    let source = secret.kind();
                     format!("  {name:<width$}  {source}", width = width.unwrap_or(0))
                 }))
         })
@@ -729,12 +723,8 @@ impl<'a> Context<'a> {
         let mut read = BTreeSet::new();
         let mut requirements = BTreeMap::new();
         for (host, id, builder, derivation, required) in evaluated {
-            let opened = &required.secrets.opened;
-            let users = opened.users.values().flat_map(BTreeMap::values);
-            read.extend(
-                (opened.services.values().chain(users))
-                    .map(|secret| secret.associated_data[0].clone()),
-            );
+            let sealed = required.secrets.opened.sealed();
+            read.extend(sealed.map(|secret| secret.associated_data[0].clone()));
             requirements.insert(host.clone(), required);
             let named = newest
                 .and_then(|newest| newest.builds().get(&id))
@@ -1147,7 +1137,7 @@ pub(crate) mod tests {
     use identity::UserName;
     use log::Offset;
     use nix::StorePath;
-    use protocol::process::{RekeyedSecret, SecretName, Secrets};
+    use protocol::process::{RekeyedSecret, Secret, SecretName, Secrets};
     use protocol::{Deploy, Deploys, Status, Statuses};
 
     use super::*;
@@ -1528,9 +1518,11 @@ pub(crate) mod tests {
         };
         let dyl: UserName = "dyl".parse().expect("a user");
         let opened = Secrets {
-            services: BTreeMap::from([(secret("resend-key"), sealed())]),
-            derived: BTreeSet::from([secret("admin-password")]),
-            ed25519: BTreeSet::from([secret("dkim")]),
+            services: BTreeMap::from([
+                (secret("resend-key"), Secret::Sealed(sealed())),
+                (secret("admin-password"), Secret::Derived),
+                (secret("dkim"), Secret::Ed25519),
+            ]),
             users: BTreeMap::from([(dyl, BTreeMap::from([(secret("git-token"), sealed())]))]),
         };
         let named = BTreeSet::from([secret("git-token"), secret("docker")]);
