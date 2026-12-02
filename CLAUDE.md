@@ -144,6 +144,8 @@ purpose: a host's journal cursor and a switch's trial, and the mode of a log's s
 - Tools load through direnv. While writing, `cargo check -p <crate>` and `cargo test -p <crate>`;
   the workspace's log crate is `-p log@0.0.0`. Build rules on dev: `~/.cache/BUILD.md` (each
   worktree its own build directory; at most two cargo builds at once).
+- The rapid gate, before every merge: `nix run .#test` (fmt, clippy, the tests in the dev profile
+  on the warm build directory; `-- --ignore-default-filter` adds the compile-fail tests).
 - Tests are in-process Rust. Design them so the suite runs in seconds; test behaviour that will
   stay, not code likely to be replaced. No VM tests.
 - The cluster is tested in one process, on Linux and macOS and in the build sandbox:
@@ -187,8 +189,8 @@ purpose: a host's journal cursor and a switch's trial, and the mode of a log's s
 
 ## Release
 
-1. `cargo fmt --check`, clippy with warnings denied and the tests for the workspace, then `nix
-   flake check`.
+1. The rapid gate, `nix run .#test`, then the build gate, `nix flake check`: the package, every
+   test with the compile-fail tests and doctests, and the module evaluations, in the sandbox.
 2. Bump `version` in `nix/workspace.nix`, add the release to `CHANGELOG.md`, commit `chore:
    release <version>`, tag `v<version>`, push both.
 3. In `~/code/infrastructure`: `belmont update belmont`, `belmont plan`, `belmont apply`, commit

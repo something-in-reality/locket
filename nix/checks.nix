@@ -1,6 +1,6 @@
 # The checks `nix flake check` builds, the build gate: the package and the workspace's tests,
-# through crane, and the evaluations of the modules and of the systems they compose. Formatting
-# and clippy are the rapid gate's (`nix run .#test`).
+# through crane, the formatting, and the evaluations of the modules and of the systems they
+# compose. Clippy is the rapid gate's (`nix run .#test`).
 { inputs, self, ... }:
 {
   perSystem =
