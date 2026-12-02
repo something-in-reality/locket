@@ -388,8 +388,11 @@ async fn lock(
         }
     }
     let scratch = tempfile::tempdir()?;
-    let path = scratch.path().join(FLAKE);
-    let lock_path = scratch.path().join(FLAKE_LOCK);
+    // The directory's real path: nix refuses a path reference that passes through a symlink, as
+    // macOS's temporary directory does.
+    let dir = fs_err::canonicalize(scratch.path())?;
+    let path = dir.join(FLAKE);
+    let lock_path = dir.join(FLAKE_LOCK);
     let before = match fs_err::read(&kept) {
         Ok(bytes) => Some(bytes),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
@@ -403,7 +406,7 @@ async fn lock(
     };
     let mut text = flake(read_lock(&lock_path)?.as_ref());
     fs_err::write(&path, &text)?;
-    let reference = path_reference(scratch.path());
+    let reference = path_reference(&dir);
     match update {
         Update::Every => reference.update(std::iter::empty::<&str>()).await?,
         Update::Named(names) if names.is_empty() => reference.lock().await?,

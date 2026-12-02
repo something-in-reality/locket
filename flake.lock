@@ -68,17 +68,17 @@
         ]
       },
       "locked": {
-        "lastModified": 1796175689,
-        "narHash": "sha256-Q0Rs8vNbE07TJzmZlheZTGBZKFg89FfVLrgkdGH4r4k=",
-        "ref": "refs/heads/main",
-        "rev": "26c571a812116681054a23c21d2d4986b948eaa9",
-        "revCount": 104,
-        "type": "git",
-        "url": "file:///home/dyl/code/hypervisor"
+        "lastModified": 1796176553,
+        "narHash": "sha256-uOwA7Wys7sYWZXpHLFndjBsyeLwGGjlx8P/MveHOTMc=",
+        "owner": "something-in-reality",
+        "repo": "hypervisor",
+        "rev": "721265074ec2663bb2a107d51ca6b553579d39da",
+        "type": "github"
       },
       "original": {
-        "type": "git",
-        "url": "file:///home/dyl/code/hypervisor"
+        "owner": "something-in-reality",
+        "repo": "hypervisor",
+        "type": "github"
       }
     },
     "launcher-nixpkgs": {

@@ -15,7 +15,7 @@
     };
     # What runs a Mac's guests, and the module a guest imports.
     hypervisor = {
-      url = "git+file:///home/dyl/code/hypervisor";
+      url = "github:something-in-reality/hypervisor";
       inputs.nixpkgs.follows = "nixpkgs";
       inputs.rust-overlay.follows = "rust-overlay";
       inputs.crane.follows = "crane";
