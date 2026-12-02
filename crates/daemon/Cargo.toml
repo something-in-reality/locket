@@ -17,7 +17,7 @@ test-utils = []
 anyhow.workspace = true
 # The daemon's waits after a failed reconcile.
 backon.workspace = true
-# `belmont daemon` and `belmont switch`, which the binary's command line flattens.
+# `locket daemon` and `locket switch`, which the binary's command line flattens.
 clap.workspace = true
 # The closures a builder adds and a host installs.
 closure.workspace = true

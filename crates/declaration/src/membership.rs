@@ -11,7 +11,7 @@ use crate::error::{Error, Result};
 use crate::manifest::Manifest;
 
 /// The path each host's system installs its membership at, on both classes.
-pub const MEMBERSHIP: &str = "/etc/belmont/cluster.toml";
+pub const MEMBERSHIP: &str = "/etc/locket/cluster.toml";
 
 /// A cluster's public identity: its id, the log's id, and its relay if it declares one.
 ///

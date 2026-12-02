@@ -1,4 +1,4 @@
-# options.belmont on NixOS, added to configuration.nix's submodule: the NixOS release the host was
+# options.locket on NixOS, added to configuration.nix's submodule: the NixOS release the host was
 # first installed with, its system.stateVersion, which `state-version` states; the platforms it
 # builds for under binfmt; and the hypervisor it runs on as a guest, whose shares it mounts, with
 # guest.nix. Its
@@ -7,7 +7,7 @@
 { config, lib, ... }:
 let
   inherit (lib) mkOption types;
-  cfg = config.belmont;
+  cfg = config.locket;
   inherit (import ../shares.nix lib) shares;
 
   # A guest's shares, each at its path below its user's home, `users.users.<user>.home`.
@@ -16,7 +16,7 @@ let
   );
 in
 {
-  options.belmont = mkOption {
+  options.locket = mkOption {
     type = types.submodule {
       options = {
         state-version = mkOption {
@@ -96,7 +96,7 @@ in
 
     # The directories between a user's home and a share belong to the user, as the rest of the
     # home does: systemd creates a mount point's missing parents as root.
-    systemd.tmpfiles.settings."10-belmont-shares" = lib.listToAttrs (
+    systemd.tmpfiles.settings."10-locket-shares" = lib.listToAttrs (
       lib.concatMap (
         share:
         map (
@@ -131,10 +131,8 @@ in
 
     # A Compute Engine instance's serial port is a console, which Compute's serial port output
     # reads: on Arm a PL011, `ttyAMA0`; on x86 `ttyS0`, a console of every host already.
-    boot.kernelParams =
-      lib.mkIf (cfg.google-cloud && lib.hasPrefix "aarch64-" config.belmont.platform)
-        [
-          "console=ttyAMA0,115200"
-        ];
+    boot.kernelParams = lib.mkIf (cfg.google-cloud && lib.hasPrefix "aarch64-" config.locket.platform) [
+      "console=ttyAMA0,115200"
+    ];
   };
 }

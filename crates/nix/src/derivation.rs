@@ -9,7 +9,7 @@ use crate::daemon::Daemon;
 use crate::error::{Error, Result};
 use crate::store_path::StorePath;
 
-/// The output of a derivation that belmont builds.
+/// The output of a derivation that locket builds.
 const OUT: &str = "out";
 
 /// What building a derivation produces.

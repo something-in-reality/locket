@@ -1,4 +1,4 @@
-//! `belmont log <TOPIC> [--follow]`: a topic's records, one per line, each as a fold prints it.
+//! `locket log <TOPIC> [--follow]`: a topic's records, one per line, each as a fold prints it.
 
 use std::fmt::Display;
 use std::io::{self, Write as _};
@@ -10,7 +10,7 @@ use protocol::{Declaration, Declarations, Deploy, Diagnostic, Status, Topology};
 use crate::cluster::Reach;
 use crate::settings::Settings;
 
-/// A topic `belmont log` prints: the topic of one of the records.
+/// A topic `locket log` prints: the topic of one of the records.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
 pub(crate) enum Topic {
     /// The `Declaration` records.
@@ -22,13 +22,13 @@ pub(crate) enum Topic {
     /// The `Status` records.
     #[value(help = None::<&str>)]
     Status,
-    /// The `Diagnostic` records: the journal entries of belmont's units on each host.
+    /// The `Diagnostic` records: the journal entries of locket's units on each host.
     #[value(help = None::<&str>)]
     Diagnostic,
 }
 
-/// The author of a record no host of the topology wrote: a `belmont` the cluster's key signed.
-const COMMAND: &str = "belmont";
+/// The author of a record no host of the topology wrote: a `locket` the cluster's key signed.
+const COMMAND: &str = "locket";
 
 /// Prints `topic`'s records to its end, and with `follow`, each record the log stores after.
 pub(crate) async fn run(settings: &Settings, topic: Topic, follow: bool) -> Result<()> {
@@ -55,7 +55,7 @@ pub(crate) async fn run(settings: &Settings, topic: Topic, follow: bool) -> Resu
 /// The fold's function writes the line itself, so standard output paces the log's stream and
 /// the process holds one record at a time. It prints what the log holds: an append the log
 /// stored twice is two records and two lines, a log found empty again is printed from its
-/// first record, and a record this belmont fails to read, which every other fold skips, is a
+/// first record, and a record this locket fails to read, which every other fold skips, is a
 /// line that says so, with the reason ([`shown`]).
 async fn print<T: Payload + Display>(
     log: &Log,
@@ -107,7 +107,7 @@ fn shown<T: Payload + Display>(record: Record<Undecoded<T>>) -> Record<String> {
 }
 
 /// Returns `record` as one line: its offset, time, author and payload. The author is the name of
-/// the host of `topology` whose endpoint it is, or `belmont`, the command, for any other.
+/// the host of `topology` whose endpoint it is, or `locket`, the command, for any other.
 fn line<T: Display>(record: &Record<T>, topology: Option<&Topology>) -> String {
     let name = topology.and_then(|topology| topology.name(topology.host(&record.author)?));
     let author = name.map_or_else(|| String::from(COMMAND), ToString::to_string);
@@ -156,7 +156,7 @@ mod tests {
         }
     }
 
-    // A record that fails to read, here one of a version this belmont does not read, is shown
+    // A record that fails to read, here one of a version this locket does not read, is shown
     // in its place as skipped, with the reason; one that reads is shown as its payload.
     #[test]
     fn a_record_that_fails_to_read_is_shown_as_skipped() {
@@ -184,12 +184,12 @@ mod tests {
         let read = line(&shown(undecoded(&record(DEV_3).payload.encode())), None);
         assert_eq!(
             read,
-            format!("42 2026-11-18T09:30:00Z belmont running {SYSTEM}")
+            format!("42 2026-11-18T09:30:00Z locket running {SYSTEM}")
         );
     }
 
     // A record reads as its offset, its time to the second, its author and its payload's
-    // `Display`; a host's author is its name, and any other `belmont`.
+    // `Display`; a host's author is its name, and any other `locket`.
     #[test]
     fn a_record_reads_with_its_author_named_or_its_id() {
         assert_eq!(
@@ -198,11 +198,11 @@ mod tests {
         );
         assert_eq!(
             line(&record(PROCESS), Some(&topology())),
-            format!("42 2026-11-18T09:30:00Z belmont running {SYSTEM}")
+            format!("42 2026-11-18T09:30:00Z locket running {SYSTEM}")
         );
         assert_eq!(
             line(&record(DEV_3), None),
-            format!("42 2026-11-18T09:30:00Z belmont running {SYSTEM}")
+            format!("42 2026-11-18T09:30:00Z locket running {SYSTEM}")
         );
     }
 }

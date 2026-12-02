@@ -15,7 +15,7 @@
 [cluster]
 nixpkgs    = "github:NixOS/nixpkgs/nixos-unstable"
 nix-darwin = "github:nix-darwin/nix-darwin"
-belmont    = "github:something-in-reality/belmont"
+locket    = "github:something-in-reality/locket"
 
 [defaults]
 modules = ["default"]
@@ -32,7 +32,7 @@ modules       = ["darwin", "laptop", "apps", "shell"]
 users         = ["sam", "dyl"]
 
 [hosts.dev-3]
-system        = { hypervisor = "laptop", memory = "12GiB", disk = "64GiB", shares = ["code", ".config/belmont"] }
+system        = { hypervisor = "laptop", memory = "12GiB", disk = "64GiB", shares = ["code", ".config/locket"] }
 state-version = "26.11"
 modules       = ["nixos", "dev-3", "shell"]
 users         = ["dyl"]

@@ -1,4 +1,4 @@
-//! belmont: the command that declares, publishes and reaches a cluster, and each host's process.
+//! locket: the command that declares, publishes and reaches a cluster, and each host's process.
 //!
 //! `main` parses the command line and dispatches to one verb, each a module with one `run`. A verb
 //! declares or reaches, as [`GROUPS`] states: a declaring verb reads the declaration, and a
@@ -6,7 +6,7 @@
 //! membership. The verbs share what they reach the cluster with: the
 //! [`Settings`] the command line names, through which every verb finds its cluster and the root
 //! seed, and `cluster::Reach`: this process's endpoint, which the cluster's key admits to each
-//! host, and through it the cluster's log. `belmont daemon` is a host's process: on Linux, the
+//! host, and through it the cluster's log. `locket daemon` is a host's process: on Linux, the
 //! one systemd runs on a NixOS host; on a Mac, the one launchd runs (`darwin::serve`); the crate
 //! `daemon` holds both.
 
@@ -80,18 +80,18 @@ const DIRECTORY: &str = "\
 The declaration is the nearest directory, from the current one up, that holds
 clusters/ or services/. A cluster is the file clusters/<NAME>.toml.
 
-belmont <command> --help says more of each command.";
+locket <command> --help says more of each command.";
 
 /// Where a verb's help sends its reader for the options every verb takes.
-const OPTIONS: &str = "belmont --help lists the options every command takes.";
+const OPTIONS: &str = "locket --help lists the options every command takes.";
 
 /// The marks and examples of a plan.
 const PLAN: &str = "\
 Changes nothing.
 
 Examples:
-  belmont plan
-  belmont --cluster prod plan   one of several clusters
+  locket plan
+  locket --cluster prod plan   one of several clusters
 
 Marks:
   + new   ~ change   - removal   = unchanged";
@@ -103,8 +103,8 @@ declaration, so what it holds and the declaration does not name is removed. Foll
 until it runs its new system.
 
 Examples:
-  belmont apply
-  belmont -C ~/declaration apply   from another directory
+  locket apply
+  locket -C ~/declaration apply   from another directory
 
 Marks:
   ✓ done   ✗ failed   · left as it is   … in progress";
@@ -115,24 +115,24 @@ Prints one line per host: `>` for this machine, the mark, the host, where it run
 its age running or its stage while it changes.
 
 Examples:
-  belmont status
-  belmont --cluster prod status";
+  locket status
+  locket --cluster prod status";
 
 /// The examples of `update`.
 const UPDATE: &str = "\
 Writes the lock file only; apply changes the hosts.
 
 Examples:
-  belmont update            every input
-  belmont update nixpkgs    one input
-  belmont update belmont    the belmont the hosts run";
+  locket update            every input
+  locket update nixpkgs    one input
+  locket update locket    the locket the hosts run";
 
 /// The examples of `ssh`.
 const SSH: &str = "\
 Examples:
-  belmont ssh dev                         a login shell
-  belmont ssh dev -- systemctl status     one command
-  belmont ssh root@dev -- journalctl -f   as another user";
+  locket ssh dev                         a login shell
+  locket ssh dev -- systemctl status     one command
+  locket ssh root@dev -- journalctl -f   as another user";
 
 /// The topics and examples of `log`.
 const LOG: &str = "\
@@ -142,11 +142,11 @@ Topics:
   declaration   what apply declared
   deploy        the system each host was told to run
   status        what each host reported
-  diagnostic    the journal of belmont's units on each host
+  diagnostic    the journal of locket's units on each host
 
 Examples:
-  belmont log status
-  belmont log diagnostic --follow";
+  locket log status
+  locket log diagnostic --follow";
 
 /// What `build` writes.
 const BUILD: &str = "\
@@ -161,22 +161,22 @@ declaration. apply opens it on each host that reads it. A secret is sealed
 with its path, so a moved one is sealed again with --from.
 
 Examples:
-  belmont seal modules/backup/home/password.secret < password.txt
-  belmont seal modules/backup/home/password.secret --from users/dyl/home/password.secret";
+  locket seal modules/backup/home/password.secret < password.txt
+  locket seal modules/backup/home/password.secret --from users/dyl/home/password.secret";
 
 /// What `seed` writes.
 const SEED: &str = "\
-Writes ~/.config/belmont/seed, or the file --seed or BELMONT_SEED names.
+Writes ~/.config/locket/seed, or the file --seed or LOCKET_SEED names.
 Every key of a cluster derives from the seed. Refuses to replace a seed already
 there.
 
 Example:
-  belmont seed";
+  locket seed";
 
 /// Run your NixOS machines, your Mac and your service accounts from one declared directory
 #[derive(Debug, Parser)]
 #[command(
-    name = "belmont",
+    name = "locket",
     version = identity::VERSION,
     styles = STYLES,
     arg_required_else_help = true,
@@ -253,7 +253,7 @@ enum Command {
     /// Create the root seed
     #[command(after_help = SEED)]
     Seed,
-    /// The ProxyCommand belmont ssh configures: standard streams to a host's sshd
+    /// The ProxyCommand locket ssh configures: standard streams to a host's sshd
     #[command(hide = true)]
     Proxy {
         /// The host
@@ -263,8 +263,8 @@ enum Command {
     Daemon(daemon::Command),
 }
 
-/// Returns belmont's command line: its help lists the verbs under [`GROUPS`], and a verb's help
-/// lists the verb's own options, the options of every verb being on belmont's.
+/// Returns locket's command line: its help lists the verbs under [`GROUPS`], and a verb's help
+/// lists the verb's own options, the options of every verb being on locket's.
 fn command() -> clap::Command {
     let command = Arguments::command();
     let (header, literal) = (STYLES.get_header(), STYLES.get_literal());
@@ -306,7 +306,7 @@ fn command() -> clap::Command {
         ))
 }
 
-/// Parses `line` as belmont's command line.
+/// Parses `line` as locket's command line.
 fn parse<I, T>(line: I) -> Result<Arguments, clap::Error>
 where
     I: IntoIterator<Item = T>,
@@ -319,8 +319,8 @@ where
 
 #[tokio::main]
 async fn main() -> ExitCode {
-    // `COMPLETE=<shell> belmont` prints the shell's completion script; a shell that sources it
-    // runs belmont with `COMPLETE` set to complete a line.
+    // `COMPLETE=<shell> locket` prints the shell's completion script; a shell that sources it
+    // runs locket with `COMPLETE` set to complete a line.
     CompleteEnv::with_factory(command).complete();
     let arguments = parse(std::env::args_os()).unwrap_or_else(|error| error.exit());
     // The daemon's events reach the journal through its own subscriber; a verb's reach standard
@@ -368,7 +368,7 @@ async fn run(arguments: Arguments) -> anyhow::Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
-/// Returns whether `error` is standard output's reader leaving, as `belmont log | head` does.
+/// Returns whether `error` is standard output's reader leaving, as `locket log | head` does.
 fn is_broken_pipe(error: &anyhow::Error) -> bool {
     error
         .downcast_ref::<io::Error>()
@@ -380,7 +380,7 @@ mod tests {
     use super::*;
 
     fn parse(line: &[&str]) -> Result<Arguments, clap::Error> {
-        super::parse(std::iter::once("belmont").chain(line.iter().copied()))
+        super::parse(std::iter::once("locket").chain(line.iter().copied()))
     }
 
     fn command(line: &[&str]) -> Command {
@@ -625,7 +625,7 @@ mod tests {
             "daemon",
             "laptop",
             "--config",
-            "/nix/store/belmont.toml",
+            "/nix/store/locket.toml",
             "--secrets",
             "/s",
         ];
@@ -638,7 +638,7 @@ mod tests {
             panic!("expected the Mac's daemon");
         };
         assert_eq!(host.as_str(), "laptop");
-        assert_eq!(config, std::path::Path::new("/nix/store/belmont.toml"));
+        assert_eq!(config, std::path::Path::new("/nix/store/locket.toml"));
         assert_eq!(secrets, std::path::Path::new("/s"));
         assert!(parse(&["daemon"]).is_err());
         assert!(parse(&line[..4]).is_err());

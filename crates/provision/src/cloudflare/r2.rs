@@ -318,7 +318,7 @@ impl http::Answer for Cursor {
     const IGNORED: &'static [&'static str] = &["per_page", "total_count"];
 }
 
-/// A bucket, as Cloudflare holds it, in the members belmont reads.
+/// A bucket, as Cloudflare holds it, in the members locket reads.
 #[derive(Debug, Deserialize)]
 struct R2Bucket {
     name: String,

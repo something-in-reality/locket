@@ -1,4 +1,4 @@
-//! [`Format`], the versioned encoding of every persisted belmont value.
+//! [`Format`], the versioned encoding of every persisted locket value.
 
 use postcard::ser_flavors::Size;
 use serde::Serialize;
@@ -7,7 +7,7 @@ use zeroize::Zeroizing;
 
 use crate::error::{Error, Result};
 
-/// A persisted belmont format: the version, then the value's postcard encoding.
+/// A persisted locket format: the version, then the value's postcard encoding.
 ///
 /// An implementation names itself and states its [`Format::VERSION`] once its encoding changes.
 /// The version is written as postcard writes an enum's variant index: version 1 is the byte `0`.
@@ -165,7 +165,7 @@ mod tests {
         );
         assert_eq!(
             refusal.to_string(),
-            "a pair is version 2, from a newer belmont; this belmont reads version 1"
+            "a pair is version 2, from a newer locket; this locket reads version 1"
         );
         let refusal = Triple::decode(b"\x00\x03dev\x01").expect_err("version 1");
         assert!(
@@ -181,7 +181,7 @@ mod tests {
         );
         assert_eq!(
             refusal.to_string(),
-            "a pair is version 1, from an older belmont; this belmont reads version 2"
+            "a pair is version 1, from an older locket; this locket reads version 2"
         );
     }
 

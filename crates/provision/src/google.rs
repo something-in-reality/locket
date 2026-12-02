@@ -60,7 +60,7 @@ impl<T: Answer> Answer for Page<T> {
 
 /// Returns every item of the list `request` reads, of `A`'s API, page by page: `request`, then
 /// `request` with each page's token as `pageToken`, until a page names none; with the paths of
-/// the pages' members belmont does not read.
+/// the pages' members locket does not read.
 pub(crate) async fn list<A: Api, T: Answer>(request: RequestBuilder) -> Call<(Vec<T>, Unseen)> {
     let mut items = Vec::new();
     let mut unseen = Unseen::new();

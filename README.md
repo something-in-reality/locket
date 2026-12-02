@@ -1,4 +1,4 @@
-# belmont
+# locket
 
 Run your NixOS machines, your Mac and your service accounts from one declared directory.
 
@@ -7,42 +7,42 @@ directory of text files in git), its lock file, and your data. Keys, systems, bu
 state are derived from those four, so each can be erased and rebuilt.
 
 ```sh
-belmont plan        # show what would change
-belmont apply       # make the machines and accounts match the declaration
-belmont status      # what each host is and runs
-belmont ssh dev     # a shell on a host, reached by name
+locket plan        # show what would change
+locket apply       # make the machines and accounts match the declaration
+locket status      # what each host is and runs
+locket ssh dev     # a shell on a host, reached by name
 ```
 
 ## Install
 
-belmont needs Nix with flakes enabled.
+locket needs Nix with flakes enabled.
 
 ```sh
-nix run github:something-in-reality/belmont -- --help    # try it
-nix profile add github:something-in-reality/belmont      # keep it on your PATH
+nix run github:something-in-reality/locket -- --help    # try it
+nix profile add github:something-in-reality/locket      # keep it on your PATH
 ```
 
 Create the root seed once, and back it up: every key is computed from it.
 
 ```sh
-belmont seed        # writes ~/.config/belmont/seed
+locket seed        # writes ~/.config/locket/seed
 ```
 
 ## Commands
 
-`belmont <command> --help` gives each command's details.
+`locket <command> --help` gives each command's details.
 
 | Command | Purpose | Example |
 |---|---|---|
-| `plan` | Show what `apply` would change; changes nothing | `belmont plan` |
-| `apply` | Make the machines and services match the declaration | `belmont apply` |
-| `update [INPUT]...` | Update the cluster's flake inputs; writes the lock file only | `belmont update nixpkgs` |
-| `build <HOST>` | Build the disk image a machine of its own boots, written to `HOST.raw` | `belmont build server` |
-| `seal <PATH>` | Seal standard input into a `.secret` file at PATH; `--from OLD` re-seals a moved one | `belmont seal modules/backup/home/password.secret < password.txt` |
-| `status` | Show what each host is and the system it runs | `belmont status` |
-| `ssh <HOST> [-- <COMMAND>...]` | Run a command or open a shell on a host; `USER@HOST` logs in as USER | `belmont ssh root@dev -- journalctl -f` |
-| `log <TOPIC>` | Print the cluster's log, one record per line | `belmont log diagnostic --follow` |
-| `seed` | Create the root seed | `belmont seed` |
+| `plan` | Show what `apply` would change; changes nothing | `locket plan` |
+| `apply` | Make the machines and services match the declaration | `locket apply` |
+| `update [INPUT]...` | Update the cluster's flake inputs; writes the lock file only | `locket update nixpkgs` |
+| `build <HOST>` | Build the disk image a machine of its own boots, written to `HOST.raw` | `locket build server` |
+| `seal <PATH>` | Seal standard input into a `.secret` file at PATH; `--from OLD` re-seals a moved one | `locket seal modules/backup/home/password.secret < password.txt` |
+| `status` | Show what each host is and the system it runs | `locket status` |
+| `ssh <HOST> [-- <COMMAND>...]` | Run a command or open a shell on a host; `USER@HOST` logs in as USER | `locket ssh root@dev -- journalctl -f` |
+| `log <TOPIC>` | Print the cluster's log, one record per line | `locket log diagnostic --follow` |
+| `seed` | Create the root seed | `locket seed` |
 
 `plan`, `apply`, `update`, `build` and `seal` run on the declaration: the nearest directory, from
 the current one up, that holds `clusters/` or `services/`. `status`, `ssh` and `log` run on the
@@ -76,7 +76,7 @@ These apply to every command.
 |---|---|
 | `-C, --directory <DIR>` | Run as if started in DIR |
 | `--cluster <NAME>` | The cluster of `clusters/<NAME>.toml`, when `clusters/` holds several |
-| `--seed <PATH>` | Root seed; env `BELMONT_SEED`; default `~/.config/belmont/seed` |
+| `--seed <PATH>` | Root seed; env `LOCKET_SEED`; default `~/.config/locket/seed` |
 | `-h, --help` | Print help |
 | `-V, --version` | Print version |
 
@@ -85,7 +85,7 @@ These apply to every command.
 ```
 declaration/
 ├── clusters/home.toml             # what you write: inputs, roles, hosts
-├── clusters/home.lock             # what belmont pins: the flake's inputs
+├── clusters/home.lock             # what locket pins: the flake's inputs
 ├── modules/shell/default.nix      # a module a host lists, or every host takes
 ├── users/alice/default.nix        # a user a host lists
 └── services/github/acme/          # an account at an outside service
@@ -110,7 +110,7 @@ Several clusters share `modules/`, `users/` and `services/`. Here a Mac and a Ni
 [cluster]
 nixpkgs    = "github:NixOS/nixpkgs/nixos-unstable"
 nix-darwin = "github:nix-darwin/nix-darwin"
-belmont    = "github:something-in-reality/belmont"
+locket    = "github:something-in-reality/locket"
 
 [defaults]
 modules       = ["shell"]
@@ -140,7 +140,7 @@ Each `.nix` file is `{ inputs?; nixos?; darwin?; }`. A module, `modules/shell/de
 ```
 
 A `home/` directory beside it holds files placed in each user's home. A file ending in
-`.secret` is sealed under the root seed; `belmont seal` writes one.
+`.secret` is sealed under the root seed; `locket seal` writes one.
 
 Accounts at Cloudflare, GitHub, Resend, Google Workspace and Google Cloud live in
 `services/<provider>/<account>/`, one file per resource, beside the provider's sealed token.
@@ -169,15 +169,15 @@ ports  = ["443/tcp"]
 
 ## How it works
 
-`belmont apply` publishes each host's system to a log, builders build what it names for the
-NixOS hosts, a Mac builds its own, and each host runs `belmont daemon` and switches itself.
-`belmont ssh` is OpenSSH's `ssh` to any host: over the hypervisor's channel from a Mac to its
+`locket apply` publishes each host's system to a log, builders build what it names for the
+NixOS hosts, a Mac builds its own, and each host runs `locket daemon` and switches itself.
+`locket ssh` is OpenSSH's `ssh` to any host: over the hypervisor's channel from a Mac to its
 own guest, over iroh otherwise. [CLAUDE.md](CLAUDE.md) holds the design, the code
 map and the invariants.
 
 ## Inspired by
 
-belmont builds towards den and wasmCloud, on NixOS and Nix.
+locket builds towards den and wasmCloud, on NixOS and Nix.
 
 - **NixOS and Nix**: a machine is a function of its configuration.
 - **den**: a feature written once, as a module that configures every class of host it touches.
@@ -208,8 +208,8 @@ package build.
 From 1.0 these keep their form within a major version: the command line above; the declaration
 (`clusters/<name>.toml`, a module's `{ inputs?; nixos?; darwin?; }`, `home/`, `.secret`,
 `services/`); every persisted form (a later 1.x reads what an earlier one wrote; a new form is a
-new version of its format); a host's membership at `/etc/belmont/cluster.toml`; the ssh
-configuration under `~/.ssh/belmont/`. The crates' Rust interfaces, the Nix modules' internal
+new version of its format); a host's membership at `/etc/locket/cluster.toml`; the ssh
+configuration under `~/.ssh/locket/`. The crates' Rust interfaces, the Nix modules' internal
 options and the wording of `plan`'s lines may change.
 
 ## License

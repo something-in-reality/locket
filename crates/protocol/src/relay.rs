@@ -12,7 +12,7 @@ use iroh::{Endpoint, EndpointAddr, RelayMode};
 
 use crate::error::{Error, Result};
 
-/// A cluster's relay, as the [`Preset`] of each of its endpoints, a host's and a `belmont`
+/// A cluster's relay, as the [`Preset`] of each of its endpoints, a host's and a `locket`
 /// process's alike.
 ///
 /// Without a declared relay the cluster runs on iroh's [`presets::N0`]: n0's relays and address

@@ -43,7 +43,7 @@ pub struct Declaration {
     cluster: Pinned,
     nixpkgs: FlakeRef,
     nix_darwin: Option<FlakeRef>,
-    belmont: FlakeRef,
+    locket: FlakeRef,
     topology: Topology,
     hosts: BTreeMap<Name, Host>,
     log: Sealed,
@@ -97,7 +97,7 @@ impl Declaration {
             log: cluster.seal_log(document.roles.log()),
             nixpkgs: declared.nixpkgs.clone(),
             nix_darwin: declared.nix_darwin.clone(),
-            belmont: declared.belmont.clone(),
+            locket: declared.locket.clone(),
             topology: Topology::new(ids, document.roles.clone())?,
             name: manifest.name,
             cluster: pinned,
@@ -137,10 +137,10 @@ impl Declaration {
         self.nix_darwin.as_ref()
     }
 
-    /// Returns `[cluster] belmont`: where belmont's commits are fetched from, without a revision.
+    /// Returns `[cluster] locket`: where locket's commits are fetched from, without a revision.
     #[must_use]
-    pub fn belmont(&self) -> &FlakeRef {
-        &self.belmont
+    pub fn locket(&self) -> &FlakeRef {
+        &self.locket
     }
 
     /// Returns the log's seed sealed to the host that holds `log`.

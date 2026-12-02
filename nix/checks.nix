@@ -31,7 +31,7 @@
     in
     {
       checks = {
-        inherit (config.packages) belmont;
+        inherit (config.packages) locket;
         # Every test of the workspace, the compile-fail tests among them, then its doctests, which
         # reuse the libraries the tests built.
         tests = craneLib.cargoNextest (
@@ -54,19 +54,19 @@
             evaluates =
               module:
               (builtins.tryEval (
-                builtins.deepSeq (base.extendModules { modules = [ module ]; }).config.belmont true
+                builtins.deepSeq (base.extendModules { modules = [ module ]; }).config.locket true
               )).success;
           in
           assert evaluates { };
-          assert !evaluates { belmont.process.roles = [ "log" ]; };
-          assert !evaluates { belmont.users = [ "mallory" ]; };
-          assert !evaluates { belmont.files = [ ]; };
-          assert !evaluates { belmont.membership.name = "other"; };
+          assert !evaluates { locket.process.roles = [ "log" ]; };
+          assert !evaluates { locket.users = [ "mallory" ]; };
+          assert !evaluates { locket.files = [ ]; };
+          assert !evaluates { locket.membership.name = "other"; };
           pkgs.emptyFile;
         # A guest's shares, on declaration's fixture guest: each mounts at its path below its
         # user's home, and the directory above the nested one is that user's. The guest imports the
         # hypervisor's module: it serves the home of the first user it shares with its hypervisor
-        # on loopback, as the share named for the guest, and its vsock socket runs belmont's
+        # on loopback, as the share named for the guest, and its vsock socket runs locket's
         # sshd; the base system imports none of it.
         shares =
           let
@@ -74,11 +74,11 @@
               (self.lib.compose (
                 lib.importTOML ../crates/build/tests/configuration/dev-3.toml // { platform = system; }
               ) ../crates/declaration/tests/fixture { inherit (inputs) nixpkgs; }).config;
-            parents = guest.systemd.tmpfiles.settings."10-belmont-shares";
+            parents = guest.systemd.tmpfiles.settings."10-locket-shares";
             samba = guest.services.samba.settings;
             ssh = guest.systemd.services."hypervisor-ssh@".serviceConfig;
           in
-          assert guest.fileSystems."/home/dyl/.config/belmont".fsType == "virtiofs";
+          assert guest.fileSystems."/home/dyl/.config/locket".fsType == "virtiofs";
           assert guest.fileSystems ? "/home/dyl/code";
           assert lib.attrNames parents == [ "/home/dyl/.config" ];
           assert parents."/home/dyl/.config".d.user == "dyl";
@@ -87,8 +87,8 @@
           assert samba.dev-3.path == "/home/dyl";
           assert samba.global.interfaces == "127.0.0.1";
           assert !lib.elem 445 guest.networking.firewall.allowedTCPPorts;
-          assert lib.hasSuffix "/bin/belmont sshd" ssh.ExecStart;
-          assert ssh.StateDirectory == "belmont";
+          assert lib.hasSuffix "/bin/locket sshd" ssh.ExecStart;
+          assert ssh.StateDirectory == "locket";
           assert !base.config.services.samba.enable;
           assert !(base.options ? hypervisor);
           pkgs.emptyFile;
@@ -102,14 +102,14 @@
               (self.lib.compose (
                 lib.importTOML ../crates/build/tests/configuration/dev-3.toml // { platform = system; }
               ) ../crates/declaration/tests/fixture { inherit (inputs) nixpkgs; }).config;
-            belmont = guest.systemd.services.belmont;
+            locket = guest.systemd.services.locket;
             token = guest.hjem.users.dyl.files.".config/token".source;
           in
-          assert toString token == "/run/belmont-secrets/dyl/.config/token";
+          assert toString token == "/run/locket-secrets/dyl/.config/token";
           assert guest.systemd.services ? "hjem-activate@";
-          assert belmont.serviceConfig.Type == "notify";
-          assert lib.elem "hjem-activate@dyl.service" belmont.before;
-          assert !lib.elem "network-online.target" (belmont.after ++ belmont.wants);
+          assert locket.serviceConfig.Type == "notify";
+          assert lib.elem "hjem-activate@dyl.service" locket.before;
+          assert !lib.elem "network-online.target" (locket.after ++ locket.wants);
           pkgs.emptyFile;
         # A cloud host, declaration's fixture host `dev-5` as a Compute Engine instance serving
         # ports: its firewall admits each range of its protocol, and on Arm its serial port, PL011
@@ -161,7 +161,7 @@
           assert own.networking.firewall.allowedTCPPortRanges == [ ];
           pkgs.emptyFile;
         # A NixOS host's system installs its membership, which this check builds, at
-        # /etc/belmont/cluster.toml; the base system belongs to no cluster and installs none.
+        # /etc/locket/cluster.toml; the base system belongs to no cluster and installs none.
         membership =
           let
             host =
@@ -169,14 +169,14 @@
                 lib.importTOML ../crates/build/tests/configuration/dev-5.toml // { platform = system; }
               ) ../crates/declaration/tests/fixture { inherit (inputs) nixpkgs; }).config;
           in
-          assert !(base.config.environment.etc ? "belmont/cluster.toml");
-          host.environment.etc."belmont/cluster.toml".source;
+          assert !(base.config.environment.etc ? "locket/cluster.toml");
+          host.environment.etc."locket/cluster.toml".source;
       }
       // lib.optionalAttrs hostPlatform.isDarwin {
         # The darwin host of declaration's fixture cluster on this platform, composed from the
         # configuration build renders of it, with this flake's nixpkgs and nix-darwin as the
-        # cluster's; its system installs its membership at /etc/belmont/cluster.toml, runs its
-        # process as its primary user, the launcher's child `belmont daemon laptop --config`,
+        # cluster's; its system installs its membership at /etc/locket/cluster.toml, runs its
+        # process as its primary user, the launcher's child `locket daemon laptop --config`,
         # logging to that user's ~/Library/Logs, and lets that user run the switch's commands as
         # root without a password.
         darwin =
@@ -185,16 +185,16 @@
               (self.lib.compose (
                 lib.importTOML ../crates/build/tests/configuration/laptop.toml // { platform = system; }
               ) ../crates/declaration/tests/fixture { inherit (inputs) nixpkgs nix-darwin; }).config;
-            daemon = host.launchd.daemons.belmont.serviceConfig;
+            daemon = host.launchd.daemons.locket.serviceConfig;
             command = lib.last daemon.ProgramArguments;
             rule = ''dyl ALL = (root) NOPASSWD: /nix/store/*/sw/bin/nix-env --profile /nix/var/nix/profiles/system --set /nix/store/*, /nix/store/*/activate ""'';
           in
-          assert host.environment.etc."belmont/cluster.toml".enable;
-          assert daemon.Label == "org.nixos.belmont";
+          assert host.environment.etc."locket/cluster.toml".enable;
+          assert daemon.Label == "org.nixos.locket";
           assert daemon.UserName == "dyl";
-          assert lib.hasInfix "-belmont-launcher/bin/belmont-launcher /nix/store/" command;
-          assert lib.hasInfix "/bin/belmont daemon laptop --config /nix/store/" command;
-          assert daemon.StandardErrorPath == "/Users/dyl/Library/Logs/belmont.log";
+          assert lib.hasInfix "-locket-launcher/bin/locket-launcher /nix/store/" command;
+          assert lib.hasInfix "/bin/locket daemon laptop --config /nix/store/" command;
+          assert daemon.StandardErrorPath == "/Users/dyl/Library/Logs/locket.log";
           assert lib.elem rule (lib.splitString "\n" host.security.sudo.extraConfig);
           assert lib.hasInfix "/usr/sbin/visudo -c" host.system.checks.text;
           host.system.build.toplevel;

@@ -2,10 +2,10 @@
 //!
 //! A host serves [`ALPN`] with a [`Server`]: each stream is the standard input and output of one
 //! `sshd -i` (inetd mode), so sshd listens on no port. The client is OpenSSH's `ssh` with
-//! `belmont proxy` as its `ProxyCommand`, which joins its standard streams to a stream with
+//! `locket proxy` as its `ProxyCommand`, which joins its standard streams to a stream with
 //! [`proxy`]. [`Client`] writes the client's configuration. [`Keys`] are a host's SSH keys.
 //!
-//! `ssh` and `sshd` are the OpenSSH in belmont's closure (`BELMONT_OPENSSH` at build time), built
+//! `ssh` and `sshd` are the OpenSSH in locket's closure (`LOCKET_OPENSSH` at build time), built
 //! with its configuration directory in the store, so neither reads `/etc/ssh`.
 
 mod client;
@@ -21,10 +21,10 @@ pub use keys::Keys;
 pub use server::Server;
 
 /// The ALPN of ssh: one SSH connection on each stream.
-pub const ALPN: &[u8] = b"belmont/ssh/0";
+pub const ALPN: &[u8] = b"locket/ssh/0";
 
-/// The store path of the OpenSSH in belmont's closure.
-const OPENSSH: &str = env!("BELMONT_OPENSSH");
+/// The store path of the OpenSSH in locket's closure.
+const OPENSSH: &str = env!("LOCKET_OPENSSH");
 
 /// Returns the path of the OpenSSH program `name`.
 fn program(name: &str) -> PathBuf {

@@ -3,10 +3,10 @@
 //! A running host understands records and derivations and nothing else of a declaration, so the
 //! records carry everything a role's authority rests on.
 //!
-//! - Records, each a `log::Payload` on its own topic: a signed `belmont` process appends a
+//! - Records, each a `log::Payload` on its own topic: a signed `locket` process appends a
 //!   [`Declaration`] of the [`Topology`] and each host's [`Build`]; a builder appends a [`Deploy`]
 //!   for each build it is assigned, and a darwin host builds its own; each host appends a
-//!   [`Status`] of the system it runs and a [`Diagnostic`] per journal entry of belmont's units.
+//!   [`Status`] of the system it runs and a [`Diagnostic`] per journal entry of locket's units.
 //! - [`Topology`]: the hosts and their [`Roles`], which decide the cluster's hosts, the blob
 //!   providers, and the writers of `deploy` (the builders) and of `status` and `diagnostic` (every
 //!   host). A signed process writes every other topic.
@@ -15,7 +15,7 @@
 //! - [`process::Process`]: the configuration a host's process reads from its closure.
 //! - [`Folds`]: the folds of the `declaration`, `deploy` and `status` topics.
 //! - The decisions: methods of [`fold::Ref`] and of a `Declaration`, among them what
-//!   `belmont apply` plans and reports, a host's [`Change`] and [`Progress`], and their
+//!   `locket apply` plans and reports, a host's [`Change`] and [`Progress`], and their
 //!   [`Outcome`]. They read time only from records, so a log replays to the same decisions.
 //!
 //! # Examples

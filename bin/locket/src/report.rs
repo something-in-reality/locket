@@ -103,8 +103,8 @@ pub(crate) fn version(host: &Name, system: &System) -> String {
 }
 
 /// Returns `word` with a store path in it named by its name alone, without the store's
-/// directory, the digest and a derivation's `.drv`: `'/nix/store/<digest>-belmont-0.64.0.drv'`
-/// as `'belmont-0.64.0'`.
+/// directory, the digest and a derivation's `.drv`: `'/nix/store/<digest>-locket-0.64.0.drv'`
+/// as `'locket-0.64.0'`.
 fn stored(word: &str) -> String {
     let Some((before, path)) = word.split_once("/nix/store/") else {
         return word.to_owned();
@@ -189,9 +189,9 @@ pub(crate) fn renamed(mut line: Line, nodename: &str, host: &Name) -> Line {
 }
 
 /// Returns the line of the Mac `host`, whose process has never reported: nothing builds its
-/// system until `belmont apply` runs on the Mac.
+/// system until `locket apply` runs on the Mac.
 pub(crate) fn unreported(host: &Name) -> Line {
-    let detail = "no status from its process; run `belmont apply` on the Mac";
+    let detail = "no status from its process; run `locket apply` on the Mac";
     Line::new(Mark::Left, host.as_str().into()).with(Detail::text(detail))
 }
 
@@ -388,7 +388,7 @@ pub(crate) async fn follow(
         if let Some(newer) = superseded {
             tracing::info!(%newer, "a newer declaration supersedes the report's");
             bars.into_values().for_each(Bar::clear);
-            eprintln!("a newer apply replaced this one; run `belmont status` to follow it");
+            eprintln!("a newer apply replaced this one; run `locket status` to follow it");
             return Ok(Some(outcome));
         }
         let ended = || anyhow!("log connection closed");
@@ -410,7 +410,7 @@ pub(crate) async fn follow(
                     }
                 }
                 eprintln!(
-                    "no progress for {}; hosts continue in the background; run `belmont status` \
+                    "no progress for {}; hosts continue in the background; run `locket status` \
                      to follow them",
                     layout::duration(QUIET)
                 );
@@ -420,7 +420,7 @@ pub(crate) async fn follow(
                 interrupted.context("failed to listen for an interrupt")?;
                 bars.into_values().for_each(Bar::clear);
                 eprintln!(
-                    "interrupted; hosts continue in the background; run `belmont status` to \
+                    "interrupted; hosts continue in the background; run `locket status` to \
                      follow them"
                 );
                 return Ok(None);
@@ -673,7 +673,7 @@ mod tests {
     /// The diagnostic `message` of `author` at `offset`.
     fn diagnostic(offset: u64, author: &str, message: &str) -> Record<Diagnostic> {
         let diagnostic = Diagnostic {
-            unit: "belmont.service".into(),
+            unit: "locket.service".into(),
             priority: protocol::Priority::Informational,
             time: "2026-11-18T09:00:00Z".parse().expect("a time"),
             message: message.into(),
@@ -690,7 +690,7 @@ mod tests {
             (
                 11,
                 A,
-                "building '/nix/store/7ivs6pay5p8878wmv7m9y1qxlap9jxxx-belmont-0.64.0.drv'",
+                "building '/nix/store/7ivs6pay5p8878wmv7m9y1qxlap9jxxx-locket-0.64.0.drv'",
             ),
             (12, B, "switching\nto a"),
         ] {
@@ -698,10 +698,7 @@ mod tests {
             recorded.diagnostics.insert(record.author, record);
         }
         let step = |recorded: &Recorded| recorded.report.step(&name("b"), &recorded.diagnostics);
-        assert_eq!(
-            step(&recorded).as_deref(),
-            Some("building 'belmont-0.64.0'")
-        );
+        assert_eq!(step(&recorded).as_deref(), Some("building 'locket-0.64.0'"));
         recorded.fold(vec![deploy(13, B, 10, Ok(2))], vec![]);
         assert_eq!(step(&recorded).as_deref(), Some("switching"));
     }

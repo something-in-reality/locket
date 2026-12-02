@@ -1,4 +1,4 @@
-//! `belmont daemon` on a Mac: [`Launchd`], a darwin host's platform, on which [`serve`] runs the
+//! `locket daemon` on a Mac: [`Launchd`], a darwin host's platform, on which [`serve`] runs the
 //! host's process under launchd as the Mac's primary user; and the Mac's switch.
 //!
 //! The process is a NixOS host's ([`crate::serve::serve`]) but for what the platform does: its
@@ -9,7 +9,7 @@
 //! this process, the activation runs on, and the process launchd starts next reports what it
 //! left. Its sshd, run as this process's user, logs in that user alone.
 //!
-//! [`switch`] is the switch, which converge runs, and `belmont apply` on a Mac that has yet to
+//! [`switch`] is the switch, which converge runs, and `locket apply` on a Mac that has yet to
 //! run its process; [`authorize`] has sudo ask for the password that first switch takes;
 //! [`cache`] is the directory a switch's output is written in.
 //!
@@ -19,11 +19,11 @@
 //!
 //! | Path | Written by | A function of |
 //! |---|---|---|
-//! | `~/Library/Application Support/belmont/log/`, on a host named for the log | the log's server, and converge before a switch that gives the Mac the log's seed | nothing on the leader: it is the source; on a follower, the leader's store |
-//! | `~/Library/Application Support/belmont/blobs/`, on an object host | the blob store | the closures the folds name for the host |
-//! | `~/Library/Application Support/belmont/ssh/` | ssh's server | the host's seed and users |
-//! | the opened secrets, below `~/Library/Application Support/belmont/secrets` | the process, at its start | the closure's rekeyed secrets and the host's seed |
-//! | `~/Library/Caches/belmont/<cluster>/switch.log` | a switch | the last switch's output |
+//! | `~/Library/Application Support/locket/log/`, on a host named for the log | the log's server, and converge before a switch that gives the Mac the log's seed | nothing on the leader: it is the source; on a follower, the leader's store |
+//! | `~/Library/Application Support/locket/blobs/`, on an object host | the blob store | the closures the folds name for the host |
+//! | `~/Library/Application Support/locket/ssh/` | ssh's server | the host's seed and users |
+//! | the opened secrets, below `~/Library/Application Support/locket/secrets` | the process, at its start | the closure's rekeyed secrets and the host's seed |
+//! | `~/Library/Caches/locket/<cluster>/switch.log` | a switch | the last switch's output |
 //! | the system profile | a switch | the system switched to |
 
 mod switch;
@@ -43,16 +43,16 @@ pub use self::switch::{authorize, switch};
 use crate::platform::{Platform, Reporter};
 use crate::serve;
 
-/// The user's state directory of belmont, below the home, as macOS places an application's data.
-const STATE: &str = "Library/Application Support/belmont";
+/// The user's state directory of locket, below the home, as macOS places an application's data.
+const STATE: &str = "Library/Application Support/locket";
 
-/// The user's cache directory of belmont, below the home, as macOS places an application's
+/// The user's cache directory of locket, below the home, as macOS places an application's
 /// caches.
-const CACHE: &str = "Library/Caches/belmont";
+const CACHE: &str = "Library/Caches/locket";
 
 /// Returns the cache directory of the cluster `cluster` on this Mac, of this process's user:
-/// `~/Library/Caches/belmont/<cluster>`, with the home resolved. It holds the output of the
-/// Mac's switches, and what `belmont apply` keeps there.
+/// `~/Library/Caches/locket/<cluster>`, with the home resolved. It holds the output of the
+/// Mac's switches, and what `locket apply` keeps there.
 ///
 /// # Errors
 ///

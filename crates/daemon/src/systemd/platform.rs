@@ -7,7 +7,7 @@
 //! each failure the log is missing and removes the trial it settled, confirms an unconfirmed trial
 //! of the system it runs once a new fold of the log resolves, waits for a switch under way and
 //! observes again what it left, and appends the `Status` of the system the host runs once that
-//! system is committed. Its switch starts `belmont switch` as a transient unit ([`Launcher`]),
+//! system is committed. Its switch starts `locket switch` as a transient unit ([`Launcher`]),
 //! which records its trial, and waits for it to end.
 
 use std::convert::Infallible;

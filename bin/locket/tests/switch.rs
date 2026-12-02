@@ -1,4 +1,4 @@
-//! `belmont switch` against fake systems in this machine's store: each system's
+//! `locket switch` against fake systems in this machine's store: each system's
 //! `switch-to-configuration` and `systemctl` are scripts that record their calls and exit as the
 //! case needs, the profile is a temporary one that `nix-env` sets, and the running system is a
 //! link to a fake system. The test stands for the host process: it records the trial converge
@@ -125,12 +125,12 @@ impl Host {
         self.run(system)
     }
 
-    /// Runs `belmont switch <system>` against this host, confirmed within 2 s.
+    /// Runs `locket switch <system>` against this host, confirmed within 2 s.
     fn run(&self, system: &Path) -> Output {
         let path = std::env::var_os("PATH").expect("a PATH");
         let mut paths = vec![self.path("bin")];
         paths.extend(std::env::split_paths(&path));
-        let mut switch = Command::new(env!("CARGO_BIN_EXE_belmont"));
+        let mut switch = Command::new(env!("CARGO_BIN_EXE_locket"));
         switch
             .arg("switch")
             .arg(system)
@@ -142,7 +142,7 @@ impl Host {
             .env("STATE_DIRECTORY", self.path("state"))
             .env("PATH", std::env::join_paths(paths).expect("a PATH"))
             .output()
-            .expect("belmont runs")
+            .expect("locket runs")
     }
 
     /// Returns the system the profile points at.
@@ -222,9 +222,9 @@ fn confirmed_switch_commits_the_new_system() {
         host.calls(),
         [
             "new test 0 trial",
-            "systemctl reload-or-restart belmont.service",
+            "systemctl reload-or-restart locket.service",
             "new boot 0 trial",
-            "systemctl reload-or-restart belmont.service"
+            "systemctl reload-or-restart locket.service"
         ]
     );
 }
@@ -248,9 +248,9 @@ fn removed_trial_commits_nothing() {
         host.calls(),
         [
             "new test 0 trial",
-            "systemctl reload-or-restart belmont.service",
+            "systemctl reload-or-restart locket.service",
             "old test 0 trial",
-            "systemctl reload-or-restart belmont.service"
+            "systemctl reload-or-restart locket.service"
         ]
     );
 }
@@ -271,7 +271,7 @@ fn switch_killed_before_its_commit_leaves_the_confirmed_trial() {
         host.calls(),
         [
             "new test 0 trial",
-            "systemctl reload-or-restart belmont.service"
+            "systemctl reload-or-restart locket.service"
         ]
     );
 }
@@ -310,7 +310,7 @@ fn failed_switch_returns_to_the_running_system() {
         [
             "new test 0 trial",
             "old test 0 trial",
-            "systemctl reload-or-restart belmont.service"
+            "systemctl reload-or-restart locket.service"
         ]
     );
 }
@@ -334,7 +334,7 @@ fn unrecorded_failure_still_returns_to_the_running_system() {
         [
             "new test 0 trial",
             "old test 0 trial",
-            "systemctl reload-or-restart belmont.service"
+            "systemctl reload-or-restart locket.service"
         ]
     );
     assert_eq!(host.trial(), Some(trial(&new, UNCONFIRMED)));
@@ -360,9 +360,9 @@ fn unconfirmed_switch_returns_to_the_running_system() {
         host.calls(),
         [
             "new test 0 trial",
-            "systemctl reload-or-restart belmont.service",
+            "systemctl reload-or-restart locket.service",
             "old test 0 trial",
-            "systemctl reload-or-restart belmont.service"
+            "systemctl reload-or-restart locket.service"
         ]
     );
 }
@@ -386,10 +386,10 @@ fn two_failed_switches_return_to_the_first_system() {
         [
             "one test 0 trial",
             "old test 0 trial",
-            "systemctl reload-or-restart belmont.service",
+            "systemctl reload-or-restart locket.service",
             "two test 0 trial",
             "old test 0 trial",
-            "systemctl reload-or-restart belmont.service"
+            "systemctl reload-or-restart locket.service"
         ]
     );
 }
@@ -414,10 +414,10 @@ fn failed_commit_returns_to_the_running_system() {
         host.calls(),
         [
             "new test 0 trial",
-            "systemctl reload-or-restart belmont.service",
+            "systemctl reload-or-restart locket.service",
             "new boot 0 trial",
             "old test 0 trial",
-            "systemctl reload-or-restart belmont.service"
+            "systemctl reload-or-restart locket.service"
         ]
     );
 }

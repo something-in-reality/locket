@@ -309,7 +309,7 @@ mod tests {
             level: 3,
             kind: ActivityType::Build,
             text:
-                "building '/nix/store/7ivs6pay5p8878wmv7m9y1qxlap9jxxx-belmont-capture.drv'".into(),
+                "building '/nix/store/7ivs6pay5p8878wmv7m9y1qxlap9jxxx-locket-capture.drv'".into(),
         })));
         assert!(events.contains(&Some(Event::Result {
             id: BUILD,
@@ -322,7 +322,7 @@ mod tests {
         let message = anstream::adapter::strip_str(msg).to_string();
         assert!(
             message.starts_with(
-                "error: Cannot build '/nix/store/7ivs6pay5p8878wmv7m9y1qxlap9jxxx-belmont-capture.drv'.\n       Reason: builder failed with exit code 1."
+                "error: Cannot build '/nix/store/7ivs6pay5p8878wmv7m9y1qxlap9jxxx-locket-capture.drv'.\n       Reason: builder failed with exit code 1."
             ),
             "{message}"
         );

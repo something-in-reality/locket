@@ -144,7 +144,7 @@ pub(crate) fn endpoint(membership: &Membership) -> Builder {
     Endpoint::builder(Relay::from(membership.cluster().relay().cloned()))
 }
 
-/// The newest record of the `declaration` topic that this belmont skips, with why, while no
+/// The newest record of the `declaration` topic that this locket skips, with why, while no
 /// record it reads is newer: the cluster's declaration is then one this process does not act on.
 type Skipped = Option<(Offset, String)>;
 
@@ -156,7 +156,7 @@ fn skipped(skipped: &mut Skipped, record: Record<Undecoded<Declaration>>) {
 }
 
 /// Says on standard error when the newest record of `log`'s `declaration` topic is one this
-/// belmont skips, with its offset and the reason: the hosts that read it act on it, and this
+/// locket skips, with its offset and the reason: the hosts that read it act on it, and this
 /// process acts on the newest it reads. `at` names the log: its host, or its id.
 pub(crate) async fn warn_skipped(log: &Log, at: impl Display) -> Result<()> {
     let folded = log
@@ -164,7 +164,7 @@ pub(crate) async fn warn_skipped(log: &Log, at: impl Display) -> Result<()> {
         .await
         .with_context(|| format!("failed to read the log at `{at}`"))?;
     if let Some((offset, reason)) = &*folded.borrow() {
-        eprintln!("declaration {offset} unreadable: {reason}; update belmont");
+        eprintln!("declaration {offset} unreadable: {reason}; update locket");
     }
     Ok(())
 }

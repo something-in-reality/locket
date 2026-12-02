@@ -1,4 +1,4 @@
-//! `belmont seal <PATH>`: a secret sealed under the root seed at its path, from standard input,
+//! `locket seal <PATH>`: a secret sealed under the root seed at its path, from standard input,
 //! or with `--from <OLD>` from the secret at OLD, which a secret moved in the declaration needs:
 //! a secret is sealed with its path as associated data.
 

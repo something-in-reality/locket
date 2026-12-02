@@ -1,5 +1,5 @@
 //! The cluster's flake: its inputs and the `flake.nix` derived from them. `[cluster]` names
-//! `nixpkgs`, `nix-darwin` and `belmont` by their keys, and a `.nix` file states its own beside its
+//! `nixpkgs`, `nix-darwin` and `locket` by their keys, and a `.nix` file states its own beside its
 //! modules, `inputs.<name> = "<flake reference>";`, which its modules read as `inputs.<name>`.
 //! One name holds one reference across the declaration. [`lock`] writes `flake.nix` in a scratch
 //! directory, holding the inputs and the outputs that compose each host ([`OUTPUTS`]), and nix
@@ -26,15 +26,15 @@ pub const FLAKE_LOCK: &str = "flake.lock";
 
 /// The line `flake.nix` opens with.
 const HEADER: &str =
-    "# Written by `belmont` from the cluster's file and the inputs its modules state.\n";
+    "# Written by `locket` from the cluster's file and the inputs its modules state.\n";
 
 /// The entries of a directory in the store, by name.
 pub(crate) type Directory = BTreeMap<OsString, FileSystemObject>;
 
-/// The schema this belmont speaks with the belmont a cluster locks, which `nix/schema.nix` states
-/// and belmont's flake exposes as `lib.schema`: the number of the form the configurations, the
+/// The schema this locket speaks with the locket a cluster locks, which `nix/schema.nix` states
+/// and locket's flake exposes as `lib.schema`: the number of the form the configurations, the
 /// log's records and the processes of the hosts take. It changes with any change to that form
-/// that a belmont of the other schema cannot read.
+/// that a locket of the other schema cannot read.
 ///
 /// # Panics
 ///
@@ -48,32 +48,32 @@ pub(crate) fn schema() -> u32 {
 
 /// The `outputs` of the cluster's flake, which hold the system of each file of `hosts/` and of
 /// `bases/` in the flake's tree in the store, beside `infrastructure`, the reference to the
-/// declaration tree. Each file is a configuration as TOML; belmont's `lib.compose` composes it
-/// over the declaration tree and the flake's inputs. The outputs refuse a belmont of another
+/// declaration tree. Each file is a configuration as TOML; locket's `lib.compose` composes it
+/// over the declaration tree and the flake's inputs. The outputs refuse a locket of another
 /// schema than this one's, `@schema@`, which [`outputs`] writes. Evaluating an attribute of a tree
 /// pinned by its NAR hash is answered by nix's evaluation cache once nix has evaluated it.
 const OUTPUTS: &str = r#"  outputs =
     inputs:
     let
-      schema = inputs.belmont.lib.schema or 0;
+      schema = inputs.locket.lib.schema or 0;
       cluster = builtins.removeAttrs inputs [ "self" ];
       infrastructure = builtins.fetchTree (builtins.readFile ./infrastructure);
       systems =
         directory:
         builtins.mapAttrs (
           name: _:
-          inputs.belmont.lib.compose (builtins.fromTOML (builtins.readFile (directory + "/${name}"))) infrastructure cluster
+          inputs.locket.lib.compose (builtins.fromTOML (builtins.readFile (directory + "/${name}"))) infrastructure cluster
         ) (builtins.readDir directory);
     in
     assert schema == @schema@
-      || throw "the cluster's belmont speaks schema ${toString schema} and this belmont speaks schema @schema@; run a belmont of schema ${toString schema}, or `belmont update belmont`";
+      || throw "the cluster's locket speaks schema ${toString schema} and this locket speaks schema @schema@; run a locket of schema ${toString schema}, or `locket update locket`";
     {
       hosts = systems ./hosts;
       bases = systems ./bases;
     };
 "#;
 
-/// Returns [`OUTPUTS`] for this belmont's [`schema`].
+/// Returns [`OUTPUTS`] for this locket's [`schema`].
 fn outputs() -> String {
     OUTPUTS.replace("@schema@", &schema().to_string())
 }
@@ -95,7 +95,7 @@ const INPUTS: &str = r#"{ infrastructure, modules }: {
 }"#;
 
 /// The name of an input, as a flake names its inputs: a letter, then letters, digits, `_` and
-/// `-`. `[cluster]` names three, `nixpkgs`, `nix-darwin` and `belmont`, by their keys, and a
+/// `-`. `[cluster]` names three, `nixpkgs`, `nix-darwin` and `locket`, by their keys, and a
 /// `.nix` file names each of its own as `inputs.<name>`, which its modules read.
 ///
 /// `FromStr` and `Display` read and write the name.
@@ -107,8 +107,8 @@ impl InputName {
     pub(crate) const NIXPKGS: &'static str = "nixpkgs";
     /// The nix-darwin that composes the darwin hosts.
     pub(crate) const NIX_DARWIN: &'static str = "nix-darwin";
-    /// The belmont that evaluates the declaration.
-    pub(crate) const BELMONT: &'static str = "belmont";
+    /// The locket that evaluates the declaration.
+    pub(crate) const LOCKET: &'static str = "locket";
 
     /// Returns the name as written.
     #[must_use]
@@ -358,7 +358,7 @@ async fn lock(
             .chain([declaration
                 .nix_darwin()
                 .map(|reference| named(InputName::NIX_DARWIN, reference))])
-            .chain([Some(named(InputName::BELMONT, declaration.belmont()))])
+            .chain([Some(named(InputName::LOCKET, declaration.locket()))])
             .flatten()
             .collect();
     let manifest = format!("{}/{}.toml", declaration::CLUSTERS, declaration.name());
@@ -576,7 +576,7 @@ mod tests {
         let cluster = [
             input("nixpkgs", "github:NixOS/nixpkgs/nixos-unstable"),
             input("nix-darwin", "github:nix-darwin/nix-darwin"),
-            input("belmont", "path:/nix/store/x-source?narHash=sha256-A="),
+            input("locket", "path:/nix/store/x-source?narHash=sha256-A="),
         ];
         let modules = [input("alt", "github:something-in-reality/alt")];
         let lock: LockFile = serde_json::from_str(
@@ -584,11 +584,11 @@ mod tests {
               "nodes": {
                 "nixpkgs": {},
                 "nix-darwin": { "inputs": { "nixpkgs": ["nixpkgs"] } },
-                "belmont": { "inputs": { "nixpkgs": ["nixpkgs"], "nix-darwin": ["nix-darwin"], "crane": "crane" } },
+                "locket": { "inputs": { "nixpkgs": ["nixpkgs"], "nix-darwin": ["nix-darwin"], "crane": "crane" } },
                 "crane": {},
-                "alt": { "inputs": { "belmont": ["belmont"], "systems": "systems" } },
+                "alt": { "inputs": { "locket": ["locket"], "systems": "systems" } },
                 "systems": {},
-                "root": { "inputs": { "nixpkgs": "nixpkgs", "nix-darwin": "nix-darwin", "belmont": "belmont", "alt": "alt" } }
+                "root": { "inputs": { "nixpkgs": "nixpkgs", "nix-darwin": "nix-darwin", "locket": "locket", "alt": "alt" } }
               },
               "root": "root",
               "version": 7
@@ -600,7 +600,7 @@ mod tests {
         let flake = Inputs::new(cluster, modules, Some(&lock));
         assert_eq!(
             flake.to_string(),
-            r#"# Written by `belmont` from the cluster's file and the inputs its modules state.
+            r#"# Written by `locket` from the cluster's file and the inputs its modules state.
 {
   inputs = {
     "nixpkgs" = {
@@ -610,14 +610,14 @@ mod tests {
       url = "github:nix-darwin/nix-darwin";
       inputs."nixpkgs".follows = "nixpkgs";
     };
-    "belmont" = {
+    "locket" = {
       url = "path:/nix/store/x-source?narHash=sha256-A=";
       inputs."nixpkgs".follows = "nixpkgs";
       inputs."nix-darwin".follows = "nix-darwin";
     };
     "alt" = {
       url = "github:something-in-reality/alt";
-      inputs."belmont".follows = "belmont";
+      inputs."locket".follows = "locket";
     };
   };
 "#
@@ -640,7 +640,7 @@ mod tests {
         );
     }
 
-    // No name is every input, and names are those inputs, `belmont` among them.
+    // No name is every input, and names are those inputs, `locket` among them.
     #[test]
     fn update_reads_the_names_a_command_line_gives() {
         let names = |names: &[&str]| -> Vec<InputName> {
@@ -648,8 +648,8 @@ mod tests {
         };
         assert_eq!(Update::from(Vec::new()), Update::Every);
         assert_eq!(
-            Update::from(names(&["nixpkgs", "belmont"])),
-            Update::Named(names(&["belmont", "nixpkgs"]).into_iter().collect())
+            Update::from(names(&["nixpkgs", "locket"])),
+            Update::Named(names(&["locket", "nixpkgs"]).into_iter().collect())
         );
     }
 

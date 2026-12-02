@@ -64,7 +64,7 @@ type Follows = dyn Fn(&EndpointId) -> bool + Send + Sync;
 ///
 /// # async fn serve(endpoint: Endpoint) -> log::Result<()> {
 /// let writer = endpoint.id();
-/// let server = Server::open("/var/lib/belmont/log", move |author, _| *author == writer)?;
+/// let server = Server::open("/var/lib/locket/log", move |author, _| *author == writer)?;
 /// let router = Router::builder(endpoint).accept(log::ALPN, server.clone()).spawn();
 /// server.closed().await;
 /// router.shutdown().await.ok();

@@ -1,6 +1,6 @@
 //! Admission: who reaches a host's endpoint, and who may do what there.
 //!
-//! A host admits the hosts the newest `Declaration`'s topology names, and each `belmont` process
+//! A host admits the hosts the newest `Declaration`'s topology names, and each `locket` process
 //! the cluster's key signed. On [`ALPN`], which a host accepts from any endpoint, a process sends
 //! the cluster key's signature over its endpoint id; the host admits the endpoint while that
 //! connection stays open. [`Admission`] is the host's half, [`Client`] the process's.
@@ -23,7 +23,7 @@ use crate::fold::{Folds, Ref};
 use crate::topology::{Topology, Writers};
 
 /// The ALPN of the admission protocol.
-pub const ALPN: &[u8] = b"belmont/admission/0";
+pub const ALPN: &[u8] = b"locket/admission/0";
 
 /// The application error code of a connection a hook closes because its endpoint is not admitted.
 const NOT_ADMITTED: VarInt = VarInt::from_u32(1);
@@ -156,7 +156,7 @@ impl Admission {
         })
     }
 
-    /// Returns whether `endpoint` is a signed `belmont` process with an open admission
+    /// Returns whether `endpoint` is a signed `locket` process with an open admission
     /// connection.
     #[must_use]
     fn is_signed(&self, endpoint: &EndpointId) -> bool {
@@ -274,7 +274,7 @@ impl Drop for Guard {
     }
 }
 
-/// A `belmont` process's endpoint, bound under a fresh key, admitted by each host it connects to.
+/// A `locket` process's endpoint, bound under a fresh key, admitted by each host it connects to.
 ///
 /// Before connecting to a host, its outgoing hook presents the signature on [`ALPN`] unless an
 /// admission connection to that host is open, so it presents again after the host's process

@@ -22,7 +22,7 @@ let
   # The module at `path` of the declaration, one of the configuration's `modules`, which `declaration`
   # lists: the modules and users a host takes. A
   # `.nix` file is `{ inputs?; nixos?; darwin?; }`: the module for NixOS hosts, the module for
-  # darwin hosts, and its `inputs`, which belmont writes into the cluster's flake and each module
+  # darwin hosts, and its `inputs`, which locket writes into the cluster's flake and each module
   # receives as `inputs`. The host's class imports its own; any other key is refused by name.
   module =
     path:
@@ -43,14 +43,14 @@ let
     files:
     { config, ... }:
     let
-      inherit (config.belmont) users;
+      inherit (config.locket) users;
       owners = lib.subtractLists users (lib.unique (map (file: file.owner) (files config)));
       link =
         file:
         if file ? source then
           source file.source
         else
-          "${config.services.belmont.secrets}/${file.owner}/${file.path}";
+          "${config.services.locket.secrets}/${file.owner}/${file.path}";
     in
     {
       # A managed file replaces a file already at its path: the declaration states each home's
@@ -76,8 +76,8 @@ let
     };
 
   # The configuration the system was composed from, linked from its toplevel as
-  # `configuration.json`: `host`; each input of the cluster's flake by its short revision, belmont
-  # by the version of the package the host carries, and the hypervisor, which belmont locks, for
+  # `configuration.json`: `host`; each input of the cluster's flake by its short revision, locket
+  # by the version of the package the host carries, and the hypervisor, which locket locks, for
   # a guest and for a host that runs one; and the store path of each module and managed file
   # `host` names, by its path in infrastructure.
   linked =
@@ -92,7 +92,7 @@ let
           inputs =
             lib.mapAttrs revision inputs
             // {
-              belmont = config.services.belmont.package.version;
+              locket = config.services.locket.package.version;
             }
             // lib.optionalAttrs virtual {
               hypervisor = revision "hypervisor" self.inputs.hypervisor;
@@ -112,11 +112,11 @@ let
         ./nixos/boot.nix
         ./nixos/filesystem.nix
         ./nixos/image.nix
-        ./nixos/belmont.nix
+        ./nixos/locket.nix
         self.inputs.hjem.nixosModules.default
         (import ./configuration.nix { inherit self; })
-        { belmont = host; }
-        (hjemFiles (config: config.belmont.files ++ config.belmont.process.files))
+        { locket = host; }
+        (hjemFiles (config: config.locket.files ++ config.locket.process.files))
         linked
         ./nixos/configuration.nix
       ]
@@ -132,11 +132,11 @@ let
       specialArgs = { inherit inputs; };
       modules = [
         (import ./darwin/guests.nix { inherit self; })
-        (import ./darwin/belmont.nix { inherit self; })
+        (import ./darwin/locket.nix { inherit self; })
         self.inputs.hjem.darwinModules.default
         (import ./configuration.nix { inherit self; })
-        { belmont = host; }
-        (hjemFiles (config: config.belmont.files ++ config.belmont.process.files))
+        { locket = host; }
+        (hjemFiles (config: config.locket.files ++ config.locket.process.files))
         linked
         ./darwin/configuration.nix
       ]

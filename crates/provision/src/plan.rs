@@ -12,7 +12,7 @@ use crate::http::Failure;
 use crate::kind::{Phase, Removal};
 use crate::resource::{Kind, Provider, Resource};
 
-/// A resource's fields by name: belmont's spelling for a field it defines, and the provider's
+/// A resource's fields by name: locket's spelling for a field it defines, and the provider's
 /// for the provider's own.
 pub(crate) type Fields<V> = BTreeMap<String, V>;
 
@@ -35,10 +35,10 @@ pub struct Listed {
     pub fields: BTreeMap<String, Json>,
 }
 
-/// What one read of an account lists: each resource of the kinds belmont lists; each resource
+/// What one read of an account lists: each resource of the kinds locket lists; each resource
 /// whose own read failed, with why, while the rest of the account was read; what the provider
 /// says of the account or of a resource of it; and the path of each member of the provider's
-/// answers that belmont's types do not read, as `result[].comment`.
+/// answers that locket's types do not read, as `result[].comment`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Listing {
     /// Each resource the account holds.
@@ -47,7 +47,7 @@ pub struct Listing {
     pub failed: Vec<(Kind, Failure)>,
     /// What the provider says of the account or of a resource of it.
     pub notes: BTreeSet<Note>,
-    /// The paths of the members belmont does not read.
+    /// The paths of the members locket does not read.
     pub unseen: BTreeSet<String>,
 }
 
@@ -62,7 +62,7 @@ pub struct Note {
 }
 
 impl From<Vec<Listed>> for Listing {
-    /// Returns the listing of `listed`, read whole, whose answers hold nothing belmont does not
+    /// Returns the listing of `listed`, read whole, whose answers hold nothing locket does not
     /// read.
     fn from(listed: Vec<Listed>) -> Listing {
         Listing {
@@ -416,7 +416,7 @@ impl Plan {
                 (
                     Subject::Provider(provider),
                     format!(
-                        "{provider} returns fields belmont does not read: {}",
+                        "{provider} returns fields locket does not read: {}",
                         paths.join(", ")
                     ),
                 )
@@ -451,7 +451,7 @@ impl Plan {
 
     /// Returns the plan's notes, each of a provider, of an account or of a resource, with its
     /// text, in the order of their subjects as written: what a provider says of an
-    /// account or a resource; once per provider, the members its answers hold that belmont does
+    /// account or a resource; once per provider, the members its answers hold that locket does
     /// not read, a change of the provider's API seen before it fails a read; a creation that may
     /// be a rename of an undeclared resource; and each declared field a held resource's answer
     /// lacks, which is not compared.

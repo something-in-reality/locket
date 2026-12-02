@@ -1,9 +1,9 @@
 //! The staging of an instance's image, as Compute Engine imports a disk: the host's boot disk,
 //! extended to whole GiB, as `disk.raw` in a gzipped tar of GNU format, uploaded to the bucket
-//! `<project>-belmont-<host>` in the host's region by Cloud Storage's resumable upload, and
-//! imported as the image `belmont-<host>`; what a project holds of it; and its deletion.
+//! `<project>-locket-<host>` in the host's region by Cloud Storage's resumable upload, and
+//! imported as the image `locket-<host>`; what a project holds of it; and its deletion.
 //!
-//! The bucket's calls go through Cloud Storage's JSON API over belmont's client, each carrying the
+//! The bucket's calls go through Cloud Storage's JSON API over locket's client, each carrying the
 //! service account's token; the image's through Compute's SDK.
 
 use std::collections::BTreeMap;
@@ -91,8 +91,8 @@ impl Client<'_> {
         format!("{}{path}", self.storage)
     }
 
-    /// Lists what interrupted creations staged: each image `belmont-…`, and each bucket
-    /// `<project>-belmont-…`, one entry per instance's name.
+    /// Lists what interrupted creations staged: each image `locket-…`, and each bucket
+    /// `<project>-locket-…`, one entry per instance's name.
     pub(super) async fn staged(&self) -> Call<Vec<Listed>> {
         let mut staged: BTreeMap<String, (bool, Option<String>)> = BTreeMap::new();
         let mut pages = self

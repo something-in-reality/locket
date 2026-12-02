@@ -1,8 +1,8 @@
-# The guests a darwin host runs, as belmont.guests lists them: each a NixOS host in a virtual
+# The guests a darwin host runs, as locket.guests lists them: each a NixOS host in a virtual
 # machine of the hypervisor, one process per guest, run in the login session of the host's primary
 # user, `system.primaryUser`, by the launchd agent `hypervisor-<name>`.
 #
-# belmont states a guest's name, directory, disk size, memory, shares, whether its home is mounted
+# locket states a guest's name, directory, disk size, memory, shares, whether its home is mounted
 # and whether it runs with nested virtualization, in `<name>.toml` beside the guest's directory;
 # the hypervisor derives the rest and reads the file again when it changes. Activation installs
 # the app in the primary user's `~/Applications`, signed with that user's identity, so macOS's
@@ -15,7 +15,7 @@
   ...
 }:
 let
-  cfg = config.belmont;
+  cfg = config.locket;
   # virtio-fs writes each file the guest creates as the user that runs the hypervisor, so the
   # guest's files on the host are this user's.
   user = config.system.primaryUser;
@@ -31,7 +31,7 @@ let
   program = "${home}/Applications/Hypervisor.app/Contents/MacOS/hypervisor";
 
   # The guests' directory: each guest's own, `<name>/`, which holds `disk.raw`, written by
-  # `belmont apply` on the Mac as the primary user, and what the hypervisor keeps of the guest;
+  # `locket apply` on the Mac as the primary user, and what the hypervisor keeps of the guest;
   # and each guest's configuration, `<name>.toml`.
   guests = dirOf (dirOf (lib.head cfg.guests).image);
   directory = guest: dirOf guest.image;
@@ -90,7 +90,7 @@ in
 
     system.activationScripts.extraActivation.text = ''
       # The directory above the guests' is root's, mode 0711; the guests' directory and each
-      # guest's own are the primary user's, mode 0700, so `belmont apply` creates a guest as that
+      # guest's own are the primary user's, mode 0700, so `locket apply` creates a guest as that
       # user; each configuration replaces the last in one rename.
       install -d -m 0711 -o root -g wheel ${lib.escapeShellArg (dirOf guests)}
       install -d -m 0700 -o ${lib.escapeShellArg user} -g staff ${lib.escapeShellArg guests}

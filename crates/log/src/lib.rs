@@ -35,7 +35,7 @@ pub use offset::Offset;
 pub use record::{Payload, Record, Undecoded};
 
 /// The ALPN the log's protocol runs on.
-pub const ALPN: &[u8] = b"belmont/log/3";
+pub const ALPN: &[u8] = b"locket/log/3";
 
 /// The longest topic the log takes, in bytes. A topic is 1 to this many bytes.
 pub const MAX_TOPIC: usize = 249;

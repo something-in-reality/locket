@@ -32,7 +32,7 @@
           ../crates/declaration/tests
         ];
       };
-      # The OpenSSH belmont runs, `ssh` and `sshd`: built with its configuration directory in the
+      # The OpenSSH locket runs, `ssh` and `sshd`: built with its configuration directory in the
       # store, where `pkgs.openssh` reads /etc/ssh. The `ssh` crate names it at compile time, so
       # it is in the closure of every build that links it.
       openssh = pkgs.opensshPackages.openssh;
@@ -40,7 +40,7 @@
       commonArgs = {
         inherit src;
         strictDeps = true;
-        env.BELMONT_OPENSSH = openssh;
+        env.LOCKET_OPENSSH = openssh;
       };
       # The dependencies, built once as the package links them and once with the features the
       # tests add.
@@ -61,7 +61,7 @@
           args
           // {
             inherit pname version;
-            env = args.env // env // { BELMONT_VERSION = version; };
+            env = args.env // env // { LOCKET_VERSION = version; };
             cargoExtraArgs = "-p ${pname}";
             doCheck = false;
             nativeBuildInputs = [ pkgs.installShellFiles ];
@@ -74,7 +74,7 @@
             meta = {
               mainProgram = pname;
               description = "Run your NixOS machines, your Mac and your service accounts from one declared directory";
-              homepage = "https://github.com/something-in-reality/belmont";
+              homepage = "https://github.com/something-in-reality/locket";
               license = lib.licenses.mit;
               platforms = lib.platforms.linux ++ lib.platforms.darwin;
             };
@@ -92,9 +92,9 @@
       };
 
       packages = {
-        default = config.packages.belmont;
-        # The `belmont` command.
-        belmont = binary "belmont" { };
+        default = config.packages.locket;
+        # The `locket` command.
+        locket = binary "locket" { };
       };
     };
 }

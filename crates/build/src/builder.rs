@@ -84,7 +84,7 @@ mod tests {
             [cluster]
             nixpkgs = "github:NixOS/nixpkgs/nixos-unstable"
             nix-darwin = "github:nix-darwin/nix-darwin"
-            belmont = "github:something-in-reality/belmont"
+            locket = "github:something-in-reality/locket"
             [roles]
             {roles}
             [hosts.a]

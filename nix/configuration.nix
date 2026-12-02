@@ -1,12 +1,12 @@
-# options.belmont: the host's configuration, which build writes and compose reads with
+# options.locket: the host's configuration, which build writes and compose reads with
 # builtins.fromTOML, as one read-only submodule option: compose's definition is its one
 # definition, and every module reads it. This module declares the options both classes hold,
-# among them `process`, what the host's process reads, which each class's belmont.nix writes as
+# among them `process`, what the host's process reads, which each class's locket.nix writes as
 # its `--config`, whose fields beyond the secrets' owners and paths are
 # protocol::process::Process's; nixos/configuration.nix and darwin/configuration.nix add each
 # class's own. Its name is the hostname, its platform nixpkgs.hostPlatform, and its membership
-# /etc/belmont/cluster.toml, which belmont's reach commands read. services.belmont.package is the
-# belmont the host carries, by default the one that evaluated it.
+# /etc/locket/cluster.toml, which locket's reach commands read. services.locket.package is the
+# locket the host carries, by default the one that evaluated it.
 { self }:
 {
   config,
@@ -16,10 +16,10 @@
 }:
 let
   inherit (lib) mkOption types;
-  cfg = config.belmont;
+  cfg = config.locket;
 in
 {
-  options.belmont = mkOption {
+  options.locket = mkOption {
     type = types.submodule {
       options = {
         name = mkOption {
@@ -107,18 +107,18 @@ in
     description = "The host's configuration, as build writes it.";
   };
 
-  options.services.belmont.package = mkOption {
+  options.services.locket.package = mkOption {
     type = types.package;
-    default = self.packages.${pkgs.stdenv.hostPlatform.system}.belmont;
-    defaultText = lib.literalExpression "belmont.packages.\${pkgs.stdenv.hostPlatform.system}.belmont";
-    description = "The belmont package the host carries and runs.";
+    default = self.packages.${pkgs.stdenv.hostPlatform.system}.locket;
+    defaultText = lib.literalExpression "locket.packages.\${pkgs.stdenv.hostPlatform.system}.locket";
+    description = "The locket package the host carries and runs.";
   };
 
   config = {
     nixpkgs.hostPlatform = cfg.platform;
     networking.hostName = lib.mkIf (cfg.name != null) cfg.name;
-    environment.systemPackages = [ config.services.belmont.package ];
-    environment.etc."belmont/cluster.toml" = lib.mkIf (cfg.membership != null) {
+    environment.systemPackages = [ config.services.locket.package ];
+    environment.etc."locket/cluster.toml" = lib.mkIf (cfg.membership != null) {
       source = (pkgs.formats.toml { }).generate "cluster.toml" cfg.membership;
     };
   };

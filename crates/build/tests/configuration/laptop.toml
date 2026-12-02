@@ -51,9 +51,9 @@ source = "users/dyl/home/.config/git/config"
 name = "dev-3"
 memory = 12884901888
 disk = 68719476736
-image = "/var/lib/belmont/guests/dev-3/disk.raw"
+image = "/var/lib/locket/guests/dev-3/disk.raw"
 users = ["dyl"]
-shares = ["code", ".config/belmont"]
+shares = ["code", ".config/locket"]
 
 [process]
 users = ["sam", "dyl"]

@@ -1,5 +1,5 @@
-//! The root seed's creation: `belmont seed`, which creates it at the seed's path, and [`root`],
-//! which `belmont apply` reads it through, creating it for a cluster yet to be locked.
+//! The root seed's creation: `locket seed`, which creates it at the seed's path, and [`root`],
+//! which `locket apply` reads it through, creating it for a cluster yet to be locked.
 
 use std::path::{Path, PathBuf};
 
@@ -36,7 +36,7 @@ pub(crate) fn create(path: &Path) -> Result<Seed<Root>> {
 pub(crate) enum Seeding {
     /// The seed is created, as the run that brings the cluster up does.
     Create,
-    /// The seed is refused, naming `belmont seed`, as `belmont plan` does.
+    /// The seed is refused, naming `locket seed`, as `locket plan` does.
     Refuse,
 }
 
@@ -121,7 +121,7 @@ mod tests {
         assert_eq!(created.id(), read.id());
     }
 
-    // `plan`, which refuses to create the seed, names its path and `belmont seed`, and
+    // `plan`, which refuses to create the seed, names its path and `locket seed`, and
     // writes none.
     #[test]
     fn plan_creates_no_seed() {
@@ -132,7 +132,7 @@ mod tests {
         assert_eq!(
             refused.to_string(),
             format!(
-                "no root seed at `{}`; create one with `belmont seed`",
+                "no root seed at `{}`; create one with `locket seed`",
                 path.display()
             )
         );

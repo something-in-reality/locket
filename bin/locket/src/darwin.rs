@@ -1,17 +1,17 @@
-//! A darwin host on its Mac: [`Mac`], the value `belmont apply` takes to bring the Mac up as the
+//! A darwin host on its Mac: [`Mac`], the value `locket apply` takes to bring the Mac up as the
 //! host, and `serve`, the host's process.
 //!
 //! The Mac is the darwin host the first label of its host name names, or, while its name names
 //! none, the one darwin host declared ([`Mac::find`]); on any other machine there is none. The
 //! host's system sets the Mac's host name. A Mac switches itself: its process builds the system
 //! the newest `Declaration` names for it and switches to it, as a NixOS host's does.
-//! [`Mac::switch`] is that switch run by `belmont apply` on the Mac, for a Mac whose process has
+//! [`Mac::switch`] is that switch run by `locket apply` on the Mac, for a Mac whose process has
 //! yet to report or whose name names another host: when the system differs from the one the Mac
 //! runs, or the name differs, it builds the system with the local nix daemon and switches to it
 //! ([`daemon::darwin::switch`]). [`Mac::authorize`] has sudo ask for the password first, when it
 //! needs one.
 //!
-//! `serve` is the Mac's process, `belmont daemon <host> --config <file> --secrets <link>`, which
+//! `serve` is the Mac's process, `locket daemon <host> --config <file> --secrets <link>`, which
 //! the host's system runs under launchd as its primary user ([`daemon::darwin::serve`]). It finds
 //! the cluster as each reaching verb does
 //! ([`Settings::source`](crate::settings::Settings::source)), and its identity derives from the

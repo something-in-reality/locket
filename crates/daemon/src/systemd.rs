@@ -23,11 +23,11 @@ use tracing_subscriber::prelude::*;
 pub(crate) use self::platform::Systemd;
 use crate::serve::{self, SSH};
 
-/// The host process's unit, `services.belmont`'s.
-const UNIT: &str = "belmont.service";
+/// The host process's unit, `services.locket`'s.
+const UNIT: &str = "locket.service";
 
 /// The transient unit a switch runs as.
-const SWITCH_UNIT: &str = "belmont-switch.service";
+const SWITCH_UNIT: &str = "locket-switch.service";
 
 /// What a NixOS host is read from: NixOS's links, by default.
 #[derive(Debug, Clone)]
@@ -51,7 +51,7 @@ impl Default for Paths {
 }
 
 /// Returns the host's credential, from the directory systemd sets for a unit that loads the
-/// `belmont` credential.
+/// `locket` credential.
 ///
 /// # Errors
 ///
@@ -96,7 +96,7 @@ fn ready() -> Result<()> {
     sd_notify::notify(&[sd_notify::NotifyState::Ready]).context("failed to notify systemd")
 }
 
-/// Spawns into `tasks` the journal's forwarder of belmont's units ([`journal::Journal`]), which
+/// Spawns into `tasks` the journal's forwarder of locket's units ([`journal::Journal`]), which
 /// appends to `log`, waits on `folds` after a refusal, and keeps its cursor in `state`.
 fn diagnostics(tasks: &mut JoinSet<Result<Infallible>>, log: &Log, state: &Path, folds: &Folds) {
     let units = [UNIT, SWITCH_UNIT].map(|unit| format!("--unit={unit}"));

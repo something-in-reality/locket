@@ -3,10 +3,10 @@
 //!
 //! | `Machine` | Created by | How |
 //! |---|---|---|
-//! | `Own`, a Darwin platform | `belmont apply` on the Mac | switched there while the log holds no `Status` of it ([`switch`]) |
-//! | `Own`, a Linux platform | its owner, from `belmont build <host>` | [`Disks::write`] to `<host>.raw`, which the machine boots |
-//! | `Guest` | `belmont apply` on its hypervisor | [`Disks::write`] to its disk ([`guest`]), which the Mac's launchd agent boots |
-//! | `Cloud` | `belmont apply`'s services section | [`Disks`] as [`provision::Images`]: the disk its instance is created from, refused before the project changes when this machine cannot build it ([`Disks::unbuildable`]) |
+//! | `Own`, a Darwin platform | `locket apply` on the Mac | switched there while the log holds no `Status` of it ([`switch`]) |
+//! | `Own`, a Linux platform | its owner, from `locket build <host>` | [`Disks::write`] to `<host>.raw`, which the machine boots |
+//! | `Guest` | `locket apply` on its hypervisor | [`Disks::write`] to its disk ([`guest`]), which the Mac's launchd agent boots |
+//! | `Cloud` | `locket apply`'s services section | [`Disks`] as [`provision::Images`]: the disk its instance is created from, refused before the project changes when this machine cannot build it ([`Disks::unbuildable`]) |
 //!
 //! [`Disks::write`] is the one way from a host to its boot disk: the image the host boots,
 //! evaluated and built, written with the host's credential. `apply` then takes the log's folds
@@ -200,7 +200,7 @@ pub(crate) async fn guest(mac: &Mac<'_>, guest: &Host, daemon: &mut Daemon) -> R
 
 /// Folds the log's [`Folds`] from `log`, whose host is `host`, waiting for the log to answer for
 /// as long as [`QUIET`]: a log whose host this run created answers once its machine boots. Says
-/// on standard error when the newest `Declaration` is one this belmont skips ([`warn_skipped`]).
+/// on standard error when the newest `Declaration` is one this locket skips ([`warn_skipped`]).
 ///
 /// # Errors
 ///

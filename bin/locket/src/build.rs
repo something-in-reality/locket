@@ -1,4 +1,4 @@
-//! `belmont build <HOST>`: the disk a NixOS host on a machine of its own boots, the image the
+//! `locket build <HOST>`: the disk a NixOS host on a machine of its own boots, the image the
 //! host boots stamped with its credential ([`Disks::write`]), at `./<host>.raw`. Every other host
 //! is created elsewhere ([`crate::create`]), and the refusal names where.
 
@@ -22,15 +22,15 @@ pub(crate) async fn run(settings: &Settings, host: &Name) -> Result<()> {
     let declared = declaration.host(host)?;
     match declared.machine() {
         Machine::Own(platform) if platform.is_darwin() => {
-            bail!("cannot build a disk of Mac `{host}`; run `belmont apply` on it")
+            bail!("cannot build a disk of Mac `{host}`; run `locket apply` on it")
         }
         Machine::Own(_) => {}
         Machine::Guest(guest) => bail!(
-            "cannot build a disk of guest `{host}`; run `belmont apply` on its hypervisor `{}`",
+            "cannot build a disk of guest `{host}`; run `locket apply` on its hypervisor `{}`",
             guest.hypervisor()
         ),
         Machine::Cloud(_) => bail!(
-            "cannot build a disk of cloud host `{host}`; run `belmont apply`, which creates its \
+            "cannot build a disk of cloud host `{host}`; run `locket apply`, which creates its \
              instance"
         ),
     }

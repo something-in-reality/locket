@@ -83,7 +83,7 @@ mod tests {
         let inputs = |input| lock.inputs(input).map(Iterator::collect::<Vec<_>>);
         assert_eq!(inputs("alt"), Some(vec!["nixpkgs", "systems"]));
         assert_eq!(inputs("nixpkgs"), Some(vec![]));
-        assert_eq!(inputs("belmont"), None);
+        assert_eq!(inputs("locket"), None);
     }
 
     // An input's revision is its locked source's revision, else its NAR hash; an input that
@@ -94,8 +94,8 @@ mod tests {
             r#"{
               "nodes": {
                 "nixpkgs": { "locked": { "rev": "e713fda", "narHash": "sha256-A=" } },
-                "belmont": { "locked": { "narHash": "sha256-B=" } },
-                "root": { "inputs": { "nixpkgs": "nixpkgs", "belmont": "belmont", "other": ["nixpkgs"] } }
+                "locket": { "locked": { "narHash": "sha256-B=" } },
+                "root": { "inputs": { "nixpkgs": "nixpkgs", "locket": "locket", "other": ["nixpkgs"] } }
               },
               "root": "root",
               "version": 7
@@ -104,7 +104,7 @@ mod tests {
         .expect("a lock file");
         assert_eq!(
             lock.revisions(),
-            BTreeMap::from([("belmont", "sha256-B="), ("nixpkgs", "e713fda")])
+            BTreeMap::from([("locket", "sha256-B="), ("nixpkgs", "e713fda")])
         );
     }
 }

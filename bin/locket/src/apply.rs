@@ -1,4 +1,4 @@
-//! `belmont plan` and `belmont apply`: two independent sections, the machines and the services,
+//! `locket plan` and `locket apply`: two independent sections, the machines and the services,
 //! each planned and printed; `apply` then publishes each, asking nothing. A failure of one section
 //! is reported and the other runs on, and the exit status says whether either failed.
 //!
@@ -28,7 +28,7 @@
 //!   nothing has been heard for [`QUIET`]. It waits for each host the plan names changed or new,
 //!   and each unchanged host that runs another system than its own as the plan is read. A Mac
 //!   other than this one whose process has yet to report is left, its line naming
-//!   `belmont apply` on it.
+//!   `locket apply` on it.
 //!
 //! Standard output holds each section's heading, one [`Line`] per host, resource and event,
 //! the plan's totals in words, the [`Live`] lines of work in progress, and under `apply` one line
@@ -212,7 +212,7 @@ pub(crate) async fn run(settings: &Settings, verb: Verb) -> Result<ExitCode> {
 }
 
 /// Opens the cluster `declared` names, its name and directory, under `root`: its declaration,
-/// the belmont its flake locks, the local nix daemon, and the cluster's endpoint; `None` when
+/// the locket its flake locks, the local nix daemon, and the cluster's endpoint; `None` when
 /// the declaration declares no cluster.
 async fn open(
     declared: Option<&(Name, PathBuf)>,
@@ -245,7 +245,7 @@ fn moves() -> Version {
 
 /// Refuses `declared`, the topology the declaration gives its hosts, when it names another host
 /// for the log than the newest `Declaration` of `folds`, a log that answers, and either host has
-/// no `Status` in the log, or reports a belmont older than `release`: a host that has reported
+/// no `Status` in the log, or reports a locket older than `release`: a host that has reported
 /// runs a process, which follows the log before it leads it, and a release that moves the log
 /// keeps it on its leader until it is handed over. A log without a `Declaration` refuses nothing.
 fn kept(folds: &Ref<'_>, declared: &protocol::Topology, release: &Version) -> Result<()> {
@@ -268,10 +268,10 @@ fn kept(folds: &Ref<'_>, declared: &protocol::Topology, release: &Version) -> Re
                  first, so `{host}` joins, then move the log to it in the next apply"
             );
         };
-        let running = &status.payload.belmont;
+        let running = &status.payload.locket;
         if running < release {
             bail!(
-                "host `{host}` runs belmont {running}; moving the log takes {release} or later on \
+                "host `{host}` runs locket {running}; moving the log takes {release} or later on \
                  `{held}` and `{named}`: apply with the log left on `{held}` first, so `{host}` \
                  runs this release"
             );
@@ -712,7 +712,7 @@ impl Created<'_> {
     /// then follows the cluster until `interrupt` ends, if it does first, printing each host's
     /// line laid out for `layout` ([`report::follow`]), and returns the section's exit code with
     /// the count of how each host ended. A darwin host other than this
-    /// Mac whose process has yet to report is left, its line naming `belmont apply` on it.
+    /// Mac whose process has yet to report is left, its line naming `locket apply` on it.
     ///
     /// # Errors
     ///
@@ -782,11 +782,11 @@ impl Created<'_> {
         let mut writer = log.writer().after(planned);
         let appended = writer.append(record).await.map_err(|error| match error {
             log::Error::Conflict { .. } => {
-                anyhow!("declaration superseded by another apply; run `belmont plan` again")
+                anyhow!("declaration superseded by another apply; run `locket plan` again")
             }
             error if error.is_timeout() => anyhow::Error::from(error).context(format!(
                 "timed out waiting for log host `{log_host}` to confirm the declaration; check \
-                 with `belmont log declaration`"
+                 with `locket log declaration`"
             )),
             error => anyhow::Error::from(error),
         })?;
@@ -938,7 +938,7 @@ pub(crate) mod tests {
     }
 
     // A declaration that moves a log that answers is refused while either host has no `Status`
-    // or reports a belmont older than the release that moves logs; the same log host, a log
+    // or reports a locket older than the release that moves logs; the same log host, a log
     // without a declaration, and a move between hosts of that release refuse nothing.
     #[test]
     fn a_move_of_the_log_takes_both_hosts_reporting_a_release_that_moves_it() {
@@ -956,11 +956,11 @@ pub(crate) mod tests {
             topology("b").expect("a topology"),
         );
         let release = MOVES;
-        let reported = |belmont: &[(&str, &str)]| {
+        let reported = |locket: &[(&str, &str)]| {
             let mut statuses = Statuses::default();
-            for (offset, (host, version)) in (5..).zip(belmont) {
+            for (offset, (host, version)) in (5..).zip(locket) {
                 let mut reported = status(offset, host, 1, Ok(()));
-                reported.payload.belmont = Version::parse(version).expect("a version");
+                reported.payload.locket = Version::parse(version).expect("a version");
                 statuses.insert(reported);
             }
             Folds::new(
@@ -990,12 +990,12 @@ pub(crate) mod tests {
         );
         assert_eq!(
             refusal(&reported(&[(A, "1.1.0"), (B, "1.2.0")])),
-            "host `a` runs belmont 1.1.0; moving the log takes 1.2.0 or later on `a` and `b`: \
+            "host `a` runs locket 1.1.0; moving the log takes 1.2.0 or later on `a` and `b`: \
              apply with the log left on `a` first, so `a` runs this release"
         );
         assert_eq!(
             refusal(&reported(&[(A, "1.2.1"), (B, "1.1.3")])),
-            "host `b` runs belmont 1.1.3; moving the log takes 1.2.0 or later on `a` and `b`: \
+            "host `b` runs locket 1.1.3; moving the log takes 1.2.0 or later on `a` and `b`: \
              apply with the log left on `a` first, so `b` runs this release"
         );
         let both = reported(&[(A, "1.2.0"), (B, "1.3.0")]);
@@ -1023,7 +1023,7 @@ pub(crate) mod tests {
         assert_eq!(
             moved.to_string(),
             "relay n0's differs from `https://relay.example.org/`, which this machine's \
-             membership pins at `/etc/belmont/cluster.toml`; moving the relay is not built"
+             membership pins at `/etc/locket/cluster.toml`; moving the relay is not built"
         );
     }
 
@@ -1270,7 +1270,7 @@ pub(crate) mod tests {
             changes: BTreeMap::from([(
                 name("b"),
                 vec![
-                    String::from("belmont 0.63.0 → 0.64.0"),
+                    String::from("locket 0.63.0 → 0.64.0"),
                     String::from("nixpkgs e713fda → 0c1d2e3"),
                     String::from("module modules/zsh changed"),
                     String::from("4 files added"),
@@ -1283,7 +1283,7 @@ pub(crate) mod tests {
             [
                 String::from("  = a  26.11 (11111111)"),
                 String::from(
-                    "  ~ b  belmont 0.63.0 → 0.64.0 · nixpkgs e713fda → 0c1d2e3 · module \
+                    "  ~ b  locket 0.63.0 → 0.64.0 · nixpkgs e713fda → 0c1d2e3 · module \
                      modules/zsh changed · 4 files added (22222222)"
                 ),
             ]
@@ -1292,7 +1292,7 @@ pub(crate) mod tests {
         assert_eq!(
             at_80.lines().skip(2).collect::<Vec<_>>(),
             [
-                "  ~ b  belmont 0.63.0 → 0.64.0 · nixpkgs e713fda → 0c1d2e3",
+                "  ~ b  locket 0.63.0 → 0.64.0 · nixpkgs e713fda → 0c1d2e3",
                 "       module modules/zsh changed · 4 files added (22222222)",
             ]
         );
@@ -1418,7 +1418,7 @@ pub(crate) mod tests {
         use services::tests::{setting, verification, zone};
         let newest = record(9, PROCESS, declaration(&[("a", 1), ("b", 1)]));
         let changes = [
-            "belmont 0.63.0 → 0.64.0",
+            "locket 0.63.0 → 0.64.0",
             "nixpkgs e713fda → 0c1d2e3",
             "dev memory 12 → 14 GiB",
         ];
@@ -1501,7 +1501,7 @@ pub(crate) mod tests {
             joined(&[
                 "machines  dev · 12 minutes ago",
                 "  = a  26.11 (11111111)",
-                "  ~ b  belmont 0.63.0 → 0.64.0 · nixpkgs e713fda → 0c1d2e3",
+                "  ~ b  locket 0.63.0 → 0.64.0 · nixpkgs e713fda → 0c1d2e3",
                 "       dev memory 12 → 14 GiB (22222222)",
                 "",
                 "cloudflare · esther-research.org",
@@ -1539,7 +1539,7 @@ pub(crate) mod tests {
             joined(&[
                 "machines  dev · 12 minutes ago",
                 "  = a  26.11 (11111111)",
-                "  ~ b  belmont 0.63.0 → 0.64.0 · nixpkgs e713fda → 0c1d2e3 · dev memory 12 → 14 GiB (22222222)",
+                "  ~ b  locket 0.63.0 → 0.64.0 · nixpkgs e713fda → 0c1d2e3 · dev memory 12 → 14 GiB (22222222)",
                 "",
                 "cloudflare · esther-research.org",
                 "  + dns record TXT esther-research.org  content \"google-site-verification=NhmJ3sOM0Ewtlb2F9DEd5v85qArUdsqt7BOJXXBYGGI\"",
@@ -1573,7 +1573,7 @@ pub(crate) mod tests {
             joined(&[
                 "machines  dev · 2026-11-18T09:00:00Z",
                 "  = a  26.11 (11111111)",
-                "  ~ b  belmont 0.63.0 → 0.64.0 · nixpkgs e713fda → 0c1d2e3 · dev memory 12 → 14 GiB (22222222)",
+                "  ~ b  locket 0.63.0 → 0.64.0 · nixpkgs e713fda → 0c1d2e3 · dev memory 12 → 14 GiB (22222222)",
                 "",
                 "cloudflare · esther-research.org",
                 "  + dns record TXT esther-research.org  content \"google-site-verification=NhmJ3sOM0Ewtlb2F9DEd5v85qArUdsqt7BOJXXBYGGI\" · proxied false · ttl 3600",

@@ -23,7 +23,7 @@ log.workspace = true
 nix.workspace = true
 # A diagnostic's time, the journal's.
 jiff.workspace = true
-# The belmont a `Status` reports.
+# The locket a `Status` reports.
 semver.workspace = true
 serde.workspace = true
 strum.workspace = true

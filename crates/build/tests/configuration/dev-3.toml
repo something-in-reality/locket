@@ -29,7 +29,7 @@ to = 23566
 
 [hypervisor]
 users = ["dyl"]
-shares = ["code", ".config/belmont"]
+shares = ["code", ".config/locket"]
 
 [process]
 users = ["dyl"]

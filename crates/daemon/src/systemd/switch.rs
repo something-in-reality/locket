@@ -1,4 +1,4 @@
-//! [`Switch`]: `belmont switch <system>`, which converge starts as a transient systemd unit
+//! [`Switch`]: `locket switch <system>`, which converge starts as a transient systemd unit
 //! through [`Launcher`], so it outlives the restart of the process the activation may cause, and
 //! asks systemd about.
 //!
@@ -8,7 +8,7 @@
 //! activates nothing when that record fails to write. It syncs every filesystem, so a reboot
 //! keeps the trial and the system's closure, and activates the system with
 //! `switch-to-configuration test`,
-//! which leaves the system profile and the boot entries alone and restarts `belmont.service` when
+//! which leaves the system profile and the boot entries alone and restarts `locket.service` when
 //! the system changes its unit. It then reloads the unit, or starts it when it is stopped, and
 //! waits a bound to read the trial as confirmed: the host process, restarted or not, records the
 //! confirmation once a new fold of the log resolves while it runs the system. A trial that is
@@ -17,7 +17,7 @@
 //! `switch-to-configuration boot`, as `nixos-rebuild switch` does, and reloads the host process,
 //! which then reports the system. Failed, unconfirmed, or confirmed and then failing to commit, it
 //! records the failure in place of the trial, activates the system that was running by its store
-//! path, and reloads `belmont.service`, whose process appends the failure. A reboot during a
+//! path, and reloads `locket.service`, whose process appends the failure. A reboot during a
 //! trial boots the system profile, which still names the system that was running, and that
 //! process appends the failure as well. The process also reads the trial once the unit has
 //! ended, so a switch that ends at any step without its reload is settled as what it left.
@@ -192,7 +192,7 @@ impl Launcher {
         }
     }
 
-    /// Starts `belmont switch <system>` as the transient unit, as `nixos-rebuild` starts
+    /// Starts `locket switch <system>` as the transient unit, as `nixos-rebuild` starts
     /// `switch-to-configuration`, with this unit's `PATH` and the state directory as its own.
     /// systemd holds one unit of the name, so a switch under way refuses the next.
     ///

@@ -13,7 +13,7 @@ use crate::error::{Error, Result};
 use crate::store_path::{STORE_DIR, StorePath};
 use crate::tree::Tree;
 
-/// The output of a derivation that belmont evaluates.
+/// The output of a derivation that locket evaluates.
 const OUT: &str = "out";
 
 /// A flake reference, as `github:NixOS/nixpkgs/nixos-unstable`.

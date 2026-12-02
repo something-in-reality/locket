@@ -2,7 +2,7 @@
 //!
 //! [`Daemon`] speaks nix's worker protocol; every store operation goes through it. Evaluation and
 //! flake locking run `nix`, and a profile is set with `nix-env`. This crate runs every nix command
-//! belmont runs, and follows nix's structured log onto `tracing`: each activity a span under its
+//! locket runs, and follows nix's structured log onto `tracing`: each activity a span under its
 //! parent, each result and message an event.
 //!
 //! - [`Expression::evaluate`] evaluates an attribute to the [`Derivation`] it names, typed by its

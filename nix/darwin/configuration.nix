@@ -1,16 +1,16 @@
-# options.belmont on a darwin host, added to configuration.nix's submodule: the nix-darwin state
+# options.locket on a darwin host, added to configuration.nix's submodule: the nix-darwin state
 # version the host was first installed with, its system.stateVersion, which `state-version` states;
 # the guests it runs, which guests.nix runs under launchd; and the commands that switch its system,
-# which belmont.nix lets its primary user, and so its process, run as root. Its users are accounts of the Mac
+# which locket.nix lets its primary user, and so its process, run as root. Its users are accounts of the Mac
 # with their homes below /Users.
 { config, lib, ... }:
 let
   inherit (lib) mkOption types;
   inherit (import ../shares.nix lib) home;
-  cfg = config.belmont;
+  cfg = config.locket;
 in
 {
-  options.belmont = mkOption {
+  options.locket = mkOption {
     type = types.submodule {
       options = {
         state-version = mkOption {
@@ -35,7 +35,7 @@ in
                 };
                 image = mkOption {
                   type = types.str;
-                  description = "The path of the disk the guest boots from, which `belmont apply` on the Mac writes.";
+                  description = "The path of the disk the guest boots from, which `locket apply` on the Mac writes.";
                 };
                 users = mkOption {
                   type = types.listOf types.str;

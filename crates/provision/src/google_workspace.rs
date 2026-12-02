@@ -2,7 +2,7 @@
 //! and the domain's groups with their settings and members.
 //!
 //! An account is a domain of a Workspace customer, `services/google-workspace/<domain>/`, which
-//! the customer holds before belmont reads it: a domain it does not hold fails the account's
+//! the customer holds before locket reads it: a domain it does not hold fails the account's
 //! read. Its `default.toml` names `admin`, the administrator the service account acts as; each
 //! other `<name>.toml` is the user or the group `<name>@<domain>`. The provider's token,
 //! `services/google-workspace/token.secret`, is a service account's key as JSON, whose client id
@@ -14,7 +14,7 @@
 //! is the user the call acts as: the administrator for the Directory and Groups Settings APIs,
 //! and the address's user for Gmail's send-as settings. `google-cloud-auth` signs the assertion
 //! with the key; its service account credential has no subject. The APIs are called over
-//! belmont's `reqwest` client.
+//! locket's `reqwest` client.
 //!
 //! Fields are Google's names, and a field the declaration leaves out is Google's, except a user's
 //! `suspended`, which is false. Each alias of a user and each member of a group is a resource of
@@ -23,8 +23,8 @@
 //! `owners`. A group's settings are compared by the settings declared, and a declaration states
 //! none that Google rewrites or refuses together. Names and addresses match in any case, as
 //! Google's do. A user held and not declared is suspended, its mailbox and files kept, and
-//! declared again is signed in; belmont deletes no user. belmont never sets a known password or
-//! reads one: Google takes a password with each new user, so a user belmont creates gets 192
+//! declared again is signed in; locket deletes no user. locket never sets a known password or
+//! reads one: Google takes a password with each new user, so a user locket creates gets 192
 //! random bits nobody holds and must change at its first sign-in, after an administrator resets
 //! it.
 //!
@@ -305,7 +305,7 @@ pub(crate) enum Resource {
     Group(Group),
 }
 
-/// The fields of a user belmont sets: Google's names, with its send-as addresses.
+/// The fields of a user locket sets: Google's names, with its send-as addresses.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct User {
@@ -325,7 +325,7 @@ pub(crate) struct User {
     send_as: BTreeMap<String, SendAs>,
 }
 
-/// `[user.send-as."<address>"]`: the fields of a send-as address belmont sets, Google's names.
+/// `[user.send-as."<address>"]`: the fields of a send-as address locket sets, Google's names.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct SendAs {
@@ -337,7 +337,7 @@ pub(crate) struct SendAs {
     treat_as_alias: Option<bool>,
 }
 
-/// The fields of a group belmont sets: Google's names, its members' addresses by role, and its
+/// The fields of a group locket sets: Google's names, its members' addresses by role, and its
 /// settings as the Groups Settings API states them.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -1258,7 +1258,7 @@ mod tests {
 
     impl SigningProvider for Unsigned {
         async fn client_email(&self) -> signer::Result<String> {
-            Ok(String::from("belmont@project.iam.gserviceaccount.com"))
+            Ok(String::from("locket@project.iam.gserviceaccount.com"))
         }
 
         async fn sign(&self, _: &[u8]) -> signer::Result<bytes::Bytes> {

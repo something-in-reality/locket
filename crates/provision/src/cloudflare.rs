@@ -8,7 +8,7 @@
 //! of a record's identity. The provider's token, `services/cloudflare/token.secret`, is an API
 //! token with Zone Read and DNS Write on every zone, Zone Settings Write and Bot Management Write
 //! on a zone that declares either, and Workers R2 Storage Write on an account that declares a
-//! bucket. A zone is found by its name, in Punycode where it has Unicode labels; belmont creates
+//! bucket. A zone is found by its name, in Punycode where it has Unicode labels; locket creates
 //! and deletes no zone.
 //!
 //! ```toml
@@ -88,7 +88,7 @@ const PER_PAGE: u32 = 100;
 const PROXIABLE: [Type; 3] = [Type::A, Type::Aaaa, Type::Cname];
 
 /// The widest range of TTLs in seconds a record takes besides 1, Cloudflare's automatic: 30 to
-/// 86400 on an Enterprise zone, from 60 on any other, whose plan belmont does not read.
+/// 86400 on an Enterprise zone, from 60 on any other, whose plan locket does not read.
 const TTL: RangeInclusive<i64> = 30..=86_400;
 
 /// The priorities a record takes.
@@ -138,7 +138,7 @@ impl kind::Kind for Kind {
 
     /// Returns what a record declares where its declaration leaves it out: an automatic TTL,
     /// unproxied, as Cloudflare creates a record. A record proxied, or given a TTL, outside
-    /// belmont is then a change.
+    /// locket is then a change.
     fn defaults(&self) -> Fields<Json> {
         match self {
             Kind::DnsRecord { .. } => Fields::from([
@@ -649,7 +649,7 @@ struct CloudflareZone {
 
 impl http::Answer for CloudflareZone {}
 
-/// A DNS record, as Cloudflare holds it, in the members belmont reads. A record's `data`, which
+/// A DNS record, as Cloudflare holds it, in the members locket reads. A record's `data`, which
 /// holds the value of a CAA, SRV or HTTPS record, is not ignored and is named unread.
 #[derive(Debug, Deserialize)]
 struct CloudflareRecord {
@@ -670,7 +670,7 @@ impl http::Answer for CloudflareRecord {
     ];
 }
 
-/// A zone's setting, as Cloudflare holds it, in the members belmont reads.
+/// A zone's setting, as Cloudflare holds it, in the members locket reads.
 #[derive(Debug, Deserialize)]
 struct CloudflareSetting {
     id: String,
@@ -908,7 +908,7 @@ impl Client {
     }
 
     /// Sends `request` as [`http::call`] does, and reads the answer's result as `T`, with the
-    /// answer's paging and the paths of its members belmont does not read.
+    /// answer's paging and the paths of its members locket does not read.
     async fn send<T: http::Answer>(request: RequestBuilder) -> Call<(T, ResultInfo, Unseen)> {
         let (answer, unseen): (Answer<T>, _) = http::call::<Api, _>(request).await?;
         let info = answer.result_info.unwrap_or_default();
@@ -916,7 +916,7 @@ impl Client {
     }
 
     /// Returns every object of the list at `path`, page by page, until a page is empty or the
-    /// answer names it the last, with the paths of the pages' members belmont does not read.
+    /// answer names it the last, with the paths of the pages' members locket does not read.
     async fn list<T: http::Answer>(&self, path: &str) -> Call<(Vec<T>, Unseen)> {
         let mut items = Vec::new();
         let mut unseen = Unseen::new();
@@ -2022,10 +2022,10 @@ mod tests {
         assert!(!agrees("ssl", json!("strict")));
     }
 
-    // The members of a record and a setting that belmont knows and does not read are no surprise;
+    // The members of a record and a setting that locket knows and does not read are no surprise;
     // `data`, which holds the value of a CAA record, is named.
     #[tokio::test]
-    async fn only_the_members_belmont_does_not_know_are_unseen() {
+    async fn only_the_members_locket_does_not_know_are_unseen() {
         let server = MockServer::start().await;
         zone(&server).await;
         Mock::given(method("GET"))

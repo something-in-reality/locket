@@ -1,4 +1,4 @@
-//! `belmont daemon`: a host's one belmont process, a NixOS host's under systemd and a darwin
+//! `locket daemon`: a host's one locket process, a NixOS host's under systemd and a darwin
 //! host's under launchd, one program over each one's platform.
 //!
 //! The daemon binds the host's endpoint and serves its protocols on one router: admission, whose
@@ -13,9 +13,9 @@
 //! decisions. The process runs until its service manager stops it or a task fails, when it exits
 //! and the service manager starts it again.
 //!
-//! [`Command`] is the command line `belmont` hands the crate: `belmont daemon` ([`Daemon`]); on
-//! Linux the hidden `belmont switch`, the transient unit a NixOS host's converge starts to switch
-//! the host's system, and the hidden `belmont sshd`, the sshd a guest's vsock socket runs. On
+//! [`Command`] is the command line `locket` hands the crate: `locket daemon` ([`Daemon`]); on
+//! Linux the hidden `locket switch`, the transient unit a NixOS host's converge starts to switch
+//! the host's system, and the hidden `locket sshd`, the sshd a guest's vsock socket runs. On
 //! Linux `Command::run` runs each; on a Mac the binary derives the host's credential from the
 //! root seed and hands it to [`darwin::serve`]. The modules are `serve`, the process on any
 //! platform; `platform`, what the process does differently on each: its state directory, its
@@ -41,7 +41,7 @@
 //! | `journal-cursor` | the forwarder | the journal: the last entry the log answered for |
 //! | `ssh/` | ssh's server | the host's seed and the users it carries |
 //! | `trial` | the switch and the confirming process | a switch under way |
-//! | the opened secrets, below `/run/belmont-secrets` | the process, at its start | the closure's rekeyed secrets and the host's seed |
+//! | the opened secrets, below `/run/locket-secrets` | the process, at its start | the closure's rekeyed secrets and the host's seed |
 //! | the system profile and boot entries | the switch | the systems confirmed and committed |
 //!
 //! A host that loses its state directory loses only what it alone held: the forwarder sends its
@@ -98,7 +98,7 @@ pub enum Command {
     Sshd,
 }
 
-/// `belmont daemon`'s arguments: on a Mac the darwin host it is, and on both platforms the
+/// `locket daemon`'s arguments: on a Mac the darwin host it is, and on both platforms the
 /// process's configuration and the link its secrets are opened below.
 #[derive(Debug, clap::Args)]
 pub struct Daemon {
@@ -151,7 +151,7 @@ mod tests {
     }
 
     fn parse(line: &[&str]) -> Result<Command, clap::Error> {
-        Line::try_parse_from(std::iter::once("belmont").chain(line.iter().copied()))
+        Line::try_parse_from(std::iter::once("locket").chain(line.iter().copied()))
             .map(|line| line.command)
     }
 

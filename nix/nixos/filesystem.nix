@@ -1,4 +1,4 @@
-# Every belmont host's filesystems. The root is tmpfs, so each boot starts it empty. The disk holds
+# Every locket host's filesystems. The root is tmpfs, so each boot starts it empty. The disk holds
 # two partitions, found by label: the ESP, mounted at /boot, and the pool, mounted at /pool, which
 # holds what persists. /nix, /var, /home and /etc/machine-id bind from the same paths under /pool.
 #

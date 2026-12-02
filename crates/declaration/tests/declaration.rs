@@ -400,7 +400,7 @@ fn hosts_resolve_their_roles_users_and_files() {
     );
     assert_eq!(
         guest.shares().collect::<Vec<_>>(),
-        ["code", ".config/belmont"]
+        ["code", ".config/locket"]
     );
     assert_eq!(dev.platform().to_string(), "aarch64-linux");
     let guests: Vec<_> = declaration
@@ -752,11 +752,11 @@ fn relay_is_the_one_the_declaration_names() {
 
     let dir = fixture_copy();
     rewrite(dir.path(), MANIFEST, |text| {
-        let belmont = "belmont    = \"github:something-in-reality/belmont\"";
-        assert!(text.contains(belmont));
+        let locket = "locket    = \"github:something-in-reality/locket\"";
+        assert!(text.contains(locket));
         text.replacen(
-            belmont,
-            &format!("{belmont}\nrelay      = \"https://relay.example.org\""),
+            locket,
+            &format!("{locket}\nrelay      = \"https://relay.example.org\""),
             1,
         )
     });
@@ -826,7 +826,7 @@ async fn services_are_read_from_the_declarations_root_without_a_cluster() {
         let token = format!("services/{provider}/token.secret");
         (
             provider.to_owned(),
-            format!("secret `{token}` not found; seal it with `belmont seal {token}`"),
+            format!("secret `{token}` not found; seal it with `locket seal {token}`"),
         )
     };
     assert_eq!(
@@ -956,7 +956,7 @@ async fn cloud_hosts_declare_their_projects_resources() {
         unread_beside(dir.path(), Some(&declaration)).await,
         [
             "google-cloud: secret `services/google-cloud/token.secret` not found; seal it with \
-             `belmont seal services/google-cloud/token.secret`"
+             `locket seal services/google-cloud/token.secret`"
         ]
     );
     assert_eq!(

@@ -299,7 +299,7 @@ fn two_objects_of_one_name_are_a_failure() {
     let key = |id: &str| {
         github(
             github::Kind::DeployKey {
-                repository: "belmont".into(),
+                repository: "locket".into(),
                 title: "deploy".into(),
             },
             id,
@@ -316,14 +316,14 @@ fn two_objects_of_one_name_are_a_failure() {
     let plan = Plan::new(undeclared.resources(), &owner(vec![key("41"), key("42")]));
     assert_eq!(
         lines(&plan),
-        ["github/012-dev/deploy_key/belmont/deploy failed duplicate name: held as 41, 42"]
+        ["github/012-dev/deploy_key/locket/deploy failed duplicate name: held as 41, 42"]
     );
     let declared = Declaration::new([Source {
         provider: "github",
         account: "012-dev",
         default: "",
         files: BTreeMap::from([(
-            "belmont",
+            "locket",
             "[deploy-keys.deploy]\nkey = \"ssh-ed25519 BBBB\"\nread_only = true",
         )]),
     }])
@@ -333,7 +333,7 @@ fn two_objects_of_one_name_are_a_failure() {
         key("42"),
         github(
             github::Kind::Repository {
-                name: "belmont".into(),
+                name: "locket".into(),
             },
             "7",
             json!({}),
@@ -342,7 +342,7 @@ fn two_objects_of_one_name_are_a_failure() {
     let plan = Plan::new(declared.resources(), &held);
     assert!(
         lines(&plan).contains(&String::from(
-            "github/012-dev/deploy_key/belmont/deploy failed duplicate name: held as 41, 42"
+            "github/012-dev/deploy_key/locket/deploy failed duplicate name: held as 41, 42"
         )),
         "{:?}",
         lines(&plan)
@@ -529,10 +529,10 @@ fn a_declaration_refuses_what_its_grammar_forbids() {
         ),
         (
             Source {
-                account: "Belmont_012",
+                account: "Locket_012",
                 ..resend
             },
-            "invalid account `Belmont_012` of resend",
+            "invalid account `Locket_012` of resend",
         ),
     ];
     for (source, expected) in cases {
@@ -567,7 +567,7 @@ fn record(id: &str, r#type: &str, name: &str, content: &str, fields: Json) -> Li
     }
 }
 
-// A record's defaults are declared where its file leaves them out: one proxied outside belmont
+// A record's defaults are declared where its file leaves them out: one proxied outside locket
 // is a change, which discloses the origin; one held at the defaults is unchanged.
 #[test]
 fn a_kinds_defaults_are_compared_as_declared() {
@@ -613,7 +613,7 @@ fn a_kinds_defaults_are_compared_as_declared() {
 
 // A creation whose declared fields an undeclared resource of its kind holds may be a rename,
 // and is named so; one that declares nothing beyond its kind's defaults, a TXT record keyed by
-// its content among the apex's, is no rename. What the zone's answers hold that belmont does not
+// its content among the apex's, is no rename. What the zone's answers hold that locket does not
 // read is named once for the provider.
 #[test]
 fn a_possible_rename_and_unread_members_are_noted() {
@@ -664,7 +664,7 @@ fn a_possible_rename_and_unread_members_are_noted() {
     assert_eq!(
         notes,
         [
-            "cloudflare cloudflare returns fields belmont does not read: result[].comment, \
+            "cloudflare cloudflare returns fields locket does not read: result[].comment, \
              result[].tags",
             "cloudflare/012.dev/dns_record/MX/012.dev may be a rename of \
              cloudflare/012.dev/dns_record/MX/mail.012.dev, which holds its fields",

@@ -17,7 +17,7 @@ use crate::topology::{Role, Topology};
 pub type Declarations = watch::Receiver<Option<Record<Declaration>>>;
 
 /// The record of a published declaration: the cluster's topology and the build of each host's
-/// system. A signed `belmont` process appends it; the newest is the cluster's declaration.
+/// system. A signed `locket` process appends it; the newest is the cluster's declaration.
 ///
 /// Each build is of a host of the topology, by a builder its roles name or by the host itself.
 /// [`Declaration::new`] holds this, and deserializing goes through it.
@@ -43,7 +43,7 @@ impl TryFrom<Fields> for Declaration {
     }
 }
 
-/// One host's system as `belmont apply` evaluated it.
+/// One host's system as `locket apply` evaluated it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Build {
     /// The system's derivation: its `.drv` file and the toplevel it builds.

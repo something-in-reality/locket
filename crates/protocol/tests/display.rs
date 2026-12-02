@@ -95,14 +95,14 @@ fn status_names_its_system_or_failed_switch() {
 #[test]
 fn diagnostic_reads_as_a_journal_line() {
     let diagnostic = Diagnostic {
-        unit: "belmont-switch.service".into(),
+        unit: "locket-switch.service".into(),
         priority: Priority::Error,
         time: "2026-11-18T09:30:00.9Z".parse().expect("a time"),
         message: "activation failed\nexit status 4".into(),
     };
     assert_eq!(
         diagnostic.to_string(),
-        "belmont-switch.service err: activation failed\\nexit status 4"
+        "locket-switch.service err: activation failed\\nexit status 4"
     );
     assert_eq!("warning".parse::<Priority>(), Ok(Priority::Warning));
     assert_eq!(Priority::from_repr(6), Some(Priority::Informational));

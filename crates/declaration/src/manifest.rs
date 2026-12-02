@@ -19,7 +19,7 @@ pub const CLUSTERS: &str = "clusters";
 /// The extension of a cluster's file, which its owner writes.
 const MANIFEST: &str = "toml";
 
-/// The extension of the file that locks a cluster's flake inputs, which belmont writes.
+/// The extension of the file that locks a cluster's flake inputs, which locket writes.
 const LOCK: &str = "lock";
 
 /// Returns the path of cluster `name`'s file in `declaration`: `clusters/<name>.toml`.
@@ -123,8 +123,8 @@ pub(crate) struct Cluster {
     pub(crate) nixpkgs: FlakeRef,
     /// The flake reference of the nix-darwin the darwin hosts compose with.
     pub(crate) nix_darwin: Option<FlakeRef>,
-    /// The flake reference belmont's commits are fetched from, without a revision.
-    pub(crate) belmont: FlakeRef,
+    /// The flake reference locket's commits are fetched from, without a revision.
+    pub(crate) locket: FlakeRef,
     /// The URL of the relay the cluster's endpoints use, or n0's relays if absent.
     pub(crate) relay: Option<RelayUrl>,
 }
@@ -350,7 +350,7 @@ mod tests {
             r#"
             [cluster]
             nixpkgs = "github:NixOS/nixpkgs/nixos-unstable"
-            belmont = "github:something-in-reality/belmont"
+            locket = "github:something-in-reality/locket"
             [roles]
             {roles}
             [hosts.a]
@@ -403,8 +403,8 @@ mod tests {
     // `with` and a darwin host `laptop` on aarch64, with the nix-darwin that composes it.
     fn with_darwin(roles: &str) -> String {
         with(roles).replacen(
-            "belmont =",
-            "nix-darwin = \"github:nix-darwin/nix-darwin\"\n            belmont =",
+            "locket =",
+            "nix-darwin = \"github:nix-darwin/nix-darwin\"\n            locket =",
             1,
         ) + "[hosts.laptop]\nsystem = \"aarch64-darwin\"\n"
     }
@@ -735,9 +735,9 @@ mod tests {
                 "unknown field `state-version`",
             ),
             (
-                "belmont = \"github:something-in-reality/belmont\"",
+                "locket = \"github:something-in-reality/locket\"",
                 "",
-                "missing field `belmont`",
+                "missing field `locket`",
             ),
             (
                 "system = \"aarch64-linux\"",

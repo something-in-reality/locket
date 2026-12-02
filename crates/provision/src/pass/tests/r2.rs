@@ -179,7 +179,7 @@ async fn an_undeclared_bucket_is_deleted() {
 }
 
 // Cloudflare's refusal to delete a bucket that holds objects fails the deletion and says so;
-// belmont removes no object.
+// locket removes no object.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_bucket_that_holds_objects_is_not_deleted() {
     let server = MockServer::start().await;

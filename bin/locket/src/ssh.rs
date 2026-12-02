@@ -1,19 +1,19 @@
-//! `belmont ssh <HOST> [-- <COMMAND>...]`: OpenSSH's `ssh` to a host, a NixOS host or a Mac,
-//! whose sshd logs in its primary user alone; and `belmont proxy <host>`, the `ProxyCommand` its
+//! `locket ssh <HOST> [-- <COMMAND>...]`: OpenSSH's `ssh` to a host, a NixOS host or a Mac,
+//! whose sshd logs in its primary user alone; and `locket proxy <host>`, the `ProxyCommand` its
 //! connection runs through.
 //!
-//! `belmont ssh` finds the cluster as each reaching verb does ([`Settings::source`]) and writes
-//! the client's configuration to `~/.ssh/belmont/<cluster>/` for the target, for the NixOS hosts
+//! `locket ssh` finds the cluster as each reaching verb does ([`Settings::source`]) and writes
+//! the client's configuration to `~/.ssh/locket/<cluster>/` for the target, for the NixOS hosts
 //! the declaration declares when it runs in one, and for each host the configuration holds
 //! already. Each host's keys derive from the root seed by the cluster's name and the host's, so
-//! `belmont ssh` reaches nothing but the target. It then replaces itself with the `ssh` of
-//! belmont's closure reading the configuration. Each `ssh` opens a connection of its own through
+//! `locket ssh` reaches nothing but the target. It then replaces itself with the `ssh` of
+//! locket's closure reading the configuration. Each `ssh` opens a connection of its own through
 //! `proxy`, whose errors reach the terminal. Plain `ssh` reads the same configuration through
-//! `Include ~/.ssh/belmont/*/config` in `~/.ssh/config`. `proxy` reads the cluster's name and
+//! `Include ~/.ssh/locket/*/config` in `~/.ssh/config`. `proxy` reads the cluster's name and
 //! pinned identity alone: the host's id derives from the root seed by the cluster's name and the
 //! host's, and the endpoint binds on the relay the identity pins.
 //!
-//! In a declaration `belmont ssh` refuses a host the cluster does not declare, and root on
+//! In a declaration `locket ssh` refuses a host the cluster does not declare, and root on
 //! a Mac. From a machine's membership the connection answers both: a name that is no host's
 //! fails to connect, and a Mac's sshd refuses root.
 
@@ -32,7 +32,7 @@ use tokio::net::UnixStream;
 use crate::cluster::Reach;
 use crate::settings::{self, Settings, Source};
 
-/// The host and the user `belmont ssh` names: `HOST` or `USER@HOST`.
+/// The host and the user `locket ssh` names: `HOST` or `USER@HOST`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Target {
     /// The user, when named; ssh's own default, the local user, otherwise.
@@ -102,12 +102,12 @@ pub(crate) fn run(settings: &Settings, target: Target, command: &[String]) -> Re
 }
 
 /// Writes the client's configuration of the cluster `name` under `root` to
-/// `~/.ssh/belmont/<name>/` for `hosts`, each reached through `belmont proxy` with the
+/// `~/.ssh/locket/<name>/` for `hosts`, each reached through `locket proxy` with the
 /// declaration `infrastructure` when the cluster was found in one, and returns the client.
 ///
 /// # Errors
 ///
-/// The home, this belmont or the root seed failing to be found, and the configuration failing
+/// The home, this locket or the root seed failing to be found, and the configuration failing
 /// to write.
 pub(crate) fn client(
     settings: &Settings,
@@ -172,15 +172,15 @@ fn threaded(mut input: impl io::Read + Send + 'static) -> io::Result<UnixStream>
     UnixStream::from_std(reader)
 }
 
-/// Returns the directory of the cluster `name`'s client configuration: `~/.ssh/belmont/<name>`.
+/// Returns the directory of the cluster `name`'s client configuration: `~/.ssh/locket/<name>`.
 fn directory(name: &Name) -> Result<PathBuf> {
     let home = std::env::home_dir().context("home directory not found")?;
-    Ok(home.join(".ssh").join("belmont").join(name.as_str()))
+    Ok(home.join(".ssh").join("locket").join(name.as_str()))
 }
 
-/// Returns the `ProxyCommand` of the cluster `name`: this `belmont`, with the root seed `seed` by
+/// Returns the `ProxyCommand` of the cluster `name`: this `locket`, with the root seed `seed` by
 /// absolute path, and the declaration `infrastructure` by absolute path with the
-/// cluster's name when `belmont ssh` found the cluster there, running `proxy` for the host ssh names as
+/// cluster's name when `locket ssh` found the cluster there, running `proxy` for the host ssh names as
 /// `%n`. Without a directory, `proxy` finds the cluster by this machine's membership. On a Mac,
 /// a guest of the Mac is reached through its hypervisor first ([`direct`]).
 fn proxy_command(infrastructure: Option<&Path>, seed: &Path, name: &Name) -> Result<String> {
@@ -209,9 +209,9 @@ fn direct(hypervisor: &Path, proxy: &str) -> Result<String> {
     Ok(shlex::try_join(["/bin/sh", "-c", &script])?)
 }
 
-/// Returns `belmont proxy %n` as [`proxy_command`] states it.
+/// Returns `locket proxy %n` as [`proxy_command`] states it.
 fn proxy_words(infrastructure: Option<&Path>, seed: &Path, name: &Name) -> Result<String> {
-    let program = std::env::current_exe().context("failed to find the path of this belmont")?;
+    let program = std::env::current_exe().context("failed to find the path of this locket")?;
     let seed = fs_err::canonicalize(seed)?;
     let mut words = vec![text(&program)?.to_owned()];
     if let Some(infrastructure) = infrastructure {
@@ -322,8 +322,8 @@ mod tests {
         assert_eq!(read.expect("the input to its end"), b"end");
     }
 
-    // The proxy names this belmont, the seed by absolute path, and ssh's `%n`; with the
-    // declaration `belmont ssh` found the cluster in, that directory by absolute path and the
+    // The proxy names this locket, the seed by absolute path, and ssh's `%n`; with the
+    // declaration `locket ssh` found the cluster in, that directory by absolute path and the
     // cluster; without one, nothing more, and proxy finds the cluster by the machine's membership.
     #[test]
     fn proxy_command_carries_the_settings() {
@@ -361,15 +361,15 @@ mod tests {
     fn a_guest_of_this_mac_is_reached_through_its_hypervisor_first() {
         let command = direct(
             Path::new("/Users/dyl/My Apps/hypervisor"),
-            "belmont proxy %n",
+            "locket proxy %n",
         )
         .expect("a command");
         let words = shlex::split(&command).expect("shell words");
         assert_eq!(words[..2], ["/bin/sh", "-c"]);
         assert_eq!(
             words[2],
-            "[ -e /var/lib/belmont/guests/%n.toml ] && '/Users/dyl/My Apps/hypervisor' connect \
-             /var/lib/belmont/guests/%n.toml || exec belmont proxy %n"
+            "[ -e /var/lib/locket/guests/%n.toml ] && '/Users/dyl/My Apps/hypervisor' connect \
+             /var/lib/locket/guests/%n.toml || exec locket proxy %n"
         );
     }
 }

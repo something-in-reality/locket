@@ -69,15 +69,15 @@ fn error(status: u16, message: &str) -> ResponseTemplate {
     }))
 }
 
-/// The instance `belmont-forge` as Compute answers it, in `status`, of `machine_type`.
+/// The instance `locket-forge` as Compute answers it, in `status`, of `machine_type`.
 fn held_instance(status: &str, machine_type: &str) -> Json {
     json!({
-        "kind": "compute#instance", "id": "7", "name": "belmont-forge",
+        "kind": "compute#instance", "id": "7", "name": "locket-forge",
         "zone": format!("https://www.googleapis.com/compute/v1/projects/{PROJECT}/zones/us-central1-a"),
         "machineType": format!("https://www.googleapis.com/compute/v1/projects/{PROJECT}/zones/us-central1-a/machineTypes/{machine_type}"),
         "status": status,
         "disks": [{ "boot": true, "diskSizeGb": "100", "architecture": "ARM64", "autoDelete": true }],
-        "tags": { "items": ["belmont-forge"] },
+        "tags": { "items": ["locket-forge"] },
     })
 }
 
@@ -94,13 +94,13 @@ fn a_host_declares_its_address_firewall_rule_and_instance() {
     assert_eq!(
         lines,
         [
-            "google-cloud/acme-infra/network/belmont {\"autoCreateSubnetworks\":true,\"mtu\":1500}",
-            "google-cloud/acme-infra/address/us-central1/belmont-forge \
+            "google-cloud/acme-infra/network/locket {\"autoCreateSubnetworks\":true,\"mtu\":1500}",
+            "google-cloud/acme-infra/address/us-central1/locket-forge \
              {\"addressType\":\"EXTERNAL\",\"networkTier\":\"PREMIUM\"}",
-            "google-cloud/acme-infra/firewall/belmont-forge \
+            "google-cloud/acme-infra/firewall/locket-forge \
              {\"allowed\":[\"tcp:443\",\"udp:23566\",\"udp:443\"],\"sourceRanges\":[\"0.0.0.0/0\"],\
-             \"targetTags\":[\"belmont-forge\"]}",
-            "google-cloud/acme-infra/instance/belmont-forge \
+             \"targetTags\":[\"locket-forge\"]}",
+            "google-cloud/acme-infra/instance/locket-forge \
              {\"architecture\":\"ARM64\",\"diskSizeGb\":100,\"machineType\":\"c4a-standard-4\",\
              \"status\":\"RUNNING\",\"zone\":\"us-central1-a\"}",
         ]
@@ -180,14 +180,14 @@ fn instance_change(changed: Json) -> Change {
     let resource = Resource {
         account: String::from(PROJECT),
         kind: ResourceKind::GoogleCloud(Kind::Instance {
-            name: String::from("belmont-forge"),
+            name: String::from("locket-forge"),
         }),
     };
     let mut fields = declaration.resources()[&resource].clone();
     fields.extend(serde_json::from_value::<Fields<Json>>(changed).expect("fields"));
     let held = Listed {
         kind: resource.kind.clone(),
-        id: String::from("us-central1-a/belmont-forge"),
+        id: String::from("us-central1-a/locket-forge"),
         fields,
     };
     let declared = BTreeMap::from([(resource.clone(), declaration.resources()[&resource].clone())]);
@@ -254,9 +254,9 @@ async fn a_project_is_read_only_with_the_clusters_hosts() {
     );
 }
 
-/// Mounts the lists of the project: the network `default` and `belmont`; an address, a firewall
-/// rule and an instance of belmont's and one of the owner's each; an image and a bucket an
-/// interrupted creation of `belmont-old` left.
+/// Mounts the lists of the project: the network `default` and `locket`; an address, a firewall
+/// rule and an instance of locket's and one of the owner's each; an image and a bucket an
+/// interrupted creation of `locket-old` left.
 async fn serve_lists(server: &MockServer) {
     let answer = |body: Json| ResponseTemplate::new(200).set_body_json(body);
     Mock::given(method("GET"))
@@ -265,7 +265,7 @@ async fn serve_lists(server: &MockServer) {
             "kind": "compute#networkList",
             "items": [
                 { "name": "default", "autoCreateSubnetworks": true, "mtu": 1460 },
-                { "name": "belmont", "autoCreateSubnetworks": true, "mtu": 1500 },
+                { "name": "locket", "autoCreateSubnetworks": true, "mtu": 1500 },
             ],
         })))
         .expect(1)
@@ -277,7 +277,7 @@ async fn serve_lists(server: &MockServer) {
             "kind": "compute#addressAggregatedList",
             "items": {
                 "regions/us-central1": { "addresses": [
-                    { "name": "belmont-forge", "address": "203.0.113.7", "addressType": "EXTERNAL",
+                    { "name": "locket-forge", "address": "203.0.113.7", "addressType": "EXTERNAL",
                       "networkTier": "PREMIUM",
                       "region": format!("https://www.googleapis.com/compute/v1/projects/{PROJECT}/regions/us-central1") },
                     { "name": "website", "address": "203.0.113.8", "addressType": "EXTERNAL",
@@ -294,12 +294,12 @@ async fn serve_lists(server: &MockServer) {
         .and(path(compute("global/firewalls")))
         .respond_with(answer(json!({
             "items": [
-                { "name": "belmont-forge", "direction": "INGRESS",
+                { "name": "locket-forge", "direction": "INGRESS",
                   "allowed": [
                       { "IPProtocol": "udp", "ports": ["23566", "443"] },
                       { "IPProtocol": "tcp", "ports": ["443"] },
                   ],
-                  "sourceRanges": ["0.0.0.0/0"], "targetTags": ["belmont-forge"] },
+                  "sourceRanges": ["0.0.0.0/0"], "targetTags": ["locket-forge"] },
                 { "name": "default-allow-ssh", "allowed": [{ "IPProtocol": "tcp", "ports": ["22"] }] },
             ],
         })))
@@ -322,7 +322,7 @@ async fn serve_lists(server: &MockServer) {
     Mock::given(method("GET"))
         .and(path(compute("global/images")))
         .respond_with(answer(json!({
-            "items": [{ "name": "belmont-old" }, { "name": "debian-custom" }],
+            "items": [{ "name": "locket-old" }, { "name": "debian-custom" }],
         })))
         .expect(1)
         .mount(server)
@@ -330,20 +330,20 @@ async fn serve_lists(server: &MockServer) {
     Mock::given(method("GET"))
         .and(path("/storage/v1/b"))
         .and(query_param("project", PROJECT))
-        .and(query_param("prefix", "acme-infra-belmont-"))
+        .and(query_param("prefix", "acme-infra-locket-"))
         .respond_with(answer(json!({
             "kind": "storage#buckets",
-            "items": [{ "name": "acme-infra-belmont-old" }, { "name": "acme-infra-belmont-gone" }],
+            "items": [{ "name": "acme-infra-locket-old" }, { "name": "acme-infra-locket-gone" }],
         })))
         .expect(1)
         .mount(server)
         .await;
 }
 
-// A read lists the network `belmont` and each object named `belmont-…`, each as the plan
+// A read lists the network `locket` and each object named `locket-…`, each as the plan
 // compares it, and what interrupted creations staged, an image and a bucket of one name as one.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_read_lists_what_belmont_named() {
+async fn a_read_lists_what_locket_named() {
     let server = MockServer::start().await;
     serve_lists(&server).await;
     let listing = client(&server, None).read(&[]).await.expect("a read");
@@ -362,17 +362,17 @@ async fn a_read_lists_what_belmont_named() {
     assert_eq!(
         lines,
         [
-            "network/belmont belmont {\"autoCreateSubnetworks\":true,\"mtu\":1500}",
-            "address/us-central1/belmont-forge us-central1/belmont-forge \
+            "network/locket locket {\"autoCreateSubnetworks\":true,\"mtu\":1500}",
+            "address/us-central1/locket-forge us-central1/locket-forge \
              {\"address\":\"203.0.113.7\",\"addressType\":\"EXTERNAL\",\"networkTier\":\"PREMIUM\"}",
-            "firewall/belmont-forge belmont-forge \
+            "firewall/locket-forge locket-forge \
              {\"allowed\":[\"tcp:443\",\"udp:23566\",\"udp:443\"],\"sourceRanges\":[\"0.0.0.0/0\"],\
-             \"targetTags\":[\"belmont-forge\"]}",
-            "instance/belmont-forge us-central1-a/belmont-forge \
+             \"targetTags\":[\"locket-forge\"]}",
+            "instance/locket-forge us-central1-a/locket-forge \
              {\"architecture\":\"ARM64\",\"diskSizeGb\":100,\"machineType\":\"c4a-standard-4\",\
              \"status\":\"RUNNING\",\"zone\":\"us-central1-a\"}",
-            "staging/belmont-gone belmont-gone {\"bucket\":\"acme-infra-belmont-gone\",\"image\":false}",
-            "staging/belmont-old belmont-old {\"bucket\":\"acme-infra-belmont-old\",\"image\":true}",
+            "staging/locket-gone locket-gone {\"bucket\":\"acme-infra-locket-gone\",\"image\":false}",
+            "staging/locket-old locket-old {\"bucket\":\"acme-infra-locket-old\",\"image\":true}",
         ]
     );
 }
@@ -406,17 +406,17 @@ async fn a_project_plans_against_what_it_holds() {
     assert_eq!(
         lines,
         [
-            "google-cloud/acme-infra/network/belmont unchanged",
-            "google-cloud/acme-infra/address/us-central1/belmont-forge unchanged",
-            "google-cloud/acme-infra/firewall/belmont-forge unchanged",
-            "google-cloud/acme-infra/instance/belmont-forge unchanged",
-            "google-cloud/acme-infra/staging/belmont-gone removed",
-            "google-cloud/acme-infra/staging/belmont-old removed",
+            "google-cloud/acme-infra/network/locket unchanged",
+            "google-cloud/acme-infra/address/us-central1/locket-forge unchanged",
+            "google-cloud/acme-infra/firewall/locket-forge unchanged",
+            "google-cloud/acme-infra/instance/locket-forge unchanged",
+            "google-cloud/acme-infra/staging/locket-gone removed",
+            "google-cloud/acme-infra/staging/locket-old removed",
         ]
     );
 }
 
-/// Mounts the deletion of what the creation of `belmont-forge` staged, answered by
+/// Mounts the deletion of what the creation of `locket-forge` staged, answered by
 /// `image`, `object` and `bucket`, each expected `times`.
 async fn serve_unstage(
     server: &MockServer,
@@ -424,21 +424,21 @@ async fn serve_unstage(
     times: u64,
 ) {
     Mock::given(method("DELETE"))
-        .and(path(compute("global/images/belmont-forge")))
+        .and(path(compute("global/images/locket-forge")))
         .respond_with(image)
         .up_to_n_times(times)
         .expect(times)
         .mount(server)
         .await;
     Mock::given(method("DELETE"))
-        .and(path("/storage/v1/b/acme-infra-belmont-forge/o/disk.tar.gz"))
+        .and(path("/storage/v1/b/acme-infra-locket-forge/o/disk.tar.gz"))
         .respond_with(object)
         .up_to_n_times(times)
         .expect(times)
         .mount(server)
         .await;
     Mock::given(method("DELETE"))
-        .and(path("/storage/v1/b/acme-infra-belmont-forge"))
+        .and(path("/storage/v1/b/acme-infra-locket-forge"))
         .respond_with(bucket)
         .up_to_n_times(times)
         .expect(times)
@@ -447,7 +447,7 @@ async fn serve_unstage(
 }
 
 /// Mounts the machine type `c4a-standard-4` of `architecture`, and the address
-/// `belmont-forge`.
+/// `locket-forge`.
 async fn serve_machine(server: &MockServer, architecture: &str) {
     Mock::given(method("GET"))
         .and(path(compute(
@@ -460,9 +460,9 @@ async fn serve_machine(server: &MockServer, architecture: &str) {
         .mount(server)
         .await;
     Mock::given(method("GET"))
-        .and(path(compute("regions/us-central1/addresses/belmont-forge")))
+        .and(path(compute("regions/us-central1/addresses/locket-forge")))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-            "name": "belmont-forge", "address": "203.0.113.7", "addressType": "EXTERNAL",
+            "name": "locket-forge", "address": "203.0.113.7", "addressType": "EXTERNAL",
         })))
         .expect(1)
         .mount(server)
@@ -495,18 +495,18 @@ async fn an_instance_is_created_from_its_hosts_staged_disk() {
         .and(path("/storage/v1/b"))
         .and(query_param("project", PROJECT))
         .and(body_partial_json(json!({
-            "name": "acme-infra-belmont-forge", "location": "us-central1",
+            "name": "acme-infra-locket-forge", "location": "us-central1",
             "iamConfiguration": { "uniformBucketLevelAccess": { "enabled": true } },
         })))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-            "name": "acme-infra-belmont-forge",
+            "name": "acme-infra-locket-forge",
         })))
         .expect(1)
         .mount(&server)
         .await;
     let session = format!("{}/upload/session/1", server.uri());
     Mock::given(method("POST"))
-        .and(path("/upload/storage/v1/b/acme-infra-belmont-forge/o"))
+        .and(path("/upload/storage/v1/b/acme-infra-locket-forge/o"))
         .and(query_param("uploadType", "resumable"))
         .and(query_param("name", "disk.tar.gz"))
         .respond_with(ResponseTemplate::new(200).insert_header("location", session.as_str()))
@@ -522,9 +522,9 @@ async fn an_instance_is_created_from_its_hosts_staged_disk() {
     Mock::given(method("POST"))
         .and(path(compute("global/images")))
         .and(body_partial_json(json!({
-            "name": "belmont-forge",
+            "name": "locket-forge",
             "architecture": "ARM64",
-            "rawDisk": { "source": "https://storage.googleapis.com/acme-infra-belmont-forge/disk.tar.gz" },
+            "rawDisk": { "source": "https://storage.googleapis.com/acme-infra-locket-forge/disk.tar.gz" },
             "guestOsFeatures": [{ "type": "UEFI_COMPATIBLE" }, { "type": "GVNIC" }],
         })))
         .respond_with(done())
@@ -534,22 +534,22 @@ async fn an_instance_is_created_from_its_hosts_staged_disk() {
     Mock::given(method("POST"))
         .and(path(compute("zones/us-central1-a/instances")))
         .and(body_partial_json(json!({
-            "name": "belmont-forge",
+            "name": "locket-forge",
             "machineType": "zones/us-central1-a/machineTypes/c4a-standard-4",
             "disks": [{
                 "boot": true, "autoDelete": true,
                 "initializeParams": {
-                    "diskName": "belmont-forge", "diskSizeGb": "100",
+                    "diskName": "locket-forge", "diskSizeGb": "100",
                     "diskType": "zones/us-central1-a/diskTypes/hyperdisk-balanced",
-                    "sourceImage": "projects/acme-infra/global/images/belmont-forge",
+                    "sourceImage": "projects/acme-infra/global/images/locket-forge",
                 },
             }],
             "networkInterfaces": [{
-                "network": "global/networks/belmont", "nicType": "GVNIC",
+                "network": "global/networks/locket", "nicType": "GVNIC",
                 "accessConfigs": [{ "type": "ONE_TO_ONE_NAT", "natIP": "203.0.113.7",
                                     "networkTier": "PREMIUM" }],
             }],
-            "tags": { "items": ["belmont-forge"] },
+            "tags": { "items": ["locket-forge"] },
             "shieldedInstanceConfig": { "enableSecureBoot": false },
         })))
         .respond_with(done())
@@ -557,7 +557,7 @@ async fn an_instance_is_created_from_its_hosts_staged_disk() {
         .mount(&server)
         .await;
     Mock::given(method("GET"))
-        .and(path(compute("zones/us-central1-a/instances/belmont-forge")))
+        .and(path(compute("zones/us-central1-a/instances/locket-forge")))
         .respond_with(
             ResponseTemplate::new(200).set_body_json(held_instance("RUNNING", "c4a-standard-4")),
         )
@@ -566,12 +566,12 @@ async fn an_instance_is_created_from_its_hosts_staged_disk() {
         .await;
 
     let disk = Disk(b"a GPT disk");
-    let name = String::from("belmont-forge");
+    let name = String::from("locket-forge");
     let created = client(&server, Some(&disk))
         .create(&Kind::Instance { name }, &instance_fields())
         .await
         .expect("created");
-    assert_eq!(created.id, "us-central1-a/belmont-forge");
+    assert_eq!(created.id, "us-central1-a/locket-forge");
     let requests = server.received_requests().await.expect("requests");
     let creating = requests
         .iter()
@@ -582,8 +582,8 @@ async fn an_instance_is_created_from_its_hosts_staged_disk() {
         .map(|request| request.url.path())
         .collect();
     assert!(
-        after.contains(&compute("global/images/belmont-forge").as_str())
-            && after.contains(&"/storage/v1/b/acme-infra-belmont-forge"),
+        after.contains(&compute("global/images/locket-forge").as_str())
+            && after.contains(&"/storage/v1/b/acme-infra-locket-forge"),
         "the staging is deleted after the creation: {after:?}"
     );
     let upload = requests
@@ -612,7 +612,7 @@ async fn a_machine_type_of_another_architecture_is_refused_first() {
         .expect(1)
         .mount(&server)
         .await;
-    let name = String::from("belmont-forge");
+    let name = String::from("locket-forge");
     let refused = client(&server, Some(&Disk(b"")))
         .create(&Kind::Instance { name }, &instance_fields())
         .await;
@@ -642,14 +642,14 @@ async fn a_failed_creation_deletes_what_it_staged() {
         .expect(1)
         .mount(&server)
         .await;
-    let name = String::from("belmont-forge");
+    let name = String::from("locket-forge");
     let failed = client(&server, Some(&Disk(b"a GPT disk")))
         .create(&Kind::Instance { name }, &instance_fields())
         .await;
     assert_eq!(
         failed,
         Err(Failure::Refused(String::from(
-            "failed to create bucket `acme-infra-belmont-forge`: 409: Your previous request to \
+            "failed to create bucket `acme-infra-locket-forge`: 409: Your previous request to \
              create the named bucket succeeded"
         )))
     );
@@ -660,10 +660,10 @@ async fn a_failed_creation_deletes_what_it_staged() {
 #[tokio::test(flavor = "multi_thread")]
 async fn an_instance_is_resized_with_its_machine_stopped() {
     let server = MockServer::start().await;
-    let instance = compute("zones/us-central1-a/instances/belmont-forge");
+    let instance = compute("zones/us-central1-a/instances/locket-forge");
     Mock::given(method("POST"))
         .and(path(compute(
-            "zones/us-central1-a/disks/belmont-forge/resize",
+            "zones/us-central1-a/disks/locket-forge/resize",
         )))
         .and(body_partial_json(json!({ "sizeGb": "200" })))
         .respond_with(done())
@@ -701,9 +701,9 @@ async fn an_instance_is_resized_with_its_machine_stopped() {
         .await;
     let held = Listed {
         kind: ResourceKind::GoogleCloud(Kind::Instance {
-            name: String::from("belmont-forge"),
+            name: String::from("locket-forge"),
         }),
-        id: String::from("us-central1-a/belmont-forge"),
+        id: String::from("us-central1-a/locket-forge"),
         fields: Fields::new(),
     };
     let fields = Fields::from([
@@ -713,7 +713,7 @@ async fn an_instance_is_resized_with_its_machine_stopped() {
     let updated = client(&server, None)
         .update(
             &Kind::Instance {
-                name: String::from("belmont-forge"),
+                name: String::from("locket-forge"),
             },
             &held,
             &fields,
@@ -738,7 +738,7 @@ async fn an_instance_is_resized_with_its_machine_stopped() {
         .collect();
     assert_eq!(
         order,
-        ["resize", "stop", "setMachineType", "start", "belmont-forge"]
+        ["resize", "stop", "setMachineType", "start", "locket-forge"]
     );
 }
 
@@ -750,16 +750,16 @@ async fn objects_are_created_and_errors_classified() {
     Mock::given(method("POST"))
         .and(path(compute("global/networks")))
         .and(body_partial_json(json!({
-            "name": "belmont", "autoCreateSubnetworks": true, "mtu": 1500,
+            "name": "locket", "autoCreateSubnetworks": true, "mtu": 1500,
         })))
         .respond_with(done())
         .expect(1)
         .mount(&server)
         .await;
     Mock::given(method("GET"))
-        .and(path(compute("global/networks/belmont")))
+        .and(path(compute("global/networks/locket")))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-            "name": "belmont", "autoCreateSubnetworks": true, "mtu": 1500,
+            "name": "locket", "autoCreateSubnetworks": true, "mtu": 1500,
         })))
         .expect(1)
         .mount(&server)
@@ -767,41 +767,41 @@ async fn objects_are_created_and_errors_classified() {
     Mock::given(method("POST"))
         .and(path(compute("global/firewalls")))
         .and(body_partial_json(json!({
-            "name": "belmont-forge", "network": "global/networks/belmont", "direction": "INGRESS",
+            "name": "locket-forge", "network": "global/networks/locket", "direction": "INGRESS",
             "allowed": [
                 { "IPProtocol": "tcp", "ports": ["443"] },
                 { "IPProtocol": "udp", "ports": ["23566", "443"] },
             ],
-            "sourceRanges": ["0.0.0.0/0"], "targetTags": ["belmont-forge"],
+            "sourceRanges": ["0.0.0.0/0"], "targetTags": ["locket-forge"],
         })))
         .respond_with(done())
         .expect(1)
         .mount(&server)
         .await;
     Mock::given(method("GET"))
-        .and(path(compute("global/firewalls/belmont-forge")))
+        .and(path(compute("global/firewalls/locket-forge")))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-            "name": "belmont-forge",
+            "name": "locket-forge",
             "allowed": [
                 { "IPProtocol": "tcp", "ports": ["443"] },
                 { "IPProtocol": "udp", "ports": ["23566", "443"] },
             ],
-            "sourceRanges": ["0.0.0.0/0"], "targetTags": ["belmont-forge"],
+            "sourceRanges": ["0.0.0.0/0"], "targetTags": ["locket-forge"],
         })))
         .expect(1)
         .mount(&server)
         .await;
     Mock::given(method("DELETE"))
-        .and(path(compute("zones/us-central1-a/instances/belmont-gone")))
-        .respond_with(error(404, "The resource 'belmont-gone' was not found"))
+        .and(path(compute("zones/us-central1-a/instances/locket-gone")))
+        .respond_with(error(404, "The resource 'locket-gone' was not found"))
         .expect(1)
         .mount(&server)
         .await;
     Mock::given(method("DELETE"))
-        .and(path(compute("global/networks/belmont")))
+        .and(path(compute("global/networks/locket")))
         .respond_with(error(
             400,
-            "The network resource 'belmont' is already being used",
+            "The network resource 'locket' is already being used",
         ))
         .expect(1)
         .mount(&server)
@@ -820,14 +820,14 @@ async fn objects_are_created_and_errors_classified() {
     let rule = client.create(kind, fields).await.expect("a rule");
     assert_eq!(rule.fields, *fields);
     let gone = Kind::Instance {
-        name: String::from("belmont-gone"),
+        name: String::from("locket-gone"),
     };
     assert!(matches!(
-        client.delete(&gone, "us-central1-a/belmont-gone").await,
+        client.delete(&gone, "us-central1-a/locket-gone").await,
         Err(Failure::Absent(message)) if message.starts_with("404: ")
     ));
     assert!(matches!(
-        client.delete(&Kind::Network, "belmont").await,
+        client.delete(&Kind::Network, "locket").await,
         Err(Failure::Refused(message)) if message.contains("already being used")
     ));
 }

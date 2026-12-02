@@ -1,4 +1,4 @@
-# How every belmont host boots: UEFI firmware loads systemd-boot from the ESP's fallback path, and
+# How every locket host boots: UEFI firmware loads systemd-boot from the ESP's fallback path, and
 # systemd-boot loads the ESP's default NixOS generation, from the ESP mounted at /boot. The disk
 # alone decides what boots, so the firmware's variables stay as the platform set them.
 { lib, ... }:
@@ -8,7 +8,7 @@
 
   # Automatic Boot Assessment: each new entry carries a boot counter, and an entry whose boots
   # never reach boot-complete.target is skipped for the generation before. A failed boot ends in
-  # a reboot: the failure of belmont.nix's check before boot-complete.target, or the kernel's
+  # a reboot: the failure of locket.nix's check before boot-complete.target, or the kernel's
   # panic timeout.
   boot.loader.systemd-boot.bootCounting.enable = true;
 

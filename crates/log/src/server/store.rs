@@ -179,7 +179,7 @@ impl Store {
             topics: HashMap::new(),
         };
         thread::Builder::new()
-            .name("belmont-log-writer".to_owned())
+            .name("locket-log-writer".to_owned())
             .spawn(move || writer.run(queued))
             .expect("the operating system starts the writer thread");
         Ok(Store {

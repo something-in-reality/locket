@@ -9,19 +9,19 @@ use semver::Version;
 use serde::{Deserialize, Serialize};
 
 /// A host's record of the system it runs: the system it switched to or failed to, and its
-/// belmont's version, as a kubelet reports its own in its node's status. The host is its author.
+/// locket's version, as a kubelet reports its own in its node's status. The host is its author.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Status {
     /// The system the host switched to, or tried to.
     pub system: System,
     /// Whether the switch succeeded, or why it failed.
     pub result: Result<(), String>,
-    /// The version of the belmont the host runs.
-    pub belmont: Version,
+    /// The version of the locket the host runs.
+    pub locket: Version,
 }
 
 impl Status {
-    /// Returns the status of `system` with `result`, at this belmont's [`identity::VERSION`].
+    /// Returns the status of `system` with `result`, at this locket's [`identity::VERSION`].
     ///
     /// # Panics
     ///
@@ -31,7 +31,7 @@ impl Status {
         Status {
             system,
             result,
-            belmont: Version::parse(identity::VERSION).expect("the release version is a semver"),
+            locket: Version::parse(identity::VERSION).expect("the release version is a semver"),
         }
     }
 }

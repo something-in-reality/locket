@@ -27,7 +27,7 @@ pub(crate) trait Provider: fmt::Debug {
 
     /// Lists every resource the account holds of the kinds the provider creates on request, and
     /// of `scope`, the kinds the account declares, each with its fields as held, with the paths
-    /// of the answers' members belmont's types do not read.
+    /// of the answers' members locket's types do not read.
     async fn read(&self, scope: &[&Self::Kind]) -> Call<Listing>;
 
     /// Creates `kind` with `fields`, and returns it as the provider then holds it: from the

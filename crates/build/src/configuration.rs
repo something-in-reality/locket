@@ -1,6 +1,6 @@
 //! [`Configuration`]: everything nix and a host's process read of one host, of either class,
 //! rendered as TOML. Evaluation passes it on standard input, `lib.compose` reads it with
-//! `builtins.fromTOML` as the value of the option tree `belmont`, and the host's module writes its
+//! `builtins.fromTOML` as the value of the option tree `locket`, and the host's module writes its
 //! `process` table into the closure as the process's `--config`.
 
 use std::collections::BTreeSet;
@@ -16,17 +16,17 @@ use crate::builder;
 
 /// The directory of a hypervisor's guests, which the hypervisor's system creates at activation:
 /// each guest's own directory, `<name>/`, and its configuration, `<name>.toml`.
-pub const GUESTS: &str = "/var/lib/belmont/guests";
+pub const GUESTS: &str = "/var/lib/locket/guests";
 
 /// Returns the path of the disk the guest `name` boots from on its hypervisor: the image
-/// `belmont build <guest>` writes there, and the path the hypervisor's configuration names for the
+/// `locket build <guest>` writes there, and the path the hypervisor's configuration names for the
 /// guest's service.
 #[must_use]
 pub fn disk(name: &Name) -> PathBuf {
     Path::new(GUESTS).join(name.as_str()).join("disk.raw")
 }
 
-/// What `lib.compose` reads of one host, the option tree `belmont`: its name, its platform, its
+/// What `lib.compose` reads of one host, the option tree `locket`: its name, its platform, its
 /// state version, the name of the directories of managed files, `home/`, which a module's store
 /// copy leaves out, its modules, its users, the files it links to their store copies, its class
 /// with what that class alone reads, and its cluster's membership. The cluster's inputs reach
@@ -312,10 +312,7 @@ mod tests {
     #[test]
     fn guests_disk_is_below_its_directory() {
         let dev: Name = "dev".parse().expect("a name");
-        assert_eq!(
-            disk(&dev),
-            Path::new("/var/lib/belmont/guests/dev/disk.raw")
-        );
+        assert_eq!(disk(&dev), Path::new("/var/lib/locket/guests/dev/disk.raw"));
     }
 
     /// Returns `host`'s state version, which the declaration states.
@@ -386,14 +383,14 @@ mod tests {
         copy(&fixture(), declaration.path());
         let file = declaration.path().join("clusters/dev.toml");
         let manifest = fs::read_to_string(&file).expect("the cluster's file");
-        let shares = "shares = [\"code\", \".config/belmont\"] }";
+        let shares = "shares = [\"code\", \".config/locket\"] }";
         assert!(
             manifest.contains(shares),
             "the cluster's file states `{shares}`"
         );
         let nested = manifest.replacen(
             shares,
-            "shares = [\"code\", \".config/belmont\"], nested-virtualization = true, sound = true }",
+            "shares = [\"code\", \".config/locket\"], nested-virtualization = true, sound = true }",
             1,
         );
         fs::write(&file, nested).expect("the file");

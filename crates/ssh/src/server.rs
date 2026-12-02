@@ -48,7 +48,7 @@ const CONFIG: &str = "sshd_config";
 ///
 /// # fn serve(endpoint: Endpoint, seed: &Seed<Host>) -> ssh::Result<Router> {
 /// let users = ["dyl".parse::<UserName>().expect("a user")];
-/// let server = ssh::Server::new("/var/lib/belmont/ssh", &ssh::Keys::from(seed), &users)?;
+/// let server = ssh::Server::new("/var/lib/locket/ssh", &ssh::Keys::from(seed), &users)?;
 /// Ok(Router::builder(endpoint).accept(ssh::ALPN, server).spawn())
 /// # }
 /// ```
@@ -201,10 +201,10 @@ mod tests {
     #[test]
     fn config_names_its_files_and_users() {
         let users = ["dyl".parse::<UserName>().expect("a user")];
-        let config = sshd_config(Path::new("/var/lib/belmont/ssh"), &users, true);
+        let config = sshd_config(Path::new("/var/lib/locket/ssh"), &users, true);
         for expected in [
-            "HostKey \"/var/lib/belmont/ssh/ssh_host_ed25519_key\"\n",
-            "AuthorizedKeysFile \"/var/lib/belmont/ssh/authorized_keys\"\n",
+            "HostKey \"/var/lib/locket/ssh/ssh_host_ed25519_key\"\n",
+            "AuthorizedKeysFile \"/var/lib/locket/ssh/authorized_keys\"\n",
             "AuthenticationMethods publickey\n",
             "AllowUsers root dyl\n",
             "Subsystem sftp internal-sftp\n",
@@ -221,10 +221,10 @@ mod tests {
     #[test]
     fn config_of_a_user_admits_that_user_alone() {
         let users = ["dyl".parse::<UserName>().expect("a user")];
-        let directory = Path::new("/Users/dyl/Library/Application Support/belmont/dev/ssh");
+        let directory = Path::new("/Users/dyl/Library/Application Support/locket/dev/ssh");
         let config = sshd_config(directory, &users, false);
         for expected in [
-            "HostKey \"/Users/dyl/Library/Application Support/belmont/dev/ssh/ssh_host_ed25519_key\"\n",
+            "HostKey \"/Users/dyl/Library/Application Support/locket/dev/ssh/ssh_host_ed25519_key\"\n",
             "AllowUsers dyl\n",
             "PermitRootLogin no\n",
             "AuthenticationMethods publickey\n",
@@ -262,16 +262,16 @@ mod tests {
         Server::new(&directory, &keys, &[]).expect("the same files again");
     }
 
-    // A server runs belmont's sshd in inetd mode on the directory's `sshd_config`.
+    // A server runs locket's sshd in inetd mode on the directory's `sshd_config`.
     #[test]
     fn sshd_reads_the_directorys_config() {
-        let server = Server::from(PathBuf::from("/var/lib/belmont/ssh"));
+        let server = Server::from(PathBuf::from("/var/lib/locket/ssh"));
         let sshd = server.sshd();
         assert_eq!(Path::new(sshd.get_program()), program("sshd"));
         let arguments: Vec<_> = sshd.get_args().collect();
         assert_eq!(
             arguments,
-            ["-i", "-e", "-f", "/var/lib/belmont/ssh/sshd_config"]
+            ["-i", "-e", "-f", "/var/lib/locket/ssh/sshd_config"]
         );
     }
 }

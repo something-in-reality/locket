@@ -22,7 +22,7 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
 
 /// The ALPN of the test's protocol, which every admitted endpoint reaches.
-const ECHO: &[u8] = b"belmont-test/echo/0";
+const ECHO: &[u8] = b"locket-test/echo/0";
 
 /// How long a check waits for what it expects.
 const WAIT: Duration = Duration::from_secs(10);

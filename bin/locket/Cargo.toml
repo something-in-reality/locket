@@ -1,5 +1,5 @@
 [package]
-name = "belmont"
+name = "locket"
 version.workspace = true
 license.workspace = true
 description.workspace = true
@@ -19,11 +19,11 @@ anyhow.workspace = true
 # The image a new machine boots, and the systems `apply` evaluates.
 build.workspace = true
 clap.workspace = true
-# Shell completions, through `COMPLETE=<shell> belmont`.
+# Shell completions, through `COMPLETE=<shell> locket`.
 clap_complete.workspace = true
 # The closure of each host's derivation, which `apply` adds to its store and a record names.
 closure.workspace = true
-# `belmont daemon` and `belmont switch`: each NixOS host's process.
+# `locket daemon` and `locket switch`: each NixOS host's process.
 daemon.workspace = true
 declaration.workspace = true
 fs-err.workspace = true

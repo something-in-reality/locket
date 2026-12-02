@@ -36,7 +36,7 @@ pub(crate) fn sealed_stem(name: &str) -> Option<&str> {
 /// `modules/<module>` or `users/<user>`, or a provider's token, `services/<provider>/token.secret`.
 ///
 /// The file holds the secret sealed under the root seed with the path as associated data. A host
-/// reads the first kind; `belmont apply` alone opens the second.
+/// reads the first kind; `locket apply` alone opens the second.
 ///
 /// # Examples
 ///
@@ -91,7 +91,7 @@ impl Secret {
         let Some(FileSystemObject::Regular { contents, .. }) = tree::within(infrastructure, path)
         else {
             return Err(Error::declared(format!(
-                "secret `{path}` not found; seal it with `belmont seal {path}`",
+                "secret `{path}` not found; seal it with `locket seal {path}`",
                 path = self.0
             )));
         };
@@ -127,7 +127,7 @@ impl Secret {
             };
             Error::declared(format!(
                 "failed to open secret `{}` with {seed}; pass the seed it was sealed under with \
-                 `--seed` or `BELMONT_SEED`",
+                 `--seed` or `LOCKET_SEED`",
                 path.display()
             ))
         })
@@ -224,7 +224,7 @@ mod tests {
             refusal.contains("the seed it was sealed under"),
             "{refusal}"
         );
-        assert!(!refusal.contains("belmont seal"), "{refusal}");
+        assert!(!refusal.contains("locket seal"), "{refusal}");
     }
 
     #[test]

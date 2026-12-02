@@ -5,7 +5,7 @@ use strum::{Display, EnumString};
 
 use crate::error::Error;
 
-/// A platform belmont builds for, as nix's `system` and nixpkgs' `hostPlatform` spell it.
+/// A platform locket builds for, as nix's `system` and nixpkgs' `hostPlatform` spell it.
 ///
 /// `Display`, `FromStr` and serde use that spelling.
 ///
@@ -67,7 +67,7 @@ impl Platform {
     }
 }
 
-/// Returns the error for `text`, which is not a platform belmont builds for.
+/// Returns the error for `text`, which is not a platform locket builds for.
 fn refused(text: &str) -> Error {
     Error::value(
         "`x86_64-linux`, `aarch64-linux`, `x86_64-darwin` or `aarch64-darwin`",

@@ -1,7 +1,7 @@
 //! Each NixOS host's credential held to the one the declaration derives: `plan` has each host
 //! compare the credential at its [`PATH`] with the derived one, and `apply` has each host whose
 //! credential differs write the derived one there and restart its process, which reads it at
-//! start. Each runs over `belmont ssh root@<host>`. The credential crosses only ssh's standard
+//! start. Each runs over `locket ssh root@<host>`. The credential crosses only ssh's standard
 //! input: the host compares and writes it, and neither side prints it.
 //!
 //! A host that cannot be reached is listed, and the next `apply` checks it again.
@@ -17,8 +17,8 @@ use identity::{Name, Root, Seed};
 use tokio::io::AsyncWriteExt as _;
 
 /// The credential's path on a NixOS host: [`identity::Credential::NAME`] at the root of its ESP,
-/// which systemd hands `belmont.service`.
-const PATH: &str = "/boot/belmont";
+/// which systemd hands `locket.service`.
+const PATH: &str = "/boot/locket";
 
 /// The longest one host takes to answer a command, its connection included.
 const ANSWER: Duration = Duration::from_secs(30);
@@ -34,7 +34,7 @@ pub(crate) enum Held {
     Unreached(String),
 }
 
-/// How a command reaches a host: `belmont ssh root@<host>`'s client, which runs `argv` there.
+/// How a command reaches a host: `locket ssh root@<host>`'s client, which runs `argv` there.
 type Remote = Box<dyn Fn(&Name, &[String]) -> Result<std::process::Command> + Send + Sync>;
 
 /// The credentials of a declaration's NixOS hosts, under the root seed, and how each host is
@@ -103,7 +103,7 @@ impl<'a> Credentials<'a> {
     }
 
     /// Has `host` write the credential the declaration derives for it to [`PATH`], through a
-    /// file beside it that is synced and renamed over it, and then restart `belmont.service`,
+    /// file beside it that is synced and renamed over it, and then restart `locket.service`,
     /// a second after the command returns, so the connection that asked it ends first.
     ///
     /// # Errors
@@ -113,7 +113,7 @@ impl<'a> Credentials<'a> {
         let path = shlex::try_quote(&self.path)?;
         let script = format!(
             "cat > {path}.new && sync {path}.new && mv -f {path}.new {path} \
-             && systemd-run --on-active=1 systemctl restart belmont.service"
+             && systemd-run --on-active=1 systemctl restart locket.service"
         );
         let argv = ["sh", "-c", &script].map(str::to_owned);
         match self.run(host, &argv).await? {
@@ -184,7 +184,7 @@ mod tests {
             [cluster]
             nixpkgs = "github:NixOS/nixpkgs/nixos-unstable"
             nix-darwin = "github:nix-darwin/nix-darwin"
-            belmont = "github:something-in-reality/belmont"
+            locket = "github:something-in-reality/locket"
             [roles]
             log = "laptop"
             object = ["laptop"]
@@ -235,7 +235,7 @@ mod tests {
                 .env("PATH", &path);
             Ok(command)
         };
-        let held = dir.path().join("belmont");
+        let held = dir.path().join("locket");
         fs_err::write(&held, "stale").expect("a credential");
         let credentials = Credentials {
             declaration: &declaration,
@@ -263,7 +263,7 @@ mod tests {
         );
         assert_eq!(
             fs_err::read_to_string(&restarts).expect("the restart"),
-            "--on-active=1 systemctl restart belmont.service\n"
+            "--on-active=1 systemctl restart locket.service\n"
         );
         let checked = credentials.check(&[name("b")]).await;
         assert_eq!(checked, BTreeMap::from([(name("a"), Held::Same)]));

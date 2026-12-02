@@ -193,7 +193,7 @@ impl Declaration {
     /// # Errors
     ///
     /// [`Error::Declared`] when a host names a project `services/google-cloud/` does not declare,
-    /// or a host's staging bucket, `<project>-belmont-<host>`, is longer than the 63 characters
+    /// or a host's staging bucket, `<project>-locket-<host>`, is longer than the 63 characters
     /// Cloud Storage takes.
     pub fn with_hosts(
         mut self,

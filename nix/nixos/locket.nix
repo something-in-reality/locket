@@ -1,5 +1,5 @@
-# services.belmont on NixOS: the host's one belmont process, a systemd unit of `Type=notify`, and
-# belmont-boot-check.service, the check a counted boot passes before systemd-boot blesses it.
+# services.locket on NixOS: the host's one locket process, a systemd unit of `Type=notify`, and
+# locket-boot-check.service, the check a counted boot passes before systemd-boot blesses it.
 # sshd.nix holds what the process's sshd needs of the system.
 {
   config,
@@ -14,23 +14,23 @@ in
 {
   imports = [ ./sshd.nix ];
 
-  options.services.belmont.secrets = lib.mkOption {
+  options.services.locket.secrets = lib.mkOption {
     type = lib.types.path;
-    default = "/run/belmont-secrets";
+    default = "/run/locket-secrets";
     readOnly = true;
     internal = true;
     description = "The link to the directory the process opens the host's secrets into, each at `<owner>/<path>`.";
   };
 
   config = {
-    systemd.services.belmont = {
-      description = "belmont";
+    systemd.services.locket = {
+      description = "locket";
       wantedBy = [ "multi-user.target" ];
       # The process opens the host's secrets before it notifies systemd, and each user's hjem
       # activation links that user's secrets to them, so each activation starts once they are
       # open. The process waits for no network: its endpoint binds every address and follows the
       # network as it comes up; it stops before the network does.
-      before = map (user: "hjem-activate@${user}.service") config.belmont.users;
+      before = map (user: "hjem-activate@${user}.service") config.locket.users;
       after = [ "network.target" ];
       # nix-env for the switch's system profile, and systemd for its transient unit. The process
       # reaches the store through the daemon's socket alone.
@@ -49,22 +49,22 @@ in
         LimitNOFILE = 524288;
         # The process notifies systemd once it serves and has opened the host's secrets.
         Type = "notify";
-        # `--config` is belmont.process as TOML: the users ssh runs as, the managed files whose
+        # `--config` is locket.process as TOML: the users ssh runs as, the managed files whose
         # rekeyed secrets it opens, and the roles. A change to anything else of the host leaves the
         # unit unchanged.
         ExecStart = utils.escapeSystemdExecArgs [
-          (lib.getExe config.services.belmont.package)
+          (lib.getExe config.services.locket.package)
           "daemon"
           "--config"
-          (toml.generate "belmont.toml" config.belmont.process)
+          (toml.generate "locket.toml" config.locket.process)
           "--secrets"
-          config.services.belmont.secrets
+          config.services.locket.secrets
         ];
         # A switch reloads the process, which rereads `--config`.
         ExecReload = "${lib.getExe' pkgs.coreutils "kill"} -HUP $MAINPID";
-        StateDirectory = "belmont";
+        StateDirectory = "locket";
         # The seed the host's endpoint key derives from.
-        LoadCredential = "belmont:/boot/belmont";
+        LoadCredential = "locket:/boot/locket";
         # The process also ends once it has handed the log over, and starts again without it.
         Restart = "always";
         RestartSec = "5s";
@@ -75,18 +75,18 @@ in
     # succeeds while the process serves, and its failure reboots the host, which after an entry's
     # three boots boots the generation before. It stays active for the boot and a switch leaves it
     # alone, so it judges the boot and nothing after it; later failures restart the process alone.
-    systemd.services.belmont-boot-check = {
-      description = "belmont serves on this boot";
+    systemd.services.locket-boot-check = {
+      description = "locket serves on this boot";
       requiredBy = [ "boot-complete.target" ];
       before = [ "boot-complete.target" ];
-      wants = [ "belmont.service" ];
-      after = [ "belmont.service" ];
+      wants = [ "locket.service" ];
+      after = [ "locket.service" ];
       restartIfChanged = false;
       unitConfig.FailureAction = "reboot";
       serviceConfig = {
         Type = "oneshot";
         RemainAfterExit = true;
-        ExecStart = "${lib.getExe' config.systemd.package "systemctl"} is-active --quiet belmont.service";
+        ExecStart = "${lib.getExe' config.systemd.package "systemctl"} is-active --quiet locket.service";
       };
     };
   };

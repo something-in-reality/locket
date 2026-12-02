@@ -205,9 +205,9 @@ impl<L: Parent> Seed<L> {
 }
 
 impl Seed<Cluster> {
-    /// Signs the endpoint id of a `belmont` process for admission.
+    /// Signs the endpoint id of a `locket` process for admission.
     ///
-    /// The signature is ed25519 by the endpoint key over belmont's admission context followed by
+    /// The signature is ed25519 by the endpoint key over locket's admission context followed by
     /// the id's 32 bytes. [`Id::verify`](crate::Id::verify) on the cluster's id checks it.
     ///
     /// # Examples

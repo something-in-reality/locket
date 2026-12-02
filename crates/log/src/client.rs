@@ -26,7 +26,7 @@ const BUFFER: usize = 64;
 /// The default bound on a wait for the log's answer ([`Log::timeout`]).
 ///
 /// It is the 30 s after which iroh gives up a relay path that carries no traffic, so past it the
-/// transport itself counts the log's host lost. `belmont` and a host's tasks bound their own waits
+/// transport itself counts the log's host lost. `locket` and a host's tasks bound their own waits
 /// on the log by it.
 pub const ANSWER: Duration = Duration::from_secs(30);
 

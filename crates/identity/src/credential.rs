@@ -75,9 +75,9 @@ impl Format for Persisted<'_> {
 }
 
 impl Credential {
-    /// The credential's name as a file on the ESP (`/boot/belmont`) and as a systemd credential
-    /// (`$CREDENTIALS_DIRECTORY/belmont`).
-    pub const NAME: &'static str = "belmont";
+    /// The credential's name as a file on the ESP (`/boot/locket`) and as a systemd credential
+    /// (`$CREDENTIALS_DIRECTORY/locket`).
+    pub const NAME: &'static str = "locket";
 
     /// Mints the credential of host `names.host` in cluster `names.cluster` under `root`.
     ///
@@ -132,7 +132,7 @@ impl Credential {
     /// ```no_run
     /// use identity::Credential;
     ///
-    /// let credential = Credential::read("/run/credentials/belmont.service/belmont")?;
+    /// let credential = Credential::read("/run/credentials/locket.service/locket")?;
     /// let endpoint_key = credential.seed().endpoint_key();
     /// # Ok::<(), identity::Error>(())
     /// ```
@@ -195,7 +195,7 @@ impl TryFrom<&[u8]> for Credential {
     ///
     /// # Errors
     ///
-    /// [`Error::Version`] if another version of belmont wrote the bytes, and [`Error::Decode`] if
+    /// [`Error::Version`] if another version of locket wrote the bytes, and [`Error::Decode`] if
     /// they are not the encoding of a credential.
     fn try_from(bytes: &[u8]) -> Result<Self> {
         let Persisted { seed, contents } = Persisted::decode(bytes)?;

@@ -1,4 +1,4 @@
-//! What `belmont apply` plans and reports.
+//! What `locket apply` plans and reports.
 //!
 //! [`Declaration::plan`] gives each host's [`Change`] from the newest `Declaration` to the one
 //! `apply` appends; [`Ref::awaits`] the hosts `apply` then waits for; [`Declaration::heard`] the
@@ -14,7 +14,7 @@ use crate::declaration::{Build, Declaration};
 use crate::fold::Ref;
 
 /// How a host's system changes from the newest `Declaration` the log holds to the one
-/// `belmont apply` appends.
+/// `locket apply` appends.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Change {
     /// The host's system is the one the log's declaration names.
@@ -103,7 +103,7 @@ pub enum Failure {
 }
 
 impl Ref<'_> {
-    /// Returns whether `belmont apply` waits for `host`, whose plan names `system` with `change`.
+    /// Returns whether `locket apply` waits for `host`, whose plan names `system` with `change`.
     ///
     /// `apply` waits for a host that changes or is new, and for an unchanged host unless its
     /// newest successful `Status` names `system`.
@@ -171,7 +171,7 @@ impl Progress {
     }
 }
 
-/// The combined progress of the hosts `belmont apply` waits for.
+/// The combined progress of the hosts `locket apply` waits for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Outcome {
     /// Every host runs its system.

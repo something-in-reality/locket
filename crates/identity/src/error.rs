@@ -29,9 +29,9 @@ pub enum Error {
     /// The sealed bytes fail authentication under this seed and associated data.
     #[error("failed to open sealed bytes")]
     Open,
-    /// Another version of belmont wrote the bytes.
+    /// Another version of locket wrote the bytes.
     #[error(
-        "{format} is version {found}, from {} belmont; this belmont reads version {expected}",
+        "{format} is version {found}, from {} locket; this locket reads version {expected}",
         if found > expected { "a newer" } else { "an older" }
     )]
     Version {
@@ -39,7 +39,7 @@ pub enum Error {
         format: &'static str,
         /// The version the bytes declare.
         found: u32,
-        /// The version this belmont reads.
+        /// The version this locket reads.
         expected: u32,
     },
     /// The signature does not verify for this key and endpoint id.

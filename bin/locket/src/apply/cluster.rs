@@ -712,7 +712,7 @@ struct Fixture {
 
 impl Fixture {
     /// Writes the declaration under a root seed of its own, starts the machines, `a` on its own
-    /// system as `belmont build a` writes it and `b` and `m` on a base system, and starts each
+    /// system as `locket build a` writes it and `b` and `m` on a base system, and starts each
     /// process.
     async fn new(warnings: &Warnings) -> Fixture {
         let dir = tempfile::tempdir().expect("a directory");
@@ -1077,7 +1077,7 @@ fn write(declared: &Path, log: &str, modules: &BTreeMap<String, Vec<String>>, us
         "[cluster]\n\
          nixpkgs = \"github:NixOS/nixpkgs/nixos-unstable\"\n\
          nix-darwin = \"github:nix-darwin/nix-darwin\"\n\
-         belmont = \"github:something-in-reality/belmont\"\n\n\
+         locket = \"github:something-in-reality/locket\"\n\n\
          [defaults]\nmodules = [\"base\"]\n\n\
          [roles]\nlog = \"{log}\"\nobject = [\"a\"]\nbuilder = [\"a\"]\n",
     );

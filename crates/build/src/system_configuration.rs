@@ -19,7 +19,7 @@ const GIB: u64 = 1 << 30;
 const HYPERVISOR: &str = "hypervisor";
 
 /// What a system was composed from: the host's configuration as `lib.compose` read it, each
-/// input of the cluster's flake by its short revision, belmont by its version, and the store
+/// input of the cluster's flake by its short revision, locket by its version, and the store
 /// path of each module and managed file by its path in the declaration.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 pub struct SystemConfiguration {
@@ -286,7 +286,7 @@ mod tests {
                 "guests": [{ "name": "dev", "memory": 12 * GIB, "disk": 64 * GIB, "image": "x" }],
                 "class": "darwin",
             },
-            "inputs": { "belmont": "0.63.0", "nixpkgs": "e713fda", "nix-darwin": "1111111" },
+            "inputs": { "locket": "0.63.0", "nixpkgs": "e713fda", "nix-darwin": "1111111" },
             "sources": {
                 "hosts/default": "/nix/store/a", "modules/zsh": "/nix/store/b",
                 "modules/zsh/home/.zshrc": "/nix/store/c", "a": "/nix/store/d",
@@ -307,7 +307,7 @@ mod tests {
                 ],
                 "guests": [{ "name": "dev", "memory": 14 * GIB, "disk": 200 * GIB, "image": "x" }],
             },
-            "inputs": { "belmont": "0.64.0", "nixpkgs": "e713fda", "nix-darwin": "2222222" },
+            "inputs": { "locket": "0.64.0", "nixpkgs": "e713fda", "nix-darwin": "2222222" },
             "sources": {
                 "hosts/default": "/nix/store/a", "modules/zsh": "/nix/store/e",
                 "modules/zsh/home/.zshrc": "/nix/store/f", "a": "/nix/store/d",
@@ -317,7 +317,7 @@ mod tests {
         assert_eq!(
             old.changes(&new),
             [
-                "belmont 0.63.0 → 0.64.0",
+                "locket 0.63.0 → 0.64.0",
                 "nix-darwin 1111111 → 2222222",
                 "module modules/new added",
                 "module modules/zsh changed",
@@ -372,14 +372,14 @@ mod tests {
                 "sources": {},
             }))
         };
-        let released = system(json!({ "belmont": "0.67.0" }));
-        let first = system(json!({ "belmont": "0.68.0", "hypervisor": "1ac171c" }));
-        let second = system(json!({ "belmont": "0.68.0", "hypervisor": "2bd282d" }));
+        let released = system(json!({ "locket": "0.67.0" }));
+        let first = system(json!({ "locket": "0.68.0", "hypervisor": "1ac171c" }));
+        let second = system(json!({ "locket": "0.68.0", "hypervisor": "2bd282d" }));
         assert_eq!(
             released.changes(&first),
             [
-                "belmont 0.67.0 → 0.68.0",
                 "input hypervisor added",
+                "locket 0.67.0 → 0.68.0",
                 "restarts guest dev under the hypervisor",
             ]
         );

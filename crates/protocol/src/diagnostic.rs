@@ -1,4 +1,4 @@
-//! [`Diagnostic`], a journal entry of one of belmont's units, and its [`Priority`].
+//! [`Diagnostic`], a journal entry of one of locket's units, and its [`Priority`].
 
 use std::fmt;
 
@@ -7,10 +7,10 @@ use jiff::Timestamp;
 use log::Payload;
 use serde::{Deserialize, Serialize};
 
-/// A journal entry of one of belmont's units, forwarded by its host, which is its author.
+/// A journal entry of one of locket's units, forwarded by its host, which is its author.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Diagnostic {
-    /// The systemd unit the entry is of, such as `belmont.service`.
+    /// The systemd unit the entry is of, such as `locket.service`.
     pub unit: String,
     /// The entry's syslog priority.
     pub priority: Priority,

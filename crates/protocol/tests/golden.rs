@@ -46,9 +46,9 @@ fn known<T: Format + PartialEq + std::fmt::Debug>(record: &T, known: &str) {
     assert_eq!(&T::decode(&bytes).expect("the vector decodes"), record);
 }
 
-// Version 1, as every belmont since its first reads and writes it, then the topology: one host
+// Version 1, as every locket since its first reads and writes it, then the topology: one host
 // and its id; the log, one object host and one builder, each by name; and the empty map where
-// version 1 held declared topics, which no belmont wrote. Then the builds: one, by its host's id:
+// version 1 held declared topics, which no locket wrote. Then the builds: one, by its host's id:
 // the derivation's `.drv` and output paths, the closure's 32 bytes, and the builder's id as a
 // present option. A topology whose map of topics holds one fails to decode.
 #[test]
@@ -182,14 +182,14 @@ fn deploy_is_the_known_answer() {
     );
 }
 
-// Version 1, the system, the result as `Ok` or as `Err` and its reason, then the belmont as its
+// Version 1, the system, the result as `Ok` or as `Err` and its reason, then the locket as its
 // text.
 #[test]
 fn status_is_the_known_answer() {
     let switched = Status {
         system: system(),
         result: Ok(()),
-        belmont: Version::new(0, 52, 0),
+        locket: Version::new(0, 52, 0),
     };
     known(
         &switched,
@@ -198,7 +198,7 @@ fn status_is_the_known_answer() {
     let failed = Status {
         system: system(),
         result: Err("activation failed".into()),
-        belmont: Version::new(0, 52, 0),
+        locket: Version::new(0, 52, 0),
     };
     known(
         &failed,
@@ -216,7 +216,7 @@ fn status_is_the_known_answer() {
 #[test]
 fn diagnostic_is_the_known_answer() {
     let diagnostic = Diagnostic {
-        unit: "belmont.service".into(),
+        unit: "locket.service".into(),
         priority: Priority::Warning,
         time: "2026-11-18T09:30:00.123456Z".parse().expect("a time"),
         message: "building".into(),
@@ -225,7 +225,7 @@ fn diagnostic_is_the_known_answer() {
         &diagnostic,
         &format!(
             "00{}04{}{}",
-            string("belmont.service"),
+            string("locket.service"),
             "80e1e0fab4a2b006",
             string("building")
         ),

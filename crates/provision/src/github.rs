@@ -33,7 +33,7 @@
 //! Every request is sent again as [`http::retry`] says: a rate limit, a 403 or 429 with
 //! `Retry-After` or with `X-RateLimit-Remaining` at zero until `X-RateLimit-Reset`, is waited out
 //! as GitHub states, and writes keep GitHub's gap of one second. Each answer is read as a type
-//! that names the members belmont reads and the members it ignores; the rest are reported unread.
+//! that names the members locket reads and the members it ignores; the rest are reported unread.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -221,7 +221,7 @@ pub(crate) struct Owner {
     repositories: BTreeMap<String, RepositoryTable>,
 }
 
-/// The fields of an organization belmont sets: GitHub's names.
+/// The fields of an organization locket sets: GitHub's names.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Organization {
@@ -277,7 +277,7 @@ pub(crate) enum Visibility {
     Internal,
 }
 
-/// The fields of a repository belmont sets: GitHub's names.
+/// The fields of a repository locket sets: GitHub's names.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Repository {
@@ -422,7 +422,7 @@ impl Answer for UserAnswer {
     ];
 }
 
-/// An organization as GitHub answers it, in the members belmont reads, which it holds as they
+/// An organization as GitHub answers it, in the members locket reads, which it holds as they
 /// serialize: a string or flag GitHub holds as `null` is held as `""` or `false`. `plan` is read
 /// whole, for its name.
 #[derive(Debug, Deserialize, Serialize)]
@@ -491,9 +491,9 @@ impl Answer for OrganizationAnswer {
         // Counts.
         "public_repos", "public_gists", "followers", "following", "total_private_repos",
         "owned_private_repos", "private_gists", "disk_usage", "collaborators",
-        // Profile fields belmont does not manage.
+        // Profile fields locket does not manage.
         "company", "location", "email", "twitter_username",
-        // Settings belmont does not manage.
+        // Settings locket does not manage.
         "default_repository_permission", "default_repository_branch",
         "two_factor_requirement_enabled", "members_allowed_repository_creation_type",
         "members_can_create_pages", "members_can_create_public_pages",
@@ -517,7 +517,7 @@ impl Answer for OrganizationAnswer {
     ];
 }
 
-/// A membership as GitHub answers it, in the member belmont reads.
+/// A membership as GitHub answers it, in the member locket reads.
 #[derive(Debug, Deserialize)]
 struct MembershipAnswer {
     role: String,
@@ -531,7 +531,7 @@ impl Answer for MembershipAnswer {
     ];
 }
 
-/// A repository as GitHub answers it, in the members belmont reads: a list's answer and a
+/// A repository as GitHub answers it, in the members locket reads: a list's answer and a
 /// repository's own.
 #[derive(Debug, Deserialize)]
 struct RepositoryAnswer {
@@ -595,7 +595,7 @@ impl Answer for RepositoryAnswer {
         "milestones_url", "notifications_url", "pulls_url", "releases_url",
         "stargazers_url", "statuses_url", "subscribers_url", "subscription_url", "tags_url",
         "teams_url", "trees_url",
-        // Settings belmont does not manage.
+        // Settings locket does not manage.
         "homepage", "default_branch", "is_template", "topics", "has_pages", "has_downloads",
         "has_discussions", "has_pull_requests", "pull_request_creation_policy",
         "allow_forking", "web_commit_signoff_required", "allow_merge_commit",
@@ -606,7 +606,7 @@ impl Answer for RepositoryAnswer {
     ];
 }
 
-/// A deploy key as GitHub answers it, in the members belmont reads.
+/// A deploy key as GitHub answers it, in the members locket reads.
 #[derive(Debug, Deserialize)]
 struct KeyAnswer {
     id: u64,
@@ -691,7 +691,7 @@ impl Rejected {
         }
     }
 
-    /// Returns the failure of a request GitHub did not answer, or answered in a body belmont
+    /// Returns the failure of a request GitHub did not answer, or answered in a body locket
     /// cannot read.
     fn unanswered(message: impl Into<String>) -> Rejected {
         Rejected {
@@ -857,7 +857,7 @@ impl Client {
     }
 
     /// Returns the client of the owner `login` against the API at `api`, bounded and naming
-    /// belmont as [`crate::http::client`] does, its writes unpaced. octocrab sends each request
+    /// locket as [`crate::http::client`] does, its writes unpaced. octocrab sends each request
     /// once; [`Client::again`] sends one again as [`http::retry`] says.
     pub(crate) fn at(login: &str, token: SecretString, api: &str) -> Client {
         let crab = Octocrab::builder()
@@ -1218,7 +1218,7 @@ impl Provider for Client {
 
     /// Lists an organization's settings and members, the owner's repositories, and the deploy
     /// keys of each repository `scope` names a key of, with the paths of the answers' members
-    /// belmont does not read. An owner GitHub does not hold fails the read.
+    /// locket does not read. An owner GitHub does not hold fails the read.
     async fn read(&self, scope: &[&Kind]) -> Call<Listing> {
         Ok(self.listing(scope).await?)
     }
@@ -1418,7 +1418,7 @@ mod tests {
         Kind::Membership { user: user.into() }
     }
 
-    // Every request names belmont among its agents (octocrab names itself too), the token and the
+    // Every request names locket among its agents (octocrab names itself too), the token and the
     // API version; no answer names the token.
     #[tokio::test(flavor = "multi_thread")]
     async fn requests_carry_the_token_the_agent_and_the_api_version() {
@@ -2361,7 +2361,7 @@ mod tests {
         );
     }
 
-    // A read reports the paths of the members of GitHub's answers that belmont neither reads nor
+    // A read reports the paths of the members of GitHub's answers that locket neither reads nor
     // names as ignored; the members of the owner's lookups are not reported.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_read_reports_the_members_it_does_not_read() {

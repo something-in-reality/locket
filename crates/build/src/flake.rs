@@ -51,7 +51,7 @@ const IMAGE: &str = "config.system.build.image";
 /// declaration tree, each pinned by its NAR hash, and each host's state version as
 /// `[hosts.<name>] state-version` states it.
 ///
-/// Every output is the cluster's belmont's `lib.compose` over a host's configuration,
+/// Every output is the cluster's locket's `lib.compose` over a host's configuration,
 /// infrastructure's tree and the cluster's locked inputs, which the flake's outputs state.
 /// Evaluation is pure and refuses import-from-derivation, so each output's
 /// store path is a function of the host's configuration, the tree and `flake.lock`, and a change
@@ -60,7 +60,7 @@ const IMAGE: &str = "config.system.build.image";
 ///
 /// # Examples
 ///
-/// `belmont apply`: each host's system, evaluated to its derivation.
+/// `locket apply`: each host's system, evaluated to its derivation.
 ///
 /// ```no_run
 /// use std::path::Path;

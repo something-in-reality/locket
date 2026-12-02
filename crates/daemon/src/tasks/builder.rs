@@ -487,7 +487,7 @@ mod tests {
         let mut builder_store = TestStore::new().await;
         let (builder, slow) = (id(1), id(2));
         let sleeps = builder_store
-            .derivation("belmont-builder-sleeps", "while :; do :; done")
+            .derivation("locket-builder-sleeps", "while :; do :; done")
             .await;
         let topology = Topology::new(
             [("builder", builder), ("slow", slow)]
@@ -548,7 +548,7 @@ mod tests {
         assert!(records.borrow().is_empty(), "{:?}", records.borrow());
     }
 
-    // A `belmont` process evaluates three hosts' systems into its own store and serves two
+    // A `locket` process evaluates three hosts' systems into its own store and serves two
     // derivation closures; the third host's system is in the builder's store already, and its
     // closure is held nowhere. A reconcile installs and builds the first, appends a `Deploy`
     // holding the closure of the system the `Declaration` names, appends a `Deploy` holding the
@@ -561,11 +561,11 @@ mod tests {
         let mut builder_store = TestStore::new().await;
         let (builder, built, failing, held) = (id(1), id(2), id(3), id(4));
         let succeeds = process
-            .derivation("belmont-builder-succeeds", "echo built > $out")
+            .derivation("locket-builder-succeeds", "echo built > $out")
             .await;
-        let fails = process.derivation("belmont-builder-fails", "exit 1").await;
+        let fails = process.derivation("locket-builder-fails", "exit 1").await;
         let in_store = builder_store
-            .derivation("belmont-builder-held", "echo held > $out")
+            .derivation("locket-builder-held", "echo held > $out")
             .await;
         let out_link = tempfile::tempdir().expect("a directory");
         in_store
@@ -699,7 +699,7 @@ mod tests {
             appended[&failing]
                 .result
                 .as_ref()
-                .is_err_and(|error| error.contains("belmont-builder-fails")),
+                .is_err_and(|error| error.contains("locket-builder-fails")),
             "{:?}",
             appended[&failing]
         );

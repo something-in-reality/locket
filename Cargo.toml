@@ -2,7 +2,7 @@
 resolver = "3"
 members = [
   "crates/*",
-  "bin/belmont",
+  "bin/locket",
 ]
 
 [workspace.package]
@@ -11,12 +11,12 @@ rust-version = "1.100"
 version = "0.0.0"
 license = "MIT"
 description = "Run your NixOS machines, your Mac and your service accounts from one declared directory"
-repository = "https://github.com/something-in-reality/belmont"
+repository = "https://github.com/something-in-reality/locket"
 publish = false
 
 # The name crane gives the virtual workspace's builds, the dependency-only build among them.
 [workspace.metadata.crane]
-name = "belmont"
+name = "locket"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
@@ -78,7 +78,7 @@ thiserror = "2"
 fs-err = "3"
 hex = "0.4"
 getrandom = "0.4"
-# `.gitignore` semantics over a directory walk: the infrastructure directory as `belmont` reads it.
+# `.gitignore` semantics over a directory walk: the infrastructure directory as `locket` reads it.
 ignore = "0.4"
 base64 = "0.23"
 # The ESP's FAT filesystem, read and written in place. `chrono` off: every entry carries the DOS
@@ -100,7 +100,7 @@ nix-base32 = "0.2"
 aes-siv = { version = "0.8", default-features = false, features = ["alloc", "zeroize"] }
 aes = { version = "0.9", features = ["zeroize"] }
 cmac = { version = "0.8", features = ["zeroize"] }
-# The encoding of every persisted belmont format.
+# The encoding of every persisted locket format.
 postcard = { version = "1", default-features = false }
 proptest = "1"
 tempfile = "3"
@@ -119,7 +119,7 @@ fjall = "3.1"
 backon = { version = "1.6", default-features = false, features = ["std", "tokio-sleep"] }
 # A record's time, the log's clock at append.
 jiff = { version = "1.0", features = ["serde"] }
-# The version of belmont a host reports in its `Status`.
+# The version of locket a host reports in its `Status`.
 semver = { version = "1", features = ["serde"] }
 # A service's events, to systemd's journal.
 tracing-journald = "0.3"

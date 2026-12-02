@@ -361,7 +361,7 @@ impl Declared {
 
 /// A host the declaration composes, of either class, resolved.
 ///
-/// A darwin host is a Mac, whose system belmont composes and the Mac builds and activates itself.
+/// A darwin host is a Mac, whose system locket composes and the Mac builds and activates itself.
 /// [`Declaration::hosts`](crate::Declaration::hosts) returns every host.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Host {

@@ -1,4 +1,4 @@
-//! [`Journal`]: the host forwards the journal entries of belmont's units to the `diagnostic` topic.
+//! [`Journal`]: the host forwards the journal entries of locket's units to the `diagnostic` topic.
 //!
 //! It follows the journal with `journalctl --output=json --follow` after the cursor it saved, as
 //! Vector's journald source does, appends a `Diagnostic` for each entry, the entries the journal
@@ -19,7 +19,7 @@
 //! cluster reads why this host's journal has gone quiet; a restart while the cursor still fails
 //! to save appends it again.
 //! An entry longer than [`ENTRY`] is skipped and logged in its place. Forwarding logs nothing
-//! else per entry, and neither does the log's server per append, so the topic holds what belmont
+//! else per entry, and neither does the log's server per append, so the topic holds what locket
 //! logs and nothing it causes itself.
 
 use std::collections::BTreeMap;
@@ -315,31 +315,31 @@ mod tests {
     // unit names the unit it is about.
     #[test]
     fn entries_read_as_diagnostics() {
-        let process = r#"{"__CURSOR":"s=1;i=2","__REALTIME_TIMESTAMP":"1794994200123456","PRIORITY":"4","_SYSTEMD_UNIT":"belmont.service","SYSLOG_IDENTIFIER":"belmont","MESSAGE":"building","F_HOST":"fade","F_ERROR":"exit 1","TARGET":"daemon::tasks::builder","CODE_LINE":"155"}"#;
+        let process = r#"{"__CURSOR":"s=1;i=2","__REALTIME_TIMESTAMP":"1794994200123456","PRIORITY":"4","_SYSTEMD_UNIT":"locket.service","SYSLOG_IDENTIFIER":"locket","MESSAGE":"building","F_HOST":"fade","F_ERROR":"exit 1","TARGET":"daemon::tasks::builder","CODE_LINE":"155"}"#;
         let entry: Entry = serde_json::from_str(process).expect("an entry");
         let (cursor, diagnostic) = entry.diagnostic().expect("a diagnostic");
         assert_eq!(cursor, "s=1;i=2");
         assert_eq!(
             diagnostic,
             Diagnostic {
-                unit: "belmont.service".into(),
+                unit: "locket.service".into(),
                 priority: Priority::Warning,
                 time: "2026-11-18T09:30:00.123456Z".parse().expect("a time"),
                 message: "building error=exit 1 host=fade".into(),
             }
         );
 
-        let systemd = r#"{"__CURSOR":"s=1;i=3","__REALTIME_TIMESTAMP":"1794994200123457","PRIORITY":"6","_SYSTEMD_UNIT":"init.scope","UNIT":"belmont-switch.service","MESSAGE":[102,97,105,108,101,100]}"#;
+        let systemd = r#"{"__CURSOR":"s=1;i=3","__REALTIME_TIMESTAMP":"1794994200123457","PRIORITY":"6","_SYSTEMD_UNIT":"init.scope","UNIT":"locket-switch.service","MESSAGE":[102,97,105,108,101,100]}"#;
         let entry: Entry = serde_json::from_str(systemd).expect("an entry");
         let (_, diagnostic) = entry.diagnostic().expect("a diagnostic");
-        assert_eq!(diagnostic.unit, "belmont-switch.service");
+        assert_eq!(diagnostic.unit, "locket-switch.service");
         assert_eq!(diagnostic.message, "failed");
     }
 
     /// Returns the line `journalctl --output=json` writes for the entry `index` with `message`.
     fn line(index: usize, message: &str) -> String {
         format!(
-            r#"{{"__CURSOR":"s=1;i={index}","__REALTIME_TIMESTAMP":"{}","_SYSTEMD_UNIT":"belmont.service","MESSAGE":"{message}"}}"#,
+            r#"{{"__CURSOR":"s=1;i={index}","__REALTIME_TIMESTAMP":"{}","_SYSTEMD_UNIT":"locket.service","MESSAGE":"{message}"}}"#,
             1_794_994_200_000_000 + index
         ) + "\n"
     }
@@ -582,7 +582,7 @@ mod tests {
         let server =
             Server::open(state.path().join("log"), |_: &EndpointId, _: &str| true).expect("a log");
         let log = server.client(&endpoint().await);
-        let identifier = format!("belmont-test-{}", Timestamp::now().as_nanosecond());
+        let identifier = format!("locket-test-{}", Timestamp::now().as_nanosecond());
         let cursor = state.path().join("cursor");
 
         write(&identifier, &["one", "two", "three"]).await;
@@ -607,7 +607,7 @@ mod tests {
         };
         let server = Server::open(state.path().join("log"), writes).expect("a log");
         let log = server.client(&endpoint().await);
-        let identifier = format!("belmont-test-{}", Timestamp::now().as_nanosecond());
+        let identifier = format!("locket-test-{}", Timestamp::now().as_nanosecond());
         write(&identifier, &["refused"]).await;
 
         let matches = [format!("SYSLOG_IDENTIFIER={identifier}")];

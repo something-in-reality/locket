@@ -1,12 +1,12 @@
-// belmont-launcher COMMAND [ARGUMENT...]: runs COMMAND as a child, sends it each SIGTERM this
+// locket-launcher COMMAND [ARGUMENT...]: runs COMMAND as a child, sends it each SIGTERM this
 // process receives, and exits as it exits.
 //
-// launchd runs the launcher as the daemon `belmont`, so the launcher is the responsible process
-// of everything belmont's process starts, and macOS's privacy permissions (TCC), Full Disk
+// launchd runs the launcher as the daemon `locket`, so the launcher is the responsible process
+// of everything locket's process starts, and macOS's privacy permissions (TCC), Full Disk
 // Access among them, are granted to the launcher. A permission names its program by path and by
 // code requirement, which for an ad-hoc signature is the hash of the program's code: this
 // program's store path and bytes change only with this file and the nixpkgs that builds it,
-// which belmont's flake pins apart from the cluster's.
+// which locket's flake pins apart from the cluster's.
 
 #include <errno.h>
 #include <signal.h>

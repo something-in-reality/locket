@@ -6,7 +6,7 @@
 //! [`Host`]), each child by [`Name`]; a cluster's seed also derives the [`Log`]'s. Every seed has
 //! an ed25519 endpoint key, whose public half is its [`Id`], and an AES-256-SIV sealing key; a
 //! host's seed also derives its SSH host and user keys. Whoever derives a seed opens what is sealed
-//! to it, so authority flows down the hierarchy. The cluster seed signs each `belmont` process's
+//! to it, so authority flows down the hierarchy. The cluster seed signs each `locket` process's
 //! endpoint id for admission ([`Seed::sign`], [`Id::verify`]).
 //!
 //! # Examples
@@ -52,8 +52,8 @@ pub use report::Report;
 pub use sealed::Sealed;
 pub use seed::Seed;
 
-/// The release version: the flake's `BELMONT_VERSION` at build time, or `0.0.0` outside it.
-pub const VERSION: &str = match option_env!("BELMONT_VERSION") {
+/// The release version: the flake's `LOCKET_VERSION` at build time, or `0.0.0` outside it.
+pub const VERSION: &str = match option_env!("LOCKET_VERSION") {
     Some(version) => version,
     None => "0.0.0",
 };

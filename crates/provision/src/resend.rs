@@ -249,7 +249,7 @@ impl Summary {
     }
 }
 
-/// One account's client: its domain and the SDK over belmont's `reqwest` client.
+/// One account's client: its domain and the SDK over locket's `reqwest` client.
 #[derive(Clone)]
 pub(crate) struct Client {
     domain: String,

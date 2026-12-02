@@ -38,7 +38,7 @@ const ALIVE: u32 = 15;
 ///
 /// A host's block reaches the host through the `ProxyCommand` by its name, `%n`, and accepts that
 /// host's key alone. Plain `ssh` reads the configuration through `Include <directory>/config` in
-/// `~/.ssh/config`; [`Client::ssh`] runs belmont's `ssh` with it alone.
+/// `~/.ssh/config`; [`Client::ssh`] runs locket's `ssh` with it alone.
 ///
 /// A host's files are a function of its name, keys and `ProxyCommand`, each written atomically,
 /// so concurrent writers leave each host's files as one of them wrote them.
@@ -52,8 +52,8 @@ const ALIVE: u32 = 15;
 /// let cluster = root.child(&"dev".parse().expect("a name"));
 /// let name: Name = "dev-3".parse().expect("a name");
 /// let keys = |host: &Name| ssh::Keys::from(&cluster.child(host));
-/// let proxy = "belmont -C /home/dyl/infrastructure --seed /home/dyl/root.seed --cluster dev proxy %n";
-/// let client = ssh::Client::write("/home/dyl/.ssh/belmont/dev", proxy, [name], keys)?;
+/// let proxy = "locket -C /home/dyl/infrastructure --seed /home/dyl/root.seed --cluster dev proxy %n";
+/// let client = ssh::Client::write("/home/dyl/.ssh/locket/dev", proxy, [name], keys)?;
 /// let status = client.ssh("dyl@dev-3", &["uname".to_owned(), "-a".to_owned()])?.status()?;
 /// # Ok(())
 /// # }
@@ -208,15 +208,15 @@ mod tests {
     #[test]
     fn host_config_names_the_host_its_proxy_and_its_files() {
         let config = host_config(
-            Path::new("/home/dyl/.ssh/belmont/dev"),
-            "belmont proxy %n",
+            Path::new("/home/dyl/.ssh/locket/dev"),
+            "locket proxy %n",
             &"dev-3".parse().expect("a name"),
         );
         let expected = "Host dev-3\n\
-             \tProxyCommand belmont proxy %n\n\
-             \tIdentityFile \"/home/dyl/.ssh/belmont/dev/hosts/dev-3/key\"\n\
+             \tProxyCommand locket proxy %n\n\
+             \tIdentityFile \"/home/dyl/.ssh/locket/dev/hosts/dev-3/key\"\n\
              \tIdentitiesOnly yes\n\
-             \tUserKnownHostsFile \"/home/dyl/.ssh/belmont/dev/hosts/dev-3/known_hosts\"\n\
+             \tUserKnownHostsFile \"/home/dyl/.ssh/locket/dev/hosts/dev-3/known_hosts\"\n\
              \tGlobalKnownHostsFile none\n\
              \tStrictHostKeyChecking yes\n\
              \tUpdateHostKeys no\n\
@@ -239,7 +239,7 @@ mod tests {
             let path = directory.path().join(HOSTS).join(host).join(file);
             std::fs::read_to_string(path).expect("a host's file")
         };
-        Client::write(directory.path(), "belmont proxy %n", [laptop.clone()], keys)
+        Client::write(directory.path(), "locket proxy %n", [laptop.clone()], keys)
             .expect("a client");
         let client =
             Client::write(directory.path(), "built proxy %n", [dev], keys).expect("a client");

@@ -1,4 +1,4 @@
-# Belmont
+# Locket
 
 Run NixOS machines, a Mac and service accounts from one declared directory. `README.md` is for
 users; this file is the design and the rules for working here. Behaviour lives in rustdoc
@@ -32,12 +32,12 @@ crates/provision/    services/: the accounts, the plan, each provider, cloud hos
 crates/closure/      a nix closure as a hash sequence: added from nix's store, installed into it
 crates/declaration/  the cluster file, the tree walk, secrets, services/
 crates/build/        the cluster's flake, evaluation, each host's configuration, images and disks
-crates/daemon/       `belmont daemon`: one process over a platform, systemd's or launchd's, and its switch
-bin/belmont/         the verbs: apply's pipeline, how a machine is created, a host's line, the settings
-nix/                 lib.compose, options.belmont, the NixOS and darwin modules, the package
+crates/daemon/       `locket daemon`: one process over a platform, systemd's or launchd's, and its switch
+bin/locket/         the verbs: apply's pipeline, how a machine is created, a host's line, the settings
+nix/                 lib.compose, options.locket, the NixOS and darwin modules, the package
 ```
 
-The declaration belmont runs lives in `~/code/infrastructure`, a separate repository.
+The declaration locket runs lives in `~/code/infrastructure`, a separate repository.
 
 ## The model
 
@@ -48,25 +48,25 @@ The declaration belmont runs lives in `~/code/infrastructure`, a separate reposi
   (`hypervisor`) or Google Cloud project it runs in. Each `.nix` file is `{ inputs?; nixos?;
   darwin?; }`; `home/` holds files placed in each user's home, `.secret` files sealed under the
   root seed. `declaration` is the one reader; `build` evaluates each host through the generated
-  flake, whose lock is `clusters/<name>.lock`. `belmont` is an input of that flake; its
-  `lib.schema` (`nix/schema.nix`) must match the applying belmont's.
+  flake, whose lock is `clusters/<name>.lock`. `locket` is an input of that flake; its
+  `lib.schema` (`nix/schema.nix`) must match the applying locket's.
 - **Identity.** `Seed<Root>` → `Seed<Cluster>` → `Seed<Host>`, BLAKE3 derivations by name; a
   seed's id is the public half of its endpoint key. `Seed<Cluster>` also derives `Seed<Log>`, apart
   from any host, sealed to the host that holds `log`; its id names the log. A NixOS host's
-  credential (`/boot/belmont`) holds its seed, the cluster's names and id, the log's id and the
+  credential (`/boot/locket`) holds its seed, the cluster's names and id, the log's id and the
   relay; a Mac derives its own from the root seed. `apply` holds each NixOS host's credential to
-  the derived one over `belmont ssh root@<host>`: one that differs is rewritten and the host's
+  the derived one over `locket ssh root@<host>`: one that differs is rewritten and the host's
   process restarted (`plan` shows `~ <host>` with `credential`); an unreachable host is listed and
   checked by the next `apply`. A host admits the hosts the newest `Declaration` names and any
-  `belmont` the cluster's key signed.
-- **Hosts.** Every host runs `belmont daemon`, one process over its service manager (systemd on
+  `locket` the cluster's key signed.
+- **Hosts.** Every host runs `locket daemon`, one process over its service manager (systemd on
   NixOS, launchd on a Mac), which follows the log, opens the host's secrets, switches the host and
-  reports what it runs. Each kind of machine comes to exist one way (`bin/belmont/src/create.rs`):
-  a Mac by `apply` on it; a machine of its own from the image `belmont build` writes; a guest by
-  `apply` on its Mac, run by the hypervisor (an input of belmont's flake); a cloud host by
+  reports what it runs. Each kind of machine comes to exist one way (`bin/locket/src/create.rs`):
+  a Mac by `apply` on it; a machine of its own from the image `locket build` writes; a guest by
+  `apply` on its Mac, run by the hypervisor (an input of locket's flake); a cloud host by
   `apply`'s services section, from its own image, which the machine running `apply` builds or
   refuses before it changes the project. A cloud host holding `builder` needs about 8 GB of
-  memory, to build belmont.
+  memory, to build locket.
 - **The log.** One totally ordered store of records, each under a topic, written one way
   (`Writer::append`, conditional on the topic's newest when asked) and read one way
   (`Log::fold`). Appends are at least once, so every fold is idempotent. Records: `Declaration`
@@ -100,7 +100,7 @@ The declaration belmont runs lives in `~/code/infrastructure`, a separate reposi
   appends the `Declaration` and serves each derivation's closure until an object host holds it. A builder installs the derivation closure, builds, appends a `Deploy`. A host
   installs its system's closure, switches, appends a `Status`. A Mac has no builder: it builds its
   own. A closure is one iroh-blobs hash sequence, verified by BLAKE3.
-- **The switch.** `belmont switch`, a transient systemd unit, records its trial, activates as
+- **The switch.** `locket switch`, a transient systemd unit, records its trial, activates as
   `switch-to-configuration test`, and commits the profile and boot entry once the process has
   folded the log while running the target; otherwise it reactivates the previous system and the
   host appends a failed `Status`. systemd-boot's boot counting covers a system that fails at boot.
@@ -108,7 +108,7 @@ The declaration belmont runs lives in `~/code/infrastructure`, a separate reposi
   holding the lock of its output.
 - **SSH.** OpenSSH's `ssh` through one `ProxyCommand`; each connection is one `sshd -i` with keys
   the host's seed derives. From a Mac to its own guest over `hypervisor connect`; otherwise over
-  iroh through `belmont proxy`.
+  iroh through `locket proxy`.
 - **Services.** `services/<provider>/<account>/`, one file per resource beside the provider's
   sealed token. An account named in `services/` is held to the declaration, so `plan` is where a
   removal is seen before it happens. `apply` reads what each account holds and creates, updates,
@@ -133,7 +133,7 @@ purpose: a host's journal cursor and a switch's trial, and the mode of a log's s
 ## Where the next thing goes
 
 - A place a host runs: a variant of `declaration::Machine`, and its row in
-  `bin/belmont/src/create.rs`.
+  `bin/locket/src/create.rs`.
 - A kind of host: a class in `nix/compose.nix`, and a `Platform` in `daemon`.
 - A record: a `log::Payload` with its topic, its writers in `protocol`'s `Writers::of`, its
   decisions on `protocol::fold::Ref`.
@@ -149,14 +149,14 @@ purpose: a host's journal cursor and a switch's trial, and the mode of a log's s
 - Tests are in-process Rust. Design them so the suite runs in seconds; test behaviour that will
   stay, not code likely to be replaced. No VM tests.
 - The cluster is tested in one process, on Linux and macOS and in the build sandbox:
-  `bin/belmont/src/apply/cluster.rs` runs `apply`'s steps against hosts that each run
+  `bin/locket/src/apply/cluster.rs` runs `apply`'s steps against hosts that each run
   `daemon::test_utils::serve` on a `Platform` of the test's, over a `nix::test_utils::Store` (nix's
   worker protocol, in memory) and iroh on loopback. The real machines alone show NixOS's switch,
-  trial and boot counting, a Mac's launchd and switch, `belmont ssh` sessions, relays and direct
+  trial and boot counting, a Mac's launchd and switch, `locket ssh` sessions, relays and direct
   paths across networks, a booted image, and the journal's forwarding.
-- macOS-only code compiles on the Mac, in a Mac-local clone: `belmont ssh laptop -- sh -c 'cd
-  <clone> && nix develop -c cargo check -p daemon -p belmont --all-targets'`.
-- Never run a locally built `belmont apply` in `~/code/infrastructure`; measure in a scratch clone.
+- macOS-only code compiles on the Mac, in a Mac-local clone: `locket ssh laptop -- sh -c 'cd
+  <clone> && nix develop -c cargo check -p daemon -p locket --all-targets'`.
+- Never run a locally built `locket apply` in `~/code/infrastructure`; measure in a scratch clone.
 - Never read or print a seed, token, key or `*.secret` file.
 
 ## Conventions
@@ -173,7 +173,7 @@ purpose: a host's journal cursor and a switch's trial, and the mode of a log's s
   never the source's text (the chain prints it), never a join of a list that may be empty.
 - Transience is `is_transient()` on each error, an exhaustive match delegating to its sources;
   retries, log levels, records and exit codes read nothing else.
-- `anyhow` in `bin/belmont` and `daemon` only, `.context` naming the operation and its subject.
+- `anyhow` in `bin/locket` and `daemon` only, `.context` naming the operation and its subject.
   A terminal shows `{:?}` (the message, then `Caused by:`); one line (journal, table, record) shows
   the chain joined, `{:#}` or `identity::Report`; a library logs a handled error as
   `%Report::new(&error)`.
@@ -193,5 +193,5 @@ purpose: a host's journal cursor and a switch's trial, and the mode of a log's s
    test with the compile-fail tests and doctests, and the module evaluations, in the sandbox.
 2. Bump `version` in `nix/workspace.nix`, add the release to `CHANGELOG.md`, commit `chore:
    release <version>`, tag `v<version>`, push both.
-3. In `~/code/infrastructure`: `belmont update belmont`, `belmont plan`, `belmont apply`, commit
+3. In `~/code/infrastructure`: `locket update locket`, `locket plan`, `locket apply`, commit
    `clusters/<name>.lock`.

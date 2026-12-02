@@ -265,11 +265,7 @@ async fn derivation_builds_through_the_daemon() {
         .duration_since(std::time::UNIX_EPOCH)
         .expect("a time after the epoch")
         .as_nanos();
-    let derivation = evaluate(
-        "belmont-daemon-build",
-        &format!("echo built {nonce} > $out"),
-    )
-    .await;
+    let derivation = evaluate("locket-daemon-build", &format!("echo built {nonce} > $out")).await;
     let dir = tempfile::tempdir().expect("a directory");
     let out_link = dir.path().join("result");
     let mut daemon = Daemon::connect(Daemon::SOCKET)
@@ -289,7 +285,7 @@ async fn derivation_builds_through_the_daemon() {
     let contents = std::fs::read_to_string(&out_link).expect("the output");
     assert_eq!(contents, format!("built {nonce}\n"));
 
-    let failing = evaluate("belmont-daemon-failure", "exit 1").await;
+    let failing = evaluate("locket-daemon-failure", "exit 1").await;
     let refusal = failing
         .build(&mut daemon, &dir.path().join("failure"))
         .await

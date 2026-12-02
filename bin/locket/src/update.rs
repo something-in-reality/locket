@@ -1,4 +1,4 @@
-//! `belmont update [<INPUT>...]`: the cluster's flake locked again, every input or the inputs
+//! `locket update [<INPUT>...]`: the cluster's flake locked again, every input or the inputs
 //! named, and each input whose revision moved, printed. No host changes; `plan` and `apply`
 //! read the new `flake.lock`.
 
@@ -14,7 +14,7 @@ use crate::settings::Settings;
 ///
 /// # Errors
 ///
-/// `inputs` naming `belmont`, the declaration failing to open, and nix failing to lock.
+/// `inputs` naming `locket`, the declaration failing to open, and nix failing to lock.
 pub(crate) async fn run(settings: &Settings, inputs: Vec<InputName>) -> Result<()> {
     let update = Update::from(inputs);
     let root = settings.root()?;

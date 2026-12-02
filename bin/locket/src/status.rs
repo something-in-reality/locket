@@ -1,4 +1,4 @@
-//! `belmont status`: one line per host the newest declaration names, in columns: a margin that
+//! `locket status`: one line per host the newest declaration names, in columns: a margin that
 //! marks this machine, the host's [`Mark`], its name, where it runs, its roles, and its state.
 //! A host that runs the declared system shows the age of its `Status`; one on its way shows a
 //! [`changing`] bar of the four [`Stage`]s; one that failed shows the bar and its error; one that
@@ -479,7 +479,7 @@ mod tests {
                 [cluster]
                 nixpkgs = "github:NixOS/nixpkgs/nixos-unstable"
                 nix-darwin = "github:nix-darwin/nix-darwin"
-                belmont = "github:something-in-reality/belmont"
+                locket = "github:something-in-reality/locket"
                 [roles]
                 log = "server"
                 builder = ["server"]

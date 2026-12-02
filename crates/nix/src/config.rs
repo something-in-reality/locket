@@ -11,7 +11,7 @@ use crate::error::{Error, Result};
 use crate::platform::Platform;
 
 /// The platforms this machine's nix builds for: its `system`, its `extra-platforms` and the systems
-/// of its `builders`, each a [`Platform`] belmont knows.
+/// of its `builders`, each a [`Platform`] locket knows.
 ///
 /// # Examples
 ///

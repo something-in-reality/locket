@@ -1,5 +1,5 @@
 //! provision: the owner's services, declared in `services/`, compared with what each account
-//! holds, and changed to agree, by `belmont apply`. belmont keeps no record of them.
+//! holds, and changed to agree, by `locket apply`. locket keeps no record of them.
 //!
 //! A provider is the company whose API holds an account; an account is the owner's zone,
 //! Cloudflare account, organisation, domain or project there. A provider's accounts are the
@@ -23,7 +23,7 @@
 //! declaration; a name two held objects share, failed. A field a kind defaults is declared where
 //! the declaration leaves it out. A resource is identified by its kind and name, so planning again
 //! after a failed or interrupted pass finds what the pass made. The plan's notes hold what a
-//! provider says of an account or a resource, what the providers' answers hold that belmont does
+//! provider says of an account or a resource, what the providers' answers hold that locket does
 //! not read, and a creation that may be a rename of a resource removed. A resource whose own read
 //! fails is failed, and the rest of its account is planned. [`Accounts::pass_with`] plans again,
 //! then makes each account's changes that are still the ones shown, as steps in one order, an

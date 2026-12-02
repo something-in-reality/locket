@@ -151,7 +151,7 @@ impl Kind {
         }
     }
 
-    /// Returns how belmont removes an object of this kind, when the provider creates one on
+    /// Returns how locket removes an object of this kind, when the provider creates one on
     /// request.
     pub(crate) fn removal(&self) -> Option<Removal> {
         match self.info().exists {
@@ -165,7 +165,7 @@ impl Kind {
         self.removal().is_some()
     }
 
-    /// Returns the field an archived object of this kind holds true, when belmont archives one
+    /// Returns the field an archived object of this kind holds true, when locket archives one
     /// where it would delete it.
     pub(crate) fn archived(&self) -> Option<&'static str> {
         match self.removal()? {

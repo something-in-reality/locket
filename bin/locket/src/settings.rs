@@ -1,7 +1,7 @@
 //! [`Settings`]: what every verb reads its cluster from: the declaration, found from
 //! `-C` or the current directory as git finds its root; the cluster, `--cluster` or the one
 //! declared or chosen at a terminal; and the root seed, `--seed` or its environment variable, by
-//! default `belmont/seed` below the user's configuration directory.
+//! default `locket/seed` below the user's configuration directory.
 //!
 //! A declaring verb reads the declaration ([`Settings::declaration`]). A reaching
 //! verb reads the cluster's name and pinned identity alone ([`Settings::source`]): from the
@@ -18,7 +18,7 @@ use provision::SERVICES;
 
 use crate::terminal;
 
-/// Where `belmont` finds the declaration and the root seed.
+/// Where `locket` finds the declaration and the root seed.
 #[derive(Debug, Clone, PartialEq, Eq, clap::Args)]
 pub(crate) struct Settings {
     /// Run as if started in DIR
@@ -27,11 +27,11 @@ pub(crate) struct Settings {
     /// Cluster to use when clusters/ holds several: the NAME of clusters/NAME.toml
     #[arg(long, global = true, value_name = "NAME")]
     pub(crate) cluster: Option<Name>,
-    /// Root seed [env: BELMONT_SEED] [default: ~/.config/belmont/seed]
+    /// Root seed [env: LOCKET_SEED] [default: ~/.config/locket/seed]
     #[arg(
         long,
         global = true,
-        env = "BELMONT_SEED",
+        env = "LOCKET_SEED",
         hide_env = true,
         value_name = "PATH"
     )]
@@ -161,7 +161,7 @@ impl Settings {
         })
     }
 
-    /// Returns the root seed's path: `--seed` or `BELMONT_SEED`, else [`SEED`] below the user's
+    /// Returns the root seed's path: `--seed` or `LOCKET_SEED`, else [`SEED`] below the user's
     /// configuration directory.
     pub(crate) fn seed(&self) -> Result<PathBuf> {
         self.seed
@@ -173,18 +173,18 @@ impl Settings {
             .ok_or_else(|| {
                 anyhow!(
                     "root seed path not found: no home directory; pass `--seed` or set \
-                     `BELMONT_SEED`"
+                     `LOCKET_SEED`"
                 )
             })
     }
 
     /// Reads the root seed. A seed missing at its path is refused with the command that creates
-    /// one: only `belmont seed` writes a seed.
+    /// one: only `locket seed` writes a seed.
     pub(crate) fn root(&self) -> Result<Seed<Root>> {
         let path = self.seed()?;
         Seed::<Root>::read(&path).map_err(|error| match error {
             identity::Error::Io(error) if error.kind() == io::ErrorKind::NotFound => anyhow!(
-                "no root seed at `{}`; create one with `belmont seed`",
+                "no root seed at `{}`; create one with `locket seed`",
                 path.display()
             ),
             error => anyhow::Error::from(error).context(format!(
@@ -287,10 +287,10 @@ fn choose(several: &[Name]) -> Result<Name> {
 }
 
 /// The root seed's path below the user's configuration directory.
-const SEED: &str = "belmont/seed";
+const SEED: &str = "locket/seed";
 
 /// Returns the user's configuration directory by the XDG Base Directory specification, which
-/// belmont follows on Linux and macOS alike: `xdg_config_home` when it is absolute, else
+/// locket follows on Linux and macOS alike: `xdg_config_home` when it is absolute, else
 /// `.config` below `home`.
 fn configuration(
     xdg_config_home: Option<std::ffi::OsString>,
@@ -406,7 +406,7 @@ log = "493b2d3b6138015f623f49d18125ff29d7c4bf9a16ed8ddf1277e75ef7a28716"
         fs_err::write(
             &cluster,
             "[cluster]\nnixpkgs = \"github:NixOS/nixpkgs/nixos-unstable\"\n\
-             belmont = \"github:something-in-reality/belmont\"\n\
+             locket = \"github:something-in-reality/locket\"\n\
              [roles]\nlog = \"a\"\n[hosts.a]\nsystem = \"x86_64-linux\"\n",
         )
         .expect("a cluster");
@@ -477,7 +477,7 @@ log = "493b2d3b6138015f623f49d18125ff29d7c4bf9a16ed8ddf1277e75ef7a28716"
             let command = <Line as clap::CommandFactory>::command()
                 .mut_arg("seed", |seed| seed.env(variable));
             let matches = command
-                .try_get_matches_from(std::iter::once("belmont").chain(line.iter().copied()))
+                .try_get_matches_from(std::iter::once("locket").chain(line.iter().copied()))
                 .expect("the line parses");
             <Line as clap::FromArgMatches>::from_arg_matches(&matches)
                 .expect("the settings")
@@ -487,17 +487,17 @@ log = "493b2d3b6138015f623f49d18125ff29d7c4bf9a16ed8ddf1277e75ef7a28716"
         let named = parse(&["--seed", "/from/option"], "HOME");
         assert_eq!(named.seed().expect("a path"), Path::new("/from/option"));
         assert_eq!(parse(&[], "HOME").seed().expect("a path"), home);
-        assert_eq!(parse(&[], "BELMONT_SEED_IN_NO_ENVIRONMENT").seed, None);
+        assert_eq!(parse(&[], "LOCKET_SEED_IN_NO_ENVIRONMENT").seed, None);
     }
 
-    // Without `--seed` or `BELMONT_SEED`, the seed is `belmont/seed` below the configuration
+    // Without `--seed` or `LOCKET_SEED`, the seed is `locket/seed` below the configuration
     // directory: `XDG_CONFIG_HOME` when it is absolute, else `~/.config`, on either platform.
     #[test]
     fn unnamed_seed_is_below_the_configuration_directory() {
         let home = || Some(PathBuf::from("/home/dyl"));
         assert_eq!(
             configuration(None, home()).map(|directory| directory.join(SEED)),
-            Some(PathBuf::from("/home/dyl/.config/belmont/seed"))
+            Some(PathBuf::from("/home/dyl/.config/locket/seed"))
         );
         assert_eq!(
             configuration(Some("/xdg".into()), home()),
@@ -524,7 +524,7 @@ log = "493b2d3b6138015f623f49d18125ff29d7c4bf9a16ed8ddf1277e75ef7a28716"
         assert_eq!(
             refused.to_string(),
             format!(
-                "no root seed at `{}`; create one with `belmont seed`",
+                "no root seed at `{}`; create one with `locket seed`",
                 path.display()
             )
         );

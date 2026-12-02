@@ -516,7 +516,7 @@ pub(super) mod tests {
             plain(&unread.render(&Layout::default())),
             "cloudflare\n  \
              ✗ secret `services/cloudflare/token.secret` not found; seal it with \
-             `belmont seal services/cloudflare/token.secret`\n"
+             `locket seal services/cloudflare/token.secret`\n"
         );
 
         let declaration = Declaration::new([Source {
@@ -574,7 +574,7 @@ pub(super) mod tests {
     }
 
     // A new repository whose fields an undeclared one holds is noted as a possible rename under
-    // its line, and what the provider's answers hold that belmont does not read is noted once for
+    // its line, and what the provider's answers hold that locket does not read is noted once for
     // the provider, after its accounts.
     #[test]
     fn a_possible_rename_and_unread_members_are_noted() {
@@ -616,7 +616,7 @@ pub(super) mod tests {
              - repository website  archived false · description 012.dev\n                        \
              archives the repository; GitHub keeps it\n\
              \n  \
-             · github returns fields belmont does not read: [].topics, [].watchers\n"
+             · github returns fields locket does not read: [].topics, [].watchers\n"
         );
     }
 
@@ -665,7 +665,7 @@ pub(super) mod tests {
         );
         assert_eq!(
             plain(&services(&["[].topics"]).render(&Layout::default())),
-            "services  1 unchanged\n  · github returns fields belmont does not read: [].topics\n"
+            "services  1 unchanged\n  · github returns fields locket does not read: [].topics\n"
         );
     }
 
@@ -887,27 +887,27 @@ pub(super) mod tests {
     fn a_projects_cloud_hosts_are_laid_out_as_every_kind() {
         let network = Listed {
             kind: Kind::GoogleCloud(google_cloud::Kind::Network),
-            id: String::from("belmont"),
+            id: String::from("locket"),
             fields: fields(json!({ "autoCreateSubnetworks": true, "mtu": 1500 })),
         };
         let staging = Listed {
             kind: Kind::GoogleCloud(google_cloud::Kind::Staging {
-                name: String::from("belmont-old"),
+                name: String::from("locket-old"),
             }),
-            id: String::from("belmont-old"),
+            id: String::from("locket-old"),
             fields: fields(json!({ "image": true, "bucket": null })),
         };
         let services = acme(vec![network, staging]);
         assert_eq!(
             plain(&services.render(&Layout::default())),
             "google-cloud · acme-infra\n  \
-             + address us-central1 belmont-forge  addressType EXTERNAL · networkTier PREMIUM\n  \
-             + firewall belmont-forge             allowed [\"udp:23566\"] · sourceRanges \
-             [\"0.0.0.0/0\"] · targetTags [\"belmont-forge\"]\n  \
-             + instance belmont-forge             architecture ARM64 · diskSizeGb 100 · \
+             + address us-central1 locket-forge  addressType EXTERNAL · networkTier PREMIUM\n  \
+             + firewall locket-forge             allowed [\"udp:23566\"] · sourceRanges \
+             [\"0.0.0.0/0\"] · targetTags [\"locket-forge\"]\n  \
+             + instance locket-forge             architecture ARM64 · diskSizeGb 100 · \
              machineType c4a-standard-4 · status RUNNING · zone us-central1-a\n  \
-             - staging belmont-old                bucket none · image true\n\
-             \x20                                      \
+             - staging locket-old                bucket none · image true\n\
+             \x20                                     \
              deletes the image and upload an interrupted creation left\n"
         );
     }
@@ -945,9 +945,9 @@ pub(super) mod tests {
 
         let instance = Listed {
             kind: Kind::GoogleCloud(google_cloud::Kind::Instance {
-                name: String::from("belmont-forge"),
+                name: String::from("locket-forge"),
             }),
-            id: String::from("us-central1-a/belmont-forge"),
+            id: String::from("us-central1-a/locket-forge"),
             fields: fields(json!({
                 "zone": "us-central1-a",
                 "machineType": "c4a-standard-4",

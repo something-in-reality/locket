@@ -11,7 +11,7 @@
 //!
 //! nix reads the declaration tree, the cluster's flake, and each host's configuration, which Rust
 //! resolves and writes as TOML beside the flake in a tree of the store. The flake's outputs apply
-//! its belmont's `lib.compose` to each configuration, the declaration tree and the flake's
+//! its locket's `lib.compose` to each configuration, the declaration tree and the flake's
 //! locked inputs, nix answers an evaluation it has made before from its evaluation cache, and a
 //! NixOS host's module writes the configuration's `process` table into the closure for the host's
 //! process. [`Flake`]'s [`Evaluate::system`] evaluates a host's system, whose toplevel's store
@@ -24,12 +24,12 @@
 //! system. [`disk`] is where a guest's disk sits on its hypervisor. Building an image reads where
 //! its ESP sits, and [`Image::stamp`] copies it with a host's credential.
 //!
-//! `belmont apply` and `belmont build` evaluate through one [`Flake`], so a system's derivation
+//! `locket apply` and `locket build` evaluate through one [`Flake`], so a system's derivation
 //! is the same whichever of them evaluates it.
 //!
 //! # Examples
 //!
-//! `belmont build <host>`: a new machine's image, stamped with its credential.
+//! `locket build <host>`: a new machine's image, stamped with its credential.
 //!
 //! ```no_run
 //! use build::Flake;

@@ -7,23 +7,23 @@
 //! them, as when the cluster fails to read, a project is not read. The provider's token,
 //! `services/google-cloud/token.secret`, is a service account's key as JSON.
 //!
-//! Every object belmont makes is named `belmont…`, and a read lists only those: the network
-//! `belmont`, one per project, with a subnet in each region, MTU 1500; and per host
-//! `belmont-<host>`: an external premium address in the host's region, a firewall rule that admits
+//! Every object locket makes is named `locket…`, and a read lists only those: the network
+//! `locket`, one per project, with a subnet in each region, MTU 1500; and per host
+//! `locket-<host>`: an external premium address in the host's region, a firewall rule that admits
 //! from anywhere the host's [`Port`]s, and the instance, on that network and address, tagged by its
 //! name, with no service account and no metadata, booting its own disk. A project serves one
 //! cluster: two clusters' hosts in one project would each list the other's as undeclared.
 //!
 //! An instance is created from the host's boot disk, which [`Images`] stamps with its credential:
-//! staged as `disk.raw` in a gzipped tar in the bucket `<project>-belmont-<host>` of the host's
-//! region, made an image `belmont-<host>`, and the instance made from that; the image, the upload
+//! staged as `disk.raw` in a gzipped tar in the bucket `<project>-locket-<host>` of the host's
+//! region, made an image `locket-<host>`, and the instance made from that; the image, the upload
 //! and the bucket are then deleted. An interrupted creation leaves them, listed as the host's
 //! `staging`, which `apply` removes, as the next creation of the instance does first.
 //!
 //! An instance's machine type is set by stopping it, and its disk grows in place, its pool at the
 //! next boot; a smaller disk, another zone or another architecture needs a new instance. A held
 //! instance not running is started. Compute's own calls go through its SDK, its operations waited
-//! on to their end; the staging bucket through Cloud Storage's JSON API over belmont's client.
+//! on to their end; the staging bucket through Cloud Storage's JSON API over locket's client.
 //!
 //! ```toml
 //! # services/google-cloud/acme-infra/default.toml, empty
@@ -69,7 +69,7 @@ mod staging;
 mod tests;
 
 /// The network every instance is on, one per project, and the prefix of every other name.
-const NETWORK: &str = "belmont";
+const NETWORK: &str = "locket";
 
 /// Compute Engine's API.
 const COMPUTE: &str = "https://compute.googleapis.com";
@@ -113,7 +113,7 @@ const HYPERDISK: [&str; 9] = ["c4", "c4a", "c4d", "n4", "n4a", "n4d", "m4", "x4"
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, strum::IntoStaticStr)]
 #[strum(serialize_all = "snake_case")]
 pub enum Kind {
-    /// The network `belmont`.
+    /// The network `locket`.
     Network,
     /// The external address `name` in `region`.
     Address {
@@ -141,7 +141,7 @@ pub enum Kind {
 }
 
 impl Kind {
-    /// Returns the cloud host whose instance this is: an instance's name without `belmont-`.
+    /// Returns the cloud host whose instance this is: an instance's name without `locket-`.
     #[must_use]
     pub fn host(&self) -> Option<&str> {
         match self {
@@ -228,7 +228,7 @@ impl kind::Kind for Kind {
 }
 
 impl fmt::Display for Kind {
-    /// Writes `network/belmont`, `address/<region>/<name>`, `firewall/<name>`,
+    /// Writes `network/locket`, `address/<region>/<name>`, `firewall/<name>`,
     /// `instance/<name>` or `staging/<name>`.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -446,12 +446,12 @@ pub trait Images {
     ) -> LocalBoxFuture<'a, Result<File, Box<dyn std::error::Error + Send + Sync>>>;
 }
 
-/// Returns the name of `host`'s address, firewall rule, instance and image: `belmont-<host>`.
+/// Returns the name of `host`'s address, firewall rule, instance and image: `locket-<host>`.
 fn named(host: &str) -> String {
     format!("{NETWORK}-{host}")
 }
 
-/// Returns the host an object named `name` is of: `name` without `belmont-`.
+/// Returns the host an object named `name` is of: `name` without `locket-`.
 fn host(name: &str) -> Option<&str> {
     name.strip_prefix(NETWORK)?.strip_prefix('-')
 }
@@ -476,7 +476,7 @@ fn allowed<'a>(ports: impl IntoIterator<Item = &'a Port>) -> Json {
 }
 
 /// Returns the bucket the instance of `host` in `project` is staged in,
-/// `<project>-belmont-<host>`, or why Cloud Storage refuses it: a name longer than 63 characters.
+/// `<project>-locket-<host>`, or why Cloud Storage refuses it: a name longer than 63 characters.
 fn bucket(project: &str, host: &str) -> Result<String, String> {
     let bucket = format!("{project}-{}", named(host));
     if bucket.len() > 63 {
@@ -566,7 +566,7 @@ fn called<T>(outcome: Result<T, SdkError>) -> Call<T> {
     outcome.map_err(|error| failure(&error))
 }
 
-/// The SDK's clients of the calls belmont makes.
+/// The SDK's clients of the calls locket makes.
 #[derive(Debug)]
 struct Sdk {
     networks: client::Networks,
@@ -579,7 +579,7 @@ struct Sdk {
 }
 
 /// One project's client: its name, the service account's credentials, Compute's and Cloud
-/// Storage's endpoints, the SDK's clients once built, belmont's HTTP client, and the source of its
+/// Storage's endpoints, the SDK's clients once built, locket's HTTP client, and the source of its
 /// hosts' boot disks, when given.
 pub(crate) struct Client<'a> {
     project: String,
@@ -674,7 +674,7 @@ impl<'a> Client<'a> {
             .await
     }
 
-    /// Returns the network `belmont`, when the project holds it.
+    /// Returns the network `locket`, when the project holds it.
     async fn networks(&self) -> Call<Vec<Listed>> {
         let mut pages = self
             .sdk()
@@ -696,7 +696,7 @@ impl<'a> Client<'a> {
         Ok(listed)
     }
 
-    /// Returns each address `belmont-…` of every region.
+    /// Returns each address `locket-…` of every region.
     async fn addresses(&self) -> Call<Vec<Listed>> {
         let sdk = self.sdk().await?;
         let mut pages = sdk
@@ -713,7 +713,7 @@ impl<'a> Client<'a> {
         Ok(listed)
     }
 
-    /// Returns each firewall rule `belmont-…`.
+    /// Returns each firewall rule `locket-…`.
     async fn firewalls(&self) -> Call<Vec<Listed>> {
         let mut pages = self
             .sdk()
@@ -729,7 +729,7 @@ impl<'a> Client<'a> {
         Ok(listed)
     }
 
-    /// Returns each instance `belmont-…` of every zone.
+    /// Returns each instance `locket-…` of every zone.
     async fn instances(&self) -> Call<Vec<Listed>> {
         let sdk = self.sdk().await?;
         let mut pages = sdk
@@ -950,7 +950,7 @@ fn network(network: Network) -> Listed {
     }
 }
 
-/// Returns the address as the plan holds it, when belmont named it, with its IP address.
+/// Returns the address as the plan holds it, when locket named it, with its IP address.
 fn address(address: Address) -> Option<Listed> {
     let name = address.name.filter(|name| host(name).is_some())?;
     let region = last(address.region.as_deref().unwrap_or_default()).to_owned();
@@ -972,7 +972,7 @@ fn address(address: Address) -> Option<Listed> {
     })
 }
 
-/// Returns the firewall rule as the plan holds it, when belmont named it.
+/// Returns the firewall rule as the plan holds it, when locket named it.
 fn firewall(firewall: Firewall) -> Option<Listed> {
     let name = firewall.name.filter(|name| host(name).is_some())?;
     let entries = firewall.allowed.iter().flat_map(|allowed| {
@@ -1003,7 +1003,7 @@ fn firewall(firewall: Firewall) -> Option<Listed> {
     })
 }
 
-/// Returns the instance as the plan holds it, when belmont named it: its zone, machine type,
+/// Returns the instance as the plan holds it, when locket named it: its zone, machine type,
 /// boot disk's size and architecture, and status.
 fn instance(instance: Instance) -> Option<Listed> {
     let name = instance.name.filter(|name| host(name).is_some())?;
@@ -1052,7 +1052,7 @@ impl Provider for Client<'_> {
         }
     }
 
-    /// Lists the network `belmont`, and each address, firewall rule and instance `belmont-…`, and
+    /// Lists the network `locket`, and each address, firewall rule and instance `locket-…`, and
     /// what interrupted creations staged.
     async fn read(&self, _: &[&Kind]) -> Call<Listing> {
         let (networks, addresses, firewalls, instances, staged) = futures_util::try_join!(

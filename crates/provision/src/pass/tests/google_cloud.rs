@@ -40,22 +40,22 @@ async fn serve(server: &MockServer, whole: bool, reads: u64) {
     let region =
         format!("https://www.googleapis.com/compute/v1/projects/{PROJECT}/regions/us-central1");
     let addresses = if whole {
-        json!([{ "name": "belmont-forge", "address": "203.0.113.7", "addressType": "EXTERNAL",
+        json!([{ "name": "locket-forge", "address": "203.0.113.7", "addressType": "EXTERNAL",
                  "networkTier": "PREMIUM", "region": region }])
     } else {
         json!([])
     };
     let firewalls = if whole {
-        json!([{ "name": "belmont-forge",
+        json!([{ "name": "locket-forge",
                  "allowed": [{ "IPProtocol": "udp", "ports": ["23566"] }],
-                 "sourceRanges": ["0.0.0.0/0"], "targetTags": ["belmont-forge"] }])
+                 "sourceRanges": ["0.0.0.0/0"], "targetTags": ["locket-forge"] }])
     } else {
         json!([])
     };
     for (list, body) in [
         (
             "global/networks",
-            json!({ "items": [{ "name": "belmont", "autoCreateSubnetworks": true, "mtu": 1500 }] }),
+            json!({ "items": [{ "name": "locket", "autoCreateSubnetworks": true, "mtu": 1500 }] }),
         ),
         (
             "aggregated/addresses",
@@ -65,7 +65,7 @@ async fn serve(server: &MockServer, whole: bool, reads: u64) {
         (
             "aggregated/instances",
             json!({ "items": { "zones/us-central1-a": { "instances": [{
-                "name": "belmont-forge", "status": "RUNNING",
+                "name": "locket-forge", "status": "RUNNING",
                 "zone": format!("https://www.googleapis.com/compute/v1/projects/{PROJECT}/zones/us-central1-a"),
                 "machineType": "zones/us-central1-a/machineTypes/c4a-standard-4",
                 "disks": [{ "boot": true, "diskSizeGb": "100", "architecture": "ARM64" }],
@@ -110,16 +110,16 @@ async fn a_hosts_address_and_firewall_rule_are_created_in_order() {
     Mock::given(method("POST"))
         .and(path(compute("regions/us-central1/addresses")))
         .and(body_partial_json(
-            json!({ "name": "belmont-forge", "addressType": "EXTERNAL" }),
+            json!({ "name": "locket-forge", "addressType": "EXTERNAL" }),
         ))
         .respond_with(done())
         .expect(1)
         .mount(&server)
         .await;
     Mock::given(method("GET"))
-        .and(path(compute("regions/us-central1/addresses/belmont-forge")))
+        .and(path(compute("regions/us-central1/addresses/locket-forge")))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-            "name": "belmont-forge", "addressType": "EXTERNAL", "networkTier": "PREMIUM",
+            "name": "locket-forge", "addressType": "EXTERNAL", "networkTier": "PREMIUM",
             "region": "regions/us-central1", "address": "203.0.113.7",
         })))
         .expect(1)
@@ -132,11 +132,11 @@ async fn a_hosts_address_and_firewall_rule_are_created_in_order() {
         .mount(&server)
         .await;
     Mock::given(method("GET"))
-        .and(path(compute("global/firewalls/belmont-forge")))
+        .and(path(compute("global/firewalls/locket-forge")))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-            "name": "belmont-forge",
+            "name": "locket-forge",
             "allowed": [{ "IPProtocol": "udp", "ports": ["23566"] }],
-            "sourceRanges": ["0.0.0.0/0"], "targetTags": ["belmont-forge"],
+            "sourceRanges": ["0.0.0.0/0"], "targetTags": ["locket-forge"],
         })))
         .expect(1)
         .mount(&server)
@@ -147,8 +147,8 @@ async fn a_hosts_address_and_firewall_rule_are_created_in_order() {
     assert_eq!(
         words(&plan),
         [
-            "google-cloud/acme-infra/address/us-central1/belmont-forge new",
-            "google-cloud/acme-infra/firewall/belmont-forge new",
+            "google-cloud/acme-infra/address/us-central1/locket-forge new",
+            "google-cloud/acme-infra/firewall/locket-forge new",
         ]
     );
     let (passed, lines) = pass(&accounts, &plan).await;
@@ -160,8 +160,8 @@ async fn a_hosts_address_and_firewall_rule_are_created_in_order() {
     assert_eq!(
         made,
         [
-            "google-cloud/acme-infra/address/us-central1/belmont-forge created",
-            "google-cloud/acme-infra/firewall/belmont-forge created",
+            "google-cloud/acme-infra/address/us-central1/locket-forge created",
+            "google-cloud/acme-infra/firewall/locket-forge created",
         ]
     );
 }
@@ -173,10 +173,10 @@ async fn a_removed_hosts_objects_are_deleted_in_reverse_order() {
     let server = MockServer::start().await;
     serve(&server, true, 2).await;
     for deleted in [
-        "zones/us-central1-a/instances/belmont-forge",
-        "global/firewalls/belmont-forge",
-        "regions/us-central1/addresses/belmont-forge",
-        "global/networks/belmont",
+        "zones/us-central1-a/instances/locket-forge",
+        "global/firewalls/locket-forge",
+        "regions/us-central1/addresses/locket-forge",
+        "global/networks/locket",
     ] {
         Mock::given(method("DELETE"))
             .and(path(compute(deleted)))
@@ -191,10 +191,10 @@ async fn a_removed_hosts_objects_are_deleted_in_reverse_order() {
     assert_eq!(
         words(&plan),
         [
-            "google-cloud/acme-infra/instance/belmont-forge removed",
-            "google-cloud/acme-infra/firewall/belmont-forge removed",
-            "google-cloud/acme-infra/address/us-central1/belmont-forge removed",
-            "google-cloud/acme-infra/network/belmont removed",
+            "google-cloud/acme-infra/instance/locket-forge removed",
+            "google-cloud/acme-infra/firewall/locket-forge removed",
+            "google-cloud/acme-infra/address/us-central1/locket-forge removed",
+            "google-cloud/acme-infra/network/locket removed",
         ]
     );
     let (passed, lines) = pass(&accounts, &plan).await;

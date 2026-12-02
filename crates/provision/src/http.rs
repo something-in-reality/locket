@@ -29,11 +29,11 @@ pub(crate) const CONNECT: Duration = Duration::from_secs(15);
 
 /// Returns the `User-Agent` every request names, which GitHub and Resend require.
 pub(crate) fn agent() -> String {
-    format!("belmont/{}", identity::VERSION)
+    format!("locket/{}", identity::VERSION)
 }
 
 /// Returns the client every provider's calls go through: rustls on ring with the Mozilla roots,
-/// each request bounded and naming belmont as its agent.
+/// each request bounded and naming locket as its agent.
 pub(crate) fn client() -> reqwest::Client {
     let roots = rustls::RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
     let tls = rustls::ClientConfig::builder_with_provider(Arc::new(
@@ -190,18 +190,18 @@ pub(crate) fn install_ring() {
     });
 }
 
-/// Why a resource's change or its account's read failed: refused, by its provider or by belmont
+/// Why a resource's change or its account's read failed: refused, by its provider or by locket
 /// before any call; absent; rate limited; or with no answer read.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum Failure {
-    /// The provider answered no, with its status, code and message; or belmont made no call, and
+    /// The provider answered no, with its status, code and message; or locket made no call, and
     /// says why.
     #[error("refused: {0}")]
     Refused(String),
     /// The provider answered that the object does not exist.
     #[error("absent: {0}")]
     Absent(String),
-    /// The provider answered that the token is rate limited, longer than belmont waits.
+    /// The provider answered that the token is rate limited, longer than locket waits.
     #[error("rate limited: {message}")]
     Limited {
         /// How long the provider asked to wait, when it said.
@@ -286,13 +286,13 @@ impl Failure {
 /// A call's result.
 pub(crate) type Call<T> = Result<T, Failure>;
 
-/// The paths of the members an answer holds that belmont's type of it does not read, as
+/// The paths of the members an answer holds that locket's type of it does not read, as
 /// `result[].comment`: a list's element is `[]`.
 pub(crate) type Unseen = BTreeSet<String>;
 
-/// A provider's answer, read as the members belmont reads of it.
+/// A provider's answer, read as the members locket reads of it.
 pub(crate) trait Answer: DeserializeOwned {
-    /// The members the provider documents of the answer that belmont reads nothing of: none of
+    /// The members the provider documents of the answer that locket reads nothing of: none of
     /// them is reported unread.
     const IGNORED: &'static [&'static str] = &[];
 

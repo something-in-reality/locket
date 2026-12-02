@@ -8,7 +8,7 @@ use iroh::{Endpoint, RelayMode};
 use protocol::Relay;
 
 /// The ALPN of the test's protocol.
-const ECHO: &[u8] = b"belmont-test/echo/0";
+const ECHO: &[u8] = b"locket-test/echo/0";
 
 /// How long a check waits for what it expects.
 const WAIT: Duration = Duration::from_secs(20);
