@@ -82,9 +82,9 @@ The lockets this locket deploys live in `~/code/infrastructure`, a separate repo
   `Seed<Host>`, BLAKE3 derivations by name under fixed context strings that keep the word
   `belmont`: changing one changes every id and unseals nothing. A seed's id is the public half of
   its endpoint key. `Seed<Cluster>` also derives `Seed<Log>`, apart from any host, sealed to the
-  host that holds `log`; its id names the log. A NixOS host's
-  credential (`/boot/locket`) holds its seed, the locket's names and id, the log's id and the
-  relay; a Mac derives its own from the key. `deploy` holds each NixOS host's credential to the
+  host that holds `log`; its id names the log. A NixOS host's credential (`/boot/locket`) holds
+  its seed, the locket's names and id, the log's id and the relay; a Mac derives its own from the
+  key. `deploy` holds each NixOS host's credential to the
   derived one over `locket ssh root@<host>`: one that differs is rewritten and the host's process
   restarted (`diff` shows `~ <host>` with `credential`); an unreachable host is listed and checked
   by the next `deploy`. A host admits the hosts the newest `Declaration` names and any `locket`

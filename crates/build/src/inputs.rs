@@ -652,7 +652,8 @@ mod tests {
         let source = source().to_string();
         if option_env!("LOCKET_SOURCE").is_none() {
             let checkout = source.strip_prefix("git+file://").expect("a git checkout");
-            assert!(Path::new(checkout).join("flake.nix").is_file(), "{source}");
+            let manifest = Path::new(checkout).join("crates/build/Cargo.toml");
+            assert!(manifest.is_file(), "{source}");
         }
     }
 
