@@ -116,7 +116,6 @@ mod tests {
     use iroh_blobs::{BlobFormat, Hash, HashAndFormat};
     use protocol::{Deploys, Statuses};
     use tokio::sync::watch;
-    use tokio::time::Instant;
 
     use super::*;
     use crate::tasks::transient;
@@ -162,9 +161,9 @@ mod tests {
         (endpoint, router, store, closure)
     }
 
-    // A provider that becomes reachable a few seconds after the first fetch: each fetch until
-    // then fails as transient, which the driver tries again and logs at `debug`, and the next
-    // fetches the closure.
+    // A provider that becomes reachable after two fetches: each fetch until then fails as
+    // transient, which the driver tries again and logs at `debug`, and the next fetches the
+    // closure.
     #[tokio::test(flavor = "multi_thread")]
     async fn closure_whose_provider_is_reached_late_fails_as_transient_until_fetched() {
         let (provider, _router, _store, closure) = provider(&MemoryLookup::new()).await;
@@ -172,28 +171,17 @@ mod tests {
         let keeper = endpoint(2, &lookup).await;
         let host = keeper.id().to_string().parse().expect("an id");
         let tags = Tags::new(Store::memory(&keeper), host);
-        let started = Instant::now();
         let closures = BTreeSet::from([closure]);
         let mut failures = 0;
-        loop {
-            if started.elapsed() > Duration::from_secs(3) {
+        while let Err(error) = tags.fetch(&closures, &[provider.id()]).await {
+            assert!(transient(&error), "{error:#}");
+            failures += 1;
+            assert!(failures < 20, "the closure was never fetched");
+            if failures == 2 {
                 lookup.add_endpoint_info(provider.addr());
             }
-            match tags.fetch(&closures, &[provider.id()]).await {
-                Ok(()) => break,
-                Err(error) => {
-                    assert!(transient(&error), "{error:#}");
-                    failures += 1;
-                    tokio::time::sleep(Duration::from_secs(1)).await;
-                }
-            }
-            assert!(
-                started.elapsed() < Duration::from_secs(20),
-                "the closure was never fetched"
-            );
         }
-        assert!(started.elapsed() >= Duration::from_secs(3));
-        assert!(failures > 0);
+        assert!(failures >= 2);
     }
 
     // The store holds a closure the folds no longer name and a blob another consumer tagged under

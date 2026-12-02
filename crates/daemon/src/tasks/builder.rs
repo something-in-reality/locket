@@ -262,7 +262,7 @@ mod tests {
     use log::server::Server;
     use log::{Log, Offset, Payload as _, Record};
     use nix::{Derivation, StorePath};
-    use protocol::{Build, Deploys, Roles, Statuses, Topology};
+    use protocol::{Build, Deploys, Progress, Roles, Statuses, Topology};
     use tokio::sync::watch;
 
     use super::*;
@@ -562,8 +562,20 @@ mod tests {
         let statuses = log.fold(Statuses::insert).await.expect("the fold");
         let mut folds = Folds::new(declarations, deploys, statuses);
 
+        let mut progress = log
+            .fold(Vec::<Record<Progress>>::push)
+            .await
+            .expect("the progress");
         let superseding = async {
-            tokio::time::sleep(Duration::from_secs(2)).await;
+            let building = |records: &Vec<Record<Progress>>| {
+                records
+                    .iter()
+                    .any(|record| record.payload.stage == Stage::Build)
+            };
+            progress
+                .wait_for(building)
+                .await
+                .expect("the build's progress");
             declared.send_replace(Some(declaration(1, BTreeMap::new())));
         };
         let reconcile = task.reconcile_through(&mut folds, &mut builder_store.daemon);
