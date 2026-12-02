@@ -137,8 +137,9 @@ in
             The Resend domains the host sends from. `deploy` opens each domain's key with the
             locket's key and holds the domain at Resend, verified, in its region, and the records
             Resend requires of it in the Cloudflare zone that contains it, marked as the host's
-            as `locket.dns` records are; a domain in no declared zone fails `deploy`, and so does
-            one two hosts declare. A new domain's records exist once Resend creates it:
+            as `locket.dns` records are; a domain in no declared zone fails `deploy`, and so do
+            one two hosts declare and one below its zone's apex, whose record names Resend's
+            documentation leaves unstated. A new domain's records exist once Resend creates it:
             `locket diff` lists them pending, and the same `deploy` makes them.
 
             A domain a host no longer declares is removed with its records. `deploy` finds it

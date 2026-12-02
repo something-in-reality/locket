@@ -394,6 +394,14 @@ impl Declared {
         for (host, requirements) in required {
             for (domain, sender) in &requirements.resend {
                 let zone = zone(domain).ok_or_else(|| outside(host, "Resend domain", domain))?;
+                // Resend's documentation leaves the names it lists for a subdomain's records
+                // unstated, so only a zone's apex derives its records.
+                if domain.as_str() != zone {
+                    return Err(Error::declared(format!(
+                        "unsupported Resend domain `{domain}` of host `{host}`: only a zone's \
+                         apex, `{zone}`, derives the records Resend requires"
+                    )));
+                }
                 if let Some(other) = senders.insert(domain, host) {
                     return Err(Error::declared(format!(
                         "duplicate Resend domain `{domain}`: hosts `{other}` and `{host}` send \
@@ -860,6 +868,16 @@ mod tests {
                 ] } }),
                 )],
                 "host `mail` declares it twice",
+            ),
+            (
+                vec![(
+                    "mail",
+                    json!({ "resend": { "updates.example.com": {
+                    "region": "us-east-1", "key": "resend-key",
+                } } }),
+                )],
+                "unsupported Resend domain `updates.example.com` of host `mail`: only a zone's \
+                 apex, `example.com`, derives the records Resend requires",
             ),
             (
                 vec![("mail-relay-in-the-region-us-central1-zone-a", mx.clone())],
