@@ -42,8 +42,15 @@
         strictDeps = true;
         env.BELMONT_OPENSSH = openssh;
       };
+      # The dependencies, built once as the package links them and once with the features the
+      # tests add.
       args = commonArgs // {
-        cargoArtifacts = craneLib.buildDepsOnly commonArgs;
+        cargoArtifacts = craneLib.buildDepsOnly (
+          commonArgs
+          // {
+            buildPhaseCargoCommand = "cargoWithProfile build --locked";
+          }
+        );
       };
 
       # The workspace member `pname`'s binary, with `env` in its build environment, and its bash,

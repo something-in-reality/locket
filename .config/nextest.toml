@@ -1,0 +1,10 @@
+# nextest's configuration: `cargo nextest run` runs every test but the compile-fail tests, each of
+# which checks the dependency graph again; `--ignore-default-filter` runs them too.
+[profile.default]
+default-filter = "not binary(ui)"
+# A test still running after two minutes is ended and fails.
+slow-timeout = { period = "30s", terminate-after = 4 }
+
+[[profile.default.overrides]]
+filter = "binary(ui)"
+slow-timeout = { period = "60s", terminate-after = 15 }

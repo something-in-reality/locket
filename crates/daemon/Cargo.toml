@@ -68,4 +68,5 @@ tracing-journald.workspace = true
 [dev-dependencies]
 # `test-utils`: the derivations and systems of the tests.
 nix = { workspace = true, features = ["test-utils"] }
-tokio = { workspace = true, features = ["rt-multi-thread"] }
+# `test-util`: the journal forwarder's test pauses the clock.
+tokio = { workspace = true, features = ["rt-multi-thread", "test-util"] }

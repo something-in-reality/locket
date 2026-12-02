@@ -1,5 +1,6 @@
-# The checks `nix flake check` builds: the workspace's, through crane, and the evaluations of the
-# modules and of the systems they compose.
+# The checks `nix flake check` builds, the build gate: the package and the workspace's tests,
+# through crane, and the evaluations of the modules and of the systems they compose. Formatting
+# and clippy are the rapid gate's (`nix run .#test`).
 { inputs, self, ... }:
 {
   perSystem =
@@ -31,20 +32,16 @@
     {
       checks = {
         inherit (config.packages) belmont;
-        clippy = craneLib.cargoClippy (
+        # Every test of the workspace, the compile-fail tests among them, then its doctests, which
+        # reuse the libraries the tests built.
+        tests = craneLib.cargoNextest (
           args
           // {
-            cargoClippyExtraArgs = "--all-targets -- --deny warnings";
-          }
-        );
-        nextest = craneLib.cargoNextest (
-          args
-          // {
-            cargoNextestExtraArgs = "--no-tests=pass";
+            cargoNextestExtraArgs = "--no-tests=pass --ignore-default-filter";
+            postCheck = "cargoWithProfile test --locked --doc";
             nativeBuildInputs = tools;
           }
         );
-        doctest = craneLib.cargoDocTest args;
       }
       // lib.optionalAttrs hostPlatform.isLinux {
         # The base system of this platform, composed over declaration's fixture from the

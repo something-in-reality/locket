@@ -3,6 +3,7 @@
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::time::Duration;
 
 use futures_util::FutureExt as _;
 use identity::{EndpointId, Format, Id, SecretKey};
@@ -13,6 +14,7 @@ use iroh::{Endpoint, RelayMode};
 use log::server::Server;
 use log::{Error, Log, Offset, Payload, Record};
 use serde::{Deserialize, Serialize};
+use tokio::sync::watch;
 
 /// A test topic's payload.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -106,6 +108,23 @@ async fn serve(
     (router, server)
 }
 
+/// The longest a test waits for a fold to reach a state.
+const WAIT: Duration = Duration::from_secs(30);
+
+/// Returns the state of `fold` once `reached` accepts it; panics naming `what` if the fold ends
+/// first or [`WAIT`] passes.
+async fn reached<S: Clone>(
+    fold: &mut watch::Receiver<S>,
+    what: &str,
+    reached: impl FnMut(&S) -> bool,
+) -> S {
+    tokio::time::timeout(WAIT, fold.wait_for(reached))
+        .await
+        .unwrap_or_else(|_| panic!("{what} within {WAIT:?}"))
+        .unwrap_or_else(|_| panic!("the fold ends before {what}"))
+        .clone()
+}
+
 /// Returns the notes' texts.
 fn texts(notes: &[Record<Note>]) -> Vec<&str> {
     notes.iter().map(|note| note.payload.0.as_str()).collect()
@@ -152,11 +171,7 @@ async fn fold_resolves_after_the_history_and_follows_appends() {
         .append(&Note("three".into()))
         .await
         .expect("an append");
-    let live = folded
-        .wait_for(|notes| notes.len() == 3)
-        .await
-        .expect("a live record")
-        .clone();
+    let live = reached(&mut folded, "a live record", |notes| notes.len() == 3).await;
     assert_eq!(texts(&live), ["one", "two", "three"]);
     assert_eq!(
         live.iter().map(|note| note.offset).collect::<Vec<_>>(),
@@ -171,11 +186,10 @@ async fn fold_resolves_after_the_history_and_follows_appends() {
         "an append answered within its first poll"
     );
     let four = notes.append(&Note("four".into())).await.expect("an append");
-    let stored = folded
-        .wait_for(|notes| notes.last().is_some_and(|note| note.offset == four))
-        .await
-        .expect("the fourth note")
-        .clone();
+    let stored = reached(&mut folded, "the fourth note", |notes| {
+        notes.last().is_some_and(|note| note.offset == four)
+    })
+    .await;
     assert_eq!(stored.last().map(|note| &note.payload.0[..]), Some("four"));
 
     let later = reading.after(two).fold(Vec::<Record<Note>>::push).await;
@@ -189,11 +203,10 @@ async fn fold_resolves_after_the_history_and_follows_appends() {
         .append(&Note("local".into()))
         .await
         .expect("an append in process");
-    let stored = folded
-        .wait_for(|notes| notes.iter().any(|note| note.offset == local))
-        .await
-        .expect("the local note")
-        .clone();
+    let stored = reached(&mut folded, "the local note", |notes| {
+        notes.iter().any(|note| note.offset == local)
+    })
+    .await;
     let note = stored.last().expect("a note");
     assert_eq!((note.author, &note.payload.0[..]), (host_id, "local"));
 
@@ -329,11 +342,10 @@ async fn append_is_authorized_as_it_arrives() {
         before + 1,
         "an append creates the topic's keyspace"
     );
-    let live = unwritten
-        .wait_for(|records| records.len() == 1)
-        .await
-        .expect("the first record, live")
-        .clone();
+    let live = reached(&mut unwritten, "the first record, live", |records| {
+        records.len() == 1
+    })
+    .await;
     assert_eq!(live[0].offset, first);
 
     allowed.store(false, Ordering::SeqCst);
@@ -369,11 +381,10 @@ async fn fold_restarts_when_the_log_is_found_empty_again() {
         .append(&Note("again".into()))
         .await
         .expect("an append to the new log");
-    let refolded = folded
-        .wait_for(|notes| texts(notes) == ["again"])
-        .await
-        .expect("the new log's records alone")
-        .clone();
+    let refolded = reached(&mut folded, "the new log's records alone", |notes| {
+        texts(notes) == ["again"]
+    })
+    .await;
     assert_eq!(refolded[0].offset, again);
 
     router.shutdown().await.expect("the router stops");
@@ -469,11 +480,7 @@ async fn fold_skips_a_record_that_fails_to_decode() {
         .append(&Note("after".into()))
         .await
         .expect("an append");
-    let followed = live.wait_for(|notes| notes.len() == 2);
-    tokio::time::timeout(std::time::Duration::from_secs(10), followed)
-        .await
-        .expect("the live fold follows the record after within 10 s")
-        .expect("the live fold outlives the record");
+    reached(&mut live, "the record after", |notes| notes.len() == 2).await;
     assert_eq!(texts(&live.borrow()), ["before", "after"]);
     assert_eq!(errors.load(Ordering::SeqCst), 1, "the live fold logs it");
 
@@ -523,10 +530,7 @@ async fn appends_emit_no_event_the_journal_receives() {
                 .expect("an append");
         }
     }
-    notes
-        .wait_for(|notes| notes.len() == 102)
-        .await
-        .expect("the fold");
+    reached(&mut notes, "every note", |notes| notes.len() == 102).await;
     assert_eq!(events.load(Ordering::SeqCst), before);
     router.shutdown().await.expect("the router stops");
 }
@@ -641,10 +645,10 @@ async fn log_moves_to_its_follower_with_every_record_at_its_offset() {
         .fold(Vec::<Record<Note>>::push)
         .await
         .expect("the replica's fold");
-    copied
-        .wait_for(|copied| copied.last().is_some_and(|last| last.offset == live))
-        .await
-        .expect("the live record copied");
+    reached(&mut copied, "the live record copied", |copied| {
+        copied.last().is_some_and(|last| last.offset == live)
+    })
+    .await;
 
     let acknowledged = leader.hand_over(log::ANSWER).await.expect("the handover");
     assert!(acknowledged);
@@ -655,7 +659,7 @@ async fn log_moves_to_its_follower_with_every_record_at_its_offset() {
     assert_eq!(leader.mode(), log::server::Mode::Replica);
     assert_eq!(follower.mode(), log::server::Mode::Leader);
     let refused = tokio::time::timeout(
-        std::time::Duration::from_millis(500),
+        Duration::from_millis(500),
         leader
             .client(&outsider)
             .writer::<Note>()
@@ -681,11 +685,10 @@ async fn log_moves_to_its_follower_with_every_record_at_its_offset() {
         u64::from(after),
         u64::try_from(held.len()).expect("a count")
     );
-    let notes_after = folded
-        .wait_for(|notes| notes.last().is_some_and(|last| last.offset == after))
-        .await
-        .expect("the fold carries on")
-        .clone();
+    let notes_after = reached(&mut folded, "the fold carries on", |notes| {
+        notes.last().is_some_and(|last| last.offset == after)
+    })
+    .await;
     let offsets: Vec<Offset> = notes_after.iter().map(|note| note.offset).collect();
     assert!(offsets.is_sorted());
     assert_eq!(notes_after.len(), 302);
