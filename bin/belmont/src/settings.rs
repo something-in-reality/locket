@@ -431,10 +431,7 @@ log = "493b2d3b6138015f623f49d18125ff29d7c4bf9a16ed8ddf1277e75ef7a28716"
         let root = Seed::<Root>::generate();
         let derived = found.membership(&root).expect("the derived membership");
         assert_eq!(derived.name(), &name);
-        assert_eq!(
-            derived.cluster().log(),
-            root.child(&name).child(&"a".parse().expect("a name")).id()
-        );
+        assert_eq!(derived.cluster().log(), root.child(&name).log().id());
 
         let found = settings(None)
             .source_from(outside.path(), &membership)

@@ -24,13 +24,13 @@ use crate::settings::Settings;
 const DRAIN: Duration = Duration::from_millis(100);
 
 /// The cluster as a reaching verb reaches it: the cluster's name and seed, this process's
-/// admission client, which holds its endpoint, and the id of the log's host.
+/// admission client, which holds its endpoint, and the log's id.
 #[derive(Debug)]
 pub(crate) struct Reach {
     name: Name,
     cluster: Seed<identity::Cluster>,
     client: Client,
-    log: Id<Host>,
+    log: Id<identity::Log>,
 }
 
 impl Reach {
@@ -95,8 +95,8 @@ impl Reach {
         self.client.endpoint()
     }
 
-    /// Returns the cluster's log, and the id of the host that holds it.
-    pub(crate) fn log(&self) -> (Log, Id<Host>) {
+    /// Returns the cluster's log, and its id.
+    pub(crate) fn log(&self) -> (Log, Id<identity::Log>) {
         (Log::new(self.endpoint().clone(), self.log), self.log)
     }
 }
@@ -150,12 +150,12 @@ fn skipped(skipped: &mut Skipped, record: Record<Undecoded<Declaration>>) {
 
 /// Says on standard error when the newest record of `log`'s `declaration` topic is one this
 /// belmont skips, with its offset and the reason: the hosts that read it act on it, and this
-/// process acts on the newest it reads. `host` names the log's host.
-pub(crate) async fn warn_skipped(log: &Log, host: impl Display) -> Result<()> {
+/// process acts on the newest it reads. `at` names the log: its host, or its id.
+pub(crate) async fn warn_skipped(log: &Log, at: impl Display) -> Result<()> {
     let folded = log
         .fold(skipped)
         .await
-        .with_context(|| format!("failed to read the log of host `{host}`"))?;
+        .with_context(|| format!("failed to read the log at `{at}`"))?;
     if let Some((offset, reason)) = &*folded.borrow() {
         eprintln!("declaration {offset} unreadable: {reason}; update belmont");
     }

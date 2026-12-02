@@ -36,7 +36,7 @@ pub(crate) async fn run(settings: &Settings, topic: Topic, follow: bool) -> Resu
     cluster
         .close_after(async {
             let (log, id) = cluster.log();
-            let host = format!("failed to read the log of host `{id}`");
+            let host = format!("failed to read the log at `{id}`");
             let declarations = log.fold(Declaration::newest).await.context(host.clone())?;
             match topic {
                 Topic::Declaration => print::<Declaration>(&log, &host, declarations, follow).await,

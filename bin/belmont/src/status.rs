@@ -21,7 +21,7 @@ pub(crate) async fn run(settings: &Settings) -> Result<()> {
     cluster
         .close_after(async {
             let (log, id) = cluster.log();
-            let host = format!("failed to read the log of host `{id}`");
+            let host = format!("failed to read the log at `{id}`");
             let folds = Folds::fold(&log).await.context(host)?;
             warn_skipped(&log, id).await?;
             let folded = folds.borrow();

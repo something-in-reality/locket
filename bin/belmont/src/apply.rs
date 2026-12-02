@@ -188,11 +188,7 @@ async fn open(
     };
     let declaration = settings::open(dir, root)?;
     let installed = Membership::read(MEMBERSHIP)?;
-    held(
-        installed.as_ref(),
-        &declaration.membership(),
-        declaration.topology().roles().log(),
-    )?;
+    held(installed.as_ref(), &declaration.membership())?;
     let daemon = Daemon::connect()
         .await
         .context("failed to connect to the local nix daemon")?;
@@ -200,20 +196,14 @@ async fn open(
     Ok(Some((cluster, daemon)))
 }
 
-/// Refuses `declared`, the membership the declaration gives its hosts, whose log's host is `log`,
-/// when `installed`, this machine's membership, is of the same cluster and pins another log host
-/// or relay: moving the log or the relay is not built. A machine of no cluster holds nothing.
-fn held(installed: Option<&Membership>, declared: &Membership, log: &Name) -> Result<()> {
+/// Refuses `declared`, the membership the declaration gives its hosts, when `installed`, this
+/// machine's membership, is of the same cluster and pins another relay: moving the relay is not
+/// built. A machine of no cluster holds nothing.
+fn held(installed: Option<&Membership>, declared: &Membership) -> Result<()> {
     let Some(installed) = installed.filter(|installed| installed.name() == declared.name()) else {
         return Ok(());
     };
     let (installed, declared) = (installed.cluster(), declared.cluster());
-    if installed.log() != declared.log() {
-        bail!(
-            "log host `{log}` differs from the one this machine's membership pins at \
-             `{MEMBERSHIP}`; moving the log is not built"
-        );
-    }
     if installed.relay() != declared.relay() {
         let relay = |relay: Option<&RelayUrl>| {
             relay.map_or(String::from("n0's"), |relay| format!("`{relay}`"))
@@ -826,11 +816,11 @@ pub(crate) mod tests {
         );
     }
 
-    // A declaration whose log host or relay differs from what this machine's membership of the
-    // same cluster pins is refused, naming which; a machine of no cluster, or of another, is not
-    // held.
+    // A declaration whose relay differs from what this machine's membership of the same cluster
+    // pins is refused; one whose log's id differs, as a membership written while the log's id was
+    // its host's, is not; a machine of no cluster, or of another, is not held.
     #[test]
-    fn a_declaration_that_moves_the_log_or_the_relay_is_refused() {
+    fn a_declaration_that_moves_the_relay_is_refused() {
         let membership = |name: &str, log: &str, relay: &str| -> Membership {
             format!("name = \"{name}\"\n[cluster]\nid = \"{OLD}\"\nlog = \"{log}\"\n{relay}")
                 .parse()
@@ -838,19 +828,11 @@ pub(crate) mod tests {
         };
         let relay = "relay = \"https://relay.example.org/\"";
         let installed = membership("dev", A, relay);
-        let log = name("a");
-        assert!(held(None, &installed, &log).is_ok());
-        assert!(held(Some(&installed), &installed, &log).is_ok());
-        assert!(held(Some(&membership("prod", B, "")), &installed, &log).is_ok());
-        let moved = held(Some(&installed), &membership("dev", B, relay), &name("b"))
-            .expect_err("the log moved");
-        assert_eq!(
-            moved.to_string(),
-            "log host `b` differs from the one this machine's membership pins at \
-             `/etc/belmont/cluster.toml`; moving the log is not built"
-        );
-        let moved =
-            held(Some(&installed), &membership("dev", A, ""), &log).expect_err("the relay moved");
+        assert!(held(None, &installed).is_ok());
+        assert!(held(Some(&installed), &installed).is_ok());
+        assert!(held(Some(&membership("prod", B, "")), &installed).is_ok());
+        assert!(held(Some(&installed), &membership("dev", B, relay)).is_ok());
+        let moved = held(Some(&installed), &membership("dev", A, "")).expect_err("the relay moved");
         assert_eq!(
             moved.to_string(),
             "relay n0's differs from `https://relay.example.org/`, which this machine's \

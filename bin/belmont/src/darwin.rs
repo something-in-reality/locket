@@ -126,7 +126,7 @@ pub(crate) async fn serve(
         cluster: membership.name().clone(),
         host: arguments.host,
     };
-    let credential = Credential::new(&root, names, pinned.log(), pinned.relay().cloned());
+    let credential = Credential::new(&root, names, pinned.relay().cloned());
     daemon::darwin::serve(credential, &arguments.config, &arguments.secrets).await
 }
 
