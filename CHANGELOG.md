@@ -23,8 +23,9 @@ installed again or moved by hand.
 - A locket is `locket.toml`, which states its `name` in `[locket]`, or `chain/<name>.toml` in a
   chain of several; it was `clusters/<name>.toml`. The table `[cluster]` is `[locket]`, and the
   lock sits beside the file, `locket.lock` or `chain/<name>.lock`.
-- `services/` is `accounts/`. A provider's token is sealed with its path, so seal each token
-  again at its new path: `locket seal accounts/<provider>/token.secret`.
+- `services/` is `accounts/`. A secret's path is part of its seal, so each provider's token is
+  sealed again at its new path:
+  `locket seal accounts/<provider>/token.secret --from services/<provider>/token.secret`.
 - `[locket]` names no locket input. The hosts run the locket built from the same source as the
   `locket` that deploys them, and the schema number and `update belmont` are gone: upgrading is
   installing a new `locket` and deploying.
@@ -35,7 +36,8 @@ installed again or moved by hand.
   `locket new chain` makes a locket a chain by moving `locket.toml` to `chain/<name>.toml`, and in
   a chain `locket new <NAME>` adds a locket. `chain` is a reserved name.
 - `locket seal` at a terminal asks for the secret without echoing it; otherwise it reads standard
-  input to its end, as before.
+  input to its end, as before. `seal --from OLD` takes any path in the locket, so a file sealed at
+  a path that is no longer a secret's is sealed again at one.
 - Outside a locket a command says so: `not in a locket: no locket.toml or chain/ here or above;
   run locket new`.
 

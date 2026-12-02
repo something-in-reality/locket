@@ -44,5 +44,5 @@ pub use host::{Class, Cloud, Declared, Guest, Host, Machine, StateVersion};
 pub use manifest::{CHAIN, LOCKET, hosts, lock, lockets};
 pub use membership::{MEMBERSHIP, Membership, Pinned};
 pub use provision::google_cloud::{Port, Protocol, Zone};
-pub use secret::Secret;
+pub use secret::{Secret, unseal};
 pub use tree::{HOME, SECRETS, directory};

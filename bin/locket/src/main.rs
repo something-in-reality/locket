@@ -128,8 +128,8 @@ const SEAL: &str = "\
 At a terminal, asks for the secret without echoing it and takes it on Enter.
 Otherwise reads standard input to its end, which is how a multi-line secret is
 sealed. Writes the secret, sealed, at PATH; deploy opens it on each host that
-reads it. A secret is sealed with its path, so a moved one is sealed again with
---from.
+reads it. A secret's path is part of its seal, so a moved secret is sealed
+again: --from OLD opens the file at OLD and seals it as PATH.
 
 Examples:
   locket seal users/dyl/home/.netrc.secret                      at the prompt
@@ -229,9 +229,9 @@ enum Command {
     Seal {
         /// Path of the secret, ending in .secret
         path: ::declaration::Secret,
-        /// Seal the secret at OLD as PATH, and remove OLD, instead of reading the secret
+        /// Seal the file sealed at OLD, any path in the locket, as PATH, and remove OLD
         #[arg(long, value_name = "OLD")]
-        from: Option<::declaration::Secret>,
+        from: Option<PathBuf>,
     },
     /// Update pinned inputs
     #[command(after_help = UPDATE)]
@@ -360,7 +360,7 @@ async fn run(arguments: Arguments) -> anyhow::Result<ExitCode> {
         } => status::run(settings, locket.as_ref(), watch, long).await?,
         Command::Ssh { host, command } => match ssh::run(settings, host, &command)? {},
         Command::New { name } => new::run(settings, name)?,
-        Command::Seal { path, from } => seal::run(settings, &path, from.as_ref())?,
+        Command::Seal { path, from } => seal::run(settings, &path, from.as_deref())?,
         Command::Update { input } => update::run(settings, input).await?,
         Command::Image { host } => image::run(settings, &host).await?,
         Command::Log { topic, follow } => read::run(settings, topic, follow).await?,
@@ -630,11 +630,8 @@ mod tests {
         ]) else {
             panic!("expected seal");
         };
-        assert_eq!(
-            from.map(|from| from.to_string()).as_deref(),
-            Some("modules/net/home/.netrc.secret")
-        );
-        assert!(parse(&["seal", "users/dyl/home/.netrc.secret", "--from", "x"]).is_err());
+        assert_eq!(from, Some(PathBuf::from("modules/net/home/.netrc.secret")));
+        assert!(parse(&["seal", "x", "--from", "users/dyl/home/.netrc.secret"]).is_err());
     }
 
     #[test]

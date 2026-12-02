@@ -102,39 +102,79 @@ impl Secret {
     }
 
     /// Opens the secret's file below `workdir`, the declaration's directory on disk, under
-    /// `root`.
+    /// `root`, as [`unseal`] does.
     ///
     /// # Errors
     ///
-    /// [`Error::Io`] if the file cannot be read, [`Error::Sealed`] if it holds no sealed value, and
-    /// [`Error::Declared`] if `root` does not open it.
+    /// Each error of [`unseal`].
     pub fn read(&self, root: &Seed<Root>, workdir: impl AsRef<Path>) -> Result<Zeroizing<Vec<u8>>> {
-        let contents = fs_err::read(workdir.as_ref().join(&self.0))?;
-        self.unseal(root, &contents)
+        unseal(root, workdir, Path::new(&self.0))
     }
 
-    /// Opens `contents`, the secret's sealed file, under `root`.
-    ///
-    /// A file `root` does not open was sealed under another root seed; the error names `root`'s
-    /// file.
+    /// Opens `contents`, the secret's sealed file, under `root`, as [`open`] does.
     fn unseal(&self, root: &Seed<Root>, contents: &[u8]) -> Result<Zeroizing<Vec<u8>>> {
-        let path = Path::new(&self.0);
-        let sealed = Sealed::decode(contents).map_err(|source| Error::Sealed {
-            path: path.to_owned(),
-            source,
-        })?;
-        root.open(&[self.0.as_bytes()], &sealed).map_err(|_| {
-            let key = match root.path() {
-                Some(key) => format!("the key at `{}`", key.display()),
-                None => String::from("this key"),
-            };
-            Error::declared(format!(
-                "failed to open secret `{}` with {key}; set `LOCKET_KEY` to the key it was sealed \
-                 under",
-                path.display()
-            ))
-        })
+        open(root, &self.0, contents)
     }
+}
+
+/// Opens the sealed file at `source` below `workdir`, the locket's directory, under `root`:
+/// `source` is any path inside the locket, and its `/`-joined names are the associated data the
+/// file was sealed with. A [`Secret`]'s file is one; a file sealed at a path that is no longer a
+/// secret's opens too, so it can be sealed again at one.
+///
+/// # Errors
+///
+/// [`Error::Value`] if `source` leaves the locket's directory, [`Error::Io`] if the file cannot
+/// be read, [`Error::Sealed`] if it holds no sealed value, and [`Error::Declared`] if `root` does
+/// not open it.
+pub fn unseal(
+    root: &Seed<Root>,
+    workdir: impl AsRef<Path>,
+    source: &Path,
+) -> Result<Zeroizing<Vec<u8>>> {
+    let names = names(source).ok_or_else(|| {
+        Error::value(
+            "a path inside the locket's directory",
+            source.display().to_string(),
+        )
+    })?;
+    let source = names.join("/");
+    let contents = fs_err::read(workdir.as_ref().join(&source))?;
+    open(root, &source, &contents)
+}
+
+/// Returns the names of `path`'s components, or `None` if one is not a plain UTF-8 name: a
+/// root, a prefix, `.` or `..`.
+fn names(path: &Path) -> Option<Vec<&str>> {
+    path.components()
+        .map(|component| match component {
+            Component::Normal(name) => name.to_str(),
+            Component::Prefix(_)
+            | Component::RootDir
+            | Component::CurDir
+            | Component::ParentDir => None,
+        })
+        .collect()
+}
+
+/// Opens `contents`, the file sealed at `source`, under `root`.
+///
+/// A file `root` does not open was sealed under another key; the error names `root`'s file.
+fn open(root: &Seed<Root>, source: &str, contents: &[u8]) -> Result<Zeroizing<Vec<u8>>> {
+    let sealed = Sealed::decode(contents).map_err(|source_error| Error::Sealed {
+        path: Path::new(source).to_owned(),
+        source: source_error,
+    })?;
+    root.open(&[source.as_bytes()], &sealed).map_err(|_| {
+        let key = match root.path() {
+            Some(key) => format!("the key at `{}`", key.display()),
+            None => String::from("this key"),
+        };
+        Error::declared(format!(
+            "failed to open secret `{source}` with {key}; set `LOCKET_KEY` to the key it was \
+             sealed under"
+        ))
+    })
 }
 
 impl TryFrom<&Path> for Secret {
@@ -147,17 +187,7 @@ impl TryFrom<&Path> for Secret {
     /// [`Error::Value`] if the path is not a secret's source.
     fn try_from(source: &Path) -> Result<Self> {
         let refused = || Error::value(GRAMMAR, source.display().to_string());
-        let names = source
-            .components()
-            .map(|component| match component {
-                Component::Normal(name) => name.to_str(),
-                Component::Prefix(_)
-                | Component::RootDir
-                | Component::CurDir
-                | Component::ParentDir => None,
-            })
-            .collect::<Option<Vec<&str>>>()
-            .ok_or_else(refused)?;
+        let names = names(source).ok_or_else(refused)?;
         if let [ACCOUNTS, provider, file] = names.as_slice() {
             return if provider.parse::<Name>().is_ok() && *file == TOKEN {
                 Ok(Secret(names.join("/")))

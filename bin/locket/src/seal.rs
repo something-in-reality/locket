@@ -1,27 +1,27 @@
 //! `locket seal <PATH>`: a secret sealed under the key at its path: typed at a prompt without
 //! echo when standard input is a terminal, else standard input to its end; or with
-//! `--from <OLD>` the secret at OLD, which a moved secret needs: a secret is sealed with its path
-//! as associated data.
+//! `--from <OLD>` the file sealed at OLD, any path in the locket, which a moved secret needs: a
+//! secret's path is part of its seal, as associated data.
 
 use std::io::{self, Read};
 use std::path::Path;
 
 use anyhow::{Context as _, Result, bail};
-use declaration::Secret;
+use declaration::{Secret, unseal};
 use identity::{Root, Seed};
 use zeroize::Zeroizing;
 
 use crate::settings::{self, Settings};
 use crate::terminal;
 
-/// Seals into `secret`'s file, under the key: the secret at `from`, which is then removed, or
-/// else the secret [`plaintext`] reads.
-pub(crate) fn run(settings: &Settings, secret: &Secret, from: Option<&Secret>) -> Result<()> {
+/// Seals into `secret`'s file, under the key: the file sealed at `from`, which is then removed,
+/// or else the secret [`plaintext`] reads.
+pub(crate) fn run(settings: &Settings, secret: &Secret, from: Option<&Path>) -> Result<()> {
     let root = settings::root()?;
     let infrastructure = settings.top()?;
     if let Some(from) = from {
         moved(&root, &infrastructure, from, secret)?;
-        eprintln!("sealed {secret} from {from}");
+        eprintln!("sealed {secret} from {}", from.display());
         return Ok(());
     }
     let terminal = terminal::is_terminal().then(|| rpassword::ConfigBuilder::new().build());
@@ -51,24 +51,25 @@ fn plaintext(
     Ok(plaintext)
 }
 
-/// Opens the secret `from` in the locket's directory `infrastructure` under `root`, seals it as
-/// `secret`, and removes `from`'s file.
-fn moved(root: &Seed<Root>, infrastructure: &Path, from: &Secret, secret: &Secret) -> Result<()> {
-    if from == secret {
+/// Opens the file sealed at `from` in the locket's directory `infrastructure` under `root`, seals
+/// it as `secret`, and removes `from`'s file.
+fn moved(root: &Seed<Root>, infrastructure: &Path, from: &Path, secret: &Secret) -> Result<()> {
+    if from == Path::new(&secret.to_string()) {
         bail!("secret `{secret}` is its own `--from`; name the path it moved from");
     }
-    let plaintext = from
-        .read(root, infrastructure)
-        .with_context(|| format!("failed to open secret `{from}`"))?;
+    let plaintext = unseal(root, infrastructure, from)
+        .with_context(|| format!("failed to open secret `{}`", from.display()))?;
     secret
         .write(root, infrastructure, &plaintext)
         .with_context(|| format!("failed to seal secret `{secret}`"))?;
-    fs_err::remove_file(infrastructure.join(from.to_string()))?;
+    fs_err::remove_file(infrastructure.join(from))?;
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
+    use identity::Format as _;
+
     use super::*;
 
     // At a terminal the secret is the line typed at the prompt, without its newline, and
@@ -88,8 +89,9 @@ mod tests {
         assert_eq!(piped.as_slice(), b"line one\nline two\n");
     }
 
-    // A secret moved is sealed again at its new path from the key
-    // alone: the new file opens to the same plaintext, and the old one is gone.
+    // A secret moved is sealed again at its new path from the key alone: the new file opens to
+    // the same plaintext, and the old one is gone. The old path may be one no secret has, as a
+    // file sealed at a path that is no longer a secret's; one outside the locket is refused.
     #[test]
     fn a_moved_secret_is_sealed_at_its_new_path() {
         let infrastructure = tempfile::tempdir().expect("a directory");
@@ -98,10 +100,30 @@ mod tests {
         let new: Secret = "modules/net/home/.netrc.secret".parse().expect("a secret");
         old.write(&root, infrastructure.path(), b"machine example.com")
             .expect("sealed");
-        moved(&root, infrastructure.path(), &old, &new).expect("moved");
+        let from = Path::new("users/dyl/home/.netrc.secret");
+        moved(&root, infrastructure.path(), from, &new).expect("moved");
         let opened = new.read(&root, infrastructure.path()).expect("opened");
         assert_eq!(opened.as_slice(), b"machine example.com");
-        assert!(!infrastructure.path().join(old.to_string()).exists());
-        assert!(moved(&root, infrastructure.path(), &new, &new).is_err());
+        assert!(!infrastructure.path().join(from).exists());
+        let own = Path::new("modules/net/home/.netrc.secret");
+        assert!(moved(&root, infrastructure.path(), own, &new).is_err());
+
+        let source = "services/cloudflare/token.secret";
+        let file = infrastructure.path().join(source);
+        fs_err::create_dir_all(file.parent().expect("a directory")).expect("services/");
+        fs_err::write(&file, root.seal(&[source.as_bytes()], b"token").encode()).expect("sealed");
+        let token: Secret = "accounts/cloudflare/token.secret"
+            .parse()
+            .expect("a secret");
+        moved(&root, infrastructure.path(), Path::new(source), &token).expect("moved");
+        let opened = token.read(&root, infrastructure.path()).expect("opened");
+        assert_eq!(opened.as_slice(), b"token");
+
+        let outside = Path::new("../elsewhere.secret");
+        let refusal = moved(&root, infrastructure.path(), outside, &token).expect_err("outside");
+        assert!(
+            format!("{refusal:#}").contains("expected a path inside the locket's directory"),
+            "{refusal:#}"
+        );
     }
 }
