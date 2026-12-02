@@ -106,11 +106,50 @@ pub enum Error {
 }
 
 impl Error {
+    /// Returns whether the operation that failed may succeed when tried again as it is: the
+    /// connection to the daemon, a NAR's source or its sink failed. Every other failure stands
+    /// until what was asked or what the store holds changes.
+    #[must_use]
+    pub fn is_transient(&self) -> bool {
+        match self {
+            Error::Daemon(_) | Error::Source(_) | Error::Sink(_) => true,
+            Error::Io { .. }
+            | Error::Exit { .. }
+            | Error::Json { .. }
+            | Error::Value { .. }
+            | Error::Protocol { .. }
+            | Error::Refused { .. }
+            | Error::Build { .. }
+            | Error::Trust { .. }
+            | Error::NarHash { .. }
+            | Error::Absent { .. } => false,
+        }
+    }
+
     /// Returns an [`Error::Value`] for `found`.
     pub(crate) fn value(expected: &'static str, found: impl Into<String>) -> Self {
         Error::Value {
             expected,
             found: found.into(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // A failed connection, source or sink is tried again; the daemon's refusal stands.
+    #[test]
+    fn transient_failures_are_the_streams() {
+        let io = || io::Error::from(io::ErrorKind::ConnectionReset);
+        assert!(Error::Daemon(io()).is_transient());
+        assert!(Error::Source(io()).is_transient());
+        assert!(Error::Sink(io()).is_transient());
+        let refused = Error::Refused {
+            message: String::from("path is not valid"),
+        };
+        assert!(!refused.is_transient());
+        assert!(!Error::value("a store path", "x").is_transient());
     }
 }
