@@ -12,7 +12,7 @@
 //! A read lists the team's domains as Resend pages them, `limit` domains `after` the last of the
 //! page before, while a page says more remain, then reads the account's domain singly, which
 //! holds the DNS records Resend requires of it. Each of those records that is not `verified` is
-//! a note of the domain, naming its type, name and status.
+//! a note of the domain, stating the record as a zone file does and its status.
 //!
 //! The reads go through the SDK's `send_raw` as JSON, holding a domain's status and region as
 //! Resend states them: the SDK's `Domain` has a closed `DomainStatus`, which lacks Resend's
@@ -202,23 +202,35 @@ impl http::Answer for Summary {
 struct Record {
     r#type: String,
     name: String,
+    value: String,
+    /// The preference of an `MX` record.
+    priority: Option<u16>,
     status: String,
 }
 
 impl http::Answer for Record {
-    const IGNORED: &'static [&'static str] = &[
-        "record",
-        "value",
-        "ttl",
-        "priority",
-        "routing_policy",
-        "proxy_status",
-    ];
+    const IGNORED: &'static [&'static str] = &["record", "ttl", "routing_policy", "proxy_status"];
+}
+
+impl fmt::Display for Record {
+    /// Writes the record as a zone file states it, relative to the domain: type, name, the
+    /// priority where it has one, and the value, quoted for `TXT`.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} {}", self.r#type, self.name)?;
+        if let Some(priority) = self.priority {
+            write!(f, " {priority}")?;
+        }
+        if self.r#type == "TXT" {
+            write!(f, " {:?}", self.value)
+        } else {
+            write!(f, " {}", self.value)
+        }
+    }
 }
 
 impl Summary {
     /// Returns the domain as the plan holds it, its region and status, with a note of each record
-    /// that is not verified.
+    /// that is not verified, stated whole so it can be created in DNS.
     fn listing(self) -> Listing {
         let kind = ResourceKind::Resend(Kind::Domain);
         let notes = self
@@ -228,10 +240,7 @@ impl Summary {
             .filter(|record| record.status != VERIFIED)
             .map(|record| Note {
                 kind: Some(kind.clone()),
-                text: format!(
-                    "its DNS record {} {} is not yet verified: {}",
-                    record.r#type, record.name, record.status
-                ),
+                text: format!("needs DNS record {record}: {}", record.status),
             })
             .collect();
         Listing {
@@ -704,8 +713,8 @@ mod tests {
         assert_eq!(
             notes(&listing),
             [
-                "its DNS record CNAME links is not yet verified: not_started",
-                "its DNS record TXT resend._domainkey is not yet verified: pending",
+                "needs DNS record CNAME links links1.resend-dns.com: not_started",
+                "needs DNS record TXT resend._domainkey \"p=MIGfMA0GCSqGSIb3DQEBAQUAA4GN\": pending",
             ]
         );
     }
@@ -775,7 +784,7 @@ mod tests {
         );
         assert_eq!(
             notes(&listing),
-            ["its DNS record MX send is not yet verified: unheard_of"]
+            ["needs DNS record MX send 10 feedback-smtp: unheard_of"]
         );
     }
 
