@@ -28,7 +28,7 @@ crates/nix/          the nix daemon's protocol, evaluation, flakes, profiles, a 
 crates/log/          the log's client (writer and fold) and its server on fjall
 crates/object/       the blob store over iroh-blobs: fetch, per-consumer tags, pull only
 crates/protocol/     the records, the topology, admission, the relay preset, the folds and decisions
-crates/provision/    services/: the accounts, the plan and its questions, each provider, cloud hosts
+crates/provision/    services/: the accounts, the plan, each provider, cloud hosts
 crates/closure/      a nix closure as a hash sequence: added from nix's store, installed into it
 crates/declaration/  the cluster file, the tree walk, secrets, services/
 crates/build/        the cluster's flake, evaluation, each host's configuration, images and disks
@@ -96,9 +96,8 @@ The declaration belmont runs lives in `~/code/infrastructure`, a separate reposi
     (`Ref::next`).
   - `plan` and `apply` refuse to move a log that answers unless both hosts have a `Status` from a
     release that moves logs.
-- **Deploy by pull.** `apply` plans, asks every question once, creates absent machines, then
-  publishes: it appends the `Declaration` and serves each derivation's closure until an object
-  host holds it. A builder installs the derivation closure, builds, appends a `Deploy`. A host
+- **Deploy by pull.** `apply` plans, creates absent machines, then publishes, asking nothing: it
+  appends the `Declaration` and serves each derivation's closure until an object host holds it. A builder installs the derivation closure, builds, appends a `Deploy`. A host
   installs its system's closure, switches, appends a `Status`. A Mac has no builder: it builds its
   own. A closure is one iroh-blobs hash sequence, verified by BLAKE3.
 - **The switch.** `belmont switch`, a transient systemd unit, records its trial, activates as
@@ -111,9 +110,10 @@ The declaration belmont runs lives in `~/code/infrastructure`, a separate reposi
   the host's seed derives. From a Mac to its own guest over `hypervisor connect`; otherwise over
   iroh through `belmont proxy`.
 - **Services.** `services/<provider>/<account>/`, one file per resource beside the provider's
-  sealed token. `apply` reads what each account holds and creates, updates or lists as undeclared;
-  a removal, a replacement and a change that destroys, discloses or grants is asked by name. Each
-  kind states its rules once as a `kind::Info`; each provider implements `Provider`.
+  sealed token. An account named in `services/` is held to the declaration, so `plan` is where a
+  removal is seen before it happens. `apply` reads what each account holds and creates, updates,
+  replaces and removes, asking nothing. Each kind states its rules once as a `kind::Info`; each
+  provider implements `Provider`.
 
 Not built: recovering a log whose named host is gone for good; moving the log between hosts that
 do not both run a release that moves logs, or to a host the same `apply` creates; replication of

@@ -1,8 +1,8 @@
 //! The machines' lines, as `plan`, `apply` and `status` print them.
 //!
 //! - [`plans`]: the plans of the two sections, the machines' ([`Machines`]) each host's line
-//!   against the newest `Declaration` ([`planned`]), with their totals; and [`questions`], what
-//!   `apply` would ask.
+//!   against the newest `Declaration` ([`planned`]), this Mac's with its host name
+//!   ([`renamed`]), with their totals.
 //! - [`line`]: a host's line from the log's folds: its progress toward the system the newest
 //!   `Declaration` names for it, a failure with its whole error, then the system its newest
 //!   successful `Status` runs and since when. `status` prints it for every host; `apply` follows
@@ -176,6 +176,16 @@ pub(crate) fn planned(
     };
     let line = Line::new(mark, host.as_str().into()).with(detail);
     credential.into_iter().fold(line, Line::with)
+}
+
+/// Returns `line`, of the darwin host `host` this Mac is taken for, with this Mac's host name,
+/// `nodename`, set to the host's, as the host's system sets it: a change where the host is
+/// otherwise unchanged.
+pub(crate) fn renamed(mut line: Line, nodename: &str, host: &Name) -> Line {
+    if line.mark == Mark::Unchanged {
+        line.mark = Mark::Change;
+    }
+    line.with(Detail::Text(format!("host name {nodename} → {host}")))
 }
 
 /// Returns the line of the Mac `host`, whose process has never reported: nothing builds its
@@ -508,20 +518,6 @@ pub(crate) fn plans(
     let resources = resources.unwrap_or_default();
     let totals = layout.totals(hosts.words("host").chain(resources.words("resource")));
     format!("{}\n{totals}\n", sections.join("\n"))
-}
-
-/// Returns `questions`, each a line marked as asked, after a blank line, as `plan` prints what
-/// `apply` would ask, laid out for `layout`; nothing when there is none.
-pub(crate) fn questions(questions: &[String], layout: &Layout) -> String {
-    if questions.is_empty() {
-        return String::new();
-    }
-    let table = layout.table([]);
-    let lines = questions.iter().map(|question| {
-        let line = Line::new(Mark::Ask, layout::Name::default()).with(Detail::text(question));
-        table.line(&line) + "\n"
-    });
-    std::iter::once(String::from("\n")).chain(lines).collect()
 }
 
 #[cfg(test)]

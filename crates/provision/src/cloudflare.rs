@@ -60,7 +60,7 @@ use serde_json::{Map, Value as Json, json};
 use tokio::sync::OnceCell;
 
 use crate::http::{self, Call, Failure, Unseen};
-use crate::kind::{self, Asked, Exists, Info, Step};
+use crate::kind::{self, Exists, Info, Step};
 use crate::plan::{Fields, Listed, Listing, fields};
 use crate::provider::{DynProvider, Provider};
 use crate::resource::Kind as ResourceKind;
@@ -118,13 +118,9 @@ pub enum Kind {
 
 impl kind::Kind for Kind {
     /// Returns what the plan and the pass know of the kind. A setting and bot management exist
-    /// with their zone; a record's proxying is asked, as unproxying it discloses its origin's
-    /// address.
+    /// with their zone.
     fn info(&self) -> &'static Info {
-        const DNS_RECORD: Info = Info {
-            asked: &[Asked::Any(PROXIED)],
-            ..Info::new(Step::DnsRecord)
-        };
+        const DNS_RECORD: Info = Info::new(Step::DnsRecord);
         const SETTING: Info = Info {
             exists: Exists::WithParent,
             ..Info::new(Step::Setting)

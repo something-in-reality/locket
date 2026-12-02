@@ -890,11 +890,7 @@ impl Fixture {
                 .into_iter()
                 .map(|(host, _, change, _)| (host.to_string(), change))
                 .collect();
-            let answers = plan
-                .ask(&layout, false)
-                .expect("no terminal asked")
-                .expect("no question");
-            let created = answers
+            let created = plan
                 .create(context, &layout, &live)
                 .await
                 .expect("the machines");

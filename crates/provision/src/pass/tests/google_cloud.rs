@@ -151,7 +151,7 @@ async fn a_hosts_address_and_firewall_rule_are_created_in_order() {
             "google-cloud/acme-infra/firewall/belmont-forge new",
         ]
     );
-    let (passed, lines) = pass(&accounts, &plan, false).await;
+    let (passed, lines) = pass(&accounts, &plan).await;
     passed.expect("the pass");
     let made: Vec<String> = lines
         .iter()
@@ -166,13 +166,12 @@ async fn a_hosts_address_and_firewall_rule_are_created_in_order() {
     );
 }
 
-// A project whose hosts were all removed holds each of their objects undeclared, each removal
-// asked: agreed, the instance is deleted first, then its firewall rule and address, then the
-// network.
+// A project whose hosts were all removed holds each of their objects undeclared, each removed:
+// the instance is deleted first, then its firewall rule and address, then the network.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_removed_hosts_objects_are_deleted_in_reverse_order() {
     let server = MockServer::start().await;
-    serve(&server, true, 3).await;
+    serve(&server, true, 2).await;
     for deleted in [
         "zones/us-central1-a/instances/belmont-forge",
         "global/firewalls/belmont-forge",
@@ -189,22 +188,16 @@ async fn a_removed_hosts_objects_are_deleted_in_reverse_order() {
     let declaration = declared(Vec::new());
     let accounts = accounts(&declaration, &server);
     let plan = accounts.plan().await;
-    let questions: Vec<String> = plan
-        .questions()
-        .map(|question| question.to_string())
-        .collect();
     assert_eq!(
-        questions,
+        words(&plan),
         [
-            "delete google-cloud/acme-infra/instance/belmont-forge",
-            "delete google-cloud/acme-infra/firewall/belmont-forge",
-            "delete google-cloud/acme-infra/address/us-central1/belmont-forge",
-            "delete google-cloud/acme-infra/network/belmont",
+            "google-cloud/acme-infra/instance/belmont-forge removed",
+            "google-cloud/acme-infra/firewall/belmont-forge removed",
+            "google-cloud/acme-infra/address/us-central1/belmont-forge removed",
+            "google-cloud/acme-infra/network/belmont removed",
         ]
     );
-    let (passed, _) = pass(&accounts, &plan, false).await;
-    passed.expect("nothing agreed, nothing deleted");
-    let (passed, lines) = pass(&accounts, &plan, true).await;
+    let (passed, lines) = pass(&accounts, &plan).await;
     passed.expect("the pass");
     let deleted: Vec<String> = server
         .received_requests()

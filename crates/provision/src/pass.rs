@@ -5,9 +5,8 @@
 //! resource whose entry differs is left alone and said to have changed since the plan. It makes
 //! each account's changes on their own: one step for each kind in the order of
 //! [`Step`](crate::kind::Step), creating, updating and replacing, then one for each kind in
-//! reverse, deleting and archiving, each replacement, asked create, asked update and removal only
-//! once agreed to; a resource whose question is not agreed to is left as held. Each change is one
-//! or more calls through the account's [`DynProvider`] within its kind's limit, whose answer is compared
+//! reverse, deleting and archiving. Each change is one or more calls through the account's
+//! [`DynProvider`] within its kind's limit, whose answer is compared
 //! with what was held and sent: a field the provider accepted and did not set, a field not sent
 //! that no longer holds its value, or an object created under a name its declaration does not
 //! find, fails the change. A removal the provider answers absent is done once a read of its
@@ -30,7 +29,7 @@ use crate::error::{Error, Result};
 use crate::google_cloud::{self, Images};
 use crate::http::{Call, Failure};
 use crate::kind::{LIMIT, Phase, Removal, Step};
-use crate::plan::{Change, Entry, Fields, Held, Listed, Plan, differences, joined, shown, text};
+use crate::plan::{Change, Entry, Fields, Held, Listed, Plan, differences, shown, text};
 use crate::provider::DynProvider;
 use crate::resource::{Provider, Resource};
 use crate::{github, google_workspace, resend};
@@ -203,12 +202,11 @@ impl<'a> Accounts<'a> {
     }
 
     /// Plans again, and makes the changes of `plan` that the new plan holds the same, account
-    /// by account, each replacement, asked update and removal only when `agreed` names its
-    /// resource; `reading` returns what is held while an account is read, and `making` what is
+    /// by account; `reading` returns what is held while an account is read, and `making` what is
     /// held while a change is made, each dropped once it is. Reports each change as its resource
     /// and its [`Outcome`]; a resource whose entry changed since `plan` is left alone and
-    /// reported left with its new entry, and an agreed removal whose object the new plan no
-    /// longer holds is reported absent `already`.
+    /// reported left with its new entry, and a removal whose object the new plan no longer holds
+    /// is reported absent `already`.
     ///
     /// # Errors
     ///
@@ -218,7 +216,6 @@ impl<'a> Accounts<'a> {
     pub async fn pass_with<R, M>(
         &self,
         plan: &Plan,
-        agreed: &BTreeSet<Resource>,
         reading: impl Fn(Provider, &str) -> R,
         making: impl Fn(&Entry) -> M,
         mut report: impl FnMut(&Resource, Outcome),
@@ -231,8 +228,7 @@ impl<'a> Accounts<'a> {
             .map(|(subject, failure)| format!("failed to read {subject}: {}", failure.message()))
             .collect();
         let vanished = plan.entries().iter().filter(|entry| {
-            matches!(entry.change, Change::Undeclared(_))
-                && agreed.contains(&entry.resource)
+            matches!(entry.change, Change::Remove(_))
                 && now.entry(&entry.resource).is_none()
                 && now.reads(&entry.resource)
         });
@@ -259,13 +255,8 @@ impl<'a> Accounts<'a> {
             );
             'phases: for (phase, entries) in phases {
                 for entry in entries {
-                    let agreed = agreed.contains(&entry.resource);
                     let idle = blocked.contains(&entry.resource.kind.step())
-                        || match entry.change {
-                            Change::Unchanged => true,
-                            Change::Undeclared(_) => !agreed,
-                            _ => false,
-                        };
+                        || entry.change == Change::Unchanged;
                     if idle {
                         continue;
                     }
@@ -282,7 +273,7 @@ impl<'a> Accounts<'a> {
                     }
                     let _making = making(entry);
                     let limit = entry.resource.kind.info().limit;
-                    let made = bounded(limit, self.change(entry, agreed, &mut report)).await;
+                    let made = bounded(limit, self.change(entry, &mut report)).await;
                     let Err(failure) = made else {
                         continue;
                     };
@@ -310,37 +301,18 @@ impl<'a> Accounts<'a> {
         }
     }
 
-    /// Makes `entry`'s change through its account's client, a replacement, a create or an update
-    /// that asks, or a removal only when `agreed`, and reports it. A create not agreed to makes
-    /// nothing, and an update or a replacement not agreed to leaves the resource as held, every
-    /// field of it; each says so. A removal, or a replacement's deletion, that the provider
-    /// answers absent is done once confirmed, and says so.
-    async fn change(
-        &self,
-        entry: &Entry,
-        agreed: bool,
-        report: &mut impl FnMut(&Resource, Outcome),
-    ) -> Call<()> {
+    /// Makes `entry`'s change through its account's client, and reports it. A removal, or a
+    /// replacement's deletion, that the provider answers absent is done once confirmed, and says
+    /// so.
+    async fn change(&self, entry: &Entry, report: &mut impl FnMut(&Resource, Outcome)) -> Call<()> {
         let resource = &entry.resource;
         let kind = &resource.kind;
         match &entry.change {
             Change::Failed(failure) => Err(failure.clone()),
-            Change::Create(_) if !agreed && entry.question().is_some() => {
-                let why = format!("not created: {}", joined(&entry.asked()));
-                report(resource, Outcome::Left(why));
-                Ok(())
-            }
             Change::Create(fields) => {
                 let created = self.client(resource)?.create(kind, fields).await?;
                 applied(resource, fields, None, &created)?;
                 report(resource, Outcome::Made("created", shown(fields)));
-                Ok(())
-            }
-            Change::Update { differences, .. } | Change::Replace { differences, .. }
-                if !agreed && entry.question().is_some() =>
-            {
-                let why = format!("as held: {}", joined(differences));
-                report(resource, Outcome::Left(why));
                 Ok(())
             }
             Change::Update { held, differences } => {
@@ -360,13 +332,13 @@ impl<'a> Accounts<'a> {
                 report(resource, Outcome::Made("created", shown(fields)));
                 Ok(())
             }
-            Change::Undeclared(held) if agreed => match entry.removal() {
+            Change::Remove(held) => match entry.removal() {
                 Removal::Archive { field, past, .. } => {
                     self.archive(resource, held, (field, past), report).await
                 }
                 Removal::Delete => self.delete(resource, held, report).await,
             },
-            Change::Unchanged | Change::Undeclared(_) => Ok(()),
+            Change::Unchanged => Ok(()),
         }
     }
 

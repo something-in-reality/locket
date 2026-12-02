@@ -15,10 +15,9 @@
 //! ```
 //!
 //! A bucket is identified by its name. Its jurisdiction and location are set when it is created,
-//! so a change of either replaces the bucket, once agreed to by name. Its storage class is
-//! patched. A held bucket the account does not declare is deleted only once agreed to by name;
-//! Cloudflare deletes an empty bucket alone, and its refusal of another fails the deletion.
-//! Objects are never listed, read or written. The account's buckets are listed in the `default`
+//! so a change of either replaces the bucket. Its storage class is patched. A held bucket the
+//! account does not declare is deleted; Cloudflare deletes an empty bucket alone, and its refusal
+//! of another fails the deletion. Objects are never listed, read or written. The account's buckets are listed in the `default`
 //! jurisdiction and in each jurisdiction a declared bucket names, each request naming its
 //! jurisdiction in `cf-r2-jurisdiction`, a list page by page by its cursor.
 

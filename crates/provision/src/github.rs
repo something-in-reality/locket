@@ -51,7 +51,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value as Json, json};
 
 use crate::http::{self, Answer, Attempt as _, CONNECT, Call, Failure, Pace, REQUEST, Unseen};
-use crate::kind::{self, Asked, Effects, Exists, Info, Removal, Step};
+use crate::kind::{self, Effects, Exists, Info, Removal, Step};
 use crate::plan::{Fields, Listed, Listing, fields};
 use crate::provider::Provider;
 use crate::resource::Kind as ResourceKind;
@@ -159,25 +159,19 @@ impl kind::Kind for Kind {
     }
 
     /// Returns what the plan and the pass know of the kind. An organization exists with its
-    /// owner; a membership that rises to `admin`, an owner of the organization, is asked; a
-    /// repository is archived, never deleted, and a change of its visibility, which detaches its
-    /// forks or discloses it, is asked; GitHub changes none of a deploy key's fields.
+    /// owner; a repository is archived, never deleted; GitHub changes none of a deploy key's
+    /// fields.
     fn info(&self) -> &'static Info {
         const ORGANIZATION: Info = Info {
             exists: Exists::WithParent,
             ..Info::new(Step::Organization)
         };
-        const MEMBERSHIP: Info = Info {
-            asked: &[Asked::Rise("role", &["member", "admin"])],
-            ..Info::new(Step::Membership)
-        };
+        const MEMBERSHIP: Info = Info::new(Step::Membership);
         const REPOSITORY: Info = Info {
             exists: Exists::OnRequest(Removal::Archive {
                 field: ARCHIVED,
-                verb: "archive",
                 past: "archived",
             }),
-            asked: &[Asked::Any(VISIBILITY)],
             effects: Effects {
                 remove: "archives the repository; GitHub keeps it",
                 ..Effects::PLAIN

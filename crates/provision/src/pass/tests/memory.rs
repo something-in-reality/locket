@@ -193,7 +193,7 @@ async fn a_failure_stops_its_own_account_alone() {
         ],
     );
     let plan = accounts.plan().await;
-    let (passed, lines) = pass(&accounts, &plan, true).await;
+    let (passed, lines) = pass(&accounts, &plan).await;
     assert_eq!(
         passed.expect_err("stopped").to_string(),
         "stopped: cloudflare/012.dev at cloudflare setting: plan failed; \
@@ -233,7 +233,7 @@ async fn a_change_the_provider_accepts_and_does_not_make_fails() {
     let plan = accounts.plan().await;
     let bot = plan.entries().last().expect("bot management");
     assert_eq!(bot.detail(), "ai_bots_protection: disabled -> block");
-    let (passed, lines) = pass(&accounts, &plan, false).await;
+    let (passed, lines) = pass(&accounts, &plan).await;
     assert_eq!(
         passed.expect_err("stopped").to_string(),
         "stopped: cloudflare/012.dev failed at cloudflare bot_management"
@@ -263,7 +263,7 @@ async fn a_resource_changed_since_the_plan_is_left_alone() {
     let accounts = in_memory(&declaration, &[(Provider::Resend, "mail.012.dev", &mail)]);
     let plan = accounts.plan().await;
     assert_eq!(words(&plan), ["resend/mail.012.dev/domain changes"]);
-    let (passed, lines) = pass(&accounts, &plan, true).await;
+    let (passed, lines) = pass(&accounts, &plan).await;
     assert_eq!(
         passed.expect_err("left").to_string(),
         "stopped: resend/mail.012.dev/domain changed since the plan"
@@ -294,7 +294,7 @@ async fn a_removal_answered_absent_is_done_only_once_a_read_confirms_it() {
     let gone = Memory::new([stale(), stale(), vec![]], [absent()]);
     let accounts = in_memory(&declaration, &[(Provider::Cloudflare, "012.dev", &gone)]);
     let plan = accounts.plan().await;
-    let (passed, lines) = pass(&accounts, &plan, true).await;
+    let (passed, lines) = pass(&accounts, &plan).await;
     passed.expect("the pass");
     assert_eq!(
         lines,
@@ -306,7 +306,7 @@ async fn a_removal_answered_absent_is_done_only_once_a_read_confirms_it() {
     let still = Memory::new([stale()], [absent()]);
     let accounts = in_memory(&declaration, &[(Provider::Cloudflare, "012.dev", &still)]);
     let plan = accounts.plan().await;
-    let (passed, lines) = pass(&accounts, &plan, true).await;
+    let (passed, lines) = pass(&accounts, &plan).await;
     assert_eq!(
         passed.expect_err("stopped").to_string(),
         "stopped: cloudflare/012.dev failed at cloudflare dns_record deletion"
@@ -320,10 +320,10 @@ async fn a_removal_answered_absent_is_done_only_once_a_read_confirms_it() {
     );
 }
 
-// An agreed removal whose object is gone when the pass reads the account again is absent
-// already, and nothing is asked of the provider.
+// A removal whose object is gone when the pass reads the account again is absent already, and
+// nothing is asked of the provider.
 #[tokio::test]
-async fn an_agreed_removal_gone_since_the_plan_is_absent_already() {
+async fn a_removal_gone_since_the_plan_is_absent_already() {
     let declaration = declaration(&[("cloudflare", "012.dev", "", &[])]);
     let zone = Memory::new(
         [
@@ -336,9 +336,9 @@ async fn an_agreed_removal_gone_since_the_plan_is_absent_already() {
     let plan = accounts.plan().await;
     assert_eq!(
         words(&plan),
-        ["cloudflare/012.dev/dns_record/TXT/old.012.dev undeclared"]
+        ["cloudflare/012.dev/dns_record/TXT/old.012.dev removed"]
     );
-    let (passed, lines) = pass(&accounts, &plan, true).await;
+    let (passed, lines) = pass(&accounts, &plan).await;
     passed.expect("the pass");
     assert_eq!(
         lines,
@@ -367,7 +367,7 @@ async fn two_objects_of_one_name_block_their_kind_alone() {
     );
     let accounts = in_memory(&declaration, &[(Provider::Cloudflare, "012.dev", &zone)]);
     let plan = accounts.plan().await;
-    let (passed, lines) = pass(&accounts, &plan, true).await;
+    let (passed, lines) = pass(&accounts, &plan).await;
     assert_eq!(
         passed.expect_err("blocked").to_string(),
         "stopped: cloudflare/012.dev at cloudflare dns_record: plan failed"
@@ -398,7 +398,7 @@ async fn an_object_created_under_another_name_fails() {
     );
     let accounts = in_memory(&declaration, &[(Provider::Cloudflare, "012.dev", &zone)]);
     let plan = accounts.plan().await;
-    let (passed, lines) = pass(&accounts, &plan, true).await;
+    let (passed, lines) = pass(&accounts, &plan).await;
     assert!(passed.is_err());
     assert_eq!(
         lines,
@@ -419,8 +419,7 @@ fn dmarc_held(answered: &str) -> Memory {
 }
 
 // A record alone at its type and name, declared and held with another content, is changed in
-// place: its content is set on the held record's id, nothing is created or deleted, and nothing
-// is asked.
+// place: its content is set on the held record's id, and nothing is created or deleted.
 #[tokio::test]
 async fn a_records_changed_content_is_updated_in_place() {
     let declaration = declaration(&[("cloudflare", "012.dev", "", &[("dmarc", DMARC)])]);
@@ -431,8 +430,7 @@ async fn a_records_changed_content_is_updated_in_place() {
         words(&plan),
         ["cloudflare/012.dev/dns_record/TXT/_dmarc.012.dev changes"]
     );
-    assert_eq!(plan.questions().count(), 0);
-    let (passed, lines) = pass(&accounts, &plan, false).await;
+    let (passed, lines) = pass(&accounts, &plan).await;
     passed.expect("the pass");
     assert_eq!(
         lines,
@@ -454,7 +452,7 @@ async fn a_content_update_the_provider_keeps_fails() {
     let zone = dmarc_held("v=DMARC1; p=none");
     let accounts = in_memory(&declaration, &[(Provider::Cloudflare, "012.dev", &zone)]);
     let plan = accounts.plan().await;
-    let (passed, lines) = pass(&accounts, &plan, false).await;
+    let (passed, lines) = pass(&accounts, &plan).await;
     assert!(passed.is_err());
     assert_eq!(
         lines,
@@ -491,7 +489,7 @@ async fn a_declared_field_the_answer_lacks_is_not_sent() {
             String::from("ai_training is not returned, so it is not compared")
         )]
     );
-    let (passed, lines) = pass(&accounts, &plan, false).await;
+    let (passed, lines) = pass(&accounts, &plan).await;
     passed.expect("the pass");
     assert_eq!(
         lines,
@@ -523,7 +521,7 @@ async fn a_field_not_sent_that_changes_fails_the_update() {
     );
     let accounts = in_memory(&declaration, &[(Provider::Cloudflare, "012.dev", &zone)]);
     let plan = accounts.plan().await;
-    let (passed, lines) = pass(&accounts, &plan, false).await;
+    let (passed, lines) = pass(&accounts, &plan).await;
     assert_eq!(
         passed.expect_err("stopped").to_string(),
         "stopped: cloudflare/012.dev failed at cloudflare bot_management"
@@ -537,11 +535,10 @@ async fn a_field_not_sent_that_changes_fails_the_update() {
     );
 }
 
-// An agreed removal whose name holds another object when the pass reads the account again is
-// left alone and named, and nothing is asked of the provider: agreeing named the object the
-// plan showed.
+// A removal whose name holds another object when the pass reads the account again is left alone
+// and named, and nothing is asked of the provider: the plan showed another object.
 #[tokio::test]
-async fn an_agreed_removal_whose_name_holds_another_object_is_left_alone() {
+async fn a_removal_whose_name_holds_another_object_is_left_alone() {
     let declaration = declaration(&[("github", "012-dev", "", &[])]);
     let repository = |id: &str| {
         let kind = Kind::Github(github::Kind::Repository { name: "old".into() });
@@ -550,13 +547,8 @@ async fn an_agreed_removal_whose_name_holds_another_object_is_left_alone() {
     let owner = Memory::new([vec![repository("23")], vec![repository("24")]], []);
     let accounts = in_memory(&declaration, &[(Provider::Github, "012-dev", &owner)]);
     let plan = accounts.plan().await;
-    assert_eq!(
-        plan.questions()
-            .map(|question| question.to_string())
-            .collect::<Vec<_>>(),
-        ["archive github/012-dev/repository/old"]
-    );
-    let (passed, lines) = pass(&accounts, &plan, true).await;
+    assert_eq!(words(&plan), ["github/012-dev/repository/old removed"]);
+    let (passed, lines) = pass(&accounts, &plan).await;
     assert_eq!(
         passed.expect_err("left").to_string(),
         "stopped: github/012-dev/repository/old changed since the plan"
@@ -564,8 +556,8 @@ async fn an_agreed_removal_whose_name_holds_another_object_is_left_alone() {
     assert_eq!(
         lines,
         [
-            "github/012-dev/repository/old left changed since the plan, now undeclared archived: \
-             false, description:"
+            "github/012-dev/repository/old left changed since the plan, now removed archived: \
+             false, description: ; archives the repository; GitHub keeps it"
         ]
     );
     assert!(owner.changes().is_empty());

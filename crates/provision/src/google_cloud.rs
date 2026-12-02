@@ -18,7 +18,7 @@
 //! staged as `disk.raw` in a gzipped tar in the bucket `<project>-belmont-<host>` of the host's
 //! region, made an image `belmont-<host>`, and the instance made from that; the image, the upload
 //! and the bucket are then deleted. An interrupted creation leaves them, listed as the host's
-//! `staging`, whose removal is asked, and which the next creation of the instance deletes first.
+//! `staging`, which `apply` removes, as the next creation of the instance does first.
 //!
 //! An instance's machine type is set by stopping it, and its disk grows in place, its pool at the
 //! next boot; a smaller disk, another zone or another architecture needs a new instance. A held
@@ -59,7 +59,7 @@ use tokio::sync::OnceCell;
 
 use crate::google;
 use crate::http::{self, Call, Failure};
-use crate::kind::{self, Asked, Effects, Info, Step};
+use crate::kind::{self, Effects, Info, Step};
 use crate::plan::{Difference, Fields, Listed, Listing};
 use crate::provider::Provider;
 use crate::resource::Kind as ResourceKind;
@@ -172,7 +172,6 @@ impl kind::Kind for Kind {
             ..Info::new(Step::Address)
         };
         const FIREWALL: Info = Info {
-            asked: &[Asked::Any(ALLOWED), Asked::Any(SOURCE_RANGES)],
             effects: Effects {
                 remove: "deletes the rule; the host's ports close",
                 ..Effects::PLAIN
@@ -181,7 +180,6 @@ impl kind::Kind for Kind {
         };
         const INSTANCE: Info = Info {
             replaced_by: &[ZONE, ARCHITECTURE],
-            asked: &[Asked::Any(MACHINE_TYPE)],
             effects: Effects {
                 update: Some("a machine type stops and starts it; a disk grows at its next boot"),
                 replace: "deletes it with its disk, then creates it from the host's image",

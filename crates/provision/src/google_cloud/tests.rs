@@ -13,7 +13,6 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 
 use super::*;
 use crate::fixtures::{PROJECT, compute, declared, done};
-use crate::kind::Kind as _;
 use crate::plan::{Change, Held, Plan};
 use crate::resource::{Provider as ResourceProvider, Resource};
 use crate::{Declaration, Source, Subject};
@@ -201,7 +200,7 @@ fn instance_change(changed: Json) -> Change {
 }
 
 // A running instance agrees while it starts; a stopped one is started; a larger disk grows it
-// and a machine type is asked; a smaller disk, another zone or architecture replaces it.
+// and a machine type is set; a smaller disk, another zone or architecture replaces it.
 #[test]
 fn an_instance_changes_in_place_or_is_replaced_as_compute_allows() {
     for status in ["RUNNING", "PROVISIONING", "STAGING"] {
@@ -221,22 +220,6 @@ fn an_instance_changes_in_place_or_is_replaced_as_compute_allows() {
     assert_eq!(words(json!({ "diskSizeGb": 200 })), "replace");
     assert_eq!(words(json!({ "zone": "us-central1-b" })), "replace");
     assert_eq!(words(json!({ "architecture": "X86_64" })), "replace");
-    let info = Kind::Instance {
-        name: String::from("belmont-forge"),
-    }
-    .info();
-    let machine = Difference {
-        field: String::from(MACHINE_TYPE),
-        held: json!("c4a-standard-2"),
-        declared: json!("c4a-standard-4"),
-    };
-    assert!(info.asks(&machine));
-    let grow = Difference {
-        field: String::from(DISK),
-        held: json!(64),
-        declared: json!(100),
-    };
-    assert!(!info.asks(&grow));
 }
 
 // Without the cluster's hosts, a project is not read; with them, its token is opened.
@@ -403,7 +386,7 @@ fn kind_of(listed: &Listed) -> String {
 }
 
 // The project's plan against what it holds: what the declaration names is unchanged, and the
-// staging is undeclared, its removal asked.
+// staging is removed.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_project_plans_against_what_it_holds() {
     let server = MockServer::start().await;
@@ -427,19 +410,8 @@ async fn a_project_plans_against_what_it_holds() {
             "google-cloud/acme-infra/address/us-central1/belmont-forge unchanged",
             "google-cloud/acme-infra/firewall/belmont-forge unchanged",
             "google-cloud/acme-infra/instance/belmont-forge unchanged",
-            "google-cloud/acme-infra/staging/belmont-gone undeclared",
-            "google-cloud/acme-infra/staging/belmont-old undeclared",
-        ]
-    );
-    let questions: Vec<String> = plan
-        .questions()
-        .map(|question| question.to_string())
-        .collect();
-    assert_eq!(
-        questions,
-        [
-            "delete google-cloud/acme-infra/staging/belmont-gone",
-            "delete google-cloud/acme-infra/staging/belmont-old",
+            "google-cloud/acme-infra/staging/belmont-gone removed",
+            "google-cloud/acme-infra/staging/belmont-old removed",
         ]
     );
 }

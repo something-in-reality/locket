@@ -55,15 +55,6 @@ async fn listing(server: &MockServer, jurisdiction: &str, buckets: Json, reads: 
         .await;
 }
 
-/// Mounts a write of `verb` the pass must not make.
-async fn unwritten(server: &MockServer, verb: &str) {
-    Mock::given(method(verb))
-        .respond_with(ResponseTemplate::new(500))
-        .expect(0)
-        .mount(server)
-        .await;
-}
-
 /// The declaration of the account with the bucket `backups` its file `text` declares.
 fn backups(text: &'static str) -> crate::declaration::Declaration {
     let files: &'static [(&str, &str)] = Box::leak(Box::new([("backups", text)]));
@@ -90,7 +81,7 @@ async fn a_bucket_declared_and_not_held_is_created() {
     let accounts = accounts(&declaration, &server);
     let plan = accounts.plan().await;
     assert_eq!(words(&plan), [format!("{} new", bucket("backups"))]);
-    let (passed, lines) = pass(&accounts, &plan, false).await;
+    let (passed, lines) = pass(&accounts, &plan).await;
     passed.expect("the pass");
     assert_eq!(
         lines,
@@ -114,43 +105,10 @@ async fn a_bucket_held_as_declared_is_unchanged() {
     assert!(plan.notes().is_empty(), "{:?}", plan.notes());
 }
 
-// A declared jurisdiction or location other than the held one replaces the bucket, asked by
-// name: not agreed to, no write is made and the bucket stays as held; agreed to, it is deleted,
-// then created as declared.
+// A declared jurisdiction or location other than the held one replaces the bucket: it is
+// deleted, then created as declared.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_declared_field_fixed_at_creation_differing_replaces_the_bucket() {
-    for (text, difference) in [
-        ("jurisdiction = \"eu\"", "jurisdiction: default -> eu"),
-        ("location = \"enam\"", "location: WEUR -> enam"),
-    ] {
-        let server = MockServer::start().await;
-        listing(&server, "default", json!([held("backups", "WEUR")]), 2).await;
-        Mock::given(method("GET"))
-            .and(path(BUCKETS))
-            .and(header(JURISDICTION, "eu"))
-            .respond_with(answer(json!({ "buckets": [] })))
-            .mount(&server)
-            .await;
-        for verb in ["POST", "PATCH", "PUT", "DELETE"] {
-            unwritten(&server, verb).await;
-        }
-        let declaration = backups(text);
-        let accounts = accounts(&declaration, &server);
-        let plan = accounts.plan().await;
-        assert_eq!(words(&plan), [format!("{} changes", bucket("backups"))]);
-        let questions: Vec<String> = plan
-            .questions()
-            .map(|question| question.to_string())
-            .collect();
-        assert_eq!(questions, [format!("replace {}", bucket("backups"))]);
-        let (passed, lines) = pass(&accounts, &plan, false).await;
-        passed.expect("the pass");
-        assert_eq!(
-            lines,
-            [format!("{} left as held: {difference}", bucket("backups"))]
-        );
-    }
-
     let server = MockServer::start().await;
     listing(&server, "default", json!([held("backups", "WEUR")]), 2).await;
     Mock::given(method("DELETE"))
@@ -173,7 +131,7 @@ async fn a_declared_field_fixed_at_creation_differing_replaces_the_bucket() {
     let declaration = backups("location = \"enam\"");
     let accounts = accounts(&declaration, &server);
     let plan = accounts.plan().await;
-    let (passed, lines) = pass(&accounts, &plan, true).await;
+    let (passed, lines) = pass(&accounts, &plan).await;
     passed.expect("the pass");
     assert_eq!(
         lines,
@@ -187,54 +145,37 @@ async fn a_declared_field_fixed_at_creation_differing_replaces_the_bucket() {
     );
 }
 
-// A held bucket the account does not declare is listed and asked by name, its question saying
-// it deletes the bucket and every object in it: agreed to, it is deleted in its jurisdiction;
-// not agreed to, nothing is called and it stays as held.
+// A held bucket the account does not declare is removed, its line saying it deletes the bucket
+// and every object in it, and it is deleted in its jurisdiction.
 #[tokio::test(flavor = "multi_thread")]
-async fn an_undeclared_bucket_is_deleted_only_when_agreed() {
-    for (agree, deletes, lines) in [
-        (
-            true,
-            1,
-            vec![format!("{} deleted default/old", bucket("old"))],
-        ),
-        (false, 0, vec![]),
-    ] {
-        let server = MockServer::start().await;
-        listing(
-            &server,
-            "default",
-            json!([held("backups", "WEUR"), held("old", "ENAM")]),
-            2,
-        )
+async fn an_undeclared_bucket_is_deleted() {
+    let server = MockServer::start().await;
+    listing(
+        &server,
+        "default",
+        json!([held("backups", "WEUR"), held("old", "ENAM")]),
+        2,
+    )
+    .await;
+    Mock::given(method("DELETE"))
+        .and(path(format!("{BUCKETS}/old")))
+        .and(header(JURISDICTION, "default"))
+        .respond_with(answer(json!({})))
+        .expect(1)
+        .mount(&server)
         .await;
-        Mock::given(method("DELETE"))
-            .and(path(format!("{BUCKETS}/old")))
-            .and(header(JURISDICTION, "default"))
-            .respond_with(answer(json!({})))
-            .expect(deletes)
-            .mount(&server)
-            .await;
-        let declaration = backups("");
-        let accounts = accounts(&declaration, &server);
-        let plan = accounts.plan().await;
-        assert_eq!(words(&plan), [format!("{} undeclared", bucket("old"))]);
-        let questions: Vec<_> = plan.questions().collect();
-        assert_eq!(
-            questions
-                .iter()
-                .map(ToString::to_string)
-                .collect::<Vec<_>>(),
-            [format!("delete {}", bucket("old"))]
-        );
-        assert_eq!(
-            questions[0].detail(),
-            "deletes the bucket and every object in it"
-        );
-        let (passed, recorded) = pass(&accounts, &plan, agree).await;
-        passed.expect("the pass");
-        assert_eq!(recorded, lines);
-    }
+    let declaration = backups("");
+    let accounts = accounts(&declaration, &server);
+    let plan = accounts.plan().await;
+    assert_eq!(words(&plan), [format!("{} removed", bucket("old"))]);
+    assert_eq!(
+        plan.entries().last().expect("the bucket").detail(),
+        "jurisdiction: default, location: ENAM, storage_class: Standard; deletes the bucket and \
+         every object in it"
+    );
+    let (passed, recorded) = pass(&accounts, &plan).await;
+    passed.expect("the pass");
+    assert_eq!(recorded, [format!("{} deleted default/old", bucket("old"))]);
 }
 
 // Cloudflare's refusal to delete a bucket that holds objects fails the deletion and says so;
@@ -255,7 +196,7 @@ async fn a_bucket_that_holds_objects_is_not_deleted() {
     let declaration = declaration(&[("cloudflare", ID, "", &[])]);
     let accounts = accounts(&declaration, &server);
     let plan = accounts.plan().await;
-    let (passed, lines) = pass(&accounts, &plan, true).await;
+    let (passed, lines) = pass(&accounts, &plan).await;
     assert!(passed.is_err());
     let [line] = lines.as_slice() else {
         panic!("one line: {lines:?}");
@@ -284,7 +225,7 @@ async fn a_bucket_created_under_another_name_fails() {
     let declaration = backups("");
     let accounts = accounts(&declaration, &server);
     let plan = accounts.plan().await;
-    let (passed, lines) = pass(&accounts, &plan, true).await;
+    let (passed, lines) = pass(&accounts, &plan).await;
     assert!(passed.is_err());
     assert_eq!(
         lines,

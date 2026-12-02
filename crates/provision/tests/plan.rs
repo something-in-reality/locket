@@ -21,13 +21,6 @@ fn lines(plan: &Plan) -> Vec<String> {
         .collect()
 }
 
-/// Returns each question `plan` asks.
-fn questions(plan: &Plan) -> Vec<String> {
-    plan.questions()
-        .map(|question| question.to_string())
-        .collect()
-}
-
 /// Returns the declaration of the Workspace domain `012.dev` with `files`.
 fn workspace(files: &[(&str, &str)]) -> Declaration {
     Declaration::new([Source {
@@ -93,11 +86,10 @@ fn users(users: &[&str], aliases: &[&str]) -> Held {
 
 // A declared user Google holds is compared with its declaration and never created over; each of
 // its aliases is a resource, matched in any case: a declared alias held is unchanged, one not
-// held is new and asks nothing, and one held and not declared is undeclared, asked by name. An
-// undeclared user is listed with what it holds and asked of by name, the question saying it is
-// suspended and its mailbox kept.
+// held is new, and one held and not declared is deleted. An undeclared user is suspended, its
+// line saying what it holds and that its mailbox is kept.
 #[test]
-fn a_workspace_user_and_its_aliases_are_compared_and_removed_only_when_asked_by_name() {
+fn a_workspace_user_and_its_aliases_are_compared_and_removed() {
     let held = users(&["someone", "other"], &["hello@012.dev", "old@012.dev"]);
     let declaration = workspace(&[(
         "someone",
@@ -110,28 +102,14 @@ fn a_workspace_user_and_its_aliases_are_compared_and_removed_only_when_asked_by_
             format!("{} unchanged ", user("someone")),
             format!("{} unchanged ", alias("hello@012.dev")),
             format!("{} new ", alias("hi@012.dev")),
-            format!("{} undeclared ", alias("old@012.dev")),
             format!(
-                "{} undeclared familyName: One, givenName: Some, orgUnitPath: /, suspended: \
-                 false",
+                "{} removed deletes the alias; mail to it is refused",
+                alias("old@012.dev")
+            ),
+            format!(
+                "{} removed familyName: One, givenName: Some, orgUnitPath: /, suspended: false; \
+                 suspends the user; its mailbox and files are kept",
                 user("other")
-            ),
-        ]
-    );
-    let asked: Vec<(String, String)> = plan
-        .questions()
-        .map(|question| (question.to_string(), question.detail()))
-        .collect();
-    assert_eq!(
-        asked,
-        [
-            (
-                format!("delete {}", alias("old@012.dev")),
-                String::from("deletes the alias; mail to it is refused")
-            ),
-            (
-                format!("suspend {}", user("other")),
-                String::from("suspends the user; its mailbox and files are kept")
             ),
         ]
     );
@@ -153,13 +131,12 @@ fn a_workspace_user_and_its_aliases_are_compared_and_removed_only_when_asked_by_
             user("fresh")
         )]
     );
-    assert!(questions(&plan).is_empty());
 }
 
-// A user is not suspended unless declared: one suspended and declared is a change asked by name,
-// and one suspended and not declared is not asked of again.
+// A user is not suspended unless declared: one suspended and declared is a change, and one
+// suspended and not declared is unchanged.
 #[test]
-fn a_suspended_workspace_user_is_asked_only_when_declared() {
+fn a_suspended_workspace_user_is_changed_only_when_declared() {
     let listing = Listing::from(vec![
         held_user("0", "someone", false),
         held_user("1", "other", false),
@@ -170,21 +147,18 @@ fn a_suspended_workspace_user_is_asked_only_when_declared() {
     let held = Held::from([(Provider::GoogleWorkspace, Ok(accounts))]);
     let declaration = workspace(&[("someone", "[user]"), ("away", "[user]")]);
     let plan = Plan::new(declaration.resources(), &held);
-    let asked: Vec<(String, String)> = plan
-        .questions()
-        .map(|question| (question.to_string(), question.detail()))
+    let words: Vec<String> = plan
+        .entries()
+        .iter()
+        .map(|entry| format!("{} {}", entry.resource, entry.word()))
         .collect();
     assert_eq!(
-        asked,
+        words,
         [
-            (
-                format!("change {}", user("away")),
-                String::from("suspended: true -> false")
-            ),
-            (
-                format!("suspend {}", user("other")),
-                String::from("suspends the user; its mailbox and files are kept")
-            ),
+            format!("{} changes", user("away")),
+            format!("{} unchanged", user("someone")),
+            format!("{} unchanged", user("gone")),
+            format!("{} removed", user("other")),
         ]
     );
 }
@@ -210,12 +184,10 @@ fn member(address: &str) -> Resource {
     }
 }
 
-// A member's role is the list of the declaration that names it, and is compared: a role that
-// rises, to manager or owner, is asked by name, created or changed; a role lowered, or a member
-// created with the lowest role, is an ordinary change; a member held and not declared is
-// undeclared.
+// A member's role is the list of the declaration that names it, and is compared, raised or
+// lowered; a member held and not declared is removed from the group.
 #[test]
-fn a_workspace_members_rising_role_is_asked() {
+fn a_workspace_members_role_is_compared() {
     let declaration = workspace(&[(
         "team",
         "[group]\nowners = [\"a@012.dev\"]\nmanagers = [\"d@012.dev\", \"e@012.dev\"]\n\
@@ -255,27 +227,9 @@ fn a_workspace_members_rising_role_is_asked() {
             format!("{} changes role: OWNER -> MANAGER", member("d@012.dev")),
             format!("{} new role: MANAGER", member("e@012.dev")),
             format!("{} new role: MEMBER", member("f@012.dev")),
-            format!("{} undeclared role: OWNER", member("c@012.dev")),
-        ]
-    );
-    let asked: Vec<(String, String)> = plan
-        .questions()
-        .map(|question| (question.to_string(), question.detail()))
-        .collect();
-    assert_eq!(
-        asked,
-        [
-            (
-                format!("change {}", member("a@012.dev")),
-                String::from("role: MEMBER -> OWNER")
-            ),
-            (
-                format!("create {}", member("e@012.dev")),
-                String::from("role: none -> MANAGER")
-            ),
-            (
-                format!("delete {}", member("c@012.dev")),
-                String::from("removes the member from the group")
+            format!(
+                "{} removed role: OWNER; removes the member from the group",
+                member("c@012.dev")
             ),
         ]
     );
@@ -308,11 +262,11 @@ fn github(kind: github::Kind, id: &str, fields: Json) -> Listed {
     }
 }
 
-// A repository's visibility, whose change detaches its forks or discloses it, is asked by name,
-// its line showing it as held and declared beside every other field that differs; a repository
-// named in another case is the one held.
+// A repository's visibility, whose change detaches its forks or discloses it, shows as held and
+// declared beside every other field that differs; a repository named in another case is the one
+// held.
 #[test]
-fn a_visibility_change_is_asked_by_name() {
+fn a_visibility_change_is_shown_with_every_field() {
     let declaration = Declaration::new([Source {
         provider: "github",
         account: "012-dev",
@@ -336,23 +290,12 @@ fn a_visibility_change_is_asked_by_name() {
              public -> private"
         ]
     );
-    let asked: Vec<(String, String)> = plan
-        .questions()
-        .map(|question| (question.to_string(), question.detail()))
-        .collect();
-    assert_eq!(
-        asked,
-        [(
-            String::from("change github/012-dev/repository/Website"),
-            String::from("visibility: public -> private")
-        )]
-    );
 }
 
 // Two held objects of one name, as two deploy keys of one title, are never one resource: the
-// name fails, naming both, and asks nothing, declared or not.
+// name fails, naming both, and neither is changed, declared or not.
 #[test]
-fn two_objects_of_one_name_are_a_failure_and_ask_nothing() {
+fn two_objects_of_one_name_are_a_failure() {
     let key = |id: &str| {
         github(
             github::Kind::DeployKey {
@@ -375,7 +318,6 @@ fn two_objects_of_one_name_are_a_failure_and_ask_nothing() {
         lines(&plan),
         ["github/012-dev/deploy_key/belmont/deploy failed duplicate name: held as 41, 42"]
     );
-    assert!(questions(&plan).is_empty());
     let declared = Declaration::new([Source {
         provider: "github",
         account: "012-dev",
@@ -405,13 +347,12 @@ fn two_objects_of_one_name_are_a_failure_and_ask_nothing() {
         "{:?}",
         lines(&plan)
     );
-    assert!(questions(&plan).is_empty());
 }
 
-// A change of a field only a new object takes is a replacement, asked of by name; any other
-// differing field is an update, asked of by nobody.
+// A change of a field only a new object takes is a replacement; any other differing field is an
+// update.
 #[test]
-fn a_field_only_a_new_object_takes_asks_to_replace() {
+fn a_field_only_a_new_object_takes_is_a_replacement() {
     let declaration = Declaration::new([Source {
         provider: "resend",
         account: "012.dev",
@@ -430,13 +371,11 @@ fn a_field_only_a_new_object_takes_asks_to_replace() {
     };
     let moved = Plan::new(declaration.resources(), &held("us-east-1"));
     assert!(matches!(moved.entries()[0].change, Change::Replace { .. }));
-    assert_eq!(questions(&moved), ["replace resend/012.dev/domain"]);
     let pending = Plan::new(declaration.resources(), &held("ap-northeast-1"));
     assert_eq!(
         lines(&pending),
         ["resend/012.dev/domain changes status: pending -> verified; asks Resend to verify it"]
     );
-    assert!(questions(&pending).is_empty());
 }
 
 // A provider whose token failed is unread once, whatever its count of accounts, and an account
@@ -548,17 +487,9 @@ fn removals_follow_every_creation_in_reverse() {
         order,
         [
             "github/012-dev/repository/website new",
-            "github/012-dev/deploy_key/old/deploy undeclared",
-            "github/012-dev/repository/old undeclared",
-            "github/012-dev/membership/someone undeclared",
-        ]
-    );
-    assert_eq!(
-        questions(&plan),
-        [
-            "delete github/012-dev/deploy_key/old/deploy",
-            "archive github/012-dev/repository/old",
-            "delete github/012-dev/membership/someone",
+            "github/012-dev/deploy_key/old/deploy removed",
+            "github/012-dev/repository/old removed",
+            "github/012-dev/membership/someone removed",
         ]
     );
 }
@@ -637,7 +568,7 @@ fn record(id: &str, r#type: &str, name: &str, content: &str, fields: Json) -> Li
 }
 
 // A record's defaults are declared where its file leaves them out: one proxied outside belmont
-// is a change, asked as it discloses the origin; one held at the defaults is unchanged.
+// is a change, which discloses the origin; one held at the defaults is unchanged.
 #[test]
 fn a_kinds_defaults_are_compared_as_declared() {
     let declaration = Declaration::new([Source {
@@ -677,10 +608,6 @@ fn a_kinds_defaults_are_compared_as_declared() {
             "cloudflare/012.dev/dns_record/A/012.dev changes proxied: true -> false",
             "cloudflare/012.dev/dns_record/A/www.012.dev unchanged ",
         ]
-    );
-    assert_eq!(
-        questions(&plan),
-        ["change cloudflare/012.dev/dns_record/A/012.dev"]
     );
 }
 
@@ -831,7 +758,7 @@ fn txt(id: &str, name: &str, content: &str) -> Listed {
 }
 
 // A record alone at its type and name, declared and held, is one record: a changed content is a
-// change of it, and asks nothing.
+// change of it.
 #[test]
 fn a_records_changed_content_alone_at_its_name_is_a_change() {
     let declaration = records(
@@ -858,12 +785,11 @@ fn a_records_changed_content_alone_at_its_name_is_a_change() {
         panic!("an update");
     };
     assert_eq!(held.id, "d1");
-    assert!(questions(&plan).is_empty());
 }
 
 // Records of a type and name several of which are declared or held are matched by content: a
 // declared content no held record holds is new, and a held one no declaration states is
-// undeclared and asked.
+// removed.
 #[test]
 fn records_several_at_a_name_are_matched_by_content() {
     let declaration = records(
@@ -884,13 +810,9 @@ fn records_several_at_a_name_are_matched_by_content() {
             "cloudflare/012.dev/dns_record/TXT/012.dev site-verification=new new proxied: false, \
              ttl: 1",
             "cloudflare/012.dev/dns_record/TXT/012.dev v=spf1 -all unchanged ",
-            "cloudflare/012.dev/dns_record/TXT/012.dev site-verification=old undeclared content: \
-             site-verification=old, proxied: false, ttl: 1",
+            "cloudflare/012.dev/dns_record/TXT/012.dev site-verification=old removed content: \
+             site-verification=old, proxied: false, ttl: 1; deletes it",
         ]
-    );
-    assert_eq!(
-        questions(&plan),
-        ["delete cloudflare/012.dev/dns_record/TXT/012.dev site-verification=old"]
     );
     assert!(
         plan.entries()
@@ -901,7 +823,7 @@ fn records_several_at_a_name_are_matched_by_content() {
 
 // Where a name holds one record of a type, undeclared, and declares one new record of that type,
 // the zone declares at most one and holds at most one there: they are one record, and the held
-// record's content is changed to the declared one, unasked.
+// record's content is changed to the declared one.
 #[test]
 fn a_record_declared_where_one_undeclared_is_held_changes_it() {
     let declaration =
@@ -915,7 +837,6 @@ fn a_record_declared_where_one_undeclared_is_held_changes_it() {
           v=spf1 -all"
         ]
     );
-    assert!(questions(&plan).is_empty());
 }
 
 // A CNAME, the one record at its name, is a change of its target where held with another, and
@@ -955,7 +876,7 @@ fn a_cname_is_one_record_at_its_name() {
 
 // An archived repository is frozen: GitHub holds it read-only, so only `archived` is compared,
 // its other fields shown as no change. Declared archived, or silent on it, it is unchanged;
-// declared unarchived, it is first a change of `archived` alone, unasked, and its other fields
+// declared unarchived, it is first a change of `archived` alone, and its other fields
 // compare on the next plan. A repository held unarchived compares every field.
 #[test]
 fn an_archived_repository_compares_archived_alone() {
@@ -994,14 +915,13 @@ fn an_archived_repository_compares_archived_alone() {
             "github/012-dev/repository/revived changes archived: true -> false",
         ]
     );
-    assert!(questions(&plan).is_empty());
     assert!(plan.notes().is_empty(), "{:?}", plan.notes());
 }
 
-// A membership that rises to `admin`, an owner of the organization, is asked by name, created
-// or changed; one lowered to `member`, or created as `member`, is an ordinary change.
+// A membership's role is compared, raised to `admin`, an owner of the organization, or lowered
+// to `member`, and created with either.
 #[test]
-fn a_github_membership_rising_to_admin_is_asked() {
+fn a_github_membership_role_is_compared() {
     let declaration = Declaration::new([Source {
         provider: "github",
         account: "012-dev",
@@ -1029,23 +949,6 @@ fn a_github_membership_rising_to_admin_is_asked() {
             "github/012-dev/membership/lowered changes role: admin -> member",
             "github/012-dev/membership/owner new role: admin",
             "github/012-dev/membership/raised changes role: member -> admin",
-        ]
-    );
-    let asked: Vec<(String, String)> = plan
-        .questions()
-        .map(|question| (question.to_string(), question.detail()))
-        .collect();
-    assert_eq!(
-        asked,
-        [
-            (
-                String::from("create github/012-dev/membership/owner"),
-                String::from("role: none -> admin")
-            ),
-            (
-                String::from("change github/012-dev/membership/raised"),
-                String::from("role: member -> admin")
-            ),
         ]
     );
 }

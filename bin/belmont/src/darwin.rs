@@ -1,14 +1,15 @@
 //! A darwin host on its Mac: [`Mac`], the value `belmont apply` takes to bring the Mac up as the
 //! host, and `serve`, the host's process.
 //!
-//! The Mac is the darwin host the first label of its host name names, which the host's system
-//! sets, or, while its name names none, the one darwin host declared, which `belmont apply` asks
-//! for ([`Mac::find`]); on any other machine there is none. A Mac switches itself: its process
-//! builds the system the newest `Declaration` names for it and switches to it, as a NixOS host's
-//! does. [`Mac::switch`] is that switch run by `belmont apply` on the Mac, for a Mac whose
-//! process has yet to report: when the system differs from the one the Mac runs, it builds the
-//! system with the local nix daemon and switches to it ([`daemon::darwin::switch`]). [`Mac::authorize`] has sudo ask for the password
-//! first, when it needs one.
+//! The Mac is the darwin host the first label of its host name names, or, while its name names
+//! none, the one darwin host declared ([`Mac::find`]); on any other machine there is none. The
+//! host's system sets the Mac's host name. A Mac switches itself: its process builds the system
+//! the newest `Declaration` names for it and switches to it, as a NixOS host's does.
+//! [`Mac::switch`] is that switch run by `belmont apply` on the Mac, for a Mac whose process has
+//! yet to report or whose name names another host: when the system differs from the one the Mac
+//! runs, or the name differs, it builds the system with the local nix daemon and switches to it
+//! ([`daemon::darwin::switch`]). [`Mac::authorize`] has sudo ask for the password first, when it
+//! needs one.
 //!
 //! `serve` is the Mac's process, `belmont daemon <host> --config <file> --secrets <link>`, which
 //! the host's system runs under launchd as its primary user ([`daemon::darwin::serve`]). It finds
@@ -29,6 +30,8 @@ pub(crate) struct Mac<'a> {
     declaration: &'a Declaration,
     host: &'a declaration::Host,
     disks: &'a Disks<'a>,
+    /// Whether the Mac's host name names the host.
+    named: bool,
 }
 
 impl<'a> Mac<'a> {
@@ -46,6 +49,7 @@ impl<'a> Mac<'a> {
             declaration,
             host,
             disks,
+            named: names(nodename, host.name()),
         })
     }
 
@@ -59,9 +63,15 @@ impl<'a> Mac<'a> {
         self.host
     }
 
-    /// Returns whether `nodename`, this Mac's host name, names the host.
-    pub(crate) fn named(&self, nodename: &str) -> bool {
-        names(nodename, self.host.name())
+    /// Returns whether this Mac's host name names the host.
+    pub(crate) fn named(&self) -> bool {
+        self.named
+    }
+
+    /// Returns whether the Mac is the host as `derivation` declares it: it runs that system, and
+    /// its host name names the host.
+    fn is(&self, derivation: &Derivation<System>) -> bool {
+        self.named && running().as_ref() == Some(&System::from(derivation))
     }
 
     /// Returns the guests of the host, which run on this Mac.
@@ -69,22 +79,22 @@ impl<'a> Mac<'a> {
         self.declaration.guests(self.host)
     }
 
-    /// Asks for the user's password at the terminal when activating `derivation`, a system other
-    /// than the one the Mac runs, needs one ([`daemon::darwin::authorize`]).
+    /// Asks for the user's password at the terminal when activating `derivation`, which the Mac
+    /// is not yet ([`Mac::is`]), needs one ([`daemon::darwin::authorize`]).
     ///
     /// # Errors
     ///
     /// `sudo` failing to run, or the password refused.
     pub(crate) fn authorize(&self, derivation: &Derivation<System>) -> Result<()> {
-        if running().as_ref() == Some(&System::from(derivation)) {
+        if self.is(derivation) {
             return Ok(());
         }
         daemon::darwin::authorize()
     }
 
-    /// Makes this Mac the host: when `derivation`, the host's system, is other than the one the
-    /// Mac runs, builds it through `daemon` and switches to it, `bar` in each phase. Returns the
-    /// system the Mac then runs.
+    /// Makes this Mac the host: unless the Mac is it already ([`Mac::is`]), builds `derivation`,
+    /// the host's system, through `daemon` and switches to it, which sets the host name, `bar` in
+    /// each phase. Returns the system the Mac then runs.
     ///
     /// # Errors
     ///
@@ -97,7 +107,7 @@ impl<'a> Mac<'a> {
         bar: &mut Bar,
     ) -> Result<System> {
         let system = System::from(derivation);
-        if running().as_ref() == Some(&system) {
+        if self.is(derivation) {
             return Ok(system);
         }
         bar.phase("building");

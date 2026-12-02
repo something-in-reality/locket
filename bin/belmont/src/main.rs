@@ -94,17 +94,16 @@ Examples:
   belmont --cluster prod plan   one of several clusters
 
 Marks:
-  + new   ~ change   - removal   = unchanged   ? asked before apply does it";
+  + new   ~ change   - removal   = unchanged";
 
-/// What `apply` asks and prints.
+/// What `apply` does and prints.
 const APPLY: &str = "\
-Asks before a change it cannot undo; without a terminal, leaves it undone. With --yes, answers
-every question yes and prints each as it is answered, so an unattended run needs no terminal.
-Follows each host until it runs its new system.
+Does what plan shows and asks nothing: an account named in services/ is held to the
+declaration, so what it holds and the declaration does not name is removed. Follows each host
+until it runs its new system.
 
 Examples:
   belmont apply
-  belmont apply --yes           after reading plan, with no terminal
   belmont -C ~/declaration apply   from another directory
 
 Marks:
@@ -198,11 +197,7 @@ enum Command {
     Plan,
     /// Make your machines and services match the declaration
     #[command(after_help = APPLY)]
-    Apply {
-        /// Answer yes to every question, printing each as it is answered
-        #[arg(long)]
-        yes: bool,
-    },
+    Apply,
     /// Update the cluster's flake inputs
     #[command(after_help = UPDATE)]
     Update {
@@ -346,7 +341,7 @@ async fn run(arguments: Arguments) -> anyhow::Result<ExitCode> {
     let settings = &arguments.settings;
     match arguments.command {
         Command::Plan => return apply::run(settings, Verb::Plan).await,
-        Command::Apply { yes } => return apply::run(settings, Verb::Apply { yes }).await,
+        Command::Apply => return apply::run(settings, Verb::Apply).await,
         Command::Update { input } => update::run(settings, input).await?,
         Command::Status => status::run(settings).await?,
         Command::Ssh { host, command } => match ssh::run(settings, host, &command)? {},
@@ -453,18 +448,13 @@ mod tests {
     }
 
     #[test]
-    fn only_apply_takes_yes() {
+    fn plan_apply_and_status_take_nothing() {
         assert!(matches!(command(&["plan"]), Command::Plan));
-        assert!(matches!(command(&["apply"]), Command::Apply { yes: false }));
-        assert!(matches!(
-            command(&["apply", "--yes"]),
-            Command::Apply { yes: true }
-        ));
-        assert!(parse(&["plan", "--yes"]).is_err());
+        assert!(matches!(command(&["apply"]), Command::Apply));
         assert!(matches!(command(&["status"]), Command::Status));
         for refused in [
-            &["apply", "--dry-run"][..],
-            &["apply", "--yes", "x"],
+            &["apply", "--yes"][..],
+            &["apply", "--dry-run"],
             &["apply", "--update"],
             &["apply", "dev"],
             &["plan", "dev"],

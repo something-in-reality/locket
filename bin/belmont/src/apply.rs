@@ -1,14 +1,12 @@
 //! `belmont plan` and `belmont apply`: two independent sections, the machines and the services,
-//! each planned and printed; `apply` then asks each section's questions and publishes it. A
-//! failure of one section is reported and the other runs on, and the exit status says whether
-//! either failed.
+//! each planned and printed; `apply` then publishes each, asking nothing. A failure of one section
+//! is reported and the other runs on, and the exit status says whether either failed.
 //!
 //! The services section ([`Services`]) needs the root seed and `services/` alone: it plans what
-//! each account holds against its declaration, and once its questions are answered makes the
-//! changes, before the machines' are published.
+//! each account holds against its declaration and makes the changes, before the machines' are
+//! published.
 //!
-//! The machines section is four steps, each a type made only from the one before, so publishing
-//! an unasked plan cannot be written.
+//! The machines section is three steps, each a type made only from the one before.
 //!
 //! - [`Context::new`] → [`Plan`] and [`Context`]: what was decided, and what acting on it
 //!   takes; nothing changed. It opens the declaration, with the cluster's flake locked; evaluates
@@ -16,13 +14,13 @@
 //!   derivation the newest `Declaration` does not name to a store in memory; folds the log; and
 //!   on a Mac finds the darwin host the Mac is ([`Mac::find`]) and its guests whose disk is
 //!   absent. The plan prints one line per host against the newest `Declaration` the log holds
-//!   ([`report::planned`]). `plan` ends there.
-//! - [`Plan::ask`] → [`Answers`]: whether the Mac is the one darwin host its name does not name;
-//!   a declined or unasked question leaves the machines as they are.
-//! - [`Answers::create`] → [`Created`]: every absent machine this run can make exists
-//!   ([`create`]): this Mac switched while the log holds no `Status` of it, and each absent guest
-//!   of it written. A `Created` holds the log's folds: the plan's, or, when the log did not answer
-//!   the plan, as on a first run whose log lives in a guest yet to exist, folded once it answers.
+//!   ([`report::planned`]), the Mac's with its host name where it names another host. `plan` ends
+//!   there.
+//! - [`Plan::create`] → [`Created`]: every absent machine this run can make exists
+//!   ([`create`]): this Mac switched while the log holds no `Status` of it or its host name names
+//!   another host, its system setting the name, and each absent guest of it written. A `Created`
+//!   holds the log's folds: the plan's, or, when the log did not answer the plan, as on a first
+//!   run whose log lives in a guest yet to exist, folded once it answers.
 //! - [`Created::publish`]: serves the closures and appends a `Declaration` conditional on the one
 //!   the plan read; an error before the append leaves the log as it was. Then it waits until an
 //!   object host holds every closure the record names, and follows the cluster
@@ -70,12 +68,10 @@ use crate::seed::{self, Seeding};
 use crate::settings::{self, Settings};
 use crate::ssh;
 
-mod answers;
 #[cfg(test)]
 mod cluster;
 mod services;
 
-use answers::Answers;
 use services::Services;
 
 /// How long an object host has to take the closures a `Declaration` names.
@@ -89,14 +85,14 @@ pub(crate) const QUIET: Duration = Duration::from_mins(10);
 /// The exit code of an `apply` an interrupt ended: 128 and `SIGINT`.
 const INTERRUPTED: u8 = 130;
 
-/// The verb [`run`] runs: `plan`, which prints the plans, or `apply`, which prints, asks and
-/// publishes them.
+/// The verb [`run`] runs: `plan`, which prints the plans, or `apply`, which prints and publishes
+/// them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Verb {
     /// Print the plans, and change nothing.
     Plan,
-    /// Print, ask and publish the plans; `yes` answers each question without asking.
-    Apply { yes: bool },
+    /// Print and publish the plans.
+    Apply,
 }
 
 impl From<Verb> for Seeding {
@@ -104,7 +100,7 @@ impl From<Verb> for Seeding {
     fn from(verb: Verb) -> Seeding {
         match verb {
             Verb::Plan => Seeding::Refuse,
-            Verb::Apply { .. } => Seeding::Create,
+            Verb::Apply => Seeding::Create,
         }
     }
 }
@@ -127,7 +123,7 @@ fn wrote(lock: &Path, before: &Option<Vec<u8>>, after: &Option<Vec<u8>>) -> Opti
 
 /// Runs `verb` over the declaration `settings` names: reads the root seed, or under
 /// [`Verb::Apply`] creates it for a cluster yet to be locked ([`seed::root`]); plans both
-/// sections at once, prints them, and under [`Verb::Apply`] asks and publishes each. An
+/// sections at once, prints them, and under [`Verb::Apply`] publishes each. An
 /// declaration that declares no cluster has an empty machines section. Returns the
 /// run's exit code: a failure unless both sections succeed.
 ///
@@ -322,10 +318,9 @@ fn reported<T>(
 
 /// Prints the plans of `machines`, `None` when no cluster is declared, and `services`, each its
 /// section's or why it has none, laid out for `layout`, a blank line between them. Under
-/// [`Verb::Plan`], prints each question `apply` would ask, and names each file of [`WRITTEN`]
-/// that differs from `written`, the cluster's directory with the files before the run. Under
-/// [`Verb::Apply`], asks each section's questions, publishes the services, then the machines,
-/// and prints the [`Summary`]. A failure of one section is reported and the other runs on.
+/// [`Verb::Plan`], names the lock when it differs from `written`, the cluster's lock with its
+/// bytes before the run. Under [`Verb::Apply`], publishes the services, then the machines, and
+/// prints the [`Summary`]. A failure of one section is reported and the other runs on.
 /// Returns the run's exit code: the machines' when it is a failure, as an interrupt's, and
 /// otherwise a failure when either section failed.
 async fn sections(
@@ -354,12 +349,6 @@ async fn sections(
     }
     let machines = machines.flatten();
     if verb == Verb::Plan {
-        let questions: Vec<String> = machines
-            .iter()
-            .filter_map(|(plan, _)| plan.question())
-            .chain(services.iter().flat_map(Services::questions))
-            .collect();
-        print!("{}", report::questions(&questions, &layout));
         if let Some(line) = written
             .as_ref()
             .and_then(|(lock, before)| wrote(lock, before, &self::written(lock)))
@@ -373,16 +362,6 @@ async fn sections(
         };
     }
     println!();
-    let Verb::Apply { yes } = verb else {
-        unreachable!("`plan` returned above")
-    };
-    let machines = machines.and_then(|(plan, context)| {
-        reported("machines", plan.ask(&layout, yes), &mut failed)
-            .flatten()
-            .map(|answers| (answers, context))
-    });
-    let services =
-        services.and_then(|services| reported("services", services.ask(&layout, yes), &mut failed));
     let mut summary = Summary::default();
     if let Some(services) = services {
         let published = services.publish(&layout, live).await;
@@ -390,9 +369,9 @@ async fn sections(
         summary.changes = published.unwrap_or_default();
     }
     let code = match machines {
-        Some((answers, context)) => {
+        Some((plan, context)) => {
             let published = async {
-                let created = answers.create(context, &layout, live).await?;
+                let created = plan.create(context, &layout, live).await?;
                 created
                     .publish(&layout, live, tokio::signal::ctrl_c())
                     .await
@@ -428,7 +407,7 @@ struct Plan {
     /// This Mac's darwin host.
     mac: Option<Name>,
     /// This Mac's host name, when it names no declared host and the Mac is taken for the one
-    /// darwin host declared, which [`Plan::ask`] confirms.
+    /// darwin host declared, whose system sets the name.
     unnamed: Option<String>,
     /// The guests of this Mac whose disk is absent, which it creates.
     guests: BTreeSet<Name>,
@@ -443,7 +422,8 @@ struct Plan {
 
 impl Plan {
     /// Returns what the machines section shows of the plan: the cluster, the log's host, what the
-    /// plan is read against, and each host's line ([`report::planned`]).
+    /// plan is read against, and each host's line ([`report::planned`]), this Mac's with its host
+    /// name and the host's where they differ.
     fn section(&self) -> Machines<'_> {
         let newest = self.against.newest().map(|newest| &newest.payload);
         let hosts = self.record.plan(newest).into_iter();
@@ -452,7 +432,13 @@ impl Plan {
                 let guest = self.guests.contains(&host);
                 let changes = self.changes.get(&host).map(Vec::as_slice);
                 let credential = self.credentials.get(&host);
-                report::planned(&host, change, &system, guest, changes, credential)
+                let line = report::planned(&host, change, &system, guest, changes, credential);
+                match &self.unnamed {
+                    Some(nodename) if self.mac.as_ref() == Some(&host) => {
+                        report::renamed(line, nodename, &host)
+                    }
+                    _ => line,
+                }
             })
             .collect();
         Machines {
@@ -610,7 +596,7 @@ impl<'a> Context<'a> {
             mac: mac.as_ref().map(|mac| mac.host().name().clone()),
             unnamed: mac
                 .as_ref()
-                .filter(|mac| !mac.named(&nodename))
+                .filter(|mac| !mac.named())
                 .map(|_| nodename.clone()),
             guests,
             changes,
@@ -631,10 +617,11 @@ impl<'a> Context<'a> {
     }
 }
 
-impl Answers {
+impl Plan {
     /// Makes every absent machine this run can make exist, through `context`: switches this Mac
-    /// while the log holds no `Status` of it ([`create::switch`]), as a bar of `live` laid out for
-    /// `layout`, and creates each guest of it whose disk is absent ([`create::guest`]); has each
+    /// while the log holds no `Status` of it or its host name names another host
+    /// ([`create::switch`]), as a bar of `live` laid out for `layout`, its system setting the
+    /// name, and creates each guest of it whose disk is absent ([`create::guest`]); has each
     /// host whose credential differs write the declared one ([`Credentials::write`]), naming each
     /// that fails, which the next `apply` checks again; then takes the log's folds, the plan's,
     /// or, when the log did not answer the plan, folded once it answers ([`create::folds`]).
@@ -648,7 +635,7 @@ impl Answers {
         layout: &Layout,
         live: &Live,
     ) -> Result<Created<'a>> {
-        let plan = self.into_plan();
+        let plan = self;
         let Context {
             cluster,
             credentials,
@@ -665,7 +652,7 @@ impl Answers {
             let reported = folds
                 .as_ref()
                 .is_some_and(|folds| folds.borrow().statuses().get(id).is_some());
-            if !reported {
+            if !reported || plan.unnamed.is_some() {
                 let derivation = &plan.record.builds()[&id].derivation;
                 let table = plan.section().table(layout);
                 create::switch(mac, derivation, daemon, live, table).await?;
@@ -1313,12 +1300,11 @@ pub(crate) mod tests {
 
     // A first run on a Mac whose host name names no host: the log, in a guest yet to exist, does
     // not answer, so the plan is against nothing and every host is new; the guest `a` is one this
-    // Mac creates; the Mac's line is new; and the plan asks whether the Mac is host `laptop`.
+    // Mac creates; and the Mac's line is new, its host name set to `laptop`.
     #[test]
-    fn first_run_plans_against_nothing_and_asks_whether_the_mac_is_its_host() {
-        let laptop = name("laptop");
+    fn first_run_plans_against_nothing_and_names_the_mac_as_its_host() {
         let first = Plan {
-            mac: Some(laptop.clone()),
+            mac: Some(name("laptop")),
             unnamed: Some(String::from("studio.local")),
             guests: BTreeSet::from([name("a")]),
             ..plan(&[("a", 1), ("laptop", 1)], Against::Nothing)
@@ -1332,19 +1318,15 @@ pub(crate) mod tests {
                 ),
                 String::from("  + a       new guest (11111111)"),
                 String::from("  + laptop  new (11111111)"),
+                String::from("            host name studio.local → laptop"),
             ]
-        );
-        assert_eq!(first.confirms(), Some(("studio.local", &laptop)));
-        assert_eq!(
-            first.question().as_deref(),
-            Some("this Mac's host name is `studio.local`; configure it as host `laptop`")
         );
     }
 
-    // A Mac its host name names is never asked; its line reads against the newest declaration,
+    // A Mac its host name names keeps its name; its line reads against the newest declaration,
     // as every host's.
     #[test]
-    fn named_mac_is_not_asked() {
+    fn named_mac_keeps_its_name() {
         let named = Plan {
             mac: Some(name("laptop")),
             ..plan(&[("a", 1), ("laptop", 1)], Against::Newest(None))
@@ -1356,8 +1338,6 @@ pub(crate) mod tests {
                 String::from("  + laptop  new (11111111)"),
             ]
         );
-        assert_eq!(named.confirms(), None);
-        assert_eq!(named.question(), None);
     }
 
     // On any machine, the plan lists a darwin host beside the NixOS hosts, against the newest
@@ -1650,16 +1630,14 @@ pub(crate) mod tests {
             cluster: None,
             seed: Some(seed),
         };
-        for verb in [Verb::Plan, Verb::Apply { yes: false }] {
+        for verb in [Verb::Plan, Verb::Apply] {
             let code = run(&settings, verb).await.expect("a run");
             assert_eq!(code, ExitCode::SUCCESS, "{verb:?}");
         }
         let zone = infrastructure.path().join("services/cloudflare/012.dev");
         fs_err::create_dir_all(&zone).expect("an account");
         fs_err::write(zone.join("default.toml"), "").expect("its settings");
-        let code = run(&settings, Verb::Apply { yes: false })
-            .await
-            .expect("a run");
+        let code = run(&settings, Verb::Apply).await.expect("a run");
         assert_eq!(code, ExitCode::FAILURE);
     }
 }

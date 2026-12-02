@@ -19,16 +19,15 @@
 //! [`Accounts::plan`] reads what each account holds and decides, as [`Plan::new`], each
 //! resource's [`Change`]: declared and agreeing, nothing; differing, an update or, for a field
 //! only a new object takes, a replacement; declared and not held, a creation; held, not declared
-//! and of a kind the provider creates on request, undeclared and left alone; a name two held
-//! objects share, failed. A field a kind defaults is declared where the declaration leaves it
-//! out. A resource is identified by its kind and name, so planning again after a failed or
-//! interrupted pass finds what the pass made. The plan's [`Question`]s, each of one resource, ask
-//! before a removal, a replacement and a change that destroys or discloses something; its notes
-//! hold what a provider says of an account or a resource, what the providers' answers hold that
-//! belmont does not read, and a creation that may be a rename of an undeclared resource. A
-//! resource whose own read fails is failed, and the rest of its account is planned. [`Accounts::pass`] plans again, then makes each account's
-//! changes that are still the ones shown, as steps in one order, an account stopping at its first
-//! change that fails.
+//! and of a kind the provider creates on request, a removal: an account is held to its
+//! declaration; a name two held objects share, failed. A field a kind defaults is declared where
+//! the declaration leaves it out. A resource is identified by its kind and name, so planning again
+//! after a failed or interrupted pass finds what the pass made. The plan's notes hold what a
+//! provider says of an account or a resource, what the providers' answers hold that belmont does
+//! not read, and a creation that may be a rename of a resource removed. A resource whose own read
+//! fails is failed, and the rest of its account is planned. [`Accounts::pass_with`] plans again,
+//! then makes each account's changes that are still the ones shown, as steps in one order, an
+//! account stopping at its first change that fails.
 //!
 //! # Examples
 //!
@@ -60,11 +59,10 @@
 //!     .collect();
 //! assert_eq!(
 //!     lines,
-//!     ["github/012-dev/repository/website new", "github/012-dev/repository/old undeclared"]
+//!     ["github/012-dev/repository/website new", "github/012-dev/repository/old removed"]
 //! );
 //! assert!(matches!(plan.entries()[0].change, Change::Create(_)));
-//! let questions: Vec<String> = plan.questions().map(|question| question.to_string()).collect();
-//! assert_eq!(questions, ["archive github/012-dev/repository/old"]);
+//! assert_eq!(plan.entries()[1].detail(), "archives the repository; GitHub keeps it");
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 
@@ -90,7 +88,5 @@ pub use error::{Error, Result};
 pub use google_cloud::Images;
 pub use http::Failure;
 pub use pass::{Accounts, Outcome};
-pub use plan::{
-    Change, Difference, Entry, Held, Listed, Listing, Note, Plan, Question, Subject, text,
-};
+pub use plan::{Change, Difference, Entry, Held, Listed, Listing, Note, Plan, Subject, text};
 pub use resource::{Kind, Provider, Resource};

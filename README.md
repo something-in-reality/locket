@@ -48,9 +48,8 @@ belmont seed        # writes ~/.config/belmont/seed
 the current one up, that holds `clusters/` or `services/`. `status`, `ssh` and `log` run on the
 cluster, from the declaration or from any machine of it. `seed` runs anywhere.
 
-`plan` marks each line `+` new, `~` change, `-` removal, `=` unchanged, `?` asked before `apply`
-does it. `apply` asks before a change it cannot undo and, without a terminal, leaves it undone; `apply --yes`
-answers every question yes and prints each as it answers.
+`plan` marks each line `+` new, `~` change, `-` removal, `=` unchanged.
+`apply` does what `plan` shows and asks nothing.
 `log` takes the topics `declaration`, `deploy`, `status` and `diagnostic`.
 
 ### Options
@@ -129,8 +128,10 @@ A `home/` directory beside it holds files placed in each user's home. A file end
 
 Accounts at Cloudflare, GitHub, Resend, Google Workspace and Google Cloud live in
 `services/<provider>/<account>/`, one file per resource, beside the provider's sealed token.
-`apply` reads what each account holds, then creates, updates or lists as undeclared. One
-repository of the GitHub organisation `acme`:
+`apply` reads what each account holds, then creates, updates and removes: an account named
+there is held to the declaration, so what it holds and the declaration does not name is removed.
+`plan` shows each removal before `apply` makes it. One repository of the GitHub organisation
+`acme`:
 
 ```toml
 # services/github/acme/website.toml

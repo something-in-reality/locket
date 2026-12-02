@@ -34,8 +34,6 @@ pub(crate) enum Mark {
     Change,
     /// `-`, red: removed or archived.
     Remove,
-    /// `?`, cyan: held and undeclared, or a question pending.
-    Ask,
     /// `=`, dimmed: unchanged.
     Unchanged,
     /// `✗`, red: failed, followed by the reason.
@@ -55,7 +53,6 @@ impl Mark {
             Mark::New => '+',
             Mark::Change => '~',
             Mark::Remove => '-',
-            Mark::Ask => '?',
             Mark::Unchanged => '=',
             Mark::Failed => '✗',
             Mark::Done => '✓',
@@ -70,7 +67,6 @@ impl Mark {
             Mark::New | Mark::Done => AnsiColor::Green.on_default(),
             Mark::Change => AnsiColor::Yellow.on_default(),
             Mark::Remove | Mark::Failed => AnsiColor::Red.on_default(),
-            Mark::Ask => AnsiColor::Cyan.on_default(),
             Mark::Unchanged | Mark::Left | Mark::Working => Style::new().dimmed(),
         }
     }
@@ -84,7 +80,6 @@ impl Mark {
             Mark::Change if plural => "change",
             Mark::Change => "changes",
             Mark::Remove => "removed",
-            Mark::Ask => "undeclared",
             Mark::Unchanged => "unchanged",
             Mark::Failed => "failed",
             Mark::Done => "done",

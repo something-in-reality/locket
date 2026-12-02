@@ -1,41 +1,27 @@
 //! [`Services`]: the services section of `apply`, which needs the root seed and `services/`, and
 //! for a Google Cloud project the cluster's cloud hosts, which declare its resources, with their
-//! boot disks ([`Disks`]). It reads what each account holds, prints under each account's heading what is new,
-//! what changes and what is undeclared, with each note of the plan, asks at the terminal of each
-//! undeclared resource, each replacement and each change that destroys or discloses something,
-//! and makes the changes still as shown. A resource is named below its account: its path with
-//! `/` as a space and its kind's `_` as a space, as `dns record TXT example.org`.
+//! boot disks ([`Disks`]). It reads what each account holds, prints under each account's heading
+//! what is new, what changes and what is removed, with each note of the plan, and makes the
+//! changes still as shown. A resource is named below its account: its path with `/` as a space
+//! and its kind's `_` as a space, as `dns record TXT example.org`.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
-use anstream::println;
 use anyhow::{Context as _, Result, bail};
 use identity::{Root, Seed};
 use nix::Platform;
-use provision::{
-    Accounts, Change, Entry, Outcome, Provider, Question, Resource, SERVICES, Subject,
-};
+use provision::{Accounts, Change, Entry, Outcome, Provider, Resource, SERVICES, Subject};
 
 use crate::create::Disks;
 use crate::layout::{Count, Detail, Heading, Layout, Line, Mark, Name, Table};
 use crate::live::{Bar, Live};
-use crate::terminal::{self, Answer};
 
 /// The services section's plan: the accounts, and what each holds against its declaration.
 #[derive(Debug)]
 pub(super) struct Services<'a> {
     accounts: Accounts<'a>,
     plan: provision::Plan,
-}
-
-/// The services section's plan with its answers: the resources whose removal or replacement was
-/// agreed to, and the mark of each question left unanswered or declined.
-#[derive(Debug)]
-pub(super) struct Agreed<'a> {
-    services: Services<'a>,
-    agreed: BTreeSet<Resource>,
-    left: Vec<Mark>,
 }
 
 impl<'a> Services<'a> {
@@ -230,79 +216,28 @@ impl<'a> Services<'a> {
                 .any(|entry| matches!(entry.change, Change::Failed(_)))
     }
 
-    /// Returns each question of the plan, as `apply` asks it.
-    pub(super) fn questions(&self) -> impl Iterator<Item = String> + '_ {
-        self.plan.questions().map(|question| asked(&question))
-    }
-
-    /// Asks each question of the plan once at the terminal: whether to remove each undeclared
-    /// resource, to replace each resource that needs it, and to make each change that destroys or
-    /// discloses something; `yes` answers each without asking. A question declined or without a terminal leaves its resource as it
-    /// is held, and its line, laid out for `layout`, says so.
-    ///
-    /// # Errors
-    ///
-    /// The terminal failing to read.
-    pub(super) fn ask(self, layout: &Layout, yes: bool) -> Result<Agreed<'a>> {
-        let table = self.table(layout);
-        let mut agreed = BTreeSet::new();
-        let mut left = Vec::new();
-        for question in self.plan.questions() {
-            let resource = question.resource();
-            let why = match terminal::ask(&asked(&question), yes)? {
-                Answer::Yes => {
-                    agreed.insert(resource.clone());
-                    continue;
-                }
-                Answer::No => String::from("declined"),
-                Answer::Unasked => format!("no terminal to ask whether to {}", question.verb()),
-            };
-            let line = Line::new(Mark::Left, name(resource)).with(Detail::Text(why));
-            left.push(line.mark);
-            println!("{}", table.line(&line));
-        }
-        Ok(Agreed {
-            services: self,
-            agreed,
-            left,
-        })
-    }
-}
-
-impl Agreed<'_> {
-    /// Plans again and makes the plan's changes still as shown, each removal and replacement as
-    /// agreed, with a bar in `live` while the pass runs, printing a line of each change made and
-    /// of each resource changed since the plan, laid out for `layout`. Returns the count of the
-    /// questions left and of each change's outcome.
+    /// Plans again and makes the plan's changes still as shown, with a bar in `live` while the
+    /// pass runs, printing a line of each change made and of each resource changed since the
+    /// plan, laid out for `layout`. Returns the count of each change's outcome.
     ///
     /// # Errors
     ///
     /// A change failing, which stops its account at its step; a kind whose plan holds a failure;
     /// an account unread; a resource changed since the plan.
     pub(super) async fn publish(self, layout: &Layout, live: &Live) -> Result<Count> {
-        let Agreed {
-            services,
-            agreed,
-            mut left,
-        } = self;
-        let table = services.table(layout);
+        let table = self.table(layout);
         let making = |entry: &Entry| live.bar(table, &name(&entry.resource), phase(&entry.change));
+        let mut marks = Vec::new();
         let report = |resource: &Resource, made: Outcome| {
             let line = outcome(resource, made);
-            left.push(line.mark);
+            marks.push(line.mark);
             live.print(&table.line(&line));
         };
-        services
-            .accounts
-            .pass_with(
-                &services.plan,
-                &agreed,
-                reading(&services.accounts, layout, live),
-                making,
-                report,
-            )
+        let reading = reading(&self.accounts, layout, live);
+        self.accounts
+            .pass_with(&self.plan, reading, making, report)
             .await?;
-        Ok(left.into_iter().collect())
+        Ok(marks.into_iter().collect())
     }
 }
 
@@ -329,7 +264,7 @@ fn phase(change: &Change) -> &'static str {
         Change::Create(_) => "creating",
         Change::Update { .. } => "updating",
         Change::Replace { .. } => "replacing",
-        Change::Undeclared(_) => "removing",
+        Change::Remove(_) => "removing",
         Change::Unchanged | Change::Failed(_) => "working",
     }
 }
@@ -340,7 +275,7 @@ impl From<&Change> for Mark {
             Change::Unchanged => Mark::Unchanged,
             Change::Create(_) => Mark::New,
             Change::Update { .. } | Change::Replace { .. } => Mark::Change,
-            Change::Undeclared(_) => Mark::Ask,
+            Change::Remove(_) => Mark::Remove,
             Change::Failed(_) => Mark::Failed,
         }
     }
@@ -371,8 +306,8 @@ fn name(resource: &Resource) -> Name {
 
 /// Returns the line `plan` prints of `entry`: the fields a new resource is created with, each
 /// field that changes as held and declared with what the change does, the field's name left out
-/// of a resource that holds that field alone, what an undeclared resource holds, or why it
-/// fails.
+/// of a resource that holds that field alone, what a removed resource holds with what its
+/// removal does, or why it fails.
 fn planned(entry: &Entry) -> Line {
     let line = Line::new(Mark::from(&entry.change), name(&entry.resource));
     let fields = |fields: &BTreeMap<String, serde_json::Value>| {
@@ -401,22 +336,12 @@ fn planned(entry: &Entry) -> Line {
             let effect = Detail::text(entry.effect().unwrap_or_default());
             line.with(Detail::Changes(changes.collect())).with(effect)
         }
-        Change::Undeclared(held) => line.with(fields(&held.fields)),
+        Change::Remove(held) => {
+            let effect = Detail::text(entry.effect().unwrap_or_default());
+            line.with(fields(&held.fields)).with(effect)
+        }
         Change::Failed(failure) => line.with(Detail::text(failure.message())),
     }
-}
-
-/// Returns `question` as `apply` asks it: its verb, the resource's name and its account, and what
-/// agreeing does.
-fn asked(question: &Question<'_>) -> String {
-    let resource = question.resource();
-    format!(
-        "{} {} in {} ({})",
-        question.verb(),
-        name(resource).plain(),
-        heading(resource),
-        question.detail()
-    )
 }
 
 /// Returns the line of a change the pass reports as `made`: failed with why; left with why;
@@ -643,15 +568,8 @@ pub(super) mod tests {
              github · 012-dev\n  \
              + repository notes    description Notes\n  \
              ~ repository website  description  old → 012.dev\n  \
-             ? repository old      archived false · description retired\n"
-        );
-        let questions: Vec<String> = services.questions().collect();
-        assert_eq!(
-            questions,
-            [
-                "archive repository old in github · 012-dev (archives the repository; GitHub keeps \
-              it)"
-            ]
+             - repository old      archived false · description retired\n                        \
+             archives the repository; GitHub keeps it\n"
         );
     }
 
@@ -695,13 +613,14 @@ pub(super) mod tests {
             "github · 012-dev\n  \
              + repository site     description 012.dev\n                        \
              may be a rename of github/012-dev/repository/website, which holds its fields\n  \
-             ? repository website  archived false · description 012.dev\n\
+             - repository website  archived false · description 012.dev\n                        \
+             archives the repository; GitHub keeps it\n\
              \n  \
              · github returns fields belmont does not read: [].topics, [].watchers\n"
         );
     }
 
-    // A section with no change, no question and no failure is one line of its total, with
+    // A section with no change and no failure is one line of its total, with
     // each provider's note below it.
     #[test]
     fn an_unchanged_section_is_one_line() {
@@ -750,60 +669,74 @@ pub(super) mod tests {
         );
     }
 
-    // A plan with one question: whether to remove a repository the declaration does not hold.
-    fn removal(declaration: &Declaration) -> Services<'_> {
-        let old = Listed {
-            kind: Kind::Github(github::Kind::Repository { name: "old".into() }),
-            id: "23".into(),
-            fields: BTreeMap::from([(String::from("archived"), json!(false))]),
+    // A removal is marked `-` with what it does, and a replacement and a change that discloses
+    // something are changes with what each does, beside a creation and a plain update.
+    #[test]
+    fn removals_and_replacements_are_shown_with_what_they_do() {
+        let repository = |name: &str, id: &str, fields: Json| Listed {
+            kind: Kind::Github(github::Kind::Repository { name: name.into() }),
+            id: id.into(),
+            fields: self::fields(fields),
         };
+        let listed = vec![
+            repository(
+                "website",
+                "21",
+                json!({ "description": "012.dev", "visibility": "public", "archived": false }),
+            ),
+            repository(
+                "notes",
+                "22",
+                json!({ "description": "old", "visibility": "private", "archived": false }),
+            ),
+            Listed {
+                kind: Kind::Github(github::Kind::DeployKey {
+                    repository: "notes".into(),
+                    title: "read".into(),
+                }),
+                id: "41".into(),
+                fields: fields(json!({ "key": "ssh-ed25519 AAAA", "read_only": true })),
+            },
+            repository("old", "23", json!({ "archived": false })),
+        ];
+        let declaration = Declaration::new([Source {
+            provider: "github",
+            account: "012-dev",
+            default: "[repository]\nvisibility = \"private\"",
+            files: BTreeMap::from([
+                ("website", "description = \"012.dev\""),
+                (
+                    "notes",
+                    "description = \"Notes\"\n[deploy-keys.read]\nkey = \"ssh-ed25519 BBBB\"\n\
+                     read_only = true",
+                ),
+                ("fresh", ""),
+            ]),
+        }])
+        .expect("the declaration");
         let held = Held::from([(
             Provider::Github,
             Ok(BTreeMap::from([(
                 String::from("012-dev"),
-                Ok(vec![old].into()),
+                Ok(listed.into()),
             )])),
         )]);
-        Services {
+        let services = Services {
             accounts: declaration.open(|_| Err(io::Error::other("unread")), None),
             plan: provision::Plan::new(declaration.resources(), &held),
-        }
-    }
-
-    fn declared_account() -> Declaration {
-        Declaration::new([Source {
-            provider: "github",
-            account: "012-dev",
-            default: "",
-            files: BTreeMap::new(),
-        }])
-        .expect("the declaration")
-    }
-
-    // Without a terminal nobody answers: each question leaves its resource as held and agrees
-    // to nothing.
-    #[test]
-    fn a_question_nobody_answered_agrees_to_nothing() {
-        let declaration = declared_account();
-        let services = removal(&declaration);
-        assert_eq!(services.questions().count(), 1);
-        assert!(!terminal::is_terminal(), "the test runs without a terminal");
-        let agreed = services
-            .ask(&Layout::default(), false)
-            .expect("the answers");
-        assert!(agreed.agreed.is_empty(), "{:?}", agreed.agreed);
-    }
-
-    // `--yes` agrees to each question without a terminal.
-    #[test]
-    fn yes_agrees_to_a_removal_without_a_terminal() {
-        let declaration = declared_account();
-        assert!(!terminal::is_terminal(), "the test runs without a terminal");
-        let agreed = removal(&declaration)
-            .ask(&Layout::default(), true)
-            .expect("the answers");
-        assert_eq!(agreed.agreed.len(), 1, "{:?}", agreed.agreed);
-        assert!(agreed.left.is_empty());
+        };
+        assert_eq!(
+            plain(&services.render(&Layout::default())),
+            "github · 012-dev\n  \
+             + repository fresh       visibility private\n  \
+             ~ deploy key notes read  key  ssh-ed25519 AAAA → ssh-ed25519 \
+             BBBB\n                           \
+             deletes it, then creates it\n  \
+             ~ repository notes       description  old → Notes\n  \
+             ~ repository website     visibility  public → private\n  \
+             - repository old         archived false\n                           \
+             archives the repository; GitHub keeps it\n"
+        );
     }
 
     // A resource whose plan failed, as a name two held objects share, fails the section, so
@@ -840,8 +773,8 @@ pub(super) mod tests {
     }
 
     // A Cloudflare account's buckets are laid out under the account's heading as every kind: a
-    // new bucket with its fields, a changed storage class, an undeclared bucket with what it
-    // holds and its question, and each outcome of the pass.
+    // new bucket with its fields, a changed storage class, an undeclared bucket removed with what
+    // it holds, and each outcome of the pass.
     #[test]
     fn an_accounts_buckets_are_laid_out_as_every_kind() {
         const ID: &str = "0123456789abcdef0123456789abcdef";
@@ -884,17 +817,9 @@ pub(super) mod tests {
                  + r2 bucket backups  jurisdiction default · location weur · storage_class \
                  Standard\n  \
                  ~ r2 bucket logs     storage_class  Standard → InfrequentAccess\n  \
-                 ? r2 bucket old      jurisdiction default · location ENAM · storage_class \
-                 Standard\n"
+                 - r2 bucket old      jurisdiction default · location ENAM · storage_class \
+                 Standard\n                       deletes the bucket and every object in it\n"
             )
-        );
-        let questions: Vec<String> = services.questions().collect();
-        assert_eq!(
-            questions,
-            [format!(
-                "delete r2 bucket old in cloudflare · {ID} (deletes the bucket and every object \
-                 in it)"
-            )]
         );
         let table = services.table(&Layout::default());
         let outcomes = [
@@ -957,7 +882,7 @@ pub(super) mod tests {
 
     // A Google Cloud project's resources, which its cloud hosts declare, are laid out under the
     // project's heading as every kind: a new host's address, firewall rule and instance with
-    // their fields, and what an interrupted creation staged with its question.
+    // their fields, and what an interrupted creation staged, removed.
     #[test]
     fn a_projects_cloud_hosts_are_laid_out_as_every_kind() {
         let network = Listed {
@@ -981,15 +906,9 @@ pub(super) mod tests {
              [\"0.0.0.0/0\"] · targetTags [\"belmont-forge\"]\n  \
              + instance belmont-forge             architecture ARM64 · diskSizeGb 100 · \
              machineType c4a-standard-4 · status RUNNING · zone us-central1-a\n  \
-             ? staging belmont-old                bucket none · image true\n"
-        );
-        let questions: Vec<String> = services.questions().collect();
-        assert_eq!(
-            questions,
-            [
-                "delete staging belmont-old in google-cloud · acme-infra (deletes the image and \
-                 upload an interrupted creation left)"
-            ]
+             - staging belmont-old                bucket none · image true\n\
+             \x20                                      \
+             deletes the image and upload an interrupted creation left\n"
         );
     }
 

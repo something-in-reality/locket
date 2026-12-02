@@ -67,7 +67,7 @@ use tokio::sync::Mutex;
 
 use crate::google;
 use crate::http::{self, Call, Failure, Unseen};
-use crate::kind::{self, Asked, Effects, Exists, Info, Kind as _, Removal, Step};
+use crate::kind::{self, Effects, Exists, Info, Kind as _, Removal, Step};
 use crate::plan::{Fields, Listed, Listing, Note, fields};
 use crate::provider::Provider;
 use crate::resource::Kind as ResourceKind;
@@ -167,17 +167,13 @@ pub enum Kind {
 
 impl kind::Kind for Kind {
     /// Returns what the plan and the pass know of the kind. A user is suspended where it would be
-    /// removed, and a change of its suspension, which signs it in or out, is asked; a group's
-    /// settings say who may read and join it, so their change is asked; a member whose role
-    /// rises, to manager or owner of its group, is asked.
+    /// removed.
     fn info(&self) -> &'static Info {
         const USER: Info = Info {
             exists: Exists::OnRequest(Removal::Archive {
                 field: SUSPENDED,
-                verb: "suspend",
                 past: "suspended",
             }),
-            asked: &[Asked::Any(SUSPENDED)],
             effects: Effects {
                 remove: "suspends the user; its mailbox and files are kept",
                 ..Effects::PLAIN
@@ -193,7 +189,6 @@ impl kind::Kind for Kind {
         };
         const SEND_AS: Info = Info::new(Step::SendAs);
         const GROUP: Info = Info {
-            asked: &[Asked::Any(GROUP_SETTINGS)],
             effects: Effects {
                 remove: "deletes the group with its conversations",
                 ..Effects::PLAIN
@@ -201,7 +196,6 @@ impl kind::Kind for Kind {
             ..Info::new(Step::Group)
         };
         const MEMBER: Info = Info {
-            asked: &[Asked::Rise(ROLE, &[self::MEMBER, MANAGER, OWNER])],
             effects: Effects {
                 remove: "removes the member from the group",
                 ..Effects::PLAIN
@@ -1254,7 +1248,7 @@ mod tests {
     use super::{Client, Domain, Kind, Resource, ResourceKind, Route};
     use crate::fixtures::given;
     use crate::http::{Api as _, Failure};
-    use crate::kind::{Asked, Exists, Kind as _, Removal};
+    use crate::kind::{Exists, Kind as _, Removal};
     use crate::plan::{Fields, Listed};
     use crate::provider::Provider as _;
 
@@ -1380,12 +1374,11 @@ mod tests {
             Some(&settings),
             &json!({ "isArchived": "true" })
         ));
-        assert!(group.info().asked.contains(&Asked::Any("settings")));
         assert!(user("someone").agrees("givenName", Some(&json!("Some")), &json!("Some")));
     }
 
     // A user is suspended where it would be removed, keeps its mailbox, is not suspended unless
-    // declared, and its suspension is asked.
+    // declared.
     #[test]
     fn a_user_is_suspended_not_deleted_and_not_suspended_unless_declared() {
         let user = Kind::User {
@@ -1396,12 +1389,10 @@ mod tests {
             info.exists,
             Exists::OnRequest(Removal::Archive {
                 field: "suspended",
-                verb: "suspend",
                 past: "suspended",
             })
         );
         assert!(info.effects.remove.contains("mailbox"));
-        assert!(info.asked.contains(&Asked::Any("suspended")));
         assert!(info.replaced_by.is_empty());
         assert_eq!(user.defaults()["suspended"], json!(false));
     }
